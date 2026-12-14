@@ -57,6 +57,19 @@ def _implemented(capabilities: object, name: str) -> bool:
     return isinstance(declaration, dict) and declaration.get("disposition") == "implemented"
 
 
+def _slash_commands(section: dict[str, object]) -> dict[str, object]:
+    """What the composer needs to say how a slash command will be sent, before it is."""
+
+    return {
+        "helm": section.get("helm") or "refuse",
+        "console": section.get("console") or "refuse",
+        "refuseReason": section.get("refuse_reason"),
+        "pickers": sorted(str(name) for name in section.get("pickers") or []),
+        "readsLeadingSlash": sorted(str(mode) for mode in section.get("reads_leading_slash") or []),
+        "confirmation": section.get("confirmation") or "none",
+    }
+
+
 def _rows() -> list[dict[str, object]]:
     payload = json.loads(CONTRACTS.read_text(encoding="utf-8"))
     launch_commands = _native_launch_commands()
@@ -85,9 +98,14 @@ def _rows() -> list[dict[str, object]]:
                 # the former but not the latter.
                 "cloudSessionStart": "live" if console_turn_admitted else "none",
                 "nativeLaunchCommand": launch_commands.get(name),
+                "slashCommands": _slash_commands(provider.get("slash_commands") or {}),
             }
         )
     return sorted(rows, key=lambda row: str(row["id"]))
+
+
+def _ts_literal(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False)
 
 
 def render_ts() -> str:
@@ -114,6 +132,20 @@ def render_ts() -> str:
         "  readonly resume: boolean;",
         '  readonly cloudSessionStart: "live" | "none";',
         "  readonly nativeLaunchCommand: string | null;",
+        "  readonly slashCommands: GeneratedSlashCommands;",
+        "};",
+        "",
+        "/** How the app sends a slash command to the provider (schemas/managed_providers.yml slash_commands). */",
+        "export type GeneratedSlashCommands = {",
+        '  readonly helm: "run" | "refuse";',
+        '  readonly console: "run" | "refuse";',
+        "  readonly refuseReason: string | null;",
+        "  /** Commands that open a picker when sent with no argument, so the app refuses them bare. */",
+        "  readonly pickers: readonly string[];",
+        "  /** Modes whose input the provider reads for a leading slash itself. */",
+        '  readonly readsLeadingSlash: readonly ("helm" | "console")[];',
+        "  /** How the app learns the provider ran a command: its reply to the send, its transcript, or not at all. */",
+        '  readonly confirmation: "provider_reply" | "transcript" | "none";',
         "};",
         "",
         "export const GENERATED_PROVIDER_CAPABILITIES: Record<GeneratedProviderId, GeneratedProviderCapabilities> = {",
@@ -132,6 +164,7 @@ def render_ts() -> str:
                 f"    resume: {str(row['resume']).lower()},",
                 f'    cloudSessionStart: "{row["cloudSessionStart"]}",',
                 f"    nativeLaunchCommand: {command_literal},",
+                f"    slashCommands: {_ts_literal(row['slashCommands'])},",
                 "  },",
             ]
         )

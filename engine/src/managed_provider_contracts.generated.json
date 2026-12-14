@@ -63,6 +63,7 @@
       },
       "support_tier": "launch",
       "slash_commands": {
+        "confirmation": "provider_reply",
         "helm": "run",
         "console": "run",
         "pickers": [
@@ -981,6 +982,7 @@
       },
       "support_tier": "launch",
       "slash_commands": {
+        "confirmation": "provider_reply",
         "helm": "run",
         "console": "run",
         "pickers": [
@@ -2102,6 +2104,7 @@
       },
       "support_tier": "launch",
       "slash_commands": {
+        "confirmation": "provider_reply",
         "helm": "run",
         "console": "run",
         "pickers": [
@@ -2918,6 +2921,7 @@
       },
       "support_tier": "launch",
       "slash_commands": {
+        "confirmation": "transcript",
         "helm": "run",
         "console": "run",
         "reads_leading_slash": [
@@ -3716,6 +3720,7 @@
       },
       "support_tier": "launch",
       "slash_commands": {
+        "confirmation": "none",
         "helm": "run",
         "console": "refuse",
         "refuse_reason": "Cursor's headless mode (cursor-agent --print), which Longhouse Console sessions run, has no slash commands",
@@ -4484,6 +4489,7 @@
       },
       "support_tier": "launch",
       "slash_commands": {
+        "confirmation": "provider_reply",
         "helm": "run",
         "console": "run",
         "reads_leading_slash": [
@@ -5369,6 +5375,7 @@
       },
       "support_tier": "launch",
       "slash_commands": {
+        "confirmation": "provider_reply",
         "helm": "refuse",
         "console": "run",
         "refuse_reason": "OMP gives extensions no way to run a command as typed, so Longhouse cannot run one in an OMP terminal session",

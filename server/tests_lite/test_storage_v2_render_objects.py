@@ -219,8 +219,15 @@ def test_render_object_keeps_item_facts_and_omits_them_when_absent(tmp_path):
         "phase_source": "derived",
         "intent": "Run the tests",
         "provider_time": "2026-12-10T16:20:26.000000Z",
+        "command": {"name": "goal", "description": "Runs until the goal is complete.", "recognized": True},
+        "goal_end": "complete",
     }
     with_item = replace(base, records=(replace(base.records[0], item=item),))
+    unrecognized = replace(
+        base,
+        records=(replace(base.records[0], item={"command": {"name": "gaol", "recognized": False}}),),
+    )
+    assert decode_render_object(encode_render_object(unrecognized)) == unrecognized
 
     sealed = seal_render_object(tmp_path, with_item)
     decoded = read_render_object(tmp_path, sealed.object_path, expected_object_hash=sealed.object_hash)
@@ -240,6 +247,12 @@ def test_render_object_keeps_item_facts_and_omits_them_when_absent(tmp_path):
         {"end_reason": "completed", "extra": "x"},
         {"provider_time": "2026-12-10T11:20:26-05:00"},
         {"provider_time": "yesterday"},
+        {"command": "goal"},
+        {"command": {"name": "/goal"}},
+        {"command": {"name": "goal", "description": " "}},
+        {"command": {"name": "goal", "extra": "x"}},
+        {"command": {"name": "goal", "recognized": "yes"}},
+        {"goal_end": "done"},
     ],
 )
 def test_render_object_rejects_unknown_item_facts(tmp_path, item):

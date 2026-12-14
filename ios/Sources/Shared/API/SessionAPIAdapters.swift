@@ -292,6 +292,7 @@ extension APISessionResponse {
                 )
             },
             checklist: checklist?.sessionChecklist,
+            goal: goal?.sessionGoal,
             usageLatest: usageLatest.map { $0.sessionUsageLatest },
             selectedModel: selectedModel,
             selectedEffort: selectedEffort,
@@ -304,6 +305,19 @@ extension APISessionResponse {
             continuationKind: continuationKind,
             threadHeadSessionId: threadHeadSessionId,
             providerSignInNotice: providerSignInNotice
+        )
+    }
+}
+
+private extension APISessionGoalResponse {
+    var sessionGoal: SessionGoal {
+        SessionGoal(
+            objective: objective,
+            status: status,
+            at: at,
+            tokensUsed: tokensUsed,
+            tokenBudget: tokenBudget,
+            timeUsedSeconds: timeUsedSeconds
         )
     }
 }
@@ -770,6 +784,7 @@ private extension APISessionResponse {
             assistantMessages: assistantMessages,
             runtimeDisplay: runtimeDisplay.sessionRuntimeDisplay,
             timelineCard: timelineCard.timelineCardPresentation,
+            goal: goal?.sessionGoal,
             stateFacts: sessionState.sessionStateFacts
         )
     }

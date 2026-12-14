@@ -4753,6 +4753,27 @@ export interface components {
             url?: string | null;
         };
         /**
+         * InputCommandResponse
+         * @description The slash command a send was, as the provider answered it when the send returned.
+         */
+        InputCommandResponse: {
+            /**
+             * Name
+             * @description The command's name without the slash
+             */
+            name: string;
+            /**
+             * Ran
+             * @description True when the provider answered the command itself (it ran, and said whether a model turn began); false when the command was typed into the provider's terminal, or the provider could not tell yet
+             */
+            ran: boolean;
+            /**
+             * Turn Started
+             * @description Whether the command opened a model turn, when the provider said
+             */
+            turn_started?: boolean | null;
+        };
+        /**
          * InputOriginResponse
          * @description Semantic origin for a transcript input linked to a Longhouse receipt.
          */
@@ -4795,6 +4816,28 @@ export interface components {
              * @description Deprecated: the URLs of `attachments`, for iOS builds that predate it
              */
             attachment_urls?: string[];
+        };
+        /**
+         * ItemCommandResponse
+         * @description A slash command on a user row, as the provider's transcript recorded it.
+         */
+        ItemCommandResponse: {
+            /**
+             * Name
+             * @description The command's name without the slash, e.g. goal
+             */
+            name: string;
+            /**
+             * Description
+             * @description What the command does, in the provider's own words
+             */
+            description?: string | null;
+            /**
+             * Recognized
+             * @description False when the provider's transcript proves a leading /name reached the model as plain text instead of running as a command (e.g. a typo like /gaol in Antigravity).
+             * @default true
+             */
+            recognized: boolean;
         };
         /**
          * ItemFactsResponse
@@ -4841,6 +4884,13 @@ export interface components {
              * @description The time the provider stamped on the row, when it is earlier than the event's timestamp, which is when the row sorts. A message the user sends mid-turn to Antigravity sorts after the steps that were still running and shows this time.
              */
             provider_time?: string | null;
+            /** @description On a user row: the slash command the provider says it ran for this text, by its own record (Antigravity lists a command it recognized beside the message). Absent when the provider recorded none. */
+            command?: components["schemas"]["ItemCommandResponse"] | null;
+            /**
+             * Goal End
+             * @description On an assistant row: this reply ended the goal the provider was working toward
+             */
+            goal_end?: ("complete" | "cancelled") | null;
         };
         /**
          * LastTurnResponse
@@ -7639,7 +7689,9 @@ export interface components {
         SessionExecutionHome: "unmanaged_local" | "managed_local" | "cloud_takeover";
         /**
          * SessionGoalResponse
-         * @description The goal the provider is working toward (OMP `/goal` mode), as it last recorded it.
+         * @description The goal the provider is working toward (Codex, OMP or Antigravity `/goal`), as it last recorded it.
+         *
+         *     Absent once the provider records the goal complete, cancelled or cleared.
          */
         SessionGoalResponse: {
             /**
@@ -7820,6 +7872,8 @@ export interface components {
             intent: "auto" | "follow_up" | "steer";
             /** Queued */
             queued?: components["schemas"]["QueuedInputSummary"][];
+            /** @description Set when the send was a slash command delivered before the response returned: what the provider answered */
+            command?: components["schemas"]["InputCommandResponse"] | null;
         };
         /** SessionInterruptResponse */
         SessionInterruptResponse: {

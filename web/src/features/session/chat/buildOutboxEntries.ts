@@ -8,6 +8,7 @@ import {
   type OutboxEntry,
   type OutboxEntryState,
 } from "../OutboxRow";
+import { localSendCommandReply } from "./sendCommandReplies";
 import { sendPreviewUrls } from "./sendPreviews";
 import {
   failedBeforeRecorded,
@@ -349,6 +350,7 @@ export function buildOutboxEntries({
         previewUrl: previews[index],
       })),
       warning: pending.legacyModelMissing ? LEGACY_MODEL_WARNING : null,
+      commandReply: pending.commandReply ?? localSendCommandReply(pending.clientRequestId),
     };
     // The intent the server applied (`steer` when an `auto` entered a
     // running turn) once its receipt is here, else the one this page sent.

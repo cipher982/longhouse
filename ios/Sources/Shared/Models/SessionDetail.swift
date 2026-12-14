@@ -78,6 +78,8 @@ struct SessionDetail: Codable, Identifiable, Sendable {
     var syncWarning: SessionSyncWarning? = nil
     /// Current agent-maintained task checklist projected from transcript facts.
     var checklist: SessionChecklist? = nil
+    /// Active goal the provider is working toward (`/goal` mode); nil when none is active.
+    var goal: SessionGoal? = nil
     /// The model/context line from the provider's last model response (step).
     var usageLatest: SessionUsageLatest? = nil
     /// Selected model for new per-turn inputs. This is distinct from

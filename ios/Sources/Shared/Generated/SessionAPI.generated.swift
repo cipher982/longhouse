@@ -689,6 +689,12 @@ struct APIInputOriginResponse: Codable, Hashable, Sendable {
     let attachmentUrls: [String]?
 }
 
+struct APIItemCommandResponse: Codable, Hashable, Sendable {
+    let name: String
+    let description: String?
+    let recognized: Bool?
+}
+
 struct APIItemFactsResponse: Codable, Hashable, Sendable {
     let kind: String?
     let phase: String?
@@ -698,6 +704,8 @@ struct APIItemFactsResponse: Codable, Hashable, Sendable {
     let endReason: String?
     let outcome: String?
     let providerTime: String?
+    let command: APIItemCommandResponse?
+    let goalEnd: String?
 }
 
 enum APIToolCallState: String, Codable, Hashable, Sendable, CaseIterable {
@@ -900,6 +908,12 @@ struct APIConsoleTurnReceiptResponse: Codable, Hashable, Sendable {
     let isFresh: Bool?
 }
 
+struct APIInputCommandResponse: Codable, Hashable, Sendable {
+    let name: String
+    let ran: Bool
+    let turnStarted: Bool?
+}
+
 struct APISessionInputAttachmentSummary: Codable, Hashable, Sendable {
     let filename: String
     let mimeType: String
@@ -937,4 +951,5 @@ struct APISessionInputResponse: Codable, Hashable, Sendable {
     let turn: APIConsoleTurnReceiptResponse?
     let intent: String
     let queued: [APIQueuedInputSummary]?
+    let command: APIInputCommandResponse?
 }

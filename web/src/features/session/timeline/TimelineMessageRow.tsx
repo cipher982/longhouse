@@ -13,12 +13,17 @@ import {
   summarizeApiError,
   withoutImageTokenLines,
 } from "@/shared/session/model";
+import {
+  describeCommandReceipt,
+  stripGoalEndMarkers,
+} from "@/shared/session/slashCommands";
 import { MarkdownBody } from "../MarkdownBody";
 import { PlainTextBody } from "../PlainTextBody";
 import { OUTBOX_STATE_LABEL, type OutboxEntry } from "../OutboxRow";
+import { localSendCommandReply } from "../chat/sendCommandReplies";
 import { localSendPreviews } from "../chat/sendPreviews";
 import { AttachedImages, MediaStrip, mediaRefsForEvents, SendAttachments } from "./TimelineMedia";
-import { TurnEndRow } from "./TimelineStructuralRows";
+import { GoalEndRow, TurnEndRow, type GoalEndSummary } from "./TimelineStructuralRows";
 
 /**
  * A transcript message. A user's send in flight renders through this same
@@ -33,6 +38,7 @@ export const MessageRow = memo(function MessageRow({
   send = null,
   viaLonghouse = false,
   apiErrorRecovered = false,
+  goalEndSummary = null,
 }: {
   event: Extract<TimelineItem, { kind: "message" }>["event"];
   renderMedia: boolean;
@@ -42,6 +48,7 @@ export const MessageRow = memo(function MessageRow({
   /** The row echoes a Longhouse send the server did not stamp with its origin. */
   viaLonghouse?: boolean;
   apiErrorRecovered?: boolean;
+  goalEndSummary?: GoalEndSummary | null;
 }) {
   const isUser = event.role === "user";
   const imageCount = (isUser && event.input_origin?.attachment_count) || 0;
@@ -72,12 +79,53 @@ export const MessageRow = memo(function MessageRow({
   const isLong = short !== preview;
   const [expanded, setExpanded] = useState(false);
   useHeartbeat(send?.state === "sending");
-  const visible = expanded ? preview : short;
+  const rawVisible = expanded ? preview : short;
+  const visible = isAssistant && event.item?.goal_end ? stripGoalEndMarkers(rawVisible) : rawVisible;
+
+  const commandReceipt = isUser
+    ? describeCommandReceipt({
+        text: visible,
+        provider,
+        itemCommand: event.item?.command ?? null,
+        sendState: send?.state ?? null,
+        sendDetail: send?.detail ?? null,
+        sendCommandReply:
+          send?.commandReply ?? localSendCommandReply(event.input_origin?.client_request_id),
+        isLonghouseAuthored,
+        timestamp: shownAt,
+      })
+    : null;
 
   const Body = isAssistant ? MarkdownBody : PlainTextBody;
   const resolvedPhase = messagePhase(event) ?? undefined;
   const isCommentary = resolvedPhase === "commentary";
   const inlineApiError = event.api_error ? summarizeApiError(event.api_error, null) : null;
+
+  const renderMessageContent = () => {
+    if (commandReceipt) {
+      const chipTone =
+        commandReceipt.tone === "warn"
+          ? " tl-cmd-chip--warn"
+          : commandReceipt.tone === "bad"
+            ? " tl-cmd-chip--bad"
+            : "";
+      return (
+        <div className="tl-msg__cmd-body">
+          <span
+            className={`tl-cmd-chip${chipTone}`}
+            data-testid="session-command-chip"
+            data-command-name={commandReceipt.name}
+          >
+            {commandReceipt.token}
+          </span>
+          {commandReceipt.bodyAfterToken ? (
+            <PlainTextBody content={commandReceipt.bodyAfterToken} />
+          ) : null}
+        </div>
+      );
+    }
+    return <Body content={visible} />;
+  };
 
   return (
     <div
@@ -134,10 +182,10 @@ export const MessageRow = memo(function MessageRow({
         ) : null}
         {isLong && !expanded ? (
           <div className="tl-msg__preview">
-            <Body content={visible} />
+            {renderMessageContent()}
           </div>
         ) : (
-          <Body content={visible} />
+          renderMessageContent()
         )}
         {isUser && !hasMediaCopy && (attachmentUrls.length > 0 || imageCount > 0) ? (
           <AttachedImages urls={attachmentUrls} count={Math.max(imageCount, attachmentUrls.length)} />
@@ -162,7 +210,7 @@ export const MessageRow = memo(function MessageRow({
       </div>
       {isUser ? (
         <div className="tl-msg__meta" {...{ elementtiming: "longhouse-session-timeline-row" }}>
-          {send ? (
+          {send && !commandReceipt?.label ? (
             <span className="tl-msg__outbox-status" role="status">
               {OUTBOX_STATE_LABEL[send.state]}
               {send.detail ? (
@@ -182,7 +230,33 @@ export const MessageRow = memo(function MessageRow({
             </button>
           ))}
           <RelativeTime iso={shownAt} className="tl-msg__ago" testId="session-ask-time" />
-          {isLonghouseAuthored ? (
+          {commandReceipt?.label ? (
+            <span
+              className={`tl-cmd-receipt tl-cmd-receipt--${commandReceipt.tone}${commandReceipt.popover ? " tl-cmd-receipt--has-tip" : ""}`}
+              data-testid={isLonghouseAuthored ? "session-input-origin-longhouse" : "session-command-receipt"}
+              data-command-receipt={commandReceipt.tone}
+              tabIndex={commandReceipt.popover ? 0 : undefined}
+              aria-label={commandReceipt.label}
+            >
+              {commandReceipt.spinner ? (
+                <span className="tl-cmd-receipt__spin" aria-hidden="true" />
+              ) : commandReceipt.dot ? (
+                <span className="tl-cmd-receipt__dot" aria-hidden="true" />
+              ) : null}
+              <span className="tl-cmd-receipt__label">{commandReceipt.label}</span>
+              {commandReceipt.popover ? (
+                <span className="tl-cmd-tip" role="tooltip" data-testid="session-command-tooltip">
+                  <strong className="tl-cmd-tip__title">{commandReceipt.popover.title}</strong>
+                  {commandReceipt.popover.description ? (
+                    <span className="tl-cmd-tip__desc">
+                      &ldquo;{commandReceipt.popover.description}&rdquo;
+                    </span>
+                  ) : null}
+                  <span className="tl-cmd-tip__src">{commandReceipt.popover.source}</span>
+                </span>
+              ) : null}
+            </span>
+          ) : isLonghouseAuthored ? (
             <span className="tl-msg__origin" aria-label="Sent via Longhouse" data-testid="session-input-origin-longhouse">
               via Longhouse
             </span>
@@ -201,6 +275,7 @@ export const MessageRow = memo(function MessageRow({
           <span className="tl-api-error__title">{inlineApiError.title}</span>
         </div>
       ) : null}
+      <GoalEndRow goalEnd={event.item?.goal_end} summary={goalEndSummary} />
       <TurnEndRow turnEnd={event.turn_end} />
     </div>
   );

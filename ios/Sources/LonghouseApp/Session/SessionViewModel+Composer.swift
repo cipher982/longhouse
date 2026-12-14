@@ -502,6 +502,10 @@ extension SessionViewModel {
                 )
             }
             incrementSendCounter()
+            if let command = response.command,
+               let index = submittedInputs.firstIndex(where: { $0.clientRequestId == pending.clientRequestId }) {
+                submittedInputs[index].commandReply = command
+            }
             let turnState = response.turn?.state.lowercased()
             lastSendOutcome = {
                 guard response.disposition == .accepted else { return nil }

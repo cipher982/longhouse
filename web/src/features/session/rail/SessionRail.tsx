@@ -48,6 +48,8 @@ import { useMarkSessionDone } from "@/features/timeline/useMarkSessionDone";
 import { useTimelineSessionStream } from "@/features/timeline/useTimelineSessionStream";
 import { useTimelinePaintCommit } from "@/features/timeline/timelinePaintBeacon";
 import { getProjectLabel, getSessionCardText } from "@/shared/session/sessionLabels";
+import { formatGoalDuration } from "@/shared/session/slashCommands";
+import { goalElapsedSeconds } from "../SessionGoalStrip";
 import {
   SessionRailContext,
   type RailActiveSession,
@@ -190,6 +192,21 @@ export function rowFromCard(
   const primary = session.session_state.presentation.primary;
   const failed = sessionHasFailedRun(session);
   const needsUser = needsSessionAttention(session);
+  const activeGoal = session.goal?.objective?.trim() ? session.goal : null;
+  const baseDetail = needsUser
+    ? pendingInteractionLabel(session.session_state)
+    : delegatedWorkLabel(session.session_state, nowMs) ??
+      (status.lampState === "working" ? workingStatusLabel(session.session_state) : undefined);
+  const goalElapsed = activeGoal ? goalElapsedSeconds(activeGoal, nowMs) : null;
+  const goalDetail = activeGoal
+    ? [
+        "◉ Goal",
+        baseDetail || (status.lampState === "working" ? "Working" : null),
+        goalElapsed && goalElapsed > 0 ? formatGoalDuration(goalElapsed) : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : undefined;
   return {
     id: session.id,
     title: getSessionCardText(session, { titleMaxChars: 96 }).title,
@@ -206,10 +223,8 @@ export function rowFromCard(
     canDone: canMarkSessionDone(card),
     lastResultAt: session.session_state.last_result_at ?? null,
     hearth: hearthSnapshotFromSession(session, hearthModeForLamp(status.lampState), nowMs),
-    detail: needsUser
-      ? pendingInteractionLabel(session.session_state)
-      : delegatedWorkLabel(session.session_state, nowMs) ??
-        (status.lampState === "working" ? workingStatusLabel(session.session_state) : undefined),
+    goal: activeGoal,
+    detail: needsUser ? baseDetail : goalDetail ?? baseDetail,
   };
 }
 
@@ -450,7 +465,17 @@ function SessionRail({
                 )}
               </span>
               {detail ? (
-                <span className="session-rail__detail" data-state={row.hearth?.mode === "background" ? "background" : dotState} data-testid="session-rail-detail">
+                <span
+                  className="session-rail__detail"
+                  data-state={
+                    row.goal && !row.needsUser
+                      ? "goal"
+                      : row.hearth?.mode === "background"
+                        ? "background"
+                        : dotState
+                  }
+                  data-testid="session-rail-detail"
+                >
                   {detail}
                 </span>
               ) : null}

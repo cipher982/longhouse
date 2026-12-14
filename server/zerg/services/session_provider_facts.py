@@ -393,10 +393,18 @@ def recap(facts: list[dict[str, Any]]) -> dict[str, Any] | None:
     return {"text": latest["payload"]["text"], "at": latest["at"].isoformat()}
 
 
-def goal(facts: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """The goal the provider is working toward now (OMP `/goal`), from its newest goal fact.
+# Goal statuses after which no goal is being worked: OMP leaves goal mode
+# (`cleared`), Codex and Antigravity record it `complete`, Antigravity
+# `cancelled` when the user asked to stop.
+GOAL_ENDED_STATUSES = frozenset({"cleared", "complete", "cancelled"})
 
-    A newer fact that leaves goal mode clears it; never synthesised.
+
+def goal(facts: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The goal the provider is working toward now (Codex, OMP or Antigravity `/goal`), from its newest goal fact.
+
+    A newer fact that leaves goal mode, or says the goal is complete or
+    cancelled, ends it: the transcript row that ended it says so instead.
+    Never synthesised.
     """
     latest = None
     for fact in facts:
@@ -409,7 +417,7 @@ def goal(facts: list[dict[str, Any]]) -> dict[str, Any] | None:
     payload = latest["payload"]
     objective = payload.get("objective")
     status = payload.get("status")
-    if not isinstance(objective, str) or not objective.strip() or not isinstance(status, str) or status == "cleared":
+    if not isinstance(objective, str) or not objective.strip() or not isinstance(status, str) or status in GOAL_ENDED_STATUSES:
         return None
     projected: dict[str, Any] = {"objective": objective, "status": status, "at": latest["at"].isoformat()}
     for key in ("tokens_used", "token_budget", "time_used_seconds"):

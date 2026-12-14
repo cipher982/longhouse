@@ -230,6 +230,8 @@ interface ComposerStatusLineProps {
   composerElapsedSeconds: number | null;
   composerLeadLabel: string | null;
   composerObservedClock: string | null;
+  goalTurnCount?: number | null;
+  onEndGoal?: (text: string) => Promise<void> | void;
 }
 
 export function ComposerStatusLine({
@@ -254,6 +256,8 @@ export function ComposerStatusLine({
   composerElapsedSeconds,
   composerLeadLabel,
   composerObservedClock,
+  goalTurnCount = null,
+  onEndGoal,
 }: ComposerStatusLineProps) {
   // The status strip above the composer: live state only, outside the
   // composer's border, because nothing in it edits the next message. One line
@@ -357,7 +361,14 @@ export function ComposerStatusLine({
           </div>
         </div>
       ) : null}
-      <SessionGoalStrip goal={session.goal} sessionId={session.id} />
+      <SessionGoalStrip
+        goal={session.goal}
+        sessionId={session.id}
+        provider={session.provider}
+        nowMs={activityNowMs}
+        turns={goalTurnCount}
+        onEndGoal={onEndGoal}
+      />
       <SessionChecklistStrip checklist={session.checklist} sessionId={session.id} />
       <BackgroundWorkLine
         provider={session.provider}

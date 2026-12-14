@@ -406,8 +406,7 @@ button.status-strip-line:hover .status-strip-line__action {
   margin-left: 92px;
 }
 
-.session-status-strip .session-plan__steps,
-.session-status-strip .session-goal__objective {
+.session-status-strip .session-plan__steps {
   margin-left: 92px;
 }
 
@@ -429,8 +428,7 @@ button.status-strip-line:hover .status-strip-line__action {
   }
 
   .session-status-strip .session-plan__track,
-  .session-status-strip .session-plan__steps,
-  .session-status-strip .session-goal__objective {
+  .session-status-strip .session-plan__steps {
     margin-left: 0;
   }
 }

@@ -8,6 +8,7 @@ import OSLog
 /// runtime controls, and composer native.
 struct WebTranscriptView: UIViewRepresentable {
     let serverURL: String
+    let provider: String?
     let items: [SessionProjectionItem]
     /// Workers this session spawned, attached to the tool rows that spawned them.
     let subagents: [SessionSubagent]
@@ -56,6 +57,7 @@ struct WebTranscriptView: UIViewRepresentable {
 
     init(
         serverURL: String,
+        provider: String? = nil,
         items: [SessionProjectionItem],
         subagents: [SessionSubagent] = [],
         submittedInputs: [SubmittedInput],
@@ -81,6 +83,7 @@ struct WebTranscriptView: UIViewRepresentable {
         onFrameRendered: ((WebTranscriptRenderReceipt) -> Void)? = nil
     ) {
         self.serverURL = serverURL
+        self.provider = provider
         self.items = items
         self.subagents = subagents
         self.onRefresh = onRefresh
@@ -206,6 +209,7 @@ struct WebTranscriptView: UIViewRepresentable {
         context.coordinator.followBottom(revision: followRevision)
         let preparationInput = WebTranscriptPayloadInput(
             serverURL: serverURL,
+            provider: provider,
             projectionItems: items,
             subagents: subagents,
             submittedInputs: submittedInputs,

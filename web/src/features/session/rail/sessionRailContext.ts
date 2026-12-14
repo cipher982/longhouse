@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect } from "react";
+import type { SessionGoal } from "@/shared/api/agents";
 import type { StatusLampState } from "@/shared/instruments/StatusLamp";
 import type { HearthSnapshot } from "@/shared/instruments/hearth/signals";
 
@@ -18,6 +19,8 @@ export interface RailActiveSession {
   failed?: boolean;
   /** The server's tier for the session (`working_set` "open", not closed). */
   open?: boolean;
+  /** Active provider goal, if any. */
+  goal?: SessionGoal | null;
 }
 
 /** One rail row: the session, its Timeline tier, and the Timeline's lamp. */

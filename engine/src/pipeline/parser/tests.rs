@@ -6027,3 +6027,90 @@ fn ordinary_codex_append_reads_only_new_bytes_in_both_parsers() {
         assert_eq!(result.events.len(), 1);
     }
 }
+
+#[test]
+fn test_antigravity_slash_command_and_goal_lifecycle() {
+    use crate::pipeline::items::GoalEnd;
+    let dir = tempfile::tempdir().unwrap();
+    let conversation_id = "99999999-9999-4999-8999-999999999999";
+    let goal_input = "<USER_REQUEST>\n/goal convert the codebase to Rust\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-14T10:52:10-05:00.\n\nThe user has mentioned some items in the form @[ITEM]. Here is extra information about the items that were mentioned by the user, in the order that they appear:\n\n/goal is a [Slash Command]:\nThe user has marked this task with /goal, indicating that this task is intended to run for a long time without user input. Once complete, include <!-- GOAL_COMPLETE --> in your response.\n</ADDITIONAL_METADATA>";
+    let swarm_input = "<USER_REQUEST>\n/swarm\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-11-23T16:41:15-05:00.\n\n/swarm is a [Slash Command]:\n<SKILL>The user requested you read and use the \"swarm\" skill.</SKILL>\n</ADDITIONAL_METADATA>";
+    let plain_slash = "<USER_REQUEST>\n/tmp/x is broken\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-14T10:52:10-05:00.\n</ADDITIONAL_METADATA>";
+    let lines = [
+        json!({"step_index": 1, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+               "created_at": "2026-12-14T15:52:10Z", "content": goal_input}).to_string(),
+        json!({"step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+               "created_at": "2026-12-14T15:52:20Z",
+               "content": "Plan: emit `<!-- GOAL_COMPLETE -->` only when done.",
+               "tool_calls": [{"name": "view_file", "args": {"Path": "a"}}]}).to_string(),
+        json!({"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+               "created_at": "2026-12-14T17:00:00Z",
+               "content": "All crates converted.\n\n<!-- GOAL_COMPLETE -->"}).to_string(),
+        json!({"step_index": 4, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+               "created_at": "2026-12-14T17:01:00Z", "content": swarm_input}).to_string(),
+        json!({"step_index": 5, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+               "created_at": "2026-12-14T17:02:00Z", "content": plain_slash}).to_string(),
+        json!({"step_index": 6, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+               "created_at": "2026-12-14T17:03:00Z",
+               "content": "<USER_REQUEST>\n/gaol convert the rest to Rust\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-14T12:03:00-05:00.\n</ADDITIONAL_METADATA>"}).to_string(),
+    ];
+    let path = write_antigravity_transcript(dir.path(), conversation_id, &lines);
+    let result = parse_session_file(&path, 0).unwrap();
+
+    let users: Vec<_> = result
+        .events
+        .iter()
+        .filter(|e| e.role == Role::User)
+        .collect();
+    assert_eq!(users.len(), 4);
+    assert_eq!(
+        users[0].content_text.as_deref(),
+        Some("/goal convert the codebase to Rust")
+    );
+    let goal = users[0].item.command.as_ref().expect("goal command");
+    assert_eq!(goal.name, "goal");
+    assert!(goal.recognized);
+    assert!(goal
+        .description
+        .as_deref()
+        .unwrap()
+        .starts_with("The user has marked this task with /goal"));
+    let swarm = users[1].item.command.as_ref().expect("swarm command");
+    assert_eq!(swarm.name, "swarm");
+    assert!(swarm.recognized);
+    assert_eq!(
+        swarm.description.as_deref(),
+        Some("The user requested you read and use the \"swarm\" skill.")
+    );
+    assert!(users[2].item.command.is_none(), "a path is not a command");
+    assert!(
+        users[3].item.command.is_none(),
+        "a missing metadata block does not claim a negative (e.g. /compact has none)"
+    );
+
+    let replies: Vec<_> = result
+        .events
+        .iter()
+        .filter(|e| e.role == Role::Assistant && e.tool_name.is_none())
+        .collect();
+    assert_eq!(replies.len(), 2);
+    assert_eq!(
+        replies[0].item.goal_end, None,
+        "a quoted marker ends nothing"
+    );
+    assert_eq!(replies[1].item.goal_end, Some(GoalEnd::Complete));
+
+    let goals: Vec<_> = result
+        .provider_facts
+        .iter()
+        .filter(|fact| fact.kind == "session.goal")
+        .collect();
+    assert_eq!(goals.len(), 2);
+    assert_eq!(goals[0].payload["status"], "active");
+    assert_eq!(
+        goals[0].payload["objective"],
+        "convert the codebase to Rust"
+    );
+    assert_eq!(goals[1].payload["status"], "complete");
+    assert!(goals[1].payload.get("objective").is_none());
+}

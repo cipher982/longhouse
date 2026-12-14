@@ -78,6 +78,10 @@ struct SessionRuntimeDock: View {
     /// dock's clock counts from here (the turn), matching web; without it the
     /// clock falls back to when the current state began.
     var turnStartedAt: Date? = nil
+    /// Assistant turns counted since `detail.goal?.at` began.
+    var goalTurnCount: Int? = nil
+    /// Sends the per-provider end-goal message/command when the user taps "End goal".
+    var onEndGoal: ((String) async -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -569,6 +573,15 @@ struct SessionRuntimeDock: View {
                 .accessibilityLabel(summary)
                 .accessibilityHint("Show named background work")
                 .accessibilityIdentifier("session-runtime-background-summary")
+            }
+            if detail.goal?.trimmedObjective != nil {
+                SessionGoalDockView(
+                    goal: detail.goal,
+                    sessionId: detail.id,
+                    provider: detail.provider,
+                    turns: goalTurnCount,
+                    onEndGoal: onEndGoal
+                )
             }
             if detail.checklist?.isVisibleInDock == true {
                 SessionChecklistDockView(checklist: detail.checklist, sessionId: detail.id, isWorking: state == .working)

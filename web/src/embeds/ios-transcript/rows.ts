@@ -57,30 +57,59 @@ export function message(item: TranscriptItem, index: number, recovered = false):
       : n > 0
         ? `<div class="attached-chip" data-testid="session-attached-images">${n === 1 ? "1 image attached" : `${n} images attached`}</div>`
         : "";
-    const origin =
-      item.origin === "longhouse"
+    const cmd = item.command;
+    const chipClass =
+      cmd?.tone === "warn" ? "cmd-chip warn" : cmd?.tone === "bad" ? "cmd-chip bad" : "cmd-chip";
+    const bubbleContent = cmd
+      ? `<span class="${chipClass}" data-testid="session-command-chip">${escapeHtml(cmd.token)}</span>${cmd.bodyAfterToken ? escapeHtml(cmd.bodyAfterToken) : ""}`
+      : body;
+    const receiptHtml = (() => {
+      if (cmd?.label) {
+        const mark = cmd.spinner
+          ? '<span class="cmd-spin" aria-hidden="true"></span>'
+          : cmd.dot
+            ? '<span class="cmd-dot" aria-hidden="true"></span>'
+            : "";
+        const line = `${mark}<span>${escapeHtml(cmd.label)}</span>`;
+        const idAttr = item.origin === "longhouse" ? ' id="session-chat-input-origin-longhouse"' : "";
+        if (cmd.popoverSource) {
+          const title = cmd.popoverTitle ? `<div class="cmd-tip-title">${escapeHtml(cmd.popoverTitle)}</div>` : "";
+          const desc = cmd.popoverDescription
+            ? `<div class="cmd-tip-desc">&ldquo;${escapeHtml(cmd.popoverDescription)}&rdquo;</div>`
+            : "";
+          const src = `<div class="cmd-tip-src">${escapeHtml(cmd.popoverSource)}</div>`;
+          return `<details${idAttr} class="cmd-receipt-details ${escapeHtml(cmd.tone)}" data-testid="session-command-receipt" data-open-key="cmd:${escapeHtml(item.id)}"><summary class="cmd-receipt ${escapeHtml(cmd.tone)}">${line}</summary><div class="cmd-tip">${title}${desc}${src}</div></details>`;
+        }
+        return `<div${idAttr} class="cmd-receipt ${escapeHtml(cmd.tone)}" data-testid="session-command-receipt">${line}</div>`;
+      }
+      return item.origin === "longhouse"
         ? '<div id="session-chat-input-origin-longhouse" class="origin" aria-label="Sent via Longhouse">Longhouse</div>'
         : "";
+    })();
     return `
           <div class="row message user">
             <div>
-              ${item.body ? `<div class="bubble">${body}</div>` : ""}
+              ${item.body ? `<div class="bubble">${bubbleContent}</div>` : ""}
               ${attached}
               ${media}
               ${expand}
-              ${origin}
+              ${receiptHtml}
             </div>
           </div>
         `;
   }
   const commentaryClass = item.phase === "commentary" ? " commentary" : "";
   const errorNotice = item.apiError ? renderApiErrorBlock(item.apiError, item.body, recovered) : "";
+  const goalEndHtml = item.goalEnd
+    ? `<div class="goal-end ${escapeHtml(item.goalEnd.outcome)}" data-testid="session-goal-end"><span class="goal-end-rule"></span><span class="goal-end-glyph">${item.goalEnd.outcome === "complete" ? "◉" : "◌"}</span><span class="goal-end-text">${escapeHtml(item.goalEnd.text)}</span><span class="goal-end-rule"></span></div>`
+    : "";
   return `
         <article class="row message assistant${commentaryClass}" data-message-index="${index}">
           <div class="message-content">${body}</div>
           ${media}
           ${expand}
           ${errorNotice}
+          ${goalEndHtml}
         </article>
       `;
 }
@@ -123,12 +152,17 @@ export function submitted(item: TranscriptItem): string {
             ? [button("edit", "Edit"), button("discard", "Discard")]
           : [];
   const actions = buttons.length > 0 ? `<div class="submitted-actions">${buttons.join("")}</div>` : "";
+  const cmd = item.command;
+  const submittedBubble = cmd
+    ? `<span class="cmd-chip${cmd.tone === "warn" ? " warn" : cmd.tone === "bad" ? " bad" : ""}" data-testid="session-command-chip">${escapeHtml(cmd.token)}</span>${cmd.bodyAfterToken ? escapeHtml(cmd.bodyAfterToken) : ""}`
+    : escapeHtml(item.body || "");
+  const submittedStatusTone = cmd ? ` cmd-receipt ${escapeHtml(cmd.tone)}` : "";
   return `
         <div class="row message user submitted ${escapeHtml(item.status || "")}">
           <div>
-            <div class="bubble">${escapeHtml(item.body || "")}</div>
+            <div class="bubble">${submittedBubble}</div>
             ${attachments}
-            <div class="submitted-status">${escapeHtml(item.subtitle || "")}</div>
+            <div class="submitted-status${submittedStatusTone}">${escapeHtml(cmd?.label || item.subtitle || "")}</div>
             ${actions}
           </div>
         </div>

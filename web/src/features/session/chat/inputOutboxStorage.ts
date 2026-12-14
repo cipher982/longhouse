@@ -1,4 +1,4 @@
-import type { ConsoleTurnReceipt, SessionInputIntent } from "@/shared/api/index";
+import type { ConsoleTurnReceipt, InputCommandResponse, SessionInputIntent } from "@/shared/api/index";
 import { isTransientCatalogCode } from "@/shared/api/catalogRetry";
 import type { TimelineItem } from "@/shared/session/model";
 
@@ -35,6 +35,8 @@ export interface PendingManagedLocalInput {
   detail?: string | null;
   /** When this page's last request for it ended (client clock, ms). */
   attemptEndedAt?: number;
+  /** Immediate provider reply when this send was a slash command. */
+  commandReply?: InputCommandResponse | null;
 }
 
 export type ManagedSendResult =

@@ -89,6 +89,13 @@
   min-width: 0;
 }
 
+.session-workspace-header__title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .session-workspace-header__name {
   font-family: var(--font-family-serif);
   font-size: 23px;
@@ -98,6 +105,23 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.session-header-goal-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  border: 1px solid rgba(233, 185, 73, 0.35);
+  border-radius: 999px;
+  background: rgba(233, 185, 73, 0.12);
+  color: #E9B949;
+  font-family: var(--font-family-base);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .session-workspace-header__actions {
@@ -1818,9 +1842,183 @@ button.timeline-pane__status-chip:hover {
   cursor: default;
 }
 .tl-msg__meta > .tl-msg__ago:not(:first-child)::before,
-.tl-msg__meta > .tl-msg__origin:not(:first-child)::before {
+.tl-msg__meta > .tl-msg__origin:not(:first-child)::before,
+.tl-msg__meta > .tl-cmd-receipt:not(:first-child)::before {
   content: "·";
   margin-right: var(--space-2);
+  color: var(--color-text-muted);
+}
+
+/* Slash-command chip in user bubbles + receipt states + hover popover */
+.tl-msg__cmd-body {
+  display: block;
+}
+
+.tl-msg__cmd-body > .tl-msg__plain,
+.tl-msg__cmd-body > p {
+  display: inline;
+}
+
+.tl-cmd-chip {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 6px;
+  border: 1px solid rgba(233, 185, 73, 0.38);
+  border-radius: 6px;
+  background: rgba(233, 185, 73, 0.14);
+  color: #E9B949;
+  font-family: var(--font-family-mono, monospace);
+  font-size: 0.85em;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+  vertical-align: baseline;
+}
+
+.tl-cmd-chip--warn {
+  border-color: rgba(245, 163, 59, 0.4);
+  background: rgba(245, 163, 59, 0.14);
+  color: #FFC37A;
+}
+
+.tl-cmd-chip--bad {
+  border-color: rgba(240, 96, 90, 0.4);
+  background: rgba(240, 96, 90, 0.14);
+  color: #FF9B95;
+}
+
+.tl-cmd-receipt {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.tl-cmd-receipt--has-tip {
+  cursor: help;
+}
+
+.tl-cmd-receipt--ok {
+  color: #B9C48A;
+}
+
+.tl-cmd-receipt--wait {
+  color: var(--color-text-muted);
+}
+
+.tl-cmd-receipt--warn {
+  color: #FFC37A;
+}
+
+.tl-cmd-receipt--bad {
+  color: #FF9B95;
+}
+
+.tl-cmd-receipt__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #8D96A8;
+}
+
+.tl-cmd-receipt__spin {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  transition: opacity 0.4s ease;
+}
+
+:root[data-pulse="dim"] .tl-cmd-receipt__spin {
+  opacity: 0.35;
+}
+
+.tl-cmd-tip {
+  display: none;
+  flex-direction: column;
+  gap: 4px;
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  width: min(340px, 82vw);
+  padding: 10px 12px;
+  border: 1px solid var(--color-border-primary, #463629);
+  border-radius: 10px;
+  background: var(--color-surface-elevated, #241B16);
+  color: var(--color-text-secondary, #C4B096);
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: left;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
+  z-index: 30;
+  pointer-events: none;
+}
+
+.tl-cmd-receipt--has-tip:hover .tl-cmd-tip,
+.tl-cmd-receipt--has-tip:focus-visible .tl-cmd-tip,
+.tl-msg--user:has(.tl-cmd-chip:hover) .tl-cmd-tip {
+  display: flex;
+}
+
+.tl-cmd-tip__title {
+  color: var(--color-text-primary, #F6EBD6);
+  font-weight: 600;
+}
+
+.tl-cmd-tip__desc {
+  color: var(--color-text-secondary, #C4B096);
+  white-space: normal;
+}
+
+.tl-cmd-tip__src {
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--color-text-muted, #8A7862);
+  font-size: 11px;
+}
+
+/* Goal end divider in transcript */
+.tl-goal-end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  max-width: var(--tl-tool-max);
+  margin-inline: auto;
+  font-family: var(--font-family-base);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+}
+
+.tl-goal-end--complete .tl-goal-end__glyph {
+  color: #B9C48A;
+}
+
+.tl-goal-end--cancelled {
+  color: var(--color-text-muted);
+}
+
+.tl-goal-end__glyph {
+  flex: none;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.tl-goal-end__text {
+  white-space: nowrap;
+}
+
+.tl-goal-end__rule {
+  flex: 1;
+  height: 1px;
+  min-width: 24px;
+  background: var(--color-border-subtle, rgba(255, 255, 255, 0.09));
 }
 .lh-reltime {
   white-space: nowrap;

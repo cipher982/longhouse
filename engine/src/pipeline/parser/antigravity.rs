@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::content::{
     bounded_text, build_checklist_fact_payload, emit_checklist_fact, extract_checklist_from_array,
-    parse_timestamp, push_bounded_provider_fact, turn_end_event,
+    parse_timestamp, push_bounded_provider_fact, turn_end_event, MAX_GOAL_OBJECTIVE_CHARS,
 };
 use super::io::trim_bytes;
 use super::raw::RawLine;
@@ -19,7 +19,9 @@ use super::{
     carried_clock, observed_clock, ParseResult, ParsedEvent, ParsedMediaObject, ParsedProviderFact,
     Role,
 };
-use crate::pipeline::items::{EndReason, ItemFacts, Phase, PhaseSource, ToolOutcome, Visibility};
+use crate::pipeline::items::{
+    CommandFacts, EndReason, GoalEnd, ItemFacts, Phase, PhaseSource, ToolOutcome, Visibility,
+};
 use crate::pipeline::source::{SourceBytes, Witness};
 
 /// An Antigravity conversation its parent recorded spawning is a worker: it
@@ -304,6 +306,75 @@ fn antigravity_uuid(
         }
         (None, _) => format!("antigravity-offset-{line_offset}-{suffix}"),
     }
+}
+
+/// The slash command Antigravity says it ran for a user row, if any.
+///
+/// When agy recognizes a prompt-carrying command it lists it beside the text,
+/// in `<ADDITIONAL_METADATA>`: `/goal is a [Slash Command]:` followed by its
+/// description. Built-in commands like `/compact` appear in `<USER_REQUEST>`
+/// without that block, so a missing block proves nothing and returns `None`.
+pub(super) fn antigravity_user_command(content: &str, text: &str) -> Option<CommandFacts> {
+    let parsed = longhouse_core::slash_input::command(text)?;
+    let typed = parsed.name.as_str();
+    let end_request = content.rfind("</USER_REQUEST>")?;
+    let trailer = &content[end_request..];
+    let meta_open = trailer.find("<ADDITIONAL_METADATA>")? + "<ADDITIONAL_METADATA>".len();
+    let metadata = &trailer[meta_open..];
+    let metadata = &metadata[..metadata.find("</ADDITIONAL_METADATA>")?];
+    let header = format!("/{typed} is a [Slash Command]:");
+    let mut lines = metadata.lines().map(str::trim);
+    lines.by_ref().find(|line| *line == header)?;
+    let mut description = Vec::new();
+    for line in lines {
+        if line.is_empty() || line.contains(" is a [") {
+            break;
+        }
+        description.push(line);
+    }
+    let description = strip_angle_tags(&description.join(" "));
+    let description = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(CommandFacts {
+        name: typed.to_string(),
+        description: (!description.is_empty()).then(|| bounded_text(&description, 500)),
+        recognized: true,
+    })
+}
+
+/// `<SKILL>text</SKILL>` -> `text`: agy wraps some descriptions in a tag.
+fn strip_angle_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('<') {
+        let Some(close) = rest[open..].find('>') else {
+            break;
+        };
+        let tag = &rest[open + 1..open + close];
+        out.push_str(&rest[..open]);
+        if !tag
+            .trim_start_matches('/')
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            || tag.is_empty()
+        {
+            out.push_str(&rest[open..=open + close]);
+        }
+        rest = &rest[open + close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A reply that ends an Antigravity `/goal`: the model writes
+/// `<!-- GOAL_COMPLETE -->` (or `<!-- GOAL_CANCELLED -->`) on a line of its
+/// own. The marker quoted inside other text (a plan that explains it) is not
+/// an end.
+pub(super) fn antigravity_goal_end(text: &str) -> Option<GoalEnd> {
+    text.lines().find_map(|line| match line.trim() {
+        "<!-- GOAL_COMPLETE -->" => Some(GoalEnd::Complete),
+        "<!-- GOAL_CANCELLED -->" => Some(GoalEnd::Cancelled),
+        _ => None,
+    })
 }
 
 pub(super) fn antigravity_user_text(content: &str) -> String {
@@ -1028,8 +1099,31 @@ fn extract_antigravity_record(
         if let Some(content) = obj.content.as_ref().and_then(Value::as_str) {
             let text = antigravity_user_text(content);
             if !text.is_empty() {
+                let command = antigravity_user_command(content, &text);
+                if let Some(command) = command
+                    .as_ref()
+                    .filter(|command| command.recognized && command.name == "goal")
+                {
+                    let objective = text.trim_start()[1 + command.name.len()..].trim();
+                    if !objective.is_empty() {
+                        push_bounded_provider_fact(
+                            facts,
+                            "session.goal",
+                            timestamp,
+                            line_offset,
+                            json!({
+                                "provider": "antigravity",
+                                "objective": bounded_text(objective, MAX_GOAL_OBJECTIVE_CHARS),
+                                "status": "active",
+                            }),
+                        );
+                    }
+                }
                 events.push(ParsedEvent {
-                    item: Default::default(),
+                    item: ItemFacts {
+                        command,
+                        ..Default::default()
+                    },
                     uuid: antigravity_uuid(obj, line_offset, step, "user"),
                     parent_uuid: None,
                     session_id: session_id.to_string(),
@@ -1198,7 +1292,7 @@ fn extract_antigravity_record(
             .map(str::trim)
             .filter(|text| !text.is_empty())
         {
-            let item = if event_type == "PLANNER_RESPONSE" {
+            let mut item = if event_type == "PLANNER_RESPONSE" {
                 let calls_tools = obj
                     .tool_calls
                     .as_ref()
@@ -1214,6 +1308,24 @@ fn extract_antigravity_record(
             } else {
                 ItemFacts::default()
             };
+            if event_type == "PLANNER_RESPONSE" {
+                if let Some(end) = antigravity_goal_end(text) {
+                    item.goal_end = Some(end);
+                    push_bounded_provider_fact(
+                        facts,
+                        "session.goal",
+                        timestamp,
+                        line_offset,
+                        json!({
+                            "provider": "antigravity",
+                            "status": match end {
+                                GoalEnd::Complete => "complete",
+                                GoalEnd::Cancelled => "cancelled",
+                            },
+                        }),
+                    );
+                }
+            }
             events.push(ParsedEvent {
                 item,
                 parent_uuid: None,

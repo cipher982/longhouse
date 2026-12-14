@@ -64,6 +64,12 @@ export interface QueuedInputSummary {
   turn?: ConsoleTurnReceipt | null;
 }
 
+export interface InputCommandResponse {
+  name: string;
+  ran: boolean;
+  turn_started?: boolean | null;
+}
+
 export interface SessionInputResponse {
   disposition: InputDisposition;
   outcome: SessionInputOutcome;
@@ -73,6 +79,7 @@ export interface SessionInputResponse {
   intent: SessionInputIntent;
   turn?: ConsoleTurnReceipt | null;
   queued: QueuedInputSummary[];
+  command?: InputCommandResponse | null;
 }
 
 export interface SessionInterruptResponse {

@@ -10,6 +10,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -28,6 +29,8 @@ import type {
   TimelineItem,
 } from "@/shared/session/model";
 import { AgentHandoffDialog } from "./AgentHandoffDialog";
+import { parseUTC } from "@/shared/lib/dateUtils";
+import { evaluateComposerSlash } from "@/shared/session/slashCommands";
 import { sessionModelUnavailable } from "@/shared/session/sessionRuntime";
 import { getProviderLabel } from "@/shared/lib/providers";
 import { useMediaQuery } from "@/shared/hooks/useMediaQuery";
@@ -894,6 +897,40 @@ export function SessionChat({
 
   const backgroundStopAll =
     canInterruptTurn && !isStalled && parkedBackgroundWork ? () => void handleInterrupt() : undefined;
+
+  const goalTurnCount = useMemo(() => {
+    const goalAt = session.goal?.at;
+    if (!goalAt || !timelineItems?.length) return null;
+    const goalStartMs = parseUTC(goalAt).getTime();
+    if (!Number.isFinite(goalStartMs)) return null;
+    let count = 0;
+    for (const item of timelineItems) {
+      if (item.kind !== "message" || item.event.role !== "assistant") continue;
+      const ts = parseUTC(item.event.timestamp).getTime();
+      if (Number.isFinite(ts) && ts >= goalStartMs) count += 1;
+    }
+    return count > 0 ? count : null;
+  }, [session.goal?.at, timelineItems]);
+
+  const handleEndGoal = useCallback(
+    async (text: string) => {
+      if (isComposerDisabled || isSendBlocked || isSubmitting) return;
+      await handleManagedLocalSend(text, primaryIntent);
+    },
+    [handleManagedLocalSend, isComposerDisabled, isSendBlocked, isSubmitting, primaryIntent],
+  );
+
+  const slashHint = useMemo(
+    () =>
+      evaluateComposerSlash({
+        provider: session.provider,
+        mode: session.session_state.mode,
+        text: draft,
+        attachmentCount: composerAttachments.attachments.length,
+      }),
+    [session.provider, session.session_state.mode, draft, composerAttachments.attachments.length],
+  );
+
   const composerStatusLine = (
     <ComposerStatusLine
       session={session}
@@ -917,6 +954,12 @@ export function SessionChat({
       composerElapsedSeconds={statusState.composerElapsedSeconds}
       composerLeadLabel={statusState.composerLeadLabel}
       composerObservedClock={statusState.composerObservedClock}
+      goalTurnCount={goalTurnCount}
+      onEndGoal={
+        !showComposerUnavailableState && !isComposerDisabled && !isSendBlocked
+          ? handleEndGoal
+          : undefined
+      }
     />
   );
 
@@ -1066,7 +1109,23 @@ export function SessionChat({
             >
               {hasComposerToolbar ? null : composerAttachButton}
               <div className="session-chat-composer-input">
-                <div className="session-chat-composer-line">
+                <div
+                  className={`session-chat-composer-line${slashHint ? " has-slash-highlight" : ""}`}
+                >
+                  {slashHint ? (
+                    <div className="session-chat-composer-highlight" aria-hidden="true">
+                      <span>{slashHint.leading}</span>
+                      <span
+                        className={`session-chat-composer-token${slashHint.refused ? " is-refused" : ""}`}
+                      >
+                        {slashHint.token}
+                      </span>
+                      <span>
+                        {draft.slice(slashHint.leading.length + slashHint.token.length)}
+                      </span>
+                      {draft.endsWith("\n") ? "\n" : null}
+                    </div>
+                  ) : null}
                   <textarea
                     ref={composerTextareaRef}
                     value={draft}
@@ -1078,6 +1137,22 @@ export function SessionChat({
                     rows={1}
                   />
                 </div>
+                {slashHint ? (
+                  <div
+                    className={`session-chat-slash-hint${slashHint.refused ? " session-chat-slash-hint--refused" : ""}`}
+                    data-testid="session-composer-slash-hint"
+                    data-slash-refused={slashHint.refused ? "true" : undefined}
+                    role={slashHint.refused ? "alert" : "status"}
+                  >
+                    <span className="session-chat-slash-hint__glyph" aria-hidden="true">
+                      {slashHint.refused ? "✕" : "↳"}
+                    </span>
+                    <span className="session-chat-slash-hint__text">
+                      {slashHint.message}
+                      {slashHint.escapeTip ? ` ${slashHint.escapeTip}` : ""}
+                    </span>
+                  </div>
+                ) : null}
               </div>
               {hasComposerToolbar ? (
                 <div

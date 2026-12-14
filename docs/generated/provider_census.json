@@ -891,6 +891,13 @@
       ]
     },
     {
+      "path": "ios/Sources/LonghouseApp/Session/Transcript/WebTranscriptPayloadBuilder.swift",
+      "providers": [
+        "antigravity",
+        "cursor"
+      ]
+    },
+    {
       "path": "ios/Sources/LonghouseWidget/LonghouseWidget.swift",
       "providers": [
         "antigravity",
@@ -911,6 +918,18 @@
     },
     {
       "path": "ios/Sources/Shared/Generated/ProviderBrands.generated.swift",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
+      ]
+    },
+    {
+      "path": "ios/Sources/Shared/Models/SessionGoal.swift",
       "providers": [
         "antigravity",
         "claude",
@@ -3472,6 +3491,13 @@
       ]
     },
     {
+      "path": "web/src/features/session/__tests__/SlashCommandAndGoalUI.test.tsx",
+      "providers": [
+        "antigravity",
+        "codex"
+      ]
+    },
+    {
       "path": "web/src/features/session/__tests__/useSessionWorkspace.test.tsx",
       "providers": [
         "claude",
@@ -3538,6 +3564,15 @@
       ]
     },
     {
+      "path": "web/src/shared/session/__tests__/slashCommands.test.ts",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor"
+      ]
+    },
+    {
       "path": "web/src/shared/session/model/__tests__/sessionWorkspace.test.ts",
       "providers": [
         "antigravity",
@@ -3572,6 +3607,13 @@
       "path": "web/src/shared/session/model/workStretch.test.ts",
       "providers": [
         "antigravity",
+        "omp"
+      ]
+    },
+    {
+      "path": "web/src/shared/session/slashCommands.ts",
+      "providers": [
+        "codex",
         "omp"
       ]
     },

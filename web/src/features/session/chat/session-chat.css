@@ -346,14 +346,75 @@
 }
 
 .session-chat-composer-line {
+  position: relative;
   display: flex;
   align-items: flex-end;
   min-width: 0;
 }
 
 .session-chat-composer-line textarea {
+  position: relative;
+  z-index: 1;
   flex: 1 1 auto;
   min-width: 0;
+}
+
+.session-chat-composer-line.has-slash-highlight textarea {
+  color: transparent;
+  caret-color: rgba(243, 234, 217, 0.95);
+}
+
+.session-chat-composer-highlight {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--font-size-sm);
+  font-family: inherit;
+  line-height: 1.4;
+  color: rgba(243, 234, 217, 0.95);
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+}
+
+.session-chat-composer-token {
+  color: #E9B949;
+  background: rgba(233, 185, 73, 0.16);
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px rgba(233, 185, 73, 0.34);
+}
+
+.session-chat-composer-token.is-refused {
+  color: #FF9B95;
+  background: rgba(240, 96, 90, 0.14);
+  box-shadow: 0 0 0 1px rgba(240, 96, 90, 0.38);
+}
+
+.session-chat-slash-hint {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 0 var(--space-3) 7px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--color-text-muted);
+}
+
+.session-chat-slash-hint--refused {
+  color: #FF9B95;
+}
+
+.session-chat-slash-hint__glyph {
+  flex: none;
+  font-family: var(--font-family-mono, monospace);
+}
+
+.session-chat-slash-hint__text {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .session-chat-composer-line .session-chat-composer__head-accessory {
@@ -496,6 +557,10 @@
     padding: 7px 9px;
     font-size: 13px;
     min-height: 44px;
+  }
+  .session-chat-composer-highlight {
+    padding: 7px 9px;
+    font-size: 13px;
   }
   .session-chat-composer-row .session-chat-action-label { display: none; }
   .session-chat-composer-row .session-chat-key-hint { display: none; }
@@ -738,15 +803,146 @@
   }
 }
 
-/* Goal mode: the objective the agent works toward across turns. */
-.session-goal + .session-plan {
+/* Goal mode: gold-accented bar above the composer with objective, time, turns,
+   and an honest per-provider "End goal" action. */
+.session-goal-ring {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid #E9B949;
+  border-radius: 50%;
+}
+
+.session-goal-ring::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: 50%;
+  background: #E9B949;
+}
+
+.session-goal-bar {
+  margin-bottom: 6px;
+  border: 1px solid rgba(233, 185, 73, 0.35);
+  border-radius: 10px;
+  background: linear-gradient(90deg, rgba(233, 185, 73, 0.13), rgba(233, 185, 73, 0.04));
+  padding: 6px 10px;
+}
+
+.session-goal-bar.is-ending {
+  opacity: 0.78;
+}
+
+.session-goal-bar__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.session-goal-bar__summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.session-goal-bar__label {
+  flex: none;
+  font-weight: 600;
+  color: #E9B949;
+}
+
+.session-goal-bar__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-primary);
+}
+
+.session-goal-bar__meta {
+  flex: none;
+  margin-left: auto;
+  white-space: nowrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-muted);
+}
+
+.session-goal-bar__end-btn {
+  flex: none;
+  padding: 3px 10px;
+  border: 1px solid rgba(233, 185, 73, 0.35);
+  border-radius: 7px;
+  background: rgba(11, 9, 8, 0.35);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, background-color 0.15s;
+}
+
+.session-goal-bar__end-btn:hover {
+  border-color: rgba(233, 185, 73, 0.65);
+  color: var(--color-text-primary);
+  background: rgba(233, 185, 73, 0.12);
+}
+
+.session-goal-bar__pending {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 2px 0;
+  font-size: 12.5px;
+  color: var(--color-text-secondary);
+}
+
+.session-goal-bar__pending-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-goal-bar__spin {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid #E9B949;
+  border-radius: 50%;
+  background: rgba(233, 185, 73, 0.35);
+  transition: opacity 0.4s ease;
+}
+
+:root[data-pulse="dim"] .session-goal-bar__spin {
+  opacity: 0.35;
+}
+
+.session-goal + .session-plan,
+.session-goal-bar + .session-plan {
   margin-top: 6px;
 }
 
 .session-goal__objective {
-  margin: 10px 0 0;
-  padding: 10px 0 0;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  margin: 8px 0 2px;
+  padding: 8px 0 0;
+  border-top: 1px solid rgba(233, 185, 73, 0.2);
   max-height: min(36dvh, 260px);
   overflow-y: auto;
   overscroll-behavior: contain;

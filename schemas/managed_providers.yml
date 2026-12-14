@@ -132,6 +132,10 @@ providers:
     continuous: privacy_safe_live_replay
   support_tier: launch
   slash_commands:
+    # How the app learns the provider ran a command: provider_reply (the send
+    # returns its answer), transcript (the provider records it) or none.
+    # codex: the app-server call the engine makes replies.
+    confirmation: provider_reply
     # Codex parses slash commands only in its terminal UI, and Longhouse sends
     # through codex app-server, so the engine maps each command to the
     # app-server method the TUI itself calls (engine/src/codex_slash.rs).
@@ -769,6 +773,10 @@ providers:
   proof_profiles: *factory_proof_profiles
   support_tier: launch
   slash_commands:
+    # How the app learns the provider ran a command: provider_reply (the send
+    # returns its answer), transcript (the provider records it) or none.
+    # claude: the Longhouse mod reports whether the command ran (Helm).
+    confirmation: provider_reply
     # Helm: the Longhouse Claude Code mod runs the command with
     # $.command.run, as if the owner typed it. Console: the command is the
     # stream-json prompt, which Claude Code's headless mode runs.
@@ -1411,6 +1419,10 @@ providers:
   proof_profiles: *factory_proof_profiles
   support_tier: launch
   slash_commands:
+    # How the app learns the provider ran a command: provider_reply (the send
+    # returns its answer), transcript (the provider records it) or none.
+    # opencode: the command API replies.
+    confirmation: provider_reply
     # Server commands (GET /command: init, review, custom commands, MCP
     # prompts, skills) run through POST /session/{id}/command; the TUI's own
     # commands through its command bus (engine/src/opencode_control.rs).
@@ -1863,6 +1875,10 @@ providers:
   proof_profiles: *factory_proof_profiles
   support_tier: launch
   slash_commands:
+    # How the app learns the provider ran a command: provider_reply (the send
+    # returns its answer), transcript (the provider records it) or none.
+    # antigravity: agy types no reply; it lists a command it recognized beside the message in its transcript.
+    confirmation: transcript
     # Helm: the launcher types the command into agy's terminal at idle, as a
     # person would. Console: the command is the ACP prompt text.
     helm: run
@@ -2435,6 +2451,10 @@ providers:
   proof_profiles: *factory_proof_profiles
   support_tier: launch
   slash_commands:
+    # How the app learns the provider ran a command: provider_reply (the send
+    # returns its answer), transcript (the provider records it) or none.
+    # cursor: typed into the terminal; Cursor records nothing that says a command ran.
+    confirmation: none
     # Helm: the launcher types the command into the Cursor TUI. Console runs
     # cursor-agent --print, whose headless mode has no slash commands.
     helm: run
@@ -2888,6 +2908,10 @@ providers:
   proof_profiles: *factory_proof_profiles
   support_tier: launch
   slash_commands:
+    # How the app learns the provider ran a command: provider_reply (the send
+    # returns its answer), transcript (the provider records it) or none.
+    # pi: the extension reports whether the submit started a turn.
+    confirmation: provider_reply
     # Helm: the Longhouse Pi extension submits the text through Pi's own
     # editor submit path, as Enter does. Console: Pi's RPC prompt runs
     # extension, skill and template commands; built-ins map to RPC commands.
@@ -3378,6 +3402,10 @@ providers:
     continuous: privacy_safe_live_replay
   support_tier: launch
   slash_commands:
+    # How the app learns the provider ran a command: provider_reply (the send
+    # returns its answer), transcript (the provider records it) or none.
+    # omp: Console: the RPC prompt handler runs it (Helm refuses every command).
+    confirmation: provider_reply
     # Helm: OMP's extension API cannot submit a command as typed.
     # pi.sendUserMessage skips command expansion, and OMP 19.2 removed
     # ctx.ui.setEditorComponent (the editor swap the extension used); the

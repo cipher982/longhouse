@@ -12,6 +12,7 @@ import OSLog
 extension WebTranscriptView {
     struct WebTranscriptPayloadInput: Sendable {
         let serverURL: String?
+        var provider: String? = nil
         let projectionItems: [SessionProjectionItem]
         let subagents: [SessionSubagent]
         let submittedInputs: [SubmittedInput]
@@ -26,6 +27,7 @@ extension WebTranscriptView {
 
     nonisolated static func preparedPayload(
         serverURL: String? = nil,
+        provider: String? = nil,
         projectionItems: [SessionProjectionItem],
         subagents: [SessionSubagent] = [],
         submittedInputs: [SubmittedInput],
@@ -40,6 +42,7 @@ extension WebTranscriptView {
         let startedAt = Date()
         let data = payloadData(
             serverURL: serverURL,
+            provider: provider,
             projectionItems: projectionItems,
             subagents: subagents,
             submittedInputs: submittedInputs,
@@ -66,6 +69,7 @@ extension WebTranscriptView {
     ) -> WebTranscriptPreparedPayload {
         preparedPayload(
             serverURL: input.serverURL,
+            provider: input.provider,
             projectionItems: input.projectionItems,
             subagents: input.subagents,
             submittedInputs: input.submittedInputs,
@@ -94,6 +98,7 @@ extension WebTranscriptView {
     /// parts are encoded separately and joined.
     nonisolated static func payloadData(
         serverURL: String?,
+        provider: String? = nil,
         projectionItems: [SessionProjectionItem],
         subagents: [SessionSubagent],
         submittedInputs: [SubmittedInput],
@@ -114,10 +119,12 @@ extension WebTranscriptView {
         out.append(part(subagents, wire))
         out.append(Data(",\"serverUrl\":".utf8))
         out.append(part(serverURL, plain))
+        out.append(Data(",\"provider\":".utf8))
+        out.append(part(provider, plain))
         out.append(Data(",\"liteBodies\":".utf8))
         out.append(part(WebTranscriptLiteBodies(liteBodies), wire))
         out.append(Data(",\"overlay\":".utf8))
-        out.append(part(overlayRows(projectionItems: projectionItems, submittedInputs: submittedInputs), plain))
+        out.append(part(overlayRows(projectionItems: projectionItems, submittedInputs: submittedInputs, provider: provider), plain))
         out.append(Data("}}".utf8))
         return out
     }
@@ -127,13 +134,14 @@ extension WebTranscriptView {
     /// transcript's own row now, so its optimistic twin is dropped.
     nonisolated static func overlayRows(
         projectionItems: [SessionProjectionItem],
-        submittedInputs: [SubmittedInput]
+        submittedInputs: [SubmittedInput],
+        provider: String? = nil
     ) -> [WebTranscriptOverlayRow] {
         guard !submittedInputs.isEmpty else { return [] }
         let durable = durableUserInputIdentities(projectionItems)
         return submittedInputs
             .filter { !durable.contains($0) }
-            .map(overlayRow)
+            .map { overlayRow($0, provider: provider) }
     }
 
     private nonisolated static func durableUserInputIdentities(
@@ -159,7 +167,7 @@ extension WebTranscriptView {
         )
     }
 
-    private nonisolated static func overlayRow(_ input: SubmittedInput) -> WebTranscriptOverlayRow {
+    private nonisolated static func overlayRow(_ input: SubmittedInput, provider: String?) -> WebTranscriptOverlayRow {
         let row: WebTranscriptOverlayItem
         if input.origin == "wake" || input.origin == "longhouse" {
             row = WebTranscriptOverlayItem(
@@ -180,7 +188,8 @@ extension WebTranscriptView {
                 // extra class keeps its styling and drops the row's actions.
                 status: input.placedAtSendTime ? "\(input.phase.rawValue) placed" : input.phase.rawValue,
                 attachments: input.attachmentSummaries,
-                canRetry: input.canRetryAsFreshSend ? true : nil
+                canRetry: input.canRetryAsFreshSend ? true : nil,
+                command: overlayCommandPresentation(input, provider: provider)
             )
         }
         return WebTranscriptOverlayRow(
@@ -188,6 +197,61 @@ extension WebTranscriptView {
             placedAtSendTime: input.placedAtSendTime,
             createdAtMs: input.createdAt.timeIntervalSince1970 * 1000,
             phase: input.phase.rawValue
+        )
+    }
+
+    private nonisolated static func overlayCommandPresentation(
+        _ input: SubmittedInput,
+        provider: String?
+    ) -> WebTranscriptOverlayCommand? {
+        guard let parsed = SlashCommandSupport.parseCommand(input.text) else { return nil }
+        let token = "/\(parsed.name)"
+        let providerLabel = SlashCommandSupport.providerDisplayName(provider)
+        let tone: String
+        let label: String
+        var spinner = false
+        var dot = false
+        switch input.phase {
+        case .submitting:
+            tone = "wait"
+            label = "Sending \(token)"
+            spinner = true
+        case .queued:
+            tone = "wait"
+            label = "Queued \(token)"
+            dot = true
+        case .failed, .notSent:
+            tone = "bad"
+            label = input.lastError.map { "✕ \($0)" } ?? "✕ \(token) was not sent"
+        case .noAnswer, .needsUserDecision:
+            tone = "wait"
+            label = submittedStatus(input)
+            dot = true
+        case .working, .sent:
+            if input.commandReply?.ran == true {
+                tone = "ok"
+                label = "✓ \(providerLabel) ran \(token)"
+            } else if (provider ?? "").lowercased() == "cursor" {
+                tone = "wait"
+                label = "Typed into Cursor · Cursor doesn't confirm commands"
+            } else if (provider ?? "").lowercased() == "antigravity" {
+                tone = "wait"
+                label = "Typed into Antigravity · waiting for it to confirm"
+                dot = true
+            } else {
+                tone = "wait"
+                label = "Sent \(token) · waiting for \(providerLabel)"
+                dot = true
+            }
+        }
+        return WebTranscriptOverlayCommand(
+            name: parsed.name,
+            token: token,
+            bodyAfterToken: parsed.args,
+            tone: tone,
+            spinner: spinner ? true : nil,
+            dot: dot ? true : nil,
+            label: label
         )
     }
 
@@ -268,6 +332,17 @@ struct WebTranscriptOverlayRow: Encodable {
     let phase: String
 }
 
+/// Slash-command presentation for an optimistic submitted overlay row.
+struct WebTranscriptOverlayCommand: Encodable {
+    let name: String
+    let token: String
+    let bodyAfterToken: String
+    let tone: String
+    var spinner: Bool? = nil
+    var dot: Bool? = nil
+    var label: String? = nil
+}
+
 /// The subset of the document's `TranscriptItem` native fills in.
 struct WebTranscriptOverlayItem: Encodable {
     let id: String
@@ -282,6 +357,7 @@ struct WebTranscriptOverlayItem: Encodable {
     var attachments: [SubmittedInputAttachmentSummary]? = nil
     /// A failed send the provider never read, so the row offers Retry.
     var canRetry: Bool? = nil
+    var command: WebTranscriptOverlayCommand? = nil
     let collapsed = false
     let calls: [String] = []
 }

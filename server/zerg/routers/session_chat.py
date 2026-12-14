@@ -603,12 +603,39 @@ class ConsoleTurnReceiptResponse(BaseModel):
     )
 
 
+class InputCommandResponse(BaseModel):
+    """The slash command a send was, as the provider answered it when the send returned."""
+
+    name: str = Field(..., description="The command's name without the slash")
+    ran: bool = Field(
+        ...,
+        description=(
+            "True when the provider answered the command itself (it ran, and said whether a model turn began); "
+            "false when the command was typed into the provider's terminal, or the provider could not tell yet"
+        ),
+    )
+    turn_started: bool | None = Field(None, description="Whether the command opened a model turn, when the provider said")
+
+
+def dispatched_command(payload: object) -> InputCommandResponse | None:
+    """The command a delivered send was, from the engine's send result (engine slash_input::mark_result)."""
+
+    if not isinstance(payload, dict):
+        return None
+    name = payload.get("command")
+    if not isinstance(name, str) or not name:
+        return None
+    turn_started = payload.get("turn_started")
+    turn_started = turn_started if isinstance(turn_started, bool) else None
+    return InputCommandResponse(name=name, ran=turn_started is not None, turn_started=turn_started)
+
+
 class SessionInputResponse(BaseModel):
     """Shape returned from POST /api/sessions/{id}/input."""
 
     outcome: InputOutcome = Field(..., description="sent | queued | unknown")
     disposition: InputDisposition = Field(
-        "accepted",
+        default="accepted",
         description="Operation ownership, separate from delivery outcome and Console turn state.",
     )
     input_id: int | None = None
@@ -617,6 +644,10 @@ class SessionInputResponse(BaseModel):
     turn: ConsoleTurnReceiptResponse | None = None
     intent: InputIntent
     queued: list[QueuedInputSummary] = Field(default_factory=list)
+    command: InputCommandResponse | None = Field(
+        default=None,
+        description="Set when the send was a slash command delivered before the response returned: what the provider answered",
+    )
 
 
 class PauseRequestListResponse(BaseModel):
@@ -2491,6 +2522,7 @@ async def _retry_runtime_draining_catalog_input(
 
     # The transcript event the Machine Agent says the send became, when it knows.
     transcript_event_id: str | None = None
+    command: InputCommandResponse | None = None
     if body.intent == INPUT_INTENT_STEER:
         from zerg.services.managed_local_control import steer_text_to_managed_local_session
         from zerg.services.runtime_admission import runtime_admission
@@ -2612,6 +2644,7 @@ async def _retry_runtime_draining_catalog_input(
             )
 
         transcript_event_id = _dispatched_transcript_event_id(dispatch_response)
+        command = dispatched_command(_dispatch_payload(dispatch_response))
 
     await _finish_catalog_input_receipt(
         receipt_id=existing.id,
@@ -2625,6 +2658,7 @@ async def _retry_runtime_draining_catalog_input(
         client_request_id=body.client_request_id,
         intent=body.intent,
         queued=(await _catalog_recent_input_summaries(source_session.id) or ([], 0))[0],
+        command=command,
     )
 
 
@@ -2671,14 +2705,17 @@ async def _finish_catalog_input_receipt(
     )
 
 
+def _dispatch_payload(dispatch_response) -> object:
+    try:
+        return json.loads(dispatch_response.body or b"{}")
+    except Exception:  # noqa: BLE001 - an unreadable body carries no identity, never a failure
+        return None
+
+
 def _dispatched_transcript_event_id(dispatch_response) -> str | None:
     """The transcript event a delivered send became, from the dispatch's own response."""
 
-    try:
-        payload = json.loads(dispatch_response.body or b"{}")
-    except Exception:  # noqa: BLE001 - no id is the no-identity case, never a failure
-        return None
-    return dispatched_event_id(payload)
+    return dispatched_event_id(_dispatch_payload(dispatch_response))
 
 
 async def _dispatch_provider_native_send(
@@ -2803,6 +2840,7 @@ async def _dispatch_provider_native_send(
         dispatched_at=dispatched_at,
     )
     return SessionInputResponse(
+        command=dispatched_command(dict(result.data or {})),
         outcome="sent",
         input_id=None,
         live_input_id=receipt_id,
@@ -4099,8 +4137,8 @@ def _existing_input_response(
     return SessionInputResponse(
         outcome=outcome,
         input_id=int(existing.id),
-        client_request_id=existing.client_request_id,
-        intent=existing.intent,
+        client_request_id=str(existing.client_request_id) if existing.client_request_id is not None else None,
+        intent=cast(InputIntent, existing.intent),
         queued=recent,
     )
 

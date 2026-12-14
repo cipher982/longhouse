@@ -43,6 +43,7 @@ pub const LATEST_PROVIDER_FACT_LIMITS: &[(&str, i64)] = &[
 ];
 
 pub const COMPACT_DELEGATION_PROVIDER_FACT_LIMITS: &[(&str, i64)] = &[
+    ("session.goal", 1),
     ("delegation.waiting", 1),
     ("turn.duration", 1),
     ("turn.end", 1),

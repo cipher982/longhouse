@@ -111,6 +111,46 @@ pub struct ItemFacts {
     /// This row is (part of) a context compaction; `kind` is `Compaction`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction: Option<CompactionFacts>,
+    /// The provider ran this user row as one of its own slash commands, by
+    /// its own record (Antigravity lists a command it recognized beside the
+    /// text). Absent when the provider recorded no such thing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<CommandFacts>,
+    /// This reply ended the goal the provider was working toward (an
+    /// Antigravity `/goal` ends when the model writes its end marker).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_end: Option<GoalEnd>,
+}
+
+/// A slash command on a user row, as the provider's transcript recorded it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandFacts {
+    /// The command's name without the slash (`goal`).
+    pub name: String,
+    /// What the command does, in the provider's own words, when it said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// False when the provider's transcript proves it passed a leading `/name`
+    /// to the model as plain text rather than running it as a command (for
+    /// example, a typo like `/gaol` in Antigravity). Omitted/true when confirmed.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub recognized: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+/// How a goal ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalEnd {
+    Complete,
+    Cancelled,
 }
 
 /// Which records of one compaction a row is. A provider writes a compaction

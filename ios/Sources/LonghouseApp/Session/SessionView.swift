@@ -126,7 +126,10 @@ struct SessionView: View {
             ToolbarItem(placement: .principal) {
                 SessionNavigationHeader(
                     title: viewModel.detail?.displayTitle ?? fallbackTitle,
-                    subtitle: viewModel.detail?.identitySubtitle ?? fallbackSubtitle
+                    subtitle: viewModel.detail?.identitySubtitle ?? fallbackSubtitle,
+                    goalChipText: viewModel.detail?.goal?.trimmedObjective != nil
+                        ? viewModel.detail?.goal?.headerChipLabel()
+                        : nil
                 )
             }
             // Keep one trailing toolbar slot mounted for the entire push. The
@@ -759,6 +762,19 @@ struct SessionView: View {
         URL(string: appState.serverURL)?.appendingPathComponent("timeline/\(sessionId)")
     }
 
+    private var goalTurnCount: Int? {
+        guard let goalAt = viewModel.detail?.goal?.at,
+              let started = LonghouseDateParser.parse(goalAt) else { return nil }
+        var count = 0
+        for item in viewModel.items {
+            guard let event = item.event, event.role == "assistant", event.toolName == nil,
+                  let ts = LonghouseDateParser.parse(event.timestamp),
+                  ts >= started else { continue }
+            count += 1
+        }
+        return count > 0 ? count : nil
+    }
+
     @ViewBuilder
     private var runtimeDock: some View {
         if let detail = viewModel.detail {
@@ -770,7 +786,19 @@ struct SessionView: View {
                 hostUpdateNow: viewModel.hostUpdateNow,
                 onHostUpdateClock: { viewModel.tickHostUpdateClock(at: $0) },
                 onOpenSubagent: onOpenSubagent,
-                turnStartedAt: turnStartedAt
+                turnStartedAt: turnStartedAt,
+                goalTurnCount: goalTurnCount,
+                onEndGoal: detail.canSendLive && detail.activePauseRequest == nil ? { text in
+                    _ = await viewModel.sendResult(
+                        text: text,
+                        sessionId: sessionId,
+                        appState: appState,
+                        intent: SessionComposerControlState.primaryIntent,
+                        model: composerModel,
+                        effort: composerEffectiveSendEffort,
+                        attachments: []
+                    )
+                } : nil
             )
         }
     }
@@ -876,6 +904,7 @@ struct SessionView: View {
             if showTranscript {
                 WebTranscriptView(
                     serverURL: appState.serverURL,
+                    provider: viewModel.detail?.provider,
                     items: viewModel.items,
                     subagents: viewModel.subagents,
                     submittedInputs: visibleSubmittedInputs,
@@ -1494,15 +1523,34 @@ struct SessionView: View {
 struct SessionNavigationHeader: View {
     let title: String
     let subtitle: String?
+    var goalChipText: String? = nil
 
     var body: some View {
         VStack(spacing: 1) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Ember.text)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .truncationMode(.tail)
+            HStack(spacing: 5) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Ember.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .truncationMode(.tail)
+                if let goalChipText {
+                    HStack(spacing: 3) {
+                        Image(systemName: "circle.inset.filled")
+                            .font(.system(size: 8, weight: .semibold))
+                        Text(goalChipText)
+                            .font(.caption2.weight(.semibold))
+                            .monospacedDigit()
+                    }
+                    .foregroundStyle(Ember.gold)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Ember.gold.opacity(0.14), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Ember.gold.opacity(0.35), lineWidth: 0.75))
+                    .fixedSize()
+                    .accessibilityIdentifier("session-header-goal-chip")
+                }
+            }
             if let subtitle, !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.caption2.monospaced())
@@ -1512,11 +1560,11 @@ struct SessionNavigationHeader: View {
                     .truncationMode(.tail)
             }
         }
-        .frame(maxWidth: 240)
+        .frame(maxWidth: 260)
         .clipped()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            subtitle.map { "\(title), \($0)" } ?? title
+            [title, goalChipText, subtitle].compactMap { $0 }.joined(separator: ", ")
         )
         .accessibilityIdentifier("session-navigation-title")
     }

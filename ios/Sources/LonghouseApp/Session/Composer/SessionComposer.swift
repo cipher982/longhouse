@@ -465,6 +465,24 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                         actionSlot(stopLabel: stopLabel, hasContent: hasContent, sendIsEnabled: sendIsEnabled)
                     }
                 }
+                if let slashHint = SlashCommandSupport.evaluateComposerHint(
+                    provider: detail.provider,
+                    mode: detail.stateFacts.mode,
+                    text: text,
+                    hasAttachments: !attachmentIsEmpty
+                ) {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(slashHint.refused ? "✕" : "↳")
+                            .font(.caption2.monospaced())
+                        Text(slashHint.message)
+                            .font(.caption2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(slashHint.refused ? Ember.ember : Ember.textMuted)
+                    .padding(.horizontal, 6)
+                    .accessibilityIdentifier("session-composer-slash-hint")
+                }
             }
         }
         .task(id: detail.stateFacts.activityValidUntil) {

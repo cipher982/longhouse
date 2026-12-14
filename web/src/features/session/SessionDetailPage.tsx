@@ -74,6 +74,8 @@ import { SESSION_RAIL_EMPTY_PATH } from "./rail/SessionRailEmptyPane";
 import { DisplaySettingsPopover } from "./display/DisplaySettingsPopover";
 import { displaySettingsStyle } from "./display/displaySettings";
 import { useDisplaySettings } from "./display/useDisplaySettings";
+import { formatGoalDuration } from "@/shared/session/slashCommands";
+import { goalElapsedSeconds } from "./SessionGoalStrip";
 import { useReportActiveSession } from "./rail/sessionRailContext";
 import { config } from "@/shared/lib/config";
 import { useReadinessFlag } from "@/shared/lib/readiness-contract";
@@ -476,6 +478,7 @@ function SessionDetailWorkspaceRoute({
       needsUser,
       failed,
       open: session.session_state.disposition.state !== "closed" && session.session_state.working_set === "open",
+      goal: session.goal ?? null,
     };
   }, [session, nowMs, turnStartMs]);
   useReportActiveSession(railReport);
@@ -853,9 +856,26 @@ function SessionDetailWorkspaceRoute({
         &larr;
       </Button>
       <div className="session-workspace-header__title-stack">
-        <span className="session-workspace-header__name" title={title}>
-          {title}
-        </span>
+        <div className="session-workspace-header__title-row">
+          <span className="session-workspace-header__name" title={title}>
+            {title}
+          </span>
+          {displaySession.goal?.objective?.trim() ? (
+            <span
+              className="session-header-goal-chip"
+              data-testid="session-header-goal-chip"
+              title={displaySession.goal.objective.trim()}
+            >
+              <span className="session-goal-ring" aria-hidden="true" />
+              <span>
+                {(() => {
+                  const elapsed = goalElapsedSeconds(displaySession.goal, nowMs);
+                  return elapsed && elapsed > 0 ? `Goal ${formatGoalDuration(elapsed)}` : "Goal";
+                })()}
+              </span>
+            </span>
+          ) : null}
+        </div>
         {identityLabel || gitContextLabel || permissionModeLabel || hasUsageTrigger ? (
           <div
             className="session-workspace-header__identity"

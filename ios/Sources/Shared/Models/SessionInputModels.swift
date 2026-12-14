@@ -122,6 +122,7 @@ struct SessionInputResponse: Codable, Sendable {
     let turn: ConsoleTurnReceipt?
     let intent: SessionInputIntent
     let queued: [QueuedInputSummary]
+    let command: InputCommandReply?
 
     init(
         outcome: SessionInputOutcome,
@@ -132,7 +133,8 @@ struct SessionInputResponse: Codable, Sendable {
         clientRequestId: String?,
         turn: ConsoleTurnReceipt? = nil,
         intent: SessionInputIntent,
-        queued: [QueuedInputSummary]
+        queued: [QueuedInputSummary],
+        command: InputCommandReply? = nil
     ) {
         self.outcome = outcome
         self.disposition = disposition ?? (outcome == .unknown ? .unknown : .accepted)
@@ -143,6 +145,7 @@ struct SessionInputResponse: Codable, Sendable {
         self.turn = turn
         self.intent = intent
         self.queued = queued
+        self.command = command
     }
     private enum CodingKeys: String, CodingKey {
         case outcome
@@ -154,6 +157,7 @@ struct SessionInputResponse: Codable, Sendable {
         case turn
         case intent
         case queued
+        case command
     }
 
     init(from decoder: Decoder) throws {
@@ -168,7 +172,8 @@ struct SessionInputResponse: Codable, Sendable {
             clientRequestId: try container.decodeIfPresent(String.self, forKey: .clientRequestId),
             turn: try container.decodeIfPresent(ConsoleTurnReceipt.self, forKey: .turn),
             intent: try container.decode(SessionInputIntent.self, forKey: .intent),
-            queued: try container.decodeIfPresent([QueuedInputSummary].self, forKey: .queued) ?? []
+            queued: try container.decodeIfPresent([QueuedInputSummary].self, forKey: .queued) ?? [],
+            command: try container.decodeIfPresent(InputCommandReply.self, forKey: .command)
         )
     }
 

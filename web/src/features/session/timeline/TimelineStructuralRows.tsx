@@ -7,6 +7,7 @@ import {
   formatTurnEndPresentation,
   describeCompaction,
 } from "@/shared/session/model";
+import { formatGoalDuration } from "@/shared/session/slashCommands";
 import { MarkdownBody } from "../MarkdownBody";
 
 export const SeamRow = memo(function SeamRow({ seam }: { seam: TimelineSeam }) {
@@ -148,6 +149,65 @@ export function TurnEndRow({ turnEnd }: { turnEnd: AgentEventTurnEnd | null | un
       <span className="tl-turn-end__text">
         {text}
       </span>
+    </div>
+  );
+}
+
+export interface GoalEndSummary {
+  durationSeconds?: number | null;
+  turns?: number | null;
+}
+
+/**
+ * Divider shown below an assistant reply that closed an active `/goal`
+ * (`<!-- GOAL_COMPLETE -->` or `<!-- GOAL_CANCELLED -->`).
+ */
+export function GoalEndRow({
+  goalEnd,
+  summary,
+}: {
+  goalEnd: "complete" | "cancelled" | null | undefined;
+  summary?: GoalEndSummary | null;
+}) {
+  if (!goalEnd) return null;
+  const duration =
+    typeof summary?.durationSeconds === "number" && summary.durationSeconds > 0
+      ? formatGoalDuration(summary.durationSeconds)
+      : null;
+  const turns =
+    typeof summary?.turns === "number" && summary.turns > 0
+      ? `${summary.turns} ${summary.turns === 1 ? "turn" : "turns"}`
+      : null;
+
+  let text: string;
+  if (goalEnd === "complete") {
+    if (duration && turns) {
+      text = `Goal complete · ran ${duration} over ${turns}`;
+    } else if (duration) {
+      text = `Goal complete · ran ${duration}`;
+    } else if (turns) {
+      text = `Goal complete · ${turns}`;
+    } else {
+      text = "Goal complete";
+    }
+  } else if (duration) {
+    text = `Goal cancelled after ${duration}`;
+  } else {
+    text = "Goal cancelled";
+  }
+
+  return (
+    <div
+      className={`tl-goal-end tl-goal-end--${goalEnd}`}
+      data-testid="session-goal-end"
+      data-goal-end={goalEnd}
+    >
+      <span className="tl-goal-end__rule" aria-hidden="true" />
+      <span className="tl-goal-end__glyph" aria-hidden="true">
+        {goalEnd === "complete" ? "◉" : "◌"}
+      </span>
+      <span className="tl-goal-end__text">{text}</span>
+      <span className="tl-goal-end__rule" aria-hidden="true" />
     </div>
   );
 }

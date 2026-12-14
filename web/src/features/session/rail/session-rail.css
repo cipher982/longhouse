@@ -839,6 +839,10 @@
   color: var(--color-signal-attention-text);
 }
 
+.session-rail__detail[data-state="goal"] {
+  color: #E9B949;
+}
+
 /* Main pane with no session open (after Done). */
 .session-rail-empty {
   display: flex;

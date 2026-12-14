@@ -24,6 +24,8 @@ import { getBranchLabel, getDriftTitle, getSessionCardText } from "@/shared/sess
 import { ACTIVITY_UNCERTAIN_LABEL, workClaimExpired } from "@/shared/session/sessionStatus";
 import { renderHighlightedText } from "./searchHighlight";
 import { preloadSessionDetailPage } from "@/app/routeChunks";
+import { formatGoalDuration } from "@/shared/session/slashCommands";
+import { goalElapsedSeconds } from "@/features/session/SessionGoalStrip";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 
 const HOVER_PREFETCH_DELAY_MS = 180;
@@ -125,12 +127,23 @@ export const SessionRow = memo(function SessionRow({
   // is parked on the demoted secondary line as "now: …", where movement is
   // legitimate. The frozen headline above never moves (muscle memory). Suppressed
   // when the drift would just echo the headline.
+  const activeGoal = !isClosed && session.goal?.objective?.trim() ? session.goal : null;
+  const activeGoalElapsed = activeGoal ? goalElapsedSeconds(activeGoal, relativeNowMs) : null;
   const driftTitle = getDriftTitle(session, text.title);
   const summary: ReactNode = showSnippet
     ? renderHighlightedText(matchSnippet!, highlightQuery!)
-    : signal === "working" && driftTitle
-      ? `now: ${driftTitle}`
-      : text.subheading;
+    : activeGoal
+      ? (
+          <span className="inbox-row-goal-summary" data-testid="session-row-goal-summary">
+            <span className="inbox-row-goal-badge">
+              ◉ Goal{activeGoalElapsed && activeGoalElapsed > 0 ? ` · ${formatGoalDuration(activeGoalElapsed)}` : ""}
+            </span>
+            <span className="inbox-row-goal-objective">{activeGoal.objective.trim()}</span>
+          </span>
+        )
+      : signal === "working" && driftTitle
+        ? `now: ${driftTitle}`
+        : text.subheading;
 
   const hoverTimerRef = useRef<number | null>(null);
   const clearHover = useCallback(() => {

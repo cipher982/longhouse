@@ -46,6 +46,7 @@ struct SessionSummary: Identifiable, Hashable, Codable, Sendable {
     let assistantMessages: Int?
     let runtimeDisplay: SessionRuntimeDisplay
     let timelineCard: TimelineCardPresentation?
+    let goal: SessionGoal?
     @DefaultUnknownSessionStateFacts var stateFacts: SessionStateFacts
 
     init(
@@ -76,6 +77,7 @@ struct SessionSummary: Identifiable, Hashable, Codable, Sendable {
         assistantMessages: Int? = nil,
         runtimeDisplay: SessionRuntimeDisplay,
         timelineCard: TimelineCardPresentation? = nil,
+        goal: SessionGoal? = nil,
         stateFacts: SessionStateFacts = .unknown
     ) {
         self.id = id
@@ -105,6 +107,7 @@ struct SessionSummary: Identifiable, Hashable, Codable, Sendable {
         self.assistantMessages = assistantMessages
         self.runtimeDisplay = runtimeDisplay
         self.timelineCard = timelineCard
+        self.goal = goal
         self.stateFacts = stateFacts
     }
 

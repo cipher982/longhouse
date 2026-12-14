@@ -789,6 +789,22 @@ def test_goal_is_the_newest_goal_fact_and_leaving_goal_mode_clears_it():
     assert goal([{"kind": "session.recap", "at": t0, "payload": {"text": "x"}}]) is None
 
 
+def test_goal_ends_when_the_provider_records_it_complete_or_cancelled():
+    t0 = datetime(2026, 12, 14, 15, 52, tzinfo=UTC)
+    started = {
+        "kind": "session.goal",
+        "at": t0,
+        "payload": {"provider": "antigravity", "objective": "Convert to Rust", "status": "active"},
+    }
+    assert goal([started]) == {"objective": "Convert to Rust", "status": "active", "at": t0.isoformat()}
+    for status in ("complete", "cancelled"):
+        ended = {"kind": "session.goal", "at": t0 + timedelta(hours=2), "payload": {"provider": "antigravity", "status": status}}
+        assert goal([started, ended]) is None
+    # Codex rewrites the whole goal, objective included, when it completes.
+    codex_done = {"kind": "session.goal", "at": t0, "payload": {"provider": "codex", "objective": "Ship", "status": "complete"}}
+    assert goal([codex_done]) is None
+
+
 def _tool_event(event_id: str, role: str, at: datetime, *, call_id: str, position: int, start: bool = False) -> dict[str, object]:
     return {
         **_event(event_id, role, at),

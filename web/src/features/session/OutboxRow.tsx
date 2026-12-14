@@ -1,3 +1,5 @@
+import type { InputCommandResponse } from "@/shared/api/sessionChat";
+
 /**
  * One managed input operation owned by the client until the server-authoritative
  * receipt settles it. A user's send renders through the transcript's own
@@ -63,6 +65,8 @@ export interface OutboxEntry {
    * it renders at this time among the transcript rows instead of at the tail.
    */
   at?: string | null;
+  /** Provider reply for a slash command delivered before the send returned. */
+  commandReply?: InputCommandResponse | null;
 }
 
 /**

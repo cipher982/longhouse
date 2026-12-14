@@ -54,7 +54,10 @@ pub(crate) mod render;
 // (one conversation running twice at once) is kept, under an id from its byte
 // offset, instead of dropped; a legacy `logs.json` message is named by its own
 // CLI session, not the document's first.
-pub(crate) const PARSER_REVISION: &str = "engine-parser-v15";
+// v16: an Antigravity user row carries `item.command` when Antigravity
+// recorded the text as its own slash command, a `/goal` is a `session.goal`
+// fact, and the reply that ends the goal carries `item.goal_end`.
+pub(crate) const PARSER_REVISION: &str = "engine-parser-v16";
 pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // v7: failed/aborted managed prose remains inspectable as abandoned output,
 // without authorizing it as a committed head reply. Replay historical sources.

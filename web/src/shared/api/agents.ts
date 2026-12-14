@@ -636,6 +636,14 @@ export interface AgentToolPresentation {
   shell_summary?: AgentShellCommandSummary | null;
 }
 
+/** A slash command on a user row, as the provider's transcript recorded it. */
+export interface AgentEventItemCommand {
+  name: string;
+  description?: string | null;
+  /** False when the provider passed a leading `/name` to the model as plain text (e.g. a typo in Antigravity). */
+  recognized?: boolean;
+}
+
 /** Canonical item facts the host normalizer asserted for one row. */
 export interface AgentEventItem {
   /** `tool_start`: a tool call the provider announced as it started; the complete call row with the same tool_call_id replaces it. */
@@ -647,6 +655,10 @@ export interface AgentEventItem {
   end_reason?: "completed" | "interrupted" | "aborted" | "error" | "length" | "hook_continued" | "unknown" | null;
   /** The time the provider stamped on the row when it is earlier than `timestamp`, which is when the row sorts (an Antigravity mid-turn steer). */
   provider_time?: string | null;
+  /** On a user row: the slash command the provider recorded in its transcript. */
+  command?: AgentEventItemCommand | null;
+  /** On an assistant row: this reply ended the active goal. */
+  goal_end?: "complete" | "cancelled" | null;
 }
 
 /**

@@ -210,12 +210,24 @@ private struct CompactRuntimeLine: View {
 
     var body: some View {
         let sessionStale = signal == .quiet && session.shouldAnnotateTimelineStatusAsStale
+        let activeGoal = !session.isReceded && !session.needsAttention && session.goal?.trimmedObjective != nil ? session.goal : nil
 
         HStack(spacing: 5) {
-            Text(session.spokenStatusLabel())
-                .font(.caption.weight(.medium))
-                .foregroundStyle(signal.statusColor)
-                .lineLimit(1)
+            if let activeGoal {
+                let elapsed = activeGoal.elapsedSeconds().flatMap { $0 > 0 ? SessionGoal.formatDuration($0) : nil }
+                let label = ["◉ Goal", session.spokenStatusLabel(), elapsed].compactMap { $0 }.joined(separator: " · ")
+                Text(label)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Ember.gold)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .accessibilityIdentifier("session-row-goal-summary")
+            } else {
+                Text(session.spokenStatusLabel())
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(signal.statusColor)
+                    .lineLimit(1)
+            }
             if sessionStale {
                 Text("· stale")
                     .font(.caption2.weight(.semibold))

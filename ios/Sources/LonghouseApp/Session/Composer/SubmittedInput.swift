@@ -126,6 +126,8 @@ struct SubmittedInput: Identifiable, Sendable {
     /// The server's verdict on a `.failed` row: the failure happened before the
     /// provider read the message (`retryable` / `last_error_retryable`).
     var retryable = false
+    /// Immediate provider reply when this send was a slash command.
+    var commandReply: InputCommandReply? = nil
 
     /// A failed send the provider never read: Retry sends it again under a
     /// new request id (the old id already names a terminal failure).

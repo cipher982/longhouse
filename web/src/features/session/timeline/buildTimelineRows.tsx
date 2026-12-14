@@ -28,7 +28,8 @@ import {
   turnEndForInteraction,
 } from "./timelineHelpers";
 import { MessageRow } from "./TimelineMessageRow";
-import { ActionRow, CompactionRow, SeamRow, TurnEndRow } from "./TimelineStructuralRows";
+import { classifyOwnerText } from "@/shared/session/slashCommands";
+import { ActionRow, CompactionRow, SeamRow, TurnEndRow, type GoalEndSummary } from "./TimelineStructuralRows";
 import { ActivityChip, ToolRow } from "./TimelineToolRows";
 
 interface BuildTimelineRowsOptions {
@@ -97,6 +98,43 @@ export function buildTimelineRows({
   continueEventId = null,
   narration,
 }: BuildTimelineRowsOptions): ReactNode[] {
+  // Pair each goal-end reply with the preceding `/goal` message in the loaded
+  // window so the divider can report elapsed time and turns.
+  const goalEndSummaryByEventId = new Map<AgentEventId, GoalEndSummary>();
+  {
+    let activeGoalStartMs: number | null = null;
+    let activeGoalTurns = 0;
+    for (const item of filteredItems) {
+      if (item.kind !== "message") continue;
+      const ev = item.event;
+      if (ev.role === "user") {
+        const isConfirmedGoal =
+          ev.item?.command?.name === "goal" && ev.item.command.recognized !== false;
+        const parsed = ev.content_text ? classifyOwnerText(ev.content_text) : null;
+        if (isConfirmedGoal || (ev.item?.command == null && parsed?.kind === "command" && parsed.name === "goal")) {
+          const ts = parseUTC(ev.item?.provider_time ?? ev.timestamp).getTime();
+          activeGoalStartMs = Number.isFinite(ts) ? ts : null;
+          activeGoalTurns = 0;
+        }
+      } else if (ev.role === "assistant" && activeGoalStartMs !== null) {
+        activeGoalTurns += 1;
+        if (ev.item?.goal_end) {
+          const endMs = parseUTC(ev.timestamp).getTime();
+          const durationSeconds =
+            Number.isFinite(endMs) && endMs >= activeGoalStartMs
+              ? Math.round((endMs - activeGoalStartMs) / 1000)
+              : null;
+          goalEndSummaryByEventId.set(ev.id, {
+            durationSeconds,
+            turns: activeGoalTurns,
+          });
+          activeGoalStartMs = null;
+          activeGoalTurns = 0;
+        }
+      }
+    }
+  }
+
   function renderOutboxEntry(entry: OutboxEntry): ReactNode {
     if (entry.origin === "wake" || entry.origin === "longhouse") {
       return <OutboxRow key={entry.key} entry={entry} />;
@@ -196,6 +234,7 @@ export function buildTimelineRows({
           provider={provider}
           viaLonghouse={typeof key === "string" && key.startsWith("send:")}
           apiErrorRecovered={apiErrorRecovered}
+          goalEndSummary={goalEndSummaryByEventId.get(item.event.id) ?? null}
         />
       );
     }

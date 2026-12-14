@@ -24,7 +24,9 @@ import type {
   SessionEventBody,
 } from "@/shared/api/agents";
 import type {
+  CommandPresentation,
   DiffLine as EmbedDiffLine,
+  GoalEndPresentation,
   MediaRef,
   OverlayRow,
   Subagent as EmbedSubagent,
@@ -33,6 +35,12 @@ import type {
   TranscriptTaskStream,
   TurnEnd,
 } from "@/embeds/ios-transcript/types";
+import {
+  classifyOwnerText,
+  describeCommandReceipt,
+  formatGoalDuration,
+  stripGoalEndMarkers,
+} from "../slashCommands";
 import { summarizeTaskStream } from "./providerNotice";
 import { describeCompaction } from "./compaction";
 import { collapseUnchanged, lineDiff } from "./diff";
@@ -79,6 +87,8 @@ export interface PresentTranscriptInput {
   subagents?: readonly SubagentChild[];
   /** Resolves relative media URLs. */
   serverUrl?: string | null;
+  /** Provider name for slash-command receipt copy. */
+  provider?: string | null;
   liteBodies?: LiteBodyState;
   /** Rows native owns (optimistic inputs), merged in before wake notices collapse. */
   overlay?: OverlayRow[];
@@ -412,8 +422,11 @@ function messageRow(
   role: "user" | "assistant",
   event: AgentEvent,
   serverUrl: string | null | undefined,
+  provider: string | null | undefined,
+  goalEnd: GoalEndPresentation | null = null,
 ): PresentedTranscriptItem {
-  const text = event.content_text ?? "";
+  const rawText = event.content_text ?? "";
+  const text = role === "assistant" && event.item?.goal_end ? stripGoalEndMarkers(rawText) : rawText;
   const media = mediaRefs(event.media_refs ?? [], serverUrl);
   // A provider that records the image in its own transcript (OMP, Codex)
   // gives the row a durable media copy; Longhouse's upload link is then the
@@ -440,9 +453,34 @@ function messageRow(
     const imageCount = event.input_origin?.attachment_count ?? 0;
     if (imageCount > 0 && !hasMediaCopy) row.attachedImages = imageCount;
     if (thumbs.length > 0) row.attachmentThumbs = thumbs;
+    const receipt = describeCommandReceipt({
+      text: body,
+      provider,
+      itemCommand: event.item?.command ?? null,
+      isLonghouseAuthored: event.input_origin?.authored_via === "longhouse",
+      timestamp: event.item?.provider_time ?? event.timestamp,
+    });
+    if (receipt) {
+      const command: CommandPresentation = {
+        name: receipt.name,
+        token: receipt.token,
+        bodyAfterToken: receipt.bodyAfterToken,
+        tone: receipt.tone,
+      };
+      if (receipt.spinner) command.spinner = true;
+      if (receipt.dot) command.dot = true;
+      if (receipt.label) command.label = receipt.label;
+      if (receipt.popover) {
+        command.popoverTitle = receipt.popover.title;
+        if (receipt.popover.description) command.popoverDescription = receipt.popover.description;
+        command.popoverSource = receipt.popover.source;
+      }
+      row.command = command;
+    }
   } else {
     setIf(row, "phase", trimmed(messagePhase(event)));
     setIf(row, "apiError", event.api_error as Record<string, unknown> | null | undefined);
+    if (goalEnd) row.goalEnd = goalEnd;
   }
   return row;
 }
@@ -744,8 +782,9 @@ function mapItem(
   id: string,
   input: PresentTranscriptInput,
   clock: ClockOptions,
+  goalEnds: ReadonlyMap<string, GoalEndPresentation>,
 ): PresentedTranscriptItem | null {
-  const { serverUrl, liteBodies } = input;
+  const { serverUrl, liteBodies, provider } = input;
   let row: PresentedTranscriptItem;
   switch (item.kind) {
     case "seam": {
@@ -790,7 +829,14 @@ function mapItem(
           wake: origin === "wake",
         });
       } else {
-        row = messageRow(id, event.role === "user" ? "user" : "assistant", event, serverUrl);
+        row = messageRow(
+          id,
+          event.role === "user" ? "user" : "assistant",
+          event,
+          serverUrl,
+          provider,
+          goalEnds.get(String(event.id)) ?? null,
+        );
       }
       break;
     }
@@ -927,11 +973,55 @@ export function presentTranscript(input: PresentTranscriptInput): PresentedTrans
   const model = buildTimelineModel(withLiteBodies(input.items, input.liteBodies), input.subagents ?? []);
   const trail = narrationTrail(model.items);
   const clock: ClockOptions = { now: input.now ?? new Date(), locale: input.locale, timeZone: input.timeZone };
+  const goalEnds = new Map<string, GoalEndPresentation>();
+  {
+    let activeStartMs: number | null = null;
+    let activeTurns = 0;
+    for (const item of model.items) {
+      if (item.kind !== "message") continue;
+      const ev = item.event;
+      if (ev.role === "user") {
+        const isConfirmedGoal =
+          ev.item?.command?.name === "goal" && ev.item.command.recognized !== false;
+        const parsed = ev.content_text ? classifyOwnerText(ev.content_text) : null;
+        if (isConfirmedGoal || (ev.item?.command == null && parsed?.kind === "command" && parsed.name === "goal")) {
+          activeStartMs = parseMs(ev.item?.provider_time ?? ev.timestamp) ?? null;
+          activeTurns = 0;
+        }
+      } else if (ev.role === "assistant" && ev.item?.goal_end) {
+        activeTurns += 1;
+        const endMs = parseMs(ev.timestamp);
+        const durationSeconds =
+          activeStartMs !== null && endMs !== undefined && endMs >= activeStartMs
+            ? Math.round((endMs - activeStartMs) / 1000)
+            : null;
+        const duration = durationSeconds && durationSeconds > 0 ? formatGoalDuration(durationSeconds) : null;
+        const turns = activeStartMs !== null && activeTurns > 0
+          ? `${activeTurns} ${activeTurns === 1 ? "turn" : "turns"}`
+          : null;
+        const outcome = ev.item.goal_end;
+        let text: string;
+        if (outcome === "complete") {
+          if (duration && turns) text = `Goal complete · ran ${duration} over ${turns}`;
+          else if (duration) text = `Goal complete · ran ${duration}`;
+          else if (turns) text = `Goal complete · ${turns}`;
+          else text = "Goal complete";
+        } else {
+          text = duration ? `Goal cancelled after ${duration}` : "Goal cancelled";
+        }
+        goalEnds.set(String(ev.id), { outcome, text });
+        activeStartMs = null;
+        activeTurns = 0;
+      } else if (ev.role === "assistant" && activeStartMs !== null) {
+        activeTurns += 1;
+      }
+    }
+  }
   const rows: { row: PresentedTranscriptItem; sort: number | null; live: boolean; liveMs: number }[] = [];
   for (const item of model.items) {
     const id = rowId(item);
     if (id === null) continue;
-    const row = mapItem(item, id, input, clock);
+    const row = mapItem(item, id, input, clock, goalEnds);
     if (!row) continue;
     if (trail.has(timelineItemIdentity(item))) row.narrationTrail = true;
     const sort = sortMs(item);

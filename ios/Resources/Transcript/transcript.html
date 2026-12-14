@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-dChU3RqlC8U1KiN3tx0Ka4KDOt+7gBwVAmKA1316wLU='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Ufnlo5E6SMq7dZ5X9d2mv7RzwyKDHYqd2KwSaDDxDzM='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -261,6 +261,145 @@ body {
   gap: 4px;
   align-items: center;
   justify-content: flex-end;
+}
+
+.cmd-chip {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 6px;
+  border: 1px solid color-mix(in srgb, var(--accent, #e9b949) 38%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent, #e9b949) 14%, transparent);
+  color: var(--accent, #e9b949);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85em;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.cmd-chip.warn {
+  border-color: color-mix(in srgb, var(--live, #f08a24) 42%, transparent);
+  background: color-mix(in srgb, var(--live, #f08a24) 14%, transparent);
+  color: var(--live, #f08a24);
+}
+
+.cmd-chip.bad {
+  border-color: color-mix(in srgb, var(--attention, #e4572e) 42%, transparent);
+  background: color-mix(in srgb, var(--attention, #e4572e) 14%, transparent);
+  color: var(--attention, #e4572e);
+}
+
+.cmd-receipt-details {
+  margin-top: 5px;
+  text-align: right;
+}
+
+.cmd-receipt-details > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.cmd-receipt-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.cmd-receipt {
+  margin-top: 5px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  color: var(--secondary);
+}
+
+.cmd-receipt-details > .cmd-receipt {
+  margin-top: 0;
+}
+
+.cmd-receipt.ok { color: var(--diff-add, #b9c48a); }
+.cmd-receipt.wait { color: var(--secondary); }
+.cmd-receipt.warn { color: var(--live, #f08a24); }
+.cmd-receipt.bad { color: var(--attention, #e4572e); }
+
+.cmd-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--tertiary);
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.cmd-spin {
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+  opacity: 0.75;
+}
+
+.cmd-tip {
+  margin-top: 6px;
+  padding: 9px 11px;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--code);
+  color: var(--secondary);
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: left;
+  max-width: 100%;
+}
+
+.cmd-tip-title {
+  color: var(--text);
+  font-weight: 600;
+  margin-bottom: 3px;
+}
+
+.cmd-tip-desc {
+  color: var(--secondary);
+}
+
+.cmd-tip-src {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid var(--rule);
+  color: var(--tertiary);
+  font-size: 11px;
+}
+
+.goal-end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--secondary);
+}
+
+.goal-end.complete .goal-end-glyph {
+  color: var(--diff-add, #b9c48a);
+}
+
+.goal-end.cancelled {
+  color: var(--tertiary);
+}
+
+.goal-end-rule {
+  flex: 1;
+  height: 1px;
+  background: var(--rule);
+}
+
+.goal-end-text {
+  white-space: nowrap;
 }
 
 .message-content {
@@ -2812,15 +2951,31 @@ summary:has(> .run-dot) {
 			const n = item.attachedImages || 0;
 			const thumbs = (item.attachmentThumbs || []).map((url) => `<a class="attached-thumb" href="${escapeHtml(url)}" target="_blank" rel="noreferrer noopener"><img src="${escapeHtml(url)}" alt="Attached image" loading="lazy" data-fallback="${FALLBACK_ATTACHMENT}"></a>`).join("");
 			const attached = thumbs ? `<div class="attached-thumbs" data-testid="session-attached-thumbs">${thumbs}</div>` : n > 0 ? `<div class="attached-chip" data-testid="session-attached-images">${n === 1 ? "1 image attached" : `${n} images attached`}</div>` : "";
-			const origin = item.origin === "longhouse" ? "<div id=\"session-chat-input-origin-longhouse\" class=\"origin\" aria-label=\"Sent via Longhouse\">Longhouse</div>" : "";
+			const cmd = item.command;
+			const chipClass = cmd?.tone === "warn" ? "cmd-chip warn" : cmd?.tone === "bad" ? "cmd-chip bad" : "cmd-chip";
+			const bubbleContent = cmd ? `<span class="${chipClass}" data-testid="session-command-chip">${escapeHtml(cmd.token)}</span>${cmd.bodyAfterToken ? escapeHtml(cmd.bodyAfterToken) : ""}` : body;
+			const receiptHtml = (() => {
+				if (cmd?.label) {
+					const line = `${cmd.spinner ? "<span class=\"cmd-spin\" aria-hidden=\"true\"></span>" : cmd.dot ? "<span class=\"cmd-dot\" aria-hidden=\"true\"></span>" : ""}<span>${escapeHtml(cmd.label)}</span>`;
+					const idAttr = item.origin === "longhouse" ? " id=\"session-chat-input-origin-longhouse\"" : "";
+					if (cmd.popoverSource) {
+						const title = cmd.popoverTitle ? `<div class="cmd-tip-title">${escapeHtml(cmd.popoverTitle)}</div>` : "";
+						const desc = cmd.popoverDescription ? `<div class="cmd-tip-desc">&ldquo;${escapeHtml(cmd.popoverDescription)}&rdquo;</div>` : "";
+						const src = `<div class="cmd-tip-src">${escapeHtml(cmd.popoverSource)}</div>`;
+						return `<details${idAttr} class="cmd-receipt-details ${escapeHtml(cmd.tone)}" data-testid="session-command-receipt" data-open-key="cmd:${escapeHtml(item.id)}"><summary class="cmd-receipt ${escapeHtml(cmd.tone)}">${line}</summary><div class="cmd-tip">${title}${desc}${src}</div></details>`;
+					}
+					return `<div${idAttr} class="cmd-receipt ${escapeHtml(cmd.tone)}" data-testid="session-command-receipt">${line}</div>`;
+				}
+				return item.origin === "longhouse" ? "<div id=\"session-chat-input-origin-longhouse\" class=\"origin\" aria-label=\"Sent via Longhouse\">Longhouse</div>" : "";
+			})();
 			return `
           <div class="row message user">
             <div>
-              ${item.body ? `<div class="bubble">${body}</div>` : ""}
+              ${item.body ? `<div class="bubble">${bubbleContent}</div>` : ""}
               ${attached}
               ${media}
               ${expand}
-              ${origin}
+              ${receiptHtml}
             </div>
           </div>
         `;
@@ -2831,6 +2986,7 @@ summary:has(> .run-dot) {
           ${media}
           ${expand}
           ${item.apiError ? renderApiErrorBlock(item.apiError, item.body, recovered) : ""}
+          ${item.goalEnd ? `<div class="goal-end ${escapeHtml(item.goalEnd.outcome)}" data-testid="session-goal-end"><span class="goal-end-rule"></span><span class="goal-end-glyph">${item.goalEnd.outcome === "complete" ? "◉" : "◌"}</span><span class="goal-end-text">${escapeHtml(item.goalEnd.text)}</span><span class="goal-end-rule"></span></div>` : ""}
         </article>
       `;
 	}
@@ -2853,12 +3009,15 @@ summary:has(> .run-dot) {
 			button("discard", "Discard")
 		] : item.status === "failed" || item.status === "needsUserDecision" ? [button("edit", "Edit"), button("discard", "Discard")] : [];
 		const actions = buttons.length > 0 ? `<div class="submitted-actions">${buttons.join("")}</div>` : "";
+		const cmd = item.command;
+		const submittedBubble = cmd ? `<span class="cmd-chip${cmd.tone === "warn" ? " warn" : cmd.tone === "bad" ? " bad" : ""}" data-testid="session-command-chip">${escapeHtml(cmd.token)}</span>${cmd.bodyAfterToken ? escapeHtml(cmd.bodyAfterToken) : ""}` : escapeHtml(item.body || "");
+		const submittedStatusTone = cmd ? ` cmd-receipt ${escapeHtml(cmd.tone)}` : "";
 		return `
         <div class="row message user submitted ${escapeHtml(item.status || "")}">
           <div>
-            <div class="bubble">${escapeHtml(item.body || "")}</div>
+            <div class="bubble">${submittedBubble}</div>
             ${attachments}
-            <div class="submitted-status">${escapeHtml(item.subtitle || "")}</div>
+            <div class="submitted-status${submittedStatusTone}">${escapeHtml(cmd?.label || item.subtitle || "")}</div>
             ${actions}
           </div>
         </div>
@@ -3501,7 +3660,31 @@ summary:has(> .run-dot) {
 			steerMidTurn: true,
 			resume: true,
 			cloudSessionStart: "live",
-			nativeLaunchCommand: "longhouse antigravity"
+			nativeLaunchCommand: "longhouse antigravity",
+			slashCommands: {
+				"helm": "run",
+				"console": "run",
+				"refuseReason": null,
+				"pickers": [
+					"agents",
+					"artifact",
+					"config",
+					"diff",
+					"feedback",
+					"keybindings",
+					"mcp",
+					"model",
+					"permissions",
+					"plugin",
+					"resume",
+					"settings",
+					"statusline",
+					"tasks",
+					"voice"
+				],
+				"readsLeadingSlash": ["console", "helm"],
+				"confirmation": "transcript"
+			}
 		},
 		claude: {
 			id: "claude",
@@ -3511,7 +3694,51 @@ summary:has(> .run-dot) {
 			steerMidTurn: true,
 			resume: true,
 			cloudSessionStart: "live",
-			nativeLaunchCommand: "longhouse claude"
+			nativeLaunchCommand: "longhouse claude",
+			slashCommands: {
+				"helm": "run",
+				"console": "run",
+				"refuseReason": null,
+				"pickers": [
+					"agents",
+					"allowed-tools",
+					"bashes",
+					"checkpoint",
+					"config",
+					"continue",
+					"diff",
+					"doctor",
+					"export",
+					"help",
+					"hooks",
+					"ide",
+					"keybindings",
+					"login",
+					"mcp",
+					"memory",
+					"model",
+					"output-style",
+					"permissions",
+					"plugin",
+					"plugins",
+					"privacy-settings",
+					"resume",
+					"rewind",
+					"sandbox",
+					"settings",
+					"skills",
+					"status",
+					"tasks",
+					"terminal-setup",
+					"theme",
+					"tui",
+					"upgrade",
+					"usage",
+					"workflows"
+				],
+				"readsLeadingSlash": [],
+				"confirmation": "provider_reply"
+			}
 		},
 		codex: {
 			id: "codex",
@@ -3521,7 +3748,39 @@ summary:has(> .run-dot) {
 			steerMidTurn: true,
 			resume: true,
 			cloudSessionStart: "live",
-			nativeLaunchCommand: "longhouse codex"
+			nativeLaunchCommand: "longhouse codex",
+			slashCommands: {
+				"helm": "run",
+				"console": "run",
+				"refuseReason": null,
+				"pickers": [
+					"agents",
+					"approvals",
+					"approve",
+					"config",
+					"daybreak",
+					"experimental",
+					"fast",
+					"hooks",
+					"keymap",
+					"model",
+					"permissions",
+					"personality",
+					"pets",
+					"presets",
+					"resume",
+					"review",
+					"setup-default-sandbox",
+					"skills",
+					"statusline",
+					"subagents",
+					"theme",
+					"title",
+					"tui"
+				],
+				"readsLeadingSlash": [],
+				"confirmation": "provider_reply"
+			}
 		},
 		cursor: {
 			id: "cursor",
@@ -3531,7 +3790,26 @@ summary:has(> .run-dot) {
 			steerMidTurn: true,
 			resume: true,
 			cloudSessionStart: "live",
-			nativeLaunchCommand: "longhouse cursor"
+			nativeLaunchCommand: "longhouse cursor",
+			slashCommands: {
+				"helm": "run",
+				"console": "refuse",
+				"refuseReason": "Cursor's headless mode (cursor-agent --print), which Longhouse Console sessions run, has no slash commands",
+				"pickers": [
+					"config",
+					"copy",
+					"feedback",
+					"help",
+					"mcp",
+					"model",
+					"plugin",
+					"resume",
+					"rewind",
+					"sandbox"
+				],
+				"readsLeadingSlash": ["helm"],
+				"confirmation": "none"
+			}
 		},
 		omp: {
 			id: "omp",
@@ -3541,7 +3819,35 @@ summary:has(> .run-dot) {
 			steerMidTurn: true,
 			resume: true,
 			cloudSessionStart: "live",
-			nativeLaunchCommand: "longhouse omp"
+			nativeLaunchCommand: "longhouse omp",
+			slashCommands: {
+				"helm": "refuse",
+				"console": "run",
+				"refuseReason": "OMP gives extensions no way to run a command as typed, so Longhouse cannot run one in an OMP terminal session",
+				"pickers": [
+					"agents",
+					"context",
+					"copy",
+					"debug",
+					"extensions",
+					"git",
+					"guided-goal",
+					"hotkeys",
+					"hub",
+					"local",
+					"model",
+					"open",
+					"plan-review",
+					"record",
+					"resume",
+					"settings",
+					"stats",
+					"trace",
+					"tree"
+				],
+				"readsLeadingSlash": ["console"],
+				"confirmation": "provider_reply"
+			}
 		},
 		opencode: {
 			id: "opencode",
@@ -3551,7 +3857,36 @@ summary:has(> .run-dot) {
 			steerMidTurn: true,
 			resume: true,
 			cloudSessionStart: "live",
-			nativeLaunchCommand: "longhouse opencode"
+			nativeLaunchCommand: "longhouse opencode",
+			slashCommands: {
+				"helm": "run",
+				"console": "run",
+				"refuseReason": null,
+				"pickers": [
+					"agents",
+					"connect",
+					"continue",
+					"editor",
+					"export",
+					"help",
+					"mcps",
+					"models",
+					"move",
+					"org",
+					"orgs",
+					"rename",
+					"resume",
+					"sessions",
+					"skills",
+					"status",
+					"switch-org",
+					"themes",
+					"timeline",
+					"variants"
+				],
+				"readsLeadingSlash": [],
+				"confirmation": "provider_reply"
+			}
 		},
 		pi: {
 			id: "pi",
@@ -3561,7 +3896,25 @@ summary:has(> .run-dot) {
 			steerMidTurn: true,
 			resume: true,
 			cloudSessionStart: "live",
-			nativeLaunchCommand: "longhouse pi"
+			nativeLaunchCommand: "longhouse pi",
+			slashCommands: {
+				"helm": "run",
+				"console": "run",
+				"refuseReason": null,
+				"pickers": [
+					"fork",
+					"login",
+					"model",
+					"resume",
+					"scoped-models",
+					"settings",
+					"thinking",
+					"tree",
+					"trust"
+				],
+				"readsLeadingSlash": ["console"],
+				"confirmation": "provider_reply"
+			}
 		}
 	};
 	//#endregion
@@ -6985,6 +7338,278 @@ summary:has(> .run-dot) {
 		return text.slice(0, 16384).split("\n", 220).join("\n").replace(/[\uD800-\uDBFF]$/, "");
 	}
 	//#endregion
+	//#region src/shared/session/slashCommands.ts
+	/**
+	* Slash command classification, composer hints, bubble/receipt copy, and goal
+	* end helpers shared by the web app and the iOS transcript embed.
+	*
+	* Mirrors `engine/crates/longhouse-core/src/slash_input.rs` and reads the
+	* generated provider contract (`GENERATED_PROVIDER_CAPABILITIES`) so UI cues
+	* and engine admission never drift.
+	*/
+	var COMMAND_NAME_RE = /^[A-Za-z0-9_\-:.]+$/;
+	/**
+	* Classify user input identically to `longhouse_core::slash_input::classify`.
+	* `/tmp/x is broken` is text, `//goal` is a literal, `/goal foo` is a command.
+	*/
+	function classifyOwnerText(text) {
+		const trimmed = text.trimStart();
+		const leading = text.slice(0, text.length - trimmed.length);
+		if (!trimmed.startsWith("/")) return { kind: "text" };
+		const afterSlash = trimmed.slice(1);
+		if (afterSlash.startsWith("/")) return {
+			kind: "literal",
+			literal: afterSlash,
+			leading
+		};
+		const wsIndex = afterSlash.search(/\s/);
+		const name = wsIndex < 0 ? afterSlash : afterSlash.slice(0, wsIndex);
+		if (!name || !COMMAND_NAME_RE.test(name)) return { kind: "text" };
+		const rest = wsIndex < 0 ? "" : afterSlash.slice(wsIndex);
+		return {
+			kind: "command",
+			name,
+			token: `/${name}`,
+			leading,
+			args: rest.trim(),
+			rest
+		};
+	}
+	var PROVIDER_DISPLAY_NAMES = {
+		antigravity: "Antigravity",
+		claude: "Claude",
+		codex: "Codex",
+		cursor: "Cursor",
+		omp: "OMP",
+		opencode: "OpenCode",
+		pi: "Pi"
+	};
+	function slashProviderLabel(provider) {
+		return PROVIDER_DISPLAY_NAMES[(provider ?? "").trim().toLowerCase()] ?? (provider?.trim() || "the agent");
+	}
+	function getProviderSlashPolicy(provider) {
+		return GENERATED_PROVIDER_CAPABILITIES[(provider ?? "").trim().toLowerCase()]?.slashCommands ?? null;
+	}
+	function formatClock(iso) {
+		if (!iso) return null;
+		const date = new Date(iso);
+		if (Number.isNaN(date.getTime())) return null;
+		return date.toLocaleTimeString([], {
+			hour: "numeric",
+			minute: "2-digit"
+		});
+	}
+	/**
+	* Build the chip, receipt line, and hover/tap card for a user message row.
+	* Returns null for ordinary text and `//` literals.
+	*/
+	function describeCommandReceipt({ text, provider, itemCommand, sendState, sendDetail, sendCommandReply, isLonghouseAuthored, timestamp }) {
+		const classified = classifyOwnerText(text);
+		const name = itemCommand?.name ?? sendCommandReply?.name ?? (classified.kind === "command" ? classified.name : null);
+		if (!name) return null;
+		if (classified.kind !== "command" && !itemCommand && !sendCommandReply) return null;
+		const token = `/${name}`;
+		const bodyAfterToken = classified.kind === "command" ? classified.rest.replace(/^[ \t]/, "") : text;
+		const labelName = slashProviderLabel(provider);
+		const confirmation = getProviderSlashPolicy(provider)?.confirmation ?? "none";
+		const clock = formatClock(timestamp);
+		const clockSuffix = clock ? ` · ${clock}` : "";
+		if (sendState) {
+			if (sendState === "sending") return {
+				name,
+				token,
+				bodyAfterToken,
+				tone: "wait",
+				spinner: true,
+				dot: false,
+				label: `Sending ${token}`,
+				popover: null
+			};
+			if (sendState === "follow-up" || sendState === "waiting" || sendState === "steering") return {
+				name,
+				token,
+				bodyAfterToken,
+				tone: "wait",
+				spinner: false,
+				dot: true,
+				label: sendState === "steering" ? `Steering ${token}` : `Queued ${token}`,
+				popover: null
+			};
+			if (sendState === "failed") return {
+				name,
+				token,
+				bodyAfterToken,
+				tone: "bad",
+				spinner: false,
+				dot: false,
+				label: sendDetail ? `✕ ${sendDetail}` : `✕ ${token} was not sent`,
+				popover: null
+			};
+			if (sendState === "unconfirmed") return {
+				name,
+				token,
+				bodyAfterToken,
+				tone: "wait",
+				spinner: false,
+				dot: true,
+				label: sendDetail ? `No answer from your machine: ${sendDetail}` : "No answer from your machine",
+				popover: null
+			};
+			if (sendCommandReply?.ran) return {
+				name,
+				token,
+				bodyAfterToken,
+				tone: "ok",
+				spinner: false,
+				dot: false,
+				label: `✓ ${labelName} ran ${token}`,
+				popover: {
+					title: `${labelName} ${token}`,
+					description: sendCommandReply.turn_started === false ? "Ran without starting a new model turn." : sendCommandReply.turn_started === true ? "Ran and started a model turn." : null,
+					source: `Confirmed by ${labelName}'s reply${clockSuffix}`
+				}
+			};
+			if (confirmation === "transcript") return {
+				name,
+				token,
+				bodyAfterToken,
+				tone: "wait",
+				spinner: false,
+				dot: true,
+				label: `Typed into ${labelName} · waiting for it to confirm`,
+				popover: {
+					title: `${labelName} ${token}`,
+					description: null,
+					source: `Delivered to ${labelName}; waiting for its session log to confirm${clockSuffix}`
+				}
+			};
+			if (confirmation === "none") return {
+				name,
+				token,
+				bodyAfterToken,
+				tone: "wait",
+				spinner: false,
+				dot: false,
+				label: `Typed into ${labelName} · ${labelName} doesn't confirm commands`,
+				popover: {
+					title: `${labelName} ${token}`,
+					description: null,
+					source: `Typed into ${labelName}; ${labelName} does not report whether a command ran${clockSuffix}`
+				}
+			};
+			return {
+				name,
+				token,
+				bodyAfterToken,
+				tone: "wait",
+				spinner: false,
+				dot: true,
+				label: `Sent ${token} · waiting for ${labelName}`,
+				popover: null
+			};
+		}
+		if (itemCommand) {
+			if (itemCommand.recognized === false) return {
+				name,
+				token,
+				bodyAfterToken,
+				tone: "warn",
+				spinner: false,
+				dot: false,
+				label: `⚠ ${labelName} read this as text, not a command`,
+				popover: {
+					title: `${labelName} ${token}`,
+					description: `${labelName} sent this message to the model without recognizing ${token} as one of its slash commands.`,
+					source: `Observed in ${labelName}'s session log${clockSuffix}`
+				}
+			};
+			return {
+				name,
+				token,
+				bodyAfterToken,
+				tone: "ok",
+				spinner: false,
+				dot: false,
+				label: `✓ ${labelName} ran ${token}`,
+				popover: {
+					title: `${labelName} ${token}`,
+					description: itemCommand.description ?? null,
+					source: `Confirmed by ${labelName}'s session log${clockSuffix}`
+				}
+			};
+		}
+		if (sendCommandReply?.ran) return {
+			name,
+			token,
+			bodyAfterToken,
+			tone: "ok",
+			spinner: false,
+			dot: false,
+			label: `✓ ${labelName} ran ${token}`,
+			popover: {
+				title: `${labelName} ${token}`,
+				description: sendCommandReply.turn_started === false ? "Ran without starting a new model turn." : sendCommandReply.turn_started === true ? "Ran and started a model turn." : null,
+				source: `Confirmed by ${labelName}'s reply${clockSuffix}`
+			}
+		};
+		if (isLonghouseAuthored && confirmation === "none") return {
+			name,
+			token,
+			bodyAfterToken,
+			tone: "wait",
+			spinner: false,
+			dot: false,
+			label: `Typed into ${labelName} · ${labelName} doesn't confirm commands`,
+			popover: {
+				title: `${labelName} ${token}`,
+				description: null,
+				source: `Typed into ${labelName}; ${labelName} does not report whether a command ran${clockSuffix}`
+			}
+		};
+		return {
+			name,
+			token,
+			bodyAfterToken,
+			tone: "wait",
+			spinner: false,
+			dot: false,
+			label: isLonghouseAuthored ? `Sent ${token} via Longhouse` : null,
+			popover: null
+		};
+	}
+	var GOAL_END_MARKER_LINE_RE = /^[ \t]*<!--\s*GOAL_(?:COMPLETE|CANCELLED)\s*-->[ \t]*$/;
+	/**
+	* Strip standalone Antigravity goal-end HTML comment lines from assistant prose
+	* so neither ReactMarkdown nor the iOS hand-rolled markdown renderer leaks them.
+	* Quoted markers inside code fences or inline prose stay intact.
+	*/
+	function stripGoalEndMarkers(text) {
+		if (!text.includes("GOAL_COMPLETE") && !text.includes("GOAL_CANCELLED")) return text;
+		const lines = text.split("\n");
+		const out = [];
+		let inFence = false;
+		for (const line of lines) {
+			if (/^\s*(`{3,}|~{3,})/.test(line)) {
+				inFence = !inFence;
+				out.push(line);
+				continue;
+			}
+			if (!inFence && GOAL_END_MARKER_LINE_RE.test(line)) continue;
+			out.push(line);
+		}
+		return out.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd();
+	}
+	/** Compact duration for goal bars, chips and end dividers (`3h 41m`, `22m`, `45s`). */
+	function formatGoalDuration(seconds) {
+		const whole = Math.max(0, Math.floor(seconds));
+		if (whole < 60) return `${whole}s`;
+		const minutes = Math.floor(whole / 60);
+		if (minutes < 60) return `${minutes}m`;
+		const hours = Math.floor(minutes / 60);
+		const rem = minutes % 60;
+		return rem > 0 ? `${hours}h ${rem}m` : `${hours}h`;
+	}
+	//#endregion
 	//#region src/shared/session/model/presentTranscript.ts
 	/** A lite preview is already the collapsed row's 2+8 lines, cut one past this. */
 	var PREVIEW_MAX_CHARACTERS = 4096;
@@ -7234,8 +7859,9 @@ summary:has(> .run-dot) {
 			collapsed: false
 		};
 	}
-	function messageRow(id, role, event, serverUrl) {
-		const text = event.content_text ?? "";
+	function messageRow(id, role, event, serverUrl, provider, goalEnd = null) {
+		const rawText = event.content_text ?? "";
+		const text = role === "assistant" && event.item?.goal_end ? stripGoalEndMarkers(rawText) : rawText;
 		const media = mediaRefs(event.media_refs ?? [], serverUrl);
 		const hasMediaCopy = Boolean(media?.some((ref) => ref.url));
 		const thumbs = role === "user" && !hasMediaCopy ? inputAttachmentUrls(event.input_origin).map((url) => absoluteMediaUrl(url, serverUrl)).filter((url) => url !== void 0) : [];
@@ -7254,9 +7880,34 @@ summary:has(> .run-dot) {
 			const imageCount = event.input_origin?.attachment_count ?? 0;
 			if (imageCount > 0 && !hasMediaCopy) row.attachedImages = imageCount;
 			if (thumbs.length > 0) row.attachmentThumbs = thumbs;
+			const receipt = describeCommandReceipt({
+				text: body,
+				provider,
+				itemCommand: event.item?.command ?? null,
+				isLonghouseAuthored: event.input_origin?.authored_via === "longhouse",
+				timestamp: event.item?.provider_time ?? event.timestamp
+			});
+			if (receipt) {
+				const command = {
+					name: receipt.name,
+					token: receipt.token,
+					bodyAfterToken: receipt.bodyAfterToken,
+					tone: receipt.tone
+				};
+				if (receipt.spinner) command.spinner = true;
+				if (receipt.dot) command.dot = true;
+				if (receipt.label) command.label = receipt.label;
+				if (receipt.popover) {
+					command.popoverTitle = receipt.popover.title;
+					if (receipt.popover.description) command.popoverDescription = receipt.popover.description;
+					command.popoverSource = receipt.popover.source;
+				}
+				row.command = command;
+			}
 		} else {
 			setIf(row, "phase", trimmed(messagePhase(event)));
 			setIf(row, "apiError", event.api_error);
+			if (goalEnd) row.goalEnd = goalEnd;
 		}
 		return row;
 	}
@@ -7520,8 +8171,8 @@ summary:has(> .run-dot) {
 			case "activity_group": return `activity:${item.group.interactions[0]?.callEvent?.id ?? "missing"}`;
 		}
 	}
-	function mapItem(item, id, input, clock) {
-		const { serverUrl, liteBodies } = input;
+	function mapItem(item, id, input, clock, goalEnds) {
+		const { serverUrl, liteBodies, provider } = input;
 		let row;
 		switch (item.kind) {
 			case "seam":
@@ -7561,7 +8212,7 @@ summary:has(> .run-dot) {
 					origin,
 					wake: origin === "wake"
 				});
-				else row = messageRow(id, event.role === "user" ? "user" : "assistant", event, serverUrl);
+				else row = messageRow(id, event.role === "user" ? "user" : "assistant", event, serverUrl, provider, goalEnds.get(String(event.id)) ?? null);
 				break;
 			}
 			case "tool": {
@@ -7676,11 +8327,48 @@ summary:has(> .run-dot) {
 			locale: input.locale,
 			timeZone: input.timeZone
 		};
+		const goalEnds = /* @__PURE__ */ new Map();
+		{
+			let activeStartMs = null;
+			let activeTurns = 0;
+			for (const item of model.items) {
+				if (item.kind !== "message") continue;
+				const ev = item.event;
+				if (ev.role === "user") {
+					const isConfirmedGoal = ev.item?.command?.name === "goal" && ev.item.command.recognized !== false;
+					const parsed = ev.content_text ? classifyOwnerText(ev.content_text) : null;
+					if (isConfirmedGoal || ev.item?.command == null && parsed?.kind === "command" && parsed.name === "goal") {
+						activeStartMs = parseMs(ev.item?.provider_time ?? ev.timestamp) ?? null;
+						activeTurns = 0;
+					}
+				} else if (ev.role === "assistant" && ev.item?.goal_end) {
+					activeTurns += 1;
+					const endMs = parseMs(ev.timestamp);
+					const durationSeconds = activeStartMs !== null && endMs !== void 0 && endMs >= activeStartMs ? Math.round((endMs - activeStartMs) / 1e3) : null;
+					const duration = durationSeconds && durationSeconds > 0 ? formatGoalDuration(durationSeconds) : null;
+					const turns = activeStartMs !== null && activeTurns > 0 ? `${activeTurns} ${activeTurns === 1 ? "turn" : "turns"}` : null;
+					const outcome = ev.item.goal_end;
+					let text;
+					if (outcome === "complete") {
+						if (duration && turns) text = `Goal complete · ran ${duration} over ${turns}`;
+						else if (duration) text = `Goal complete · ran ${duration}`;
+						else if (turns) text = `Goal complete · ${turns}`;
+						else text = "Goal complete";
+					} else text = duration ? `Goal cancelled after ${duration}` : "Goal cancelled";
+					goalEnds.set(String(ev.id), {
+						outcome,
+						text
+					});
+					activeStartMs = null;
+					activeTurns = 0;
+				} else if (ev.role === "assistant" && activeStartMs !== null) activeTurns += 1;
+			}
+		}
 		const rows = [];
 		for (const item of model.items) {
 			const id = rowId(item);
 			if (id === null) continue;
-			const row = mapItem(item, id, input, clock);
+			const row = mapItem(item, id, input, clock, goalEnds);
 			if (!row) continue;
 			if (trail.has(timelineItemIdentity(item))) row.narrationTrail = true;
 			const sort = sortMs(item);
@@ -7770,6 +8458,7 @@ summary:has(> .run-dot) {
 			items: withoutLiveWork(projection.items),
 			subagents: projection.subagents,
 			serverUrl: projection.serverUrl,
+			provider: projection.provider,
 			overlay: projection.overlay,
 			liteBodies: lite ? {
 				bodies: new Map((lite.bodies ?? []).map((body) => [body.cursor, body])),

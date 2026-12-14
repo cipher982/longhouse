@@ -841,7 +841,10 @@ class SessionRecapResponse(BaseModel):
 
 
 class SessionGoalResponse(BaseModel):
-    """The goal the provider is working toward (OMP `/goal` mode), as it last recorded it."""
+    """The goal the provider is working toward (Codex, OMP or Antigravity `/goal`), as it last recorded it.
+
+    Absent once the provider records the goal complete, cancelled or cleared.
+    """
 
     objective: str = Field(..., description="The goal as the user set it")
     status: str = Field(..., description="The provider's goal status, e.g. active")
@@ -1675,6 +1678,20 @@ class CompactionResponse(UTCBaseModel):
     legacy: bool = Field(False, description="Read from a render made before the engine recorded compactions; key is the row's own")
 
 
+class ItemCommandResponse(BaseModel):
+    """A slash command on a user row, as the provider's transcript recorded it."""
+
+    name: str = Field(..., description="The command's name without the slash, e.g. goal")
+    description: Optional[str] = Field(None, description="What the command does, in the provider's own words")
+    recognized: bool = Field(
+        True,
+        description=(
+            "False when the provider's transcript proves a leading /name reached the model as plain text "
+            "instead of running as a command (e.g. a typo like /gaol in Antigravity)."
+        ),
+    )
+
+
 class ItemFactsResponse(UTCBaseModel):
     """Canonical item facts the host normalizer asserted for one row."""
 
@@ -1708,6 +1725,16 @@ class ItemFactsResponse(UTCBaseModel):
             "which is when the row sorts. A message the user sends mid-turn to Antigravity sorts after "
             "the steps that were still running and shows this time."
         ),
+    )
+    command: Optional[ItemCommandResponse] = Field(
+        None,
+        description=(
+            "On a user row: the slash command the provider says it ran for this text, by its own record "
+            "(Antigravity lists a command it recognized beside the message). Absent when the provider recorded none."
+        ),
+    )
+    goal_end: Optional[Literal["complete", "cancelled"]] = Field(
+        None, description="On an assistant row: this reply ended the goal the provider was working toward"
     )
 
 

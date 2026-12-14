@@ -54,6 +54,24 @@ export interface TurnEnd {
   details?: string[];
 }
 
+export interface CommandPresentation {
+  name: string;
+  token: string;
+  bodyAfterToken: string;
+  tone: "wait" | "ok" | "warn" | "bad";
+  spinner?: boolean;
+  dot?: boolean;
+  label?: string | null;
+  popoverTitle?: string | null;
+  popoverDescription?: string | null;
+  popoverSource?: string | null;
+}
+
+export interface GoalEndPresentation {
+  outcome: "complete" | "cancelled";
+  text: string;
+}
+
 export interface AttachmentSummary {
   filename?: string | null;
   mimeType?: string | null;
@@ -118,6 +136,10 @@ export interface TranscriptItem {
   narrationTrail?: boolean;
   /** Rows stacked in a `steps` row (`stackSteps.ts`). */
   steps?: TranscriptItem[];
+  /** Slash-command chip, receipt line and tap-for-details info on a user row. */
+  command?: CommandPresentation | null;
+  /** Divider shown under an assistant reply that ended an active `/goal`. */
+  goalEnd?: GoalEndPresentation | null;
 }
 
 /** A row native owns (an optimistic submitted input or a Longhouse notice) and where it stands. */
@@ -142,6 +164,7 @@ export interface TranscriptProjection {
   items: AgentSessionProjectionItem[];
   subagents?: SubagentChild[];
   serverUrl?: string | null;
+  provider?: string | null;
   liteBodies?: LiteBodiesPayload;
   overlay?: OverlayRow[];
 }

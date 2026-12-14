@@ -106,7 +106,14 @@ ITEM_FACT_VALUES: dict[str, frozenset[str] | None] = {
     "provider_time": None,
     # A context compaction record: an object, checked by _validate_compaction.
     "compaction": None,
+    # The slash command the provider says it ran for a user row: an object,
+    # checked by _validate_command.
+    "command": None,
+    # The reply that ended the provider's goal.
+    "goal_end": frozenset({"complete", "cancelled"}),
 }
+_COMMAND_NAME = re.compile(r"[A-Za-z0-9_\-:.]{1,64}")
+MAX_COMMAND_DESCRIPTION_CHARS = 500
 # engine/src/pipeline/items.rs CompactionFacts.
 COMPACTION_PARTS = frozenset({"marker", "summary", "whole"})
 COMPACTION_KINDS = frozenset({"full", "micro"})
@@ -290,12 +297,31 @@ def _is_utc_time(value: str) -> bool:
     return True
 
 
+def _validate_command(value: object) -> None:
+    if not isinstance(value, dict) or not set(value) <= {"name", "description", "recognized"}:
+        raise RenderObjectValidationError("render item command is not a known shape")
+    name = value.get("name")
+    if not isinstance(name, str) or not _COMMAND_NAME.fullmatch(name):
+        raise RenderObjectValidationError("render item command name is not a command name")
+    description = value.get("description")
+    if description is not None and (
+        not isinstance(description, str) or not description.strip() or len(description) > MAX_COMMAND_DESCRIPTION_CHARS
+    ):
+        raise RenderObjectValidationError("render item command description is blank or exceeds its bound")
+    recognized = value.get("recognized")
+    if recognized is not None and not isinstance(recognized, bool):
+        raise RenderObjectValidationError("render item command recognized must be a boolean")
+
+
 def _validate_item(item: object) -> None:
     if not isinstance(item, dict) or not item or not set(item) <= set(ITEM_FACT_VALUES):
         raise RenderObjectValidationError("render item facts are not a known shape")
     for field, value in item.items():
         if field == "compaction":
             _validate_compaction(value)
+            continue
+        if field == "command":
+            _validate_command(value)
             continue
         allowed = ITEM_FACT_VALUES[field]
         if not isinstance(value, str) or (allowed is not None and value not in allowed):

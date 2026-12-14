@@ -115,6 +115,7 @@ function presentProjection(projection: TranscriptProjection): TranscriptItem[] {
     items: withoutLiveWork(projection.items),
     subagents: projection.subagents,
     serverUrl: projection.serverUrl,
+    provider: projection.provider,
     overlay: projection.overlay,
     liteBodies: lite
       ? {
