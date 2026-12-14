@@ -4770,7 +4770,7 @@ pub fn project_goal(facts: &[Value]) -> Option<Value> {
     let status = payload
         .get("status")
         .and_then(Value::as_str)
-        .filter(|s| *s != "cleared")?;
+        .filter(|s| *s == "active")?;
     let mut out = Map::new();
     out.insert("objective".into(), json!(objective));
     out.insert("status".into(), json!(status));

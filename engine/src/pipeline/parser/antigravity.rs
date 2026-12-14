@@ -315,16 +315,34 @@ fn antigravity_uuid(
 /// description. Built-in commands like `/compact` appear in `<USER_REQUEST>`
 /// without that block, so a missing block proves nothing and returns `None`.
 pub(super) fn antigravity_user_command(content: &str, text: &str) -> Option<CommandFacts> {
-    let parsed = longhouse_core::slash_input::command(text)?;
-    let typed = parsed.name.as_str();
     let end_request = content.rfind("</USER_REQUEST>")?;
     let trailer = &content[end_request..];
     let meta_open = trailer.find("<ADDITIONAL_METADATA>")? + "<ADDITIONAL_METADATA>".len();
     let metadata = &trailer[meta_open..];
     let metadata = &metadata[..metadata.find("</ADDITIONAL_METADATA>")?];
-    let header = format!("/{typed} is a [Slash Command]:");
+    let preferred = longhouse_core::slash_input::command(text).map(|parsed| parsed.name);
     let mut lines = metadata.lines().map(str::trim);
-    lines.by_ref().find(|line| *line == header)?;
+    let mut matched_name: Option<String> = None;
+    for line in lines.by_ref() {
+        let Some(rest) = line.strip_prefix('/') else {
+            continue;
+        };
+        let Some(name) = rest.strip_suffix(" is a [Slash Command]:") else {
+            continue;
+        };
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ':')
+        {
+            continue;
+        }
+        if preferred.as_deref().is_none_or(|wanted| wanted == name) {
+            matched_name = Some(name.to_string());
+            break;
+        }
+    }
+    let typed = matched_name?;
     let mut description = Vec::new();
     for line in lines {
         if line.is_empty() || line.contains(" is a [") {
@@ -335,10 +353,33 @@ pub(super) fn antigravity_user_command(content: &str, text: &str) -> Option<Comm
     let description = strip_angle_tags(&description.join(" "));
     let description = description.split_whitespace().collect::<Vec<_>>().join(" ");
     Some(CommandFacts {
-        name: typed.to_string(),
+        name: typed,
         description: (!description.is_empty()).then(|| bounded_text(&description, 500)),
         recognized: true,
     })
+}
+
+fn antigravity_goal_objective<'a>(text: &'a str, command_name: &str) -> &'a str {
+    let mut body = text.trim();
+    if let (Some(open), Some(close)) = (
+        body.find("<longhouse_user_message>"),
+        body.rfind("</longhouse_user_message>"),
+    ) {
+        let inner_start = open + "<longhouse_user_message>".len();
+        if inner_start <= close {
+            body = body[inner_start..close].trim();
+        }
+    }
+    let token = format!("/{command_name}");
+    if let Some(rest) = body.strip_prefix(&token) {
+        if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+            body = rest.trim();
+        }
+    }
+    if let Some(rest) = body.strip_suffix(&token) {
+        body = rest.trim();
+    }
+    body
 }
 
 /// `<SKILL>text</SKILL>` -> `text`: agy wraps some descriptions in a tag.
@@ -1104,7 +1145,7 @@ fn extract_antigravity_record(
                     .as_ref()
                     .filter(|command| command.recognized && command.name == "goal")
                 {
-                    let objective = text.trim_start()[1 + command.name.len()..].trim();
+                    let objective = antigravity_goal_objective(&text, &command.name);
                     if !objective.is_empty() {
                         push_bounded_provider_fact(
                             facts,

@@ -193,6 +193,7 @@ async def host_rebuild_session(
     }
     host_envelopes: list[str] = []
     link_candidates: list[dict[str, Any]] = []
+    rebuilt_facts_by_epoch: dict[str, list[dict[str, Any]]] = {}
     single_source = single_native_source(inputs)
     for (_machine, provider, _source, epoch), rows in epochs.items():
         if provider == "cursor":
@@ -234,6 +235,7 @@ async def host_rebuild_session(
         epoch_objects: list[dict[str, Any]] = []
         epoch_hosted: list[str] = []
         epoch_links: list[dict[str, Any]] = []
+        epoch_facts: list[dict[str, Any]] = []
         rows_by_start = {row["range_start"]: row for row in rows}
         try:
             async with epoch_request(
@@ -302,6 +304,11 @@ async def host_rebuild_session(
                         # A range the parser holds back (an unfinished turn) is an empty
                         # host object, so coverage holds and the laptop's is replaced.
                         records = [] if rebuilt.get("withheld") else rebuilt["records"]
+                        envelope_facts = [
+                            fact
+                            for fact in (rebuilt.get("facts") or [])
+                            if isinstance(fact, dict) and not str(fact.get("kind") or "").startswith("capture.")
+                        ]
                         spec = await host_render_spec(
                             catalog=catalog,
                             raw_workers=raw_workers,
@@ -359,6 +366,8 @@ async def host_rebuild_session(
                         epoch_hosted.append(row["envelope_id"])
                         # Only what linking sends reads, not the epoch's rows.
                         epoch_links.extend(user_input_candidates(spec.records))
+                        if envelope_facts:
+                            epoch_facts.extend(envelope_facts)
                         sealed = await render_workers.seal(spec, lane="repair")
                         epoch_objects.append(
                             {
@@ -392,6 +401,8 @@ async def host_rebuild_session(
         objects.extend(epoch_objects)
         host_envelopes.extend(epoch_hosted)
         link_candidates.extend(epoch_links)
+        if epoch_facts:
+            rebuilt_facts_by_epoch.setdefault(epoch, []).extend(epoch_facts)
     if generation is None:
         generation = named or await _name_generation(worker, inputs, session_id)
     if generation is None:
@@ -476,6 +487,7 @@ async def host_rebuild_session(
         result = {"current": answer.get("current"), "written": result["written"] + int(answer.get("written") or 0)}
     if result["current"]:
         await _link_sends(catalog, session_id, link_candidates)
+        await _persist_rebuilt_facts(catalog, session_id, rebuilt_facts_by_epoch)
     if result["written"] and result["current"]:
         _wake_clients(session_id, provider=str(inputs.get("provider") or ""))
     logger.info(
@@ -520,6 +532,35 @@ async def _link_sends(catalog: CatalogClient, session_id: str, candidates: list[
             )
     except Exception:
         logger.warning("host render session=%s could not link its sends", session_id, exc_info=True)
+
+
+async def _persist_rebuilt_facts(
+    catalog: CatalogClient,
+    session_id: str,
+    facts_by_epoch: dict[str, list[dict[str, Any]]],
+) -> None:
+    """Store provider facts that a parser revision bump newly emitted.
+
+    Ingest inserts each batch's facts; a fact a newer parser revision adds
+    (for example `session.goal` on Antigravity) would otherwise stay missing on
+    already-ingested sessions. Insert is idempotent (`ON CONFLICT DO NOTHING`)
+    and enrichment: a failure leaves the rebuilt render served.
+    """
+    if not facts_by_epoch:
+        return
+    try:
+        for source_epoch, facts in facts_by_epoch.items():
+            for start in range(0, len(facts), 1000):
+                await catalog.call(
+                    "session.provider_facts.insert.v2",
+                    {
+                        "session_id": session_id,
+                        "source_epoch": source_epoch,
+                        "provider_facts": facts[start : start + 1000],
+                    },
+                )
+    except Exception:
+        logger.warning("host render session=%s could not store rebuilt provider facts", session_id, exc_info=True)
 
 
 def _wake_clients(session_id: str, *, provider: str) -> None:

@@ -6114,3 +6114,44 @@ fn test_antigravity_slash_command_and_goal_lifecycle() {
     assert_eq!(goals[1].payload["status"], "complete");
     assert!(goals[1].payload.get("objective").is_none());
 }
+
+#[test]
+fn antigravity_continuation_with_trailing_goal_emits_command_and_goal() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let line = json!({
+        "step_index": 0,
+        "source": "USER_EXPLICIT",
+        "type": "USER_INPUT",
+        "status": "DONE",
+        "created_at": "2026-12-14T17:11:33Z",
+        "content": "<USER_REQUEST>\n<longhouse_continuation_context>\nContinuing a claude session.\n</longhouse_continuation_context>\n<longhouse_user_message>\nContinue where the previous agent stopped.\n</longhouse_user_message>/goal\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-14T12:11:33-05:00.\n\n/goal is a [Slash Command]:\nThe user has marked this task with /goal.\n</ADDITIONAL_METADATA>"
+    })
+    .to_string();
+    let path =
+        write_antigravity_transcript(dir.path(), "ebc9f7c4-40ad-43ca-b633-37215b7dad26", &[line]);
+    let result = parse_session_file(&path, 0).unwrap();
+    let users: Vec<_> = result
+        .events
+        .iter()
+        .filter(|e| e.role == Role::User)
+        .collect();
+    assert_eq!(users.len(), 1);
+    let cmd = users[0].item.command.as_ref().expect("goal command");
+    assert_eq!(cmd.name, "goal");
+    assert!(cmd.recognized);
+    assert_eq!(
+        cmd.description.as_deref(),
+        Some("The user has marked this task with /goal.")
+    );
+    let goals: Vec<_> = result
+        .provider_facts
+        .iter()
+        .filter(|fact| fact.kind == "session.goal")
+        .collect();
+    assert_eq!(goals.len(), 1);
+    assert_eq!(goals[0].payload["status"], "active");
+    assert_eq!(
+        goals[0].payload["objective"],
+        "Continue where the previous agent stopped."
+    );
+}

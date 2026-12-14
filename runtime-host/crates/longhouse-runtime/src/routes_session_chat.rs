@@ -4275,20 +4275,33 @@ async fn handle_unified_session_input(
         let queued_rows = list_recent_input_summaries(state, &session.id, owner_id)
             .await
             .unwrap_or_default();
-        return (
-            StatusCode::OK,
-            Json(json!({
-                "outcome": "sent",
-                "disposition": "accepted",
-                "input_id": Value::Null,
-                "live_input_id": if receipt_id.is_empty() { Value::Null } else { json!(receipt_id) },
-                "client_request_id": crid,
-                "turn": Value::Null,
-                "intent": effective_intent,
-                "queued": queued_rows,
-            })),
-        )
-            .into_response();
+        let command_ack = result
+            .data
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|name| {
+                let mut obj = json!({ "name": name });
+                if let Some(ts) = result.data.get("turn_started").and_then(Value::as_bool) {
+                    obj["turn_started"] = json!(ts);
+                }
+                obj
+            });
+        let mut body = json!({
+            "outcome": "sent",
+            "disposition": "accepted",
+            "input_id": Value::Null,
+            "live_input_id": if receipt_id.is_empty() { Value::Null } else { json!(receipt_id) },
+            "client_request_id": crid,
+            "turn": Value::Null,
+            "intent": effective_intent,
+            "queued": queued_rows,
+        });
+        if let Some(cmd) = command_ack {
+            body["command"] = cmd;
+        }
+        return (StatusCode::OK, Json(body)).into_response();
     }
 
     if send_lock_held {

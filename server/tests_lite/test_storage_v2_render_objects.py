@@ -1946,3 +1946,34 @@ def test_title_source_keeps_head_and_tail_of_a_long_first_message(tmp_path):
     assert sealed.first_user_message_preview == (preamble + task)[:500]
     assert title_source_excerpt("x" * 6000) == "x" * 6000
     assert title_source_excerpt(None) is None
+
+
+@pytest.mark.asyncio
+async def test_persist_rebuilt_facts_chunks_and_calls_catalog():
+    from zerg.services.host_render import _persist_rebuilt_facts
+
+    calls: list[tuple[str, dict]] = []
+
+    class FakeCatalog:
+        async def call(self, method: str, params: dict):
+            calls.append((method, params))
+            return {"inserted": len(params["provider_facts"])}
+
+    fact = {
+        "kind": "session.goal",
+        "at": "2026-12-14T17:11:33Z",
+        "source_position": 0,
+        "payload": {"provider": "antigravity", "objective": "Ship it", "status": "active"},
+    }
+    await _persist_rebuilt_facts(FakeCatalog(), "sess-1", {"epoch-1": [fact]})  # type: ignore[arg-type]
+
+    assert calls == [
+        (
+            "session.provider_facts.insert.v2",
+            {
+                "session_id": "sess-1",
+                "source_epoch": "epoch-1",
+                "provider_facts": [fact],
+            },
+        )
+    ]

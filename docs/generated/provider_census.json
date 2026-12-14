@@ -2637,6 +2637,7 @@
     {
       "path": "server/tests_lite/test_storage_v2_render_objects.py",
       "providers": [
+        "antigravity",
         "claude",
         "codex",
         "cursor",

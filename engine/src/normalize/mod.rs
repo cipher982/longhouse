@@ -57,7 +57,10 @@ pub(crate) mod render;
 // v16: an Antigravity user row carries `item.command` when Antigravity
 // recorded the text as its own slash command, a `/goal` is a `session.goal`
 // fact, and the reply that ends the goal carries `item.goal_end`.
-pub(crate) const PARSER_REVISION: &str = "engine-parser-v16";
+// v17: an Antigravity slash command recorded in `<ADDITIONAL_METADATA>` is
+// captured even when appended after a continuation block (`</longhouse_user_message>/goal`),
+// and host rebuilds persist newly parsed provider facts.
+pub(crate) const PARSER_REVISION: &str = "engine-parser-v17";
 pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // v7: failed/aborted managed prose remains inspectable as abandoned output,
 // without authorizing it as a committed head reply. Replay historical sources.
