@@ -255,6 +255,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
                          runtime-host/crates/longhouse-search-core/src \
                          runtime-host/crates/longhouse-searchd/src
 COPY runtime-host/crates/ runtime-host/crates/
+COPY config/tool-tiers.json config/
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target-rh,sharing=locked \
     find runtime-host -type f \( -name '*.rs' -o -name Cargo.toml \) -exec touch {} + \
