@@ -44,6 +44,9 @@ export default function DocsLayout() {
             <span className="docs-brand-section">Docs</span>
           </Link>
           <div className="docs-header-links">
+            <Link to="/blog" className="docs-header-link">
+              Blog
+            </Link>
             <a
               href="https://github.com/cipher982/longhouse"
               target="_blank"

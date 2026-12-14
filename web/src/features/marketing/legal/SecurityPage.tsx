@@ -4,11 +4,10 @@ import { ShieldIcon, LockIcon, TrashIcon, KeyIcon } from "@/shared/ui/icons";
 import { usePageMeta } from "@/shared/hooks/usePageMeta";
 import { usePublicPageScroll } from "../usePublicPageScroll";
 import { PRIVACY_URL, TERMS_URL } from "../landing/links";
+import { InfoPageFooter } from "./InfoPageFooter";
 import "./info-pages.css";
 
 export default function SecurityPage() {
-  const currentYear = new Date().getFullYear();
-
   usePublicPageScroll();
   usePageMeta({
     title: "Security - Longhouse",
@@ -177,9 +176,7 @@ export default function SecurityPage() {
         </div>
       </main>
 
-      <footer className="info-page-footer">
-        <p>&copy; {currentYear} Longhouse. All rights reserved.</p>
-      </footer>
+      <InfoPageFooter />
     </div>
   );
 }

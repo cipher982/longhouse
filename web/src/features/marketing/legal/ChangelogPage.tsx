@@ -2,11 +2,10 @@ import { Link } from "react-router";
 import { SwarmLogo } from "@/shared/ui/SwarmLogo";
 import { usePageMeta } from "@/shared/hooks/usePageMeta";
 import { usePublicPageScroll } from "../usePublicPageScroll";
+import { InfoPageFooter } from "./InfoPageFooter";
 import "./info-pages.css";
 
 export default function ChangelogPage() {
-  const currentYear = new Date().getFullYear();
-
   usePublicPageScroll();
   usePageMeta({
     title: "Changelog - Longhouse",
@@ -51,9 +50,7 @@ export default function ChangelogPage() {
         </div>
       </main>
 
-      <footer className="info-page-footer">
-        <p>&copy; {currentYear} Longhouse. All rights reserved.</p>
-      </footer>
+      <InfoPageFooter />
     </div>
   );
 }

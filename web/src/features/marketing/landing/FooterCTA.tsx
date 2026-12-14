@@ -81,6 +81,7 @@ export function FooterCTA() {
 
           <nav className="landing-footer-nav" aria-label="Footer">
             <Link to="/docs">Docs</Link>
+            <Link to="/blog">Blog</Link>
             <a href="https://github.com/cipher982/longhouse" target="_blank" rel="noopener noreferrer">GitHub</a>
             <Link to="/changelog">Changelog</Link>
             <Link to="/security">Security</Link>

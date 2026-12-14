@@ -15,10 +15,10 @@ interface LandingHeaderProps {
 }
 
 const DEFAULT_NAV_LINKS: LandingNavLink[] = [
-  { label: "Remote control", href: "#steer-playground" },
   { label: "Sessions", href: "#sessions" },
+  { label: "Demo", href: "#steer-playground" },
   { label: "Providers", href: "#providers" },
-  { label: "Pricing", href: "#pricing" },
+  { label: "Hosting", href: "#pricing" },
   { label: "Docs", href: "/docs" },
 ];
 

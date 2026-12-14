@@ -307,6 +307,24 @@
     margin: 0;
   }
 
+  .info-page-footer-nav {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--space-4);
+    margin-top: var(--space-3);
+    font-size: var(--font-size-sm);
+  }
+
+  .info-page-footer-nav a {
+    color: var(--color-text-secondary);
+    text-decoration: none;
+  }
+
+  .info-page-footer-nav a:hover {
+    color: var(--color-brand-primary);
+  }
+
   /* --------------------------------------------------------
    Responsive
    -------------------------------------------------------- */

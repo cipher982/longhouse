@@ -54,8 +54,8 @@ export default function LandingPage() {
   return (
     <div className="landing-page">
       <header className="field-header landing-section-inner">
-        <a className="field-brand" href="https://github.com/cipher982/longhouse">
-          <SwarmLogo size={32} /> GitHub <span aria-hidden="true">↗</span>
+        <a className="field-brand" href="/">
+          <SwarmLogo size={32} /> Longhouse
         </a>
         <nav aria-label="Main">
           <a href="#sessions">Sessions</a>

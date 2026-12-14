@@ -3,6 +3,7 @@ import { SwarmLogo } from "@/shared/ui/SwarmLogo";
 import { usePageMeta } from "@/shared/hooks/usePageMeta";
 import { usePublicPageScroll } from "../usePublicPageScroll";
 import { SIGNUP_URL } from "../landing/links";
+import { InfoPageFooter } from "./InfoPageFooter";
 import "./info-pages.css";
 
 /**
@@ -38,6 +39,7 @@ export default function NotFoundPage() {
           <a href={SIGNUP_URL}>Sign up</a>
         </nav>
       </main>
+      <InfoPageFooter />
     </div>
   );
 }
