@@ -175,6 +175,37 @@ fn query_possibly_open_ids(
     Ok(ids)
 }
 
+/// Longest window the activity seek below is used for. On david010
+/// (2026-12-14: 45k storage sessions, 25k legacy cards) it cut the page query
+/// from 150-170 ms to 7 ms (1 day), 16 ms (14 days, the timeline default) and
+/// 23 ms (30 days); at 365 days the seek touches most rows and the scan is
+/// faster (510 ms against 650 ms).
+const SEEK_WINDOW_MAX_DAYS: i64 = 31;
+
+/// An index-usable copy of the window predicate
+/// `COALESCE(last_activity_at, started_at) >= since OR <open now>`. Open now
+/// implies `session_id IN (possibly open)`, so this is implied by the
+/// predicate it sits beside and changes no result, but SQLite can serve it as
+/// a multi-index OR (the activity indexes and the primary key) instead of
+/// scanning every session ever recorded and running each one's correlated
+/// subqueries.
+fn activity_window_seek_sql(
+    b: &mut SqlBuilder,
+    alias: &str,
+    since_p: &str,
+    possibly_open_ids: &[String],
+) -> String {
+    let mut arms = vec![
+        format!("{alias}.last_activity_at >= {since_p}"),
+        format!("({alias}.last_activity_at IS NULL AND {alias}.started_at >= {since_p})"),
+    ];
+    if !possibly_open_ids.is_empty() {
+        let in_list = b.bind_text_list(possibly_open_ids);
+        arms.push(format!("{alias}.session_id IN ({in_list})"));
+    }
+    format!("({})", arms.join(" OR "))
+}
+
 fn run_bound_activity_sql(sid_expr: &str, tid_expr: &str, obs_p: &str) -> String {
     let phases = working_phases_in_sql();
     format!(
@@ -1034,6 +1065,10 @@ impl CatalogReadStore {
             if let Some(ref sp) = since_p {
                 legacy_where.push(format!("({legacy_activity} >= {sp} OR {legacy_open})"));
                 storage_where.push(format!("({storage_activity} >= {sp} OR {storage_open})"));
+                if since.is_some_and(|dt| observed_at - dt <= Duration::days(SEEK_WINDOW_MAX_DAYS)) {
+                    legacy_where.push(activity_window_seek_sql(&mut b, "card", sp, &possibly_open_ids));
+                    storage_where.push(activity_window_seek_sql(&mut b, "storage", sp, &possibly_open_ids));
+                }
             }
             legacy_where.push(
                 "NOT EXISTS (SELECT 1 FROM sessions s_dup WHERE s_dup.session_id = card.session_id)"
