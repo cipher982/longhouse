@@ -73,11 +73,19 @@ const distAssetsDir = path.join(distDir, 'assets');
 // change since the last re-measure; growth is feature code across 52 web
 // commits. Same margin rule: jsTotalGzip 539.7 + 16.6 = 556.3 -> 560 KiB;
 // totalGzip 605.7 + 16.6 = 622.3 -> 625 KiB.
+//
+// Re-measured 2026-12-14 (CI run 49215234363, ea448b3e3): 556.9 KiB JS total
+// gzip (+17.2 KiB since 2026-12-08), 150.1 KiB entry JS (+1.2 KiB), 68.6 KiB
+// CSS (+2.6 KiB), 625.5 KiB combined (+19.8 KiB, 0.5 KiB over the 625 KiB
+// cap) after the landing redesign, sample archive and cabin animation. Only
+// knip (a dev tool, not shipped) joined web/package.json since the last
+// re-measure. Same margin rule: jsTotalGzip 556.9 + 16.6 = 573.5 -> 575 KiB;
+// totalGzip 625.5 + 16.6 = 642.1 -> 645 KiB.
 const budgets = {
-  jsTotalGzip: 560 * 1024,
+  jsTotalGzip: 575 * 1024,
   entryGzip: 160 * 1024,
   cssTotalGzip: 70 * 1024,
-  totalGzip: 625 * 1024,
+  totalGzip: 645 * 1024,
   largestJsGzip: 280 * 1024,
 };
 
