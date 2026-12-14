@@ -299,7 +299,28 @@
     max-width: min(40ch, 95%);
     text-wrap: pretty;
   }
-  .landing-hero img { width: 102%; height: auto; mix-blend-mode: multiply; filter: contrast(1.035); }
+  .cabin { position: relative; width: 102%; }
+  .cabin img { display: block; width: 100%; height: auto; mix-blend-mode: multiply; filter: contrast(1.035); }
+  .cabin canvas {
+    position: absolute;
+    pointer-events: none;
+    visibility: hidden;
+    background: var(--paper);
+    height: auto;
+  }
+  .cabin[data-painted] canvas { visibility: visible; }
+  .cabin-birds {
+    left: calc(120 / 1440 * 100%);
+    top: calc(108 / 576 * 100%);
+    width: calc(256 / 1440 * 100%);
+  }
+  .cabin-smoke {
+    left: 60%;
+    top: 0;
+    width: calc(252 / 1440 * 100%);
+    /* Leave the roof and the top of the chimney exposed. */
+    clip-path: polygon(0 0, 100% 0, 100% 70%, 60% 70%, 20% 100%, 0 100%);
+  }
   .field-actions, .landing-footer-cta-buttons { margin-top: 26px; font-size: 15px; font-weight: 550; }
   .landing-page .field-action {
     display: inline-flex;
@@ -491,7 +512,7 @@
     .landing-hero { padding-block: 32px; }
     .landing-hero h1 { font-size: clamp(48px, 16vw, 80px); margin-bottom: 16px; }
     .landing-hero p { max-width: 100%; }
-    .landing-hero img { width: 100%; max-width: 480px; justify-self: center; }
+    .cabin { width: 100%; max-width: 480px; justify-self: center; }
     .sample-heading h2 { font-size: 22px; }
     .sample-heading span { font-size: 10px; }
     .sample-bar { flex-wrap: wrap; padding: 10px 16px 14px; gap: 6px; }

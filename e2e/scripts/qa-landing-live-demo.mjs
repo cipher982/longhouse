@@ -46,6 +46,44 @@ function check(name, ok, detail) {
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? ` - ${detail}` : ""}`);
 }
 
+// Read actual ink changes in the two small overlays. A CSS flag alone
+// would still pass if the timer kept drawing under the static image.
+async function checkCabin(page, name) {
+  const cabin = page.locator(".cabin");
+  const changes = () => cabin.evaluate(async (root) => {
+    const layers = Array.from(root.querySelectorAll("canvas"));
+    const before = layers.map((layer) => layer.toDataURL());
+    await new Promise((resolve) => setTimeout(resolve, 410));
+    return layers.filter((layer, index) => layer.toDataURL() !== before[index]).length;
+  });
+
+  check(`${name}: offscreen sky is idle`, (await changes()) === 0);
+  await cabin.scrollIntoViewIfNeeded();
+  await page.locator(".cabin-birds").waitFor({ state: "visible" });
+  check(`${name}: birds and smoke both move`, (await changes()) === 2);
+
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  try {
+    check(`${name}: hidden tab stops drawing`, (await changes()) === 0);
+  } finally {
+    await page.evaluate(() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  }
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.locator(".cabin-birds").waitFor({ state: "hidden" });
+  check(`${name}: reduced motion restores the still print`,
+    await cabin.locator("img").isVisible() && await cabin.locator(".cabin-smoke").isHidden() && (await changes()) === 0);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.locator(".cabin-birds").waitFor({ state: "visible" });
+  check(`${name}: sky resumes`, (await changes()) === 2);
+}
+
 const shotsDir =
   shotsFlag >= 0 ? args[shotsFlag + 1] : await mkdtemp(path.join(tmpdir(), "landing-qa-"));
 
@@ -204,7 +242,10 @@ try {
       });
 
       check(`${viewport.name}: sandbox waits for visitor`, (await page.locator(".steer-playground").count()) === 0);
-      if (offline) continue;
+      if (offline) {
+        await checkCabin(page, viewport.name);
+        continue;
+      }
       await page.getByText("Try a real Claude Code session in a sandbox").click();
       const playground = page.locator(".steer-playground");
       await playground.scrollIntoViewIfNeeded();

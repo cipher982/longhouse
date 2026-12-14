@@ -1,3 +1,4 @@
+import { Cabin } from "./Cabin";
 import { trackAcquisitionEvent } from "../analytics";
 import { SELF_HOST_GUIDE_PATH, SIGNUP_URL } from "./links";
 
@@ -31,7 +32,7 @@ export function HeroSection() {
         </div>
         <small>Free during the hosted alpha. No card required.</small>
       </div>
-      <img src="/images/landing/longhouse.webp?v=20261213-1" width="1440" height="576" fetchPriority="high" alt="" />
+      <Cabin />
     </section>
   );
 }
