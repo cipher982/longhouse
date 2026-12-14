@@ -23,6 +23,8 @@ import shutil
 import signal
 import socket
 import time
+from collections.abc import Awaitable
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from types import FrameType
@@ -107,10 +109,12 @@ class RuntimeServer(uvicorn.Server):
         *,
         frontend_bin: Path | None = None,
         frontend_bind: tuple[str, int] | None = None,
+        before_public_bind: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         super().__init__(config)
         self._frontend_bin = frontend_bin
         self._frontend_bind = frontend_bind
+        self._before_public_bind = before_public_bind
         self._frontend_proc: asyncio.subprocess.Process | None = None
         self._frontend_watch_task: asyncio.Task[None] | None = None
         self._shutting_down = False
@@ -122,6 +126,13 @@ class RuntimeServer(uvicorn.Server):
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
         await super().startup(sockets=sockets)
         if self._frontend_bin is not None and self._frontend_bind is not None and not self.should_exit:
+            # The public port is what the deploy probe and every client take as
+            # "serving", so it opens only once the first reads are fast
+            # (services/serving_warmup.py). uvicorn's loopback port is not public.
+            if self._before_public_bind is not None:
+                await self._before_public_bind()
+            if self.should_exit:
+                return
             await self._start_frontend()
             self._frontend_watch_task = asyncio.create_task(
                 self._watch_frontend(),
@@ -294,6 +305,8 @@ def run_runtime_server(app: str, *, reload: bool, **options) -> None:
 
     rust_bin = find_rust_runtime_binary()
     if rust_bin is not None and _live_catalog_is_file_backed():
+        from zerg.services.serving_warmup import warm_before_public_bind
+
         public_host = str(options.get("host", "127.0.0.1"))
         public_port = int(options.get("port", 8080))
         internal_port = _reserve_loopback_port()
@@ -304,6 +317,7 @@ def run_runtime_server(app: str, *, reload: bool, **options) -> None:
             uvicorn.Config(app, **upstream_options),
             frontend_bin=rust_bin,
             frontend_bind=(public_host, public_port),
+            before_public_bind=warm_before_public_bind,
         ).run()
         return
 
