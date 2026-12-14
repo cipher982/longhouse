@@ -136,7 +136,7 @@ IDENTITY_LINK_CELLS: dict[str, frozenset[str]] = {
     "pi": frozenset({"helm"}),
     "omp": frozenset({"helm"}),
     "opencode": frozenset({"helm"}),
-    "codex": frozenset({"helm"}),
+    "codex": frozenset({"helm", "console"}),
 }
 IDENTITY_LINK_PROVIDERS = frozenset(IDENTITY_LINK_CELLS)
 LINK_WAIT_S = 60.0  # a delivered send to its receipt naming the event it became
@@ -474,15 +474,26 @@ def opencode_user_text_rows(home: Path) -> dict[str, str]:
     return rows
 
 
-def codex_user_rows(home: Path) -> dict[str, str]:
+def codex_user_rows(home: Path, *, markers: dict[str, str] | None = None) -> dict[str, str]:
     """``line-<byte offset>`` -> text of every user message response item in the Codex rollouts under ``home``."""
 
     rows: dict[str, str] = {}
     for path in sorted((home / TRANSCRIPT_ROOTS["codex"][0]).rglob("*.jsonl")):
         with contextlib.suppress(OSError):
             offset = 0
+            last_user = None
             for line in path.read_bytes().splitlines(keepends=True):
                 start, offset = offset, offset + len(line)
+                if markers is not None and last_user and b'"client_id"' in line:
+                    with contextlib.suppress(ValueError, AttributeError):
+                        row = json.loads(line)
+                        payload = row.get("payload") or {}
+                        if row.get("type") == "event_msg":
+                            item = payload.get("item") or {}
+                            if payload.get("type") == "item_completed" and item.get("type") == "UserMessage" and item.get("client_id"):
+                                markers[item["client_id"]] = last_user
+                            elif payload.get("type") == "user_message" and payload.get("client_id"):
+                                markers[payload["client_id"]] = last_user
                 if b'"role":"user"' not in line:
                     continue
                 with contextlib.suppress(ValueError, AttributeError):
@@ -490,7 +501,8 @@ def codex_user_rows(home: Path) -> dict[str, str]:
                     payload = row.get("payload") or {}
                     if row.get("type") == "response_item" and payload.get("type") == "message" and payload.get("role") == "user":
                         content = payload.get("content") or []
-                        rows[f"line-{start}"] = "".join(str(block.get("text") or "") for block in content if isinstance(block, dict))
+                        last_user = f"line-{start}"
+                        rows[last_user] = "".join(str(block.get("text") or "") for block in content if isinstance(block, dict))
     return rows
 
 
@@ -534,8 +546,8 @@ def repeat_checks(
     """Send the same words twice; each send must link to a transcript event of its own.
 
     Each check has to fail where text and time decide the link:
-    * Console sends both turns back to back and each row has to carry the id Longhouse derived for its turn
-      (``input_event_id``), which only a Machine Agent that hands Claude Code the row id can produce.
+    * Console sends both turns back to back. Claude writes the derived id on the row itself.
+      Codex writes it on the user message event following that row.
     * Helm sends one after the other (a second send while the first turn is ending races into a steer), and each
       send's own response has to name its row: the engine reads the row back before it answers, while ingest,
       the only other way to a link, comes after.
@@ -585,7 +597,11 @@ def repeat_checks(
         )
     if console:
         derived = {request_id: input_event_id(sid, request_id) for request_id in request_ids}
-        ok = all(linked[request_id] == derived[request_id] for request_id in request_ids)
+        if plan.spec.provider == "codex":
+            markers: dict[str, str] = {}
+            codex_user_rows(home, markers=markers)
+            derived = {request_id: markers.get(marker) for request_id, marker in derived.items()}
+        ok = all(derived[request_id] and linked[request_id] == derived[request_id] for request_id in request_ids)
         checks.append(("each Console row carries the id Longhouse gave its turn", ok, json.dumps(derived)))
     elif plan.spec.provider == "claude":
         checks += late_repeat_checks(api, sid, plan, sends, home, served)
