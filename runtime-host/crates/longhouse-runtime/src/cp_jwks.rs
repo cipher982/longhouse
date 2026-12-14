@@ -32,6 +32,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
+use crate::env_config::env_nonempty;
+
 // ---------------------------------------------------------------------------
 // Constants (exact parity with cp_jwks.py & cp_continuation.py)
 // ---------------------------------------------------------------------------
@@ -97,16 +99,13 @@ pub fn normalize_instance_id(value: Option<&str>) -> Option<String> {
     Some(raw)
 }
 
-/// Resolve persistent tenant data directory, mirroring `Settings.data_dir`.
+/// Resolve persistent tenant data directory once at startup, mirroring `Settings.data_dir`.
 pub fn resolve_data_dir() -> PathBuf {
     for key in ["LONGHOUSE_DATA_DIR", "DATA_DIR"] {
-        if let Ok(raw) = std::env::var(key) {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() {
-                let p = PathBuf::from(trimmed);
-                let _ = fs::create_dir_all(&p);
-                return p;
-            }
+        if let Some(trimmed) = env_nonempty(key) {
+            let p = PathBuf::from(trimmed);
+            let _ = fs::create_dir_all(&p);
+            return p;
         }
     }
     let docker_data = PathBuf::from("/data");

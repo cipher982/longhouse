@@ -1,0 +1,627 @@
+//! Per-tenant bounded LRU cache of decoded render objects, object root resolution,
+//! and storage-v2 render manifest/event readers.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use crate::http_util::{i64_field, json_err, str_field};
+use crate::transcript_render::{
+    decode_render_detail_cursor_token, project_render_events_page, project_tool_presentation,
+    read_render_object, render_event_tag, DecodedRenderObject, ObjectReadError, RenderDetailCursor,
+    RenderPageResult,
+};
+use crate::AppState;
+
+use super::{MAX_EVENT_BODY_CURSORS, RENDER_MANIFEST_PAGE_LIMIT};
+
+/// Resolve the immutable v2 objects root directory.
+///
+/// Coordinator note: once `pub objects_root: Option<PathBuf>` is added to `AppState`,
+/// check `state.objects_root.clone()` first here before falling back to env vars.
+pub fn resolve_objects_root(state: &AppState) -> PathBuf {
+    state.objects_root.clone()
+}
+
+// ---------------------------------------------------------------------------
+// Storage-v2 Render Manifest & Object Reader
+// ---------------------------------------------------------------------------
+
+pub(super) struct LoadedRenderPage {
+    pub(super) page: RenderPageResult,
+    pub(super) generation_id: Option<String>,
+    pub(super) abandoned_events: i64,
+}
+
+pub(super) async fn read_storage_v2_events_page(
+    state: &AppState,
+    session_id: Uuid,
+    owner_id: i64,
+    cursor_token: Option<&str>,
+    anchor: &str,
+    limit: usize,
+    branch_mode: &str,
+) -> Result<LoadedRenderPage, Response> {
+    let mut generation_id_param: Option<String> = None;
+    let mut after_order_key: Option<String> = None;
+    let mut before_order_key: Option<String> = None;
+    let mut decoded_cursor: Option<RenderDetailCursor> = None;
+
+    if let Some(tok) = cursor_token.filter(|s| !s.trim().is_empty()) {
+        let cur = decode_render_detail_cursor_token(tok)
+            .map_err(|e| json_err(StatusCode::UNPROCESSABLE_ENTITY, e))?;
+        if cur.session_id != session_id {
+            return Err(json_err(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Cursor belongs to a different session",
+            ));
+        }
+        generation_id_param = Some(cur.render_generation.to_string());
+        let ok = cur.order_key();
+        let ok_json = serde_json::to_string(&json!([ok.0, ok.1, ok.2, ok.3, ok.4, ok.5, ok.6]))
+            .unwrap_or_default();
+        if anchor == "tail" {
+            before_order_key = Some(ok_json);
+        } else {
+            after_order_key = Some(ok_json);
+        }
+        decoded_cursor = Some(cur);
+    }
+
+    let manifest = state
+        .catalog
+        .call(
+            "storage.session.render_manifest.v2",
+            json!({
+                "session_id": session_id.to_string(),
+                "owner_id": owner_id.to_string(),
+                "generation_id": generation_id_param,
+                "anchor": anchor,
+                "after_order_key": after_order_key,
+                "before_order_key": before_order_key,
+                "limit": RENDER_MANIFEST_PAGE_LIMIT,
+            }),
+        )
+        .await
+        .map_err(|err| {
+            json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("catalogd render manifest read failed: {err}"),
+            )
+        })?;
+
+    if manifest
+        .get("stale_generation")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "detail": "Transcript generation changed; reload from the latest generation",
+                "code": "stale_generation",
+                "current_generation_id": manifest.get("current_generation_id").cloned().unwrap_or(Value::Null),
+            })),
+        )
+            .into_response());
+    }
+
+    if !manifest
+        .get("found")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        // Session may be control-only (no transcript objects yet); return empty page.
+        return Ok(LoadedRenderPage {
+            page: RenderPageResult {
+                session_id: session_id.to_string(),
+                generation_id: String::new(),
+                branch_mode: branch_mode.to_string(),
+                events: Vec::new(),
+                total: 0,
+                has_more: false,
+                next_cursor: None,
+                abandoned_events: 0,
+            },
+            generation_id: None,
+            abandoned_events: 0,
+        });
+    }
+
+    let current_gen_str = manifest
+        .get("current_generation_id")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            manifest
+                .pointer("/generation/generation_id")
+                .and_then(Value::as_str)
+        })
+        .map(String::from);
+
+    let generation_uuid = current_gen_str
+        .as_deref()
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .unwrap_or(Uuid::nil());
+
+    let catalog_total = manifest
+        .pointer("/generation/total_events")
+        .or_else(|| manifest.get("total_events"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let first_order_key = manifest
+        .pointer("/generation/first_order_key")
+        .or_else(|| manifest.get("first_order_key"))
+        .cloned();
+    let abandoned_events = i64_field(&manifest, "abandoned_events").unwrap_or(0);
+    let objects_truncated = manifest
+        .get("objects_truncated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let descriptors = manifest
+        .get("objects")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    const MAX_AGGREGATE_RENDER_EVENTS: usize = 250_000;
+    const MAX_AGGREGATE_RENDER_BYTES: usize = 64 * 1024 * 1024;
+    let objects_root = resolve_objects_root(state);
+    let targets: Vec<(String, String)> = descriptors
+        .iter()
+        .filter_map(|desc| {
+            let obj_path = str_field(desc, "object_path")?;
+            let obj_hash = str_field(desc, "object_hash")?;
+            Some((obj_path.to_string(), obj_hash.to_string()))
+        })
+        .collect();
+    let decoded_objects = load_cached_render_objects(
+        &state.render_object_cache,
+        objects_root,
+        targets,
+        Some(MAX_AGGREGATE_RENDER_EVENTS),
+        Some(MAX_AGGREGATE_RENDER_BYTES),
+        "aggregate render payload exceeds request memory budget",
+    )
+    .await
+    .map_err(|e| {
+        json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("immutable render object unreadable: {e}"),
+        )
+    })?;
+
+    let page = project_render_events_page(
+        session_id,
+        generation_uuid,
+        &decoded_objects,
+        anchor,
+        branch_mode,
+        decoded_cursor.as_ref(),
+        limit,
+        catalog_total,
+        abandoned_events.max(0) as usize,
+        first_order_key.as_ref(),
+        objects_truncated,
+    );
+
+    Ok(LoadedRenderPage {
+        abandoned_events: abandoned_events.max(page.abandoned_events as i64),
+        page,
+        generation_id: current_gen_str,
+    })
+}
+
+pub(super) async fn read_storage_v2_event_bodies(
+    state: &AppState,
+    session_id: Uuid,
+    owner_id: i64,
+    raw_cursors: &[String],
+) -> Result<Value, Response> {
+    if raw_cursors.is_empty() {
+        return Err(json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "At least one cursor query parameter is required",
+        ));
+    }
+    if raw_cursors.len() > MAX_EVENT_BODY_CURSORS {
+        return Err(json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("At most {MAX_EVENT_BODY_CURSORS} cursors may be requested at once"),
+        ));
+    }
+
+    let mut parsed: Vec<(String, RenderDetailCursor)> = Vec::with_capacity(raw_cursors.len());
+    let mut gen_id: Option<Uuid> = None;
+    for tok in raw_cursors {
+        let cur = decode_render_detail_cursor_token(tok)
+            .map_err(|e| json_err(StatusCode::UNPROCESSABLE_ENTITY, e))?;
+        if cur.session_id != session_id {
+            return Err(json_err(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Cursor belongs to a different session",
+            ));
+        }
+        if let Some(prev) = gen_id {
+            if prev != cur.render_generation {
+                return Err(json_err(
+                    StatusCode::CONFLICT,
+                    "All cursors in one event-bodies request must belong to the same generation",
+                ));
+            }
+        } else {
+            gen_id = Some(cur.render_generation);
+        }
+        parsed.push((tok.clone(), cur));
+    }
+
+    let manifest = state
+        .catalog
+        .call(
+            "storage.session.render_manifest.v2",
+            json!({
+                "session_id": session_id.to_string(),
+                "owner_id": owner_id.to_string(),
+                "generation_id": gen_id.map(|g| g.to_string()),
+                "anchor": "start",
+                "after_order_key": Value::Null,
+                "before_order_key": Value::Null,
+                "limit": RENDER_MANIFEST_PAGE_LIMIT,
+            }),
+        )
+        .await
+        .map_err(|err| {
+            json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("catalogd render manifest read failed: {err}"),
+            )
+        })?;
+
+    if manifest
+        .get("stale_generation")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return Ok(json!({
+            "events": [],
+            "missing": raw_cursors,
+        }));
+    }
+
+    let descriptors = manifest
+        .get("objects")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    const MAX_AGGREGATE_EVENT_BODY_BYTES: usize = 64 * 1024 * 1024;
+    let objects_root = resolve_objects_root(state);
+    let wanted_epochs: HashSet<Uuid> = parsed.iter().map(|(_, c)| c.source_epoch).collect();
+    let targets: Vec<(String, String)> = descriptors
+        .iter()
+        .filter_map(|desc| {
+            if let Some(epoch_str) = str_field(desc, "source_epoch") {
+                if let Ok(ep) = Uuid::parse_str(epoch_str) {
+                    if !wanted_epochs.is_empty() && !wanted_epochs.contains(&ep) {
+                        return None;
+                    }
+                }
+            }
+            let obj_path = str_field(desc, "object_path")?;
+            let obj_hash = str_field(desc, "object_hash")?;
+            Some((obj_path.to_string(), obj_hash.to_string()))
+        })
+        .collect();
+    let decoded_objects = load_cached_render_objects(
+        &state.render_object_cache,
+        objects_root,
+        targets,
+        None,
+        Some(MAX_AGGREGATE_EVENT_BODY_BYTES),
+        "aggregate event-body payload exceeds request memory budget",
+    )
+    .await
+    .map_err(|e| {
+        json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("render object unreadable: {e}"),
+        )
+    })?;
+
+    // Index all decoded records by (source_epoch, source_position, event_subordinal)
+    let mut by_key: HashMap<(Uuid, u64, u32), Vec<(String, Value)>> = HashMap::new();
+    for obj in &decoded_objects {
+        let epoch = obj.spec.source_epoch;
+        let provider = obj.spec.provider.as_str();
+        for rec in &obj.spec.records {
+            let presentation = project_tool_presentation(
+                rec.tool_name.as_deref(),
+                rec.tool_input_json.as_ref(),
+                Some(provider),
+            );
+            let entry = json!({
+                "id": rec.event_id,
+                "content_text": rec.content_text,
+                "tool_name": rec.tool_name,
+                "tool_input_json": rec.tool_input_json,
+                "tool_output_text": rec.tool_output_text,
+                "tool_presentation": presentation,
+            });
+            by_key
+                .entry((epoch, rec.source_position, rec.event_subordinal))
+                .or_default()
+                .push((rec.event_id.clone(), entry));
+        }
+    }
+
+    let mut found_events = Vec::new();
+    let mut missing = Vec::new();
+    for (tok, cur) in &parsed {
+        let key = (cur.source_epoch, cur.source_position, cur.event_subordinal);
+        let matched = by_key.get(&key).and_then(|candidates| {
+            if let Some(tag) = cur.event_tag {
+                candidates
+                    .iter()
+                    .find(|(eid, _)| render_event_tag(eid) == tag)
+                    .or_else(|| candidates.first())
+            } else {
+                candidates.first()
+            }
+        });
+        if let Some((_, ev)) = matched {
+            found_events.push(json!({
+                "id": ev.get("id").cloned().unwrap_or(Value::Null),
+                "cursor": tok,
+                "content_text": ev.get("content_text").cloned().unwrap_or(Value::Null),
+                "tool_name": ev.get("tool_name").cloned().unwrap_or(Value::Null),
+                "tool_input_json": ev.get("tool_input_json").cloned().unwrap_or(Value::Null),
+                "tool_output_text": ev.get("tool_output_text").cloned().unwrap_or(Value::Null),
+                "tool_presentation": ev.get("tool_presentation").cloned().unwrap_or(Value::Null),
+            }));
+        } else {
+            missing.push(tok.clone());
+        }
+    }
+
+    Ok(json!({
+        "events": found_events,
+        "missing": missing,
+    }))
+}
+
+/// Per-tenant bounded LRU cache of immutable decoded render objects (zero global state).
+pub const DEFAULT_RENDER_OBJECT_CACHE_MAX_ENTRIES: usize = 128;
+pub const DEFAULT_RENDER_OBJECT_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+fn estimate_json_bytes(val: &Value) -> usize {
+    match val {
+        Value::Null | Value::Bool(_) | Value::Number(_) => 16,
+        Value::String(s) => 24usize.saturating_add(s.len()),
+        Value::Array(arr) => 24usize.saturating_add(arr.iter().map(estimate_json_bytes).sum()),
+        Value::Object(map) => 24usize.saturating_add(
+            map.iter()
+                .map(|(k, v)| 24usize.saturating_add(k.len()).saturating_add(estimate_json_bytes(v)))
+                .sum(),
+        ),
+    }
+}
+
+pub fn estimate_decoded_render_object_bytes(obj: &DecodedRenderObject) -> usize {
+    let mut bytes = 512usize
+        .saturating_add(obj.object_hash.len())
+        .saturating_add(obj.payload_hash.len())
+        .saturating_add(
+            obj.spec
+                .records
+                .len()
+                .saturating_mul(std::mem::size_of::<crate::transcript_render::RenderRecord>()),
+        );
+    for rec in &obj.spec.records {
+        bytes = bytes
+            .saturating_add(rec.event_id.len())
+            .saturating_add(rec.role.len())
+            .saturating_add(rec.content_text.as_deref().map_or(0, str::len))
+            .saturating_add(rec.tool_name.as_deref().map_or(0, str::len))
+            .saturating_add(rec.tool_output_text.as_deref().map_or(0, str::len))
+            .saturating_add(rec.tool_call_id.as_deref().map_or(0, str::len))
+            .saturating_add(rec.thread_id.as_deref().map_or(0, str::len))
+            .saturating_add(rec.branch_kind.as_deref().map_or(0, str::len))
+            .saturating_add(rec.parent_uuid.as_deref().map_or(0, str::len))
+            .saturating_add(rec.interaction_kind.as_deref().map_or(0, str::len));
+        if let Some(ref v) = rec.tool_input_json {
+            bytes = bytes.saturating_add(estimate_json_bytes(v));
+        }
+        if let Some(ref v) = rec.item {
+            bytes = bytes.saturating_add(estimate_json_bytes(v));
+        }
+    }
+    bytes.max(1)
+}
+
+struct CachedRenderObjectEntry {
+    object: Arc<DecodedRenderObject>,
+    estimated_bytes: usize,
+    last_access_tick: u64,
+}
+
+#[derive(Default)]
+struct RenderObjectCacheInner {
+    entries: HashMap<String, CachedRenderObjectEntry>,
+    total_bytes: usize,
+    tick: u64,
+}
+
+/// Bounded per-tenant LRU cache for immutable decoded render objects keyed by SHA-256 `object_hash`.
+///
+/// Owned by `TenantContext` via `AppState` so dropping a tenant immediately releases its cache.
+pub struct RenderObjectCache {
+    max_entries: usize,
+    max_bytes: usize,
+    inner: Mutex<RenderObjectCacheInner>,
+}
+
+impl Default for RenderObjectCache {
+    fn default() -> Self {
+        Self::new(
+            DEFAULT_RENDER_OBJECT_CACHE_MAX_ENTRIES,
+            DEFAULT_RENDER_OBJECT_CACHE_MAX_BYTES,
+        )
+    }
+}
+
+impl RenderObjectCache {
+    pub fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            max_entries,
+            max_bytes,
+            inner: Mutex::new(RenderObjectCacheInner::default()),
+        }
+    }
+
+    pub fn get(&self, object_hash: &str) -> Option<Arc<DecodedRenderObject>> {
+        let mut inner = self.inner.lock();
+        inner.tick = inner.tick.wrapping_add(1);
+        let tick = inner.tick;
+        let entry = inner.entries.get_mut(object_hash)?;
+        entry.last_access_tick = tick;
+        Some(Arc::clone(&entry.object))
+    }
+
+    pub fn insert(&self, object_hash: String, object: Arc<DecodedRenderObject>) {
+        if self.max_entries == 0 || self.max_bytes == 0 {
+            return;
+        }
+        let estimated_bytes = estimate_decoded_render_object_bytes(&object);
+        if estimated_bytes > self.max_bytes {
+            return;
+        }
+        let mut inner = self.inner.lock();
+        if let Some(prev) = inner.entries.remove(&object_hash) {
+            inner.total_bytes = inner.total_bytes.saturating_sub(prev.estimated_bytes);
+        }
+        while inner.entries.len() >= self.max_entries
+            || inner.total_bytes.saturating_add(estimated_bytes) > self.max_bytes
+        {
+            let Some(lru_key) = inner
+                .entries
+                .iter()
+                .min_by_key(|(_, e)| e.last_access_tick)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some(evicted) = inner.entries.remove(&lru_key) {
+                inner.total_bytes = inner.total_bytes.saturating_sub(evicted.estimated_bytes);
+            }
+        }
+        inner.tick = inner.tick.wrapping_add(1);
+        let tick = inner.tick;
+        inner.total_bytes = inner.total_bytes.saturating_add(estimated_bytes);
+        inner.entries.insert(
+            object_hash,
+            CachedRenderObjectEntry {
+                object,
+                estimated_bytes,
+                last_access_tick: tick,
+            },
+        );
+    }
+
+    pub fn get_or_load(
+        &self,
+        objects_root: &std::path::Path,
+        object_path: &str,
+        object_hash: &str,
+    ) -> Result<Arc<DecodedRenderObject>, ObjectReadError> {
+        if let Some(hit) = self.get(object_hash) {
+            return Ok(hit);
+        }
+        let decoded = Arc::new(read_render_object(objects_root, object_path, object_hash)?);
+        self.insert(object_hash.to_string(), Arc::clone(&decoded));
+        Ok(decoded)
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.inner.lock().entries.len()
+    }
+
+    #[cfg(test)]
+    pub fn total_bytes(&self) -> usize {
+        self.inner.lock().total_bytes
+    }
+}
+
+fn render_object_text_bytes(decoded: &DecodedRenderObject) -> usize {
+    let mut bytes = 0usize;
+    for rec in &decoded.spec.records {
+        bytes = bytes.saturating_add(
+            rec.content_text.as_deref().map_or(0, str::len)
+                + rec.tool_output_text.as_deref().map_or(0, str::len),
+        );
+    }
+    bytes
+}
+
+pub(crate) async fn load_cached_render_objects(
+    cache: &Arc<RenderObjectCache>,
+    objects_root: PathBuf,
+    targets: Vec<(String, String)>,
+    max_aggregate_events: Option<usize>,
+    max_aggregate_bytes: Option<usize>,
+    budget_error_msg: &'static str,
+) -> Result<Vec<Arc<DecodedRenderObject>>, ObjectReadError> {
+    let mut fast_hits = Vec::with_capacity(targets.len());
+    let mut all_hit = true;
+    for (_, obj_hash) in &targets {
+        if let Some(hit) = cache.get(obj_hash) {
+            fast_hits.push(hit);
+        } else {
+            all_hit = false;
+            break;
+        }
+    }
+    if all_hit {
+        let mut total_events = 0usize;
+        let mut total_bytes = 0usize;
+        for decoded in &fast_hits {
+            total_events = total_events.saturating_add(decoded.spec.records.len());
+            total_bytes = total_bytes.saturating_add(render_object_text_bytes(decoded));
+            if max_aggregate_events.is_some_and(|cap| total_events > cap)
+                || max_aggregate_bytes.is_some_and(|cap| total_bytes > cap)
+            {
+                return Err(ObjectReadError::SizeExceeded(budget_error_msg.to_string()));
+            }
+        }
+        return Ok(fast_hits);
+    }
+
+    let cache_clone = Arc::clone(cache);
+    tokio::task::spawn_blocking(
+        move || -> Result<Vec<Arc<DecodedRenderObject>>, ObjectReadError> {
+            let mut out = Vec::with_capacity(targets.len());
+            let mut total_events = 0usize;
+            let mut total_bytes = 0usize;
+            for (obj_path, obj_hash) in targets {
+                let decoded = cache_clone.get_or_load(&objects_root, &obj_path, &obj_hash)?;
+                total_events = total_events.saturating_add(decoded.spec.records.len());
+                total_bytes = total_bytes.saturating_add(render_object_text_bytes(&decoded));
+                if max_aggregate_events.is_some_and(|cap| total_events > cap)
+                    || max_aggregate_bytes.is_some_and(|cap| total_bytes > cap)
+                {
+                    return Err(ObjectReadError::SizeExceeded(budget_error_msg.to_string()));
+                }
+                out.push(decoded);
+            }
+            Ok(out)
+        },
+    )
+    .await
+    .map_err(|e| ObjectReadError::CorruptPayload(format!("render worker panicked: {e}")))?
+}

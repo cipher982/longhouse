@@ -192,7 +192,7 @@ pub(crate) async fn recall_context_for_owner(
                 Json(json!({"detail": {
                     "code": "search_evidence_unavailable",
                     "message": "Recall evidence is unavailable.",
-                    "reason": err,
+                    "reason": err.to_string(),
                 }})),
             )
                 .into_response();
@@ -340,7 +340,7 @@ async fn collect_worklog_pages(
                 }),
             )
             .await
-            .map_err(|e| ("worklog_projection_unavailable", e))?;
+            .map_err(|e| ("worklog_projection_unavailable", e.to_string()))?;
 
         let Some(res_snap) = result.get("snapshot_id").and_then(Value::as_str) else {
             return Err((

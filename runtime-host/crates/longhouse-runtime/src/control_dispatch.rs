@@ -31,7 +31,7 @@ use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use base64::engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use longhouse_catalog_core::state_reducer::MAX_MACHINE_EVIDENCE_BYTES;
@@ -39,7 +39,6 @@ use longhouse_catalog_core::time::parse_sqlite_utc;
 use longhouse_catalog_core::validation::is_canonical_uuid;
 use longhouse_core::state_contract::{PRESENTATION_POLICY_VERSION, STATE_CONTRACT_VERSION};
 use longhouse_core::state_projector::project_catalog_session_facts;
-use ring::hmac;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -47,6 +46,7 @@ use tokio::sync::{broadcast, mpsc, Mutex as AsyncMutex};
 use uuid::Uuid;
 
 use crate::agent_auth::{verify_agents_caller, AgentAuthError};
+use crate::http_util::json_err;
 use crate::routes_auth::authenticate_user;
 use crate::AppState;
 
@@ -64,13 +64,12 @@ pub const WAKE_FALLBACK_MESSAGE: &str = "Background work update";
 
 pub const MAX_SESSION_DISPATCH_LOCKS: usize = 4096;
 
-pub const MANAGED_SESSION_TOKEN_KIND: &str = "managed_session";
-pub const MANAGED_SESSION_TOKEN_PREFIX: &str = "zst_";
-pub const MANAGED_SESSION_TOKEN_LIFETIME_SECS: i64 = 72 * 3600;
-pub const MANAGED_SESSION_TOKEN_ISSUER: &str = "longhouse-runtime-host";
-pub const MANAGED_SESSION_SELF_HOST_AUDIENCE: &str = "self-host";
-pub const MANAGED_SESSION_SCOPE_HOOK: &str = "hook";
-pub const MANAGED_SESSION_SCOPE_COORDINATION: &str = "coordination";
+#[allow(unused_imports)]
+pub use crate::routes_session_chat::managed_token::{
+    ManagedSessionToken, MANAGED_SESSION_SCOPE_COORDINATION, MANAGED_SESSION_SCOPE_HOOK,
+    MANAGED_SESSION_SELF_HOST_AUDIENCE, MANAGED_SESSION_TOKEN_ISSUER, MANAGED_SESSION_TOKEN_KIND,
+    MANAGED_SESSION_TOKEN_LIFETIME_SECS, MANAGED_SESSION_TOKEN_PREFIX,
+};
 
 pub const FILE_PREVIEW_BLOCK_BYTES: usize = 512 * 1024;
 pub const FILE_PREVIEW_MAX_BYTES: u64 = 256 * 1024 * 1024;
@@ -1397,32 +1396,12 @@ pub fn spawn_background_loops_with_interval(
 }
 
 // ---------------------------------------------------------------------------
-// Managed-Session Tokens (`zst_`) — exact parity with managed_session_tokens.py
+// Managed-Session Tokens (`zst_`) — delegated to `routes_session_chat::managed_token`
 // ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ManagedSessionToken {
-    pub owner_id: i64,
-    pub session_id: String,
-    pub scope: String,
-    pub project: Option<String>,
-    pub device_id: Option<String>,
-    pub expires_at: Option<i64>,
-}
 
 /// Resolve the tenant audience for `zst_` managed-session tokens without reading env vars.
 pub fn managed_session_audience(state: &AppState) -> Result<String, &'static str> {
-    let tid = state.lifecycle.tenant_id.trim();
-    if state.auth.control_plane_auth {
-        if tid.is_empty() || tid == "local" {
-            return Err("Hosted auth requires a valid tenant_id");
-        }
-        Ok(tid.to_string())
-    } else if !tid.is_empty() && tid != "local" {
-        Ok(tid.to_string())
-    } else {
-        Ok(MANAGED_SESSION_SELF_HOST_AUDIENCE.to_string())
-    }
+    crate::routes_session_chat::managed_token::managed_session_audience_strict(state)
 }
 
 /// Mint a signed `zst_` HS256 managed-session token matching `issue_managed_session_token`
@@ -1439,44 +1418,17 @@ pub fn issue_managed_session_token(
     lifetime_secs: i64,
     now_epoch: i64,
 ) -> Result<String, &'static str> {
-    if jwt_secret.is_empty() {
-        return Err("jwt_secret_unconfigured");
-    }
-    if audience.trim().is_empty() {
-        return Err("invalid_audience");
-    }
-    let sid = session_id.trim();
-    if Uuid::parse_str(sid).is_err() {
-        return Err("invalid_session_id");
-    }
-    let scp = scope.trim();
-    if scp != MANAGED_SESSION_SCOPE_HOOK && scp != MANAGED_SESSION_SCOPE_COORDINATION {
-        return Err("unsupported_scope");
-    }
-    let header_b64 = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
-    let mut claims = Map::new();
-    claims.insert("sub".to_string(), json!(owner_id.to_string()));
-    claims.insert("sid".to_string(), json!(sid));
-    claims.insert("typ".to_string(), json!(MANAGED_SESSION_TOKEN_KIND));
-    claims.insert("scp".to_string(), json!(scp));
-    claims.insert("iss".to_string(), json!(MANAGED_SESSION_TOKEN_ISSUER));
-    claims.insert("aud".to_string(), json!(audience.trim()));
-    claims.insert("exp".to_string(), json!(now_epoch + lifetime_secs));
-    if let Some(p) = project.map(str::trim).filter(|s| !s.is_empty()) {
-        claims.insert("prj".to_string(), json!(p));
-    }
-    if let Some(d) = device_id.map(str::trim).filter(|s| !s.is_empty()) {
-        claims.insert("did".to_string(), json!(d));
-    }
-    let payload_bytes = serde_json::to_vec(&Value::Object(claims)).map_err(|_| "encode_failed")?;
-    let payload_b64 = URL_SAFE_NO_PAD.encode(payload_bytes);
-    let signing_input = format!("{header_b64}.{payload_b64}");
-    let key = hmac::Key::new(hmac::HMAC_SHA256, jwt_secret.as_bytes());
-    let tag = hmac::sign(&key, signing_input.as_bytes());
-    let sig_b64 = URL_SAFE_NO_PAD.encode(tag.as_ref());
-    Ok(format!(
-        "{MANAGED_SESSION_TOKEN_PREFIX}{signing_input}.{sig_b64}"
-    ))
+    crate::routes_session_chat::managed_token::issue_managed_session_token_with_lifetime(
+        jwt_secret,
+        audience,
+        owner_id,
+        session_id,
+        project,
+        device_id,
+        scope,
+        lifetime_secs,
+        now_epoch,
+    )
 }
 
 /// Validate a signed `zst_` HS256 managed-session token matching `validate_managed_session_token`
@@ -1488,109 +1440,13 @@ pub fn validate_managed_session_token(
     now_epoch: i64,
     verify_exp: bool,
 ) -> Result<ManagedSessionToken, &'static str> {
-    if jwt_secret.is_empty() {
-        return Err("jwt_secret_unconfigured");
-    }
-    let raw = token.trim();
-    let encoded = raw
-        .strip_prefix(MANAGED_SESSION_TOKEN_PREFIX)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or("missing_prefix")?;
-
-    let mut parts = encoded.split('.');
-    let header_b64 = parts.next().ok_or("malformed_jwt")?;
-    let payload_b64 = parts.next().ok_or("malformed_jwt")?;
-    let sig_b64 = parts.next().ok_or("malformed_jwt")?;
-    if parts.next().is_some() {
-        return Err("malformed_jwt");
-    }
-
-    let header_bytes = URL_SAFE_NO_PAD
-        .decode(header_b64)
-        .map_err(|_| "invalid_header_b64")?;
-    let header: Value = serde_json::from_slice(&header_bytes).map_err(|_| "invalid_header_json")?;
-    if header.get("alg").and_then(Value::as_str) != Some("HS256") {
-        return Err("unsupported_alg");
-    }
-
-    let sig_bytes = URL_SAFE_NO_PAD
-        .decode(sig_b64)
-        .map_err(|_| "invalid_sig_b64")?;
-    let key = hmac::Key::new(hmac::HMAC_SHA256, jwt_secret.as_bytes());
-    let signing_input = format!("{header_b64}.{payload_b64}");
-    hmac::verify(&key, signing_input.as_bytes(), &sig_bytes).map_err(|_| "invalid_signature")?;
-
-    let payload_bytes = URL_SAFE_NO_PAD
-        .decode(payload_b64)
-        .map_err(|_| "invalid_payload_b64")?;
-    let claims: Value =
-        serde_json::from_slice(&payload_bytes).map_err(|_| "invalid_payload_json")?;
-
-    if claims.get("typ").and_then(Value::as_str) != Some(MANAGED_SESSION_TOKEN_KIND) {
-        return Err("invalid_token_type");
-    }
-    if claims.get("iss").and_then(Value::as_str) != Some(MANAGED_SESSION_TOKEN_ISSUER) {
-        return Err("invalid_issuer");
-    }
-    let aud_ok = match claims.get("aud") {
-        Some(Value::String(s)) => s == expected_audience,
-        Some(Value::Array(arr)) => arr.iter().any(|v| v.as_str() == Some(expected_audience)),
-        _ => false,
-    };
-    if !aud_ok {
-        return Err("invalid_audience");
-    }
-    let scope = claims
-        .get("scp")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .ok_or("invalid_scope")?;
-    if scope != MANAGED_SESSION_SCOPE_HOOK && scope != MANAGED_SESSION_SCOPE_COORDINATION {
-        return Err("invalid_scope");
-    }
-    let exp = claims.get("exp").and_then(Value::as_i64);
-    if verify_exp {
-        let Some(exp_ts) = exp else {
-            return Err("missing_exp");
-        };
-        if exp_ts <= now_epoch {
-            return Err("token_expired");
-        }
-    }
-    let owner_id = match claims.get("sub") {
-        Some(Value::String(s)) => s.parse::<i64>().map_err(|_| "invalid_subject_id")?,
-        Some(Value::Number(n)) => n.as_i64().ok_or("invalid_subject_id")?,
-        _ => return Err("invalid_subject_id"),
-    };
-    let sid = claims
-        .get("sid")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| Uuid::parse_str(s).is_ok())
-        .ok_or("invalid_session_id")?
-        .to_string();
-    let project = claims
-        .get("prj")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    let device_id = claims
-        .get("did")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-
-    Ok(ManagedSessionToken {
-        owner_id,
-        session_id: sid,
-        scope: scope.to_string(),
-        project,
-        device_id,
-        expires_at: exp,
-    })
+    crate::routes_session_chat::managed_token::validate_managed_session_token_checked(
+        token,
+        jwt_secret,
+        expected_audience,
+        now_epoch,
+        verify_exp,
+    )
 }
 
 async fn resolve_managed_session_token_for_state(
@@ -1807,10 +1663,6 @@ pub fn router() -> Router<AppState> {
 // ---------------------------------------------------------------------------
 // Shared Response & Auth Helpers
 // ---------------------------------------------------------------------------
-
-fn json_err(status: StatusCode, detail: impl Into<Value>) -> Response {
-    (status, Json(json!({"detail": detail.into()}))).into_response()
-}
 
 fn attach_heartbeat_headers(resp: &mut Response) {
     resp.headers_mut().insert(
@@ -3656,7 +3508,7 @@ pub async fn list_agent_sessions_handler(
             Err(err) => {
                 return json_err(
                     StatusCode::SERVICE_UNAVAILABLE,
-                    json!({"code": "search_unavailable", "message": err}),
+                    json!({"code": "search_unavailable", "message": err.to_string()}),
                 );
             }
         };
@@ -4285,6 +4137,10 @@ mod tests {
             public_origin_configured: false,
             projectors: crate::projectors::ProjectorsConfig::default(),
             utility: crate::routes_utility::UtilityConfig::default(),
+            auth_runtime: crate::routes_auth::AuthRuntimeConfig::default(),
+            frontend: crate::routes_frontend::FrontendConfig::default(),
+            storage: crate::routes_storage::StorageConfig::default(),
+            client_ws_hub: crate::routes_streams::ClientWsHubConfig::default(),
         };
         TenantContext::open(host, cfg).unwrap()
     }
@@ -4410,8 +4266,12 @@ mod tests {
         assert_eq!(parts.len(), 3);
 
         // Verify exact JWT claim keys match server/zerg/auth/managed_session_tokens.py.
-        let claims: Value =
-            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
+        let claims: Value = serde_json::from_slice(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(parts[1])
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(claims["sub"], "42");
         assert_eq!(claims["sid"], sid);
         assert_eq!(claims["typ"], "managed_session");

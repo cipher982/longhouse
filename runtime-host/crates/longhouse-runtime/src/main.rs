@@ -16,7 +16,9 @@ mod control_channel;
 mod control_dispatch;
 mod cp_jwks;
 mod embedder;
+mod env_config;
 mod host_guard;
+mod http_util;
 mod normalizer_pool;
 mod object_store;
 mod projectors;
@@ -92,6 +94,8 @@ pub struct AppState {
     pub internal_api_secret: Option<String>,
     pub public_origin_configured: bool,
     pub default_list_days_back: i64,
+    pub frontend_config: routes_frontend::FrontendConfig,
+    pub storage: routes_storage::StorageConfig,
 }
 
 async fn metrics_handler(
@@ -99,9 +103,7 @@ async fn metrics_handler(
     headers: axum::http::HeaderMap,
     ext: axum::http::Extensions,
 ) -> Response {
-    let peer = ext
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|ci| ci.0);
+    let peer = http_util::peer_from_extensions(&ext);
     if !routes_utility::metrics_access_allowed(&headers, peer, &state) {
         return axum::http::StatusCode::NOT_FOUND.into_response();
     }

@@ -86,7 +86,7 @@ scenarios:
     fault: compatibility_authority_reenabled
     deterministic:
       - runtime-host/crates/longhouse-runtime/src/control_dispatch.rs::http_endpoints_wire_parity_smoke
-      - runtime-host/crates/longhouse-runtime/src/transcript_render.rs::lite_projection_slices_tool_bodies_and_deduplicates_presentations
+      - runtime-host/crates/longhouse-catalog-core/src/transcript/tests.rs::lite_projection_slices_tool_bodies_and_deduplicates_presentations
       - runtime-host/crates/longhouse-core/src/state_projector.rs::activity_asserted_at_extends_lease_without_legacy_runtime_assertion
     live: required
     expect: [canonical_ingest_always_on, legacy_identity_never_authorizes]

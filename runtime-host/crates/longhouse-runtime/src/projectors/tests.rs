@@ -1,0 +1,637 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
+use chrono::Utc;
+use longhouse_catalog_core::render_projection::SEMANTIC_PROJECTION_VERSION;
+use ring::rand::SystemRandom;
+use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use crate::object_store::{encode_render_object_payload, sha256_hex, ImmutableObjectStore};
+use crate::AppState;
+
+use super::*;
+use crate::auth::AuthConfig;
+use crate::context::{HostContext, TenantConfig, TenantContext};
+use crate::object_store::{compute_envelope_id, encode_raw_object_payload, EnvelopeRecord};
+use ring::signature::{KeyPair, UnparsedPublicKey, ECDSA_P256_SHA256_FIXED};
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "longhouse-projectors-{label}-{}",
+            Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn open_test_tenant(host: Arc<HostContext>, root: &Path, tenant_id: &str) -> TenantContext {
+    let dir = root.join(tenant_id);
+    let objects_root = dir.join("objects-v2");
+    let data_dir = dir.join("data");
+    fs::create_dir_all(&objects_root).unwrap();
+    fs::create_dir_all(&data_dir).unwrap();
+    let db_path = dir.join("live.db");
+    let search_db_path = dir.join("search.db");
+
+    let mut cfg = TenantConfig::from_cli_and_env(
+        Some(db_path),
+        None,
+        None,
+        Some(search_db_path),
+        None,
+        Some(objects_root),
+        Some(format!("boot-{tenant_id}")),
+        AuthConfig {
+            auth_disabled: true,
+            jwt_secret: None,
+            default_owner_id: 1,
+            control_plane_auth: false,
+        },
+    )
+    .unwrap();
+    cfg.tenant_id = tenant_id.to_string();
+    cfg.data_dir = data_dir;
+    TenantContext::open(host, cfg).unwrap()
+}
+
+fn active_loops_test_config() -> ProjectorsConfig {
+    ProjectorsConfig {
+        testing: false,
+        search_projector_enabled: true,
+        semantic_projector_enabled: true,
+        render_reclaim_enabled: true,
+        render_reclaim_start_delay_secs: 3_600,
+        titles_reconciler_enabled: true,
+        storage_telemetry_enabled: true,
+        storage_telemetry_interval_secs: 60,
+        io_ledger_enabled: true,
+        io_ledger_boot_quiet_secs: 3_600,
+        speed_ledger_enabled: true,
+        event_loop_lag_interval_ms: 20,
+        idle_poll_ms: 50,
+        ..ProjectorsConfig::default()
+    }
+}
+
+async fn seed_storage_v2_session_with_render(
+    state: &AppState,
+    session_id: Uuid,
+    first_user_text: &str,
+    assistant_text: &str,
+) -> (String, String) {
+    let store = ImmutableObjectStore::new(state.objects_root.clone());
+    let epoch = Uuid::new_v4();
+    let generation = Uuid::new_v4();
+    let raw_line = format!(
+        "{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":{}}}}}\n",
+        serde_json::to_string(first_user_text).unwrap()
+    );
+    let raw_bytes = raw_line.into_bytes();
+    let range_end = raw_bytes.len() as u64;
+    let records = vec![EnvelopeRecord {
+        ordinal: 0,
+        source_position: 0,
+        data: raw_bytes.clone(),
+    }];
+    let envelope_id = compute_envelope_id(
+        &state.lifecycle.tenant_id,
+        "test-mac",
+        "codex",
+        "src/test-session.jsonl",
+        epoch,
+        "byte_offset",
+        0,
+        range_end,
+        &records,
+    )
+    .unwrap();
+    let raw_spec = json!({
+        "tenant_id": state.lifecycle.tenant_id,
+        "machine_id": "test-mac",
+        "session_id": session_id.to_string(),
+        "provider": "codex",
+        "opaque_source_id": "src/test-session.jsonl",
+        "source_epoch": epoch.to_string(),
+        "range_kind": "byte_offset",
+        "range_start": 0,
+        "range_end": range_end,
+        "envelope_id": envelope_id,
+    });
+    let raw_payload = encode_raw_object_payload(&raw_spec, &records).unwrap();
+    let sealed_raw = store
+        .seal_raw_object(&state.lifecycle.tenant_id, &envelope_id, &raw_payload)
+        .unwrap();
+
+    let now_us = Utc::now().timestamp_micros();
+    let render_spec_val = json!({
+        "format_version": 3,
+        "session_id": session_id.to_string(),
+        "render_generation": generation.to_string(),
+        "parser_revision": "engine-parser-v5",
+        "ordering_revision": "order-v1",
+        "machine_id": "test-mac",
+        "provider": "codex",
+        "opaque_source_id": "src/test-session.jsonl",
+        "source_epoch": epoch.to_string(),
+        "source_envelope_id": envelope_id,
+        "records": [
+            {
+                "event_id": "ev-1",
+                "order_time_us": now_us,
+                "source_position": 0,
+                "event_subordinal": 0,
+                "role": "user",
+                "content_text": first_user_text,
+                "raw_record_ordinal": 0,
+                "interaction_kind": "durable_user_message"
+            },
+            {
+                "event_id": "ev-2",
+                "order_time_us": now_us + 1000,
+                "source_position": 0,
+                "event_subordinal": 1,
+                "role": "assistant",
+                "content_text": assistant_text,
+                "raw_record_ordinal": 0
+            }
+        ]
+    });
+    let render_payload = encode_render_object_payload(&render_spec_val).unwrap();
+    let sealed_render = store
+        .seal_render_object(&state.lifecycle.tenant_id, &envelope_id, &render_payload)
+        .unwrap();
+
+    let first_ok = serde_json::to_string(&json!([
+        now_us,
+        "test-mac",
+        "codex",
+        "src/test-session.jsonl",
+        epoch.to_string(),
+        0,
+        0
+    ]))
+    .unwrap();
+    let last_ok = serde_json::to_string(&json!([
+        now_us + 1000,
+        "test-mac",
+        "codex",
+        "src/test-session.jsonl",
+        epoch.to_string(),
+        0,
+        1
+    ]))
+    .unwrap();
+
+    let commit = state
+        .catalog
+        .call(
+            "storage.raw_object.commit.v2",
+            json!({
+                "protocol_version": 2,
+                "ingest_lane": "live",
+                "tenant_id": state.lifecycle.tenant_id,
+                "owner_id": "1",
+                "session_id": session_id.to_string(),
+                "machine_id": "test-mac",
+                "provider": "codex",
+                "opaque_source_id": "src/test-session.jsonl",
+                "source_epoch": epoch.to_string(),
+                "predecessor_source_epoch": Value::Null,
+                "epoch_opened_at": Utc::now().to_rfc3339(),
+                "range_kind": "byte_offset",
+                "range_start": 0,
+                "range_end": range_end,
+                "record_hashes": [sha256_hex(&raw_bytes)],
+                "envelope_id": envelope_id,
+                "object_hash": sealed_raw.object_hash,
+                "payload_hash": sealed_raw.payload_hash,
+                "compressed_hash": sealed_raw.object_hash,
+                "object_path": sealed_raw.object_path,
+                "uncompressed_size": sealed_raw.uncompressed_bytes,
+                "compressed_size": sealed_raw.compressed_bytes,
+                "provenance_kind": "native",
+                "render_state": "ready",
+                "media_refs": [],
+                "projectors": ["search-v2"],
+                "render_manifest": {
+                    "generation_id": generation.to_string(),
+                    "parser_revision": "engine-parser-v5",
+                    "ordering_revision": "order-v1",
+                    "object_id": sealed_render.object_hash,
+                    "object_hash": sealed_render.object_hash,
+                    "payload_hash": sealed_render.payload_hash,
+                    "object_path": sealed_render.object_path,
+                    "uncompressed_size": sealed_render.uncompressed_bytes,
+                    "compressed_size": sealed_render.compressed_bytes,
+                    "event_count": 2,
+                    "first_order_key": first_ok,
+                    "last_order_key": last_ok,
+                    "user_messages": 1,
+                    "assistant_messages": 1,
+                    "tool_calls": 0,
+                    "abandoned_events": 0,
+                    "first_user_message_preview": first_user_text,
+                    "first_user_message_title_source": first_user_text,
+                    "last_visible_text_preview": assistant_text,
+                    "semantic_projection_version": SEMANTIC_PROJECTION_VERSION,
+                    "render_source": "laptop",
+                    "user_turns": [{
+                        "event_id": "ev-1",
+                        "order_key": [now_us, "test-mac", "codex", "src/test-session.jsonl", epoch.to_string(), 0, 0],
+                        "parent_uuid": Value::Null,
+                        "branch_kind": Value::Null,
+                        "turn": true,
+                        "preview": first_user_text
+                    }]
+                },
+                "session_facts": {
+                    "environment": "production",
+                    "project": "longhouse-test",
+                    "cwd": "/work/longhouse",
+                    "git_repo": Value::Null,
+                    "git_branch": "main",
+                    "started_at": Utc::now().to_rfc3339(),
+                    "last_activity_at": Utc::now().to_rfc3339(),
+                    "ended_at": Value::Null,
+                    "origin_kind": "managed",
+                    "hidden_from_default_timeline": false,
+                    "launch_actor": "user",
+                    "launch_surface": "cli",
+                },
+                "conversation_resets": [],
+                "provider_facts": [],
+                "sealed_at": Utc::now().to_rfc3339(),
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(commit.get("created").and_then(Value::as_bool), Some(true));
+    (sealed_render.object_path, sealed_render.object_hash)
+}
+
+#[tokio::test]
+async fn task_count_guard_and_tenant_cancel_clean_drop_across_two_tenants() {
+    let tmp = TempDir::new("two-tenants-cancel");
+    let host = Arc::new(HostContext::from_env().unwrap());
+
+    let tenant_a = open_test_tenant(Arc::clone(&host), &tmp.path, "tenant-a");
+    let tenant_b = open_test_tenant(Arc::clone(&host), &tmp.path, "tenant-b");
+
+    let proj_a = Arc::clone(&tenant_a.app_state().projectors);
+    let proj_b = Arc::clone(&tenant_b.app_state().projectors);
+
+    spawn_tenant_projectors_with_config(tenant_a.app_state(), active_loops_test_config());
+    spawn_tenant_projectors_with_config(tenant_b.app_state(), active_loops_test_config());
+
+    let initial_a = proj_a.active_task_count();
+    let initial_b = proj_b.active_task_count();
+    assert!(
+        initial_a >= 7,
+        "expected >=7 active projector tasks on tenant A, got {initial_a}"
+    );
+    assert_eq!(initial_a, initial_b);
+
+    // Drop tenant A completely; every background task must exit promptly (< 500ms).
+    drop(tenant_a);
+
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while proj_a.active_task_count() > 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        proj_a.active_task_count(),
+        0,
+        "tenant A leaked background projector tasks after drop"
+    );
+
+    // Tenant B remains completely alive and unaffected.
+    assert_eq!(
+        proj_b.active_task_count(),
+        initial_b,
+        "dropping tenant A must not affect tenant B's projector tasks"
+    );
+    let ping_b = tenant_b
+        .app_state()
+        .catalog
+        .call("ping.v2", json!({}))
+        .await;
+    assert!(ping_b.is_ok(), "tenant B catalog must keep serving");
+
+    // Reopen tenant A on the exact same DB/search paths — proves zero leaked locks or Arc cycles.
+    let tenant_a_reopened = open_test_tenant(Arc::clone(&host), &tmp.path, "tenant-a");
+    assert!(tenant_a_reopened
+        .app_state()
+        .catalog
+        .call("ping.v2", json!({}))
+        .await
+        .is_ok());
+
+    drop(tenant_a_reopened);
+    drop(tenant_b);
+
+    let deadline_b = Instant::now() + Duration::from_millis(500);
+    while proj_b.active_task_count() > 0 && Instant::now() < deadline_b {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        proj_b.active_task_count(),
+        0,
+        "tenant B leaked background projector tasks after drop"
+    );
+}
+
+#[tokio::test]
+async fn step_search_v2_once_indexes_render_object_and_acks_catalogd() {
+    let tmp = TempDir::new("search-v2-step");
+    let host = Arc::new(HostContext::from_env().unwrap());
+    let tenant = open_test_tenant(host, &tmp.path, "tenant-search");
+    let state = tenant.app_state();
+
+    let session_id = Uuid::new_v4();
+    let needle = "xylophonequantumprojection42";
+    seed_storage_v2_session_with_render(
+        &state,
+        session_id,
+        &format!("Investigate {needle} in runtime"),
+        "Found the root cause and applied the patch.",
+    )
+    .await;
+
+    let mut binding = StoreBindingCache::default();
+    let claimed = step_search_v2_once(&state, &mut binding, 4).await.unwrap();
+    assert_eq!(claimed, 1, "expected search-v2 to claim seeded session");
+
+    // Query searchd FTS5 directly to prove the render object was indexed and published.
+    let search_resp = state
+        .search
+        .call(
+            "search.query.v2",
+            json!({
+                "owner_id": "1",
+                "query": needle,
+                "limit": 10,
+                "include_snippets": true,
+            }),
+        )
+        .await
+        .unwrap();
+    let results = search_resp
+        .get("results")
+        .and_then(Value::as_array)
+        .expect("search.query.v2 must return results array");
+    assert!(
+        results
+            .iter()
+            .any(|r| r.get("session_id").and_then(Value::as_str)
+                == Some(&session_id.to_string())),
+        "expected session {session_id} in search results: {search_resp}"
+    );
+
+    // Second pass should find zero lagging sessions because catalogd acked completion.
+    let claimed_again = step_search_v2_once(&state, &mut binding, 4).await.unwrap();
+    assert_eq!(claimed_again, 0);
+}
+
+#[tokio::test]
+async fn step_storage_titles_once_applies_cleaned_fallback_and_reports_health() {
+    let tmp = TempDir::new("titles-fallback");
+    let host = Arc::new(HostContext::from_env().unwrap());
+    let tenant = open_test_tenant(host, &tmp.path, "tenant-titles");
+    let state = tenant.app_state();
+
+    let session_id = Uuid::new_v4();
+    seed_storage_v2_session_with_render(
+        &state,
+        session_id,
+        "Fix timeline scroll jump when SSE events arrive",
+        "Updated the scroll anchor logic.",
+    )
+    .await;
+
+    let handled = step_storage_titles_once(&state).await.unwrap();
+    assert_eq!(
+        handled, 1,
+        "expected fallback title to complete for seeded session"
+    );
+
+    let read = state
+        .catalog
+        .call(
+            "storage.session.read.v2",
+            json!({ "session_id": session_id.to_string(), "scope": "session" }),
+        )
+        .await
+        .unwrap();
+    let title = read
+        .pointer("/session/summary_title")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    assert!(
+        title.contains("Fix timeline scroll jump"),
+        "expected cleaned fallback title, got: {title:?} (full={read})"
+    );
+
+    let health = state.projectors.title_health_snapshot();
+    assert_eq!(health["check"], "session_titles");
+    assert_eq!(health["verdict"], "ok");
+    assert!(health["signals"]["titles_off_reason"].is_string());
+}
+
+#[tokio::test]
+async fn render_reclaim_safety_keeps_live_and_fresh_objects_and_deletes_old_orphans() {
+    let tmp = TempDir::new("render-reclaim-safety");
+    let host = Arc::new(HostContext::from_env().unwrap());
+    let tenant = open_test_tenant(host, &tmp.path, "tenant-reclaim");
+    let state = tenant.app_state();
+
+    // 1. Seed a live, catalog-referenced render object.
+    let session_id = Uuid::new_v4();
+    let (live_rel_path, _live_hash) = seed_storage_v2_session_with_render(
+        &state,
+        session_id,
+        "Live session prompt",
+        "Live response",
+    )
+    .await;
+    let live_abs = state.objects_root.join(&live_rel_path);
+    assert!(live_abs.is_file());
+
+    // 2. Write an unreferenced orphan render object directly to the object store.
+    let store = ImmutableObjectStore::new(state.objects_root.clone());
+    let orphan_spec = json!({
+        "format_version": 3,
+        "session_id": Uuid::new_v4().to_string(),
+        "render_generation": Uuid::new_v4().to_string(),
+        "parser_revision": "engine-parser-v5",
+        "ordering_revision": "order-v1",
+        "machine_id": "test-mac",
+        "provider": "codex",
+        "opaque_source_id": "orphan.jsonl",
+        "source_epoch": Uuid::new_v4().to_string(),
+        "source_envelope_id": sha256_hex(b"orphan-envelope"),
+        "records": []
+    });
+    let orphan_payload = encode_render_object_payload(&orphan_spec).unwrap();
+    let sealed_orphan = store
+        .seal_render_object("tenant-reclaim", "orphan-id", &orphan_payload)
+        .unwrap();
+    let orphan_abs = state.objects_root.join(&sealed_orphan.object_path);
+    assert!(orphan_abs.is_file());
+
+    // First: sweep with 24h min_age -> BOTH live and brand-new orphan must survive (in-flight safety!).
+    let fresh_sweep = sweep_orphan_render_files_with_age(&state, 86_400)
+        .await
+        .unwrap();
+    assert_eq!(fresh_sweep["files_deleted"], 0);
+    assert!(live_abs.is_file(), "live render file must never be deleted");
+    assert!(
+        orphan_abs.is_file(),
+        "fresh orphan under 24h safety window must not be deleted"
+    );
+
+    // Second: sweep with min_age = 0 -> catalog-known live object MUST survive,
+    // unreferenced orphan MUST be verified-and-deleted.
+    let aged_sweep = sweep_orphan_render_files_with_age(&state, 0).await.unwrap();
+    assert_eq!(aged_sweep["orphans"], 1);
+    assert_eq!(aged_sweep["files_deleted"], 1);
+    assert!(aged_sweep["bytes_freed"].as_u64().unwrap_or(0) > 0);
+    assert!(
+        live_abs.is_file(),
+        "live catalog-referenced render file must NEVER be reclaimed"
+    );
+    assert!(
+        !orphan_abs.is_file(),
+        "unreferenced orphan render file should be deleted"
+    );
+}
+
+#[test]
+fn speed_ledger_snapshot_and_bounded_rings_enforce_caps() {
+    let rt = ProjectorsRuntimeState::new(ProjectorsConfig::default());
+
+    // Overfill latency ring beyond MAX_LATENCY_SAMPLES_PER_ROUTE to verify hard cap.
+    for i in 0..(MAX_LATENCY_SAMPLES_PER_ROUTE + 250) {
+        let ms = (i % 100) as f64 + 1.0;
+        let status = if i % 50 == 0 { 500 } else { 200 };
+        rt.record_request_latency("/api/timeline/sessions", ms, status);
+    }
+    // Record event-loop lag including stalls >= 112ms.
+    for i in 0..30 {
+        rt.record_event_loop_lag_ms(if i % 10 == 0 { 150.0 } else { 2.5 });
+    }
+    // Overfill per-session push ring beyond PUSH_RING_PER_SESSION (20).
+    for i in 0..35 {
+        rt.record_session_stream_push("sess-1", "timeline", i as f64, Some(1_700_000_000_000));
+    }
+    let pushes = rt.recent_pushes("sess-1");
+    assert_eq!(pushes.len(), PUSH_RING_PER_SESSION);
+    assert_eq!(pushes.first().unwrap()["push_ms"], 15.0);
+    assert_eq!(pushes.last().unwrap()["push_ms"], 34.0);
+
+    // Verify GET /api/speed response shape & metrics.
+    let snap = rt.speed_snapshot();
+    assert_eq!(snap["window"], "1h");
+    assert_eq!(snap["window_seconds"], 3600);
+    assert_eq!(snap["ledger"]["available"], true);
+    assert_eq!(snap["event_loop"]["n"], 30);
+    assert_eq!(snap["event_loop"]["stalls"], 3);
+    let route_row = &snap["route_groups"][0]["routes"][0];
+    assert_eq!(route_row["route"], "/api/timeline/sessions");
+    let p50 = route_row["p50_ms"].as_f64().unwrap();
+    let p95 = route_row["p95_ms"].as_f64().unwrap();
+    let p99 = route_row["p99_ms"].as_f64().unwrap();
+    assert!(
+        p50 <= p95 && p95 <= p99,
+        "percentiles must be monotonic: {p50} {p95} {p99}"
+    );
+    assert!(route_row["error_pct"].as_f64().unwrap() > 0.0);
+
+    // Verify APNs bounded queue rejects cleanly when full without blocking.
+    let make_req = |i: usize| ApnsPushRequest {
+        session_id: Some("sess-1".to_string()),
+        owner_id: Some(1),
+        device_token: format!("tok-{i}"),
+        environment: ApnsEnvironment::Sandbox,
+        push_type: ApnsPushType::Alert,
+        payload: json!({"aps": {"alert": "hi"}}),
+        collapse_id: "lh-test".to_string(),
+        expiration_secs: 300,
+        priority: 10,
+        time_sensitive: false,
+        activity_id: None,
+    };
+    for i in 0..APNS_QUEUE_CAPACITY {
+        assert!(rt.enqueue_apns_push(make_req(i)), "slot {i} should enqueue");
+    }
+    assert!(
+        !rt.enqueue_apns_push(make_req(999)),
+        "queue beyond APNS_QUEUE_CAPACITY must return false non-blockingly"
+    );
+}
+
+#[test]
+fn apns_es256_jwt_generation_and_verification_with_ephemeral_key() {
+    // Generate an ephemeral P-256 PKCS#8 keypair at test runtime (zero hardcoded keys).
+    let rng = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+    let key_pair =
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
+
+    // Also exercise PEM framing -> DER loader round-trip.
+    let pem_begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    let pem_end = ["-----END ", "PRIVATE KEY-----"].concat();
+    let pem = format!(
+        "{pem_begin}\n{}\n{pem_end}\n",
+        BASE64_STD.encode(pkcs8.as_ref())
+    );
+    let decoded_der = load_pkcs8_der_from_pem(&pem).unwrap();
+    assert_eq!(decoded_der, pkcs8.as_ref());
+
+    let issued_at = 1_760_000_000i64;
+    let jwt =
+        generate_apns_es256_jwt(&decoded_der, "KEY9876543", "TEAM123456", issued_at).unwrap();
+    let parts: Vec<&str> = jwt.split('.').collect();
+    assert_eq!(parts.len(), 3, "JWT must have 3 dot-separated segments");
+
+    let header: Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0]).unwrap()).unwrap();
+    let claims: Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
+    let sig_bytes = URL_SAFE_NO_PAD.decode(parts[2]).unwrap();
+
+    assert_eq!(header["alg"], "ES256");
+    assert_eq!(header["kid"], "KEY9876543");
+    assert_eq!(claims["iss"], "TEAM123456");
+    assert_eq!(claims["iat"], issued_at);
+    assert_eq!(
+        sig_bytes.len(),
+        64,
+        "ES256 IEEE P1363 signature must be exactly 64 bytes"
+    );
+
+    let signing_input = format!("{}.{}", parts[0], parts[1]);
+    let pub_key =
+        UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, key_pair.public_key().as_ref());
+    pub_key
+        .verify(signing_input.as_bytes(), &sig_bytes)
+        .expect("ES256 JWT signature must verify with the ephemeral public key");
+}

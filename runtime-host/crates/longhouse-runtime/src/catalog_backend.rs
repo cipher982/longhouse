@@ -21,12 +21,16 @@ use longhouse_catalogd::writer_runtime::{CatalogFileLock, CatalogWriteStore, Wri
 use longhouse_core::catalog_rpc::{
     monotonic_ns_now, CatalogClient, CatalogRpcRequest, PROTOCOL_VERSION,
 };
-use serde_json::Value;
+use parking_lot::Mutex;
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
+
+use crate::env_config::env_parse_or;
 
 #[derive(Debug, Clone)]
 pub struct CatalogBackendError {
@@ -56,10 +60,8 @@ pub struct InProcessCatalogHandle {
 
 impl InProcessCatalogHandle {
     fn shutdown(&self) {
-        if let Ok(mut guard) = self.maintenance_task.lock() {
-            if let Some(handle) = guard.take() {
-                handle.abort();
-            }
+        if let Some(handle) = self.maintenance_task.lock().take() {
+            handle.abort();
         }
         self.ctx.writer.shutdown();
     }
@@ -82,21 +84,19 @@ pub enum CatalogBackend {
 impl CatalogBackend {
     /// Open `longhouse-catalogd` directly in-process against `database_path` (0 UDS hops),
     /// reading writer depth & e2e reset defaults from process env.
+    #[allow(dead_code)]
     pub fn open_inprocess(
         database_path: PathBuf,
         runtime_boot_id: Option<String>,
         embedding_projector_id: Option<String>,
     ) -> Result<Self> {
-        let max_depth = std::env::var("CATALOGD_WRITER_MAX_DEPTH")
-            .ok()
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .unwrap_or(CATALOG_WRITER_MAX_DEPTH_DEFAULT)
-            .max(1);
-        let derived_max_depth = std::env::var("CATALOGD_WRITER_DERIVED_MAX_DEPTH")
-            .ok()
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .unwrap_or(CATALOG_WRITER_DERIVED_MAX_DEPTH_DEFAULT)
-            .max(1);
+        let max_depth =
+            env_parse_or("CATALOGD_WRITER_MAX_DEPTH", CATALOG_WRITER_MAX_DEPTH_DEFAULT).max(1);
+        let derived_max_depth = env_parse_or(
+            "CATALOGD_WRITER_DERIVED_MAX_DEPTH",
+            CATALOG_WRITER_DERIVED_MAX_DEPTH_DEFAULT,
+        )
+        .max(1);
         Self::open_inprocess_with_config(
             database_path,
             runtime_boot_id,
@@ -252,5 +252,52 @@ impl CatalogBackend {
                     })
             }
         }
+    }
+
+    /// Invoke a catalog RPC and deserialize its result into a strongly typed struct.
+    #[allow(dead_code)]
+    pub async fn call_typed<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<T, CatalogBackendError> {
+        let val = self.call(method, params).await?;
+        serde_json::from_value(val).map_err(|e| CatalogBackendError {
+            code: "invalid_catalog_response".to_string(),
+            message: format!("{method} response decode error: {e}"),
+            retryable: false,
+            details: None,
+        })
+    }
+
+    /// Health ping against `catalogd` (`ping.v2`).
+    #[allow(dead_code)]
+    pub async fn ping(&self) -> Result<Value, CatalogBackendError> {
+        self.call("ping.v2", json!({})).await
+    }
+
+    /// Read projection coverage status (`projector.coverage.read.v2`).
+    pub async fn read_projector_coverage(
+        &self,
+        projector: &str,
+    ) -> Result<Value, CatalogBackendError> {
+        self.call("projector.coverage.read.v2", json!({ "projector": projector }))
+            .await
+    }
+
+    /// Batch-read shadow session state (`session.shadow_state.read.batch.v2`).
+    pub async fn read_shadow_state_batch(
+        &self,
+        owner_id: i64,
+        session_ids: &[String],
+    ) -> Result<Value, CatalogBackendError> {
+        self.call(
+            "session.shadow_state.read.batch.v2",
+            json!({
+                "session_ids": session_ids,
+                "owner_id": owner_id,
+            }),
+        )
+        .await
     }
 }

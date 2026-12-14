@@ -1,0 +1,377 @@
+//! Tenant background task spawner (`spawn_tenant_projectors`) and loop runners.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use serde_json::{json, Value};
+
+use crate::AppState;
+
+use super::apns::deliver_apns_push_once;
+use super::config::ProjectorsConfig;
+use super::embeddings::step_embeddings_v2_once;
+use super::render_reclaim::step_render_reclaim_once;
+use super::render_shadow::step_render_shadow_once;
+use super::search_v2::step_search_v2_once;
+use super::semantic_v2::step_semantic_v2_once;
+use super::telemetry::{step_io_ledger_once, step_storage_telemetry_once};
+use super::titles::step_storage_titles_once;
+use super::{cancel_sleep, race_cancel, StoreBindingCache, RENDER_RECLAIM_MARKER_FILE};
+
+// ---------------------------------------------------------------------------
+// 9. Tenant Background Task Spawner (`spawn_tenant_projectors`)
+// ---------------------------------------------------------------------------
+
+/// Start all applicable background projector, reconciler, push, telemetry, and
+/// speed-ledger loops owned by this tenant.
+///
+/// Every spawned task holds an RAII [`TaskCountGuard`] constructed synchronously
+/// before `tokio::spawn` and exits promptly when `state.lifecycle.cancel` fires.
+pub fn spawn_tenant_projectors(state: AppState) {
+    let cfg = state.projectors.config().clone();
+    spawn_tenant_projectors_with_config(state, cfg);
+}
+
+/// Start tenant background loops using an explicit [`ProjectorsConfig`] override
+/// (useful for deterministic multi-tenant lifecycle tests).
+pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfig) {
+    let idle_poll = Duration::from_millis(cfg.idle_poll_ms.max(10));
+
+    // 1. Search v2 projector loop
+    if cfg.search_projector_enabled && state.search.is_enabled() {
+        let guard = state.projectors.acquire_task_guard();
+        let st = state.clone();
+        tokio::spawn(async move {
+            let _guard = guard;
+            let cancel = st.lifecycle.cancel.clone();
+            let mut binding = StoreBindingCache::default();
+            while !cancel.is_cancelled() {
+                match step_search_v2_once(&st, &mut binding, 4).await {
+                    Ok(claimed) => {
+                        let wait = if claimed > 0 {
+                            Duration::ZERO
+                        } else {
+                            idle_poll
+                        };
+                        if cancel_sleep(&cancel, wait).await {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        tracing::debug!(
+                            tenant = %st.lifecycle.tenant_id,
+                            error = %err,
+                            "search-v2 projector tick failed"
+                        );
+                        if cancel_sleep(&cancel, Duration::from_secs(1)).await {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // 2. Semantic v2 projector loop
+    if cfg.semantic_projector_enabled {
+        let guard = state.projectors.acquire_task_guard();
+        let st = state.clone();
+        tokio::spawn(async move {
+            let _guard = guard;
+            let cancel = st.lifecycle.cancel.clone();
+            while !cancel.is_cancelled() {
+                match step_semantic_v2_once(&st, 4).await {
+                    Ok(claimed) => {
+                        let wait = if claimed > 0 {
+                            Duration::ZERO
+                        } else {
+                            idle_poll
+                        };
+                        if cancel_sleep(&cancel, wait).await {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        tracing::debug!(
+                            tenant = %st.lifecycle.tenant_id,
+                            error = %err,
+                            "semantic-v2 projector tick failed"
+                        );
+                        if cancel_sleep(&cancel, Duration::from_secs(1)).await {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // 3. Embeddings v2 projector loop
+    if !cfg.embeddings_projector_disabled
+        && state.search.is_enabled()
+        && state.host.embedder.is_configured()
+    {
+        let guard = state.projectors.acquire_task_guard();
+        let st = state.clone();
+        let batch = cfg.embedding_claim_batch;
+        tokio::spawn(async move {
+            let _guard = guard;
+            let cancel = st.lifecycle.cancel.clone();
+            let mut binding = StoreBindingCache::default();
+            while !cancel.is_cancelled() {
+                match step_embeddings_v2_once(&st, &mut binding, batch).await {
+                    Ok(claimed) => {
+                        let wait = if claimed > 0 {
+                            Duration::ZERO
+                        } else {
+                            idle_poll
+                        };
+                        if cancel_sleep(&cancel, wait).await {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        tracing::debug!(
+                            tenant = %st.lifecycle.tenant_id,
+                            error = %err,
+                            "embeddings-v2 projector tick failed"
+                        );
+                        if cancel_sleep(&cancel, Duration::from_secs(1)).await {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // 4. Render shadow loop
+    if cfg.render_shadow_enabled && state.host.normalizer.is_available() {
+        let guard = state.projectors.acquire_task_guard();
+        let st = state.clone();
+        let boot_quiet = Duration::from_secs(cfg.render_shadow_boot_quiet_secs);
+        let idle_wait = Duration::from_secs(cfg.render_shadow_idle_secs.max(1));
+        tokio::spawn(async move {
+            let _guard = guard;
+            let cancel = st.lifecycle.cancel.clone();
+            if cancel_sleep(&cancel, boot_quiet).await {
+                return;
+            }
+            let mut backoff: HashMap<String, Instant> = HashMap::new();
+            while !cancel.is_cancelled() {
+                match step_render_shadow_once(&st, &mut backoff).await {
+                    Ok(n) => {
+                        let wait = if n > 0 {
+                            Duration::from_secs(2)
+                        } else {
+                            idle_wait
+                        };
+                        if cancel_sleep(&cancel, wait).await {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        tracing::debug!(
+                            tenant = %st.lifecycle.tenant_id,
+                            error = %err,
+                            "render shadow tick failed"
+                        );
+                        if cancel_sleep(&cancel, idle_wait).await {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // 5. Render reclaim loop
+    if cfg.render_reclaim_enabled {
+        let guard = state.projectors.acquire_task_guard();
+        let st = state.clone();
+        let start_delay = Duration::from_secs(cfg.render_reclaim_start_delay_secs);
+        let check_interval = Duration::from_secs(cfg.render_reclaim_check_secs.max(1));
+        let reclaim_interval = ChronoDuration::seconds(cfg.render_reclaim_interval_secs as i64);
+        tokio::spawn(async move {
+            let _guard = guard;
+            let cancel = st.lifecycle.cancel.clone();
+            if cancel_sleep(&cancel, start_delay).await {
+                return;
+            }
+            while !cancel.is_cancelled() {
+                let marker_root = st.objects_root.clone();
+                let due = match race_cancel(
+                    &cancel,
+                    tokio::task::spawn_blocking(move || read_last_reclaim_time(&marker_root)),
+                )
+                .await
+                {
+                    None => break,
+                    Some(Ok(Some(last))) => Utc::now() - last >= reclaim_interval,
+                    Some(_) => true,
+                };
+                if due {
+                    if let Err(err) = step_render_reclaim_once(&st).await {
+                        tracing::warn!(
+                            tenant = %st.lifecycle.tenant_id,
+                            error = %err,
+                            "render reclaim pass failed"
+                        );
+                    }
+                }
+                if cancel_sleep(&cancel, check_interval).await {
+                    break;
+                }
+            }
+        });
+    }
+
+    // 6. Storage session titles reconciler loop
+    if cfg.titles_reconciler_enabled {
+        let guard = state.projectors.acquire_task_guard();
+        let st = state.clone();
+        let idle_secs = Duration::from_secs(cfg.title_reconcile_idle_secs.max(1));
+        tokio::spawn(async move {
+            let _guard = guard;
+            let cancel = st.lifecycle.cancel.clone();
+            while !cancel.is_cancelled() {
+                if let Err(err) = step_storage_titles_once(&st).await {
+                    tracing::debug!(
+                        tenant = %st.lifecycle.tenant_id,
+                        error = %err,
+                        "storage title reconciler tick failed"
+                    );
+                }
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break,
+                    _ = st.projectors.title_wake.notified() => {
+                        if cancel_sleep(&cancel, Duration::from_millis(250)).await {
+                            break;
+                        }
+                    }
+                    _ = tokio::time::sleep(idle_secs) => {}
+                }
+            }
+        });
+    }
+
+    // 7. APNs push delivery worker (consumes tenant's bounded mpsc receiver)
+    let maybe_rx = state
+        .projectors
+        .apns_rx
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some(mut rx) = maybe_rx {
+        let guard = state.projectors.acquire_task_guard();
+        let st = state.clone();
+        tokio::spawn(async move {
+            let _guard = guard;
+            let cancel = st.lifecycle.cancel.clone();
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break,
+                    maybe_req = rx.recv() => {
+                        match maybe_req {
+                            Some(req) => {
+                                let _ = deliver_apns_push_once(&st, &req).await;
+                            }
+                            None => break,
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // 8. Storage telemetry snapshot loop
+    if cfg.storage_telemetry_enabled {
+        let guard = state.projectors.acquire_task_guard();
+        let st = state.clone();
+        let interval = Duration::from_secs(cfg.storage_telemetry_interval_secs.max(1));
+        tokio::spawn(async move {
+            let _guard = guard;
+            let cancel = st.lifecycle.cancel.clone();
+            while !cancel.is_cancelled() {
+                let _ = step_storage_telemetry_once(&st).await;
+                if cancel_sleep(&cancel, interval).await {
+                    break;
+                }
+            }
+        });
+    }
+
+    // 9. IO ledger sampling loop
+    if cfg.io_ledger_enabled {
+        let guard = state.projectors.acquire_task_guard();
+        let st = state.clone();
+        let boot_quiet = Duration::from_secs(cfg.io_ledger_boot_quiet_secs);
+        let interval = Duration::from_secs(cfg.io_ledger_interval_secs.max(10));
+        tokio::spawn(async move {
+            let _guard = guard;
+            let cancel = st.lifecycle.cancel.clone();
+            if cancel_sleep(&cancel, boot_quiet).await {
+                return;
+            }
+            while !cancel.is_cancelled() {
+                let _ = step_io_ledger_once(&st).await;
+                if cancel_sleep(&cancel, interval).await {
+                    break;
+                }
+            }
+        });
+    }
+
+    // 10. Event-loop lag sampler & speed ledger writer-stats refresher
+    if cfg.speed_ledger_enabled {
+        let guard = state.projectors.acquire_task_guard();
+        let st = state.clone();
+        let lag_interval = Duration::from_millis(cfg.event_loop_lag_interval_ms.max(10));
+        tokio::spawn(async move {
+            let _guard = guard;
+            let cancel = st.lifecycle.cancel.clone();
+            let mut last_stats_refresh = Instant::now() - Duration::from_secs(60);
+            while !cancel.is_cancelled() {
+                let before = Instant::now();
+                if cancel_sleep(&cancel, lag_interval).await {
+                    break;
+                }
+                let elapsed = before.elapsed();
+                let lag_ms = elapsed
+                    .checked_sub(lag_interval)
+                    .unwrap_or(Duration::ZERO)
+                    .as_secs_f64()
+                    * 1000.0;
+                st.projectors.record_event_loop_lag_ms(lag_ms);
+
+                if last_stats_refresh.elapsed() >= Duration::from_secs(30) {
+                    last_stats_refresh = Instant::now();
+                    if let Some(Ok(stats)) =
+                        race_cancel(&cancel, st.catalog.call("writer.stats.v2", json!({}))).await
+                    {
+                        let mut speed = st
+                            .projectors
+                            .speed
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        speed.last_writer_stats = Some(stats);
+                    }
+                }
+            }
+        });
+    }
+}
+
+fn read_last_reclaim_time(objects_root: &Path) -> Option<DateTime<Utc>> {
+    let raw = fs::read_to_string(objects_root.join(RENDER_RECLAIM_MARKER_FILE)).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    let finished = val.get("finished_at")?.as_str()?;
+    DateTime::parse_from_rfc3339(finished)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}

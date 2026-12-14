@@ -5,23 +5,76 @@
 //! to UDS LHR2 when `--search-socket` is given.
 
 use anyhow::{anyhow, Context, Result};
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
+use futures_util::future::join_all;
 use longhouse_core::catalog_rpc::{
     monotonic_ns_now, CatalogClient, CatalogRpcRequest, PROTOCOL_VERSION,
 };
 use longhouse_search_core::episodes::{ACTIVE_EMBEDDING_DIMS, ACTIVE_EMBEDDING_MODEL};
 use longhouse_search_core::fts_structure::fts_full_merge_due;
+use longhouse_search_core::visibility::SessionScopeFilter;
 use longhouse_searchd::db::{open_reader_database, open_writer_database};
 use longhouse_searchd::dense::ResidentDenseIndex;
-use longhouse_searchd::rpc::SearchDaemonState;
+use longhouse_searchd::rpc::{RecallContextBatchItem, SearchDaemonState};
 use longhouse_searchd::store::SearchStore;
-use serde_json::Value;
+use parking_lot::Mutex;
+use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
+
+use crate::env_config::{env_is_truthy, env_trimmed};
+
+/// Typed error returned by [`SearchBackend`] operations.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum SearchBackendError {
+    #[error("search backend is not configured")]
+    Disabled,
+    #[error("search backend unavailable: {0}")]
+    Unavailable(String),
+    #[error("{code}: {message}")]
+    Rpc { code: String, message: String },
+    #[allow(dead_code)]
+    #[error("search protocol error: {0}")]
+    Protocol(String),
+}
+
+impl SearchBackendError {
+    /// Machine-readable error code for structured HTTP responses and telemetry.
+    pub fn code(&self) -> &str {
+        match self {
+            Self::Disabled | Self::Unavailable(_) => "searchd_unavailable",
+            Self::Rpc { code, .. } => code.as_str(),
+            Self::Protocol(_) => "invalid_search_response",
+        }
+    }
+}
+
+/// Parameters for [`SearchBackend::dense_search_direct`].
+///
+/// In `InProcess` mode, `query_vec` is passed directly as `&[f32]` to
+/// `SearchDaemonState::dense_search_direct` without base64 round-tripping.
+#[derive(Debug, Clone)]
+pub struct DenseSearchParams<'a> {
+    pub model: &'a str,
+    pub dims: usize,
+    pub query_vec: &'a [f32],
+    pub owner_id: &'a str,
+    pub device_id: Option<&'a str>,
+    pub project: Option<&'a str>,
+    pub provider: Option<&'a str>,
+    pub environment: Option<&'a str>,
+    pub exclude_environments: Option<&'a [String]>,
+    pub since_iso: Option<&'a str>,
+    pub include_origin_hidden: bool,
+    pub include_test: bool,
+    pub limit: usize,
+}
 
 fn acquire_search_flock(lock_path: &Path) -> Result<fs::File> {
     if let Some(parent) = lock_path.parent() {
@@ -58,15 +111,15 @@ pub struct InProcessSearchHandle {
 
 impl InProcessSearchHandle {
     fn shutdown(&self) {
-        if let Some(task) = self.merge_task.lock().ok().and_then(|mut g| g.take()) {
+        if let Some(task) = self.merge_task.lock().take() {
             task.abort();
         }
         // Drop SearchDaemonState outside any other lock so `writer_tx` closes
         // immediately and `runtime-search-sqlite` exits.
-        let dropped_state = self.state.lock().ok().and_then(|mut g| g.take());
+        let dropped_state = self.state.lock().take();
         drop(dropped_state);
         // Take the JoinHandle out of the mutex BEFORE joining so no lock is held during join.
-        let thread = self.writer_thread.lock().ok().and_then(|mut g| g.take());
+        let thread = self.writer_thread.lock().take();
         if let Some(thread) = thread {
             let _ = thread.join();
         }
@@ -82,25 +135,16 @@ impl Drop for InProcessSearchHandle {
 #[derive(Clone)]
 pub enum SearchBackend {
     InProcess(Arc<InProcessSearchHandle>),
-    Uds {
-        client: CatalogClient,
-    },
+    Uds { client: CatalogClient },
     Disabled,
 }
 
 impl SearchBackend {
     /// Open `longhouse-searchd` directly in-process against `db_path` (0 UDS hops),
     /// resolving e2e reset flag from process env.
+    #[allow(dead_code)]
     pub fn open_inprocess(db_path: PathBuf, objects_root: PathBuf) -> Result<Self> {
-        let e2e_reset = std::env::var("ENVIRONMENT").unwrap_or_default().trim() == "test:e2e"
-            && matches!(
-                std::env::var("TESTING")
-                    .unwrap_or_default()
-                    .trim()
-                    .to_ascii_lowercase()
-                    .as_str(),
-                "1" | "true" | "yes" | "on"
-            );
+        let e2e_reset = env_trimmed("ENVIRONMENT") == "test:e2e" && env_is_truthy("TESTING");
         Self::open_inprocess_with_config(db_path, objects_root, e2e_reset)
     }
 
@@ -240,15 +284,14 @@ impl SearchBackend {
         }
     }
 
-    pub async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+    pub async fn call(&self, method: &str, params: Value) -> Result<Value, SearchBackendError> {
         match self {
             Self::InProcess(handle) => {
                 let state = handle
                     .state
                     .lock()
-                    .ok()
-                    .and_then(|g| g.clone())
-                    .ok_or_else(|| "search backend shut down".to_string())?;
+                    .clone()
+                    .ok_or_else(|| SearchBackendError::Unavailable("search backend shut down".into()))?;
                 let seq = handle.req_seq.fetch_add(1, Ordering::Relaxed);
                 let deadline: u128 = u128::from(monotonic_ns_now())
                     .saturating_add(handle.default_timeout.as_nanos());
@@ -262,12 +305,183 @@ impl SearchBackend {
                 };
                 let resp = state.dispatch(req).await;
                 if let Some(err) = resp.error {
-                    return Err(format!("{}: {}", err.code, err.message));
+                    return Err(SearchBackendError::Rpc {
+                        code: err.code,
+                        message: err.message,
+                    });
                 }
                 Ok(resp.result.unwrap_or(Value::Null))
             }
-            Self::Uds { client } => client.call(method, params).await.map_err(|e| e.to_string()),
-            Self::Disabled => Err("search backend is not configured".to_string()),
+            Self::Uds { client } => client
+                .call(method, params)
+                .await
+                .map_err(|e| map_uds_error(&e.to_string())),
+            Self::Disabled => Err(SearchBackendError::Disabled),
         }
     }
+
+    /// Execute dense vector similarity search directly against `&[f32]` in `InProcess` mode
+    /// (zero base64 roundtrip), falling back to `search.embedding.query.v2` over UDS.
+    pub async fn dense_search_direct(
+        &self,
+        params: DenseSearchParams<'_>,
+    ) -> Result<Value, SearchBackendError> {
+        match self {
+            Self::InProcess(handle) => {
+                let state = handle
+                    .state
+                    .lock()
+                    .clone()
+                    .ok_or_else(|| SearchBackendError::Unavailable("search backend shut down".into()))?;
+                let filter = SessionScopeFilter {
+                    owner_id: params.owner_id,
+                    device_id: params.device_id,
+                    project: params.project,
+                    provider: params.provider,
+                    environment: params.environment,
+                    exclude_environments: params.exclude_environments,
+                    since_iso: params.since_iso,
+                    include_origin_hidden: params.include_origin_hidden,
+                    include_test: params.include_test,
+                };
+                state
+                    .dense_search_direct(
+                        params.model,
+                        params.dims,
+                        params.query_vec,
+                        &filter,
+                        params.limit,
+                    )
+                    .map_err(|err| SearchBackendError::Rpc {
+                        code: err.code,
+                        message: err.message,
+                    })
+            }
+            Self::Uds { .. } => {
+                let mut vec_bytes = Vec::with_capacity(params.query_vec.len() * 4);
+                for &v in params.query_vec {
+                    vec_bytes.extend_from_slice(&v.to_le_bytes());
+                }
+                let query_embedding_b64 = B64.encode(vec_bytes);
+                let exclude_val = match params.exclude_environments {
+                    Some(envs) if !envs.is_empty() => json!(envs),
+                    _ => Value::Null,
+                };
+                let rpc_params = json!({
+                    "model": params.model,
+                    "owner_id": params.owner_id,
+                    "dims": params.dims,
+                    "query_embedding": query_embedding_b64,
+                    "limit": params.limit,
+                    "project": params.project,
+                    "provider": params.provider,
+                    "environment": params.environment,
+                    "device_id": params.device_id,
+                    "exclude_environments": exclude_val,
+                    "since_iso": params.since_iso,
+                    "include_origin_hidden": params.include_origin_hidden,
+                    "include_test": params.include_test,
+                });
+                self.call("search.embedding.query.v2", rpc_params).await
+            }
+            Self::Disabled => Err(SearchBackendError::Disabled),
+        }
+    }
+
+    /// Hydrate a batch of recall context anchors in a single in-process SQLite reader call
+    /// (or concurrent `search.context.v2` RPCs in UDS mode).
+    pub async fn recall_context_batch(
+        &self,
+        items: Vec<RecallContextBatchItem>,
+        timeout: Duration,
+    ) -> Vec<Result<Value, SearchBackendError>> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        match self {
+            Self::InProcess(handle) => {
+                let Some(state) = handle.state.lock().clone() else {
+                    return (0..items.len())
+                        .map(|_| {
+                            Err(SearchBackendError::Unavailable(
+                                "search backend shut down".into(),
+                            ))
+                        })
+                        .collect();
+                };
+                let count = items.len();
+                let deadline_ns = monotonic_ns_now().saturating_add(
+                    u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX / 2),
+                );
+                match tokio::time::timeout(timeout, state.recall_context_batch(items, deadline_ns))
+                    .await
+                {
+                    Ok(results) => results
+                        .into_iter()
+                        .map(|res| {
+                            res.map_err(|err| SearchBackendError::Rpc {
+                                code: err.code,
+                                message: err.message,
+                            })
+                        })
+                        .collect(),
+                    Err(_) => (0..count)
+                        .map(|_| {
+                            Err(SearchBackendError::Rpc {
+                                code: "deadline_exceeded".into(),
+                                message: "recall hydration timed out".into(),
+                            })
+                        })
+                        .collect(),
+                }
+            }
+            Self::Uds { .. } => {
+                let futs = items.into_iter().map(|item| async move {
+                    let mut rpc_params = json!({
+                        "owner_id": item.owner_id,
+                        "session_id": item.session_id,
+                        "generation_id": item.generation_id,
+                        "before_turns": item.before_turns,
+                        "after_turns": item.after_turns,
+                        "max_content_bytes": item.max_content_bytes,
+                    });
+                    if let Some(ev_id) = item.search_event_id {
+                        rpc_params["search_event_id"] = json!(ev_id);
+                    } else if let Some(us) = item.start_order_time_us {
+                        rpc_params["start_order_time_us"] = json!(us);
+                    }
+                    match tokio::time::timeout(timeout, self.call("search.context.v2", rpc_params))
+                        .await
+                    {
+                        Ok(res) => res,
+                        Err(_) => Err(SearchBackendError::Rpc {
+                            code: "deadline_exceeded".into(),
+                            message: "recall hydration timed out".into(),
+                        }),
+                    }
+                });
+                join_all(futs).await
+            }
+            Self::Disabled => (0..items.len())
+                .map(|_| Err(SearchBackendError::Disabled))
+                .collect(),
+        }
+    }
+}
+
+fn map_uds_error(raw: &str) -> SearchBackendError {
+    if let Some((code, msg)) = raw.split_once(": ") {
+        let trimmed_code = code.trim();
+        if !trimmed_code.is_empty()
+            && trimmed_code
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return SearchBackendError::Rpc {
+                code: trimmed_code.to_string(),
+                message: msg.trim().to_string(),
+            };
+        }
+    }
+    SearchBackendError::Unavailable(raw.to_string())
 }

@@ -23,6 +23,7 @@ pub mod state_reducer;
 pub mod time;
 pub mod timeline;
 pub mod title;
+pub mod transcript;
 pub mod turn_index;
 pub mod validation;
 pub mod visibility;

@@ -11,10 +11,9 @@
 //! (`longhouse-catalogd` v2 RPCs) — zero competing SQLite writers.
 
 use std::fs;
-use std::net::SocketAddr;
 use std::path::Path;
 
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as AxumPath, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
 use axum::http::{header, Extensions, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -27,6 +26,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::http_util::peer_from_extensions;
 use crate::routes_auth::{
     authenticate_user, constant_time_eq, random_urlsafe_token, rate_limited_response,
     refuse_device_credential, reject_cross_origin_form_post, require_recent_login, sha256_hex,
@@ -35,10 +35,6 @@ use crate::routes_auth::{
 use crate::AppState;
 
 const MAX_AVATAR_BYTES: usize = 2 * 1024 * 1024;
-
-fn peer_from_extensions(ext: &Extensions) -> Option<SocketAddr> {
-    ext.get::<ConnectInfo<SocketAddr>>().map(|ci| ci.0)
-}
 
 fn catalog_read_unavailable() -> Response {
     (
@@ -1531,7 +1527,9 @@ pub async fn upload_current_user_avatar_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    if let Err(resp) = reject_cross_origin_form_post(&headers, peer, &state.auth) {
+    if let Err(resp) =
+        reject_cross_origin_form_post(&headers, peer, &state.auth, &state.auth_runtime.config)
+    {
         return resp;
     }
 

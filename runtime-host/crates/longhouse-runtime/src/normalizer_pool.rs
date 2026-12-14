@@ -41,6 +41,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Semaphore;
 
+use crate::env_config::{env_nonempty, env_parse, env_parse_or};
+
 pub const DEFAULT_NORMALIZER_BIN: &str = "/usr/local/bin/longhouse-normalizer";
 pub const DEFAULT_MAX_WORKERS: usize = 2;
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
@@ -75,20 +77,13 @@ impl NormalizerPoolConfig {
     /// 3. `/usr/local/bin/longhouse-normalizer`.
     pub fn from_env() -> Self {
         let binary_path = resolve_binary_from_env();
-        let max_workers = std::env::var("LONGHOUSE_NORMALIZER_MAX_WORKERS")
-            .ok()
-            .and_then(|v| v.trim().parse::<usize>().ok())
-            .unwrap_or(DEFAULT_MAX_WORKERS)
-            .max(1);
-        let request_timeout = std::env::var("LONGHOUSE_NORMALIZER_TIMEOUT_SECS")
-            .ok()
-            .and_then(|v| v.trim().parse::<f64>().ok())
+        let max_workers =
+            env_parse_or("LONGHOUSE_NORMALIZER_MAX_WORKERS", DEFAULT_MAX_WORKERS).max(1);
+        let request_timeout = env_parse::<f64>("LONGHOUSE_NORMALIZER_TIMEOUT_SECS")
             .filter(|secs| secs.is_finite() && *secs > 0.0)
             .map(Duration::from_secs_f64)
             .unwrap_or(DEFAULT_REQUEST_TIMEOUT);
-        let max_response_bytes = std::env::var("LONGHOUSE_NORMALIZER_MAX_RESPONSE_BYTES")
-            .ok()
-            .and_then(|v| v.trim().parse::<usize>().ok())
+        let max_response_bytes = env_parse::<usize>("LONGHOUSE_NORMALIZER_MAX_RESPONSE_BYTES")
             .filter(|n| *n > 0)
             .unwrap_or(DEFAULT_MAX_RESPONSE_BYTES);
         Self {
@@ -101,12 +96,9 @@ impl NormalizerPoolConfig {
 }
 
 fn resolve_binary_from_env() -> Option<PathBuf> {
-    if let Ok(raw) = std::env::var("LONGHOUSE_NORMALIZER_BIN") {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            let candidate = PathBuf::from(trimmed);
-            return is_executable_file(&candidate).then_some(candidate);
-        }
+    if let Some(trimmed) = env_nonempty("LONGHOUSE_NORMALIZER_BIN") {
+        let candidate = PathBuf::from(trimmed);
+        return is_executable_file(&candidate).then_some(candidate);
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(sibling) = exe.parent().map(|dir| dir.join("longhouse-normalizer")) {

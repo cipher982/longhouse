@@ -30,8 +30,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::auth::AuthConfig;
+use crate::env_config::str_is_truthy;
 use crate::routes_auth::authenticate_user;
-use crate::routes_health::resolve_frontend_dist_dir;
 use crate::AppState;
 
 const PRERENDER_DIR_NAME: &str = "_prerender";
@@ -82,11 +82,23 @@ pub struct FrontendConfig {
     pub umami_tag: String,
 }
 
-fn env_is_truthy(raw: &str) -> bool {
-    matches!(
-        raw.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes" | "on"
-    )
+impl Default for FrontendConfig {
+    fn default() -> Self {
+        Self {
+            app_mode: AppMode::Production,
+            demo_mode: false,
+            app_public_url: None,
+            public_site_url: None,
+            control_plane_url: None,
+            google_client_id: None,
+            single_tenant: true,
+            embeddings_available: true,
+            umami_website_id: None,
+            umami_script_src: None,
+            umami_domains: None,
+            umami_tag: "prod".to_string(),
+        }
+    }
 }
 
 fn non_empty_opt(raw: Option<String>) -> Option<String> {
@@ -122,11 +134,11 @@ impl FrontendConfig {
                 "production" => Some(AppMode::Production),
                 _ => None,
             });
-        let demo_env = lookup("DEMO_MODE").as_deref().is_some_and(env_is_truthy);
+        let demo_env = lookup("DEMO_MODE").as_deref().is_some_and(str_is_truthy);
         let auth_disabled_env = lookup("AUTH_DISABLED")
             .as_deref()
-            .is_some_and(env_is_truthy);
-        let testing_env = lookup("TESTING").as_deref().is_some_and(env_is_truthy);
+            .is_some_and(str_is_truthy);
+        let testing_env = lookup("TESTING").as_deref().is_some_and(str_is_truthy);
 
         let app_mode = explicit_mode.unwrap_or_else(|| {
             if demo_env {
@@ -140,7 +152,7 @@ impl FrontendConfig {
         let demo_mode = demo_env || app_mode == AppMode::Demo;
 
         let single_tenant = match lookup("SINGLE_TENANT") {
-            Some(raw) => env_is_truthy(&raw),
+            Some(raw) => str_is_truthy(&raw),
             None => true,
         };
 
@@ -307,8 +319,7 @@ pub fn render_config_js(cfg: &FrontendConfig) -> String {
 
 /// `GET /config.js` -> dynamic runtime configuration script for the SPA.
 pub async fn config_js_handler(State(state): State<AppState>) -> Response {
-    let cfg = FrontendConfig::from_env_with_auth(&state.auth);
-    config_js_response(&cfg)
+    config_js_response(&state.frontend_config)
 }
 
 fn config_js_response(cfg: &FrontendConfig) -> Response {
@@ -444,17 +455,33 @@ async fn sitemap_xml_response(
 }
 
 /// `GET/HEAD /robots.txt` -> Runtime Host disallows indexing; demo site serves public `robots.txt`.
-pub async fn robots_txt_handler(method: Method, headers: HeaderMap) -> Response {
-    let cfg = FrontendConfig::from_env();
-    let dist_dir = resolve_frontend_dist_dir();
-    robots_txt_response(&method, &headers, &cfg, dist_dir.as_deref()).await
+pub async fn robots_txt_handler(
+    State(state): State<AppState>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    robots_txt_response(
+        &method,
+        &headers,
+        &state.frontend_config,
+        state.host.frontend_dist_dir.as_deref(),
+    )
+    .await
 }
 
 /// `GET/HEAD /sitemap.xml` -> 404 on Runtime Hosts; serves `dist/sitemap.xml` on demo site.
-pub async fn sitemap_xml_handler(method: Method, headers: HeaderMap) -> Response {
-    let cfg = FrontendConfig::from_env();
-    let dist_dir = resolve_frontend_dist_dir();
-    sitemap_xml_response(&method, &headers, &cfg, dist_dir.as_deref()).await
+pub async fn sitemap_xml_handler(
+    State(state): State<AppState>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    sitemap_xml_response(
+        &method,
+        &headers,
+        &state.frontend_config,
+        state.host.frontend_dist_dir.as_deref(),
+    )
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -992,26 +1019,14 @@ pub async fn serve_static_from_dir(
     }
 }
 
-fn resolve_static_dir() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Ok(raw) = std::env::var("LONGHOUSE_STATIC_DIR") {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            candidates.push(PathBuf::from(trimmed));
-        }
-    }
-    candidates.push(PathBuf::from("/app/static"));
-    candidates.push(PathBuf::from("static"));
-    candidates.into_iter().find(|d| d.is_dir())
-}
-
 /// `GET/HEAD /assets/{*path}` -> Vite hashed bundle assets with immutable 1-year caching.
 pub async fn assets_static_handler(
+    State(state): State<AppState>,
     AxumPath(path): AxumPath<String>,
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let Some(dist_dir) = resolve_frontend_dist_dir() else {
+    let Some(ref dist_dir) = state.host.frontend_dist_dir else {
         return (StatusCode::NOT_FOUND, "Not Found").into_response();
     };
     let assets_dir = dist_dir.join("assets");
@@ -1023,11 +1038,12 @@ pub async fn assets_static_handler(
 
 /// `GET/HEAD /frontend-static/{*path}` -> concrete files from `FRONTEND_DIST_DIR`.
 pub async fn frontend_static_handler(
+    State(state): State<AppState>,
     AxumPath(path): AxumPath<String>,
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let Some(dist_dir) = resolve_frontend_dist_dir() else {
+    let Some(dist_dir) = state.host.frontend_dist_dir.clone() else {
         return (StatusCode::NOT_FOUND, "Not Found").into_response();
     };
     let cache = if path.starts_with("assets/") {
@@ -1054,11 +1070,12 @@ pub async fn static_avatars_handler(
 
 /// `GET/HEAD /static/{*path}` -> general static files under `STATIC_DIR`.
 pub async fn static_files_handler(
+    State(state): State<AppState>,
     AxumPath(path): AxumPath<String>,
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let Some(static_dir) = resolve_static_dir() else {
+    let Some(static_dir) = state.host.static_dir.clone() else {
         return (StatusCode::NOT_FOUND, "Not Found").into_response();
     };
     serve_static_from_dir(static_dir, path, CACHE_CONTROL_STATIC, &method, &headers).await
@@ -1334,10 +1351,18 @@ async fn serve_spa_fallback_with(
 
 /// `GET/HEAD /` -> serves prerendered root (demo), stripped SPA shell (Runtime Host),
 /// or JSON health banner when `FRONTEND_DIST_DIR` is absent.
-pub async fn root_handler(method: Method, headers: HeaderMap) -> Response {
-    let cfg = FrontendConfig::from_env();
-    let dist_dir = resolve_frontend_dist_dir();
-    serve_root_with(dist_dir.as_deref(), &cfg, &method, &headers).await
+pub async fn root_handler(
+    State(state): State<AppState>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve_root_with(
+        state.host.frontend_dist_dir.as_deref(),
+        &state.frontend_config,
+        &method,
+        &headers,
+    )
+    .await
 }
 
 /// SPA catch-all fallback handler for single-binary mode.
@@ -1345,13 +1370,18 @@ pub async fn root_handler(method: Method, headers: HeaderMap) -> Response {
 /// Serves concrete static files in `FRONTEND_DIST_DIR`, prerendered pages (demo mode),
 /// or `index.html`, while returning strict `404` for `/api/*`, `/ws`, `/assets/*`,
 /// `/static/*`, and `/frontend-static/*`.
-pub async fn spa_fallback_handler(req: Request) -> Response {
+pub async fn spa_fallback_handler(State(state): State<AppState>, req: Request) -> Response {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let headers = req.headers().clone();
-    let cfg = FrontendConfig::from_env();
-    let dist_dir = resolve_frontend_dist_dir();
-    serve_spa_fallback_with(dist_dir.as_deref(), &cfg, &method, &path, &headers).await
+    serve_spa_fallback_with(
+        state.host.frontend_dist_dir.as_deref(),
+        &state.frontend_config,
+        &method,
+        &path,
+        &headers,
+    )
+    .await
 }
 
 /// Mountable sub-router containing all frontend, config, robots/sitemap, download,
@@ -2089,6 +2119,10 @@ mod tests {
                 public_origin_configured: false,
                 projectors: crate::projectors::ProjectorsConfig::default(),
                 utility: crate::routes_utility::UtilityConfig::default(),
+                auth_runtime: crate::routes_auth::AuthRuntimeConfig::default(),
+                frontend: FrontendConfig::from_lookup(|_| None, auth_disabled, false),
+                storage: crate::routes_storage::StorageConfig::default(),
+                client_ws_hub: crate::routes_streams::ClientWsHubConfig::default(),
             },
         )
         .unwrap();

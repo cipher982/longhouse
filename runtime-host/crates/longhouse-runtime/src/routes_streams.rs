@@ -61,6 +61,8 @@ use uuid::Uuid;
 use crate::agent_auth::{resolve_device_token_raw, verify_agents_caller, AgentAuthError};
 use crate::auth::{authenticate_headers, AuthOutcome};
 use crate::control_channel::{ConnectedMachine, SseStreamGuard};
+use crate::env_config::env_nonempty;
+use crate::http_util::{bool_field, json_err, str_field};
 use crate::routes_auth::authenticate_user;
 use crate::transcript_render::strip_noise;
 use crate::AppState;
@@ -118,15 +120,15 @@ impl ClientWsHubConfig {
     pub fn from_env() -> Self {
         let mut allowed_origins = Vec::new();
         for key in ["PUBLIC_SITE_URL", "APP_PUBLIC_URL", "PUBLIC_API_URL"] {
-            if let Ok(val) = std::env::var(key) {
-                if let Some(origin) = normalize_origin(val.trim()) {
+            if let Some(val) = env_nonempty(key) {
+                if let Some(origin) = normalize_origin(&val) {
                     if !allowed_origins.contains(&origin) {
                         allowed_origins.push(origin);
                     }
                 }
             }
         }
-        if let Ok(raw) = std::env::var("ALLOWED_CORS_ORIGINS") {
+        if let Some(raw) = env_nonempty("ALLOWED_CORS_ORIGINS") {
             for part in raw.split(',') {
                 let trimmed = part.trim();
                 if trimmed.is_empty() || trimmed == "*" {
@@ -139,10 +141,7 @@ impl ClientWsHubConfig {
                 }
             }
         }
-        let canary_token = std::env::var("LONGHOUSE_CANARY_TOKEN")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+        let canary_token = env_nonempty("LONGHOUSE_CANARY_TOKEN");
         Self {
             max_connections: DEFAULT_WS_MAX_CONNECTIONS,
             per_client_queue: DEFAULT_WS_PER_CLIENT_QUEUE,
@@ -765,21 +764,10 @@ fn utc_now_z() -> String {
     Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
 
-fn json_err(status: StatusCode, detail: impl Into<String>) -> Response {
-    (status, Json(json!({"detail": detail.into()}))).into_response()
-}
-
 fn parse_i64_value(val: &Value) -> Option<i64> {
     val.as_i64()
         .or_else(|| val.as_u64().and_then(|u| i64::try_from(u).ok()))
         .or_else(|| val.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
-}
-
-fn str_field<'a>(obj: &'a Value, key: &str) -> Option<&'a str> {
-    obj.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
 }
 
 fn normalize_iso_dt(val: Option<&Value>) -> Option<String> {
@@ -973,12 +961,6 @@ async fn lookup_owned_session(
         transcript_revision,
         raw_snapshot: snap,
     }))
-}
-
-fn bool_field(obj: &Value, key: &str) -> bool {
-    obj.get(key)
-        .and_then(|v| v.as_bool().or_else(|| v.as_i64().map(|n| n != 0)))
-        .unwrap_or(false)
 }
 
 fn provider_display_name(provider: &str) -> &'static str {
@@ -4374,6 +4356,10 @@ mod tests {
             public_origin_configured: false,
             projectors: crate::projectors::ProjectorsConfig::default(),
             utility: crate::routes_utility::UtilityConfig::default(),
+            auth_runtime: crate::routes_auth::AuthRuntimeConfig::default(),
+            frontend: crate::routes_frontend::FrontendConfig::default(),
+            storage: crate::routes_storage::StorageConfig::default(),
+            client_ws_hub: ClientWsHubConfig::default(),
         };
         let tenant = TenantContext::open(test_host(), cfg).unwrap();
         let mut state = tenant.app_state();

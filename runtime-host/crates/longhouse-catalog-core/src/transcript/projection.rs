@@ -1,0 +1,2476 @@
+//! Semantic inclusion, row dedup/branching, pagination (`agents_storage_v2.py`),
+//! workspace event projection (`storage_v2_workspace.py`), lite transcript mode
+//! (`transcript_lite.py`), export formatting, and provider fact HUD projections.
+
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use uuid::Uuid;
+
+use crate::turn_index::{
+    format_timestamp_us, infers_branches_from_parent_links, primary_source, served_row_id,
+    superseded_user_event_ids, OrderKey,
+};
+
+use super::content::{redact_secrets, split_engine_suffixes, strip_noise};
+use super::cursor::{render_detail_cursor_token, render_event_tag, RenderDetailCursor};
+use super::tools::{
+    is_description_intent_tool, is_final_answer_tool, project_tool_presentation,
+    resolve_call_text, CallText,
+};
+use super::{
+    sha256_hex_bytes, DecodedRenderObject, RenderObjectSpec, RenderRecord, DETAIL_LITE,
+};
+
+const PREVIEW_HEAD_LINES: usize = 2;
+const PREVIEW_TAIL_LINES: usize = 8;
+const PREVIEW_MAX_CHARS: usize = 4_096;
+const INPUT_STRING_MAX_CHARS: usize = 300;
+const INPUT_LIST_MAX_ITEMS: usize = 50;
+
+// ---------------------------------------------------------------------------
+// Semantic inclusion, row dedup/branching, pagination (`agents_storage_v2.py`)
+// ---------------------------------------------------------------------------
+
+pub fn semantic_event_included(
+    role: &str,
+    interaction_kind: Option<&str>,
+    include_reasoning: bool,
+) -> bool {
+    match interaction_kind {
+        Some("provider_notification" | "compaction_boundary") => return false,
+        Some("provider_reasoning") => return include_reasoning,
+        Some("provider_system") if matches!(role, "user" | "system") => return false,
+        Some("local_control" | "local_control_output" | "conversation_boundary") => return false,
+        _ => {}
+    }
+    true
+}
+
+pub fn is_tool_start(item: Option<&Value>) -> bool {
+    item.and_then(|v| v.get("kind")).and_then(Value::as_str) == Some("tool_start")
+}
+
+fn superseded_tool_start_ids(events: &[Value]) -> HashSet<String> {
+    let mut completed_ids: HashSet<&str> = HashSet::new();
+    for ev in events {
+        if !is_tool_start(ev.get("item")) {
+            if let Some(tcid) = ev.get("tool_call_id").and_then(Value::as_str) {
+                if ev.get("tool_name").is_some() {
+                    completed_ids.insert(tcid);
+                }
+            }
+        }
+    }
+    let mut out = HashSet::new();
+    for ev in events {
+        if is_tool_start(ev.get("item")) {
+            if let Some(tcid) = ev.get("tool_call_id").and_then(Value::as_str) {
+                if completed_ids.contains(tcid) {
+                    if let Some(eid) = ev.get("event_id").and_then(Value::as_str) {
+                        out.insert(eid.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn running_tool_start_call_ids(events: &[Value]) -> HashSet<String> {
+    let mut active = HashSet::new();
+    for ev in events {
+        let role = ev.get("role").and_then(Value::as_str).unwrap_or("");
+        if role == "tool" {
+            if let Some(tcid) = ev.get("tool_call_id").and_then(Value::as_str) {
+                active.remove(tcid);
+            }
+        } else if is_tool_start(ev.get("item")) {
+            if let Some(tcid) = ev.get("tool_call_id").and_then(Value::as_str) {
+                active.insert(tcid.to_string());
+            }
+        } else if role == "user" || (role == "assistant" && ev.get("tool_name").is_none()) {
+            active.clear();
+        }
+    }
+    active
+}
+
+pub fn served_event_id(event: &Value) -> String {
+    event
+        .get("served_id")
+        .or_else(|| event.get("event_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+pub fn render_record_order_key(spec: &RenderObjectSpec, rec: &RenderRecord) -> OrderKey {
+    (
+        rec.order_time_us,
+        spec.machine_id.clone(),
+        spec.provider.clone(),
+        spec.opaque_source_id.clone(),
+        spec.source_epoch.to_string(),
+        rec.source_position as i64,
+        rec.event_subordinal as i64,
+    )
+}
+
+#[derive(Debug, Clone)]
+pub struct RenderPageResult {
+    pub session_id: String,
+    pub generation_id: String,
+    pub branch_mode: String,
+    pub events: Vec<Value>,
+    pub next_cursor: Option<String>,
+    pub has_more: bool,
+    pub total: usize,
+    pub abandoned_events: usize,
+}
+
+/// Pure pagination + branch filtering + deduplication over decoded render objects.
+pub fn project_render_events_page<T: std::borrow::Borrow<DecodedRenderObject>>(
+    session_id: Uuid,
+    generation_id: Uuid,
+    decoded_objects: &[T],
+    anchor: &str,
+    branch_mode: &str,
+    cursor: Option<&RenderDetailCursor>,
+    limit: usize,
+    catalog_total: usize,
+    catalog_abandoned: usize,
+    first_order_key: Option<&Value>,
+    more_objects_unloaded: bool,
+) -> RenderPageResult {
+    let primary = first_order_key.and_then(primary_source);
+    let cursor_key = cursor.map(RenderDetailCursor::order_key);
+    let mut claude_gen = false;
+    let mut claude_branch_records: Vec<(OrderKey, String, Option<String>, Option<String>)> =
+        Vec::new();
+    let mut claude_semantic_ids: HashSet<String> = HashSet::new();
+    let mut primary_seen: HashSet<(String, i64)> = HashSet::new();
+    let mut ordered: Vec<(OrderKey, Value)> = Vec::new();
+
+    for decoded in decoded_objects {
+        let spec = &decoded.borrow().spec;
+        claude_gen = claude_gen || infers_branches_from_parent_links(Some(&spec.provider));
+        for rec in &spec.records {
+            let key = render_record_order_key(spec, rec);
+            let served_id = served_row_id(
+                &rec.event_id,
+                &spec.machine_id,
+                &spec.opaque_source_id,
+                primary.as_ref(),
+            );
+            if served_id == rec.event_id {
+                primary_seen.insert((rec.event_id.clone(), rec.order_time_us));
+            }
+            if claude_gen && rec.role == "user" {
+                claude_branch_records.push((
+                    key.clone(),
+                    rec.event_id.clone(),
+                    rec.parent_uuid.clone(),
+                    rec.branch_kind.clone(),
+                ));
+            }
+            let ik = rec.interaction_kind.as_deref();
+            let is_surface_sys =
+                matches!(ik, Some("provider_notification" | "compaction_boundary"));
+            if !is_surface_sys && !semantic_event_included(&rec.role, ik, true) {
+                continue;
+            }
+            if claude_gen {
+                claude_semantic_ids.insert(rec.event_id.clone());
+            }
+            if branch_mode == "head" && rec.branch_kind.as_deref() == Some("abandoned") {
+                continue;
+            }
+            let in_window = match (anchor, &cursor_key) {
+                ("start", Some(ck)) => &key > ck,
+                ("tail", Some(ck)) => &key < ck,
+                _ => true,
+            };
+            if !in_window {
+                continue;
+            }
+
+            let cur_obj = RenderDetailCursor {
+                session_id,
+                render_generation: generation_id,
+                order_time_us: rec.order_time_us,
+                machine_id: spec.machine_id.clone(),
+                provider: spec.provider.clone(),
+                opaque_source_id: spec.opaque_source_id.clone(),
+                source_epoch: spec.source_epoch,
+                source_position: rec.source_position,
+                event_subordinal: rec.event_subordinal,
+                event_tag: Some(render_event_tag(&rec.event_id)),
+            };
+            let cursor_tok = render_detail_cursor_token(&cur_obj).unwrap_or_default();
+            let role = if ik == Some("provider_notification") {
+                "system"
+            } else {
+                rec.role.as_str()
+            };
+            let wire = json!({
+                "event_id": rec.event_id,
+                "served_id": served_id,
+                "cursor": cursor_tok,
+                "timestamp": format_timestamp_us(rec.order_time_us),
+                "role": role,
+                "content_text": rec.content_text,
+                "interaction_kind": rec.interaction_kind,
+                "item": rec.item,
+                "tool_name": rec.tool_name,
+                "tool_input_json": rec.tool_input_json,
+                "tool_output_text": rec.tool_output_text,
+                "tool_call_id": rec.tool_call_id,
+                "thread_id": rec.thread_id,
+                "branch_kind": rec.branch_kind,
+                "raw_locator": {
+                    "source_envelope_id": spec.source_envelope_id,
+                    "raw_record_ordinal": rec.raw_record_ordinal,
+                    "source_position": rec.source_position,
+                    "event_subordinal": rec.event_subordinal,
+                },
+            });
+            ordered.push((key, wire));
+        }
+    }
+
+    ordered.sort_by(|a, b| a.0.cmp(&b.0));
+
+    // Infer abandoned sibling branches for Claude
+    let mut abandoned_events = catalog_abandoned;
+    if claude_gen {
+        let superseded = superseded_user_event_ids(
+            claude_branch_records
+                .iter()
+                .map(|(k, eid, parent, _)| (k, eid.as_str(), parent.as_deref())),
+        );
+        let explicit: HashSet<&str> = claude_branch_records
+            .iter()
+            .filter(|(_, _, _, bk)| bk.as_deref() == Some("abandoned"))
+            .map(|(_, eid, _, _)| eid.as_str())
+            .collect();
+        let newly_abandoned = superseded
+            .iter()
+            .filter(|eid| claude_semantic_ids.contains(*eid) && !explicit.contains(eid.as_str()))
+            .count();
+        abandoned_events += newly_abandoned;
+        for (_, wire) in &mut ordered {
+            if let Some(eid) = wire.get("event_id").and_then(Value::as_str) {
+                if superseded.contains(eid) {
+                    if let Some(obj) = wire.as_object_mut() {
+                        obj.insert("branch_kind".into(), json!("abandoned"));
+                    }
+                }
+            }
+        }
+        if branch_mode == "head" {
+            ordered.retain(|(_, wire)| {
+                wire.get("event_id")
+                    .and_then(Value::as_str)
+                    .is_none_or(|eid| !superseded.contains(eid))
+            });
+        }
+    }
+
+    // Drop copies of primary rows (same event_id + order_time_us from a secondary source)
+    ordered.retain(|(key, wire)| {
+        let eid = wire.get("event_id").and_then(Value::as_str).unwrap_or("");
+        let sid = wire.get("served_id").and_then(Value::as_str).unwrap_or("");
+        if sid != eid && primary_seen.contains(&(eid.to_string(), key.0)) {
+            return false;
+        }
+        true
+    });
+
+    // Drop superseded tool_start rows
+    let raw_wires: Vec<Value> = ordered.iter().map(|(_, w)| w.clone()).collect();
+    let sup_starts = superseded_tool_start_ids(&raw_wires);
+    if !sup_starts.is_empty() {
+        ordered.retain(|(_, wire)| {
+            wire.get("event_id")
+                .and_then(Value::as_str)
+                .is_none_or(|eid| !sup_starts.contains(eid))
+        });
+    }
+
+    // Disambiguate repeated served_ids
+    let mut seen_ids: HashMap<String, usize> = HashMap::new();
+    for (_, wire) in &mut ordered {
+        let base_id = served_event_id(wire);
+        let count = seen_ids.entry(base_id.clone()).or_insert(0);
+        *count += 1;
+        if *count > 1 {
+            if let Some(obj) = wire.as_object_mut() {
+                obj.insert(
+                    "served_id".into(),
+                    json!(format!("{base_id}~{}", *count - 1)),
+                );
+            }
+        }
+    }
+
+    let total_kept = ordered.len();
+    let has_more = total_kept > limit || more_objects_unloaded;
+    let slice: Vec<Value> = if anchor == "start" {
+        ordered.into_iter().take(limit).map(|(_, w)| w).collect()
+    } else {
+        let start = total_kept.saturating_sub(limit);
+        ordered.into_iter().skip(start).map(|(_, w)| w).collect()
+    };
+
+    let next_cursor = if has_more {
+        if anchor == "start" {
+            slice
+                .last()
+                .and_then(|e| e.get("cursor"))
+                .and_then(Value::as_str)
+                .map(String::from)
+        } else {
+            slice
+                .first()
+                .and_then(|e| e.get("cursor"))
+                .and_then(Value::as_str)
+                .map(String::from)
+        }
+    } else {
+        None
+    };
+
+    let total = if branch_mode == "head" {
+        catalog_total.saturating_sub(abandoned_events)
+    } else {
+        catalog_total
+    };
+
+    RenderPageResult {
+        session_id: session_id.to_string(),
+        generation_id: generation_id.to_string(),
+        branch_mode: branch_mode.to_string(),
+        events: slice,
+        next_cursor,
+        has_more,
+        total,
+        abandoned_events,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Workspace event projection (`storage_v2_workspace.py`)
+// ---------------------------------------------------------------------------
+
+fn parse_iso_utc(val: Option<&Value>) -> Option<DateTime<Utc>> {
+    let s = val?.as_str()?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+fn index_facts_by_pos(facts: &[Value]) -> HashMap<i64, HashMap<String, Value>> {
+    let mut out: HashMap<i64, HashMap<String, Value>> = HashMap::new();
+    for fact in facts {
+        let Some(pos) = fact.get("source_position").and_then(Value::as_i64) else {
+            continue;
+        };
+        let Some(kind) = fact.get("kind").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(raw_payload) = fact.get("payload") else {
+            continue;
+        };
+        let parsed_payload = if raw_payload.is_object() {
+            Some(raw_payload.clone())
+        } else if let Some(s) = raw_payload.as_str() {
+            serde_json::from_str::<Value>(s)
+                .ok()
+                .filter(Value::is_object)
+        } else {
+            None
+        };
+        if let Some(payload) = parsed_payload {
+            out.entry(pos)
+                .or_default()
+                .insert(kind.to_string(), payload);
+        }
+    }
+    out
+}
+
+fn fact_payload_obj(fact: &Value) -> Option<Map<String, Value>> {
+    let raw = fact.get("payload")?;
+    if let Some(obj) = raw.as_object() {
+        Some(obj.clone())
+    } else if let Some(s) = raw.as_str() {
+        serde_json::from_str::<Value>(s)
+            .ok()
+            .and_then(|v| v.as_object().cloned())
+    } else {
+        None
+    }
+}
+
+fn task_notification_entries(payload: &Map<String, Value>) -> Vec<Map<String, Value>> {
+    let mut entries = vec![payload.clone()];
+    if let Some(extra) = payload.get("additional_items").and_then(Value::as_array) {
+        let source = payload.get("source").cloned();
+        for item in extra {
+            if let Some(obj) = item.as_object() {
+                let mut entry = obj.clone();
+                if let Some(ref src) = source {
+                    entry
+                        .entry("source".to_string())
+                        .or_insert_with(|| src.clone());
+                }
+                entries.push(entry);
+            }
+        }
+    }
+    entries
+}
+
+fn is_terminal_task_status(status: &str) -> bool {
+    matches!(
+        status,
+        "completed"
+            | "fired"
+            | "failed"
+            | "timed_out"
+            | "cancelled"
+            | "canceled"
+            | "killed"
+            | "stopped"
+            | "aborted"
+    )
+}
+
+fn counted_delegation_kinds(kinds: &BTreeMap<String, i64>) -> Vec<String> {
+    let mut parts = Vec::new();
+    for (kind, noun) in [
+        ("subagent", "agent"),
+        ("shell", "command"),
+        ("timer", "timer"),
+        ("other", "task"),
+    ] {
+        let count: i64 = match kind {
+            "subagent" => {
+                kinds.get("subagent").copied().unwrap_or(0)
+                    + kinds.get("agent").copied().unwrap_or(0)
+            }
+            "other" => kinds
+                .iter()
+                .filter(|(name, _)| {
+                    !matches!(name.as_str(), "subagent" | "agent" | "shell" | "timer")
+                })
+                .map(|(_, &c)| c)
+                .sum(),
+            _ => kinds.get(kind).copied().unwrap_or(0),
+        };
+        if count > 0 {
+            let suffix = if count == 1 { "" } else { "s" };
+            parts.push(format!("{count} {noun}{suffix}"));
+        }
+    }
+    parts
+}
+
+fn build_pending_background_value(
+    sealed: Option<&(BTreeMap<String, i64>, Vec<String>)>,
+    provider_agents: Option<i64>,
+) -> Option<Value> {
+    let (original, details) = match sealed {
+        Some((k, d)) => (k.clone(), d.clone()),
+        None => (BTreeMap::new(), Vec::new()),
+    };
+    let mut kinds = original.clone();
+    if let Some(agents) = provider_agents {
+        kinds.remove("subagent");
+        if agents > 0 {
+            kinds.insert("subagent".to_string(), agents);
+        }
+    }
+    let count: i64 = kinds.values().copied().sum();
+    if count <= 0 {
+        return None;
+    }
+    let summary = counted_delegation_kinds(&kinds).join(" and ");
+    let mut obj = Map::new();
+    obj.insert("count".to_string(), json!(count));
+    obj.insert("kinds".to_string(), json!(kinds));
+    obj.insert("summary".to_string(), json!(summary));
+    if !details.is_empty() && kinds == original {
+        obj.insert("details".to_string(), json!(details));
+    }
+    Some(Value::Object(obj))
+}
+
+fn sealed_pending_by_position(
+    facts: &[Value],
+) -> HashMap<(Option<String>, Option<i64>), (BTreeMap<String, i64>, Vec<String>)> {
+    let mut notices: HashMap<(Option<String>, String, String), (i64, Map<String, Value>, String)> =
+        HashMap::new();
+    for fact in facts {
+        if fact.get("kind").and_then(Value::as_str) != Some("delegation.task_notification") {
+            continue;
+        }
+        let Some(pos) = fact.get("source_position").and_then(Value::as_i64) else {
+            continue;
+        };
+        let epoch = fact
+            .get("source_epoch")
+            .and_then(Value::as_str)
+            .map(String::from);
+        let Some(payload) = fact_payload_obj(fact) else {
+            continue;
+        };
+        for notice in task_notification_entries(&payload) {
+            let status = notice
+                .get("status")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            if !is_terminal_task_status(&status) {
+                continue;
+            }
+            let tid = notice
+                .get("task_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let tuid = notice
+                .get("tool_use_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let ident = (epoch.clone(), tid, tuid);
+            match notices.get(&ident) {
+                Some((prev_pos, _, _)) if pos >= *prev_pos => {}
+                _ => {
+                    notices.insert(ident, (pos, notice, status));
+                }
+            }
+        }
+    }
+
+    let mut timeline: Vec<&Value> = facts
+        .iter()
+        .filter(|f| {
+            matches!(
+                f.get("kind").and_then(Value::as_str),
+                Some("turn.pending_background" | "delegation.background")
+            )
+        })
+        .collect();
+    timeline.sort_by_key(|f| {
+        f.get("source_position")
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+    });
+
+    let mut sealed: HashMap<(Option<String>, Option<i64>), (BTreeMap<String, i64>, Vec<String>)> =
+        HashMap::new();
+    let mut starts: HashMap<(Option<String>, String), Map<String, Value>> = HashMap::new();
+
+    for fact in timeline {
+        let epoch = fact
+            .get("source_epoch")
+            .and_then(Value::as_str)
+            .map(String::from);
+        let pos = fact.get("source_position").and_then(Value::as_i64);
+        let Some(payload) = fact_payload_obj(fact) else {
+            continue;
+        };
+        if fact.get("kind").and_then(Value::as_str) == Some("delegation.background") {
+            let tid = payload
+                .get("task_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            starts.insert((epoch, tid), payload);
+            continue;
+        }
+        if let (Some(tasks), Some(p)) = (payload.get("open").and_then(Value::as_object), pos) {
+            let mut counts: BTreeMap<String, i64> = BTreeMap::new();
+            let mut details = Vec::new();
+            for (tid, kind_val) in tasks {
+                let kind_str = kind_val.as_str().unwrap_or("other");
+                let start = starts.get(&(epoch.clone(), tid.clone()));
+                let call = start
+                    .and_then(|s| s.get("tool_use_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let name = start
+                    .and_then(|s| s.get("summary"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(tid.as_str());
+                let terminal = notices.get(&(epoch.clone(), tid.clone(), call));
+                if let Some((tpos, _, _)) = terminal {
+                    if *tpos < p {
+                        continue;
+                    }
+                }
+                *counts.entry(kind_str.to_string()).or_insert(0) += 1;
+                if let Some((_, notice, status)) = terminal {
+                    let label = notice
+                        .get("stream_label")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(name);
+                    let mut st_pretty = status.replace('_', " ");
+                    if let Some(first) = st_pretty.get_mut(0..1) {
+                        first.make_ascii_uppercase();
+                    }
+                    details.push(format!("{st_pretty} · {label}"));
+                } else {
+                    details.push(format!("{name} · No outcome recorded"));
+                }
+            }
+            sealed.insert((epoch, pos), (counts, details));
+        } else if let Some(kinds_obj) = payload.get("kinds").and_then(Value::as_object) {
+            let mut counts: BTreeMap<String, i64> = BTreeMap::new();
+            for (k, v) in kinds_obj {
+                if let Some(c) = v.as_i64().filter(|&n| n > 0) {
+                    counts.insert(k.clone(), c);
+                }
+            }
+            sealed.insert((epoch, pos), (counts, Vec::new()));
+        }
+    }
+    sealed
+}
+
+const COMPACTION_COUNT_FIELDS: &[&str] = &[
+    "pre_tokens",
+    "post_tokens",
+    "summary_tokens",
+    "tokens_saved",
+    "duration_ms",
+];
+
+fn served_compaction(
+    event: &Value,
+    event_id: &str,
+    fact: Option<&Value>,
+    provider: &str,
+) -> Option<Value> {
+    if let Some(native) = event.pointer("/item/compaction").and_then(Value::as_object) {
+        let key = native.get("key")?.as_str()?;
+        let part = native.get("part")?;
+        let mut served = Map::new();
+        served.insert("key".into(), json!(key));
+        served.insert("part".into(), part.clone());
+        served.insert(
+            "kind".into(),
+            native.get("kind").cloned().unwrap_or_else(|| json!("full")),
+        );
+        served.insert(
+            "derived".into(),
+            native
+                .get("derived")
+                .and_then(Value::as_array)
+                .map(|a| Value::Array(a.clone()))
+                .unwrap_or_else(|| json!([])),
+        );
+        for field in COMPACTION_COUNT_FIELDS {
+            if let Some(n) = native
+                .get(*field)
+                .filter(|v| !v.is_boolean())
+                .and_then(Value::as_i64)
+                .filter(|&n| n >= 0)
+            {
+                served.insert((*field).into(), json!(n));
+            }
+        }
+        for field in ["trigger", "summary"] {
+            if let Some(s) = native.get(field).and_then(Value::as_str) {
+                served.insert(field.into(), json!(s));
+            }
+        }
+        if let Some(covers) = native
+            .get("covers")
+            .and_then(Value::as_array)
+            .filter(|a| !a.is_empty())
+        {
+            served.insert("covers".into(), Value::Array(covers.clone()));
+        }
+        return Some(Value::Object(served));
+    }
+
+    if event.get("interaction_kind").and_then(Value::as_str) != Some("compaction_boundary") {
+        return None;
+    }
+
+    let text = event
+        .get("content_text")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let lower = text.to_ascii_lowercase();
+    let mut served = Map::new();
+    served.insert("key".into(), json!(format!("legacy:{event_id}")));
+    served.insert("kind".into(), json!("full"));
+    served.insert("derived".into(), json!([]));
+    served.insert("legacy".into(), json!(true));
+
+    let is_legacy_marker = lower.starts_with("conversation compacted")
+        || lower.starts_with("context compacted")
+        || lower.starts_with("context microcompacted")
+        || lower.starts_with("microcompacted");
+
+    if is_legacy_marker {
+        served.insert("part".into(), json!("marker"));
+        if lower.contains("micro") {
+            served.insert("kind".into(), json!("micro"));
+        }
+        if let (Some(lb), Some(rb)) = (text.find('['), text.rfind(']')) {
+            if rb > lb {
+                for pair in text[lb + 1..rb].split_whitespace() {
+                    if let Some((name, val)) = pair.split_once('=') {
+                        if name == "trigger" && !val.is_empty() {
+                            served.insert("trigger".into(), json!(val.to_ascii_lowercase()));
+                        } else if let Ok(n) = val.parse::<i64>() {
+                            let target = match name {
+                                "pre_tokens" => Some("pre_tokens"),
+                                "tokens_saved" | "tokensSaved" => Some("tokens_saved"),
+                                "duration_ms" => Some("duration_ms"),
+                                _ => None,
+                            };
+                            if let Some(f) = target {
+                                served.insert(f.into(), json!(n));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else if !text.is_empty()
+        && (provider != "claude" || text.contains('\n') || text.chars().count() >= 200)
+    {
+        served.insert("part".into(), json!("whole"));
+        served.insert("summary".into(), json!("text"));
+    } else if fact.is_some() || provider != "claude" {
+        served.insert("part".into(), json!("marker"));
+    } else {
+        return None;
+    }
+
+    if let Some(fobj) = fact.and_then(Value::as_object) {
+        for field in COMPACTION_COUNT_FIELDS {
+            if let Some(n) = fobj
+                .get(*field)
+                .filter(|v| !v.is_boolean())
+                .and_then(Value::as_i64)
+                .filter(|&n| n >= 0)
+            {
+                served.insert((*field).into(), json!(n));
+            }
+        }
+        if matches!(provider, "antigravity" | "opencode") {
+            if let Some(post) = served.remove("post_tokens") {
+                served.insert("summary_tokens".into(), post);
+            }
+            if served.contains_key("pre_tokens") {
+                served.insert("derived".into(), json!(["pre_tokens"]));
+            }
+        }
+        if let Some(t) = fobj
+            .get("trigger")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            served.insert("trigger".into(), json!(t.to_ascii_lowercase()));
+        }
+        if fobj.get("boundary_kind").and_then(Value::as_str) == Some("microcompact") {
+            served.insert("kind".into(), json!("micro"));
+        }
+    }
+    Some(Value::Object(served))
+}
+
+fn assign_legacy_compaction_keys(items: &mut [Value]) {
+    let mut prev_marker_key: Option<String> = None;
+    for item in items.iter_mut() {
+        let Some(ev) = item.get_mut("event").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let is_provider_sys =
+            ev.get("interaction_kind").and_then(Value::as_str) == Some("provider_system");
+        let Some(comp) = ev.get_mut("compaction").and_then(Value::as_object_mut) else {
+            if !is_provider_sys {
+                prev_marker_key = None;
+            }
+            continue;
+        };
+        let legacy = comp.get("legacy").and_then(Value::as_bool) == Some(true);
+        let part = comp.get("part").and_then(Value::as_str).unwrap_or("");
+        let kind = comp.get("kind").and_then(Value::as_str).unwrap_or("");
+        if legacy && part == "whole" {
+            if let Some(ref pkey) = prev_marker_key {
+                comp.insert("key".into(), json!(pkey));
+                comp.insert("part".into(), json!("summary"));
+            }
+            prev_marker_key = None;
+        } else if legacy && part == "marker" && kind == "full" {
+            prev_marker_key = comp.get("key").and_then(Value::as_str).map(String::from);
+        } else {
+            prev_marker_key = None;
+        }
+    }
+}
+
+fn format_api_error_text(payload: &Map<String, Value>) -> String {
+    if let Some(headline) = payload.get("headline").and_then(Value::as_str) {
+        let err = payload
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        return format!("{headline}: {err}");
+    }
+    let attempt = payload
+        .get("retry_attempt")
+        .filter(|v| !v.is_boolean())
+        .and_then(Value::as_i64);
+    let max_retries = payload
+        .get("max_retries")
+        .filter(|v| !v.is_boolean())
+        .and_then(Value::as_i64);
+    let err_text = payload
+        .get("error")
+        .or_else(|| payload.get("details"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Provider API error");
+    if let (Some(a), Some(m)) = (attempt, max_retries) {
+        format!("API error (retry {a}/{m}): {err_text}")
+    } else {
+        format!("API error: {err_text}")
+    }
+}
+
+fn parse_waiting_bg_from_text(text: Option<&str>) -> Option<i64> {
+    let s = text?.trim();
+    let rest = s.strip_prefix("Waiting for ")?;
+    let num_end = rest.find(' ')?;
+    let count = rest[..num_end].parse::<i64>().ok()?;
+    let tail = rest[num_end + 1..].trim();
+    if tail == "background agent to finish" || tail == "background agents to finish" {
+        Some(count)
+    } else {
+        None
+    }
+}
+
+fn fact_tool_intent(
+    pos_facts: &HashMap<String, Value>,
+    tool_call_id: Option<&str>,
+) -> Option<String> {
+    let fact = pos_facts.get("tool.intent")?.as_object()?;
+    if let Some(items) = fact.get("items").and_then(Value::as_array) {
+        if let Some(tcid) = tool_call_id {
+            for item in items {
+                if item.get("tool_call_id").and_then(Value::as_str) == Some(tcid) {
+                    if let Some(intent) = item
+                        .get("intent")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        return Some(intent.to_string());
+                    }
+                }
+            }
+        } else if items.len() == 1 {
+            if let Some(intent) = items[0]
+                .get("intent")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(intent.to_string());
+            }
+        }
+    }
+    if let Some(tcid) = tool_call_id {
+        if let Some(ftcid) = fact.get("tool_call_id").and_then(Value::as_str) {
+            if !ftcid.is_empty() && ftcid != tcid {
+                return None;
+            }
+        }
+    }
+    fact.get("intent")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+pub fn project_turn_ends_by_event(
+    facts: &[Value],
+    events: &[Value],
+    page_is_tail: bool,
+) -> HashMap<String, Value> {
+    let sealed = sealed_pending_by_position(facts);
+    let mut ordered_events: Vec<(DateTime<Utc>, String, String)> = events
+        .iter()
+        .filter_map(|ev| {
+            let ts = parse_iso_utc(ev.get("timestamp"))?;
+            let eid = served_event_id(ev);
+            if eid.is_empty() {
+                return None;
+            }
+            let role = ev
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            Some((ts, eid, role))
+        })
+        .collect();
+    ordered_events.sort_by_key(|e| e.0);
+
+    let mut relevant: Vec<(DateTime<Utc>, u8, i64, &Value)> = facts
+        .iter()
+        .filter_map(|f| {
+            let kind = f.get("kind").and_then(Value::as_str)?;
+            let order = match kind {
+                "turn.duration" => 0,
+                "turn.end" => 1,
+                _ => return None,
+            };
+            let at = parse_iso_utc(f.get("at"))?;
+            let pos = f
+                .get("source_position")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            Some((at, order, pos, f))
+        })
+        .collect();
+    relevant.sort_by_key(|r| (r.0, r.1, r.2));
+
+    let mut out: HashMap<String, Value> = HashMap::new();
+    for (fact_at, order, _, fact) in relevant {
+        let before: Vec<_> = ordered_events.iter().filter(|e| e.0 <= fact_at).collect();
+        if before.is_empty() || (before.len() == ordered_events.len() && !page_is_tail) {
+            continue;
+        }
+        let mut anchor_id: Option<&str> = None;
+        for (_, eid, role) in before.iter().rev() {
+            if role == "user" {
+                break;
+            }
+            if role != "system" {
+                anchor_id = Some(eid.as_str());
+                break;
+            }
+        }
+        let Some(anchor) = anchor_id else {
+            continue;
+        };
+        let Some(payload) = fact_payload_obj(fact) else {
+            continue;
+        };
+        let fact_pos_key = (
+            fact.get("source_epoch")
+                .and_then(Value::as_str)
+                .map(String::from),
+            fact.get("source_position").and_then(Value::as_i64),
+        );
+        let outcome = match payload
+            .get("outcome")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some(o @ ("aborted" | "interrupted" | "error")) => o.to_string(),
+            _ => "completed".to_string(),
+        };
+        let existing = out
+            .get(anchor)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        if order == 0 {
+            let Some(duration_ms) = payload.get("duration_ms").and_then(Value::as_i64) else {
+                continue;
+            };
+            let msg_count = payload
+                .get("message_count")
+                .and_then(Value::as_i64)
+                .or_else(|| existing.get("message_count").and_then(Value::as_i64));
+            let eff_outcome = match existing.get("outcome").and_then(Value::as_str) {
+                Some(o @ ("aborted" | "interrupted" | "error")) => o.to_string(),
+                _ => outcome,
+            };
+            let pending_bg_agents = payload
+                .get("pending_background_agents")
+                .filter(|v| !v.is_boolean())
+                .and_then(Value::as_i64)
+                .filter(|&n| n > 0)
+                .or_else(|| {
+                    existing
+                        .get("pending_background_agents")
+                        .and_then(Value::as_i64)
+                        .filter(|&n| n > 0)
+                });
+            let mut obj = Map::new();
+            obj.insert("duration_ms".into(), json!(duration_ms));
+            obj.insert("ended_at".into(), json!(fact_at.to_rfc3339()));
+            obj.insert("message_count".into(), json!(msg_count));
+            obj.insert("outcome".into(), json!(eff_outcome));
+            if let Some(n) = pending_bg_agents {
+                obj.insert("pending_background_agents".into(), json!(n));
+            }
+            for carry in ["stop_hook_continued", "stop_hook_summary", "source"] {
+                if let Some(v) = existing.get(carry) {
+                    obj.insert(carry.into(), v.clone());
+                }
+            }
+            let sealed_entry = sealed.get(&fact_pos_key);
+            if sealed_entry.is_none() && existing.contains_key("pending_background") {
+                if let Some(prev_pb) = existing.get("pending_background") {
+                    obj.insert("pending_background".into(), prev_pb.clone());
+                }
+            } else if let Some(pb) = build_pending_background_value(sealed_entry, pending_bg_agents)
+            {
+                obj.insert("pending_background".into(), pb);
+            }
+            out.insert(anchor.to_string(), Value::Object(obj));
+        } else {
+            let duration_ms = payload
+                .get("duration_ms")
+                .and_then(Value::as_i64)
+                .or_else(|| existing.get("duration_ms").and_then(Value::as_i64))
+                .unwrap_or(0);
+            let msg_count = payload
+                .get("message_count")
+                .and_then(Value::as_i64)
+                .or_else(|| existing.get("message_count").and_then(Value::as_i64));
+            let ended_at = existing
+                .get("ended_at")
+                .and_then(Value::as_str)
+                .map(String::from)
+                .unwrap_or_else(|| fact_at.to_rfc3339());
+            let mut obj = Map::new();
+            obj.insert("duration_ms".into(), json!(duration_ms));
+            obj.insert("ended_at".into(), json!(ended_at));
+            obj.insert("message_count".into(), json!(msg_count));
+            obj.insert("outcome".into(), json!(outcome));
+            if let Some(v) = payload.get("stop_hook_continued").and_then(Value::as_bool) {
+                obj.insert("stop_hook_continued".into(), json!(v));
+            } else if let Some(v) = existing.get("stop_hook_continued") {
+                obj.insert("stop_hook_continued".into(), v.clone());
+            }
+            let existing_pending_agents = existing
+                .get("pending_background_agents")
+                .filter(|v| !v.is_boolean())
+                .and_then(Value::as_i64)
+                .filter(|&n| n > 0);
+            if let Some(n) = existing_pending_agents {
+                obj.insert("pending_background_agents".into(), json!(n));
+            }
+            if let Some(s) = payload
+                .get("stop_hook_summary")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                obj.insert("stop_hook_summary".into(), json!(s));
+            } else if let Some(v) = existing.get("stop_hook_summary") {
+                obj.insert("stop_hook_summary".into(), v.clone());
+            }
+            if let Some(s) = payload
+                .get("source")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                obj.insert("source".into(), json!(s));
+            } else if let Some(v) = existing.get("source") {
+                obj.insert("source".into(), v.clone());
+            }
+            let sealed_entry = sealed.get(&fact_pos_key);
+            if sealed_entry.is_none() && existing.contains_key("pending_background") {
+                if let Some(prev_pb) = existing.get("pending_background") {
+                    obj.insert("pending_background".into(), prev_pb.clone());
+                }
+            } else if let Some(pb) =
+                build_pending_background_value(sealed_entry, existing_pending_agents)
+            {
+                obj.insert("pending_background".into(), pb);
+            }
+            out.insert(anchor.to_string(), Value::Object(obj));
+        }
+    }
+    out
+}
+
+pub fn project_page_items(
+    session_id: Uuid,
+    provider: Option<&str>,
+    closed: bool,
+    cursor_run_ended: bool,
+    page: Option<&RenderPageResult>,
+    anchor: &str,
+    cursor: Option<&str>,
+    facts: &[Value],
+    media_refs: &[Value],
+    machine_sleeps: &[(DateTime<Utc>, DateTime<Utc>)],
+    machine_name: Option<&str>,
+) -> (Vec<Value>, HashMap<String, Value>) {
+    let empty_vec = Vec::new();
+    let events = page.map(|p| p.events.as_slice()).unwrap_or(&empty_vec);
+    let mut completed_tool_call_ids: HashSet<String> = events
+        .iter()
+        .filter(|e| e.get("role").and_then(Value::as_str) == Some("tool"))
+        .filter_map(|e| {
+            e.get("tool_call_id")
+                .and_then(Value::as_str)
+                .map(String::from)
+        })
+        .collect();
+    let running_starts = running_tool_start_call_ids(events);
+    for ev in events {
+        if is_tool_start(ev.get("item")) {
+            if let Some(tcid) = ev.get("tool_call_id").and_then(Value::as_str) {
+                if !running_starts.contains(tcid) {
+                    completed_tool_call_ids.insert(tcid.to_string());
+                }
+            }
+        }
+    }
+    let tool_outcomes: HashMap<String, String> = events
+        .iter()
+        .filter(|e| e.get("role").and_then(Value::as_str) == Some("tool"))
+        .filter_map(|e| {
+            let tcid = e.get("tool_call_id").and_then(Value::as_str)?;
+            let outcome = e.pointer("/item/outcome").and_then(Value::as_str)?;
+            Some((tcid.to_string(), outcome.to_string()))
+        })
+        .collect();
+
+    let total = page.map(|p| p.total).unwrap_or(0);
+    let page_is_tail = (anchor == "tail" && cursor.is_none())
+        || (page.is_some() && events.len() >= total)
+        || (anchor == "start" && page.is_some_and(|p| !p.has_more));
+
+    let turn_ends = project_turn_ends_by_event(facts, events, page_is_tail);
+    let facts_by_pos = index_facts_by_pos(facts);
+
+    // Media refs grouped by (envelope_id, source_position)
+    let mut media_by_owner: HashMap<(String, i64), Vec<Value>> = HashMap::new();
+    for mref in media_refs {
+        let Some(env_id) = mref.get("envelope_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(ref_key) = mref.get("ref_key").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(rest) = ref_key.strip_prefix("inline_data_url:") else {
+            continue;
+        };
+        let parts: Vec<&str> = rest.split(':').collect();
+        if parts.len() != 3 {
+            continue;
+        }
+        let Ok(pos) = parts[0].parse::<i64>() else {
+            continue;
+        };
+        let hash = mref.get("media_hash").and_then(Value::as_str).unwrap_or("");
+        let thumb = mref
+            .get("thumb_hash")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let state = if mref.get("media_state").and_then(Value::as_str) == Some("present") {
+            "present"
+        } else {
+            "missing"
+        };
+        media_by_owner
+            .entry((env_id.to_string(), pos))
+            .or_default()
+            .push(json!({
+                "sha256": hash,
+                "media_state": state,
+                "mime_type": mref.get("mime_type"),
+                "byte_size": mref.get("byte_size"),
+                "blob_url": format!("/api/media/{hash}/blob"),
+                "thumb_url": thumb.map(|h| format!("/api/media/{h}/blob")),
+                "width": mref.get("width"),
+                "height": mref.get("height"),
+                "source_path": Value::Null,
+                "source_offset": pos,
+                "json_pointer": Value::Null,
+                "original_kind": "inline_data_url",
+            }));
+    }
+
+    let mut projected_with_ts: Vec<(DateTime<Utc>, usize, Value)> =
+        Vec::with_capacity(events.len());
+    let mut attached_api_error_positions: HashSet<i64> = HashSet::new();
+    for (idx, event) in events.iter().enumerate() {
+        let ev_id = served_event_id(event);
+        let role = event.get("role").and_then(Value::as_str).unwrap_or("user");
+        let raw_content = event.get("content_text").and_then(Value::as_str);
+        let (content_text, input_origin) = if role == "user" {
+            if let Some(txt) = raw_content {
+                let (clean, img_count) = split_engine_suffixes(txt);
+                let origin = if img_count > 0 {
+                    Some(json!({
+                        "authored_via": "longhouse",
+                        "origin": "user",
+                        "session_input_id": Value::Null,
+                        "client_request_id": Value::Null,
+                        "attachments": [],
+                        "attachment_urls": [],
+                        "attachment_count": img_count,
+                    }))
+                } else {
+                    None
+                };
+                (Some(Value::String(clean)), origin)
+            } else {
+                (None, None)
+            }
+        } else {
+            (event.get("content_text").cloned(), None)
+        };
+
+        let tool_call_id = event
+            .get("tool_call_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let tool_name = event.get("tool_name").and_then(Value::as_str);
+        let item_facts = event.get("item").and_then(Value::as_object);
+        let tool_call_state: Option<&str> = tool_name.map(|_| {
+            let outcome = tool_call_id
+                .and_then(|id| tool_outcomes.get(id).map(String::as_str))
+                .or_else(|| {
+                    if role == "tool" {
+                        item_facts
+                            .and_then(|m| m.get("outcome"))
+                            .and_then(Value::as_str)
+                    } else {
+                        None
+                    }
+                });
+            match outcome {
+                Some("failed") => "failed",
+                Some("background") => {
+                    if closed {
+                        "completed"
+                    } else {
+                        "running"
+                    }
+                }
+                _ => {
+                    if tool_call_id.is_some_and(|id| completed_tool_call_ids.contains(id))
+                        || cursor_run_ended
+                    {
+                        "completed"
+                    } else if closed {
+                        "dropped"
+                    } else {
+                        "running"
+                    }
+                }
+            }
+        });
+
+        let pos = event
+            .pointer("/raw_locator/source_position")
+            .and_then(Value::as_i64);
+        let subordinal = event
+            .pointer("/raw_locator/event_subordinal")
+            .and_then(Value::as_i64);
+        let pos_facts = pos.and_then(|p| facts_by_pos.get(&p));
+
+        let presentation =
+            project_tool_presentation(tool_name, event.get("tool_input_json"), provider);
+        let call_text = if presentation.is_some() {
+            let raw_item_intent = item_facts
+                .and_then(|m| m.get("intent"))
+                .and_then(Value::as_str);
+            let fact_intent = tool_name
+                .filter(|n| is_description_intent_tool(n))
+                .and_then(|_| pos_facts.and_then(|pf| fact_tool_intent(pf, tool_call_id)));
+            resolve_call_text(
+                presentation.as_ref(),
+                &[raw_item_intent, fact_intent.as_deref()],
+                None,
+            )
+        } else {
+            CallText::default()
+        };
+
+        let message_phase: Option<&str> = if role == "assistant" && tool_name.is_none() {
+            let fact_phase = pos_facts
+                .and_then(|pf| pf.get("message.phase"))
+                .and_then(|v| v.get("phase"))
+                .and_then(Value::as_str);
+            match fact_phase {
+                Some(p @ ("commentary" | "final_answer")) => Some(p),
+                _ => match item_facts
+                    .and_then(|m| m.get("phase"))
+                    .and_then(Value::as_str)
+                {
+                    Some("commentary") => Some("commentary"),
+                    Some("final") => Some("final_answer"),
+                    _ => None,
+                },
+            }
+        } else {
+            None
+        };
+
+        let ik = event.get("interaction_kind").and_then(Value::as_str);
+        let reasoning_withheld = ik == Some("provider_reasoning")
+            && (item_facts
+                .and_then(|m| m.get("visibility"))
+                .and_then(Value::as_str)
+                == Some("withheld")
+                || raw_content == Some("Thinking:\n[Reasoning withheld]")
+                || pos_facts
+                    .and_then(|pf| pf.get("step.thinking"))
+                    .is_some_and(|tf| {
+                        tf.get("withheld").and_then(Value::as_bool) == Some(true)
+                            && tf.get("chars").and_then(Value::as_i64).unwrap_or(0) == 0
+                    }));
+
+        let task_notification = if ik == Some("provider_notification") {
+            pos_facts
+                .and_then(|pf| pf.get("delegation.task_notification"))
+                .cloned()
+        } else {
+            None
+        };
+        let waiting_bg = if ik == Some("provider_notification") {
+            pos_facts
+                .and_then(|pf| pf.get("delegation.waiting"))
+                .and_then(|v| v.get("count"))
+                .and_then(Value::as_i64)
+                .or_else(|| parse_waiting_bg_from_text(raw_content))
+        } else {
+            None
+        };
+
+        let compaction = served_compaction(
+            event,
+            &ev_id,
+            pos_facts.and_then(|pf| pf.get("context.compaction")),
+            provider.unwrap_or(""),
+        );
+        let mut effective_ik = event
+            .get("interaction_kind")
+            .cloned()
+            .unwrap_or(Value::Null);
+        if ik == Some("compaction_boundary") && compaction.is_none() {
+            effective_ik = json!("provider_system");
+        }
+
+        let api_error = if matches!(subordinal, Some(0) | None) {
+            if let Some(err_val) = pos_facts.and_then(|pf| pf.get("step.api_error")).cloned() {
+                if let Some(p) = pos {
+                    attached_api_error_positions.insert(p);
+                }
+                Some(err_val)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let ev_media = if subordinal == Some(0) {
+            event
+                .pointer("/raw_locator/source_envelope_id")
+                .and_then(Value::as_str)
+                .zip(pos)
+                .and_then(|(eid, p)| media_by_owner.get(&(eid.to_string(), p)))
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        let in_active = event.get("branch_kind").and_then(Value::as_str) != Some("abandoned");
+        let ts_val = event.get("timestamp").cloned().unwrap_or(Value::Null);
+        let item_clean = match event.get("item") {
+            Some(Value::Object(m)) if m.contains_key("compaction") => {
+                let mut c = m.clone();
+                c.remove("compaction");
+                Value::Object(c)
+            }
+            Some(v) => v.clone(),
+            None => Value::Null,
+        };
+
+        let projected = json!({
+            "kind": "event",
+            "session_id": session_id.to_string(),
+            "timestamp": ts_val,
+            "event": {
+                "id": ev_id,
+                "cursor": event.get("cursor").cloned().unwrap_or(Value::Null),
+                "role": role,
+                "content_text": content_text.unwrap_or(Value::Null),
+                "interaction_kind": effective_ik,
+                "item": item_clean,
+                "raw_content_text": Value::Null,
+                "input_origin": input_origin.unwrap_or(Value::Null),
+                "turn_end": turn_ends.get(&ev_id).cloned().unwrap_or(Value::Null),
+                "tool_name": event.get("tool_name").cloned().unwrap_or(Value::Null),
+                "tool_input_json": event.get("tool_input_json").cloned().unwrap_or(Value::Null),
+                "tool_output_text": event.get("tool_output_text").cloned().unwrap_or(Value::Null),
+                "tool_output_truncated": false,
+                "tool_output_original_chars": Value::Null,
+                "tool_call_id": tool_call_id,
+                "tool_presentation": presentation.unwrap_or(Value::Null),
+                "tool_intent": call_text.tool_intent,
+                "tool_intent_source": call_text.tool_intent_source,
+                "tool_target": call_text.tool_target,
+                "message_phase": message_phase,
+                "reasoning_withheld": reasoning_withheld,
+                "task_notification": task_notification.unwrap_or(Value::Null),
+                "waiting_background_agents": waiting_bg,
+                "api_error": api_error.unwrap_or(Value::Null),
+                "compaction": compaction.unwrap_or(Value::Null),
+                "machine_sleep": Value::Null,
+                "timestamp": event.get("timestamp").cloned().unwrap_or(Value::Null),
+                "in_active_context": in_active,
+                "branch_id": Value::Null,
+                "is_head_branch": in_active,
+                "event_origin": "durable",
+                "provisional_state": Value::Null,
+                "provisional_cursor": Value::Null,
+                "provisional_complete": false,
+                "reconciled_event_id": Value::Null,
+                "tool_call_state": tool_call_state,
+                "media_refs": ev_media,
+            },
+            "action": Value::Null,
+            "continued_from_session_id": Value::Null,
+            "continuation_kind": Value::Null,
+            "origin_label": Value::Null,
+            "parent_origin_label": Value::Null,
+            "parent_continuation_kind": Value::Null,
+            "branched_from_event_id": Value::Null,
+        });
+
+        let ev_ts = parse_iso_utc(event.get("timestamp")).unwrap_or(DateTime::UNIX_EPOCH);
+        projected_with_ts.push((ev_ts, idx, projected));
+    }
+
+    // Splice unattached step.api_error facts that fall inside this page's time window
+    if !projected_with_ts.is_empty() {
+        let min_ts = projected_with_ts.iter().map(|e| e.0).min().unwrap();
+        let max_ts = projected_with_ts.iter().map(|e| e.0).max().unwrap();
+        for (fact_idx, fact) in facts.iter().enumerate() {
+            if fact.get("kind").and_then(Value::as_str) != Some("step.api_error") {
+                continue;
+            }
+            let Some(fact_at) = parse_iso_utc(fact.get("at")) else {
+                continue;
+            };
+            let pos = fact.get("source_position").and_then(Value::as_i64);
+            if let Some(p) = pos {
+                if attached_api_error_positions.contains(&p) {
+                    continue;
+                }
+            }
+            let in_window = if page_is_tail {
+                fact_at >= min_ts
+            } else {
+                fact_at >= min_ts && fact_at <= max_ts
+            };
+            if !in_window {
+                continue;
+            }
+            let Some(payload) = fact_payload_obj(fact) else {
+                continue;
+            };
+            let event_id = match pos {
+                Some(p) => format!("api_error:{p}"),
+                None => format!("api_error:idx:{fact_idx}"),
+            };
+            let iso_at = fact_at.to_rfc3339();
+            let content = format_api_error_text(&payload);
+            projected_with_ts.push((
+                fact_at,
+                events.len() + fact_idx,
+                json!({
+                    "kind": "event",
+                    "session_id": session_id.to_string(),
+                    "timestamp": iso_at,
+                    "event": {
+                        "id": event_id,
+                        "cursor": Value::Null,
+                        "role": "system",
+                        "content_text": content,
+                        "interaction_kind": "provider_notification",
+                        "item": Value::Null,
+                        "raw_content_text": Value::Null,
+                        "input_origin": Value::Null,
+                        "turn_end": Value::Null,
+                        "tool_name": Value::Null,
+                        "tool_input_json": Value::Null,
+                        "tool_output_text": Value::Null,
+                        "tool_output_truncated": false,
+                        "tool_output_original_chars": Value::Null,
+                        "tool_call_id": Value::Null,
+                        "tool_presentation": Value::Null,
+                        "tool_intent": Value::Null,
+                        "tool_intent_source": Value::Null,
+                        "tool_target": Value::Null,
+                        "message_phase": Value::Null,
+                        "reasoning_withheld": false,
+                        "task_notification": Value::Null,
+                        "waiting_background_agents": Value::Null,
+                        "api_error": Value::Object(payload),
+                        "compaction": Value::Null,
+                        "machine_sleep": Value::Null,
+                        "timestamp": iso_at,
+                        "in_active_context": true,
+                        "branch_id": Value::Null,
+                        "is_head_branch": true,
+                        "event_origin": "durable",
+                        "provisional_state": Value::Null,
+                        "provisional_cursor": Value::Null,
+                        "provisional_complete": false,
+                        "reconciled_event_id": Value::Null,
+                        "tool_call_state": Value::Null,
+                        "media_refs": [],
+                    },
+                    "action": Value::Null,
+                    "continued_from_session_id": Value::Null,
+                    "continuation_kind": Value::Null,
+                    "origin_label": Value::Null,
+                    "parent_origin_label": Value::Null,
+                    "parent_continuation_kind": Value::Null,
+                    "branched_from_event_id": Value::Null,
+                }),
+            ));
+        }
+    }
+
+    // Splice machine sleep rows covering this page's window
+    if !projected_with_ts.is_empty() && !machine_sleeps.is_empty() {
+        let first_ts = projected_with_ts.iter().map(|e| e.0).min().unwrap();
+        let last_ts = projected_with_ts.iter().map(|e| e.0).max().unwrap();
+        let min_sleep = ChronoDuration::seconds(60);
+        let recent_work = ChronoDuration::minutes(15);
+        let err_after_wake = ChronoDuration::seconds(120);
+        let name = machine_name.unwrap_or("The machine");
+
+        for (slept_at, woke_at) in machine_sleeps {
+            if *woke_at - *slept_at < min_sleep {
+                continue;
+            }
+            let in_window = (*slept_at >= first_ts && *slept_at <= last_ts)
+                || (page_is_tail && *slept_at > last_ts)
+                || (*slept_at < first_ts && first_ts <= *woke_at + err_after_wake);
+            if !in_window {
+                continue;
+            }
+            let has_recent = projected_with_ts
+                .iter()
+                .any(|(ts, _, _)| *ts >= *slept_at - recent_work && *ts <= *woke_at);
+            if !has_recent {
+                continue;
+            }
+            let mins = (((*woke_at - *slept_at).num_seconds() as f64) / 60.0)
+                .round()
+                .max(1.0) as i64;
+            let dur = if mins < 60 {
+                format!("{mins} min")
+            } else if mins % 60 == 0 {
+                format!("{} h", mins / 60)
+            } else {
+                format!("{} h {} min", mins / 60, mins % 60)
+            };
+            let iso_slept = slept_at.to_rfc3339();
+            projected_with_ts.push((
+                *slept_at,
+                events.len() + 1000,
+                json!({
+                    "kind": "event",
+                    "session_id": session_id.to_string(),
+                    "timestamp": iso_slept,
+                    "event": {
+                        "id": format!("sleep:{iso_slept}"),
+                        "cursor": Value::Null,
+                        "role": "system",
+                        "content_text": format!("{name} was asleep for {dur}"),
+                        "interaction_kind": "provider_notification",
+                        "raw_content_text": Value::Null,
+                        "input_origin": Value::Null,
+                        "turn_end": Value::Null,
+                        "tool_name": Value::Null,
+                        "tool_input_json": Value::Null,
+                        "tool_output_text": Value::Null,
+                        "tool_output_truncated": false,
+                        "tool_output_original_chars": Value::Null,
+                        "tool_call_id": Value::Null,
+                        "tool_presentation": Value::Null,
+                        "tool_intent": Value::Null,
+                        "tool_intent_source": Value::Null,
+                        "message_phase": Value::Null,
+                        "reasoning_withheld": false,
+                        "task_notification": Value::Null,
+                        "waiting_background_agents": Value::Null,
+                        "api_error": Value::Null,
+                        "machine_sleep": {
+                            "machine": machine_name,
+                            "slept_at": iso_slept,
+                            "woke_at": woke_at.to_rfc3339(),
+                        },
+                        "timestamp": iso_slept,
+                        "in_active_context": true,
+                        "branch_id": Value::Null,
+                        "is_head_branch": true,
+                        "event_origin": "durable",
+                        "provisional_state": Value::Null,
+                        "provisional_cursor": Value::Null,
+                        "provisional_complete": false,
+                        "reconciled_event_id": Value::Null,
+                        "tool_call_state": Value::Null,
+                        "media_refs": [],
+                    },
+                    "action": Value::Null,
+                    "continued_from_session_id": Value::Null,
+                    "continuation_kind": Value::Null,
+                    "origin_label": Value::Null,
+                    "parent_origin_label": Value::Null,
+                    "parent_continuation_kind": Value::Null,
+                    "branched_from_event_id": Value::Null,
+                }),
+            ));
+        }
+    }
+
+    if projected_with_ts.len() > events.len() {
+        projected_with_ts.sort_by_key(|(ts, ord, _)| (*ts, *ord));
+    }
+    let mut items: Vec<Value> = projected_with_ts
+        .into_iter()
+        .map(|(_, _, item)| item)
+        .collect();
+    assign_legacy_compaction_keys(&mut items);
+    (items, turn_ends)
+}
+
+pub fn build_projection_value(
+    session_id: Uuid,
+    branch_mode: &str,
+    anchor: &str,
+    cursor: Option<&str>,
+    page: Option<&RenderPageResult>,
+    items: Vec<Value>,
+    root_session_id: &str,
+    head_session_id: &str,
+    transcript_revision: Option<i64>,
+) -> Value {
+    let total = page.map(|p| p.total).unwrap_or(0);
+    let event_item_count = items
+        .iter()
+        .filter(|i| i.get("kind").and_then(Value::as_str) == Some("event"))
+        .count();
+    let page_offset = if anchor == "tail" && cursor.is_none() {
+        total.saturating_sub(event_item_count)
+    } else {
+        0
+    };
+    json!({
+        "root_session_id": root_session_id,
+        "focus_session_id": session_id.to_string(),
+        "head_session_id": head_session_id,
+        "path_session_ids": [session_id.to_string()],
+        "items": items,
+        "total": total,
+        "page_offset": page_offset,
+        "branch_mode": branch_mode,
+        "abandoned_events": page.map(|p| p.abandoned_events).unwrap_or(0),
+        "generation_id": page.map(|p| p.generation_id.clone()),
+        "next_cursor": page.and_then(|p| p.next_cursor.clone()),
+        "has_more": page.is_some_and(|p| p.has_more),
+        "transcript_revision": transcript_revision,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Lite transcript mode (`transcript_lite.py`)
+// ---------------------------------------------------------------------------
+
+fn split_output_wrapper(text: &str) -> Option<(Vec<&str>, String)> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut idx = 0usize;
+    let mut saw_meta = false;
+    if idx < lines.len() && lines[idx].starts_with("Chunk ID: ") {
+        saw_meta = true;
+        idx += 1;
+    }
+    if idx < lines.len()
+        && lines[idx].starts_with("Wall time: ")
+        && lines[idx].ends_with(" seconds")
+    {
+        saw_meta = true;
+        idx += 1;
+    }
+    if idx < lines.len() && lines[idx].starts_with("Process exited with code ") {
+        saw_meta = true;
+        idx += 1;
+    }
+    if idx < lines.len() && lines[idx].starts_with("Original token count: ") {
+        saw_meta = true;
+        idx += 1;
+    }
+    if !saw_meta || idx >= lines.len() || lines[idx] != "Output:" {
+        return None;
+    }
+    Some((lines[..=idx].to_vec(), lines[idx + 1..].join("\n")))
+}
+
+fn bound_preview_text(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let joined = if lines.len() > PREVIEW_HEAD_LINES + PREVIEW_TAIL_LINES + 1 {
+        let elided = lines.len() - PREVIEW_HEAD_LINES - PREVIEW_TAIL_LINES;
+        let mut kept: Vec<String> = lines[..PREVIEW_HEAD_LINES]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        kept.push(format!("… {elided} more lines …"));
+        kept.extend(
+            lines[lines.len() - PREVIEW_TAIL_LINES..]
+                .iter()
+                .map(|s| (*s).to_string()),
+        );
+        kept.join("\n")
+    } else {
+        text.to_string()
+    };
+    joined.chars().take(PREVIEW_MAX_CHARS + 1).collect()
+}
+
+pub fn tool_output_preview(text: &str) -> String {
+    let normalized = text.replace("\r\n", "\n");
+    if let Some((header, output)) = split_output_wrapper(&normalized) {
+        let body = output.trim();
+        let preview = bound_preview_text(body);
+        if preview == body {
+            return text.to_string();
+        }
+        let mut out = header.join("\n");
+        out.push('\n');
+        out.push_str(&preview);
+        return out;
+    }
+    let body = normalized.trim();
+    let preview = bound_preview_text(body);
+    if preview == body {
+        text.to_string()
+    } else {
+        preview
+    }
+}
+
+pub fn has_structured_failure(text: Option<&str>) -> bool {
+    let value = text.unwrap_or("").trim();
+    if value.is_empty() {
+        return false;
+    }
+    if value.len() >= 12 && value[..12].eq_ignore_ascii_case("[tool error]") {
+        return true;
+    }
+    if !value.starts_with('{') {
+        return false;
+    }
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(value) else {
+        return false;
+    };
+    if map.get("ok") == Some(&Value::Bool(false))
+        || map.get("success") == Some(&Value::Bool(false))
+        || map.get("is_error") == Some(&Value::Bool(true))
+    {
+        return true;
+    }
+    let exit_code = map
+        .get("exit_code")
+        .filter(|v| !v.is_null())
+        .or_else(|| map.get("exitCode"));
+    matches!(exit_code, Some(Value::Number(n)) if n.as_i64() != Some(0) && n.as_f64() != Some(0.0))
+}
+
+pub fn truncate_tool_input(value: &Value) -> (Value, bool) {
+    match value {
+        Value::String(s) => {
+            if s.chars().count() > INPUT_STRING_MAX_CHARS {
+                let cut: String = s.chars().take(INPUT_STRING_MAX_CHARS).collect();
+                (Value::String(cut), true)
+            } else {
+                (value.clone(), false)
+            }
+        }
+        Value::Object(map) => {
+            let mut out = Map::new();
+            let mut cut = false;
+            for (k, v) in map {
+                let (tv, c) = truncate_tool_input(v);
+                out.insert(k.clone(), tv);
+                cut = cut || c;
+            }
+            (Value::Object(out), cut)
+        }
+        Value::Array(arr) => {
+            let mut out = Vec::with_capacity(arr.len().min(INPUT_LIST_MAX_ITEMS));
+            let mut cut = arr.len() > INPUT_LIST_MAX_ITEMS;
+            for item in arr.iter().take(INPUT_LIST_MAX_ITEMS) {
+                let (tv, c) = truncate_tool_input(item);
+                out.push(tv);
+                cut = cut || c;
+            }
+            (Value::Array(out), cut)
+        }
+        _ => (value.clone(), false),
+    }
+}
+
+fn is_edit_or_final_answer(event: &Map<String, Value>) -> bool {
+    let pres = event.get("tool_presentation").and_then(Value::as_object);
+    for candidate in [
+        event.get("tool_name").and_then(Value::as_str),
+        pres.and_then(|p| p.get("tool_name"))
+            .and_then(Value::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if is_final_answer_tool(candidate) {
+            return true;
+        }
+    }
+    let identity = [
+        event.get("tool_name").and_then(Value::as_str),
+        pres.and_then(|p| p.get("tool_name"))
+            .and_then(Value::as_str),
+        pres.and_then(|p| p.get("label")).and_then(Value::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" ")
+    .to_ascii_lowercase();
+    let words: String = identity
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
+        .collect();
+    words.split_whitespace().any(|w| {
+        matches!(
+            w,
+            "edit" | "edited" | "write" | "patch" | "replace" | "notebook" | "create"
+        )
+    })
+}
+
+fn presentation_ref(base: &Map<String, Value>) -> String {
+    let canonical: BTreeMap<&String, &Value> = base.iter().collect();
+    let bytes = serde_json::to_vec(&canonical).unwrap_or_default();
+    sha256_hex_bytes(&bytes)[..12].to_string()
+}
+
+pub fn lite_projection(projection: &Value) -> Value {
+    let Some(proj) = projection.as_object() else {
+        return projection.clone();
+    };
+    let mut presentations: Map<String, Value> = Map::new();
+    let focus_sid = proj.get("focus_session_id").and_then(Value::as_str);
+    let mut items_out = Vec::new();
+    if let Some(items) = proj.get("items").and_then(Value::as_array) {
+        for item in items {
+            let Some(item_obj) = item.as_object() else {
+                continue;
+            };
+            let mut out = Map::new();
+            out.insert(
+                "kind".into(),
+                item_obj.get("kind").cloned().unwrap_or(Value::Null),
+            );
+            out.insert(
+                "timestamp".into(),
+                item_obj.get("timestamp").cloned().unwrap_or(Value::Null),
+            );
+            if item_obj.get("session_id").and_then(Value::as_str) != focus_sid {
+                if let Some(sid) = item_obj.get("session_id") {
+                    out.insert("session_id".into(), sid.clone());
+                }
+            }
+            for k in [
+                "action",
+                "continued_from_session_id",
+                "continuation_kind",
+                "origin_label",
+                "parent_origin_label",
+                "parent_continuation_kind",
+                "branched_from_event_id",
+            ] {
+                if let Some(v) = item_obj.get(k).filter(|v| !v.is_null()) {
+                    out.insert(k.into(), v.clone());
+                }
+            }
+            if let Some(ev) = item_obj.get("event").and_then(Value::as_object) {
+                let full_input = ev.get("tool_input_json").filter(|v| !v.is_null());
+                let keep_full = is_edit_or_final_answer(ev);
+                let mut ev_out = Map::new();
+                ev_out.insert("id".into(), ev.get("id").cloned().unwrap_or(Value::Null));
+                ev_out.insert(
+                    "cursor".into(),
+                    ev.get("cursor").cloned().unwrap_or(Value::Null),
+                );
+                ev_out.insert(
+                    "role".into(),
+                    ev.get("role").cloned().unwrap_or(Value::Null),
+                );
+
+                let non_default = |k: &str, default: Value| -> Option<Value> {
+                    let v = ev.get(k)?;
+                    if *v != default {
+                        Some(v.clone())
+                    } else {
+                        None
+                    }
+                };
+                for (k, def) in [
+                    ("content_text", Value::Null),
+                    ("interaction_kind", Value::Null),
+                    ("raw_content_text", Value::Null),
+                    ("input_origin", Value::Null),
+                    ("turn_end", Value::Null),
+                    ("tool_name", Value::Null),
+                    ("tool_call_id", Value::Null),
+                    ("in_active_context", json!(true)),
+                    ("branch_id", Value::Null),
+                    ("is_head_branch", json!(true)),
+                    ("event_origin", json!("durable")),
+                    ("provisional_state", Value::Null),
+                    ("provisional_cursor", Value::Null),
+                    ("provisional_complete", json!(false)),
+                    ("reconciled_event_id", Value::Null),
+                    ("tool_call_state", Value::Null),
+                    ("tool_intent", Value::Null),
+                    ("tool_intent_source", Value::Null),
+                    ("tool_target", Value::Null),
+                    ("message_phase", Value::Null),
+                    ("reasoning_withheld", json!(false)),
+                    ("task_notification", Value::Null),
+                    ("waiting_background_agents", Value::Null),
+                    ("api_error", Value::Null),
+                    ("compaction", Value::Null),
+                    ("machine_sleep", Value::Null),
+                    ("media_refs", json!([])),
+                    ("item", Value::Null),
+                ] {
+                    if let Some(v) = non_default(k, def) {
+                        ev_out.insert(k.into(), v);
+                    }
+                }
+                if ev.get("timestamp") != item_obj.get("timestamp") {
+                    if let Some(ts) = ev.get("timestamp") {
+                        ev_out.insert("timestamp".into(), ts.clone());
+                    }
+                }
+                if let Some(Value::String(target)) = ev_out.get("tool_target").cloned() {
+                    if target.chars().count() > INPUT_STRING_MAX_CHARS {
+                        let cut: String = target.chars().take(INPUT_STRING_MAX_CHARS - 1).collect();
+                        ev_out.insert("tool_target".into(), json!(format!("{cut}…")));
+                    }
+                }
+                if let Some(inp) = full_input {
+                    if keep_full {
+                        ev_out.insert("tool_input_json".into(), inp.clone());
+                    } else {
+                        let (trunc, cut) = truncate_tool_input(inp);
+                        ev_out.insert("tool_input_json".into(), trunc);
+                        if cut {
+                            ev_out.insert("tool_input_truncated".into(), json!(true));
+                        }
+                    }
+                }
+                if let Some(output) = ev
+                    .get("tool_output_text")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    let preview = tool_output_preview(output);
+                    if preview != output {
+                        ev_out.insert("tool_output_truncated".into(), json!(true));
+                        ev_out.insert(
+                            "tool_output_original_chars".into(),
+                            json!(output.chars().count()),
+                        );
+                        if has_structured_failure(Some(output)) {
+                            ev_out.insert("tool_output_failed".into(), json!(true));
+                        }
+                    }
+                    ev_out.insert("tool_output_text".into(), json!(preview));
+                }
+                if let Some(pres) = ev.get("tool_presentation").and_then(Value::as_object) {
+                    let mut base = Map::new();
+                    for (k, v) in pres {
+                        if !matches!(k.as_str(), "tool_input_json" | "shell_summary" | "children") {
+                            base.insert(k.clone(), v.clone());
+                        }
+                    }
+                    let pref = presentation_ref(&base);
+                    presentations
+                        .entry(pref.clone())
+                        .or_insert_with(|| Value::Object(base));
+                    ev_out.insert("tool_presentation_ref".into(), json!(pref));
+                    if let Some(pinp) = pres.get("tool_input_json").filter(|v| !v.is_null()) {
+                        if full_input == Some(pinp) {
+                            ev_out.insert("tool_presentation_input".into(), json!("same"));
+                        } else if keep_full {
+                            ev_out.insert("tool_presentation_input".into(), json!({"value": pinp}));
+                        } else {
+                            let (kept, cut) = truncate_tool_input(pinp);
+                            ev_out.insert("tool_presentation_input".into(), json!({"value": kept}));
+                            if cut {
+                                ev_out.insert("tool_input_truncated".into(), json!(true));
+                            }
+                        }
+                    }
+                    if let Some(ss) = pres.get("shell_summary").filter(|v| !v.is_null()) {
+                        ev_out.insert("tool_presentation_shell_summary".into(), ss.clone());
+                    }
+                    if let Some(ch) = pres
+                        .get("children")
+                        .and_then(Value::as_array)
+                        .filter(|a| !a.is_empty())
+                    {
+                        let mut ch_out = Vec::with_capacity(ch.len());
+                        for c in ch {
+                            if let Some(cm) = c.as_object() {
+                                let mut c_clone = cm.clone();
+                                if let Some(ci) = cm.get("tool_input_json") {
+                                    let (ti, cut) = truncate_tool_input(ci);
+                                    c_clone.insert("tool_input_json".into(), ti);
+                                    if cut {
+                                        ev_out.insert("tool_input_truncated".into(), json!(true));
+                                    }
+                                }
+                                ch_out.push(Value::Object(c_clone));
+                            } else {
+                                ch_out.push(c.clone());
+                            }
+                        }
+                        ev_out.insert("tool_presentation_children".into(), Value::Array(ch_out));
+                    }
+                }
+                out.insert("event".into(), Value::Object(ev_out));
+            }
+            items_out.push(Value::Object(out));
+        }
+    }
+    let mut lite = proj.clone();
+    lite.insert("items".into(), Value::Array(items_out));
+    lite.insert("detail".into(), json!(DETAIL_LITE));
+    lite.insert("tool_presentations".into(), Value::Object(presentations));
+    Value::Object(lite)
+}
+
+pub fn lite_workspace(workspace: &Value) -> Value {
+    let Some(ws) = workspace.as_object() else {
+        return workspace.clone();
+    };
+    let mut out = ws.clone();
+    if let Some(proj) = ws.get("projection") {
+        out.insert("projection".into(), lite_projection(proj));
+    }
+    if let Some(Value::Object(thread)) = ws.get("thread") {
+        let mut t = thread.clone();
+        t.remove("sessions");
+        out.insert("thread".into(), Value::Object(t));
+    }
+    Value::Object(out)
+}
+
+// ---------------------------------------------------------------------------
+// Export formatting (Markdown, JSON, and RFC 1952 Gzip for archive-bundle)
+// ---------------------------------------------------------------------------
+
+pub fn format_transcript_markdown(session_meta: &Value, events: &[Value]) -> String {
+    let mut out = String::new();
+    let title = session_meta
+        .get("summary_title")
+        .or_else(|| session_meta.get("anchor_title"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("Longhouse Session");
+    out.push_str(&format!("# {title}\n\n"));
+    if let Some(sid) = session_meta.get("id").and_then(Value::as_str) {
+        out.push_str(&format!("- **Session:** `{sid}`\n"));
+    }
+    if let Some(prov) = session_meta.get("provider").and_then(Value::as_str) {
+        out.push_str(&format!("- **Provider:** {prov}\n"));
+    }
+    if let Some(proj) = session_meta.get("project").and_then(Value::as_str) {
+        out.push_str(&format!("- **Project:** {proj}\n"));
+    }
+    out.push('\n');
+
+    for ev in events {
+        let role = ev.get("role").and_then(Value::as_str).unwrap_or("unknown");
+        let ts = ev.get("timestamp").and_then(Value::as_str).unwrap_or("");
+        let heading = match role {
+            "user" => "User",
+            "assistant" => "Assistant",
+            "tool" => "Tool",
+            "system" => "System",
+            other => other,
+        };
+        if ts.is_empty() {
+            out.push_str(&format!("## {heading}\n\n"));
+        } else {
+            out.push_str(&format!("## {heading} ({ts})\n\n"));
+        }
+        if let Some(tn) = ev.get("tool_name").and_then(Value::as_str) {
+            out.push_str(&format!("**Tool:** `{tn}`\n\n"));
+        }
+        if let Some(txt) = ev.get("content_text").and_then(Value::as_str) {
+            let cleaned = redact_secrets(&strip_noise(txt));
+            if !cleaned.is_empty() {
+                out.push_str(&cleaned);
+                out.push_str("\n\n");
+            }
+        }
+        if let Some(tout) = ev.get("tool_output_text").and_then(Value::as_str) {
+            let cleaned = redact_secrets(tout);
+            if !cleaned.is_empty() {
+                out.push_str("```\n");
+                out.push_str(&cleaned);
+                if !cleaned.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str("```\n\n");
+            }
+        }
+    }
+    out
+}
+
+pub fn format_transcript_json_export(session_meta: &Value, events: &[Value]) -> Value {
+    json!({
+        "format": "longhouse-transcript-v1",
+        "session": session_meta,
+        "events": events,
+        "event_count": events.len(),
+    })
+}
+
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            if crc & 1 != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+/// RFC 1952 gzip container using RFC 1951 stored DEFLATE blocks (mtime=0).
+/// Decodes identically with Python `gzip.decompress` and every standard gunzip implementation
+/// without needing an extra compression crate.
+pub fn gzip_encode_stored(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + 32 + (data.len() / 65_535) * 5);
+    // Gzip header: ID1, ID2, CM=8 (deflate), FLG=0, MTIME=0, XFL=0, OS=255
+    out.extend_from_slice(&[0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff]);
+
+    if data.is_empty() {
+        // Single final empty stored block
+        out.push(0x01);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0xFFFFu16.to_le_bytes());
+    } else {
+        let mut offset = 0usize;
+        while offset < data.len() {
+            let chunk_len = (data.len() - offset).min(65_535);
+            let is_final = offset + chunk_len >= data.len();
+            out.push(if is_final { 0x01 } else { 0x00 });
+            let len_u16 = chunk_len as u16;
+            out.extend_from_slice(&len_u16.to_le_bytes());
+            out.extend_from_slice(&(!len_u16).to_le_bytes());
+            out.extend_from_slice(&data[offset..offset + chunk_len]);
+            offset += chunk_len;
+        }
+    }
+
+    let crc = crc32_ieee(data);
+    let isize_val = (data.len() as u32).to_le_bytes();
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&isize_val);
+    out
+}
+
+pub fn encode_jsonl_b64_gzip(jsonl_bytes: &[u8]) -> (String, String) {
+    let sha = sha256_hex_bytes(jsonl_bytes);
+    let gz = gzip_encode_stored(jsonl_bytes);
+    (sha, BASE64_STD.encode(gz))
+}
+
+// ---------------------------------------------------------------------------
+// Provider fact HUD projections (`session_provider_facts.py`)
+// ---------------------------------------------------------------------------
+
+pub fn project_last_turn(facts: &[Value], turn_ends: &HashMap<String, Value>) -> Option<Value> {
+    let mut latest_dur: Option<(DateTime<Utc>, &Value)> = None;
+    let mut latest_end: Option<(DateTime<Utc>, i64, &Value)> = None;
+    for f in facts {
+        let Some(kind) = f.get("kind").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(at) = parse_iso_utc(f.get("at")) else {
+            continue;
+        };
+        if kind == "turn.duration"
+            && f.pointer("/payload/duration_ms")
+                .and_then(Value::as_i64)
+                .is_some()
+            && latest_dur.is_none_or(|(prev, _)| at > prev)
+        {
+            latest_dur = Some((at, f));
+        } else if kind == "turn.end" {
+            let pos = f
+                .get("source_position")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            if latest_end.is_none_or(|(pa, pp, _)| (at, pos) > (pa, pp)) {
+                latest_end = Some((at, pos, f));
+            }
+        }
+    }
+    if let Some((at, f)) = latest_dur {
+        if latest_end.is_none_or(|(ea, _, _)| at >= ea) {
+            let ended_at = at.to_rfc3339();
+            let event_id = turn_ends.iter().find_map(|(eid, v)| {
+                if v.get("ended_at").and_then(Value::as_str) == Some(ended_at.as_str()) {
+                    Some(eid.clone())
+                } else {
+                    None
+                }
+            });
+            let duration_ms = f
+                .pointer("/payload/duration_ms")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let outcome = f
+                .pointer("/payload/outcome")
+                .and_then(Value::as_str)
+                .filter(|s| matches!(*s, "aborted" | "interrupted" | "error"))
+                .unwrap_or("completed");
+            return Some(json!({
+                "duration_ms": duration_ms,
+                "ended_at": ended_at,
+                "event_id": event_id,
+                "outcome": outcome,
+            }));
+        }
+    }
+    let (at, _, f) = latest_end?;
+    let ended_at = at.to_rfc3339();
+    let event_id = turn_ends.iter().find_map(|(eid, v)| {
+        if v.get("ended_at").and_then(Value::as_str) == Some(ended_at.as_str()) {
+            Some(eid.clone())
+        } else {
+            None
+        }
+    });
+    let duration_ms = f
+        .pointer("/payload/duration_ms")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let outcome = f
+        .pointer("/payload/outcome")
+        .and_then(Value::as_str)
+        .filter(|s| matches!(*s, "aborted" | "interrupted" | "error"))
+        .unwrap_or("completed");
+    Some(json!({
+        "duration_ms": duration_ms,
+        "ended_at": ended_at,
+        "event_id": event_id,
+        "outcome": outcome,
+    }))
+}
+
+pub fn project_recap(facts: &[Value]) -> Option<Value> {
+    let mut latest: Option<(DateTime<Utc>, &str)> = None;
+    for f in facts {
+        if f.get("kind").and_then(Value::as_str) != Some("session.recap") {
+            continue;
+        }
+        let Some(text) = f
+            .pointer("/payload/text")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        else {
+            continue;
+        };
+        let Some(at) = parse_iso_utc(f.get("at")) else {
+            continue;
+        };
+        if latest.is_none_or(|(pa, _)| at > pa) {
+            latest = Some((at, text));
+        }
+    }
+    latest.map(|(at, text)| json!({"text": text, "at": at.to_rfc3339()}))
+}
+
+pub fn project_goal(facts: &[Value]) -> Option<Value> {
+    let mut latest: Option<(DateTime<Utc>, &Map<String, Value>)> = None;
+    for f in facts {
+        if f.get("kind").and_then(Value::as_str) != Some("session.goal") {
+            continue;
+        }
+        let Some(at) = parse_iso_utc(f.get("at")) else {
+            continue;
+        };
+        let Some(payload) = f.get("payload").and_then(Value::as_object) else {
+            continue;
+        };
+        if latest.is_none_or(|(pa, _)| at > pa) {
+            latest = Some((at, payload));
+        }
+    }
+    let (at, payload) = latest?;
+    let objective = payload
+        .get("objective")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())?;
+    let status = payload
+        .get("status")
+        .and_then(Value::as_str)
+        .filter(|s| *s == "active")?;
+    let mut out = Map::new();
+    out.insert("objective".into(), json!(objective));
+    out.insert("status".into(), json!(status));
+    out.insert("at".into(), json!(at.to_rfc3339()));
+    for k in ["tokens_used", "token_budget", "time_used_seconds"] {
+        if let Some(v) = payload.get(k).and_then(Value::as_i64) {
+            out.insert(k.into(), json!(v));
+        }
+    }
+    Some(Value::Object(out))
+}
+
+pub fn project_usage_latest(facts: &[Value], provider: Option<&str>) -> Option<Value> {
+    let expected = provider.map(|p| p.trim().to_ascii_lowercase());
+    let mut latest: Option<(DateTime<Utc>, &Map<String, Value>)> = None;
+    for f in facts {
+        if f.get("kind").and_then(Value::as_str) != Some("step.usage") {
+            continue;
+        }
+        let Some(payload) = f.get("payload").and_then(Value::as_object) else {
+            continue;
+        };
+        if payload
+            .get("output_tokens")
+            .and_then(Value::as_i64)
+            .is_none()
+        {
+            continue;
+        }
+        if payload
+            .get("model")
+            .and_then(Value::as_str)
+            .is_some_and(|m| m.starts_with('<'))
+        {
+            continue;
+        }
+        if let (Some(exp), Some(fp)) = (
+            expected.as_deref(),
+            payload
+                .get("provider")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase()),
+        ) {
+            if !fp.is_empty() && fp != exp {
+                continue;
+            }
+        }
+        let Some(at) = parse_iso_utc(f.get("at")) else {
+            continue;
+        };
+        if latest.is_none_or(|(pa, _)| at > pa) {
+            latest = Some((at, payload));
+        }
+    }
+    let (at, payload) = latest?;
+    let context_tokens = payload
+        .get("context_tokens")
+        .and_then(Value::as_i64)
+        .unwrap_or_else(|| {
+            [
+                "input_tokens",
+                "cache_read_input_tokens",
+                "cache_creation_input_tokens",
+            ]
+            .iter()
+            .filter_map(|k| payload.get(*k).and_then(Value::as_i64))
+            .sum()
+        });
+    let model = payload.get("model").and_then(Value::as_str);
+    let effort = payload.get("effort").and_then(Value::as_str);
+    let context_window = payload.get("context_window").and_then(Value::as_i64);
+    let output_tokens = payload
+        .get("output_tokens")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let thinking_tokens = payload.get("thinking_tokens").and_then(Value::as_i64);
+    let compact_tok = |n: i64| -> String {
+        let k = ((n as f64) / 1000.0 + 0.5) as i64;
+        if k >= 1000 {
+            format!("{:.1}M", (n as f64) / 1_000_000.0)
+        } else if n >= 1000 {
+            format!("{k}k")
+        } else {
+            n.to_string()
+        }
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(m) = model.filter(|s| !s.is_empty()) {
+        parts.push(m.to_string());
+    }
+    if let Some(e) = effort.filter(|s| !s.is_empty()) {
+        parts.push(e.to_string());
+    }
+    let ctx_str = match context_window {
+        Some(w) if w > 0 => format!("{}/{} ctx", compact_tok(context_tokens), compact_tok(w)),
+        _ => format!("{} ctx", compact_tok(context_tokens)),
+    };
+    parts.push(ctx_str);
+    Some(json!({
+        "model": model,
+        "effort": effort,
+        "context_tokens": context_tokens,
+        "context_window": context_window,
+        "context_window_source": context_window.map(|_| "native"),
+        "output_tokens": output_tokens,
+        "thinking_tokens": thinking_tokens,
+        "at": at.to_rfc3339(),
+        "label": parts.join(" · "),
+    }))
+}

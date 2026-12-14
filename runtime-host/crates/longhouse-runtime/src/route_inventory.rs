@@ -536,6 +536,10 @@ mod tests {
             public_origin_configured: true,
             projectors: crate::projectors::ProjectorsConfig::default(),
             utility: crate::routes_utility::UtilityConfig::default(),
+            auth_runtime: crate::routes_auth::AuthRuntimeConfig::default(),
+            frontend: crate::routes_frontend::FrontendConfig::default(),
+            storage: crate::routes_storage::StorageConfig::default(),
+            client_ws_hub: crate::routes_streams::ClientWsHubConfig::default(),
         };
         let tenant = crate::context::TenantContext::open(host, cfg).unwrap();
         let router = crate::build_router(tenant.app_state(), false);

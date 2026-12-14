@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime};
 
-use axum::extract::{ConnectInfo, State};
+use axum::extract::State;
 use axum::http::{Extensions, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -24,6 +24,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, RwLock};
 
+use crate::env_config::{env_nonempty, str_is_truthy};
+use crate::http_util::peer_from_extensions;
 use crate::AppState;
 
 const CATALOG_HEALTH_TIMEOUT: Duration = Duration::from_millis(250);
@@ -71,13 +73,6 @@ pub struct HealthCaches {
 }
 
 static BUILD_INFO_CACHE: OnceLock<BuildInfo> = OnceLock::new();
-
-fn env_is_truthy(raw: &str) -> bool {
-    matches!(
-        raw.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes" | "on"
-    )
-}
 
 fn non_empty_trimmed(raw: Option<String>) -> Option<String> {
     raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
@@ -141,7 +136,7 @@ where
             .unwrap_or_else(|| short_commit(&commit));
         let dirty = env_lookup("LONGHOUSE_BUILD_DIRTY")
             .as_deref()
-            .is_some_and(env_is_truthy);
+            .is_some_and(str_is_truthy);
         let built_at = non_empty_trimmed(
             env_lookup("LONGHOUSE_BUILD_BUILT_AT").or_else(|| env_lookup("LONGHOUSE_BUILT_AT")),
         )
@@ -194,13 +189,11 @@ pub fn load_build_info() -> &'static BuildInfo {
 }
 
 /// Locate `FRONTEND_DIST_DIR` if present on disk with an `index.html`.
+/// Called once at process startup from `HostContextConfig::from_env()`.
 pub fn resolve_frontend_dist_dir() -> Option<PathBuf> {
     let mut candidates = Vec::new();
-    if let Ok(raw) = std::env::var("FRONTEND_DIST_DIR") {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            candidates.push(PathBuf::from(trimmed));
-        }
+    if let Some(trimmed) = env_nonempty("FRONTEND_DIST_DIR") {
+        candidates.push(PathBuf::from(trimmed));
     }
     candidates.push(PathBuf::from("/app/web/dist"));
     candidates.push(PathBuf::from("web/dist"));
@@ -356,8 +349,9 @@ struct CachedFrontendAssets {
     assets: Vec<String>,
 }
 
-static FRONTEND_ASSETS_CACHE: OnceLock<std::sync::Mutex<HashMap<PathBuf, CachedFrontendAssets>>> =
-    OnceLock::new();
+static FRONTEND_ASSETS_CACHE: OnceLock<
+    parking_lot::Mutex<HashMap<PathBuf, CachedFrontendAssets>>,
+> = OnceLock::new();
 
 /// Scan `<dist_dir>/index.html` for Vite `/assets/` entry points, caching healthy
 /// results keyed by `(dist_dir, index.html mtime, index.html len)`.
@@ -370,9 +364,9 @@ pub fn scan_frontend_assets(dist_dir: Option<&Path>) -> Option<Vec<String>> {
     let mtime = meta.modified().ok();
     let len = meta.len();
 
-    let cache = FRONTEND_ASSETS_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let cache = FRONTEND_ASSETS_CACHE.get_or_init(|| parking_lot::Mutex::new(HashMap::new()));
     if let Some(mtime) = mtime {
-        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = cache.lock();
         if let Some(entry) = guard.get(dir) {
             if entry.mtime == mtime && entry.len == len {
                 return Some(entry.assets.clone());
@@ -382,13 +376,13 @@ pub fn scan_frontend_assets(dist_dir: Option<&Path>) -> Option<Vec<String>> {
 
     let html = std::fs::read_to_string(&index_path).ok()?;
     let Some(assets) = extract_frontend_assets(&html) else {
-        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = cache.lock();
         guard.remove(dir);
         return None;
     };
 
     if let Some(mtime) = mtime {
-        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = cache.lock();
         if !guard.contains_key(dir) && guard.len() >= MAX_FRONTEND_ASSET_CACHE_ENTRIES {
             if let Some(evict_key) = guard.keys().next().cloned() {
                 guard.remove(&evict_key);
@@ -462,19 +456,6 @@ pub fn is_trusted_health_request_with(
     }
 
     false
-}
-
-#[allow(dead_code)]
-pub fn is_trusted_health_request(headers: &HeaderMap, peer_addr: Option<SocketAddr>) -> bool {
-    let secret = std::env::var("INTERNAL_API_SECRET").ok();
-    let public_origin = ["PUBLIC_SITE_URL", "APP_PUBLIC_URL", "PUBLIC_API_URL"]
-        .iter()
-        .any(|name| {
-            std::env::var(name)
-                .ok()
-                .is_some_and(|v| !v.trim().is_empty())
-        });
-    is_trusted_health_request_with(headers, peer_addr, secret.as_deref(), public_origin)
 }
 
 fn evaluate_readyz(admission_open: bool, ping: Result<&Value, ()>) -> (StatusCode, Value) {
@@ -725,9 +706,7 @@ pub async fn health_handler(
     extensions: Extensions,
     headers: HeaderMap,
 ) -> Response {
-    let peer_addr = extensions
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|ConnectInfo(addr)| *addr);
+    let peer_addr = peer_from_extensions(&extensions);
     let trusted = is_trusted_health_request_with(
         &headers,
         peer_addr,
@@ -915,9 +894,7 @@ pub async fn health_db_handler(
     extensions: Extensions,
     headers: HeaderMap,
 ) -> Response {
-    let peer_addr = extensions
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|ConnectInfo(addr)| *addr);
+    let peer_addr = peer_from_extensions(&extensions);
     let trusted = is_trusted_health_request_with(
         &headers,
         peer_addr,
@@ -1171,10 +1148,7 @@ mod tests {
         );
 
         if let Some(cache) = FRONTEND_ASSETS_CACHE.get() {
-            cache
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&tmp_dir);
+            cache.lock().remove(&tmp_dir);
         }
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

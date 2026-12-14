@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::extract::{ConnectInfo, Query, State};
+use axum::extract::{Query, State};
 use axum::http::header::{self, HeaderName, HeaderValue};
 use axum::http::{Extensions, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -42,6 +42,8 @@ use crate::cp_jwks::{
     normalize_instance_id, now_epoch_f64, now_epoch_i64, resolve_data_dir, CpJwksVerifier,
     CpTokenClaims, CpTokenError, GoogleJwksVerifier, GoogleTokenError,
 };
+use crate::env_config::{lookup_is_falsey, lookup_is_truthy, lookup_nonempty, lookup_parse};
+use crate::http_util::peer_from_extensions;
 use crate::AppState;
 
 // ---------------------------------------------------------------------------
@@ -94,12 +96,127 @@ const HANDOFF_RATE_MAX_KEYS: usize = 2048;
 const ROUTE_RATE_MAX_KEYS: usize = 4096;
 
 // ---------------------------------------------------------------------------
-// AuthRuntimeState (embedded into AppState by coordinator)
+// AuthRuntimeConfig & AuthRuntimeState (embedded into AppState by coordinator)
 // ---------------------------------------------------------------------------
+
+/// Typed startup configuration for auth & device routes.
+///
+/// Resolved once at process startup via [`AuthRuntimeConfig::from_env`] (or passed
+/// explicitly in tests) so request handlers never call `std::env::var`.
+#[derive(Debug, Clone)]
+pub struct AuthRuntimeConfig {
+    pub control_plane_url: Option<String>,
+    pub single_tenant: bool,
+    pub testing: bool,
+    pub dev_admin: bool,
+    pub longhouse_password: String,
+    pub longhouse_password_hash: String,
+    pub owner_email: Option<String>,
+    pub instance_id: Option<String>,
+    pub public_site_url: Option<String>,
+    pub app_public_url: Option<String>,
+    pub allowed_cors_origins: Option<String>,
+    pub trusted_proxy_hops: usize,
+    pub cookie_secure_override: bool,
+    pub google_client_id: Option<String>,
+    pub admin_emails: Vec<String>,
+    pub max_users: i64,
+    pub smoke_test_secret: String,
+}
+
+impl Default for AuthRuntimeConfig {
+    fn default() -> Self {
+        Self {
+            control_plane_url: None,
+            single_tenant: true,
+            testing: false,
+            dev_admin: false,
+            longhouse_password: String::new(),
+            longhouse_password_hash: String::new(),
+            owner_email: None,
+            instance_id: None,
+            public_site_url: None,
+            app_public_url: None,
+            allowed_cors_origins: None,
+            trusted_proxy_hops: 0,
+            cookie_secure_override: false,
+            google_client_id: None,
+            admin_emails: Vec::new(),
+            max_users: 20,
+            smoke_test_secret: String::new(),
+        }
+    }
+}
+
+impl AuthRuntimeConfig {
+    /// Resolve auth configuration from a custom env lookup closure (for unit tests).
+    pub fn from_lookup<F>(mut lookup: F) -> Self
+    where
+        F: FnMut(&str) -> Option<String>,
+    {
+        let control_plane_url = lookup_nonempty(&mut lookup, "CONTROL_PLANE_URL")
+            .map(|s| s.trim_end_matches('/').to_string());
+        let single_tenant = !lookup_is_falsey(&mut lookup, "SINGLE_TENANT");
+        let testing = lookup_is_truthy(&mut lookup, "TESTING");
+        let dev_admin = lookup_is_truthy(&mut lookup, "DEV_ADMIN");
+        let longhouse_password = lookup("LONGHOUSE_PASSWORD").unwrap_or_default();
+        let longhouse_password_hash = lookup("LONGHOUSE_PASSWORD_HASH").unwrap_or_default();
+        let owner_email = lookup_nonempty(&mut lookup, "OWNER_EMAIL");
+        let instance_id = normalize_instance_id(lookup("INSTANCE_ID").as_deref());
+        let public_site_url = lookup_nonempty(&mut lookup, "PUBLIC_SITE_URL");
+        let app_public_url = lookup_nonempty(&mut lookup, "APP_PUBLIC_URL");
+        let allowed_cors_origins = lookup_nonempty(&mut lookup, "ALLOWED_CORS_ORIGINS");
+        let trusted_proxy_hops = lookup_parse::<_, isize>(&mut lookup, "TRUSTED_PROXY_HOPS")
+            .map(|n| n.max(0) as usize)
+            .unwrap_or(0);
+        let cookie_secure_override = lookup_is_truthy(&mut lookup, "LONGHOUSE_COOKIE_SECURE");
+        let google_client_id = lookup_nonempty(&mut lookup, "GOOGLE_CLIENT_ID");
+        let admin_emails_raw = lookup("ADMIN_EMAILS")
+            .or_else(|| lookup("ADMIN_EMAIL"))
+            .unwrap_or_default();
+        let admin_emails = admin_emails_raw
+            .split(',')
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let max_users = lookup_parse::<_, i64>(&mut lookup, "MAX_USERS").unwrap_or(20);
+        let smoke_test_secret = lookup("SMOKE_TEST_SECRET").unwrap_or_default();
+
+        Self {
+            control_plane_url,
+            single_tenant,
+            testing,
+            dev_admin,
+            longhouse_password,
+            longhouse_password_hash,
+            owner_email,
+            instance_id,
+            public_site_url,
+            app_public_url,
+            allowed_cors_origins,
+            trusted_proxy_hops,
+            cookie_secure_override,
+            google_client_id,
+            admin_emails,
+            max_users,
+            smoke_test_secret,
+        }
+    }
+
+    /// Resolve auth configuration once at process startup from `std::env::var`.
+    pub fn from_env() -> Self {
+        Self::from_lookup(|k| std::env::var(k).ok())
+    }
+
+    pub fn password_auth_configured(&self) -> bool {
+        !self.longhouse_password.is_empty() || !self.longhouse_password_hash.is_empty()
+    }
+}
 
 /// Runtime state owned by auth & device routes. Embed in `AppState` as
 /// `pub auth_runtime: Arc<routes_auth::AuthRuntimeState>`.
 pub struct AuthRuntimeState {
+    pub config: AuthRuntimeConfig,
     pub cp_jwks: Arc<CpJwksVerifier>,
     pub google_jwks: Arc<GoogleJwksVerifier>,
     pub password_limiter: Arc<PasswordRateLimiter>,
@@ -116,11 +233,25 @@ impl Default for AuthRuntimeState {
 
 impl AuthRuntimeState {
     pub fn with_data_dir(data_dir: PathBuf) -> Self {
-        Self::with_shared_verifiers(data_dir, Arc::new(GoogleJwksVerifier::default()))
+        Self::with_config(
+            data_dir,
+            Arc::new(GoogleJwksVerifier::default()),
+            AuthRuntimeConfig::default(),
+        )
     }
 
+    #[allow(dead_code)]
     pub fn with_shared_verifiers(data_dir: PathBuf, google_jwks: Arc<GoogleJwksVerifier>) -> Self {
+        Self::with_config(data_dir, google_jwks, AuthRuntimeConfig::default())
+    }
+
+    pub fn with_config(
+        data_dir: PathBuf,
+        google_jwks: Arc<GoogleJwksVerifier>,
+        config: AuthRuntimeConfig,
+    ) -> Self {
         Self {
+            config,
             cp_jwks: Arc::new(CpJwksVerifier::new(data_dir)),
             google_jwks,
             password_limiter: Arc::new(PasswordRateLimiter::default()),
@@ -716,56 +847,11 @@ fn decode_b64_standard_flexible(s: &str) -> Result<Vec<u8>, base64::DecodeError>
 }
 
 // ---------------------------------------------------------------------------
-// Env/settings helpers
+// Config-backed auth settings helpers (zero handler-time std::env::var reads)
 // ---------------------------------------------------------------------------
 
-fn env_is_truthy(name: &str) -> bool {
-    std::env::var(name).ok().is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
-}
-
-fn env_is_false(name: &str) -> bool {
-    std::env::var(name).ok().is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "0" | "false" | "no" | "off"
-        )
-    })
-}
-
-fn env_nonempty(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-}
-
-fn env_raw(name: &str) -> String {
-    std::env::var(name).unwrap_or_default()
-}
-
-pub fn control_plane_url_env() -> Option<String> {
-    env_nonempty("CONTROL_PLANE_URL").map(|s| s.trim_end_matches('/').to_string())
-}
-
-fn is_hosted(auth: &AuthConfig) -> bool {
-    auth.control_plane_auth || control_plane_url_env().is_some()
-}
-
-fn single_tenant_enabled() -> bool {
-    !env_is_false("SINGLE_TENANT")
-}
-
-fn testing_enabled() -> bool {
-    env_is_truthy("TESTING")
-}
-
-fn dev_admin_enabled() -> bool {
-    env_is_truthy("DEV_ADMIN")
+fn is_hosted(auth: &AuthConfig, cfg: &AuthRuntimeConfig) -> bool {
+    auth.control_plane_auth || cfg.control_plane_url.is_some()
 }
 
 fn internal_api_secret(state: &AppState) -> Option<&str> {
@@ -776,18 +862,14 @@ fn internal_api_secret(state: &AppState) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-fn password_auth_configured() -> bool {
-    !env_raw("LONGHOUSE_PASSWORD").is_empty() || !env_raw("LONGHOUSE_PASSWORD_HASH").is_empty()
-}
-
-fn get_owner_email(auth: &AuthConfig) -> Result<String, Response> {
-    if let Some(owner) = env_nonempty("OWNER_EMAIL") {
-        return Ok(owner);
+fn get_owner_email(auth: &AuthConfig, cfg: &AuthRuntimeConfig) -> Result<String, Response> {
+    if let Some(ref owner) = cfg.owner_email {
+        return Ok(owner.clone());
     }
-    if auth.auth_disabled || testing_enabled() {
+    if auth.auth_disabled || cfg.testing {
         return Ok(OSS_DEFAULT_EMAIL.to_string());
     }
-    if password_auth_configured() {
+    if cfg.password_auth_configured() {
         return Ok(PASSWORD_AUTH_DEFAULT_EMAIL.to_string());
     }
     Err((
@@ -797,9 +879,8 @@ fn get_owner_email(auth: &AuthConfig) -> Result<String, Response> {
         .into_response())
 }
 
-fn hosted_instance_id() -> Result<String, Response> {
-    let raw = std::env::var("INSTANCE_ID").ok();
-    normalize_instance_id(raw.as_deref()).ok_or_else(|| {
+fn hosted_instance_id(cfg: &AuthRuntimeConfig) -> Result<String, Response> {
+    cfg.instance_id.clone().ok_or_else(|| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"detail": "INSTANCE_ID is not configured"})),
@@ -863,16 +944,19 @@ fn origin_from_url(raw_url: &str) -> Option<String> {
     }
 }
 
-pub fn hosted_cookie_origin_is_secure(auth: &AuthConfig) -> bool {
-    if !is_hosted(auth) {
+pub fn hosted_cookie_origin_is_secure(auth: &AuthConfig, cfg: &AuthRuntimeConfig) -> bool {
+    if !is_hosted(auth, cfg) {
         return true;
     }
-    let public_url = env_nonempty("PUBLIC_SITE_URL").or_else(|| env_nonempty("APP_PUBLIC_URL"));
+    let public_url = cfg
+        .public_site_url
+        .as_deref()
+        .or(cfg.app_public_url.as_deref());
     let Some(url) = public_url else {
         tracing::error!("hosted_auth_public_origin_missing");
         return false;
     };
-    match parse_url_scheme_and_host(&url) {
+    match parse_url_scheme_and_host(url) {
         Some((scheme, host, _)) => scheme == "https" || is_loopback_host(&host),
         None => false,
     }
@@ -898,16 +982,12 @@ pub fn normalize_local_return_to(return_to: Option<&str>) -> Option<String> {
 // Client IP & Origin / CSRF guards
 // ---------------------------------------------------------------------------
 
-fn trusted_proxy_hops() -> usize {
-    std::env::var("TRUSTED_PROXY_HOPS")
-        .ok()
-        .and_then(|v| v.trim().parse::<isize>().ok())
-        .map(|n| n.max(0) as usize)
-        .unwrap_or(0)
-}
-
-pub fn get_client_ip(headers: &HeaderMap, peer: Option<SocketAddr>) -> String {
-    let hops = trusted_proxy_hops();
+pub fn get_client_ip(
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    trusted_proxy_hops: usize,
+) -> String {
+    let hops = trusted_proxy_hops;
     if hops > 0 {
         if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
             let chain: Vec<&str> = xff
@@ -926,10 +1006,6 @@ pub fn get_client_ip(headers: &HeaderMap, peer: Option<SocketAddr>) -> String {
     "unknown".to_string()
 }
 
-fn peer_from_extensions(ext: &Extensions) -> Option<SocketAddr> {
-    ext.get::<ConnectInfo<SocketAddr>>().map(|ci| ci.0)
-}
-
 fn request_host_only(headers: &HeaderMap) -> Option<String> {
     let raw = headers.get(header::HOST)?.to_str().ok()?.trim();
     if raw.is_empty() {
@@ -943,10 +1019,14 @@ fn request_host_only(headers: &HeaderMap) -> Option<String> {
     }
 }
 
-fn effective_request_scheme(headers: &HeaderMap, peer: Option<SocketAddr>) -> &'static str {
+fn effective_request_scheme(
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    trusted_proxy_hops: usize,
+) -> &'static str {
     // Mirror uvicorn's FORWARDED_ALLOW_IPS default (loopback) or explicit TRUSTED_PROXY_HOPS.
     let trust_forwarded =
-        trusted_proxy_hops() > 0 || peer.is_some_and(|p| p.ip().is_loopback()) || peer.is_none();
+        trusted_proxy_hops > 0 || peer.is_some_and(|p| p.ip().is_loopback()) || peer.is_none();
     if trust_forwarded {
         if let Some(proto) = headers
             .get("x-forwarded-proto")
@@ -961,11 +1041,14 @@ fn effective_request_scheme(headers: &HeaderMap, peer: Option<SocketAddr>) -> &'
     "http"
 }
 
-fn resolve_cors_origins(auth: &AuthConfig) -> Vec<String> {
+fn resolve_cors_origins(auth: &AuthConfig, cfg: &AuthRuntimeConfig) -> Vec<String> {
     let mut public_origins = Vec::new();
-    for env_name in ["PUBLIC_SITE_URL", "APP_PUBLIC_URL"] {
-        if let Some(val) = env_nonempty(env_name) {
-            if let Some(orig) = origin_from_url(&val) {
+    for maybe_url in [
+        cfg.public_site_url.as_deref(),
+        cfg.app_public_url.as_deref(),
+    ] {
+        if let Some(val) = maybe_url {
+            if let Some(orig) = origin_from_url(val) {
                 if !public_origins.contains(&orig) {
                     public_origins.push(orig);
                 }
@@ -973,14 +1056,14 @@ fn resolve_cors_origins(auth: &AuthConfig) -> Vec<String> {
         }
     }
 
-    if let Some(cors_env) = env_nonempty("ALLOWED_CORS_ORIGINS") {
+    if let Some(ref cors_env) = cfg.allowed_cors_origins {
         let configured: Vec<String> = cors_env
             .split(',')
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .collect();
-        if is_hosted(auth) {
+        if is_hosted(auth, cfg) {
             if public_origins.is_empty() {
                 return Vec::new();
             }
@@ -1025,19 +1108,20 @@ fn is_trusted_origin(
     headers: &HeaderMap,
     peer: Option<SocketAddr>,
     auth: &AuthConfig,
+    cfg: &AuthRuntimeConfig,
     origin: &str,
 ) -> bool {
-    let scheme = effective_request_scheme(headers, peer);
+    let scheme = effective_request_scheme(headers, peer, cfg.trusted_proxy_hops);
     if let Some(host_hdr) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
         if origin == format!("{scheme}://{}", host_hdr.trim()) {
             return true;
         }
     }
-    let allowed = resolve_cors_origins(auth);
+    let allowed = resolve_cors_origins(auth, cfg);
     if !allowed.iter().any(|c| c != "*" && c == origin) {
         return false;
     }
-    !is_hosted(auth) || origin_same_host(origin, headers)
+    !is_hosted(auth, cfg) || origin_same_host(origin, headers)
 }
 
 /// Mirror `zerg.dependencies.form_post_origin.reject_cross_origin_form_post`.
@@ -1045,6 +1129,7 @@ pub fn reject_cross_origin_form_post(
     headers: &HeaderMap,
     peer: Option<SocketAddr>,
     auth: &AuthConfig,
+    cfg: &AuthRuntimeConfig,
 ) -> Result<(), Response> {
     let fetch_site = headers
         .get("sec-fetch-site")
@@ -1057,7 +1142,7 @@ pub fn reject_cross_origin_form_post(
 
     if let Some(fs) = fetch_site {
         if fs != "same-origin" && fs != "none" {
-            let trusted = origin.is_some_and(|o| is_trusted_origin(headers, peer, auth, o));
+            let trusted = origin.is_some_and(|o| is_trusted_origin(headers, peer, auth, cfg, o));
             if !trusted {
                 return Err((
                     StatusCode::FORBIDDEN,
@@ -1071,7 +1156,7 @@ pub fn reject_cross_origin_form_post(
     let Some(orig) = origin else {
         return Ok(());
     };
-    if !is_trusted_origin(headers, peer, auth, orig) {
+    if !is_trusted_origin(headers, peer, auth, cfg, orig) {
         let same_host_proxy_origin =
             fetch_site == Some("same-origin") && origin_same_host(orig, headers);
         if !same_host_proxy_origin {
@@ -1090,8 +1175,9 @@ pub fn require_browser_auth_header(
     headers: &HeaderMap,
     peer: Option<SocketAddr>,
     auth: &AuthConfig,
+    cfg: &AuthRuntimeConfig,
 ) -> Result<(), Response> {
-    reject_cross_origin_form_post(headers, peer, auth)?;
+    reject_cross_origin_form_post(headers, peer, auth, cfg)?;
     let is_browser = [
         "origin",
         "sec-fetch-site",
@@ -1129,14 +1215,15 @@ pub fn request_cookie_secure(
     headers: &HeaderMap,
     peer: Option<SocketAddr>,
     auth: &AuthConfig,
+    cfg: &AuthRuntimeConfig,
 ) -> bool {
-    if is_hosted(auth) {
+    if is_hosted(auth, cfg) {
         return true;
     }
-    if env_is_truthy("LONGHOUSE_COOKIE_SECURE") {
+    if cfg.cookie_secure_override {
         return true;
     }
-    effective_request_scheme(headers, peer) == "https"
+    effective_request_scheme(headers, peer, cfg.trusted_proxy_hops) == "https"
 }
 
 pub fn session_cookie_name(secure: bool) -> &'static str {
@@ -1532,9 +1619,10 @@ fn extract_bearer_header(headers: &HeaderMap) -> Option<Option<String>> {
 }
 
 async fn resolve_dev_user(state: &AppState) -> Result<AuthenticatedCaller, Response> {
-    let role = if dev_admin_enabled() { "ADMIN" } else { "USER" };
-    let params = if single_tenant_enabled() {
-        let owner_email = get_owner_email(&state.auth)?;
+    let cfg = &state.auth_runtime.config;
+    let role = if cfg.dev_admin { "ADMIN" } else { "USER" };
+    let params = if cfg.single_tenant {
+        let owner_email = get_owner_email(&state.auth, cfg)?;
         let is_oss = owner_email == OSS_DEFAULT_EMAIL;
         json!({
             "email": owner_email,
@@ -1733,8 +1821,9 @@ async fn authenticate_token_value(
         return resolve_device_caller(token, state, touch_last_login).await;
     }
 
-    if is_hosted(&state.auth) {
-        let cp_url = control_plane_url_env().ok_or_else(|| {
+    let cfg = &state.auth_runtime.config;
+    if is_hosted(&state.auth, cfg) {
+        let cp_url = cfg.control_plane_url.as_deref().ok_or_else(|| {
             (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(json!({
@@ -1746,11 +1835,11 @@ async fn authenticate_token_value(
             )
                 .into_response()
         })?;
-        let audience = hosted_instance_id()?;
+        let audience = hosted_instance_id(cfg)?;
         let claims = match state
             .auth_runtime
             .cp_jwks
-            .verify_runtime_token(token, &cp_url, &audience, &state.http)
+            .verify_runtime_token(token, cp_url, &audience, &state.http)
             .await
         {
             Ok(c) => c,
@@ -1867,7 +1956,8 @@ pub async fn authenticate_user(
                 .into_response());
         }
         None => {
-            let secure = request_cookie_secure(headers, peer, &state.auth);
+            let secure =
+                request_cookie_secure(headers, peer, &state.auth, &state.auth_runtime.config);
             extract_cookie(headers, session_cookie_name(secure)).ok_or_else(|| {
                 (
                     StatusCode::UNAUTHORIZED,
@@ -1901,7 +1991,7 @@ async fn authenticate_browser_optional(
         let Some(bearer) = maybe_bearer else {
             return Ok(None);
         };
-        if !bearer.starts_with("zdt_") && !is_hosted(&state.auth) {
+        if !bearer.starts_with("zdt_") && !is_hosted(&state.auth, &state.auth_runtime.config) {
             return Ok(None);
         }
         return match authenticate_token_value(&bearer, state, false).await {
@@ -1911,7 +2001,7 @@ async fn authenticate_browser_optional(
         };
     }
 
-    let secure = request_cookie_secure(headers, peer, &state.auth);
+    let secure = request_cookie_secure(headers, peer, &state.auth, &state.auth_runtime.config);
     let Some(session_cookie) = extract_cookie(headers, session_cookie_name(secure)) else {
         return Ok(None);
     };
@@ -2014,7 +2104,7 @@ async fn issue_local_session(
             .into_response());
     }
 
-    let secure = request_cookie_secure(headers, peer, &state.auth);
+    let secure = request_cookie_secure(headers, peer, &state.auth, &state.auth_runtime.config);
     let mut resp = (
         StatusCode::OK,
         Json(json!({
@@ -2096,9 +2186,10 @@ async fn verify_password_attempt(
 }
 
 async fn resolve_password_user(state: &AppState) -> Result<Value, Response> {
-    if single_tenant_enabled() && !testing_enabled() {
-        let owner_email = get_owner_email(&state.auth)?.trim().to_ascii_lowercase();
-        let owner_email_explicit = env_nonempty("OWNER_EMAIL").is_some();
+    let cfg = &state.auth_runtime.config;
+    if cfg.single_tenant && !cfg.testing {
+        let owner_email = get_owner_email(&state.auth, cfg)?.trim().to_ascii_lowercase();
+        let owner_email_explicit = cfg.owner_email.is_some();
         let res = state
             .catalog
             .call(
@@ -2856,10 +2947,11 @@ pub struct NativeRevokeRequest {
 
 /// `GET /api/auth/methods`
 pub async fn get_auth_methods_handler(State(state): State<AppState>) -> Response {
-    let cp_url = control_plane_url_env();
+    let cfg = &state.auth_runtime.config;
+    let cp_url = cfg.control_plane_url.as_deref();
     let hosted = cp_url.is_some() || state.auth.control_plane_auth;
-    let sso_login_url = if let Some(ref base) = cp_url {
-        let tenant = match hosted_instance_id() {
+    let sso_login_url = if let Some(base) = cp_url {
+        let tenant = match hosted_instance_id(cfg) {
             Ok(t) => t,
             Err(resp) => return resp,
         };
@@ -2872,8 +2964,8 @@ pub async fn get_auth_methods_handler(State(state): State<AppState>) -> Response
     };
 
     let body = json!({
-        "google": env_nonempty("GOOGLE_CLIENT_ID").is_some() && !hosted,
-        "password": password_auth_configured() && !hosted,
+        "google": cfg.google_client_id.is_some() && !hosted,
+        "password": cfg.password_auth_configured() && !hosted,
         "sso": hosted,
         "sso_url": cp_url,
         "sso_login_url": sso_login_url,
@@ -2901,7 +2993,8 @@ pub async fn auth_status_handler(
             let access_expires_in = if headers.contains_key(header::AUTHORIZATION) {
                 Value::Null
             } else {
-                let secure = request_cookie_secure(&headers, peer, &state.auth);
+                let secure =
+                    request_cookie_secure(&headers, peer, &state.auth, &state.auth_runtime.config);
                 extract_cookie(&headers, session_cookie_name(secure))
                     .and_then(|tok| unverified_token_expiry(&tok))
                     .map(|exp| json!((exp - now_epoch_i64()).max(0)))
@@ -2964,18 +3057,19 @@ pub async fn password_login_handler(
     Json(body): Json<PasswordLoginRequest>,
 ) -> Response {
     let peer = peer_from_extensions(&ext);
-    if let Err(resp) = reject_cross_origin_form_post(&headers, peer, &state.auth) {
+    let cfg = &state.auth_runtime.config;
+    if let Err(resp) = reject_cross_origin_form_post(&headers, peer, &state.auth, cfg) {
         return resp;
     }
-    if is_hosted(&state.auth) {
+    if is_hosted(&state.auth, cfg) {
         return (
             StatusCode::GONE,
             Json(json!({"detail": "Hosted local password login is disabled"})),
         )
             .into_response();
     }
-    let plain = env_raw("LONGHOUSE_PASSWORD");
-    let hash = env_raw("LONGHOUSE_PASSWORD_HASH");
+    let plain = cfg.longhouse_password.clone();
+    let hash = cfg.longhouse_password_hash.clone();
     if plain.is_empty() && hash.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -2984,7 +3078,7 @@ pub async fn password_login_handler(
             .into_response();
     }
 
-    let client_ip = get_client_ip(&headers, peer);
+    let client_ip = get_client_ip(&headers, peer, cfg.trusted_proxy_hops);
     if let Some(retry_after) = state
         .auth_runtime
         .password_limiter
@@ -3054,15 +3148,16 @@ pub async fn cli_login_handler(
     Json(body): Json<PasswordLoginRequest>,
 ) -> Response {
     let peer = peer_from_extensions(&ext);
-    if is_hosted(&state.auth) {
+    let cfg = &state.auth_runtime.config;
+    if is_hosted(&state.auth, cfg) {
         return (
             StatusCode::GONE,
             Json(json!({"detail": "Hosted local CLI login is disabled"})),
         )
             .into_response();
     }
-    let plain = env_raw("LONGHOUSE_PASSWORD");
-    let hash = env_raw("LONGHOUSE_PASSWORD_HASH");
+    let plain = cfg.longhouse_password.clone();
+    let hash = cfg.longhouse_password_hash.clone();
     if plain.is_empty() && hash.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -3071,7 +3166,7 @@ pub async fn cli_login_handler(
             .into_response();
     }
 
-    let client_ip = get_client_ip(&headers, peer);
+    let client_ip = get_client_ip(&headers, peer, cfg.trusted_proxy_hops);
     if let Some(retry_after) = state
         .auth_runtime
         .password_limiter
@@ -3154,7 +3249,8 @@ pub async fn google_sign_in_handler(
     Json(body): Json<GoogleLoginRequest>,
 ) -> Response {
     let peer = peer_from_extensions(&ext);
-    let ip = get_client_ip(&headers, peer);
+    let cfg = &state.auth_runtime.config;
+    let ip = get_client_ip(&headers, peer, cfg.trusted_proxy_hops);
     if let Some(ra) = state.auth_runtime.route_limiter.check(
         &format!("auth-google:ip:{ip}"),
         20,
@@ -3163,10 +3259,10 @@ pub async fn google_sign_in_handler(
     ) {
         return rate_limited_response(ra);
     }
-    if let Err(resp) = reject_cross_origin_form_post(&headers, peer, &state.auth) {
+    if let Err(resp) = reject_cross_origin_form_post(&headers, peer, &state.auth, cfg) {
         return resp;
     }
-    if is_hosted(&state.auth) {
+    if is_hosted(&state.auth, cfg) {
         return (
             StatusCode::GONE,
             Json(json!({"detail": "Hosted local Google login is disabled"})),
@@ -3180,7 +3276,7 @@ pub async fn google_sign_in_handler(
         )
             .into_response();
     };
-    let Some(client_id) = env_nonempty("GOOGLE_CLIENT_ID") else {
+    let Some(client_id) = cfg.google_client_id.as_deref() else {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"detail": "GOOGLE_CLIENT_ID not set"})),
@@ -3191,7 +3287,7 @@ pub async fn google_sign_in_handler(
     let claims = match state
         .auth_runtime
         .google_jwks
-        .verify_id_token(raw_token, &client_id, &state.http)
+        .verify_id_token(raw_token, client_id, &state.http)
         .await
     {
         Ok(c) => c,
@@ -3225,10 +3321,10 @@ pub async fn google_sign_in_handler(
             .into_response();
     };
 
-    let st = single_tenant_enabled();
-    let testing = testing_enabled();
+    let st = cfg.single_tenant;
+    let testing = cfg.testing;
     if st && !testing {
-        let owner_email = match get_owner_email(&state.auth) {
+        let owner_email = match get_owner_email(&state.auth, cfg) {
             Ok(e) => e,
             Err(resp) => return resp,
         };
@@ -3241,20 +3337,10 @@ pub async fn google_sign_in_handler(
         }
     }
 
-    let admin_emails_raw = std::env::var("ADMIN_EMAILS")
-        .or_else(|_| std::env::var("ADMIN_EMAIL"))
-        .unwrap_or_default();
-    let is_admin = admin_emails_raw
-        .split(',')
-        .map(|s| s.trim().to_ascii_lowercase())
-        .any(|a| !a.is_empty() && a == email.to_ascii_lowercase());
+    let email_lc = email.to_ascii_lowercase();
+    let is_admin = cfg.admin_emails.iter().any(|a| a == &email_lc);
     let max_users: Option<i64> = if !testing && !is_admin && !st {
-        Some(
-            std::env::var("MAX_USERS")
-                .ok()
-                .and_then(|v| v.trim().parse::<i64>().ok())
-                .unwrap_or(20),
-        )
+        Some(cfg.max_users)
     } else {
         None
     };
@@ -3358,7 +3444,8 @@ pub async fn service_login_handler(
     ext: Extensions,
 ) -> Response {
     let peer = peer_from_extensions(&ext);
-    if is_hosted(&state.auth) {
+    let cfg = &state.auth_runtime.config;
+    if is_hosted(&state.auth, cfg) {
         return (
             StatusCode::GONE,
             Json(json!({"detail": "Hosted local service login is disabled"})),
@@ -3369,7 +3456,7 @@ pub async fn service_login_handler(
         .get("x-service-secret")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    let expected = env_raw("SMOKE_TEST_SECRET");
+    let expected = cfg.smoke_test_secret.as_str();
     if expected.is_empty() || !constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
         return (StatusCode::FORBIDDEN, Json(json!({"detail": "Forbidden"}))).into_response();
     }
@@ -3434,14 +3521,15 @@ pub async fn refresh_session_handler(
     {
         return rate_limited_response(ra);
     }
-    if let Err(resp) = require_browser_auth_header(&headers, peer, &state.auth) {
+    let cfg = &state.auth_runtime.config;
+    if let Err(resp) = require_browser_auth_header(&headers, peer, &state.auth, cfg) {
         return resp;
     }
 
-    let secure = request_cookie_secure(&headers, peer, &state.auth);
+    let secure = request_cookie_secure(&headers, peer, &state.auth, cfg);
     let raw_rt = extract_cookie(&headers, refresh_cookie_name(secure));
 
-    if let Some(cp_url) = control_plane_url_env() {
+    if let Some(cp_url) = cfg.control_plane_url.as_deref() {
         let Some(raw_rt) = raw_rt else {
             return refresh_failure_response(
                 secure,
@@ -3449,11 +3537,11 @@ pub async fn refresh_session_handler(
                 json!("No refresh token"),
             );
         };
-        let tenant = match hosted_instance_id() {
+        let tenant = match hosted_instance_id(cfg) {
             Ok(t) => t,
             Err(resp) => return resp,
         };
-        let payload = match refresh_native_session_payload(&state, &cp_url, &tenant, &raw_rt).await
+        let payload = match refresh_native_session_payload(&state, cp_url, &tenant, &raw_rt).await
         {
             Ok(p) => p,
             Err(err) => {
@@ -3653,23 +3741,24 @@ pub async fn logout_handler(
     ext: Extensions,
 ) -> Response {
     let peer = peer_from_extensions(&ext);
-    if let Err(resp) = require_browser_auth_header(&headers, peer, &state.auth) {
+    let cfg = &state.auth_runtime.config;
+    if let Err(resp) = require_browser_auth_header(&headers, peer, &state.auth, cfg) {
         return resp;
     }
 
-    let secure = request_cookie_secure(&headers, peer, &state.auth);
+    let secure = request_cookie_secure(&headers, peer, &state.auth, cfg);
     let raw_rt = extract_cookie(&headers, refresh_cookie_name(secure));
     let mut revocation_failed = false;
     let mut revocation_rejected = false;
     let mut authority_missing = false;
 
     if let Some(ref rt) = raw_rt {
-        if let Some(cp_url) = control_plane_url_env() {
-            match hosted_instance_id() {
+        if let Some(cp_url) = cfg.control_plane_url.as_deref() {
+            match hosted_instance_id(cfg) {
                 Ok(tenant) => {
                     if let Err(err) = revoke_native_session_payload(
                         &state,
-                        Some(&cp_url),
+                        Some(cp_url),
                         &tenant,
                         Some(rt),
                         query.everywhere,
@@ -3757,10 +3846,11 @@ pub async fn start_handoff_handler(
     ext: Extensions,
 ) -> Response {
     let peer = peer_from_extensions(&ext);
+    let cfg = &state.auth_runtime.config;
     let safe_return =
         normalize_local_return_to(query.return_to.as_deref()).unwrap_or_else(|| "/timeline".into());
 
-    let Some(cp_url) = control_plane_url_env() else {
+    let Some(cp_url) = cfg.control_plane_url.as_deref() else {
         let loc = format!("/login?return_to={}", percent_encode(&safe_return));
         let mut resp = redirect_response(&loc, StatusCode::FOUND);
         resp.headers_mut()
@@ -3772,7 +3862,7 @@ pub async fn start_handoff_handler(
         return resp;
     };
 
-    if !hosted_cookie_origin_is_secure(&state.auth) {
+    if !hosted_cookie_origin_is_secure(&state.auth, cfg) {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({
@@ -3809,7 +3899,7 @@ pub async fn start_handoff_handler(
     }
     let next_attempt = format!("{}:{}", attempt_count + 1, now_epoch_f64());
 
-    let canonical_tenant = match hosted_instance_id() {
+    let canonical_tenant = match hosted_instance_id(cfg) {
         Ok(t) => t,
         Err(resp) => return resp,
     };
@@ -3828,7 +3918,7 @@ pub async fn start_handoff_handler(
         }
     }
 
-    let client_ip = get_client_ip(&headers, peer);
+    let client_ip = get_client_ip(&headers, peer, cfg.trusted_proxy_hops);
     if let Err(retry_after) =
         state
             .auth_runtime
@@ -3932,7 +4022,8 @@ pub async fn accept_handoff_handler(
     ext: Extensions,
 ) -> Response {
     let peer = peer_from_extensions(&ext);
-    let Some(cp_url) = control_plane_url_env() else {
+    let cfg = &state.auth_runtime.config;
+    let Some(cp_url) = cfg.control_plane_url.as_deref() else {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({"detail": "Hosted handoff is not configured"})),
@@ -3945,7 +4036,7 @@ pub async fn accept_handoff_handler(
     let Some(code) = query.code.as_deref().filter(|s| !s.is_empty()) else {
         return handoff_failure_redirect(return_to, "handoff_missing", false, None, None);
     };
-    if !hosted_cookie_origin_is_secure(&state.auth) {
+    if !hosted_cookie_origin_is_secure(&state.auth, cfg) {
         return handoff_failure_redirect(return_to, "auth_misconfigured", false, None, None);
     }
 
@@ -4038,11 +4129,11 @@ pub async fn accept_handoff_handler(
         );
     }
 
-    let tenant = match hosted_instance_id() {
+    let tenant = match hosted_instance_id(cfg) {
         Ok(t) => t,
         Err(resp) => return resp,
     };
-    let client_ip = get_client_ip(&headers, peer);
+    let client_ip = get_client_ip(&headers, peer, cfg.trusted_proxy_hops);
     if let Err(retry_after) = state.auth_runtime.handoff_limiter.enforce(
         &tenant,
         "web",
@@ -4055,7 +4146,7 @@ pub async fn accept_handoff_handler(
 
     let payload = match exchange_handoff_with_retry(
         &state,
-        &cp_url,
+        cp_url,
         code,
         &tenant,
         Some(tenant_state),
@@ -4208,7 +4299,8 @@ pub async fn accept_native_handoff_handler(
     Json(body): Json<NativeHandoffRequest>,
 ) -> Response {
     let peer = peer_from_extensions(&ext);
-    if let Err(resp) = reject_cross_origin_form_post(&headers, peer, &state.auth) {
+    let cfg = &state.auth_runtime.config;
+    if let Err(resp) = reject_cross_origin_form_post(&headers, peer, &state.auth, cfg) {
         return resp;
     }
     if body.code.is_empty()
@@ -4223,19 +4315,19 @@ pub async fn accept_native_handoff_handler(
         )
             .into_response();
     }
-    let Some(cp_url) = control_plane_url_env() else {
+    let Some(cp_url) = cfg.control_plane_url.as_deref() else {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({"detail": "Hosted handoff is not configured"})),
         )
             .into_response();
     };
-    let tenant = match hosted_instance_id() {
+    let tenant = match hosted_instance_id(cfg) {
         Ok(t) => t,
         Err(resp) => return resp,
     };
     let transaction_id = handoff_transaction_id(Some(&body.tenant_state));
-    let client_ip = get_client_ip(&headers, peer);
+    let client_ip = get_client_ip(&headers, peer, cfg.trusted_proxy_hops);
     if let Err(retry_after) = state.auth_runtime.handoff_limiter.enforce(
         &tenant,
         "native",
@@ -4326,7 +4418,8 @@ pub async fn refresh_native_session_handler(
     Json(body): Json<NativeRefreshRequest>,
 ) -> Response {
     let peer = peer_from_extensions(&ext);
-    if let Err(resp) = reject_cross_origin_form_post(&headers, peer, &state.auth) {
+    let cfg = &state.auth_runtime.config;
+    if let Err(resp) = reject_cross_origin_form_post(&headers, peer, &state.auth, cfg) {
         return resp;
     }
     if body.refresh_token.len() > MAX_NATIVE_REFRESH_TOKEN_LENGTH {
@@ -4344,18 +4437,18 @@ pub async fn refresh_native_session_handler(
         )
             .into_response();
     }
-    let Some(cp_url) = control_plane_url_env() else {
+    let Some(cp_url) = cfg.control_plane_url.as_deref() else {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({"detail": "Hosted native session refresh is not configured"})),
         )
             .into_response();
     };
-    let tenant = match hosted_instance_id() {
+    let tenant = match hosted_instance_id(cfg) {
         Ok(t) => t,
         Err(resp) => return resp,
     };
-    let client_ip = get_client_ip(&headers, peer);
+    let client_ip = get_client_ip(&headers, peer, cfg.trusted_proxy_hops);
     if let Err(retry_after) = state.auth_runtime.handoff_limiter.enforce(
         &tenant,
         "native-refresh",
@@ -4391,7 +4484,8 @@ pub async fn revoke_native_session_handler(
     Json(body): Json<NativeRevokeRequest>,
 ) -> Response {
     let peer = peer_from_extensions(&ext);
-    if let Err(resp) = reject_cross_origin_form_post(&headers, peer, &state.auth) {
+    let cfg = &state.auth_runtime.config;
+    if let Err(resp) = reject_cross_origin_form_post(&headers, peer, &state.auth, cfg) {
         return resp;
     }
     if body.refresh_token.len() > MAX_NATIVE_REFRESH_TOKEN_LENGTH {
@@ -4409,18 +4503,18 @@ pub async fn revoke_native_session_handler(
         )
             .into_response();
     }
-    let Some(cp_url) = control_plane_url_env() else {
+    let Some(cp_url) = cfg.control_plane_url.as_deref() else {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({"detail": "Hosted native session revoke is not configured"})),
         )
             .into_response();
     };
-    let tenant = match hosted_instance_id() {
+    let tenant = match hosted_instance_id(cfg) {
         Ok(t) => t,
         Err(resp) => return resp,
     };
-    let client_ip = get_client_ip(&headers, peer);
+    let client_ip = get_client_ip(&headers, peer, cfg.trusted_proxy_hops);
     if let Err(retry_after) = state.auth_runtime.handoff_limiter.enforce(
         &tenant,
         "native-revoke",
@@ -4687,9 +4781,10 @@ mod tests {
             default_owner_id: 1,
             control_plane_auth: false,
         };
+        let rt_cfg = AuthRuntimeConfig::default();
 
         // Non-browser client (no Origin/Sec-Fetch-*) passes.
-        assert!(require_browser_auth_header(&HeaderMap::new(), None, &cfg).is_ok());
+        assert!(require_browser_auth_header(&HeaderMap::new(), None, &cfg, &rt_cfg).is_ok());
 
         // Same-origin browser request WITHOUT X-Longhouse-Auth: 1 is rejected with 403.
         let mut h = HeaderMap::new();
@@ -4700,7 +4795,7 @@ mod tests {
         );
         h.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
         assert_eq!(
-            require_browser_auth_header(&h, None, &cfg)
+            require_browser_auth_header(&h, None, &cfg, &rt_cfg)
                 .unwrap_err()
                 .status(),
             StatusCode::FORBIDDEN
@@ -4708,7 +4803,7 @@ mod tests {
 
         // Adding X-Longhouse-Auth: 1 allows same-origin browser request.
         h.insert("x-longhouse-auth", HeaderValue::from_static("1"));
-        assert!(require_browser_auth_header(&h, None, &cfg).is_ok());
+        assert!(require_browser_auth_header(&h, None, &cfg, &rt_cfg).is_ok());
 
         // Cross-origin request is rejected even with X-Longhouse-Auth: 1.
         let mut cross = HeaderMap::new();
@@ -4720,10 +4815,41 @@ mod tests {
         cross.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
         cross.insert("x-longhouse-auth", HeaderValue::from_static("1"));
         assert_eq!(
-            require_browser_auth_header(&cross, None, &cfg)
+            require_browser_auth_header(&cross, None, &cfg, &rt_cfg)
                 .unwrap_err()
                 .status(),
             StatusCode::FORBIDDEN
         );
+    }
+
+    #[test]
+    fn auth_runtime_config_from_lookup_parses_without_env_mutation() {
+        let mut vars = HashMap::new();
+        vars.insert("CONTROL_PLANE_URL", "https://cp.example.com/");
+        vars.insert("INSTANCE_ID", "  My-Tenant-1 ");
+        vars.insert("TRUSTED_PROXY_HOPS", "2");
+        vars.insert("ADMIN_EMAILS", "Alice@Example.com, bob@example.com ");
+        vars.insert("MAX_USERS", "50");
+        vars.insert("SINGLE_TENANT", "false");
+        vars.insert("LONGHOUSE_COOKIE_SECURE", "true");
+
+        let rt = AuthRuntimeConfig::from_lookup(|k| vars.get(k).map(|v| (*v).to_string()));
+        assert_eq!(rt.control_plane_url.as_deref(), Some("https://cp.example.com"));
+        assert_eq!(rt.instance_id.as_deref(), Some("my-tenant-1"));
+        assert_eq!(rt.trusted_proxy_hops, 2);
+        assert_eq!(
+            rt.admin_emails,
+            vec!["alice@example.com", "bob@example.com"]
+        );
+        assert_eq!(rt.max_users, 50);
+        assert!(!rt.single_tenant);
+        assert!(rt.cookie_secure_override);
+
+        let mut h = HeaderMap::new();
+        h.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("1.1.1.1, 2.2.2.2, 3.3.3.3"),
+        );
+        assert_eq!(get_client_ip(&h, None, rt.trusted_proxy_hops), "2.2.2.2");
     }
 }

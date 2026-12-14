@@ -15,7 +15,60 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::agent_auth::{verify_agents_caller, AgentAuthError, AgentPrincipal};
+use crate::env_config::{env_is_truthy_or, env_nonempty};
 use crate::AppState;
+
+/// Typed startup configuration for Machine Agent storage-v2 capability routes.
+///
+/// Resolved once at process startup via [`StorageConfig::from_env`] so handlers never
+/// call `std::env::var` or stat the normalizer binary on every request.
+#[derive(Debug, Clone)]
+pub struct StorageConfig {
+    pub archive_tenant_id: String,
+    pub host_render_enabled: bool,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            archive_tenant_id: "default".to_string(),
+            host_render_enabled: false,
+        }
+    }
+}
+
+impl StorageConfig {
+    /// Resolve storage-v2 capability settings once at process startup.
+    pub fn from_env() -> Self {
+        let archive_tenant_id = env_nonempty("INSTANCE_ID")
+            .filter(|s| s.len() <= 255)
+            .or_else(|| env_nonempty("LONGHOUSE_TENANT_ID").filter(|s| s.len() <= 255))
+            .unwrap_or_else(|| "default".to_string());
+
+        let testing = env_is_truthy_or("TESTING", false);
+        let host_render_enabled = if !env_is_truthy_or("LONGHOUSE_HOST_RENDER", !testing) {
+            false
+        } else {
+            let bin_path = env_nonempty("LONGHOUSE_NORMALIZER_BIN")
+                .unwrap_or_else(|| "/usr/local/bin/longhouse-normalizer".to_string());
+            #[cfg(unix)]
+            let executable = {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::metadata(&bin_path)
+                    .map(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
+                    .unwrap_or(false)
+            };
+            #[cfg(not(unix))]
+            let executable = std::path::Path::new(&bin_path).is_file();
+            executable && env_is_truthy_or("LONGHOUSE_RENDER_SHADOW", true)
+        };
+
+        Self {
+            archive_tenant_id,
+            host_render_enabled,
+        }
+    }
+}
 
 const MAX_WIRE_BODY_BYTES: usize = 48 * 1024 * 1024;
 const MAX_RECORD_BYTES: usize = 32 * 1024 * 1024;
@@ -80,52 +133,6 @@ fn resolve_presence_machine_id(
     canonical_machine_id(header_val.or(Some("auth-disabled-local")))
 }
 
-fn env_non_empty(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .filter(|s| !s.is_empty() && s.len() <= 255)
-}
-
-fn archive_primary_tenant_id() -> String {
-    env_non_empty("INSTANCE_ID")
-        .or_else(|| env_non_empty("LONGHOUSE_TENANT_ID"))
-        .unwrap_or_else(|| "default".to_string())
-}
-
-fn env_truthy(name: &str, default: bool) -> bool {
-    match std::env::var(name) {
-        Ok(v) => matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        ),
-        Err(_) => default,
-    }
-}
-
-fn host_renders_enabled() -> bool {
-    let testing = env_truthy("TESTING", false);
-    if !env_truthy("LONGHOUSE_HOST_RENDER", !testing) {
-        return false;
-    }
-    let bin_path = std::env::var("LONGHOUSE_NORMALIZER_BIN")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "/usr/local/bin/longhouse-normalizer".to_string());
-    #[cfg(unix)]
-    let executable = {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(&bin_path)
-            .map(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
-            .unwrap_or(false)
-    };
-    #[cfg(not(unix))]
-    let executable = std::path::Path::new(&bin_path).is_file();
-    if !executable {
-        return false;
-    }
-    env_truthy("LONGHOUSE_RENDER_SHADOW", true)
-}
-
 async fn check_token_rate_limit(
     state: &AppState,
     principal: &AgentPrincipal,
@@ -170,13 +177,13 @@ pub async fn storage_v2_capabilities_handler(
                 return storage_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_machine", msg);
             }
         };
-    let host_render = host_renders_enabled();
+    let host_render = state.storage.host_render_enabled;
     (
         StatusCode::OK,
         Json(json!({
             "protocol_version": 2,
             "cutover": true,
-            "tenant_id": archive_primary_tenant_id(),
+            "tenant_id": &state.storage.archive_tenant_id,
             "machine_id": machine_id,
             "ingest_path": "/api/agents/storage/v2/envelopes",
             "max_wire_body_bytes": MAX_WIRE_BODY_BYTES,
@@ -284,7 +291,7 @@ pub async fn storage_v2_source_resume_handler(
         .call(
             "storage.source_resume.read.v2",
             json!({
-                "tenant_id": archive_primary_tenant_id(),
+                "tenant_id": &state.storage.archive_tenant_id,
                 "machine_id": machine_id,
                 "sources": body.sources,
             }),

@@ -1,0 +1,2435 @@
+//! Unified session input path (`POST /input`, `POST /inputs-multipart`),
+//! input listing/cancellation, and explicit live send/interrupt/terminate handlers.
+
+use std::time::Duration;
+
+use axum::extract::{Path as AxumPath, Query, Request, State};
+use axum::http::{header, Extensions, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use chrono::{Duration as ChronoDuration, Utc};
+use longhouse_catalog_core::inputs::MAX_DELIVERY_AGE_SECS;
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use crate::http_util::{json_err, peer_from_extensions, str_field};
+use crate::routes_auth::{authenticate_user, reject_cross_origin_form_post};
+use crate::AppState;
+
+use super::attachments::{
+    delete_uploads_for_receipt, parse_multipart_input, store_uploads_for_receipt,
+    validate_uploaded_attachments, InputUploads,
+};
+use super::{
+    assert_live_session_action_available, attachments_supported, console_provider_supports_steer,
+    console_steer_command_id, console_turn_outcome, console_turn_receipt_json,
+    dispatch_managed_control_command, input_error_detail, is_slash_command, load_owned_session,
+    machine_supports_capability, managed_control_command_id, normalize_failure_code,
+    parse_uuid_400, project_receipt_summary, provider_supports_helm_steer, ptr_str,
+    require_agent_caller_own_device, require_browser_caller_own_device, resolve_console_effort,
+    stamp_owner_input_soon, validate_session_input_utf8_size, verify_device_agents_caller,
+    LoadedSession, ANTIGRAVITY_DURABLE_SEND_CLAIM_WAIT_SECS,
+    ANTIGRAVITY_DURABLE_SEND_RPC_TIMEOUT_SECS, ANTIGRAVITY_STEER_CLAIM_WAIT_SECS,
+    ANTIGRAVITY_STEER_RPC_TIMEOUT_SECS, CONSOLE_STEER_ATTACHMENTS_CAPABILITY,
+    CONSOLE_STEER_REPLY_TIMEOUT_SECS, CONSOLE_TURN_STEER_COMMAND, CONTROL_COMMAND_TIMEOUT_SECS,
+    INPUT_FAILED_STATUS, INPUT_INTENT_AUTO, INPUT_INTENT_FOLLOW_UP, INPUT_INTENT_STEER,
+    INPUT_OUTCOME_UNKNOWN_STATUS, INPUT_STATUS_CANCELLED, INPUT_STATUS_DELIVERED,
+    INPUT_STATUS_DELIVERING, INPUT_STATUS_FAILED, INPUT_STATUS_QUEUED,
+    MANAGED_CONTROL_COMMAND_INTERRUPT, MANAGED_CONTROL_COMMAND_SEND_TEXT,
+    MANAGED_CONTROL_COMMAND_STEER_TEXT, MANAGED_CONTROL_COMMAND_TERMINATE,
+    MAX_MULTIPART_BODY_BYTES, MAX_QUEUED_PER_SESSION, SESSION_LOCK_TTL_SECS,
+    STEERABLE_ACTIVITY_STATES, TURN_START_DISPATCHABLE_ACTIVITY_STATES,
+};
+
+// ---------------------------------------------------------------------------
+// 3 & 4. Unified Session Input Path (`POST /input`, `POST /inputs-multipart`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct SessionInputRequest {
+    text: String,
+    #[serde(default = "default_auto_intent")]
+    intent: String,
+    client_request_id: String,
+    #[serde(default)]
+    report_id: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
+    async_accept: bool,
+}
+
+fn default_auto_intent() -> String {
+    INPUT_INTENT_AUTO.to_string()
+}
+
+pub(super) struct NormalizedInputRequest {
+    pub(super) text: String,
+    pub(super) intent: String,
+    pub(super) client_request_id: String,
+    pub(super) report_id: Option<String>,
+    pub(super) model_specified: bool,
+    pub(super) model: Option<String>,
+    pub(super) effort_specified: bool,
+    pub(super) effort: Option<String>,
+    pub(super) async_accept: bool,
+}
+
+pub(super) async fn enqueue_console_turn_input(
+    state: &AppState,
+    session: &LoadedSession,
+    owner_id: i64,
+    req: &NormalizedInputRequest,
+    uploads: Option<&InputUploads>,
+) -> Response {
+    let crid = &req.client_request_id;
+    let resolved_effort = if req.effort_specified {
+        match resolve_console_effort(&session.provider, req.effort.as_deref(), true) {
+            Ok(e) => e,
+            Err(msg) => {
+                return json_err(
+                    StatusCode::BAD_REQUEST,
+                    input_error_detail(
+                        "invalid_effort",
+                        &msg,
+                        "rejected",
+                        None,
+                        Some(crid),
+                        None,
+                        None,
+                    ),
+                );
+            }
+        }
+    } else {
+        None
+    };
+
+    let console_intent = if req.intent == INPUT_INTENT_FOLLOW_UP {
+        INPUT_INTENT_FOLLOW_UP
+    } else {
+        INPUT_INTENT_AUTO
+    };
+
+    let mut group_id: Option<String> = None;
+    let mut stored_refs: Vec<Value> = Vec::new();
+
+    if let Some(up) = uploads {
+        let existing_rec = state
+            .catalog
+            .call(
+                "session.input.receipt.read.v2",
+                json!({
+                    "owner_id": owner_id,
+                    "session_id": session.id,
+                    "client_request_id": crid,
+                }),
+            )
+            .await;
+        let existing = match existing_rec {
+            Ok(v) if v.get("found").and_then(Value::as_bool) == Some(true) => {
+                v.get("receipt").cloned()
+            }
+            Ok(_) => None,
+            Err(_) => {
+                return json_err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    input_error_detail(
+                        "input_receipt_unknown",
+                        "The server could not confirm this operation; retry with the same client_request_id.",
+                        "unknown",
+                        None,
+                        Some(crid),
+                        None,
+                        None,
+                    ),
+                );
+            }
+        };
+        if existing.is_none() {
+            let gid = Uuid::new_v4().hyphenated().to_string();
+            match store_uploads_for_receipt(state, up, owner_id, &session.id, &gid, true).await {
+                Ok(refs) => {
+                    group_id = Some(gid);
+                    stored_refs = refs;
+                }
+                Err(_) => {
+                    return json_err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        input_error_detail(
+                            "attachment_store_failed",
+                            "failed to store attachments",
+                            "rejected",
+                            None,
+                            Some(crid),
+                            None,
+                            None,
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    let mut turn_obj = Map::new();
+    turn_obj.insert("session_id".to_string(), json!(session.id));
+    turn_obj.insert("owner_id".to_string(), json!(owner_id));
+    turn_obj.insert("message".to_string(), json!(req.text));
+    turn_obj.insert("client_request_id".to_string(), json!(crid));
+    turn_obj.insert("receipt_id".to_string(), json!(group_id));
+    turn_obj.insert("report_id".to_string(), json!(req.report_id));
+    turn_obj.insert("attachments".to_string(), json!(stored_refs));
+    turn_obj.insert(
+        "attachments_digest".to_string(),
+        json!(uploads.map(|u| u.console_digest.as_str())),
+    );
+    turn_obj.insert("intent".to_string(), json!(console_intent));
+    if req.model_specified {
+        turn_obj.insert(
+            "model".to_string(),
+            json!(req
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())),
+        );
+    }
+    if req.effort_specified {
+        turn_obj.insert("effort".to_string(), json!(resolved_effort));
+    }
+    turn_obj.insert("created_at".to_string(), json!(Utc::now().to_rfc3339()));
+
+    let enqueue_res = match state
+        .catalog
+        .call(
+            "session.console.turn.enqueue.v2",
+            json!({ "turn": Value::Object(turn_obj) }),
+        )
+        .await
+    {
+        Ok(v) => v,
+        Err(_) => {
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                input_error_detail(
+                    "catalog_unavailable",
+                    "Longhouse is briefly busy saving updates; retry with the same client_request_id.",
+                    "unknown",
+                    None,
+                    Some(crid),
+                    None,
+                    None,
+                ),
+            );
+        }
+    };
+
+    if enqueue_res.get("found").and_then(Value::as_bool) != Some(true) {
+        if let Some(ref gid) = group_id {
+            delete_uploads_for_receipt(state, owner_id, &session.id, gid).await;
+        }
+        return json_err(
+            StatusCode::CONFLICT,
+            input_error_detail(
+                "session_not_found",
+                "Console session was not found",
+                "rejected",
+                None,
+                Some(crid),
+                None,
+                None,
+            ),
+        );
+    }
+    if let Some(bad_eff) = str_field(&enqueue_res, "invalid_effort") {
+        if let Some(ref gid) = group_id {
+            delete_uploads_for_receipt(state, owner_id, &session.id, gid).await;
+        }
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            input_error_detail(
+                "invalid_effort",
+                bad_eff,
+                "rejected",
+                None,
+                Some(crid),
+                None,
+                None,
+            ),
+        );
+    }
+    if enqueue_res
+        .get("idempotency_conflict")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        if let Some(ref gid) = group_id {
+            delete_uploads_for_receipt(state, owner_id, &session.id, gid).await;
+        }
+        return json_err(
+            StatusCode::CONFLICT,
+            input_error_detail(
+                "idempotency_conflict",
+                "client_request_id was reused with different text or attachments",
+                "accepted",
+                None,
+                Some(crid),
+                None,
+                None,
+            ),
+        );
+    }
+    if enqueue_res.get("report_conflict").and_then(Value::as_bool) == Some(true) {
+        if let Some(ref gid) = group_id {
+            delete_uploads_for_receipt(state, owner_id, &session.id, gid).await;
+        }
+        return json_err(
+            StatusCode::CONFLICT,
+            input_error_detail(
+                "report_in_progress",
+                "This report is already being handled by another Console session.",
+                "rejected",
+                None,
+                Some(crid),
+                None,
+                None,
+            ),
+        );
+    }
+    if let Some(unavail) = str_field(&enqueue_res, "unavailable") {
+        if let Some(ref gid) = group_id {
+            delete_uploads_for_receipt(state, owner_id, &session.id, gid).await;
+        }
+        let msg = match unavail {
+            "native_thread_ambiguous" => "Several sessions point to this conversation. Longhouse cannot tell which one to continue.",
+            "execution_owner_conflict" => "This session already has a live terminal run. Exit or stop it before sending a Console turn.",
+            "native_thread_missing" => "This session has no recorded native provider thread to resume in Console.",
+            _ => "Console execution target is unavailable",
+        };
+        return json_err(
+            StatusCode::CONFLICT,
+            input_error_detail(unavail, msg, "rejected", None, Some(crid), None, None),
+        );
+    }
+
+    let created = enqueue_res
+        .get("created")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if !created {
+        if let Some(ref gid) = group_id {
+            delete_uploads_for_receipt(state, owner_id, &session.id, gid).await;
+        }
+    }
+
+    let mut turn_val = enqueue_res
+        .get("turn")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let turn_id = str_field(&turn_val, "turn_id").unwrap_or("").to_string();
+    let receipt_id = str_field(&turn_val, "receipt_id").map(String::from);
+    let mut turn_state = str_field(&turn_val, "state")
+        .unwrap_or("queued")
+        .to_string();
+
+    // Trigger inline (or async_accept background) Console turn dispatch via Workstream 4A's ConsoleTurnDispatcher!
+    if turn_state == "starting" && !turn_id.is_empty() {
+        if req.async_accept {
+            let st = state.clone();
+            let sid = session.id.clone();
+            let tid = turn_id.clone();
+            tokio::spawn(async move {
+                let _ = st
+                    .console_dispatcher
+                    .dispatch_console_turn(&st, owner_id, &sid, Some(tid.as_str()))
+                    .await;
+            });
+        } else {
+            let _ = state
+                .console_dispatcher
+                .dispatch_console_turn(state, owner_id, &session.id, Some(turn_id.as_str()))
+                .await;
+            // Re-read current turn state after inline dispatch so the response reflects active/failed.
+            if let Ok(cur) = state
+                .catalog
+                .call(
+                    "session.console.turn.current.v2",
+                    json!({ "session_id": session.id, "owner_id": owner_id }),
+                )
+                .await
+            {
+                if let Some(cur_turn) = cur.get("turn").filter(|v| v.is_object()) {
+                    if str_field(cur_turn, "turn_id") == Some(turn_id.as_str()) {
+                        turn_val = cur_turn.clone();
+                        turn_state = str_field(&turn_val, "state")
+                            .unwrap_or(&turn_state)
+                            .to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    if turn_state == "cancelled" {
+        return json_err(
+            StatusCode::CONFLICT,
+            input_error_detail(
+                "input_cancelled",
+                "This Console input was cancelled.",
+                "accepted",
+                Some("cancelled"),
+                Some(crid),
+                receipt_id.as_deref(),
+                Some(console_turn_receipt_json(&turn_val, receipt_id.as_deref())),
+            ),
+        );
+    }
+
+    if let Some(err_code) = str_field(&turn_val, "error_code") {
+        let err_msg = str_field(&turn_val, "error").unwrap_or("Console turn dispatch failed");
+        let unknown = matches!(
+            err_code,
+            "turn_start_ambiguous"
+                | "turn_start_outcome_unknown"
+                | "attachment_stage_outcome_unknown"
+        );
+        if !unknown {
+            return json_err(
+                INPUT_FAILED_STATUS,
+                input_error_detail(
+                    err_code,
+                    err_msg,
+                    "accepted",
+                    Some("failed"),
+                    Some(crid),
+                    receipt_id.as_deref(),
+                    Some(console_turn_receipt_json(&turn_val, receipt_id.as_deref())),
+                ),
+            );
+        }
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "outcome": console_turn_outcome(&turn_state),
+            "disposition": "accepted",
+            "input_id": Value::Null,
+            "live_input_id": receipt_id,
+            "client_request_id": crid,
+            "turn": console_turn_receipt_json(&turn_val, receipt_id.as_deref()),
+            "intent": console_intent,
+            "queued": [],
+        })),
+    )
+        .into_response()
+}
+
+pub(super) async fn steer_console_session_input(
+    state: &AppState,
+    session: &LoadedSession,
+    owner_id: i64,
+    req: &NormalizedInputRequest,
+    uploads: Option<&InputUploads>,
+) -> Response {
+    let crid = &req.client_request_id;
+    let cur = match state
+        .catalog
+        .call(
+            "session.console.turn.current.v2",
+            json!({ "session_id": session.id, "owner_id": owner_id }),
+        )
+        .await
+    {
+        Ok(v) => v,
+        Err(_) => {
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                input_error_detail(
+                    "catalog_unavailable",
+                    "Console turn catalog is unavailable",
+                    "unknown",
+                    None,
+                    Some(crid),
+                    None,
+                    None,
+                ),
+            );
+        }
+    };
+
+    let active_turn = cur
+        .get("turn")
+        .filter(|v| v.is_object())
+        .filter(|t| matches!(str_field(t, "state"), Some("active" | "draining")))
+        .filter(|t| str_field(t, "run_id").is_some());
+
+    let Some(turn) = active_turn else {
+        if req.intent == INPUT_INTENT_AUTO {
+            return enqueue_console_turn_input(state, session, owner_id, req, uploads).await;
+        }
+        return json_err(
+            StatusCode::CONFLICT,
+            json!({
+                "code": "steer_requires_active_turn",
+                "error_code": "steer_requires_active_turn",
+                "message": "This session has no running turn to steer; nothing was sent.",
+                "disposition": "rejected",
+                "client_request_id": crid,
+                "retry_with_intent": INPUT_INTENT_FOLLOW_UP,
+            }),
+        );
+    };
+
+    let provider = str_field(turn, "provider").unwrap_or(&session.provider);
+    let device_id = str_field(turn, "device_id")
+        .or(session.device_id.as_deref())
+        .unwrap_or("");
+    let run_id = str_field(turn, "run_id").unwrap_or("");
+    let turn_id = str_field(turn, "turn_id").unwrap_or("");
+
+    if !console_provider_supports_steer(provider) {
+        if req.intent == INPUT_INTENT_AUTO {
+            return enqueue_console_turn_input(state, session, owner_id, req, uploads).await;
+        }
+        return json_err(
+            StatusCode::CONFLICT,
+            input_error_detail(
+                "steer_unsupported",
+                &format!("{provider} Console cannot enter a running turn yet; nothing was sent."),
+                "rejected",
+                None,
+                Some(crid),
+                None,
+                None,
+            ),
+        );
+    }
+
+    let cap = format!("{provider}.turn_steer");
+    if !machine_supports_capability(state, owner_id, device_id, &cap).await {
+        if req.intent == INPUT_INTENT_AUTO {
+            return enqueue_console_turn_input(state, session, owner_id, req, uploads).await;
+        }
+        return json_err(
+            StatusCode::CONFLICT,
+            input_error_detail(
+                "adapter_unavailable",
+                &format!("Machine Agent does not advertise {cap}"),
+                "rejected",
+                None,
+                Some(crid),
+                None,
+                None,
+            ),
+        );
+    }
+
+    if uploads.is_some()
+        && !machine_supports_capability(
+            state,
+            owner_id,
+            device_id,
+            CONSOLE_STEER_ATTACHMENTS_CAPABILITY,
+        )
+        .await
+    {
+        if req.intent == INPUT_INTENT_AUTO {
+            return enqueue_console_turn_input(state, session, owner_id, req, uploads).await;
+        }
+        return json_err(
+            StatusCode::CONFLICT,
+            input_error_detail(
+                "steer_attachments_unsupported",
+                "This machine's Longhouse agent cannot add images to a running turn until it is updated; nothing was sent.",
+                "rejected",
+                None,
+                Some(crid),
+                None,
+                None,
+            ),
+        );
+    }
+
+    // Persist delivering receipt before sending command.
+    let delivery_request_id = Uuid::new_v4().simple().to_string();
+    let command_id = console_steer_command_id(run_id, crid);
+    let receipt_res = match state
+        .catalog
+        .call(
+            "session.input.receipt.upsert.v2",
+            json!({
+                "receipt": {
+                    "owner_id": owner_id,
+                    "session_id": session.id,
+                    "provider": provider,
+                    "text": req.text,
+                    "intent": INPUT_INTENT_STEER,
+                    "status": INPUT_STATUS_DELIVERING,
+                    "client_request_id": crid,
+                    "payload_digest": uploads.map(|u| u.payload_digest.as_str()),
+                    "device_id": device_id,
+                    "thread_id": session.primary_thread_id,
+                    "archive_session_input_id": Value::Null,
+                    "control_command_id": command_id,
+                    "delivery_request_id": delivery_request_id,
+                    "enqueue_archive_projection": false,
+                    "error": Value::Null,
+                    "expires_at": Value::Null,
+                }
+            }),
+        )
+        .await
+    {
+        Ok(v) => v,
+        Err(_) => {
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                input_error_detail(
+                    "input_receipt_unknown",
+                    "The server could not confirm this operation; retry with the same client_request_id.",
+                    "unknown",
+                    None,
+                    Some(crid),
+                    None,
+                    None,
+                ),
+            );
+        }
+    };
+
+    let receipt_id = str_field(&receipt_res, "receipt_id")
+        .or_else(|| ptr_str(&receipt_res, "/receipt/id"))
+        .unwrap_or("")
+        .to_string();
+
+    let mut att_refs: Vec<Value> = Vec::new();
+    if let Some(up) = uploads {
+        if !receipt_id.is_empty() {
+            match store_uploads_for_receipt(state, up, owner_id, &session.id, &receipt_id, false)
+                .await
+            {
+                Ok(r) => att_refs = r,
+                Err(_) => {
+                    return json_err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        input_error_detail(
+                            "attachment_store_failed",
+                            "failed to store attachments",
+                            "rejected",
+                            None,
+                            Some(crid),
+                            Some(&receipt_id),
+                            None,
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    let mut payload = json!({
+        "provider": provider,
+        "run_id": run_id,
+        "turn_id": turn_id,
+        "text": req.text,
+        "client_request_id": crid,
+        "session_id": session.id,
+    });
+    if !att_refs.is_empty() {
+        payload["attachments"] = json!(att_refs);
+    }
+
+    let cmd_res = state
+        .control_registry
+        .send_command_with_id(
+            owner_id,
+            device_id,
+            command_id,
+            CONSOLE_TURN_STEER_COMMAND,
+            payload,
+            Duration::from_secs(CONSOLE_STEER_REPLY_TIMEOUT_SECS),
+        )
+        .await;
+
+    match cmd_res {
+        Ok(msg) if msg.get("ok").and_then(Value::as_bool) == Some(true) => {
+            let event_id = msg
+                .pointer("/result/transcript_event_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && s.len() <= 128);
+            if !receipt_id.is_empty() {
+                let _ = state
+                    .catalog
+                    .call(
+                        "session.input.finish.v2",
+                        json!({
+                            "receipt_id": receipt_id,
+                            "delivery_request_id": delivery_request_id,
+                            "status": INPUT_STATUS_DELIVERED,
+                            "error": Value::Null,
+                            "durable_event_id": event_id,
+                        }),
+                    )
+                    .await;
+            }
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "outcome": "sent",
+                    "disposition": "accepted",
+                    "input_id": Value::Null,
+                    "live_input_id": if receipt_id.is_empty() { Value::Null } else { json!(receipt_id) },
+                    "client_request_id": crid,
+                    "turn": console_turn_receipt_json(turn, Some(&receipt_id)),
+                    "intent": INPUT_INTENT_STEER,
+                    "queued": [],
+                })),
+            )
+                .into_response()
+        }
+        Ok(msg) => {
+            let detail = msg.get("error").and_then(Value::as_object);
+            let err_code = detail
+                .and_then(|d| d.get("code"))
+                .and_then(Value::as_str)
+                .unwrap_or("steer_failed");
+            let err_msg = detail
+                .and_then(|d| d.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("Console steer failed");
+            if err_code == "steer_outcome_unknown" || err_code == "delivery_unknown" {
+                return json_err(
+                    INPUT_OUTCOME_UNKNOWN_STATUS,
+                    input_error_detail(
+                        "delivery_unknown",
+                        err_msg,
+                        "accepted",
+                        Some("unknown"),
+                        Some(crid),
+                        if receipt_id.is_empty() {
+                            None
+                        } else {
+                            Some(&receipt_id)
+                        },
+                        None,
+                    ),
+                );
+            }
+            if !receipt_id.is_empty() {
+                let _ = state
+                    .catalog
+                    .call(
+                        "session.input.steer.withdraw.v2",
+                        json!({
+                            "session_id": session.id,
+                            "receipt_id": receipt_id,
+                            "delivery_request_id": delivery_request_id,
+                        }),
+                    )
+                    .await;
+            }
+            // If caller asked for `auto` and turn ended before steer arrived, start a new Console turn!
+            if req.intent == INPUT_INTENT_AUTO
+                && matches!(
+                    err_code,
+                    "turn_ended" | "turn_not_steerable" | "no_active_turn"
+                )
+            {
+                return enqueue_console_turn_input(state, session, owner_id, req, uploads).await;
+            }
+            json_err(
+                StatusCode::CONFLICT,
+                input_error_detail(
+                    &normalize_failure_code(err_code),
+                    err_msg,
+                    "accepted",
+                    Some("failed"),
+                    Some(crid),
+                    if receipt_id.is_empty() {
+                        None
+                    } else {
+                        Some(&receipt_id)
+                    },
+                    None,
+                ),
+            )
+        }
+        Err(reason) => json_err(
+            INPUT_OUTCOME_UNKNOWN_STATUS,
+            input_error_detail(
+                "delivery_unknown",
+                &format!("Console steer outcome is unknown: {reason}"),
+                "accepted",
+                Some("unknown"),
+                Some(crid),
+                if receipt_id.is_empty() {
+                    None
+                } else {
+                    Some(&receipt_id)
+                },
+                None,
+            ),
+        ),
+    }
+}
+
+pub(super) async fn handle_unified_session_input(
+    state: &AppState,
+    session: &LoadedSession,
+    owner_id: i64,
+    req: &NormalizedInputRequest,
+    uploads: Option<&InputUploads>,
+) -> Response {
+    let crid = &req.client_request_id;
+    if req.report_id.is_some() && !session.is_console() {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            input_error_detail(
+                "report_id_unsupported",
+                "report_id is only supported for Console sessions",
+                "rejected",
+                None,
+                Some(crid),
+                None,
+                None,
+            ),
+        );
+    }
+
+    if !matches!(
+        req.intent.as_str(),
+        INPUT_INTENT_AUTO | INPUT_INTENT_STEER | INPUT_INTENT_FOLLOW_UP
+    ) {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            input_error_detail(
+                "invalid_intent",
+                &format!("unknown intent: {}", req.intent),
+                "rejected",
+                None,
+                Some(crid),
+                None,
+                None,
+            ),
+        );
+    }
+
+    // Console session branch
+    if session.is_console() {
+        if uploads.is_some() && !attachments_supported(&session.provider, "console") {
+            return json_err(
+                StatusCode::CONFLICT,
+                input_error_detail(
+                    "attachments_unsupported",
+                    "This session's provider does not accept image attachments",
+                    "rejected",
+                    None,
+                    Some(crid),
+                    None,
+                    None,
+                ),
+            );
+        }
+        let auto_enters_running = req.intent == INPUT_INTENT_AUTO
+            && req.report_id.is_none()
+            && !req.model_specified
+            && !req.effort_specified
+            && !is_slash_command(&req.text);
+        if req.intent == INPUT_INTENT_STEER || auto_enters_running {
+            return steer_console_session_input(state, session, owner_id, req, uploads).await;
+        }
+        return enqueue_console_turn_input(state, session, owner_id, req, uploads).await;
+    }
+
+    // Managed-local Helm session branch
+    if let Err(resp) = assert_live_session_action_available(session, "send") {
+        return resp;
+    }
+    if uploads.is_some() && !attachments_supported(&session.provider, "helm") {
+        return json_err(
+            StatusCode::CONFLICT,
+            input_error_detail(
+                "attachments_unsupported",
+                "This session's provider does not accept image attachments",
+                "rejected",
+                None,
+                Some(crid),
+                None,
+                None,
+            ),
+        );
+    }
+
+    let payload_digest = uploads.map(|u| u.payload_digest.as_str());
+
+    // Idempotency check against existing live receipt
+    match state
+        .catalog
+        .call(
+            "session.input.receipt.read.v2",
+            json!({
+                "owner_id": owner_id,
+                "session_id": session.id,
+                "client_request_id": crid,
+            }),
+        )
+        .await
+    {
+        Ok(val) if val.get("found").and_then(Value::as_bool) == Some(true) => {
+            if let Some(existing) = val.get("receipt") {
+                let ex_text = existing.get("text").and_then(Value::as_str).unwrap_or("");
+                let ex_digest = existing.get("payload_digest").and_then(Value::as_str);
+                let ex_status = str_field(existing, "status").unwrap_or(INPUT_STATUS_QUEUED);
+                let ex_id = str_field(existing, "id");
+                if ex_text != req.text || ex_digest != payload_digest {
+                    return json_err(
+                        StatusCode::CONFLICT,
+                        input_error_detail(
+                            "input_conflict",
+                            "client_request_id was reused with different content",
+                            "accepted",
+                            Some(ex_status),
+                            Some(crid),
+                            ex_id,
+                            None,
+                        ),
+                    );
+                }
+                if matches!(ex_status, INPUT_STATUS_FAILED | INPUT_STATUS_CANCELLED) {
+                    return json_err(
+                        StatusCode::CONFLICT,
+                        input_error_detail(
+                            "input_already_rejected",
+                            "This submitted input already reached a terminal delivery state.",
+                            "accepted",
+                            Some(ex_status),
+                            Some(crid),
+                            ex_id,
+                            None,
+                        ),
+                    );
+                }
+                let outcome = match ex_status {
+                    INPUT_STATUS_DELIVERED => "sent",
+                    INPUT_STATUS_QUEUED => "queued",
+                    _ => "unknown",
+                };
+                return (
+                    StatusCode::OK,
+                    Json(json!({
+                        "outcome": outcome,
+                        "disposition": "accepted",
+                        "input_id": existing.get("archive_session_input_id").cloned().unwrap_or(Value::Null),
+                        "live_input_id": ex_id,
+                        "client_request_id": crid,
+                        "turn": Value::Null,
+                        "intent": str_field(existing, "intent").unwrap_or(&req.intent),
+                        "queued": [],
+                    })),
+                )
+                    .into_response();
+            }
+        }
+        Ok(_) => {}
+        Err(_) => {
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                input_error_detail(
+                    "input_receipt_unknown",
+                    "The server could not confirm this operation; retry with the same client_request_id.",
+                    "unknown",
+                    None,
+                    Some(crid),
+                    None,
+                    None,
+                ),
+            );
+        }
+    }
+
+    // Read canonical activity state from catalogd
+    let activity_state = state
+        .catalog
+        .call(
+            "session.input.activity.read.v2",
+            json!({ "session_id": session.id, "owner_id": owner_id }),
+        )
+        .await
+        .ok()
+        .and_then(|v| {
+            v.get("activity_state")
+                .and_then(Value::as_str)
+                .map(String::from)
+        });
+
+    let at_turn_boundary = activity_state
+        .as_deref()
+        .is_some_and(|s| TURN_START_DISPATCHABLE_ACTIVITY_STATES.contains(&s));
+    let running_turn = activity_state
+        .as_deref()
+        .is_some_and(|s| STEERABLE_ACTIVITY_STATES.contains(&s));
+
+    if req.intent == INPUT_INTENT_STEER
+        && provider_supports_helm_steer(&session.provider)
+        && !running_turn
+    {
+        return json_err(
+            StatusCode::CONFLICT,
+            json!({
+                "code": "steer_requires_active_turn",
+                "error_code": "steer_requires_active_turn",
+                "message": "This session has no active turn to steer; nothing was sent.",
+                "disposition": "rejected",
+                "client_request_id": crid,
+                "retry_with_intent": INPUT_INTENT_FOLLOW_UP,
+            }),
+        );
+    }
+
+    let mut effective_intent = req.intent.clone();
+    if running_turn
+        && provider_supports_helm_steer(&session.provider)
+        && req.intent == INPUT_INTENT_AUTO
+        && !is_slash_command(&req.text)
+    {
+        effective_intent = INPUT_INTENT_STEER.to_string();
+    }
+
+    let delivery_request_id = Uuid::new_v4().simple().to_string();
+    let mut send_lock_held = false;
+    if matches!(
+        effective_intent.as_str(),
+        INPUT_INTENT_AUTO | INPUT_INTENT_FOLLOW_UP
+    ) {
+        send_lock_held = state
+            .session_chat
+            .locks
+            .acquire(&session.id, &delivery_request_id, SESSION_LOCK_TTL_SECS)
+            .is_some();
+    }
+
+    let recent_res = state
+        .catalog
+        .call(
+            "session.input.recent.list.v2",
+            json!({ "session_id": session.id }),
+        )
+        .await;
+    let Ok(recent_val) = recent_res else {
+        if send_lock_held {
+            state
+                .session_chat
+                .locks
+                .release(&session.id, Some(&delivery_request_id));
+        }
+        return json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            input_error_detail(
+                "input_receipt_unknown",
+                "The server could not confirm the input catalog; retry with the same client_request_id.",
+                "unknown",
+                None,
+                Some(crid),
+                None,
+                None,
+            ),
+        );
+    };
+
+    let queued_count = recent_val
+        .get("queued_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    if queued_count >= MAX_QUEUED_PER_SESSION {
+        if send_lock_held {
+            state
+                .session_chat
+                .locks
+                .release(&session.id, Some(&delivery_request_id));
+        }
+        return json_err(
+            StatusCode::CONFLICT,
+            input_error_detail(
+                "input_queue_full",
+                &format!("Too many queued inputs for this session ({queued_count})"),
+                "rejected",
+                None,
+                Some(crid),
+                None,
+                None,
+            ),
+        );
+    }
+
+    let send_can_dispatch = at_turn_boundary && queued_count == 0 && send_lock_held;
+    let park_for_boundary = effective_intent == INPUT_INTENT_FOLLOW_UP
+        || (effective_intent == INPUT_INTENT_AUTO && !send_can_dispatch);
+
+    if park_for_boundary {
+        if send_lock_held {
+            state
+                .session_chat
+                .locks
+                .release(&session.id, Some(&delivery_request_id));
+        }
+        let expires_at = (Utc::now() + ChronoDuration::seconds(MAX_DELIVERY_AGE_SECS)).to_rfc3339();
+        let rec_res = match state
+            .catalog
+            .call(
+                "session.input.receipt.upsert.v2",
+                json!({
+                    "receipt": {
+                        "owner_id": owner_id,
+                        "session_id": session.id,
+                        "provider": session.provider,
+                        "text": req.text,
+                        "intent": effective_intent,
+                        "status": INPUT_STATUS_QUEUED,
+                        "client_request_id": crid,
+                        "payload_digest": payload_digest,
+                        "device_id": session.device_id,
+                        "thread_id": session.primary_thread_id,
+                        "archive_session_input_id": Value::Null,
+                        "control_command_id": Value::Null,
+                        "delivery_request_id": Value::Null,
+                        "enqueue_archive_projection": false,
+                        "error": Value::Null,
+                        "expires_at": expires_at,
+                    }
+                }),
+            )
+            .await
+        {
+            Ok(v) => v,
+            Err(_) => {
+                return json_err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    input_error_detail(
+                        "input_receipt_unknown",
+                        "The server could not confirm this operation; retry with the same client_request_id.",
+                        "unknown",
+                        None,
+                        Some(crid),
+                        None,
+                        None,
+                    ),
+                );
+            }
+        };
+        let receipt_id = str_field(&rec_res, "receipt_id")
+            .or_else(|| ptr_str(&rec_res, "/receipt/id"))
+            .unwrap_or("")
+            .to_string();
+        if let Some(up) = uploads {
+            if !receipt_id.is_empty() {
+                if let Err(resp) =
+                    store_uploads_for_receipt(state, up, owner_id, &session.id, &receipt_id, false)
+                        .await
+                {
+                    return resp;
+                }
+            }
+        }
+        let queued_rows = list_recent_input_summaries(state, &session.id, owner_id)
+            .await
+            .unwrap_or_default();
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "outcome": "queued",
+                "disposition": "accepted",
+                "input_id": Value::Null,
+                "live_input_id": if receipt_id.is_empty() { Value::Null } else { json!(receipt_id) },
+                "client_request_id": crid,
+                "turn": Value::Null,
+                "intent": effective_intent,
+                "queued": queued_rows,
+            })),
+        )
+            .into_response();
+    }
+
+    // Immediate Helm dispatch (either steer or send_text)
+    let cmd_type = if effective_intent == INPUT_INTENT_STEER {
+        MANAGED_CONTROL_COMMAND_STEER_TEXT
+    } else {
+        MANAGED_CONTROL_COMMAND_SEND_TEXT
+    };
+    let control_command_id =
+        managed_control_command_id(&session.id, cmd_type, &delivery_request_id);
+
+    let rec_res = match state
+        .catalog
+        .call(
+            "session.input.receipt.upsert.v2",
+            json!({
+                "receipt": {
+                    "owner_id": owner_id,
+                    "session_id": session.id,
+                    "provider": session.provider,
+                    "text": req.text,
+                    "intent": effective_intent,
+                    "status": INPUT_STATUS_DELIVERING,
+                    "client_request_id": crid,
+                    "payload_digest": payload_digest,
+                    "device_id": session.device_id,
+                    "thread_id": session.primary_thread_id,
+                    "archive_session_input_id": Value::Null,
+                    "control_command_id": control_command_id,
+                    "delivery_request_id": delivery_request_id,
+                    "enqueue_archive_projection": false,
+                    "error": Value::Null,
+                    "expires_at": Value::Null,
+                }
+            }),
+        )
+        .await
+    {
+        Ok(v) => v,
+        Err(_) => {
+            if send_lock_held {
+                state
+                    .session_chat
+                    .locks
+                    .release(&session.id, Some(&delivery_request_id));
+            }
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                input_error_detail(
+                    "input_receipt_unknown",
+                    "The server could not confirm this operation; retry with the same client_request_id.",
+                    "unknown",
+                    None,
+                    Some(crid),
+                    None,
+                    None,
+                ),
+            );
+        }
+    };
+
+    let receipt_id = str_field(&rec_res, "receipt_id")
+        .or_else(|| ptr_str(&rec_res, "/receipt/id"))
+        .unwrap_or("")
+        .to_string();
+
+    let mut att_refs: Vec<Value> = Vec::new();
+    if let Some(up) = uploads {
+        if !receipt_id.is_empty() {
+            match store_uploads_for_receipt(state, up, owner_id, &session.id, &receipt_id, false)
+                .await
+            {
+                Ok(r) => att_refs = r,
+                Err(_) => {
+                    if send_lock_held {
+                        state
+                            .session_chat
+                            .locks
+                            .release(&session.id, Some(&delivery_request_id));
+                    }
+                    return json_err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        input_error_detail(
+                            "attachment_store_failed",
+                            "failed to store attachments",
+                            "rejected",
+                            None,
+                            Some(crid),
+                            Some(&receipt_id),
+                            None,
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    let is_antigravity = session.provider == "antigravity";
+    let mut cmd_payload = json!({
+        "text": req.text,
+        "client_request_id": crid,
+    });
+    if effective_intent == INPUT_INTENT_STEER {
+        cmd_payload["intent"] = json!("steer");
+        if is_antigravity {
+            cmd_payload["wait_claimed_secs"] = json!(ANTIGRAVITY_STEER_CLAIM_WAIT_SECS);
+        }
+    } else if is_antigravity {
+        cmd_payload["wait_claimed_secs"] = json!(ANTIGRAVITY_DURABLE_SEND_CLAIM_WAIT_SECS);
+    }
+    if !att_refs.is_empty() {
+        cmd_payload["attachments"] = json!(att_refs);
+    }
+
+    let timeout_secs = if is_antigravity {
+        if effective_intent == INPUT_INTENT_STEER {
+            ANTIGRAVITY_STEER_RPC_TIMEOUT_SECS
+        } else {
+            ANTIGRAVITY_DURABLE_SEND_RPC_TIMEOUT_SECS
+        }
+    } else {
+        CONTROL_COMMAND_TIMEOUT_SECS
+    };
+
+    let result = dispatch_managed_control_command(
+        state,
+        owner_id,
+        session,
+        cmd_type,
+        "send",
+        cmd_payload,
+        &delivery_request_id,
+        timeout_secs,
+    )
+    .await;
+
+    let exit_code = result
+        .data
+        .get("exit_code")
+        .and_then(Value::as_i64)
+        .unwrap_or(if result.ok { 0 } else { 1 });
+
+    if result.ok && exit_code == 0 {
+        let event_id = result
+            .data
+            .get("transcript_event_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && s.len() <= 128);
+        if !receipt_id.is_empty() {
+            let _ = state
+                .catalog
+                .call(
+                    "session.input.finish.v2",
+                    json!({
+                        "receipt_id": receipt_id,
+                        "delivery_request_id": delivery_request_id,
+                        "status": INPUT_STATUS_DELIVERED,
+                        "error": Value::Null,
+                        "durable_event_id": event_id,
+                    }),
+                )
+                .await;
+        }
+        if send_lock_held {
+            // Release lock promptly if a slash command reported turn_started=false, else schedule bounded release.
+            let no_turn = result.data.get("command").is_some()
+                && result.data.get("turn_started").and_then(Value::as_bool) == Some(false);
+            if no_turn {
+                state
+                    .session_chat
+                    .locks
+                    .release(&session.id, Some(&delivery_request_id));
+            }
+        }
+        let queued_rows = list_recent_input_summaries(state, &session.id, owner_id)
+            .await
+            .unwrap_or_default();
+        let command_ack = result
+            .data
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|name| {
+                let mut obj = json!({ "name": name });
+                if let Some(ts) = result.data.get("turn_started").and_then(Value::as_bool) {
+                    obj["turn_started"] = json!(ts);
+                }
+                obj
+            });
+        let mut body = json!({
+            "outcome": "sent",
+            "disposition": "accepted",
+            "input_id": Value::Null,
+            "live_input_id": if receipt_id.is_empty() { Value::Null } else { json!(receipt_id) },
+            "client_request_id": crid,
+            "turn": Value::Null,
+            "intent": effective_intent,
+            "queued": queued_rows,
+        });
+        if let Some(cmd) = command_ack {
+            body["command"] = cmd;
+        }
+        return (StatusCode::OK, Json(body)).into_response();
+    }
+
+    if send_lock_held {
+        state
+            .session_chat
+            .locks
+            .release(&session.id, Some(&delivery_request_id));
+    }
+
+    let stderr = result
+        .data
+        .get("stderr")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let turn_ended_steer = effective_intent == INPUT_INTENT_STEER
+        && exit_code == 2
+        && stderr.contains("error_code: turn_ended");
+
+    if result.failure_reason.as_deref() == Some("indeterminate") {
+        return json_err(
+            INPUT_OUTCOME_UNKNOWN_STATUS,
+            input_error_detail(
+                "delivery_unknown",
+                result
+                    .error
+                    .as_deref()
+                    .unwrap_or("Provider dispatch outcome is unknown"),
+                "accepted",
+                Some("unknown"),
+                Some(crid),
+                if receipt_id.is_empty() {
+                    None
+                } else {
+                    Some(&receipt_id)
+                },
+                None,
+            ),
+        );
+    }
+
+    // Requeue cleanly on retryable preconditions or auto-intent steer refusal.
+    let retryable_precond = matches!(
+        result.failure_reason.as_deref(),
+        Some("turn_active" | "input_not_claimed" | "session_not_attached")
+    ) || (req.intent == INPUT_INTENT_AUTO
+        && effective_intent == INPUT_INTENT_STEER);
+
+    if retryable_precond && !receipt_id.is_empty() {
+        let _ = state
+            .catalog
+            .call(
+                "session.input.finish.v2",
+                json!({
+                    "receipt_id": receipt_id,
+                    "delivery_request_id": delivery_request_id,
+                    "status": INPUT_STATUS_QUEUED,
+                    "error": result.error.as_deref().unwrap_or("requeued"),
+                    "durable_event_id": Value::Null,
+                }),
+            )
+            .await;
+        let queued_rows = list_recent_input_summaries(state, &session.id, owner_id)
+            .await
+            .unwrap_or_default();
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "outcome": "queued",
+                "disposition": "accepted",
+                "input_id": Value::Null,
+                "live_input_id": receipt_id,
+                "client_request_id": crid,
+                "turn": Value::Null,
+                "intent": req.intent,
+                "queued": queued_rows,
+            })),
+        )
+            .into_response();
+    }
+
+    let err_code = if turn_ended_steer {
+        "turn_ended".to_string()
+    } else if let Some(ref fr) = result.failure_reason {
+        normalize_failure_code(fr)
+    } else if effective_intent == INPUT_INTENT_STEER {
+        "steer_failed".to_string()
+    } else {
+        "send_failed".to_string()
+    };
+    let err_msg = result
+        .error
+        .as_deref()
+        .or_else(|| (!stderr.trim().is_empty()).then_some(stderr.trim()))
+        .unwrap_or("Managed local input dispatch failed");
+
+    if !receipt_id.is_empty() {
+        let _ = state
+            .catalog
+            .call(
+                "session.input.finish.v2",
+                json!({
+                    "receipt_id": receipt_id,
+                    "delivery_request_id": delivery_request_id,
+                    "status": INPUT_STATUS_FAILED,
+                    "error": format!("{err_code}: {err_msg}").chars().take(500).collect::<String>(),
+                    "durable_event_id": Value::Null,
+                }),
+            )
+            .await;
+    }
+
+    let status_code = if effective_intent == INPUT_INTENT_STEER {
+        StatusCode::CONFLICT
+    } else {
+        INPUT_FAILED_STATUS
+    };
+
+    json_err(
+        status_code,
+        input_error_detail(
+            &err_code,
+            err_msg,
+            "accepted",
+            Some("failed"),
+            Some(crid),
+            if receipt_id.is_empty() {
+                None
+            } else {
+                Some(&receipt_id)
+            },
+            None,
+        ),
+    )
+}
+
+pub(super) fn normalize_json_input_request(raw: &Value) -> Result<NormalizedInputRequest, Response> {
+    let body: SessionInputRequest = serde_json::from_value(raw.clone()).map_err(|err| {
+        json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("Invalid session input payload: {err}"),
+        )
+    })?;
+    if body.text.is_empty() {
+        return Err(json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "text must not be empty",
+        ));
+    }
+    if let Err(msg) = validate_session_input_utf8_size(&body.text) {
+        return Err(json_err(StatusCode::UNPROCESSABLE_ENTITY, msg));
+    }
+    let crid = body.client_request_id.trim();
+    if crid.is_empty() || crid.len() > 64 {
+        return Err(json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "client_request_id must contain 1 to 64 characters",
+        ));
+    }
+    let mut intent = body.intent.trim().to_string();
+    if intent == INPUT_INTENT_STEER && is_slash_command(&body.text) {
+        intent = INPUT_INTENT_FOLLOW_UP.to_string();
+    }
+    let obj = raw.as_object();
+    let model_specified = obj.is_some_and(|o| o.contains_key("model"));
+    let effort_specified = obj.is_some_and(|o| o.contains_key("effort"));
+    Ok(NormalizedInputRequest {
+        text: body.text,
+        intent,
+        client_request_id: crid.to_string(),
+        report_id: body.report_id,
+        model_specified,
+        model: body.model,
+        effort_specified,
+        effort: body.effort,
+        async_accept: body.async_accept,
+    })
+}
+
+/// `POST /api/sessions/{session_id}/input`
+pub async fn create_session_input_handler(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+    headers: HeaderMap,
+    ext: Extensions,
+    Json(raw): Json<Value>,
+) -> Response {
+    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let req = match normalize_json_input_request(&raw) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let session = match load_owned_session(&state, &session_id, caller.owner_id).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_browser_caller_own_device(&caller, &session, "send input") {
+        return resp;
+    }
+    let resp = handle_unified_session_input(&state, &session, caller.owner_id, &req, None).await;
+    stamp_owner_input_soon(&state, &session.id, caller.owner_id);
+    resp
+}
+
+/// `POST /api/agents/sessions/{session_id}/input`
+pub async fn create_session_input_agents_handler(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+    headers: HeaderMap,
+    Json(raw): Json<Value>,
+) -> Response {
+    let principal = match verify_device_agents_caller(&headers, &state).await {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+    let req = match normalize_json_input_request(&raw) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let session = match load_owned_session(&state, &session_id, principal.owner_id).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_agent_caller_own_device(
+        &principal,
+        &session,
+        state.auth.auth_disabled,
+        "send input",
+    ) {
+        return resp;
+    }
+    handle_unified_session_input(&state, &session, principal.owner_id, &req, None).await
+}
+
+/// `POST /api/sessions/{session_id}/inputs-multipart`
+pub async fn create_session_input_multipart_handler(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+    req: Request,
+) -> Response {
+    let peer = peer_from_extensions(req.extensions());
+    let headers = req.headers().clone();
+    let caller = match authenticate_user(&headers, peer, &state, true).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) =
+        reject_cross_origin_form_post(&headers, peer, &state.auth, &state.auth_runtime.config)
+    {
+        return resp;
+    }
+
+    let body = match axum::body::to_bytes(req.into_body(), MAX_MULTIPART_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(_) => {
+            return json_err(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                input_error_detail(
+                    "payload_too_large",
+                    "multipart body exceeds size limit",
+                    "rejected",
+                    None,
+                    None,
+                    None,
+                    None,
+                ),
+            );
+        }
+    };
+
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let parsed = match parse_multipart_input(content_type, &body) {
+        Ok(p) => p,
+        Err((code, err_code, msg)) => {
+            return json_err(
+                code,
+                input_error_detail(err_code, &msg, "rejected", None, None, None, None),
+            );
+        }
+    };
+
+    let client_request_id = parsed
+        .fields
+        .get("client_request_id")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    if client_request_id.is_empty() || client_request_id.len() > 64 {
+        return json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            input_error_detail(
+                "invalid_client_request_id",
+                "client_request_id must not be blank",
+                "rejected",
+                None,
+                Some(&client_request_id),
+                None,
+                None,
+            ),
+        );
+    }
+
+    let text = parsed.fields.get("text").cloned().unwrap_or_default();
+    if let Err(msg) = validate_session_input_utf8_size(&text) {
+        return json_err(StatusCode::UNPROCESSABLE_ENTITY, msg);
+    }
+
+    let mut intent = parsed
+        .fields
+        .get("intent")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| INPUT_INTENT_AUTO.to_string());
+    if !matches!(
+        intent.as_str(),
+        INPUT_INTENT_AUTO | INPUT_INTENT_FOLLOW_UP | INPUT_INTENT_STEER
+    ) {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            input_error_detail(
+                "invalid_intent",
+                &format!("unknown intent: {intent:?}"),
+                "rejected",
+                None,
+                Some(&client_request_id),
+                None,
+                None,
+            ),
+        );
+    }
+
+    if let Err((code, err_code, msg)) = validate_uploaded_attachments(&parsed.files) {
+        return json_err(
+            code,
+            input_error_detail(
+                err_code,
+                &msg,
+                "rejected",
+                None,
+                Some(&client_request_id),
+                None,
+                None,
+            ),
+        );
+    }
+
+    if intent == INPUT_INTENT_STEER && is_slash_command(&text) {
+        intent = INPUT_INTENT_FOLLOW_UP.to_string();
+    }
+
+    let session = match load_owned_session(&state, &session_id, caller.owner_id).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_browser_caller_own_device(&caller, &session, "send input") {
+        return resp;
+    }
+
+    let uploads = InputUploads::build(&text, &intent, parsed.files);
+    let model = parsed.fields.get("model").cloned();
+    let effort = parsed.fields.get("effort").cloned();
+    let req = NormalizedInputRequest {
+        text,
+        intent,
+        client_request_id,
+        report_id: None,
+        model_specified: model.is_some(),
+        model,
+        effort_specified: effort.is_some(),
+        effort,
+        async_accept: false,
+    };
+
+    let resp =
+        handle_unified_session_input(&state, &session, caller.owner_id, &req, Some(&uploads)).await;
+    stamp_owner_input_soon(&state, &session.id, caller.owner_id);
+    resp
+}
+
+// ---------------------------------------------------------------------------
+// 5, 6, 7. List & cancel inputs (`GET /inputs`, `DELETE /inputs/{id}`, `DELETE /inputs/live/{id}`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct ListInputsQuery {
+    pub client_request_id: Option<String>,
+}
+
+pub(super) async fn list_recent_input_summaries(
+    state: &AppState,
+    session_id: &str,
+    owner_id: i64,
+) -> Result<Vec<Value>, Response> {
+    let val = state
+        .catalog
+        .call(
+            "session.input.recent.list.v2",
+            json!({ "session_id": session_id }),
+        )
+        .await
+        .map_err(|_| {
+            json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Live input catalog is unavailable",
+            )
+        })?;
+    let jwt_secret = state.auth.jwt_secret.as_deref();
+    let rows = val
+        .get("receipts")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|r| project_receipt_summary(r, owner_id, jwt_secret))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(rows)
+}
+
+/// `GET /api/sessions/{session_id}/inputs`
+pub async fn list_session_inputs_handler(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+    Query(query): Query<ListInputsQuery>,
+    headers: HeaderMap,
+    ext: Extensions,
+) -> Response {
+    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let session = match load_owned_session(&state, &session_id, caller.owner_id).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+
+    if let Some(crid) = query
+        .client_request_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if crid.len() > 64 {
+            return json_err(StatusCode::BAD_REQUEST, "client_request_id is too long");
+        }
+        let res = match state
+            .catalog
+            .call(
+                "session.input.receipt.read.v2",
+                json!({
+                    "owner_id": caller.owner_id,
+                    "session_id": session.id,
+                    "client_request_id": crid,
+                }),
+            )
+            .await
+        {
+            Ok(v) => v,
+            Err(_) => {
+                return json_err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Live input catalog is unavailable",
+                );
+            }
+        };
+        let list = if res.get("found").and_then(Value::as_bool) == Some(true) {
+            res.get("receipt")
+                .map(|r| {
+                    vec![project_receipt_summary(
+                        r,
+                        caller.owner_id,
+                        state.auth.jwt_secret.as_deref(),
+                    )]
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        return (StatusCode::OK, Json(list)).into_response();
+    }
+
+    let rows = match list_recent_input_summaries(&state, &session.id, caller.owner_id).await {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+
+    // Compute stable weak ETag over receipts + turn identity/state/freshness.
+    let mut hasher = Sha256::new();
+    for row in &rows {
+        hasher.update(serde_json::to_string(row).unwrap_or_default().as_bytes());
+        hasher.update(b"|");
+    }
+    let hex = format!("{:x}", hasher.finalize());
+    let etag = format!("W/\"inputs-{}\"", &hex[..24]);
+
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        == Some(etag.as_str())
+    {
+        let mut resp = StatusCode::NOT_MODIFIED.into_response();
+        if let Ok(hv) = HeaderValue::from_str(&etag) {
+            resp.headers_mut().insert(header::ETAG, hv);
+        }
+        return resp;
+    }
+
+    let mut resp = (StatusCode::OK, Json(rows)).into_response();
+    if let Ok(hv) = HeaderValue::from_str(&etag) {
+        resp.headers_mut().insert(header::ETAG, hv);
+    }
+    resp
+}
+
+/// `DELETE /api/sessions/{session_id}/inputs/live/{live_input_id}`
+pub async fn cancel_live_session_input_handler(
+    State(state): State<AppState>,
+    AxumPath((session_id, live_input_id)): AxumPath<(String, String)>,
+    headers: HeaderMap,
+    ext: Extensions,
+) -> Response {
+    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let session = match load_owned_session(&state, &session_id, caller.owner_id).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_browser_caller_own_device(&caller, &session, "cancel live input") {
+        return resp;
+    }
+    let receipt_uuid = match parse_uuid_400(&live_input_id, "live_input_id") {
+        Ok(u) => u.hyphenated().to_string(),
+        Err(r) => return r,
+    };
+    let res = match state
+        .catalog
+        .call(
+            "session.input.cancel.v2",
+            json!({
+                "session_id": session.id,
+                "receipt_id": receipt_uuid,
+            }),
+        )
+        .await
+    {
+        Ok(v) => v,
+        Err(_) => {
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Live input catalog is unavailable",
+            );
+        }
+    };
+    if res.get("cancelled").and_then(Value::as_bool) != Some(true) {
+        return json_err(StatusCode::CONFLICT, "input is no longer queued");
+    }
+    let rec = res.get("receipt");
+    (
+        StatusCode::OK,
+        Json(json!({
+            "cancelled": true,
+            "live_input_id": rec.and_then(|r| str_field(r, "id")).unwrap_or(&receipt_uuid),
+            "input_id": rec.and_then(|r| r.get("archive_session_input_id")).cloned().unwrap_or(Value::Null),
+        })),
+    )
+        .into_response()
+}
+
+/// `DELETE /api/sessions/{session_id}/inputs/{input_id}`
+pub async fn cancel_session_input_handler(
+    State(state): State<AppState>,
+    AxumPath((session_id, input_id)): AxumPath<(String, i64)>,
+    headers: HeaderMap,
+    ext: Extensions,
+) -> Response {
+    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let session = match load_owned_session(&state, &session_id, caller.owner_id).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_browser_caller_own_device(&caller, &session, "cancel input") {
+        return resp;
+    }
+    let rows = match list_recent_input_summaries(&state, &session.id, caller.owner_id).await {
+        Ok(r) => r,
+        Err(_) => {
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({
+                    "code": "input_catalog_unavailable",
+                    "message": "The live input catalog is temporarily unavailable.",
+                }),
+            );
+        }
+    };
+    let matched_live_id = rows.iter().find_map(|item| {
+        if item.get("id").and_then(Value::as_i64) == Some(input_id) {
+            str_field(item, "live_input_id").map(String::from)
+        } else {
+            None
+        }
+    });
+    let Some(live_id) = matched_live_id else {
+        return json_err(
+            StatusCode::NOT_FOUND,
+            json!({
+                "code": "queued_input_not_found",
+                "message": "Queued input was not found for this session.",
+            }),
+        );
+    };
+    let res = match state
+        .catalog
+        .call(
+            "session.input.cancel.v2",
+            json!({
+                "session_id": session.id,
+                "receipt_id": live_id,
+            }),
+        )
+        .await
+    {
+        Ok(v) => v,
+        Err(_) => {
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({
+                    "code": "input_catalog_unavailable",
+                    "message": "The live input catalog is temporarily unavailable.",
+                }),
+            );
+        }
+    };
+    if res.get("cancelled").and_then(Value::as_bool) != Some(true) {
+        return json_err(
+            StatusCode::CONFLICT,
+            json!({
+                "code": "input_no_longer_queued",
+                "message": "Input is no longer queued.",
+            }),
+        );
+    }
+    let rec = res.get("receipt");
+    (
+        StatusCode::OK,
+        Json(json!({
+            "cancelled": true,
+            "live_input_id": rec.and_then(|r| str_field(r, "id")).unwrap_or(&live_id),
+            "input_id": rec.and_then(|r| r.get("archive_session_input_id")).cloned().unwrap_or(json!(input_id)),
+        })),
+    )
+        .into_response()
+}
+
+
+// ---------------------------------------------------------------------------
+// 10, 11, 12. Explicit live send / interrupt / terminate (browser + agents)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct SessionMessageRequest {
+    message: String,
+}
+
+pub(super) async fn send_live_impl(
+    state: &AppState,
+    owner_id: i64,
+    session_id: &str,
+    body: SessionMessageRequest,
+) -> Response {
+    if body.message.is_empty() {
+        return json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "message must not be empty",
+        );
+    }
+    if let Err(msg) = validate_session_input_utf8_size(&body.message) {
+        return json_err(StatusCode::UNPROCESSABLE_ENTITY, msg);
+    }
+    let session = match load_owned_session(state, session_id, owner_id).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = assert_live_session_action_available(&session, "send") {
+        return resp;
+    }
+
+    let request_id = Uuid::new_v4().simple().to_string()[..8].to_string();
+    if state
+        .session_chat
+        .locks
+        .acquire(&session.id, &request_id, SESSION_LOCK_TTL_SECS)
+        .is_none()
+    {
+        let existing = state.session_chat.locks.get_lock_info(&session.id);
+        return json_err(
+            StatusCode::CONFLICT,
+            json!({
+                "error": "Session is currently in use",
+                "code": "SESSION_LOCKED",
+                "lock_info": {
+                    "locked": true,
+                    "holder": existing.as_ref().map(|l| l.holder.clone()),
+                    "time_remaining_seconds": existing.as_ref().map(|l| l.time_remaining_seconds()),
+                    "fork_available": true,
+                }
+            }),
+        );
+    }
+
+    if !state.admission.is_open() {
+        state
+            .session_chat
+            .locks
+            .release(&session.id, Some(&request_id));
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "accepted": false,
+                "error_code": "runtime_draining",
+                "error": "Runtime is restarting",
+                "request_id": request_id,
+                "runtime_epoch": state.admission.runtime_epoch,
+                "retryable": true,
+            })),
+        )
+            .into_response();
+    }
+
+    let res = dispatch_managed_control_command(
+        state,
+        owner_id,
+        &session,
+        MANAGED_CONTROL_COMMAND_SEND_TEXT,
+        "send",
+        json!({ "text": body.message }),
+        &request_id,
+        CONTROL_COMMAND_TIMEOUT_SECS,
+    )
+    .await;
+
+    let exit_code = res
+        .data
+        .get("exit_code")
+        .and_then(Value::as_i64)
+        .unwrap_or(if res.ok { 0 } else { 1 });
+    if !res.ok || exit_code != 0 {
+        state
+            .session_chat
+            .locks
+            .release(&session.id, Some(&request_id));
+        let detail = res
+            .error
+            .as_deref()
+            .or_else(|| str_field(&res.data, "stderr"))
+            .or_else(|| str_field(&res.data, "stdout"))
+            .unwrap_or("Managed control dispatch failed");
+        if matches!(
+            res.failure_reason.as_deref(),
+            Some("turn_active" | "input_not_claimed")
+        ) {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "accepted": false,
+                    "error": if res.failure_reason.as_deref() == Some("turn_active") {
+                        "The session is mid-turn, so nothing was sent; send again when the turn ends or queue it."
+                    } else {
+                        detail
+                    },
+                    "error_code": res.failure_reason,
+                    "session_id": session.id,
+                    "request_id": request_id,
+                })),
+            )
+                .into_response();
+        }
+        let unknown = res.failure_reason.as_deref() == Some("indeterminate");
+        return (
+            if unknown {
+                INPUT_OUTCOME_UNKNOWN_STATUS
+            } else {
+                INPUT_FAILED_STATUS
+            },
+            Json(json!({
+                "accepted": false,
+                "error": detail,
+                "error_code": if unknown { "delivery_unknown" } else { "send_failed" },
+                "session_id": session.id,
+                "request_id": request_id,
+            })),
+        )
+            .into_response();
+    }
+
+    // Release lock for no-turn slash commands right away.
+    if res.data.get("command").is_some()
+        && res.data.get("turn_started").and_then(Value::as_bool) == Some(false)
+    {
+        state
+            .session_chat
+            .locks
+            .release(&session.id, Some(&request_id));
+    }
+
+    let mut content = json!({
+        "accepted": true,
+        "session_id": session.id,
+        "request_id": request_id,
+        "verification": "live_control_ack",
+    });
+    if let Some(eid) = str_field(&res.data, "transcript_event_id") {
+        content["transcript_event_id"] = json!(eid);
+    }
+    if let Some(cmd) = str_field(&res.data, "command") {
+        content["command"] = json!(cmd);
+        content["turn_started"] = res.data.get("turn_started").cloned().unwrap_or(Value::Null);
+    }
+    (StatusCode::OK, Json(content)).into_response()
+}
+
+/// `POST /api/sessions/{session_id}/send-live`
+pub async fn send_to_live_session_handler(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+    headers: HeaderMap,
+    ext: Extensions,
+    Json(body): Json<SessionMessageRequest>,
+) -> Response {
+    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let session = match load_owned_session(&state, &session_id, caller.owner_id).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_browser_caller_own_device(&caller, &session, "send live input") {
+        return resp;
+    }
+    send_live_impl(&state, caller.owner_id, &session_id, body).await
+}
+
+/// `POST /api/agents/sessions/{session_id}/send-live`
+pub async fn send_to_live_session_agents_handler(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+    headers: HeaderMap,
+    Json(body): Json<SessionMessageRequest>,
+) -> Response {
+    let principal = match verify_device_agents_caller(&headers, &state).await {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+    let session = match load_owned_session(&state, &session_id, principal.owner_id).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_agent_caller_own_device(
+        &principal,
+        &session,
+        state.auth.auth_disabled,
+        "send live input",
+    ) {
+        return resp;
+    }
+    send_live_impl(&state, principal.owner_id, &session_id, body).await
+}
+
+pub(super) async fn interrupt_live_impl(state: &AppState, owner_id: i64, session_id: &str) -> Response {
+    let session = match load_owned_session(state, session_id, owner_id).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = assert_live_session_action_available(&session, "interrupt") {
+        return resp;
+    }
+    let request_id = Uuid::new_v4().simple().to_string()[..8].to_string();
+    let res = dispatch_managed_control_command(
+        state,
+        owner_id,
+        &session,
+        MANAGED_CONTROL_COMMAND_INTERRUPT,
+        "interrupt",
+        json!({}),
+        &request_id,
+        CONTROL_COMMAND_TIMEOUT_SECS,
+    )
+    .await;
+    let released_lock = state.session_chat.locks.release(&session.id, None);
+    let exit_code = res
+        .data
+        .get("exit_code")
+        .and_then(Value::as_i64)
+        .unwrap_or(if res.ok { 0 } else { 1 });
+
+    if !res.ok || exit_code != 0 {
+        let message = res
+            .error
+            .as_deref()
+            .or_else(|| str_field(&res.data, "stderr"))
+            .or_else(|| str_field(&res.data, "stdout"))
+            .unwrap_or("Managed local interrupt failed");
+        return json_err(
+            StatusCode::FAILED_DEPENDENCY,
+            json!({
+                "code": "interrupt_failed",
+                "error_code": "interrupt_failed",
+                "message": message,
+                "exit_code": exit_code,
+                "released_lock": released_lock,
+                "confirmed_stopped": false,
+            }),
+        );
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "interrupt_dispatched": true,
+            "confirmed_stopped": false,
+            "session_id": session.id,
+            "exit_code": 0,
+            "error": Value::Null,
+            "released_lock": released_lock,
+            "cleanup": Value::Null,
+            "close_note": Value::Null,
+        })),
+    )
+        .into_response()
+}
+
+/// `POST /api/sessions/{session_id}/interrupt-live`
+pub async fn interrupt_live_session_handler(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+    headers: HeaderMap,
+    ext: Extensions,
+) -> Response {
+    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    interrupt_live_impl(&state, caller.owner_id, &session_id).await
+}
+
+/// `POST /api/agents/sessions/{session_id}/interrupt-live`
+pub async fn interrupt_live_session_agents_handler(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let principal = match verify_device_agents_caller(&headers, &state).await {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+    let session = match load_owned_session(&state, &session_id, principal.owner_id).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_agent_caller_own_device(
+        &principal,
+        &session,
+        state.auth.auth_disabled,
+        "interrupt live sessions",
+    ) {
+        return resp;
+    }
+    interrupt_live_impl(&state, principal.owner_id, &session_id).await
+}
+
+pub(super) async fn terminate_live_impl(state: &AppState, owner_id: i64, session_id: &str) -> Response {
+    let session = match load_owned_session(state, session_id, owner_id).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = assert_live_session_action_available(&session, "terminate") {
+        return resp;
+    }
+    let request_id = Uuid::new_v4().simple().to_string()[..8].to_string();
+    let res = dispatch_managed_control_command(
+        state,
+        owner_id,
+        &session,
+        MANAGED_CONTROL_COMMAND_TERMINATE,
+        "terminate",
+        json!({}),
+        &request_id,
+        CONTROL_COMMAND_TIMEOUT_SECS,
+    )
+    .await;
+    let released_lock = state.session_chat.locks.release(&session.id, None);
+    let exit_code = res
+        .data
+        .get("exit_code")
+        .and_then(Value::as_i64)
+        .unwrap_or(if res.ok { 0 } else { 1 });
+
+    if !res.ok || exit_code != 0 {
+        let message = res
+            .error
+            .as_deref()
+            .or_else(|| str_field(&res.data, "stderr"))
+            .or_else(|| str_field(&res.data, "stdout"))
+            .unwrap_or("Managed local terminate failed");
+        return json_err(
+            StatusCode::FAILED_DEPENDENCY,
+            json!({
+                "code": "terminate_failed",
+                "error_code": "terminate_failed",
+                "message": message,
+                "exit_code": exit_code,
+                "released_lock": released_lock,
+            }),
+        );
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "terminate_dispatched": true,
+            "session_id": session.id,
+            "exit_code": 0,
+            "error": Value::Null,
+            "released_lock": released_lock,
+        })),
+    )
+        .into_response()
+}
+
+/// `POST /api/sessions/{session_id}/terminate-live`
+pub async fn terminate_live_session_handler(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+    headers: HeaderMap,
+    ext: Extensions,
+) -> Response {
+    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    terminate_live_impl(&state, caller.owner_id, &session_id).await
+}
+
+/// `POST /api/agents/sessions/{session_id}/terminate-live`
+pub async fn terminate_live_session_agents_handler(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let principal = match verify_device_agents_caller(&headers, &state).await {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+    let session = match load_owned_session(&state, &session_id, principal.owner_id).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_agent_caller_own_device(
+        &principal,
+        &session,
+        state.auth.auth_disabled,
+        "terminate live sessions",
+    ) {
+        return resp;
+    }
+    terminate_live_impl(&state, principal.owner_id, &session_id).await
+}

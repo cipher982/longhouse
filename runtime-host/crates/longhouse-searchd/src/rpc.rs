@@ -30,6 +30,19 @@ pub struct SearchDaemonState {
     reader_rr: std::sync::atomic::AtomicUsize,
 }
 
+/// One anchor-hydration request executed inside [`SearchDaemonState::recall_context_batch`].
+#[derive(Debug, Clone)]
+pub struct RecallContextBatchItem {
+    pub owner_id: String,
+    pub session_id: String,
+    pub generation_id: String,
+    pub search_event_id: Option<i64>,
+    pub start_order_time_us: Option<i64>,
+    pub before_turns: usize,
+    pub after_turns: usize,
+    pub max_content_bytes: usize,
+}
+
 impl SearchDaemonState {
     pub fn new(
         writer_tx: mpsc::Sender<WriterJob>,
@@ -102,6 +115,136 @@ impl SearchDaemonState {
         })
         .await
         .map_err(|e| StoreError::InvalidRequest(format!("worklog task failed: {e}")))?
+    }
+
+    /// Direct in-process dense vector search operating on `&[f32]` with zero base64
+    /// encoding/decoding or RPC request serialization overhead.
+    ///
+    /// Returns the exact JSON payload shape of `search.embedding.query.v2`.
+    pub fn dense_search_direct(
+        &self,
+        model: &str,
+        dims: usize,
+        query_vec: &[f32],
+        filter: &SessionScopeFilter<'_>,
+        limit: usize,
+    ) -> Result<Value, RpcDispatchError> {
+        if model != self.dense.model || dims != self.dense.dims {
+            return Err(RpcDispatchError::code(
+                "embedding_space_mismatch",
+                "the requested embedding model or dimensions do not match the resident index",
+            ));
+        }
+        if query_vec.len() != dims {
+            return Err(RpcDispatchError::invalid("query_embedding dims mismatch"));
+        }
+        if !query_vec.iter().all(|x| x.is_finite()) {
+            return Err(RpcDispatchError::invalid("query_embedding must be finite"));
+        }
+        let norm: f64 = query_vec
+            .iter()
+            .map(|&x| (x as f64) * (x as f64))
+            .sum::<f64>()
+            .sqrt();
+        if norm <= 1e-6 {
+            return Err(RpcDispatchError::invalid("query vector must be nonzero"));
+        }
+        let inv = (1.0 / norm) as f32;
+        let query: Vec<f32> = query_vec.iter().map(|&x| x * inv).collect();
+
+        let hits = self.dense.search(&query, filter, limit).map_err(|code| {
+            if code == "embedding_coverage_incomplete" {
+                RpcDispatchError::with_details(
+                    code,
+                    "the active embedding corpus is incomplete",
+                    serde_json::to_value(self.dense.coverage()).unwrap_or(json!({})),
+                )
+            } else {
+                RpcDispatchError::code(code, "the resident vector index is not loaded")
+            }
+        })?;
+        let results: Vec<Value> = hits
+            .into_iter()
+            .map(|h| {
+                json!({
+                    "session_id": h.session_id,
+                    "episode_ordinal": h.episode_ordinal,
+                    "score": h.score,
+                    "event_index_start": h.event_index_start,
+                    "event_index_end": h.event_index_end,
+                    "generation_id": h.generation_id,
+                    "start_order_time_us": if h.start_order_time_us < 0 { Value::Null } else { Value::from(h.start_order_time_us) },
+                    "device_id": h.device_id,
+                    "project": h.project,
+                    "provider": h.provider,
+                    "started_at": h.started_at,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "results": results,
+            "coverage": self.dense.coverage(),
+            "store_id": self.store_id,
+            "schema_generation": self.schema_generation,
+        }))
+    }
+
+    /// Hydrate a batch of recall context anchors inside a single SQLite reader blocking
+    /// task, sharing one reader connection and prepared-statement cache across all hits.
+    pub async fn recall_context_batch(
+        &self,
+        items: Vec<RecallContextBatchItem>,
+        deadline_ns: u64,
+    ) -> Vec<Result<Value, RpcDispatchError>> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let count = items.len();
+        let batch_res = self
+            .run_read(move |store| {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    if item.search_event_id.is_some() == item.start_order_time_us.is_some() {
+                        out.push(Err(RpcDispatchError::invalid(
+                            "exactly one of search_event_id or start_order_time_us is required",
+                        )));
+                        continue;
+                    }
+                    let res = store
+                        .recall_context(
+                            &item.owner_id,
+                            &item.session_id,
+                            &item.generation_id,
+                            item.search_event_id,
+                            item.start_order_time_us,
+                            item.before_turns,
+                            item.after_turns,
+                            item.max_content_bytes,
+                            deadline_ns,
+                        )
+                        .map_err(RpcDispatchError::from);
+                    out.push(res);
+                }
+                Ok(out)
+            })
+            .await;
+
+        match batch_res {
+            Ok(results) => results,
+            Err(err) => {
+                let rpc_err = RpcDispatchError::from(err);
+                (0..count)
+                    .map(|_| {
+                        Err(RpcDispatchError {
+                            code: rpc_err.code.clone(),
+                            message: rpc_err.message.clone(),
+                            retryable: rpc_err.retryable,
+                            details: rpc_err.details.clone(),
+                        })
+                    })
+                    .collect()
+            }
+        }
     }
 
     pub async fn dispatch(&self, req: CatalogRpcRequest) -> CatalogRpcResponse {
@@ -452,12 +595,6 @@ impl SearchDaemonState {
                     .and_then(Value::as_u64)
                     .ok_or_else(|| RpcDispatchError::invalid("dims invalid"))?
                     as usize;
-                if model != self.dense.model || dims != self.dense.dims {
-                    return Err(RpcDispatchError::code(
-                        "embedding_space_mismatch",
-                        "the requested embedding model or dimensions do not match the resident index",
-                    ));
-                }
                 let owner_id = req_str(&params, "owner_id")?;
                 let limit = params
                     .get("limit")
@@ -468,23 +605,8 @@ impl SearchDaemonState {
                 let bytes = B64
                     .decode(b64)
                     .map_err(|_| RpcDispatchError::invalid("query_embedding must be base64"))?;
-                let mut query = decode_f32_le(&bytes, dims)
+                let query = decode_f32_le(&bytes, dims)
                     .ok_or_else(|| RpcDispatchError::invalid("query_embedding dims mismatch"))?;
-                if !query.iter().all(|x| x.is_finite()) {
-                    return Err(RpcDispatchError::invalid("query_embedding must be finite"));
-                }
-                let norm: f64 = query
-                    .iter()
-                    .map(|&x| (x as f64) * (x as f64))
-                    .sum::<f64>()
-                    .sqrt();
-                if norm <= 1e-6 {
-                    return Err(RpcDispatchError::invalid("query vector must be nonzero"));
-                }
-                let inv = (1.0 / norm) as f32;
-                for x in &mut query {
-                    *x *= inv;
-                }
                 let exclude_envs: Option<Vec<String>> = params
                     .get("exclude_environments")
                     .and_then(Value::as_array)
@@ -510,41 +632,7 @@ impl SearchDaemonState {
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
                 };
-                let hits = self.dense.search(&query, &filter, limit).map_err(|code| {
-                    if code == "embedding_coverage_incomplete" {
-                        RpcDispatchError::with_details(
-                            code,
-                            "the active embedding corpus is incomplete",
-                            serde_json::to_value(self.dense.coverage()).unwrap_or(json!({})),
-                        )
-                    } else {
-                        RpcDispatchError::code(code, "the resident vector index is not loaded")
-                    }
-                })?;
-                let results: Vec<Value> = hits
-                    .into_iter()
-                    .map(|h| {
-                        json!({
-                            "session_id": h.session_id,
-                            "episode_ordinal": h.episode_ordinal,
-                            "score": h.score,
-                            "event_index_start": h.event_index_start,
-                            "event_index_end": h.event_index_end,
-                            "generation_id": h.generation_id,
-                            "start_order_time_us": if h.start_order_time_us < 0 { Value::Null } else { Value::from(h.start_order_time_us) },
-                            "device_id": h.device_id,
-                            "project": h.project,
-                            "provider": h.provider,
-                            "started_at": h.started_at,
-                        })
-                    })
-                    .collect();
-                Ok(json!({
-                    "results": results,
-                    "coverage": self.dense.coverage(),
-                    "store_id": self.store_id,
-                    "schema_generation": self.schema_generation,
-                }))
+                self.dense_search_direct(model, dims, &query, &filter, limit)
             }
             "search.query.v2" => {
                 let owner_id = req_str(&params, "owner_id")?.to_string();
@@ -763,11 +851,12 @@ impl SearchDaemonState {
     }
 }
 
-struct RpcDispatchError {
-    code: String,
-    message: String,
-    retryable: bool,
-    details: Value,
+#[derive(Debug, Clone)]
+pub struct RpcDispatchError {
+    pub code: String,
+    pub message: String,
+    pub retryable: bool,
+    pub details: Value,
 }
 
 impl RpcDispatchError {

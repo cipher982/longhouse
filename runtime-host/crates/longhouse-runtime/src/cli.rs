@@ -524,30 +524,7 @@ pub async fn run() -> Result<()> {
 // Path, URL, socket address & startup config resolution helpers
 // ---------------------------------------------------------------------------
 
-fn env_nonempty(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
-fn env_is_truthy(name: &str) -> bool {
-    std::env::var(name).ok().is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
-}
-
-fn env_is_falsy(name: &str) -> bool {
-    std::env::var(name).ok().is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "0" | "false" | "no" | "off"
-        )
-    })
-}
+use crate::env_config::{env_is_falsey as env_is_falsy, env_is_truthy, env_nonempty};
 
 pub(crate) fn resolve_effective_data_dir(explicit: Option<PathBuf>) -> PathBuf {
     if let Some(dir) = explicit {
@@ -2765,6 +2742,10 @@ mod tests {
             public_origin_configured: false,
             projectors: projectors::ProjectorsConfig::default(),
             utility: crate::routes_utility::UtilityConfig::default(),
+            auth_runtime: crate::routes_auth::AuthRuntimeConfig::default(),
+            frontend: crate::routes_frontend::FrontendConfig::default(),
+            storage: crate::routes_storage::StorageConfig::default(),
+            client_ws_hub: crate::routes_streams::ClientWsHubConfig::default(),
         };
         tenant_cfg.projectors.openrouter_api_key = Some(secret_val.clone());
         tenant_cfg.projectors.control_plane_internal_secret = Some(secret_val.clone());
@@ -2888,6 +2869,10 @@ mod tests {
                 public_origin_configured: false,
                 projectors: projectors::ProjectorsConfig::default(),
                 utility: crate::routes_utility::UtilityConfig::default(),
+                auth_runtime: crate::routes_auth::AuthRuntimeConfig::default(),
+                frontend: crate::routes_frontend::FrontendConfig::default(),
+                storage: crate::routes_storage::StorageConfig::default(),
+                client_ws_hub: crate::routes_streams::ClientWsHubConfig::default(),
             },
         )
         .unwrap();

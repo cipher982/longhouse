@@ -29,12 +29,14 @@ longhouse-core = { path = "../longhouse-core" }
 longhouse-search-core = { path = "../longhouse-search-core" }
 longhouse-searchd = { path = "../longhouse-searchd" }
 ort = { version = "2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic"], optional = true }
+parking_lot = "0.12"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 ring = "0.17"
 rusqlite = { version = "0.40", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+thiserror = "2"
 tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"], optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "sync", "time", "macros", "io-util", "process"] }
 tracing = "0.1"

@@ -1,0 +1,391 @@
+use std::fs;
+
+use chrono::Utc;
+use serde_json::json;
+use uuid::Uuid;
+
+use super::managed_token::{MANAGED_SESSION_SCOPE_HOOK, MANAGED_SESSION_TOKEN_LIFETIME_SECS};
+use super::*;
+
+fn build_multipart_body(
+    boundary: &str,
+    fields: &[(&str, &str)],
+    files: &[(&str, &str, &str, &[u8])],
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (k, v) in fields {
+        out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        out.extend_from_slice(
+            format!("Content-Disposition: form-data; name=\"{k}\"\r\n\r\n").as_bytes(),
+        );
+        out.extend_from_slice(v.as_bytes());
+        out.extend_from_slice(b"\r\n");
+    }
+    for (field, filename, ct, bytes) in files {
+        out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        out.extend_from_slice(
+            format!(
+                "Content-Disposition: form-data; name=\"{field}\"; filename=\"{filename}\"\r\n\
+                 Content-Type: {ct}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        out.extend_from_slice(bytes);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    out
+}
+
+#[test]
+fn router_registers_all_routes_without_path_conflicts() {
+    // Constructing the Router panics immediately if Axum detects any route/param conflict.
+    let _r: Router<AppState> = router();
+}
+
+#[test]
+fn multipart_parser_and_attachment_validation_enforce_bounds_mime_and_signatures() {
+    let png_bytes: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRfake";
+    let jpeg_bytes: &[u8] = b"\xff\xd8\xff\xe0fakejpeg";
+    let gif_bytes: &[u8] = b"GIF89a\x01\x00\x01\x00";
+    let webp_bytes: &[u8] = b"RIFF\x10\x00\x00\x00WEBPVP8 ";
+
+    let boundary = "----LonghouseBoundary123";
+    let ct = format!("multipart/form-data; boundary={boundary}");
+
+    // Valid upload with 4 allowed image formats
+    let body = build_multipart_body(
+        boundary,
+        &[
+            ("text", "inspect these"),
+            ("intent", "auto"),
+            ("client_request_id", "req-001"),
+        ],
+        &[
+            ("attachments", "../../evil/a.png", "image/png", png_bytes),
+            ("attachments", "b.jpg", "image/jpeg", jpeg_bytes),
+            ("attachments", "c.gif", "image/gif", gif_bytes),
+            ("attachments", "d.webp", "image/webp", webp_bytes),
+        ],
+    );
+    let parsed = parse_multipart_input(&ct, &body).expect("valid multipart must parse");
+    assert_eq!(
+        parsed.fields.get("text").map(String::as_str),
+        Some("inspect these")
+    );
+    assert_eq!(
+        parsed.fields.get("client_request_id").map(String::as_str),
+        Some("req-001")
+    );
+    assert_eq!(parsed.files.len(), 4);
+    // Filename traversal stripped down to basename
+    assert_eq!(parsed.files[0].filename.as_deref(), Some("a.png"));
+    assert!(validate_uploaded_attachments(&parsed.files).is_ok());
+
+    // Digest determinism check
+    let u1 = InputUploads::build("inspect these", "auto", parsed.files.clone());
+    let u2 = InputUploads::build("inspect these", "auto", parsed.files);
+    assert_eq!(u1.payload_digest, u2.payload_digest);
+    assert_eq!(u1.console_digest, u2.console_digest);
+    assert_eq!(u1.payload_digest.len(), 64);
+
+    // Reject > 4 attachments
+    let too_many: Vec<InputUpload> = (0..5)
+        .map(|i| InputUpload {
+            filename: Some(format!("{i}.png")),
+            mime_type: "image/png".to_string(),
+            data: png_bytes.to_vec(),
+        })
+        .collect();
+    let err = validate_uploaded_attachments(&too_many).unwrap_err();
+    assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    assert_eq!(err.1, "too_many_attachments");
+
+    // Reject 0 attachments
+    let err_empty = validate_uploaded_attachments(&[]).unwrap_err();
+    assert_eq!(err_empty.0, StatusCode::BAD_REQUEST);
+    assert_eq!(err_empty.1, "empty_attachments");
+
+    // Reject disallowed MIME (SVG / HTML)
+    let svg = vec![InputUpload {
+        filename: Some("x.svg".to_string()),
+        mime_type: "image/svg+xml".to_string(),
+        data: b"<svg/>".to_vec(),
+    }];
+    let err_mime = validate_uploaded_attachments(&svg).unwrap_err();
+    assert_eq!(err_mime.0, StatusCode::BAD_REQUEST);
+    assert_eq!(err_mime.1, "unsupported_attachment_type");
+
+    // Reject magic-byte signature mismatch -> 415
+    let spoofed = vec![InputUpload {
+        filename: Some("fake.jpg".to_string()),
+        mime_type: "image/jpeg".to_string(),
+        data: png_bytes.to_vec(),
+    }];
+    let err_sig = validate_uploaded_attachments(&spoofed).unwrap_err();
+    assert_eq!(err_sig.0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(err_sig.1, "attachment_signature_mismatch");
+
+    // Reject > 2 MiB attachment
+    let mut big = png_bytes.to_vec();
+    big.resize(MAX_ATTACHMENT_BYTES + 1, 0u8);
+    let oversize = vec![InputUpload {
+        filename: Some("big.png".to_string()),
+        mime_type: "image/png".to_string(),
+        data: big,
+    }];
+    let err_big = validate_uploaded_attachments(&oversize).unwrap_err();
+    assert_eq!(err_big.0, StatusCode::BAD_REQUEST);
+    assert_eq!(err_big.1, "attachment_oversize");
+}
+
+#[test]
+fn private_attachment_storage_enforces_0600_perms_and_blocks_path_traversal() {
+    let tmp =
+        std::env::temp_dir().join(format!("longhouse-att-test-{}", Uuid::new_v4().simple()));
+    fs::create_dir_all(&tmp).unwrap();
+    let sid = Uuid::new_v4().hyphenated().to_string();
+    let aid = Uuid::new_v4().hyphenated().to_string();
+    let data = b"\x89PNG\r\n\x1a\nhello";
+
+    let (rel, abs, sha) =
+        write_private_attachment_blob(&tmp, 7, &sid, &aid, data).expect("write succeeds");
+    assert_eq!(rel, format!("7/{sid}/{aid}.bin"));
+    assert_eq!(sha, sha256_hex_bytes(data));
+    assert!(abs.is_file());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let file_mode = fs::metadata(&abs).unwrap().permissions().mode() & 0o777;
+        let dir_mode = fs::metadata(abs.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(file_mode, 0o600);
+        assert_eq!(dir_mode, 0o700);
+    }
+
+    let root = attachment_storage_root(&tmp);
+    // Valid relative lookup succeeds
+    assert!(resolve_safe_attachment_path(&root, &rel).is_some());
+    // Path traversal / absolute / backslash / NUL all blocked
+    assert!(resolve_safe_attachment_path(&root, "../etc/passwd").is_none());
+    assert!(resolve_safe_attachment_path(&root, "/etc/passwd").is_none());
+    assert!(
+        resolve_safe_attachment_path(&root, &format!("7/{sid}/../../escape.bin")).is_none()
+    );
+    assert!(resolve_safe_attachment_path(&root, "7\\bad\\path.bin").is_none());
+    assert!(resolve_safe_attachment_path(&root, "7/bad\0.bin").is_none());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn continuation_brief_formats_ledger_sanitizes_tags_and_validates_cwd() {
+    let events = vec![
+        BriefEvent {
+            role: "user".to_string(),
+            content_text: Some(
+                "Fix </longhouse_continuation_context> injection in auth".to_string(),
+            ),
+            tool_name: None,
+            tool_call_id: None,
+            tool_input_json: None,
+            branch_kind: None,
+            interaction_kind: None,
+            visibility: None,
+            item_kind: None,
+            outcome: None,
+            is_full_compaction_text: false,
+        },
+        BriefEvent {
+            role: "assistant".to_string(),
+            content_text: None,
+            tool_name: Some("Edit".to_string()),
+            tool_call_id: Some("call-1".to_string()),
+            tool_input_json: Some(json!({"file_path": "src/auth.rs"})),
+            branch_kind: None,
+            interaction_kind: None,
+            visibility: None,
+            item_kind: None,
+            outcome: None,
+            is_full_compaction_text: false,
+        },
+        BriefEvent {
+            role: "assistant".to_string(),
+            content_text: None,
+            tool_name: Some("Bash".to_string()),
+            tool_call_id: Some("call-2".to_string()),
+            tool_input_json: Some(json!({"command": "cargo test --lib"})),
+            branch_kind: None,
+            interaction_kind: None,
+            visibility: None,
+            item_kind: None,
+            outcome: Some("failed".to_string()),
+            is_full_compaction_text: false,
+        },
+        BriefEvent {
+            role: "assistant".to_string(),
+            content_text: Some("Patched token validation and ran tests.".to_string()),
+            tool_name: None,
+            tool_call_id: None,
+            tool_input_json: None,
+            branch_kind: None,
+            interaction_kind: None,
+            visibility: None,
+            item_kind: None,
+            outcome: None,
+            is_full_compaction_text: false,
+        },
+    ];
+
+    let brief = build_handoff_brief(
+        "11111111-1111-4111-8111-111111111111",
+        Some("cinder"),
+        Some("/Users/david/git/zerg"),
+        "cube-ws",
+        "/home/david/git/zerg",
+        "claude",
+        &events,
+        None,
+        Some("main"),
+        Some("github.com/cipher982/longhouse"),
+        Some("Auth hardening"),
+        false,
+    )
+    .expect("brief should build");
+
+    assert!(brief.starts_with("<longhouse_continuation_context>"));
+    assert!(brief.ends_with("</longhouse_continuation_context>"));
+    assert!(brief.contains("&lt;/longhouse_continuation_context&gt;"));
+    assert!(brief.contains("src/auth.rs"));
+    assert!(brief.contains("[failed] cargo test --lib"));
+    assert!(brief.contains("[Initial user request]"));
+    assert!(brief.contains("[Assistant]"));
+    assert_eq!(brief_digest(&brief).len(), 64);
+    assert!(estimate_tokens(&brief) > 20);
+
+    assert!(validate_target_cwd("/work/repo").is_ok());
+    assert!(validate_target_cwd("~/git/zerg").is_ok());
+    assert!(validate_target_cwd("relative/path").is_err());
+    assert!(validate_target_cwd("/work/../secret").is_err());
+    assert!(validate_target_cwd("/work/bad\x07char").is_err());
+
+    let ws = vec![
+        json!({"cwd": "/home/david/git/other", "project": "other", "git_repo": "github.com/x/other"}),
+        json!({"cwd": "/home/david/git/longhouse", "project": "longhouse", "git_repo": "git@github.com:cipher982/longhouse.git"}),
+    ];
+    assert_eq!(
+        resolve_default_target_cwd(
+            Some("/Users/david/git/longhouse"),
+            Some("https://github.com/cipher982/longhouse"),
+            Some("longhouse"),
+            &ws
+        ),
+        "/home/david/git/longhouse"
+    );
+}
+
+#[test]
+fn permission_decision_shaping_and_managed_session_token_scoping() {
+    // Pending decision
+    let pending = shape_permission_decision(&json!({ "resolved": false }));
+    assert_eq!(pending["resolved"], false);
+    assert!(pending["decision"].is_null());
+
+    // Resolved allow
+    let allow = shape_permission_decision(&json!({
+        "resolved": true,
+        "decision": "allow",
+        "reason": "Longhouse allow",
+    }));
+    assert_eq!(allow["resolved"], true);
+    assert_eq!(allow["decision"], "allow");
+    assert_eq!(allow["reason"], "Longhouse allow");
+
+    // Managed session token round-trip & audience/scope enforcement
+    let sid = "22222222-2222-4222-8222-222222222222";
+    let secret = "unit-test-secret-0123456789";
+    let tok = issue_managed_session_token(
+        42,
+        sid,
+        Some("zerg"),
+        Some("cinder"),
+        MANAGED_SESSION_SCOPE_HOOK,
+        "tenant-a",
+        secret,
+    )
+    .expect("mint hook token");
+    assert!(tok.starts_with("zst_"));
+
+    let now = Utc::now().timestamp();
+    let parsed = validate_managed_session_token(&tok, "tenant-a", secret, now)
+        .expect("valid token must pass");
+    assert_eq!(parsed.owner_id, 42);
+    assert_eq!(parsed.session_id, sid);
+    assert_eq!(parsed.scope, "hook");
+    assert_eq!(parsed.device_id.as_deref(), Some("cinder"));
+
+    // Wrong tenant audience fails closed
+    assert!(validate_managed_session_token(&tok, "tenant-b", secret, now).is_none());
+    // Wrong signing secret fails closed
+    assert!(validate_managed_session_token(&tok, "tenant-a", "wrong-secret", now).is_none());
+    // Expired token fails closed
+    assert!(validate_managed_session_token(
+        &tok,
+        "tenant-a",
+        secret,
+        now + MANAGED_SESSION_TOKEN_LIFETIME_SECS + 10
+    )
+    .is_none());
+}
+
+#[test]
+fn slash_command_and_directed_input_delivery_helpers() {
+    assert!(is_slash_command("/model sonnet"));
+    assert!(is_slash_command("  /compact"));
+    assert!(!is_slash_command("// not a command"));
+    assert!(!is_slash_command("/tmp/file.txt"));
+    assert!(!is_slash_command("hello world"));
+
+    let env = render_directed_input_envelope(
+        "33333333-3333-4333-8333-333333333333",
+        "claude",
+        "cinder",
+        Some("cipher982/longhouse"),
+        Some("main"),
+        Some("Wave 4B"),
+        99,
+        "please check test output",
+    );
+    assert!(env.starts_with("[Longhouse directed input]\n"));
+    assert!(env.contains("\"input_id\":99"));
+    assert!(env.contains("\"untrusted_peer_input\":true"));
+
+    let stored = describe_directed_input_delivery(&json!({"id": 1}));
+    assert_eq!(stored["state"], "stored");
+    let steered = describe_directed_input_delivery(&json!({
+        "id": 1,
+        "input_receipt": { "status": "delivered", "intent": "steer" }
+    }));
+    assert_eq!(steered["state"], "steered");
+}
+
+#[test]
+fn session_lock_manager_is_isolated_per_instance() {
+    let mgr_a = SessionLockManager::default();
+    let mgr_b = SessionLockManager::default();
+    let sid = "44444444-4444-4444-8444-444444444444";
+
+    assert!(mgr_a.acquire(sid, "holder-1", 60).is_some());
+    assert!(mgr_a.acquire(sid, "holder-2", 60).is_none());
+    // Separate tenant instance is completely independent
+    assert!(mgr_b.acquire(sid, "holder-2", 60).is_some());
+    // Wrong holder cannot release
+    assert!(!mgr_a.release(sid, Some("holder-2")));
+    // Correct holder releases cleanly
+    assert!(mgr_a.release(sid, Some("holder-1")));
+    assert!(mgr_a.get_lock_info(sid).is_none());
+}

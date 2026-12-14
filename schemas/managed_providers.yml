@@ -3385,7 +3385,7 @@ providers:
   - engine/src/console_sink.rs
   - engine/src/console_rpc.rs
   - engine/src/console_lifecycle.rs
-  - runtime-host/crates/longhouse-runtime/src/routes_session_chat.rs
+  - runtime-host/crates/longhouse-runtime/src/routes_session_chat/mod.rs
   - runtime-host/crates/longhouse-core/src/state_projector.rs
   - server/zerg/provider_contract/provider_interaction_semantics.py
   - server/zerg/qa/provider_adapters/omp.py

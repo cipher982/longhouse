@@ -24,14 +24,14 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use base64::engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::Utc;
-use futures_util::future::join_all;
 use longhouse_search_core::recall::{
     RECALL_REF_PREFIX, RECALL_SEARCH_SNIPPET_BYTES, RECALL_SERIALIZED_RESPONSE_BYTES,
     RECALL_SNIPPET_TRUNCATION_MARKER,
 };
+use longhouse_searchd::rpc::RecallContextBatchItem;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -39,6 +39,7 @@ use uuid::Uuid;
 use crate::agent_auth::{resolve_device_token_raw, verify_agents_caller, AgentAuthError};
 use crate::auth::{authenticate_headers, AuthOutcome};
 use crate::embedder::EmbedderError;
+use crate::search_backend::DenseSearchParams;
 use crate::AppState;
 
 pub const RECALL_ROUTE_TIMEOUT_SECONDS: f64 = 5.0;
@@ -763,14 +764,6 @@ fn parse_recall_query_params(
 // Catalog & Search RPC helpers
 // ---------------------------------------------------------------------------
 
-fn parse_search_error_code(err: &str) -> (&str, Option<String>) {
-    if let Some((code, msg)) = err.split_once(": ") {
-        (code.trim(), Some(msg.trim().to_string()))
-    } else {
-        ("searchd_unavailable", Some(err.to_string()))
-    }
-}
-
 fn parse_projector_coverage(val: &Value) -> Result<ProjectorCoverage, &'static str> {
     let lag_count = val
         .get("lag_count")
@@ -839,13 +832,8 @@ async fn require_embedding_projection_coverage(
     projector: &str,
     timeout: Duration,
 ) -> Result<ProjectorCoverage, LaneError> {
-    let raw = tokio::time::timeout(
-        timeout,
-        state
-            .catalog
-            .call("projector.coverage.read.v2", json!({ "projector": projector })),
-    )
-    .await
+    let raw = tokio::time::timeout(timeout, state.catalog.read_projector_coverage(projector))
+        .await
     .map_err(|_| LaneError {
         status_code: StatusCode::SERVICE_UNAVAILABLE,
         code: "coverage_status_unavailable".to_string(),
@@ -886,15 +874,10 @@ async fn read_projection_coverage_best_effort(
     projector: &str,
     timeout: Duration,
 ) -> Option<ProjectorCoverage> {
-    let raw = tokio::time::timeout(
-        timeout,
-        state
-            .catalog
-            .call("projector.coverage.read.v2", json!({ "projector": projector })),
-    )
-    .await
-    .ok()?
-    .ok()?;
+    let raw = tokio::time::timeout(timeout, state.catalog.read_projector_coverage(projector))
+        .await
+        .ok()?
+        .ok()?;
     parse_projector_coverage(&raw).ok()
 }
 
@@ -1012,15 +995,12 @@ async fn run_lexical_lane(
             reason: Some("deadline_exceeded".to_string()),
             retry_after: Some("5"),
         })?
-        .map_err(|err| {
-            let (code, _) = parse_search_error_code(&err);
-            LaneError {
-                status_code: StatusCode::SERVICE_UNAVAILABLE,
-                code: "search_unavailable".to_string(),
-                message: "The derived search index is unavailable.".to_string(),
-                reason: Some(code.to_string()),
-                retry_after: Some("5"),
-            }
+        .map_err(|err| LaneError {
+            status_code: StatusCode::SERVICE_UNAVAILABLE,
+            code: "search_unavailable".to_string(),
+            message: "The derived search index is unavailable.".to_string(),
+            reason: Some(err.code().to_string()),
+            retry_after: Some("5"),
         })?;
 
     let cut_short = if result.get("walk_stop").and_then(Value::as_str) == Some("deadline") {
@@ -1213,53 +1193,47 @@ async fn run_dense_lane(
             });
         };
 
-        let mut vec_bytes = Vec::with_capacity(query_vec.len() * 4);
-        for &v in query_vec {
-            vec_bytes.extend_from_slice(&v.to_le_bytes());
-        }
-        let query_embedding_b64 = B64.encode(vec_bytes);
-
-        let mut exclude_envs: Vec<&str> = Vec::new();
+        let mut exclude_envs: Vec<String> = Vec::new();
         if !params.include_test {
-            exclude_envs.push("test");
-            exclude_envs.push("e2e");
+            exclude_envs.push("test".to_string());
+            exclude_envs.push("e2e".to_string());
         }
         if !params.include_automation {
-            exclude_envs.push("automation");
+            exclude_envs.push("automation".to_string());
         }
         let since_iso = params
             .since_days
             .map(|d| (Utc::now() - chrono::Duration::days(d)).to_rfc3339());
-
-        let dense_rpc_params = json!({
-            "model": embedder.model_name(),
-            "owner_id": owner_id.to_string(),
-            "dims": embedder.dims(),
-            "query_embedding": query_embedding_b64,
-            "limit": (max_results.saturating_mul(3)).clamp(1, 200),
-            "project": params.project,
-            "provider": params.provider,
-            "environment": Value::Null,
-            "device_id": Value::Null,
-            "exclude_environments": if exclude_envs.is_empty() { Value::Null } else { json!(exclude_envs) },
-            "since_iso": since_iso,
-            "include_origin_hidden": params.include_automation,
-            "include_test": params.include_test,
-        });
+        let owner_id_str = owner_id.to_string();
 
         let dense_payload = state
             .search
-            .call("search.embedding.query.v2", dense_rpc_params)
+            .dense_search_direct(DenseSearchParams {
+                model: embedder.model_name(),
+                dims: embedder.dims(),
+                query_vec,
+                owner_id: &owner_id_str,
+                device_id: None,
+                project: params.project.as_deref(),
+                provider: params.provider.as_deref(),
+                environment: None,
+                exclude_environments: if exclude_envs.is_empty() {
+                    None
+                } else {
+                    Some(exclude_envs.as_slice())
+                },
+                since_iso: since_iso.as_deref(),
+                include_origin_hidden: params.include_automation,
+                include_test: params.include_test,
+                limit: (max_results.saturating_mul(3)).clamp(1, 200),
+            })
             .await
-            .map_err(|err| {
-                let (code, _) = parse_search_error_code(&err);
-                LaneError {
-                    status_code: StatusCode::SERVICE_UNAVAILABLE,
-                    code: code.to_string(),
-                    message: "The resident dense index is unavailable.".to_string(),
-                    reason: None,
-                    retry_after: None,
-                }
+            .map_err(|err| LaneError {
+                status_code: StatusCode::SERVICE_UNAVAILABLE,
+                code: err.code().to_string(),
+                message: "The resident dense index is unavailable.".to_string(),
+                reason: None,
+                retry_after: None,
             })?;
 
         let cov_val = dense_payload.get("coverage").ok_or_else(|| LaneError {
@@ -1446,45 +1420,16 @@ async fn run_dense_lane(
 }
 
 // ---------------------------------------------------------------------------
-// Anchor hydration
+// Anchor hydration (single-batch in-process reader pass)
 // ---------------------------------------------------------------------------
 
-async fn hydrate_recall_match(
-    state: &AppState,
-    owner_id: i64,
+fn apply_hydrated_context(
     m: &mut RecallMatch,
-    timeout: Duration,
+    raw: Result<Value, crate::search_backend::SearchBackendError>,
 ) {
-    let Some(ref gen_id) = m.generation_id else {
-        m.evidence_status = "unavailable".to_string();
-        m.evidence_reason = Some("search_hit_missing_locator".to_string());
-        return;
-    };
-    if m.match_event_id.is_none() && m.start_order_time_us.is_none() {
-        m.evidence_status = "unavailable".to_string();
-        m.evidence_reason = Some("search_hit_missing_locator".to_string());
-        return;
-    }
-
-    let mut rpc_params = json!({
-        "owner_id": owner_id.to_string(),
-        "session_id": m.session_id,
-        "generation_id": gen_id,
-        "before_turns": 0,
-        "after_turns": 0,
-        "max_content_bytes": RECALL_SEARCH_SNIPPET_BYTES,
-    });
-    if let Some(ev_id) = m.match_event_id {
-        rpc_params["search_event_id"] = json!(ev_id);
-    } else if let Some(us) = m.start_order_time_us {
-        rpc_params["start_order_time_us"] = json!(us);
-    }
-
-    let raw = match tokio::time::timeout(timeout, state.search.call("search.context.v2", rpc_params))
-        .await
-    {
-        Ok(Ok(v)) => v,
-        _ => {
+    let raw = match raw {
+        Ok(v) => v,
+        Err(_) => {
             m.evidence_status = "partial".to_string();
             m.evidence_reason = Some("search_evidence_unavailable".to_string());
             return;
@@ -1560,6 +1505,55 @@ async fn hydrate_recall_match(
     if m.evidence.as_deref().is_some_and(|s| !s.is_empty()) {
         m.evidence_status = "not_requested".to_string();
         m.evidence_reason = None;
+    }
+}
+
+async fn hydrate_recall_matches_batch(
+    state: &AppState,
+    owner_id: i64,
+    matches: &mut [RecallMatch],
+    timeout: Duration,
+) {
+    let owner_str = owner_id.to_string();
+    let mut batch_indices: Vec<usize> = Vec::with_capacity(matches.len());
+    let mut batch_items: Vec<RecallContextBatchItem> = Vec::with_capacity(matches.len());
+
+    for (idx, m) in matches.iter_mut().enumerate() {
+        let Some(ref gen_id) = m.generation_id else {
+            m.evidence_status = "unavailable".to_string();
+            m.evidence_reason = Some("search_hit_missing_locator".to_string());
+            continue;
+        };
+        if m.match_event_id.is_none() && m.start_order_time_us.is_none() {
+            m.evidence_status = "unavailable".to_string();
+            m.evidence_reason = Some("search_hit_missing_locator".to_string());
+            continue;
+        }
+        let (search_event_id, start_order_time_us) = if let Some(ev_id) = m.match_event_id {
+            (Some(ev_id), None)
+        } else {
+            (None, m.start_order_time_us)
+        };
+        batch_indices.push(idx);
+        batch_items.push(RecallContextBatchItem {
+            owner_id: owner_str.clone(),
+            session_id: m.session_id.clone(),
+            generation_id: gen_id.clone(),
+            search_event_id,
+            start_order_time_us,
+            before_turns: 0,
+            after_turns: 0,
+            max_content_bytes: RECALL_SEARCH_SNIPPET_BYTES,
+        });
+    }
+
+    if batch_items.is_empty() {
+        return;
+    }
+
+    let results = state.search.recall_context_batch(batch_items, timeout).await;
+    for (idx, res) in batch_indices.into_iter().zip(results) {
+        apply_hydrated_context(&mut matches[idx], res);
     }
 }
 
@@ -1734,15 +1728,10 @@ async fn execute_recall_for_owner(
         }
     }
 
-    // Hydrate after fusion so every surviving card carries bounded anchor evidence.
+    // Hydrate after fusion in a single batch so every surviving card carries bounded anchor evidence.
     let hydrate_started = Instant::now();
     let hydrate_timeout = remaining_budget(handler_started);
-    join_all(
-        matches
-            .iter_mut()
-            .map(|m| hydrate_recall_match(state, owner_id, m, hydrate_timeout)),
-    )
-    .await;
+    hydrate_recall_matches_batch(state, owner_id, &mut matches, hydrate_timeout).await;
     let hydrate_ms = hydrate_started.elapsed().as_secs_f64() * 1000.0;
 
     finalize_recall_evidence(&mut matches);
@@ -1930,7 +1919,7 @@ mod tests {
         for &x in v {
             bytes.extend_from_slice(&x.to_le_bytes());
         }
-        B64.encode(bytes)
+        base64::engine::general_purpose::STANDARD.encode(bytes)
     }
 
     fn sample_match(sid: &str, score: f64, event_id: Option<i64>, start_us: Option<i64>) -> RecallMatch {
@@ -2287,6 +2276,10 @@ mod tests {
             public_origin_configured: false,
             projectors: crate::projectors::ProjectorsConfig::default(),
             utility: crate::routes_utility::UtilityConfig::default(),
+            auth_runtime: crate::routes_auth::AuthRuntimeConfig::default(),
+            frontend: crate::routes_frontend::FrontendConfig::default(),
+            storage: crate::routes_storage::StorageConfig::default(),
+            client_ws_hub: crate::routes_streams::ClientWsHubConfig::default(),
         }
     }
 

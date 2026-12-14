@@ -306,7 +306,7 @@ pub async fn search_coverage_handler(State(state): State<AppState>, req: Request
         Ok(val) => (StatusCode::OK, Json(val)).into_response(),
         Err(err) => (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"detail": {"code": "search_unavailable", "message": err}})),
+            Json(json!({"detail": {"code": "search_unavailable", "message": err.to_string()}})),
         )
             .into_response(),
     }
@@ -368,6 +368,10 @@ mod tests {
                 public_origin_configured,
                 projectors: crate::projectors::ProjectorsConfig::default(),
                 utility: crate::routes_utility::UtilityConfig::default(),
+                auth_runtime: crate::routes_auth::AuthRuntimeConfig::default(),
+                frontend: crate::routes_frontend::FrontendConfig::default(),
+                storage: crate::routes_storage::StorageConfig::default(),
+                client_ws_hub: crate::routes_streams::ClientWsHubConfig::default(),
             },
         )
         .unwrap();

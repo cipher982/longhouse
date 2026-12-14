@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
+use crate::env_config::env_parse_or;
 use crate::AppState;
 
 const DEVICE_TOKEN_CACHE_TTL: Duration = Duration::from_secs(10);
@@ -35,14 +36,7 @@ pub struct TokenRateLimiter {
 
 impl Default for TokenRateLimiter {
     fn default() -> Self {
-        let max_requests = std::env::var("AGENTS_RATE_LIMIT_MAX_REQUESTS")
-            .ok()
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .unwrap_or(600);
-        Self {
-            max_requests,
-            buckets: Arc::new(RwLock::new(HashMap::new())),
-        }
+        Self::with_max_requests(env_parse_or("AGENTS_RATE_LIMIT_MAX_REQUESTS", 600))
     }
 }
 
@@ -132,27 +126,9 @@ impl DeviceTokenCache {
     }
 }
 
-fn env_is_false(name: &str) -> bool {
-    std::env::var(name).ok().is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "0" | "false" | "no" | "off"
-        )
-    })
-}
-
-fn env_is_true(name: &str) -> bool {
-    std::env::var(name).ok().is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
-}
-
 /// Mirrors Python `require_single_tenant()` (501 in multi-tenant mode).
-pub fn require_single_tenant() -> Result<(), (StatusCode, Value)> {
-    if !env_is_true("TESTING") && env_is_false("SINGLE_TENANT") {
+pub fn require_single_tenant(single_tenant: bool, testing: bool) -> Result<(), (StatusCode, Value)> {
+    if !testing && !single_tenant {
         return Err((
             StatusCode::NOT_IMPLEMENTED,
             json!({"detail": "Multi-tenant agents API is not implemented"}),
@@ -241,7 +217,11 @@ pub async fn verify_agents_caller(
     headers: &HeaderMap,
     state: &AppState,
 ) -> Result<AgentPrincipal, AgentAuthError> {
-    require_single_tenant().map_err(|(c, b)| AgentAuthError::Http(c, b))?;
+    require_single_tenant(
+        state.auth_runtime.config.single_tenant,
+        state.auth_runtime.config.testing,
+    )
+    .map_err(|(c, b)| AgentAuthError::Http(c, b))?;
     if let Some(raw_token) = extract_agents_token(headers) {
         if raw_token.starts_with("zst_") || raw_token.starts_with("zms_") {
             return Err(AgentAuthError::Http(

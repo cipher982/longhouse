@@ -1,0 +1,1295 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::Router;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use chrono::{Duration as ChronoDuration, Utc};
+use ring::hmac;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use crate::AppState;
+
+use super::config::*;
+use super::*;
+use axum::body::to_bytes;
+use axum::http::{Method, Request};
+use tower::ServiceExt;
+
+use crate::auth::AuthConfig;
+use crate::context::{CatalogConfig, HostContext, SearchConfig, TenantConfig, TenantContext};
+
+fn test_secret(parts: &[&str]) -> String {
+    parts.join("-")
+}
+
+fn make_temp_dir(prefix: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "longhouse-utility-{prefix}-{}",
+        Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+struct TestTenant {
+    _ctx: TenantContext,
+    state: AppState,
+    router: Router,
+    jwt_secret: String,
+    root: PathBuf,
+}
+
+impl Drop for TestTenant {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn sign_session_jwt(secret: &str, owner_id: i64, auth_time: Option<i64>) -> String {
+    let now = Utc::now().timestamp();
+    let header_b64 = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
+    let mut payload = json!({
+        "sub": owner_id.to_string(),
+        "typ": "session",
+        "exp": now + 600,
+    });
+    if let Some(at) = auth_time {
+        payload["auth_time"] = json!(at);
+    }
+    let payload_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap());
+    let signing_input = format!("{header_b64}.{payload_b64}");
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
+    let tag = hmac::sign(&key, signing_input.as_bytes());
+    let sig_b64 = URL_SAFE_NO_PAD.encode(tag.as_ref());
+    format!("{signing_input}.{sig_b64}")
+}
+
+fn open_test_tenant(
+    name: &str,
+    auth_disabled: bool,
+    mut utility_cfg: UtilityConfig,
+    internal_secret: Option<String>,
+    enable_e2e_reset: bool,
+) -> TestTenant {
+    let root = make_temp_dir(name);
+    let db_path = root.join("live.db");
+    let search_db_path = root.join("search.db");
+    let objects_root = root.join("objects-v2");
+    let data_dir = root.join("data");
+    fs::create_dir_all(&objects_root).unwrap();
+    fs::create_dir_all(&data_dir).unwrap();
+
+    let host = Arc::new(HostContext::from_env().unwrap());
+    let jwt_secret = test_secret(&["jwt", name, "0123456789abcdef"]);
+    let mut tenant_cfg = TenantConfig::from_cli_and_env(
+        Some(db_path),
+        None,
+        None,
+        Some(search_db_path),
+        None,
+        Some(objects_root),
+        Some(format!("boot-{name}")),
+        AuthConfig {
+            auth_disabled,
+            jwt_secret: Some(jwt_secret.clone()),
+            default_owner_id: 1,
+            control_plane_auth: false,
+        },
+    )
+    .unwrap();
+    tenant_cfg.tenant_id = name.to_string();
+    tenant_cfg.data_dir = data_dir;
+    tenant_cfg.internal_api_secret = internal_secret;
+    tenant_cfg.public_origin_configured = false;
+    if let CatalogConfig::InProcess {
+        ref mut e2e_reset_enabled,
+        ..
+    } = tenant_cfg.catalog
+    {
+        *e2e_reset_enabled = enable_e2e_reset;
+    }
+    if let SearchConfig::InProcess {
+        ref mut e2e_reset_enabled,
+        ..
+    } = tenant_cfg.search
+    {
+        *e2e_reset_enabled = enable_e2e_reset;
+    }
+    utility_cfg.e2e_reset_enabled = enable_e2e_reset;
+
+    let ctx = TenantContext::open(host, tenant_cfg).unwrap();
+    let mut state = ctx.app_state();
+    state.utility = Arc::new(UtilityRuntimeState::new(utility_cfg));
+    let router = router().with_state(state.clone());
+    TestTenant {
+        _ctx: ctx,
+        state,
+        router,
+        jwt_secret,
+        root,
+    }
+}
+
+async fn send_req(router: &Router, req: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let resp = router.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = to_bytes(resp.into_body(), 16 * 1024 * 1024)
+        .await
+        .unwrap()
+        .to_vec();
+    (status, headers, bytes)
+}
+
+async fn seed_owner(state: &AppState, email: &str, role: &str) -> i64 {
+    let res = state
+        .catalog
+        .call(
+            "auth.user.resolve_local.v2",
+            json!({
+                "email": email,
+                "provider": "local",
+                "provider_user_id": "local-user-1",
+                "role": role,
+                "adopt_existing": true,
+                "require_email_match": false,
+                "promote_role": true,
+                "max_users": Value::Null,
+            }),
+        )
+        .await
+        .unwrap();
+    res["user"]["id"].as_i64().unwrap()
+}
+
+/// Minimal pure-Rust PKZIP reader for test verification of StoredZipWriter output.
+fn parse_stored_zip(zip: &[u8]) -> BTreeMap<String, Vec<u8>> {
+    assert!(zip.len() >= 22, "zip too short");
+    let eocd_pos = zip.len() - 22;
+    assert_eq!(&zip[eocd_pos..eocd_pos + 4], &0x0605_4b50u32.to_le_bytes());
+    let entry_count = u16::from_le_bytes([zip[eocd_pos + 10], zip[eocd_pos + 11]]) as usize;
+    let cd_offset = u32::from_le_bytes([
+        zip[eocd_pos + 16],
+        zip[eocd_pos + 17],
+        zip[eocd_pos + 18],
+        zip[eocd_pos + 19],
+    ]) as usize;
+
+    let mut files = BTreeMap::new();
+    let mut pos = cd_offset;
+    for _ in 0..entry_count {
+        assert_eq!(&zip[pos..pos + 4], &0x0201_4b50u32.to_le_bytes());
+        let crc =
+            u32::from_le_bytes([zip[pos + 16], zip[pos + 17], zip[pos + 18], zip[pos + 19]]);
+        let size =
+            u32::from_le_bytes([zip[pos + 24], zip[pos + 25], zip[pos + 26], zip[pos + 27]])
+                as usize;
+        let name_len = u16::from_le_bytes([zip[pos + 28], zip[pos + 29]]) as usize;
+        let local_off =
+            u32::from_le_bytes([zip[pos + 42], zip[pos + 43], zip[pos + 44], zip[pos + 45]])
+                as usize;
+        let name = String::from_utf8(zip[pos + 46..pos + 46 + name_len].to_vec()).unwrap();
+        pos += 46 + name_len;
+
+        // Verify local file header matches central directory
+        assert_eq!(
+            &zip[local_off..local_off + 4],
+            &0x0403_4b50u32.to_le_bytes()
+        );
+        let local_name_len =
+            u16::from_le_bytes([zip[local_off + 26], zip[local_off + 27]]) as usize;
+        let data_start = local_off + 30 + local_name_len;
+        let data = zip[data_start..data_start + size].to_vec();
+        assert_eq!(crc32_ieee(&data), crc, "CRC32 mismatch for {name}");
+        files.insert(name, data);
+    }
+    files
+}
+
+#[test]
+fn stored_zip_writer_produces_valid_pkzip_with_exact_crc32_and_contents() {
+    // IEEE CRC-32 standard check vector: "123456789" -> 0xCBF43926
+    assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
+
+    let mut writer = StoredZipWriter::new(Utc::now());
+    writer.add_file("README.txt", b"hello longhouse\n").unwrap();
+    writer
+        .add_file("sessions/abc/manifest.json", br#"{"ok":true}"#)
+        .unwrap();
+    let archive = writer.finish().unwrap();
+
+    let entries = parse_stored_zip(&archive);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries["README.txt"], b"hello longhouse\n");
+    assert_eq!(entries["sessions/abc/manifest.json"], br#"{"ok":true}"#);
+}
+
+#[tokio::test]
+async fn gdpr_export_lifecycle_download_delete_and_session_deletion_contract() {
+    let tenant = open_test_tenant("gdpr", true, UtilityConfig::default(), None, false);
+    let _owner_id = seed_owner(&tenant.state, "owner@test.local", "ADMIN").await;
+
+    // 1. Start export -> 202 Accepted
+    let (st, _, body) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/user-data/exports")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    let created: Value = serde_json::from_slice(&body).unwrap();
+    let export_id = created["export_id"].as_str().unwrap().to_string();
+
+    // 2. Poll until ready
+    let mut ready = false;
+    for _ in 0..50 {
+        let (st_g, _, b_g) = send_req(
+            &tenant.router,
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/api/user-data/exports/{export_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st_g, StatusCode::OK);
+        let v: Value = serde_json::from_slice(&b_g).unwrap();
+        if v["state"] == "ready" {
+            assert!(v["download_url"].as_str().unwrap().ends_with("/download"));
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(ready, "export job did not finish in time");
+
+    // 3. Download ZIP and verify PKZIP integrity
+    let (st_dl, hdrs_dl, zip_bytes) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!("/api/user-data/exports/{export_id}/download"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_dl, StatusCode::OK);
+    assert_eq!(
+        hdrs_dl.get(header::CONTENT_TYPE).unwrap(),
+        "application/zip"
+    );
+    let parsed = parse_stored_zip(&zip_bytes);
+    assert!(parsed.contains_key("README.txt"));
+    assert!(parsed.contains_key("manifest.json"));
+
+    // 4. List exports
+    let (st_ls, _, b_ls) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/user-data/exports")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_ls, StatusCode::OK);
+    let list: Value = serde_json::from_slice(&b_ls).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    // 5. Delete export -> 204
+    let (st_del, _, _) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::DELETE)
+            .uri(format!("/api/user-data/exports/{export_id}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_del, StatusCode::NO_CONTENT);
+
+    // 6. Session deletion of nonexistent session -> 404 (no oracle)
+    let missing_sid = Uuid::new_v4().hyphenated().to_string();
+    let (st_miss, _, _) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::DELETE)
+            .uri(format!("/api/user-data/sessions/{missing_sid}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_miss, StatusCode::NOT_FOUND);
+
+    // 7. Seed a session and verify deletion contract (`complete`, `partial`, `tiers`)
+    let sid = Uuid::new_v4().hyphenated().to_string();
+    let now_str = Utc::now().to_rfc3339();
+    let _ = tenant
+        .state
+        .catalog
+        .call(
+            "session.launch.local.create.v2",
+            json!({
+                "launch": {
+                    "owner_id": 1,
+                    "git_repo": Value::Null,
+                    "git_branch": Value::Null,
+                    "started_at": now_str,
+                    "expires_at": (Utc::now() + ChronoDuration::minutes(5)).to_rfc3339(),
+                    "plan": {
+                        "session_id": sid,
+                        "provider": "codex",
+                        "provider_session_id": Uuid::new_v4().hyphenated().to_string(),
+                        "device_id": "dev-gdpr",
+                        "cwd": "/tmp",
+                        "project": "gdpr",
+                        "display_name": "GDPR test",
+                        "managed_session_name": "gdpr-1",
+                        "permission_mode": "bypass",
+                        "launch_actor": "human_shell",
+                        "launch_surface": "terminal",
+                        "environment": "dev",
+                        "origin_kind": "helm",
+                        "hidden_from_default_timeline": 0,
+                        "managed_transport": "codex_app_server",
+                        "attach_command": "",
+                        "provider_config": {},
+                    }
+                }
+            }),
+        )
+        .await
+        .unwrap();
+
+    let (st_ds, _, b_ds) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::DELETE)
+            .uri(format!("/api/user-data/sessions/{sid}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_ds, StatusCode::OK);
+    let del_resp: Value = serde_json::from_slice(&b_ds).unwrap();
+    assert_eq!(del_resp["session_id"], sid);
+    assert!(del_resp["complete"].is_boolean());
+    assert!(del_resp["partial"].is_array());
+    assert_eq!(del_resp["tiers"].as_array().unwrap().len(), 7);
+    assert_eq!(del_resp["tiers"][6]["name"], "backups");
+    assert_eq!(del_resp["tiers"][6]["state"], "ages_out");
+}
+
+#[tokio::test]
+async fn bug_reports_create_manifest_file_fetch_and_path_traversal_refusal() {
+    let tenant = open_test_tenant("reports", true, UtilityConfig::default(), None, false);
+    let _owner_id = seed_owner(&tenant.state, "owner@test.local", "ADMIN").await;
+
+    let boundary = "----LonghouseReportTestBoundary";
+    let mut mp = Vec::new();
+    mp.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"description\"\r\n\r\nPhone button broke\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"context_json\"\r\n\r\n{{\"screen\":\"timeline\"}}\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"shot.png\"\r\nContent-Type: image/png\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    mp.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3]);
+    mp.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let (st, _, body) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/reports")
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from(mp))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "body={}",
+        String::from_utf8_lossy(&body)
+    );
+    let created: Value = serde_json::from_slice(&body).unwrap();
+    let report_id = created["report_id"].as_str().unwrap().to_string();
+    assert_eq!(created["files"].as_array().unwrap().len(), 3);
+
+    // Fetch manifest
+    let (st_m, _, b_m) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!("/api/agents/reports/{report_id}/manifest"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_m, StatusCode::OK);
+    let manifest: Value = serde_json::from_slice(&b_m).unwrap();
+    assert_eq!(manifest["report_id"], report_id);
+
+    // Fetch valid image file
+    let (st_f, hdrs_f, b_f) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!("/api/agents/reports/{report_id}/files/image-0.png"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_f, StatusCode::OK);
+    assert_eq!(hdrs_f.get(header::CONTENT_TYPE).unwrap(), "image/png");
+    assert_eq!(&b_f[..4], &[0x89, b'P', b'N', b'G']);
+
+    // Refuse path traversal (`..` / encoded slash)
+    for bad in ["..%2Fmanifest.json", "..", ".hidden", "sub%2Ffile.png"] {
+        let (st_bad, _, _) = send_req(
+            &tenant.router,
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/api/agents/reports/{report_id}/files/{bad}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st_bad, StatusCode::NOT_FOUND, "bad path {bad} must 404");
+    }
+}
+
+#[tokio::test]
+async fn telemetry_ingestion_ring_buffers_canary_selfcheck_and_latency_summary() {
+    let canary_tok = test_secret(&["canary", "tok", "98765"]);
+    let mut cfg = UtilityConfig::default();
+    cfg.canary_token = Some(canary_tok.clone());
+    cfg.funnel_facts_enabled = true;
+    cfg.funnel_usage_enabled = true;
+
+    let tenant = open_test_tenant("telemetry", false, cfg, None, false);
+    let owner_id = seed_owner(&tenant.state, "owner@test.local", "ADMIN").await;
+    let admin_jwt =
+        sign_session_jwt(&tenant.jwt_secret, owner_id, Some(Utc::now().timestamp()));
+
+    let now_ms = Utc::now().timestamp_millis();
+    // 1. Client render beacon (public, no auth)
+    let (st_r, _, b_r) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/telemetry/client-render")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "event_id": "evt-1",
+                    "surface": "web",
+                    "managed": true,
+                    "emitted_at_ms": now_ms - 120,
+                    "rendered_at_ms": now_ms,
+                    "clock_skew_ms": 0,
+                    "server_fanout_at_ms": now_ms - 80,
+                    "client_received_at_ms": now_ms - 20
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_r, StatusCode::OK);
+    let r_json: Value = serde_json::from_slice(&b_r).unwrap();
+    assert_eq!(r_json["accepted"], 1);
+
+    // 2. Latency summary (admin)
+    let (st_ls, _, b_ls) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/telemetry/latency-summary?window_s=900")
+            .header(header::AUTHORIZATION, format!("Bearer {admin_jwt}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_ls, StatusCode::OK);
+    let ls: Value = serde_json::from_slice(&b_ls).unwrap();
+    assert_eq!(ls["groups"][0]["count"], 1);
+    assert_eq!(ls["groups"][0]["p50_ms"], 120.0);
+
+    // 2b. Timeline paint, transcript latency (with X-Longhouse-Server-Ms), and client diagnostics
+    let (st_tp, _, _) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/telemetry/timeline-paint")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "surface": "web",
+                    "clock_skew_ms": 0,
+                    "samples": [{"view": "timeline", "arrival_to_paint_ms": 14.5}]
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_tp, StatusCode::OK);
+
+    let (st_tl, hdrs_tl, _) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/telemetry/transcript-latency")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "surface": "web",
+                    "samples": [{
+                        "trace": {"p": 1.0},
+                        "wake_to_rows_ms": 12.0,
+                        "commit_to_paint_ms": 4.0,
+                        "via": "wake"
+                    }]
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_tl, StatusCode::OK);
+    assert!(hdrs_tl.contains_key("x-longhouse-server-ms"));
+
+    let (st_cd, _, b_cd) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/telemetry/client-diagnostics")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "surface": "ios",
+                    "entries": [{"at_ms": now_ms, "stage": "connect", "detail": "ok"}]
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_cd, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b_cd).unwrap()["accepted"],
+        1
+    );
+
+    // 3. Web vitals
+    let (st_wv, _, b_wv) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/telemetry/web-vitals")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "page": "/timeline/abc",
+                    "vitals": [{"name": "LCP", "value": 850.0}, {"name": "CLS", "value": 0.02}]
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_wv, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b_wv).unwrap()["accepted"],
+        2
+    );
+
+    // 4. Usage beacon (browser authenticated)
+    let (st_u, _, _) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/telemetry/usage")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {admin_jwt}"))
+            .body(Body::from("\"timeline_visible\""))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_u, StatusCode::NO_CONTENT);
+
+    // 5. Canary observation (missing token -> 401; valid token -> 200)
+    let (st_c_unauth, _, _) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/telemetry/canary-observation")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"canary_seq": 10, "hop": "ingest", "surface": "producer", "latency_ms": 40})
+                    .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_c_unauth, StatusCode::UNAUTHORIZED);
+
+    for (hop, surface, lat) in [("ingest", "producer", 40), ("sse", "observer", 85)] {
+        let (st_c, _, _) = send_req(
+            &tenant.router,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/telemetry/canary-observation")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-canary-token", &canary_tok)
+                .body(Body::from(
+                    json!({"canary_seq": 10, "hop": hop, "surface": surface, "latency_ms": lat})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st_c, StatusCode::OK);
+    }
+
+    // 5b. Canary session lookup
+    let (st_cs, _, b_cs) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/telemetry/canary-session")
+            .header("x-canary-token", &canary_tok)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_cs, StatusCode::OK);
+    assert!(serde_json::from_slice::<Value>(&b_cs)
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .contains_key("session_id"));
+
+    // 6. Selfcheck
+    let (st_sc, _, b_sc) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/telemetry/selfcheck")
+            .header("x-canary-token", &canary_tok)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_sc, StatusCode::OK);
+    let sc: Value = serde_json::from_slice(&b_sc).unwrap();
+    assert_eq!(sc["ok"], true);
+    assert_eq!(sc["seq"]["gap"], 0);
+    assert_eq!(sc["metrics"]["sse_p95_ms"], 85.0);
+}
+
+#[tokio::test]
+async fn admin_reset_is_gated_and_super_admin_status_checks_allowlist() {
+    let mut cfg = UtilityConfig::default();
+    cfg.admin_emails = vec!["boss@test.local".to_string()];
+
+    // e2e_reset_enabled = false -> must refuse reset with 403
+    let tenant_prod = open_test_tenant("admin-prod", false, cfg.clone(), None, false);
+    let admin_id = seed_owner(&tenant_prod.state, "boss@test.local", "ADMIN").await;
+    let admin_jwt = sign_session_jwt(
+        &tenant_prod.jwt_secret,
+        admin_id,
+        Some(Utc::now().timestamp()),
+    );
+
+    // Unauthenticated -> 401
+    let (st_unauth, _, _) = send_req(
+        &tenant_prod.router,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/admin/reset-database")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_unauth, StatusCode::UNAUTHORIZED);
+
+    let (st_sa, _, b_sa) = send_req(
+        &tenant_prod.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/admin/super-admin-status")
+            .header(header::AUTHORIZATION, format!("Bearer {admin_jwt}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_sa, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b_sa).unwrap()["is_super_admin"],
+        true
+    );
+
+    let (st_refused, _, _) = send_req(
+        &tenant_prod.router,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/admin/reset-database")
+            .header(header::AUTHORIZATION, format!("Bearer {admin_jwt}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_refused, StatusCode::FORBIDDEN);
+
+    // e2e_reset_enabled = true -> allowed
+    let tenant_e2e = open_test_tenant("admin-e2e", false, cfg, None, true);
+    let e2e_admin_id = seed_owner(&tenant_e2e.state, "boss@test.local", "ADMIN").await;
+    let e2e_jwt = sign_session_jwt(
+        &tenant_e2e.jwt_secret,
+        e2e_admin_id,
+        Some(Utc::now().timestamp()),
+    );
+
+    // Configure test session runtime in test:e2e
+    let test_sid = Uuid::new_v4().hyphenated().to_string();
+    let (st_rt, _, b_rt) = send_req(
+        &tenant_e2e.router,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/admin/test/sessions/{test_sid}/runtime"))
+            .header(header::AUTHORIZATION, format!("Bearer {e2e_jwt}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"provider": "codex", "project": "e2e"}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        st_rt,
+        StatusCode::OK,
+        "body={}",
+        String::from_utf8_lossy(&b_rt)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b_rt).unwrap()["execution_home"],
+        "managed_local"
+    );
+
+    let (st_ok, _, b_ok) = send_req(
+        &tenant_e2e.router,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/admin/reset-database")
+            .header(header::AUTHORIZATION, format!("Bearer {e2e_jwt}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        st_ok,
+        StatusCode::OK,
+        "body={}",
+        String::from_utf8_lossy(&b_ok)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b_ok).unwrap()["operation"],
+        "clear_data"
+    );
+}
+
+#[tokio::test]
+async fn internal_endpoints_require_secret_and_mint_valid_zms_token() {
+    let secret = test_secret(&["internal", "api", "secret", "42"]);
+    let mut cfg = UtilityConfig::default();
+    cfg.funnel_facts_enabled = true;
+    cfg.instance_id = Some("tenant-x".to_string());
+    let tenant = open_test_tenant("internal", true, cfg, Some(secret.clone()), false);
+    let _ = seed_owner(&tenant.state, "owner@test.local", "ADMIN").await;
+
+    // Missing header -> 401
+    let (st_no, _, _) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/internal/funnel")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_no, StatusCode::UNAUTHORIZED);
+
+    // Valid secret -> funnel document
+    let (st_f, _, b_f) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/internal/funnel")
+            .header("x-internal-token", &secret)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_f, StatusCode::OK);
+    let funnel: Value = serde_json::from_slice(&b_f).unwrap();
+    assert_eq!(funnel["schema"], FUNNEL_SCHEMA);
+
+    // Mint machine summary token -> zms_...
+    let (st_t, _, b_t) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/internal/machine-summary-token?days=30")
+            .header("x-internal-token", &secret)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_t, StatusCode::OK);
+    let minted: Value = serde_json::from_slice(&b_t).unwrap();
+    assert!(minted["token"].as_str().unwrap().starts_with("zms_"));
+    assert_eq!(minted["scope"], MACHINE_SUMMARY_SCOPE);
+}
+
+#[tokio::test]
+async fn metrics_endpoint_enforces_access_gate_and_returns_prometheus_text() {
+    let metrics_tok = test_secret(&["metrics", "scrape", "tok"]);
+    let mut cfg = UtilityConfig::default();
+    cfg.metrics_token = Some(metrics_tok.clone());
+    let tenant = open_test_tenant("metrics", true, cfg, None, false);
+
+    // No peer info & no token -> 404 (hide existence)
+    let (st_deny, _, _) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_deny, StatusCode::NOT_FOUND);
+
+    // Direct loopback without forwarding headers -> 200
+    let mut loop_req = Request::builder()
+        .method(Method::GET)
+        .uri("/metrics")
+        .header(header::HOST, "127.0.0.1:8088")
+        .body(Body::empty())
+        .unwrap();
+    loop_req
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(SocketAddr::from((
+            [127, 0, 0, 1],
+            54321,
+        ))));
+    let (st_loop, hdrs, body) = send_req(&tenant.router, loop_req).await;
+    assert_eq!(st_loop, StatusCode::OK);
+    assert!(hdrs
+        .get(header::CONTENT_TYPE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("text/plain"));
+    let text = String::from_utf8(body).unwrap();
+    assert!(text.contains("build_identity_info{"));
+    assert!(text.contains("telemetry_health{component=\"metrics_export\"} 1"));
+    assert!(text.contains("longhouse_runtime_requests_total{lane=\"rust\"}"));
+
+    // Bearer metrics token works even without loopback peer
+    let (st_tok, _, _) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/metrics")
+            .header(header::AUTHORIZATION, format!("Bearer {metrics_tok}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_tok, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn models_system_providers_and_speed_endpoints_match_contracts() {
+    let mut cfg = UtilityConfig::default();
+    cfg.app_mode = "dev".to_string();
+    cfg.llm_available = true;
+    let tenant = open_test_tenant("misc", true, cfg, None, false);
+    let _ = seed_owner(&tenant.state, "owner@test.local", "ADMIN").await;
+
+    // GET /api/models/
+    let (st_m, _, b_m) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/models/")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_m, StatusCode::OK);
+    let models: Value = serde_json::from_slice(&b_m).unwrap();
+    assert!(!models.as_array().unwrap().is_empty());
+
+    // GET /api/system/info
+    let (st_i, _, b_i) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/system/info")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_i, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&b_i).unwrap();
+    assert_eq!(info["app_mode"], "dev");
+    assert_eq!(info["auth_disabled"], true);
+
+    // GET /api/system/capabilities
+    let (st_c, _, b_c) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/system/capabilities")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_c, StatusCode::OK);
+    let caps: Value = serde_json::from_slice(&b_c).unwrap();
+    assert_eq!(caps["llm_available"], true);
+    assert!(caps["embeddings_available"].is_boolean());
+
+    // GET /api/agents/providers/action-coverage
+    let (st_p, _, b_p) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/agents/providers/action-coverage?provider=codex")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_p, StatusCode::OK);
+    let cov: Value = serde_json::from_slice(&b_p).unwrap();
+    assert_eq!(cov["schema_version"], 1);
+    assert_eq!(
+        cov["providers"]["codex"]["actions"]["structured_question"]["state"],
+        "supported"
+    );
+    assert_eq!(
+        cov["providers"]["codex"]["actions"]["background_task_status"]["state"],
+        "absent"
+    );
+
+    // GET /api/speed
+    let (st_sp, _, b_sp) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/speed?window=1h")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_sp, StatusCode::OK);
+    let speed: Value = serde_json::from_slice(&b_sp).unwrap();
+    assert_eq!(speed["window"], "1h");
+    assert_eq!(speed["window_seconds"], 3600);
+    assert!(speed["web_vitals"].is_array());
+    assert!(speed["catalog_writer"].is_object());
+}
+
+#[tokio::test]
+async fn two_tenant_isolation_telemetry_ops_and_exports_never_leak() {
+    let tenant_a = open_test_tenant("iso-a", false, UtilityConfig::default(), None, false);
+    let tenant_b = open_test_tenant("iso-b", false, UtilityConfig::default(), None, false);
+    let id_a = seed_owner(&tenant_a.state, "a@test.local", "ADMIN").await;
+    let id_b = seed_owner(&tenant_b.state, "b@test.local", "ADMIN").await;
+    let now = Utc::now().timestamp();
+    let jwt_a = sign_session_jwt(&tenant_a.jwt_secret, id_a, Some(now));
+    let jwt_b = sign_session_jwt(&tenant_b.jwt_secret, id_b, Some(now));
+
+    // Post frontend error beacon + render beacon + export ONLY into tenant A
+    let _ = send_req(
+        &tenant_a.router,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/ops/beacon")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"msg": "tenant-a-only-error"}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    let now_ms = Utc::now().timestamp_millis();
+    let _ = send_req(
+        &tenant_a.router,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/telemetry/client-render")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "event_id": "only-in-a",
+                    "surface": "web",
+                    "managed": false,
+                    "emitted_at_ms": now_ms - 50,
+                    "rendered_at_ms": now_ms,
+                    "server_fanout_at_ms": now_ms - 40,
+                    "client_received_at_ms": now_ms - 10
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    let (st_exp_a, _, _) = send_req(
+        &tenant_a.router,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/user-data/exports")
+            .header(header::AUTHORIZATION, format!("Bearer {jwt_a}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_exp_a, StatusCode::ACCEPTED);
+
+    // Tenant A sees its error, render beacon, and export
+    let (st_ea, _, err_a) = send_req(
+        &tenant_a.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/ops/errors")
+            .header(header::AUTHORIZATION, format!("Bearer {jwt_a}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_ea, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&err_a)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Tenant B sees ZERO errors, ZERO render beacons, ZERO exports
+    let (st_eb, _, err_b) = send_req(
+        &tenant_b.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/ops/errors")
+            .header(header::AUTHORIZATION, format!("Bearer {jwt_b}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_eb, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&err_b)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    let (st_rb, _, ren_b) = send_req(
+        &tenant_b.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/telemetry/client-render/recent")
+            .header(header::AUTHORIZATION, format!("Bearer {jwt_b}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_rb, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&ren_b).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    let (st_exb, _, exp_b) = send_req(
+        &tenant_b.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/user-data/exports")
+            .header(header::AUTHORIZATION, format!("Bearer {jwt_b}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_exb, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&exp_b)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn observability_account_delete_guards_and_system_admin_routes_work() {
+    let tenant = open_test_tenant("obs-sys", false, UtilityConfig::default(), None, false);
+    let admin_id = seed_owner(&tenant.state, "admin@test.local", "ADMIN").await;
+    let now = Utc::now().timestamp();
+    let fresh_jwt = sign_session_jwt(&tenant.jwt_secret, admin_id, Some(now));
+    let stale_jwt = sign_session_jwt(&tenant.jwt_secret, admin_id, Some(now - 3600));
+
+    // 1. Account deletion requires recent login & exact email confirmation
+    let (st_stale, _, _) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::DELETE)
+            .uri("/api/user-data/account")
+            .header(header::AUTHORIZATION, format!("Bearer {stale_jwt}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"confirm": true, "confirmation": "admin@test.local"}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_stale, StatusCode::FORBIDDEN);
+
+    let (st_wrong_email, _, _) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::DELETE)
+            .uri("/api/user-data/account")
+            .header(header::AUTHORIZATION, format!("Bearer {fresh_jwt}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"confirm": true, "confirmation": "wrong@test.local"}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_wrong_email, StatusCode::BAD_REQUEST);
+
+    let (st_acct, _, b_acct) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::DELETE)
+            .uri("/api/user-data/account")
+            .header(header::AUTHORIZATION, format!("Bearer {fresh_jwt}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"confirm": true, "confirmation": "admin@test.local"}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_acct, StatusCode::OK);
+    let acct: Value = serde_json::from_slice(&b_acct).unwrap();
+    assert_eq!(acct["owner_id"], admin_id);
+    assert_eq!(acct["workspace_removal"], "not_applicable");
+
+    // 2. Observability machines health
+    let (st_mh, _, b_mh) = send_req(
+        &tenant.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/observability/machines/health")
+            .header(header::AUTHORIZATION, format!("Bearer {fresh_jwt}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_mh, StatusCode::OK);
+    let mh: Value = serde_json::from_slice(&b_mh).unwrap();
+    assert!(mh["machines"].is_array());
+    assert_eq!(mh["total"], 0);
+
+    // 3. System reset-sessions & seed-demo-sessions require admin and return 503 outside prod
+    for path in [
+        "/api/system/reset-sessions",
+        "/api/system/seed-demo-sessions",
+    ] {
+        let (st_noauth, _, _) = send_req(
+            &tenant.router,
+            Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st_noauth, StatusCode::UNAUTHORIZED);
+
+        let (st_admin, _, _) = send_req(
+            &tenant.router,
+            Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header(header::AUTHORIZATION, format!("Bearer {fresh_jwt}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st_admin, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    // 4. Agent observability checks/session_titles and sessions/{id}/pushes
+    let tenant_dev = open_test_tenant("obs-agent", true, UtilityConfig::default(), None, false);
+    let (st_t, _, b_t) = send_req(
+        &tenant_dev.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/agents/observability/checks/session_titles?window=15m")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_t, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b_t).unwrap()["check"],
+        "session_titles"
+    );
+
+    let sid = Uuid::new_v4().hyphenated().to_string();
+    let (st_p, _, b_p) = send_req(
+        &tenant_dev.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!("/api/agents/observability/sessions/{sid}/pushes"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_p, StatusCode::OK);
+    let pushes: Value = serde_json::from_slice(&b_p).unwrap();
+    assert_eq!(pushes["session_id"], sid);
+    assert!(pushes["pushes"].is_array());
+}

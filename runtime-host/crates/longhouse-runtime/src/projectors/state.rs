@@ -1,0 +1,886 @@
+//! Per-tenant `ProjectorsRuntimeState`, RAII task lifecycle guard, latency/lag
+//! ring buffers, push ring, and health/telemetry snapshots.
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use serde_json::{json, Value};
+use tokio::sync::{mpsc, Notify};
+use uuid::Uuid;
+
+use crate::catalog_backend::CatalogBackend;
+
+use super::apns::{ApnsDeliveryOutcome, ApnsPushRequest};
+use super::config::ProjectorsConfig;
+use super::telemetry::compute_storage_totals_from_summary;
+use super::{
+    percentile_ms, round1, round2, round3, sorted_f64, APNS_QUEUE_CAPACITY,
+    MAX_LATENCY_SAMPLES_PER_ROUTE, MAX_TITLE_QUEUE_ENTRIES, PUSH_RING_PER_SESSION,
+    PUSH_RING_SESSIONS,
+};
+
+const TITLE_MAX_CONCURRENCY: usize = 4;
+const MAX_TRACKED_ROUTES: usize = 256;
+const MAX_LAG_SAMPLES: usize = 4_096;
+const MAX_EXEMPLARS: usize = 20;
+const MAX_MINUTE_ROLLUPS: usize = 60;
+const LOOP_STALL_THRESHOLD_MS: f64 = 112.0;
+
+// ---------------------------------------------------------------------------
+// RAII Task Lifecycle Guard & Per-Tenant ProjectorsRuntimeState
+// ---------------------------------------------------------------------------
+
+pub(super) struct TaskCountGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl TaskCountGuard {
+    pub(super) fn new(counter: Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self { counter }
+    }
+}
+
+impl Drop for TaskCountGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[derive(Debug, Default)]
+struct RouteLatencyBucket {
+    samples_ms: VecDeque<f64>,
+    total_count: u64,
+    error_5xx_count: u64,
+    total_ms: f64,
+}
+
+impl RouteLatencyBucket {
+    fn record(&mut self, elapsed_ms: f64, status: u16) {
+        let clamped = if elapsed_ms.is_finite() && elapsed_ms >= 0.0 {
+            elapsed_ms
+        } else {
+            0.0
+        };
+        if self.samples_ms.len() >= MAX_LATENCY_SAMPLES_PER_ROUTE {
+            self.samples_ms.pop_front();
+        }
+        self.samples_ms.push_back(clamped);
+        self.total_count = self.total_count.saturating_add(1);
+        if status >= 500 {
+            self.error_5xx_count = self.error_5xx_count.saturating_add(1);
+        }
+        self.total_ms += clamped;
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ExemplarEntry {
+    metric: String,
+    labels: BTreeMap<String, String>,
+    value_ms: f64,
+    ref_kind: String,
+    ref_id: String,
+    minute: i64,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct SpeedLedgerState {
+    routes: HashMap<String, RouteLatencyBucket>,
+    event_loop_lags_ms: VecDeque<f64>,
+    event_loop_total_samples: u64,
+    event_loop_stalls: u64,
+    exemplars: Vec<ExemplarEntry>,
+    active_minutes: VecDeque<i64>,
+    pub(super) last_writer_stats: Option<Value>,
+}
+
+impl SpeedLedgerState {
+    fn touch_minute(&mut self, now_unix: i64) {
+        let minute = (now_unix / 60) * 60;
+        if self.active_minutes.back().copied() != Some(minute) {
+            if self.active_minutes.len() >= MAX_MINUTE_ROLLUPS {
+                self.active_minutes.pop_front();
+            }
+            self.active_minutes.push_back(minute);
+        }
+    }
+
+    fn record_exemplar(&mut self, entry: ExemplarEntry) {
+        self.exemplars.push(entry);
+        self.exemplars.sort_by(|a, b| {
+            b.value_ms
+                .partial_cmp(&a.value_ms)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        if self.exemplars.len() > MAX_EXEMPLARS {
+            self.exemplars.truncate(MAX_EXEMPLARS);
+        }
+    }
+}
+
+/// Bounded LRU-by-session ring buffer storing recent stream & APNs pushes.
+#[derive(Debug, Default)]
+struct SessionPushRing {
+    order: VecDeque<String>,
+    by_session: HashMap<String, VecDeque<Value>>,
+}
+
+impl SessionPushRing {
+    fn push(&mut self, session_id: &str, entry: Value) {
+        if let Some(ring) = self.by_session.get_mut(session_id) {
+            if ring.len() >= PUSH_RING_PER_SESSION {
+                ring.pop_front();
+            }
+            ring.push_back(entry);
+            if let Some(pos) = self.order.iter().position(|id| id == session_id) {
+                self.order.remove(pos);
+            }
+            self.order.push_back(session_id.to_string());
+            return;
+        }
+        while self.by_session.len() >= PUSH_RING_SESSIONS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.by_session.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        let mut ring = VecDeque::with_capacity(PUSH_RING_PER_SESSION);
+        ring.push_back(entry);
+        self.by_session.insert(session_id.to_string(), ring);
+        self.order.push_back(session_id.to_string());
+    }
+
+    fn get(&self, session_id: &str) -> Vec<Value> {
+        self.by_session
+            .get(session_id)
+            .map(|ring| ring.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct CachedApnsToken {
+    pub(super) jwt: String,
+    pub(super) expires_at_unix: i64,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct TitleRuntimeState {
+    pub(super) enqueued_sessions: VecDeque<String>,
+    pub(super) enqueued_set: HashSet<String>,
+    pub(super) fallback_applied_order: VecDeque<String>,
+    pub(super) fallback_applied_set: HashSet<String>,
+    pub(super) scheduled_workers: usize,
+    pub(super) scheduled_workers_peak: usize,
+    pub(super) relay_unconfigured_until: Option<Instant>,
+    pub(super) last_catalog_health: Option<Value>,
+    pub(super) titles_completed: u64,
+    pub(super) titles_failed: u64,
+    pub(super) titles_fallback_applied: u64,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct StorageTelemetryState {
+    pub(super) catalog_summary: Option<Value>,
+    pub(super) disk_bytes: Option<u64>,
+    pub(super) disk_files: Option<u64>,
+    pub(super) objects_dir_bytes: Option<u64>,
+    pub(super) sqlite_bytes: Option<u64>,
+    pub(super) refreshed_at_unix: Option<i64>,
+    pub(super) refreshed_at_mono: Option<Instant>,
+    pub(super) last_error: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct IoLedgerState {
+    pub(super) envelopes: u64,
+    pub(super) source_bytes: u64,
+    pub(super) stored_bytes: u64,
+    pub(super) wire_bytes: u64,
+    pub(super) coalesced_preview_frames: u64,
+    pub(super) samples: VecDeque<Value>,
+}
+
+/// Per-tenant runtime state for all background projectors, APNs queue, speed
+/// ledger, title health, storage telemetry, and IO ledger.
+///
+/// Contains ZERO process-global state and holds NO references back to
+/// `TenantContext`, `TenantLifecycle`, or `AppState` (guaranteeing zero `Arc`
+/// drop cycles).
+pub struct ProjectorsRuntimeState {
+    config: ProjectorsConfig,
+    start_id: String,
+    started_at_unix: i64,
+    active_tasks: Arc<AtomicUsize>,
+    pub(super) speed: Mutex<SpeedLedgerState>,
+    pushes: Mutex<SessionPushRing>,
+    pub(super) titles: Mutex<TitleRuntimeState>,
+    pub(super) title_wake: Notify,
+    pub(super) storage_telemetry: Mutex<Option<StorageTelemetryState>>,
+    pub(super) io_ledger: Mutex<IoLedgerState>,
+    apns_tx: mpsc::Sender<ApnsPushRequest>,
+    pub(super) apns_rx: Mutex<Option<mpsc::Receiver<ApnsPushRequest>>>,
+    pub(super) apns_token_cache: Mutex<Option<CachedApnsToken>>,
+    apns_sent_total: AtomicU64,
+    apns_failed_total: AtomicU64,
+    apns_dropped_full_total: AtomicU64,
+    apns_dropped_closed_total: AtomicU64,
+}
+
+impl ProjectorsRuntimeState {
+    pub fn new(config: ProjectorsConfig) -> Self {
+        let (apns_tx, apns_rx) = mpsc::channel(APNS_QUEUE_CAPACITY);
+        let start_id = Uuid::new_v4().simple().to_string()[..12].to_string();
+        Self {
+            config,
+            start_id,
+            started_at_unix: Utc::now().timestamp(),
+            active_tasks: Arc::new(AtomicUsize::new(0)),
+            speed: Mutex::new(SpeedLedgerState::default()),
+            pushes: Mutex::new(SessionPushRing::default()),
+            titles: Mutex::new(TitleRuntimeState::default()),
+            title_wake: Notify::new(),
+            storage_telemetry: Mutex::new(None),
+            io_ledger: Mutex::new(IoLedgerState::default()),
+            apns_tx,
+            apns_rx: Mutex::new(Some(apns_rx)),
+            apns_token_cache: Mutex::new(None),
+            apns_sent_total: AtomicU64::new(0),
+            apns_failed_total: AtomicU64::new(0),
+            apns_dropped_full_total: AtomicU64::new(0),
+            apns_dropped_closed_total: AtomicU64::new(0),
+        }
+    }
+
+    pub fn config(&self) -> &ProjectorsConfig {
+        &self.config
+    }
+
+    /// Number of currently running tenant-scoped projector tasks.
+    pub fn active_task_count(&self) -> usize {
+        self.active_tasks.load(Ordering::Acquire)
+    }
+
+    pub(super) fn acquire_task_guard(&self) -> TaskCountGuard {
+        TaskCountGuard::new(Arc::clone(&self.active_tasks))
+    }
+
+    /// Record one HTTP request latency sample into the per-tenant bounded ring.
+    pub fn record_request_latency(&self, route_group: &str, elapsed_ms: f64, status: u16) {
+        let now_unix = Utc::now().timestamp();
+        let minute = (now_unix / 60) * 60;
+        let trimmed = route_group.trim();
+        let key_str: &str = if trimmed.is_empty() {
+            "other"
+        } else if trimmed.len() <= 128 {
+            trimmed
+        } else {
+            match trimmed.char_indices().nth(128) {
+                Some((idx, _)) => &trimmed[..idx],
+                None => trimmed,
+            }
+        };
+
+        let mut speed = self.speed.lock().unwrap_or_else(|e| e.into_inner());
+        speed.touch_minute(now_unix);
+        if let Some(bucket) = speed.routes.get_mut(key_str) {
+            bucket.record(elapsed_ms, status);
+        } else if speed.routes.len() >= MAX_TRACKED_ROUTES {
+            if let Some(bucket) = speed.routes.get_mut("other") {
+                bucket.record(elapsed_ms, status);
+            } else {
+                speed
+                    .routes
+                    .entry("other".to_string())
+                    .or_default()
+                    .record(elapsed_ms, status);
+            }
+        } else {
+            speed
+                .routes
+                .entry(key_str.to_string())
+                .or_default()
+                .record(elapsed_ms, status);
+        }
+        if elapsed_ms.is_finite() && elapsed_ms >= 50.0 {
+            let mut labels = BTreeMap::new();
+            labels.insert("route".to_string(), key_str.to_string());
+            labels.insert("status_class".to_string(), format!("{}xx", status / 100));
+            speed.record_exemplar(ExemplarEntry {
+                metric: "http_request_seconds".to_string(),
+                labels,
+                value_ms: round2(elapsed_ms),
+                ref_kind: "route".to_string(),
+                ref_id: key_str.to_string(),
+                minute,
+            });
+        }
+    }
+
+    /// Record one Tokio timer wake lag measurement (in milliseconds).
+    pub fn record_event_loop_lag_ms(&self, lag_ms: f64) {
+        let clamped = if lag_ms.is_finite() && lag_ms >= 0.0 {
+            lag_ms
+        } else {
+            0.0
+        };
+        let now_unix = Utc::now().timestamp();
+        let mut speed = self.speed.lock().unwrap_or_else(|e| e.into_inner());
+        speed.touch_minute(now_unix);
+        if speed.event_loop_lags_ms.len() >= MAX_LAG_SAMPLES {
+            speed.event_loop_lags_ms.pop_front();
+        }
+        speed.event_loop_lags_ms.push_back(clamped);
+        speed.event_loop_total_samples = speed.event_loop_total_samples.saturating_add(1);
+        if clamped >= LOOP_STALL_THRESHOLD_MS {
+            speed.event_loop_stalls = speed.event_loop_stalls.saturating_add(1);
+        }
+    }
+
+    /// Record one SSE stream push observation for `session_id` in the bounded per-tenant ring.
+    pub fn record_session_stream_push(
+        &self,
+        session_id: &str,
+        stream: &str,
+        push_ms: f64,
+        published_at_ms: Option<i64>,
+    ) {
+        if session_id.trim().is_empty() {
+            return;
+        }
+        let entry = json!({
+            "stream": stream,
+            "push_ms": round1(push_ms.max(0.0)),
+            "published_at_ms": published_at_ms,
+            "written_at_ms": Utc::now().timestamp_millis(),
+        });
+        let mut pushes = self.pushes.lock().unwrap_or_else(|e| e.into_inner());
+        pushes.push(session_id, entry);
+    }
+
+    pub(super) fn record_apns_push_outcome(&self, req: &ApnsPushRequest, outcome: &ApnsDeliveryOutcome) {
+        if outcome.accepted {
+            self.apns_sent_total.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.apns_failed_total.fetch_add(1, Ordering::Relaxed);
+        }
+        let Some(sid) = req.session_id.as_deref().filter(|s| !s.trim().is_empty()) else {
+            return;
+        };
+        let entry = json!({
+            "stream": format!("apns:{}", req.push_type.as_str()),
+            "environment": req.environment.as_str(),
+            "accepted": outcome.accepted,
+            "status_code": outcome.status_code,
+            "reason": outcome.reason,
+            "unregistered": outcome.unregistered,
+            "written_at_ms": Utc::now().timestamp_millis(),
+        });
+        let mut pushes = self.pushes.lock().unwrap_or_else(|e| e.into_inner());
+        pushes.push(sid, entry);
+    }
+
+    /// Bounded per-tenant push log for `GET /api/agents/observability/sessions/{session_id}/pushes`.
+    pub fn recent_pushes(&self, session_id: &str) -> Vec<Value> {
+        let pushes = self.pushes.lock().unwrap_or_else(|e| e.into_inner());
+        pushes.get(session_id)
+    }
+
+    /// Bounded per-tenant push log with optional catalogd fallback when the local
+    /// in-memory ring has no entries for `session_id` (e.g. immediately after restart).
+    pub async fn recent_pushes_with_catalog_fallback(
+        &self,
+        catalog: &CatalogBackend,
+        session_id: &str,
+    ) -> Vec<Value> {
+        let local = self.recent_pushes(session_id);
+        if !local.is_empty() {
+            return local;
+        }
+        if let Ok(resp) = catalog
+            .call(
+                "notification.session.pushes.list.v2",
+                json!({ "session_id": session_id, "limit": PUSH_RING_PER_SESSION }),
+            )
+            .await
+        {
+            if let Some(arr) = resp.get("pushes").and_then(Value::as_array) {
+                return arr.iter().take(PUSH_RING_PER_SESSION).cloned().collect();
+            }
+        }
+        Vec::new()
+    }
+
+    /// Non-blocking enqueue onto the tenant's bounded APNs push queue.
+    /// Returns `false` if the queue is full (never blocks request handlers).
+    pub fn enqueue_apns_push(&self, req: ApnsPushRequest) -> bool {
+        match self.apns_tx.try_send(req) {
+            Ok(()) => true,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.apns_dropped_full_total.fetch_add(1, Ordering::Relaxed);
+                false
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                self.apns_dropped_closed_total
+                    .fetch_add(1, Ordering::Relaxed);
+                false
+            }
+        }
+    }
+
+    /// Record a session needing title reconciliation and wake the title loop.
+    pub fn record_title_enqueue(&self, session_id: &str) {
+        let sid = session_id.trim();
+        if sid.is_empty() {
+            return;
+        }
+        {
+            let mut guard = self.titles.lock().unwrap_or_else(|e| e.into_inner());
+            if !guard.enqueued_set.contains(sid) {
+                while guard.enqueued_sessions.len() >= MAX_TITLE_QUEUE_ENTRIES {
+                    if let Some(evicted) = guard.enqueued_sessions.pop_front() {
+                        guard.enqueued_set.remove(&evicted);
+                    } else {
+                        break;
+                    }
+                }
+                guard.enqueued_sessions.push_back(sid.to_string());
+                guard.enqueued_set.insert(sid.to_string());
+            }
+        }
+        self.title_wake.notify_one();
+    }
+
+    /// Record committed transcript envelope IO counters for the per-tenant IO ledger.
+    pub fn record_ingest_io(&self, source_bytes: u64, stored_bytes: u64, wire_bytes: u64) {
+        let mut io = self.io_ledger.lock().unwrap_or_else(|e| e.into_inner());
+        io.envelopes = io.envelopes.saturating_add(1);
+        io.source_bytes = io.source_bytes.saturating_add(source_bytes);
+        io.stored_bytes = io.stored_bytes.saturating_add(stored_bytes);
+        io.wire_bytes = io.wire_bytes.saturating_add(wire_bytes);
+    }
+
+    /// Snapshot matching `GET /api/speed` (`SpeedResponse`) for the default `"1h"` window.
+    pub fn speed_snapshot(&self) -> Value {
+        self.speed_snapshot_for_window("1h")
+    }
+
+    /// Snapshot matching `GET /api/speed` (`SpeedResponse`) for `"1h"`, `"24h"`, or `"7d"`.
+    pub fn speed_snapshot_for_window(&self, window: &str) -> Value {
+        let (norm_window, window_seconds): (&str, i64) = match window {
+            "24h" => ("24h", 24 * 3_600),
+            "7d" => ("7d", 7 * 24 * 3_600),
+            _ => ("1h", 3_600),
+        };
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+        let speed = self.speed.lock().unwrap_or_else(|e| e.into_inner());
+
+        let oldest_minute = speed.active_minutes.front().copied();
+        let newest_minute = speed.active_minutes.back().copied();
+        let minutes = speed.active_minutes.len() as i64;
+        let divisor_minutes = minutes.max(1) as f64;
+
+        // Build per-route rows sorted busiest-first (capped at 25).
+        let mut all_routes: Vec<Value> = Vec::with_capacity(speed.routes.len());
+        let mut total_req_n: u64 = 0;
+        let mut total_req_s: f64 = 0.0;
+        let mut ingest_samples: Vec<f64> = Vec::new();
+        let mut ingest_n: u64 = 0;
+
+        for (route_name, bucket) in &speed.routes {
+            if bucket.total_count == 0 {
+                continue;
+            }
+            let sorted = sorted_f64(bucket.samples_ms.iter().copied());
+            let p50 = percentile_ms(&sorted, 0.50, 2);
+            let p95 = percentile_ms(&sorted, 0.95, 20);
+            let p99 = percentile_ms(&sorted, 0.99, 100);
+            let err_pct =
+                round2(100.0 * (bucket.error_5xx_count as f64) / (bucket.total_count as f64));
+            let total_s = round1(bucket.total_ms / 1000.0);
+            total_req_n = total_req_n.saturating_add(bucket.total_count);
+            total_req_s += bucket.total_ms / 1000.0;
+            if route_name.contains("envelopes") || route_name == "ingest" {
+                ingest_samples.extend(bucket.samples_ms.iter().copied());
+                ingest_n = ingest_n.saturating_add(bucket.total_count);
+            }
+            all_routes.push(json!({
+                "route": route_name,
+                "method": "ANY",
+                "n": bucket.total_count,
+                "rate_per_min": round3((bucket.total_count as f64) / divisor_minutes),
+                "error_pct": err_pct,
+                "p50_ms": p50,
+                "p95_ms": p95,
+                "p99_ms": p99,
+                "total_s": total_s,
+            }));
+        }
+        all_routes.sort_by(|a, b| {
+            b.get("n")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .cmp(&a.get("n").and_then(Value::as_u64).unwrap_or(0))
+        });
+        all_routes.truncate(25);
+
+        let lag_sorted = sorted_f64(speed.event_loop_lags_ms.iter().copied());
+        let event_loop = json!({
+            "n": speed.event_loop_total_samples,
+            "p50_ms": percentile_ms(&lag_sorted, 0.50, 2),
+            "p95_ms": percentile_ms(&lag_sorted, 0.95, 20),
+            "p99_ms": percentile_ms(&lag_sorted, 0.99, 100),
+            "stalls": speed.event_loop_stalls,
+            "stall_ms": LOOP_STALL_THRESHOLD_MS.round() as i64,
+        });
+
+        let exemplars: Vec<Value> = speed
+            .exemplars
+            .iter()
+            .take(MAX_EXEMPLARS)
+            .map(|e| {
+                json!({
+                    "metric": e.metric,
+                    "labels": e.labels,
+                    "value_ms": e.value_ms,
+                    "ref_kind": e.ref_kind,
+                    "ref_id": e.ref_id,
+                    "minute": e.minute,
+                })
+            })
+            .collect();
+
+        let ingest_sorted = sorted_f64(ingest_samples.iter().copied());
+        let write_path = vec![json!({
+            "hop": "ingest_request",
+            "title": "Ingest request",
+            "source": "runtime_http_request_ms",
+            "n": ingest_n,
+            "p50_ms": percentile_ms(&ingest_sorted, 0.50, 2),
+            "p95_ms": percentile_ms(&ingest_sorted, 0.95, 20),
+            "p99_ms": percentile_ms(&ingest_sorted, 0.99, 100),
+            "diagnostic": false,
+            "note": "transcript upload, receive to response",
+        })];
+
+        let catalog_writer = match &speed.last_writer_stats {
+            Some(stats) => {
+                let writer = stats.get("writer").unwrap_or(stats);
+                json!({
+                    "available": true,
+                    "depth": writer.get("depth"),
+                    "max_depth": writer.get("max_depth"),
+                    "peak_depth": writer.get("peak_depth"),
+                    "active_label": writer.get("active_label"),
+                    "active_age_ms": writer.get("active_age_ms"),
+                    "rejected_busy": writer.get("rejected_busy"),
+                    "expired_before_execution": writer.get("expired_before_execution"),
+                    "accepting": writer.get("accepting"),
+                    "queue_wait": { "n": 0, "p50_ms": Value::Null, "p95_ms": Value::Null, "p99_ms": Value::Null },
+                    "exec": { "n": 0, "p50_ms": Value::Null, "p95_ms": Value::Null, "p99_ms": Value::Null },
+                    "labels": [],
+                })
+            }
+            None => json!({
+                "available": false,
+                "depth": Value::Null,
+                "max_depth": Value::Null,
+                "peak_depth": Value::Null,
+                "active_label": Value::Null,
+                "active_age_ms": Value::Null,
+                "rejected_busy": Value::Null,
+                "expired_before_execution": Value::Null,
+                "accepting": Value::Null,
+                "queue_wait": { "n": 0, "p50_ms": Value::Null, "p95_ms": Value::Null, "p99_ms": Value::Null },
+                "exec": { "n": 0, "p50_ms": Value::Null, "p95_ms": Value::Null, "p99_ms": Value::Null },
+                "labels": [],
+            }),
+        };
+
+        json!({
+            "window": norm_window,
+            "window_seconds": window_seconds,
+            "generated_at_ms": now_ms,
+            "ledger": {
+                "available": true,
+                "start_id": self.start_id,
+                "oldest_minute": oldest_minute,
+                "newest_minute": newest_minute,
+                "minutes": minutes,
+                "window_minutes": minutes,
+            },
+            "slos": [],
+            "write_path": write_path,
+            "read_path": [],
+            "transcript_path": [],
+            "route_groups": [{
+                "id": "runtime",
+                "title": "Runtime requests",
+                "description": "In-process request latency tracked by longhouse-runtime.",
+                "n": total_req_n,
+                "rate_per_min": round3((total_req_n as f64) / divisor_minutes),
+                "total_s": round1(total_req_s),
+                "routes": all_routes,
+            }],
+            "catalog_rpcs": {
+                "n": 0,
+                "total_s": 0.0,
+                "seconds_per_min": 0.0,
+                "methods": [],
+            },
+            "event_loop": event_loop,
+            "exemplars": exemplars,
+            "web_vitals": [
+                { "name": "LCP", "unit": "ms", "n": 0, "p50": Value::Null, "p75": Value::Null, "p95": Value::Null },
+                { "name": "INP", "unit": "ms", "n": 0, "p50": Value::Null, "p75": Value::Null, "p95": Value::Null },
+                { "name": "TTFB", "unit": "ms", "n": 0, "p50": Value::Null, "p75": Value::Null, "p95": Value::Null },
+                { "name": "CLS", "unit": "score", "n": 0, "p50": Value::Null, "p75": Value::Null, "p95": Value::Null },
+            ],
+            "catalog_writer": catalog_writer,
+            "canary": {
+                "ok": true,
+                "required_hops_alive": true,
+                "sse_p95_ms": Value::Null,
+                "sse_sample_count": 0,
+            },
+        })
+    }
+
+    /// Snapshot matching `GET /api/agents/observability/checks/session_titles`
+    /// (`ProductHealthCheckSummaryResponse`).
+    pub fn title_health_snapshot(&self) -> Value {
+        self.title_health_snapshot_for_window("15m")
+    }
+
+    pub fn title_health_snapshot_for_window(&self, window: &str) -> Value {
+        let generated_at = Utc::now().to_rfc3339();
+        let guard = self.titles.lock().unwrap_or_else(|e| e.into_inner());
+        let relay_unconfigured = guard
+            .relay_unconfigured_until
+            .is_some_and(|until| Instant::now() < until);
+
+        if let Some(off_reason) = self.config.title_generation_off_reason(relay_unconfigured) {
+            return json!({
+                "check": "session_titles",
+                "verdict": "ok",
+                "coverage": "full",
+                "window": window,
+                "generated_at": generated_at,
+                "headline": "Session titles are off here; titles fall back to the first prompt.",
+                "signals": {
+                    "titles_off_reason": off_reason,
+                    "fallback_titles_applied": guard.titles_fallback_applied,
+                    "scheduled_workers": guard.scheduled_workers,
+                    "scheduled_workers_peak": guard.scheduled_workers_peak,
+                    "worker_limit": TITLE_MAX_CONCURRENCY,
+                },
+            });
+        }
+
+        let Some(health) = guard.last_catalog_health.as_ref() else {
+            return json!({
+                "check": "session_titles",
+                "verdict": "unknown",
+                "coverage": "none",
+                "window": window,
+                "generated_at": generated_at,
+                "headline": "Session title dependency has not reported yet.",
+                "signals": {
+                    "scheduled_workers": guard.scheduled_workers,
+                    "scheduled_workers_peak": guard.scheduled_workers_peak,
+                    "worker_limit": TITLE_MAX_CONCURRENCY,
+                },
+            });
+        };
+
+        let deps = health.get("dependencies").and_then(Value::as_array);
+        let Some(dependencies) = deps.filter(|d| !d.is_empty()) else {
+            return json!({
+                "check": "session_titles",
+                "verdict": "unknown",
+                "coverage": "none",
+                "window": window,
+                "generated_at": generated_at,
+                "headline": "Session title dependency has not reported yet.",
+                "signals": {
+                    "scheduled_workers": guard.scheduled_workers,
+                    "scheduled_workers_peak": guard.scheduled_workers_peak,
+                    "worker_limit": TITLE_MAX_CONCURRENCY,
+                },
+            });
+        };
+
+        let blocked = health
+            .get("blocked_sessions")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let opened = health
+            .get("open_dependencies")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let open_deps: Vec<&Value> = dependencies
+            .iter()
+            .filter(|d| d.get("state").and_then(Value::as_str).unwrap_or("") != "healthy")
+            .collect();
+        let open_availability = open_deps
+            .iter()
+            .filter(|d| d.get("failure_class").and_then(Value::as_str) == Some("availability"))
+            .count();
+        let open_authentication = open_deps
+            .iter()
+            .filter(|d| d.get("failure_class").and_then(Value::as_str) == Some("authentication"))
+            .count();
+        let open_unclassified = open_deps
+            .len()
+            .saturating_sub(open_availability + open_authentication);
+        let terminal = health
+            .get("terminal_sessions")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let pending = health
+            .get("pending_sessions")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let overdue = health
+            .get("overdue_sessions")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let degraded = health.get("status").and_then(Value::as_str) == Some("degraded");
+
+        let (verdict, headline) = if opened > 0 {
+            (
+                "degraded",
+                format!(
+                    "Session title generation is degraded; {blocked} session{} blocked.",
+                    if blocked == 1 { "" } else { "s" }
+                ),
+            )
+        } else if terminal > 0 {
+            (
+                "degraded",
+                format!(
+                    "Session title generation has {terminal} terminal obligation{}.",
+                    if terminal == 1 { "" } else { "s" }
+                ),
+            )
+        } else if degraded {
+            let msg = if overdue > 0 {
+                format!(
+                    "Session title generation is behind; {overdue} obligation{} overdue.",
+                    if overdue == 1 { "" } else { "s" }
+                )
+            } else {
+                format!(
+                    "Session title generation is behind; {pending} obligation{} pending.",
+                    if pending == 1 { "" } else { "s" }
+                )
+            };
+            ("degraded", msg)
+        } else {
+            (
+                "ok",
+                "Session title generation dependency is healthy.".to_string(),
+            )
+        };
+
+        json!({
+            "check": "session_titles",
+            "verdict": verdict,
+            "coverage": "full",
+            "window": window,
+            "generated_at": generated_at,
+            "headline": headline,
+            "signals": {
+                "open_dependencies": opened,
+                "open_availability_dependencies": open_availability,
+                "open_authentication_dependencies": open_authentication,
+                "open_unclassified_dependencies": open_unclassified,
+                "blocked_sessions": blocked,
+                "pending_sessions": pending,
+                "overdue_sessions": overdue,
+                "terminal_sessions": terminal,
+                "terminal_shared_failure_sessions": health.get("terminal_shared_failure_sessions").and_then(Value::as_i64).unwrap_or(0),
+                "oldest_pending_age_seconds": health.get("oldest_pending_age_seconds").cloned().unwrap_or(Value::Null),
+                "oldest_overdue_age_seconds": health.get("oldest_overdue_age_seconds").cloned().unwrap_or(Value::Null),
+                "backlog_degraded_after_seconds": health.get("backlog_degraded_after_seconds").and_then(Value::as_i64).unwrap_or(0),
+                "scheduled_workers": guard.scheduled_workers,
+                "scheduled_workers_peak": guard.scheduled_workers_peak,
+                "closing_clients": 0,
+                "worker_limit": TITLE_MAX_CONCURRENCY,
+                "titles_completed": guard.titles_completed,
+                "titles_failed": guard.titles_failed,
+            },
+        })
+    }
+
+    /// Cached storage telemetry snapshot for health, admission ceiling, and metrics.
+    pub fn storage_telemetry_snapshot(&self) -> Option<Value> {
+        let guard = self
+            .storage_telemetry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let st = guard.as_ref()?;
+        let fresh_window = Duration::from_secs(
+            self.config
+                .storage_telemetry_interval_secs
+                .saturating_mul(2)
+                .max(2),
+        );
+        let fresh = st
+            .refreshed_at_mono
+            .is_some_and(|t| t.elapsed() <= fresh_window)
+            && st.catalog_summary.is_some();
+
+        let (objects_total_bytes, history_source_bytes) = st
+            .catalog_summary
+            .as_ref()
+            .map(compute_storage_totals_from_summary)
+            .unwrap_or((None, None));
+        let total_stored_bytes =
+            objects_total_bytes.map(|obj_b| obj_b.saturating_add(st.disk_bytes.unwrap_or(0)));
+
+        Some(json!({
+            "fresh": fresh,
+            "refreshed_at_unix": st.refreshed_at_unix,
+            "last_error": st.last_error,
+            "disk_bytes": st.disk_bytes,
+            "disk_files": st.disk_files,
+            "objects_dir_bytes": st.objects_dir_bytes,
+            "sqlite_bytes": st.sqlite_bytes,
+            "total_stored_bytes": total_stored_bytes,
+            "total_bytes": total_stored_bytes.or(st.disk_bytes),
+            "history_source_bytes": history_source_bytes,
+            "summary": st.catalog_summary,
+        }))
+    }
+
+    /// Per-tenant IO ledger snapshot (ingest counters + latest & bounded recent samples).
+    pub fn io_ledger_snapshot(&self) -> Value {
+        let io = self.io_ledger.lock().unwrap_or_else(|e| e.into_inner());
+        json!({
+            "ingest": {
+                "envelopes": io.envelopes,
+                "source_bytes": io.source_bytes,
+                "stored_bytes": io.stored_bytes,
+                "wire_bytes": io.wire_bytes,
+                "coalesced_preview_frames": io.coalesced_preview_frames,
+            },
+            "total": io.samples.len(),
+            "sample_count": io.samples.len(),
+            "latest": io.samples.back().cloned().unwrap_or(Value::Null),
+            "samples": io.samples.iter().cloned().collect::<Vec<_>>(),
+            "apns": {
+                "sent_total": self.apns_sent_total.load(Ordering::Relaxed),
+                "failed_total": self.apns_failed_total.load(Ordering::Relaxed),
+                "dropped_full_total": self.apns_dropped_full_total.load(Ordering::Relaxed),
+                "dropped_closed_total": self.apns_dropped_closed_total.load(Ordering::Relaxed),
+            },
+        })
+    }
+}

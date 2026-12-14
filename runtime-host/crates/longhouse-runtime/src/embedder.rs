@@ -183,32 +183,15 @@ fn parse_models_embedding_contract(raw: &str) -> Option<ModelsEmbeddingContract>
     })
 }
 
+use crate::env_config::{env_is_truthy, env_nonempty, env_parse_or};
+
 fn load_contract_from_path(path: &Path) -> Option<ModelsEmbeddingContract> {
     let raw = std::fs::read_to_string(path).ok()?;
     parse_models_embedding_contract(&raw)
 }
 
-fn env_nonempty(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
 fn env_usize(name: &str, default: usize) -> usize {
-    std::env::var(name)
-        .ok()
-        .and_then(|s| s.trim().parse::<usize>().ok())
-        .unwrap_or(default)
-}
-
-fn env_is_truthy(name: &str) -> bool {
-    std::env::var(name).ok().is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
+    env_parse_or(name, default)
 }
 
 impl EmbedderConfig {

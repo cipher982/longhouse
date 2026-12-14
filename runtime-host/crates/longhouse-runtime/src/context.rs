@@ -32,13 +32,16 @@ use crate::control_channel::{ControlRegistry, RuntimeAdmission, SseStreamLimiter
 use crate::control_dispatch::ConsoleTurnDispatcher;
 use crate::cp_jwks::{resolve_data_dir, GoogleJwksVerifier};
 use crate::embedder::{EmbedderConfig, HostEmbedder};
+use crate::env_config::{env_is_truthy, env_nonempty, env_parse_or, env_trimmed};
 use crate::normalizer_pool::{NormalizerPool, NormalizerPoolConfig};
 use crate::projectors::{ProjectorsConfig, ProjectorsRuntimeState};
-use crate::routes_auth::AuthRuntimeState;
+use crate::routes_auth::{AuthRuntimeConfig, AuthRuntimeState};
+use crate::routes_frontend::FrontendConfig;
 use crate::routes_health::{load_build_info, resolve_frontend_dist_dir, BuildInfo, HealthCaches};
 use crate::routes_ingest::IngestRuntimeState;
 use crate::routes_session_chat::SessionChatRuntimeState;
-use crate::routes_streams::ClientWsHub;
+use crate::routes_storage::StorageConfig;
+use crate::routes_streams::{ClientWsHub, ClientWsHubConfig};
 use crate::routes_utility::{UtilityConfig, UtilityRuntimeState};
 use crate::search_backend::SearchBackend;
 use crate::{AppState, RuntimeMetrics};
@@ -107,10 +110,7 @@ pub struct HostContextConfig {
 impl HostContextConfig {
     /// Resolve host-wide configuration once at process startup.
     pub fn from_env() -> Self {
-        let static_dir = std::env::var("LONGHOUSE_STATIC_DIR")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
+        let static_dir = env_nonempty("LONGHOUSE_STATIC_DIR")
             .map(PathBuf::from)
             .or_else(|| {
                 [PathBuf::from("/app/static"), PathBuf::from("static")]
@@ -132,7 +132,6 @@ pub struct HostContext {
     pub http: reqwest::Client,
     pub build_info: BuildInfo,
     pub frontend_dist_dir: Option<PathBuf>,
-    #[allow(dead_code)]
     pub static_dir: Option<PathBuf>,
     pub google_jwks: Arc<GoogleJwksVerifier>,
     pub normalizer: Arc<NormalizerPool>,
@@ -205,12 +204,16 @@ pub struct TenantConfig {
     pub objects_root: PathBuf,
     pub data_dir: PathBuf,
     pub auth: AuthConfig,
+    pub auth_runtime: AuthRuntimeConfig,
     pub agents_rate_limit_max_requests: usize,
     pub default_list_days_back: i64,
     pub internal_api_secret: Option<String>,
     pub public_origin_configured: bool,
     pub projectors: ProjectorsConfig,
     pub utility: UtilityConfig,
+    pub frontend: FrontendConfig,
+    pub storage: StorageConfig,
+    pub client_ws_hub: ClientWsHubConfig,
 }
 
 impl TenantConfig {
@@ -226,16 +229,13 @@ impl TenantConfig {
         runtime_boot_id: Option<String>,
         auth: AuthConfig,
     ) -> Result<Self> {
-        let writer_max_depth = std::env::var("CATALOGD_WRITER_MAX_DEPTH")
-            .ok()
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .unwrap_or(CATALOG_WRITER_MAX_DEPTH_DEFAULT)
-            .max(1);
-        let writer_derived_max_depth = std::env::var("CATALOGD_WRITER_DERIVED_MAX_DEPTH")
-            .ok()
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .unwrap_or(CATALOG_WRITER_DERIVED_MAX_DEPTH_DEFAULT)
-            .max(1);
+        let writer_max_depth =
+            env_parse_or("CATALOGD_WRITER_MAX_DEPTH", CATALOG_WRITER_MAX_DEPTH_DEFAULT).max(1);
+        let writer_derived_max_depth = env_parse_or(
+            "CATALOGD_WRITER_DERIVED_MAX_DEPTH",
+            CATALOG_WRITER_DERIVED_MAX_DEPTH_DEFAULT,
+        )
+        .max(1);
         let e2e_reset_enabled = env_e2e_reset_enabled();
 
         let catalog = if let Some(database_path) = database.clone() {
@@ -264,11 +264,8 @@ impl TenantConfig {
                     "LONGHOUSE_STORAGE_V2_ROOT",
                     "LONGHOUSE_STORAGE_OBJECTS_DIR",
                 ] {
-                    if let Ok(val) = std::env::var(key) {
-                        let trimmed = val.trim();
-                        if !trimmed.is_empty() {
-                            return Some(PathBuf::from(trimmed));
-                        }
+                    if let Some(trimmed) = env_nonempty(key) {
+                        return Some(PathBuf::from(trimmed));
                     }
                 }
                 None
@@ -287,9 +284,8 @@ impl TenantConfig {
             })
             .unwrap_or_else(|| data_dir.join("objects-v2"));
 
-        let search_e2e_reset = std::env::var("ENVIRONMENT").unwrap_or_default().trim()
-            == "test:e2e"
-            && env_is_truthy("TESTING");
+        let search_e2e_reset =
+            env_trimmed("ENVIRONMENT") == "test:e2e" && env_is_truthy("TESTING");
 
         let search = if let Some(database_path) = search_database {
             SearchConfig::InProcess {
@@ -303,32 +299,19 @@ impl TenantConfig {
             SearchConfig::Disabled
         };
 
-        let agents_rate_limit_max_requests = std::env::var("AGENTS_RATE_LIMIT_MAX_REQUESTS")
-            .ok()
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .unwrap_or(600);
+        let agents_rate_limit_max_requests = env_parse_or("AGENTS_RATE_LIMIT_MAX_REQUESTS", 600);
         let default_list_days_back =
             if env_is_truthy("DEMO_MODE") || env_is_truthy("LONGHOUSE_DEMO_CORPUS") {
                 3650
             } else {
                 14
             };
-        let internal_api_secret = std::env::var("INTERNAL_API_SECRET")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+        let internal_api_secret = env_nonempty("INTERNAL_API_SECRET");
         let public_origin_configured = ["PUBLIC_SITE_URL", "APP_PUBLIC_URL", "PUBLIC_API_URL"]
             .iter()
-            .any(|name| {
-                std::env::var(name)
-                    .ok()
-                    .is_some_and(|v| !v.trim().is_empty())
-            });
-        let tenant_id = std::env::var("INSTANCE_ID")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "local".to_string());
+            .any(|name| env_nonempty(name).is_some());
+        let tenant_id = env_nonempty("INSTANCE_ID").unwrap_or_else(|| "local".to_string());
+        let frontend = FrontendConfig::from_env_with_auth(&auth);
 
         Ok(Self {
             tenant_id,
@@ -337,23 +320,18 @@ impl TenantConfig {
             objects_root: resolved_objects_root,
             data_dir,
             auth,
+            auth_runtime: AuthRuntimeConfig::from_env(),
             agents_rate_limit_max_requests,
             default_list_days_back,
             internal_api_secret,
             public_origin_configured,
             projectors: ProjectorsConfig::from_env(),
             utility: UtilityConfig::from_env(),
+            frontend,
+            storage: StorageConfig::from_env(),
+            client_ws_hub: ClientWsHubConfig::from_env(),
         })
     }
-}
-
-fn env_is_truthy(name: &str) -> bool {
-    std::env::var(name).ok().is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
 }
 
 // ---------------------------------------------------------------------------
@@ -443,9 +421,10 @@ impl TenantContext {
             catalog: catalog.clone(),
             search: search.clone(),
         });
-        let auth_runtime = Arc::new(AuthRuntimeState::with_shared_verifiers(
+        let auth_runtime = Arc::new(AuthRuntimeState::with_config(
             config.data_dir.clone(),
             Arc::clone(&host.google_jwks),
+            config.auth_runtime,
         ));
         let http = host.http.clone();
 
@@ -465,7 +444,7 @@ impl TenantContext {
             control_registry: Arc::new(ControlRegistry::default()),
             console_dispatcher: Arc::new(ConsoleTurnDispatcher::new()),
             session_chat: Arc::new(SessionChatRuntimeState::default()),
-            client_ws_hub: Arc::new(ClientWsHub::from_env()),
+            client_ws_hub: Arc::new(ClientWsHub::with_config(config.client_ws_hub)),
             sse_limiter: Arc::new(SseStreamLimiter::default()),
             http,
             health_caches: Arc::new(HealthCaches::default()),
@@ -479,6 +458,8 @@ impl TenantContext {
             internal_api_secret: config.internal_api_secret,
             public_origin_configured: config.public_origin_configured,
             default_list_days_back: config.default_list_days_back,
+            frontend_config: config.frontend,
+            storage: config.storage,
         };
 
         Ok(Self { state })
@@ -543,12 +524,16 @@ mod tests {
                 default_owner_id: 1,
                 control_plane_auth: false,
             },
+            auth_runtime: AuthRuntimeConfig::default(),
             agents_rate_limit_max_requests: 600,
             default_list_days_back: 14,
             internal_api_secret: Some(format!("internal-{tenant_id}-secret")),
             public_origin_configured: false,
             projectors: ProjectorsConfig::default(),
             utility: UtilityConfig::default(),
+            frontend: FrontendConfig::default(),
+            storage: StorageConfig::default(),
+            client_ws_hub: ClientWsHubConfig::default(),
         }
     }
 

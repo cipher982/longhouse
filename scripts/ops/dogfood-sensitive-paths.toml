@@ -63,7 +63,7 @@ paths = [
   "engine/src/commands/cmd_ship.rs",
   "runtime-host/crates/longhouse-runtime/src/routes_ingest.rs",
   "runtime-host/crates/longhouse-runtime/src/object_store.rs",
-  "runtime-host/crates/longhouse-runtime/src/projectors.rs",
+  "runtime-host/crates/longhouse-runtime/src/projectors/**",
 
   # Binding, liveness, and control authority.
   "engine/src/*binding*.rs",
@@ -84,7 +84,7 @@ paths = [
   "runtime-host/crates/longhouse-core/src/state_projector.rs",
   "runtime-host/crates/longhouse-runtime/src/control_channel.rs",
   "runtime-host/crates/longhouse-runtime/src/control_dispatch.rs",
-  "runtime-host/crates/longhouse-runtime/src/routes_session_chat.rs",
+  "runtime-host/crates/longhouse-runtime/src/routes_session_chat/**",
 ]
 
 # Schema paths: a range that touches one of these, or adds or removes a `*_GENERATION` marker under
