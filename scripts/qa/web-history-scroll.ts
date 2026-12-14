@@ -64,6 +64,8 @@ const le = (name: string, value: number, budget: number, unit: string): Check =>
 
 const INIT_SCRIPT = `
 (() => {
+  // A production bundle reads its API base from the host's /config.js.
+  if (!window.API_BASE_URL) window.API_BASE_URL = "/api";
   const NativeEventSource = window.EventSource;
   class MockEventSource {
     constructor(url) {
@@ -93,7 +95,7 @@ const INIT_SCRIPT = `
   // top waiting, and how far the row being read moved apart from scrolling.
   // The reader's own scrolling, applied synchronously so each frame knows how
   // far the rows should have moved: anything else is a jump.
-  let sampling = false, frames = 0, stuckMs = 0, maxJump = 0, lastT = 0, prev = null, jumps = [], userUp = 0;
+  let sampling = false, frames = 0, stuckMs = 0, maxJump = 0, lastT = 0, prev = null, jumps = [], userUp = 0, longest = 0;
   const list = () => document.querySelector('[data-testid="session-timeline-list"]');
   function readRef(c) {
     const top = c.getBoundingClientRect().top;
@@ -109,6 +111,7 @@ const INIT_SCRIPT = `
     if (c) {
       const dt = lastT ? t - lastT : 0;
       lastT = t;
+      if (dt > longest) longest = dt;
       frames += 1;
       if (c.scrollTop <= 2 && document.querySelector('[data-testid="session-timeline-load-older"]')) stuckMs += dt;
       if (prev) {
@@ -125,7 +128,7 @@ const INIT_SCRIPT = `
     requestAnimationFrame(tick);
   }
   window.__hist = {
-    start() { sampling = true; frames = 0; stuckMs = 0; maxJump = 0; lastT = 0; prev = null; jumps = []; userUp = 0; requestAnimationFrame(tick); },
+    start() { sampling = true; frames = 0; stuckMs = 0; maxJump = 0; lastT = 0; prev = null; jumps = []; userUp = 0; longest = 0; requestAnimationFrame(tick); },
     scrollUp(d) {
       const c = list();
       const before = c.scrollTop;
@@ -133,7 +136,7 @@ const INIT_SCRIPT = `
       userUp += before - c.scrollTop;
       return c.scrollTop;
     },
-    stop() { sampling = false; return { frames, stuckMs, maxJump, jumps: jumps.slice(0, 20) }; },
+    stop() { sampling = false; return { frames, stuckMs, maxJump, longest, jumps: jumps.slice(0, 20) }; },
   };
 })();
 `;
@@ -318,6 +321,7 @@ async function wheelToFirstRow(h: Harness, firstId: number, budgetMs: number) {
     frames: number;
     stuckMs: number;
     maxJump: number;
+    longest: number;
     jumps: unknown[];
   };
   return { reached, elapsed, ...stats };
@@ -345,7 +349,17 @@ const scenarios: Scenario[] = [
       try {
         await h.open(browser, s.id);
         const firstId = Number(s.items[0].event!.id);
+        const cdp = process.env.HIST_PROFILE ? await h.context.newCDPSession(h.page) : null;
+        if (cdp) {
+          await cdp.send("Profiler.enable");
+          await cdp.send("Profiler.setSamplingInterval", { interval: 200 });
+          await cdp.send("Profiler.start");
+        }
         const r = await wheelToFirstRow(h, firstId, 60_000);
+        if (cdp) {
+          const { profile } = (await cdp.send("Profiler.stop")) as { profile: unknown };
+          writeFileSync(path.join(outDir, "scroll_up_continuous.cpuprofile"), JSON.stringify(profile));
+        }
         await h.shot("scroll_up_continuous");
         return {
           checks: [
@@ -353,7 +367,7 @@ const scenarios: Scenario[] = [
             le("stuck at top waiting", r.stuckMs, 150, "ms"),
             le("max row jump", Math.abs(r.maxJump), 2, "px"),
           ],
-          notes: { elapsedMs: r.elapsed, frames: r.frames, olderReads: h.olderReads.length, rows: s.items.length, jumps: r.jumps },
+          notes: { elapsedMs: r.elapsed, frames: r.frames, longestFrameMs: Math.round(r.longest), olderReads: h.olderReads.length, rows: s.items.length, jumps: r.jumps },
         };
       } finally {
         await h.close();
@@ -378,7 +392,7 @@ const scenarios: Scenario[] = [
             le("stuck at top waiting", r.stuckMs, 150, "ms"),
             le("max row jump", Math.abs(r.maxJump), 2, "px"),
           ],
-          notes: { elapsedMs: r.elapsed, frames: r.frames, olderReads: h.olderReads.length, rows: s.items.length, jumps: r.jumps },
+          notes: { elapsedMs: r.elapsed, frames: r.frames, longestFrameMs: Math.round(r.longest), olderReads: h.olderReads.length, rows: s.items.length, jumps: r.jumps },
         };
       } finally {
         await h.close();

@@ -774,9 +774,9 @@
   padding: 0 var(--space-4) var(--space-3);
 }
 
-/* Top sentinel for auto-fetching older messages on scroll. Has a minimum
-     height so the IntersectionObserver fires before the user reaches the very
-     top edge of the list. Shows a spinner while the fetch is in flight. */
+/* Top row of the transcript while older pages remain. They load ahead of the
+   reader (useScrollToLoad), so it shows a spinner only when the reader got to
+   the top first, and a retry button only when loading stalled. */
 .timeline-pane__load-older {
   display: flex;
   align-items: center;

@@ -169,7 +169,8 @@ export const TimelinePane = memo(function TimelinePane({
   const {
     paneRef,
     dockRef,
-    topSentinelRef,
+    olderStalled,
+    retryOlder,
     attachScrollContainer,
     setRowsElement,
     unreadCount,
@@ -347,27 +348,13 @@ export const TimelinePane = memo(function TimelinePane({
           className="timeline-pane__list timeline-events"
           data-testid="session-timeline-list"
         >
+          {/* Older pages load ahead of the reader (useScrollToLoad); this row
+              shows only when they reach the top first, or when loading stalled. */}
           {hasPreviousPage || isFetchingPreviousPage ? (
-            <div
-              ref={topSentinelRef}
-              className="timeline-pane__load-older"
-              data-testid="session-timeline-load-older"
-            >
-              {hasPreviousPage ? (
-                <button
-                  type="button"
-                  className="timeline-pane__load-older-button"
-                  disabled={isFetchingPreviousPage}
-                  onClick={onFetchPreviousPage}
-                >
-                  {isFetchingPreviousPage ? (
-                    <>
-                      <Spinner size="sm" />
-                      <span>Loading earlier messages...</span>
-                    </>
-                  ) : (
-                    "Load earlier messages"
-                  )}
+            <div className="timeline-pane__load-older" data-testid="session-timeline-load-older">
+              {olderStalled && !isFetchingPreviousPage ? (
+                <button type="button" className="timeline-pane__load-older-button" onClick={retryOlder}>
+                  Load earlier messages
                 </button>
               ) : isFetchingPreviousPage ? (
                 <Spinner size="sm" />

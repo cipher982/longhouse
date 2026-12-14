@@ -1,119 +1,96 @@
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import { useRef } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { useScrollToLoad } from "../useScrollToLoad";
 
-type ObserverCallback = (entries: Array<{ isIntersecting: boolean }>) => void;
+interface Layout {
+  clientHeight: number;
+  scrollTop: number;
+}
+
+let exposed: { stalled: boolean; retry: () => void } | null = null;
 
 function Harness({
-  enabled,
+  enabled = true,
   loading = false,
   onLoad,
-  rootHeights,
+  layout,
+  contentKey,
 }: {
-  enabled: boolean;
+  enabled?: boolean;
   loading?: boolean;
   onLoad: () => void;
-  rootHeights?: { clientHeight: number; scrollHeight: number };
+  layout: Layout;
+  contentKey: unknown;
 }) {
-  const sentinelRef = useRef<HTMLDivElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
-
-  const attachRoot = (node: HTMLDivElement | null) => {
+  const attach = (node: HTMLDivElement | null) => {
     rootRef.current = node;
-    if (node && rootHeights) {
-      Object.defineProperty(node, "clientHeight", {
-        configurable: true,
-        value: rootHeights.clientHeight,
-      });
-      Object.defineProperty(node, "scrollHeight", {
-        configurable: true,
-        value: rootHeights.scrollHeight,
-      });
-    }
+    if (!node) return;
+    Object.defineProperty(node, "clientHeight", { configurable: true, get: () => layout.clientHeight });
+    Object.defineProperty(node, "scrollTop", { configurable: true, get: () => layout.scrollTop });
   };
-
-  useScrollToLoad({
-    sentinelRef,
-    rootRef,
-    enabled,
-    loading,
-    onLoad,
-  });
-
-  return (
-    <div ref={attachRoot}>
-      <div ref={sentinelRef} />
-    </div>
-  );
+  exposed = useScrollToLoad({ rootRef, enabled, loading, onLoad, contentKey });
+  return <div ref={attach} data-testid="root" />;
 }
 
 describe("useScrollToLoad", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it("loads immediately when the initial observer entry is already intersecting", () => {
-    let callback: ObserverCallback | null = null;
-    vi.stubGlobal(
-      "IntersectionObserver",
-      class {
-        constructor(cb: ObserverCallback) {
-          callback = cb;
-        }
-        observe() {}
-        disconnect() {}
-      },
-    );
-
+  it("loads ahead of the reader once they are within four screens of the top", () => {
     const onLoad = vi.fn();
-    render(<Harness enabled onLoad={onLoad} />);
-
-    callback?.([{ isIntersecting: true }]);
-    expect(onLoad).toHaveBeenCalledTimes(1);
-  });
-
-  it("skips the initial observer entry when the sentinel is off-screen until it enters", () => {
-    let callback: ObserverCallback | null = null;
-    vi.stubGlobal(
-      "IntersectionObserver",
-      class {
-        constructor(cb: ObserverCallback) {
-          callback = cb;
-        }
-        observe() {}
-        disconnect() {}
-      },
-    );
-
-    const onLoad = vi.fn();
-    render(<Harness enabled onLoad={onLoad} />);
-
-    callback?.([{ isIntersecting: false }]);
+    const layout = { clientHeight: 500, scrollTop: 5_000 };
+    const { getByTestId } = render(<Harness onLoad={onLoad} layout={layout} contentKey="a" />);
     expect(onLoad).not.toHaveBeenCalled();
 
-    callback?.([{ isIntersecting: true }]);
+    layout.scrollTop = 2_100;
+    getByTestId("root").dispatchEvent(new Event("scroll"));
+    expect(onLoad).not.toHaveBeenCalled();
+
+    layout.scrollTop = 1_900;
+    getByTestId("root").dispatchEvent(new Event("scroll"));
+    expect(onLoad).toHaveBeenCalledTimes(1);
+
+    // In flight: more scrolling does not ask again.
+    getByTestId("root").dispatchEvent(new Event("scroll"));
     expect(onLoad).toHaveBeenCalledTimes(1);
   });
 
-  it("auto-fills when the container does not overflow its viewport", () => {
-    vi.stubGlobal(
-      "IntersectionObserver",
-      class {
-        observe() {}
-        disconnect() {}
-      },
-    );
-
+  it("loads at once when the transcript opens short of four screens", () => {
     const onLoad = vi.fn();
-    render(
-      <Harness
-        enabled
-        onLoad={onLoad}
-        rootHeights={{ clientHeight: 800, scrollHeight: 40 }}
-      />,
-    );
-
+    render(<Harness onLoad={onLoad} layout={{ clientHeight: 500, scrollTop: 300 }} contentKey="a" />);
     expect(onLoad).toHaveBeenCalledTimes(1);
+  });
+
+  it("loads the next page right after one lands that left the reader near the top", () => {
+    // A page of tool calls folds into a short row: no scroll follows it.
+    const onLoad = vi.fn();
+    const layout = { clientHeight: 500, scrollTop: 100 };
+    const { rerender } = render(<Harness onLoad={onLoad} layout={layout} contentKey="a" />);
+    expect(onLoad).toHaveBeenCalledTimes(1);
+    rerender(<Harness onLoad={onLoad} layout={layout} contentKey="a" loading />);
+    layout.scrollTop = 180;
+    rerender(<Harness onLoad={onLoad} layout={layout} contentKey="b" />);
+    expect(onLoad).toHaveBeenCalledTimes(2);
+  });
+
+  it("does nothing while disabled", () => {
+    const onLoad = vi.fn();
+    render(<Harness enabled={false} onLoad={onLoad} layout={{ clientHeight: 500, scrollTop: 0 }} contentKey="a" />);
+    expect(onLoad).not.toHaveBeenCalled();
+  });
+
+  it("stalls after two loads that bring nothing, and a retry loads again", () => {
+    const onLoad = vi.fn();
+    const layout = { clientHeight: 500, scrollTop: 0 };
+    const { rerender } = render(<Harness onLoad={onLoad} layout={layout} contentKey="a" />);
+    for (let i = 0; i < 2; i += 1) {
+      rerender(<Harness onLoad={onLoad} layout={layout} contentKey="a" loading />);
+      rerender(<Harness onLoad={onLoad} layout={layout} contentKey="a" />);
+    }
+    expect(onLoad).toHaveBeenCalledTimes(2);
+    expect(exposed?.stalled).toBe(true);
+
+    act(() => exposed?.retry());
+    expect(onLoad).toHaveBeenCalledTimes(3);
+    expect(exposed?.stalled).toBe(false);
   });
 });

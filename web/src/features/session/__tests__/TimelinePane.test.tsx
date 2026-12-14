@@ -2543,34 +2543,24 @@ describe("TimelinePane outbox", () => {
     expect(divider).toHaveTextContent("Auto · 155.7k tokens");
   });
 
-  it("renders a clickable Load earlier messages button when hasPreviousPage is true", () => {
-    const onFetchPreviousPage = vi.fn();
-    vi.stubGlobal(
-      "IntersectionObserver",
-      class {
-        observe() {}
-        disconnect() {}
-      },
-    );
-    render(
-      <TimelinePane
-        items={[makeTimelineMessage(1, "only message")]}
-        totalEntries={50}
-        loadedEntries={1}
-        abandonedEvents={0}
-        showAbandonedBranches={false}
-        onShowAbandonedBranchesChange={vi.fn()}
-        hasPreviousPage
-        isFetchingPreviousPage={false}
-        onFetchPreviousPage={onFetchPreviousPage}
-        selectedKey={null}
-        onSelectKey={vi.fn()}
-      />,
-    );
-    const button = screen.getByRole("button", { name: "Load earlier messages" });
-    fireEvent.click(button);
-    expect(onFetchPreviousPage).toHaveBeenCalledTimes(1);
-    vi.unstubAllGlobals();
+  it("loads earlier messages without a button: no click target while older pages remain", () => {
+    const props = {
+      items: [makeTimelineMessage(1, "only message")],
+      totalEntries: 50,
+      loadedEntries: 1,
+      abandonedEvents: 0,
+      showAbandonedBranches: false,
+      onShowAbandonedBranchesChange: vi.fn(),
+      hasPreviousPage: true,
+      onFetchPreviousPage: vi.fn(),
+      selectedKey: null,
+      onSelectKey: vi.fn(),
+    };
+    const { rerender } = render(<TimelinePane {...props} isFetchingPreviousPage={false} />);
+    expect(screen.getByTestId("session-timeline-load-older")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load earlier messages" })).toBeNull();
+    rerender(<TimelinePane {...props} isFetchingPreviousPage />);
+    expect(screen.queryByRole("button", { name: "Load earlier messages" })).toBeNull();
   });
 
   it("renders structured task_notification, waiting marker, api_error, withheld reasoning, commentary phase, grouped TurnEnd, and nested subagents", () => {

@@ -1,75 +1,95 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+/** A load the hook started that has not shown up as `loading` yet counts as in flight this long. */
+const PENDING_LOAD_MS = 5_000;
+/** Loads in a row that brought nothing before the hook stops and offers a retry. */
+const FAILED_LOADS_TO_STALL = 2;
 
 /**
- * Fires `onLoad` when the sentinel scrolls into view inside the scroll
- * container (`rootRef`).
+ * Loads older content before the reader reaches the top of a scroller.
  *
- * Pair this with scroll anchoring on the scroll container so that when new
- * content is prepended the user's visual position is preserved (sentinel moves
- * off-screen naturally). Without anchoring you'd need a "scroll down to reset"
- * dance because IntersectionObserver only fires on intersection *changes*.
+ * The next page starts loading while the reader is still `aheadScreens`
+ * viewport heights below the top, so by the time they scroll there it has
+ * usually drawn. The check reads the scroll position: on every scroll, and
+ * again after each page lands (`contentKey` changes). A page that adds little
+ * height (tool calls folded into one row) leaves the reader still near the top,
+ * so the next one loads at once; an observer that fires only when a sentinel
+ * crosses into view would wait for a scroll that never comes.
  *
- * `loading` and `onLoad` are kept in refs so the observer isn't recreated —
- * and the skip-first-fire flag reset — on every React Query re-render.
+ * The caller keeps the reader's row still while pages prepend above it.
+ *
+ * Returns `stalled` when loads keep bringing nothing (a failing read), with
+ * `retry` to try again by hand.
  */
 export function useScrollToLoad(options: {
-  sentinelRef: React.RefObject<HTMLDivElement | null>;
-  /** Scroll container — intersection is checked relative to this element
-   *  rather than the viewport. Required when the sentinel lives inside an
-   *  overflow-y:auto div. */
-  rootRef?: React.RefObject<HTMLDivElement | null>;
+  rootRef: React.RefObject<HTMLDivElement | null>;
   enabled: boolean;
   loading: boolean;
   onLoad: () => void;
-}) {
-  const { sentinelRef, rootRef, enabled, loading, onLoad } = options;
+  /** The loaded content's identity (its first row): it changes when a page lands. */
+  contentKey: unknown;
+  aheadScreens?: number;
+}): { stalled: boolean; retry: () => void } {
+  const { rootRef, enabled, loading, onLoad, contentKey, aheadScreens = 4 } = options;
+  const [stalled, setStalled] = useState(false);
+  const live = useRef({ enabled, loading, stalled, onLoad, aheadScreens });
+  live.current = { enabled, loading, stalled, onLoad, aheadScreens };
+  // The load this hook started: when, and the content it started from.
+  const pendingRef = useRef<{ at: number; key: unknown } | null>(null);
+  const failuresRef = useRef(0);
+  const wasLoadingRef = useRef(loading);
+  const contentKeyRef = useRef(contentKey);
+  contentKeyRef.current = contentKey;
 
-  const loadingRef = useRef(loading);
-  const onLoadRef = useRef(onLoad);
-  const autoFillCountRef = useRef(0);
-  useEffect(() => { loadingRef.current = loading; }, [loading]);
-  useEffect(() => { onLoadRef.current = onLoad; }, [onLoad]);
+  const check = useCallback(() => {
+    const { enabled: on, loading: busy, stalled: stuck, aheadScreens: ahead } = live.current;
+    const root = rootRef.current;
+    if (!on || busy || stuck || !root || root.clientHeight <= 0) return;
+    const pending = pendingRef.current;
+    if (pending && performance.now() - pending.at < PENDING_LOAD_MS) return;
+    if (root.scrollTop > root.clientHeight * ahead) return;
+    pendingRef.current = { at: performance.now(), key: contentKeyRef.current };
+    live.current.onLoad();
+  }, [rootRef]);
+
+  // A load finished: count one that brought nothing, then look again, since a
+  // short page can leave the reader near the top with no scroll to come.
+  useEffect(() => {
+    const finished = wasLoadingRef.current && !loading;
+    wasLoadingRef.current = loading;
+    if (loading) return;
+    const pending = pendingRef.current;
+    if (finished && pending) {
+      pendingRef.current = null;
+      if (pending.key === contentKey) {
+        failuresRef.current += 1;
+        if (failuresRef.current >= FAILED_LOADS_TO_STALL) {
+          setStalled(true);
+          return;
+        }
+      } else {
+        failuresRef.current = 0;
+      }
+    } else if (pending && pending.key !== contentKey) {
+      pendingRef.current = null;
+      failuresRef.current = 0;
+    }
+    check();
+  }, [loading, contentKey, enabled, check]);
 
   useEffect(() => {
-    if (!enabled) {
-      autoFillCountRef.current = 0;
-      return;
-    }
-    const sentinel = sentinelRef.current;
-    if (!sentinel) return;
+    const root = rootRef.current;
+    if (!root || !enabled) return;
+    root.addEventListener("scroll", check, { passive: true });
+    return () => root.removeEventListener("scroll", check);
+  }, [rootRef, enabled, check]);
 
-    let skipFirst = true;
+  const retry = useCallback(() => {
+    failuresRef.current = 0;
+    pendingRef.current = { at: performance.now(), key: contentKeyRef.current };
+    setStalled(false);
+    live.current.onLoad();
+  }, []);
 
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (skipFirst) {
-          skipFirst = false;
-          if (!entry.isIntersecting) return;
-        }
-        if (entry.isIntersecting && !loadingRef.current) {
-          onLoadRef.current();
-        }
-      },
-      { root: rootRef?.current ?? null, threshold: 0 },
-    );
-
-    observer.observe(sentinel);
-    return () => observer.disconnect();
-  // loading/onLoad intentionally excluded — tracked via refs.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, sentinelRef]);
-
-  // If the loaded tail fits inside the viewport without overflowing (e.g. a
-  // page of tool calls collapsed into one row), there is no scrollbar and
-  // IntersectionObserver will not fire again after prepending. Auto-load up to
-  // a small bounded number of pages until content overflows.
-  useEffect(() => {
-    if (!enabled || loading) return;
-    const root = rootRef?.current;
-    if (!root || root.clientHeight <= 0) return;
-    if (root.scrollHeight <= root.clientHeight && autoFillCountRef.current < 5) {
-      autoFillCountRef.current += 1;
-      onLoadRef.current();
-    }
-  }, [enabled, loading, rootRef]);
+  return { stalled, retry };
 }

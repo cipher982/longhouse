@@ -43,8 +43,21 @@ export function useNowTick(): number {
 
 const DAY_MS = 86_400_000;
 
+// Formatters built once: toLocaleString builds a new Intl.DateTimeFormat on
+// every call, and a transcript page draws a label per row (a 200-row page
+// spent 206 ms of a 458 ms frame in them, 2026-12-14).
+const formatters = new Map<string, Intl.DateTimeFormat>();
+function formatter(key: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  let format = formatters.get(key);
+  if (!format) {
+    format = new Intl.DateTimeFormat(undefined, options);
+    formatters.set(key, format);
+  }
+  return format;
+}
+
 function clockTime(date: Date): string {
-  return date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  return formatter("clock", { hour: "numeric", minute: "2-digit" }).format(date);
 }
 
 function sameLocalDay(a: Date, b: Date): boolean {
@@ -63,21 +76,21 @@ export function formatAgo(date: Date, now: number): string {
   yesterday.setDate(yesterday.getDate() - 1);
   if (sameLocalDay(date, yesterday)) return `Yesterday ${clockTime(date)}`;
   const sameYear = date.getFullYear() === new Date(now).getFullYear();
-  const day = date.toLocaleDateString(undefined, sameYear
-    ? { month: "short", day: "numeric" }
-    : { month: "short", day: "numeric", year: "numeric" });
+  const day = sameYear
+    ? formatter("day", { month: "short", day: "numeric" }).format(date)
+    : formatter("day-year", { month: "short", day: "numeric", year: "numeric" }).format(date);
   return `${day}, ${clockTime(date)}`;
 }
 
 /** Full timestamp for the tooltip and the tapped state. */
 export function formatExact(date: Date): string {
-  return date.toLocaleString(undefined, {
+  return formatter("exact", {
     month: "short",
     day: "numeric",
     hour: "numeric",
     minute: "2-digit",
     second: "2-digit",
-  });
+  }).format(date);
 }
 
 export function RelativeTime({

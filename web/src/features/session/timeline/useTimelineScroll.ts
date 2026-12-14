@@ -112,7 +112,6 @@ export function useTimelineScroll({
   searchQuery,
   foldsWork,
 }: UseTimelineScrollOptions) {
-  const topSentinelRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [rowsElement, setRowsElement] = useState<HTMLDivElement | null>(null);
   const rowsRef = useRef<HTMLDivElement | null>(null);
@@ -151,12 +150,12 @@ export function useTimelineScroll({
     [listRef],
   );
 
-  useScrollToLoad({
-    sentinelRef: topSentinelRef,
+  const { stalled: olderStalled, retry: retryOlder } = useScrollToLoad({
     rootRef: scrollContainerRef,
     enabled: hasPreviousPage,
     loading: isFetchingPreviousPage,
     onLoad: onFetchPreviousPage,
+    contentKey: items.length > 0 ? timelineItemIdentity(items[0]) : null,
   });
 
   const prevScrollHeightRef = useRef(0);
@@ -662,7 +661,8 @@ export function useTimelineScroll({
   return {
     paneRef,
     dockRef,
-    topSentinelRef,
+    olderStalled,
+    retryOlder,
     attachScrollContainer,
     setRowsElement,
     unreadCount,

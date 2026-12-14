@@ -160,10 +160,31 @@ type ProjectionPageParam =
       retained?: true;
       /** The id of the row `cursor` names: a rebuild that moved it is read past by id (renewCursor). */
       row?: AgentEventId;
+      /** Rows to read for an older page, when not the query's own limit (denseOlderLimit). */
+      limit?: number;
     }
   | { anchor: "start"; offset: number; limit: number };
 
 type AgentEventId = NonNullable<AgentSessionProjectionResponse["items"][number]["event"]>["id"];
+
+/** The server's most rows per projection read. */
+const MAX_PROJECTION_LIMIT = 1000;
+
+/**
+ * How many rows to read above `page`. Tool calls and their results fold into
+ * a few short work rows, so a page that is mostly tool rows adds little height
+ * and a reader scrolling up would outrun page after page of it. Read five
+ * times as many rows above such a page: on dogfood (2026-12-14) 1,000 rows
+ * took 263-486 ms against 113-152 ms for 200.
+ */
+export function denseOlderLimit(page: AgentSessionProjectionResponse, limit: number): number | undefined {
+  if (page.items.length === 0) return undefined;
+  let toolRows = 0;
+  for (const item of page.items) {
+    if (item.event && (item.event.tool_name || item.event.role === "tool")) toolRows += 1;
+  }
+  return toolRows / page.items.length >= 0.6 ? Math.min(MAX_PROJECTION_LIMIT, limit * 5) : undefined;
+}
 
 /**
  * The current cursor of a row a rebuild moved, so the host refused the held
@@ -214,7 +235,7 @@ export function agentSessionProjectionPagesOptions(
     queryFn: async ({ pageParam, signal }) => {
       const read = (cursor: string | undefined) =>
         fetchAgentSessionProjection(sessionId!, {
-          limit: pageParam.anchor === "tail" ? limit : pageParam.limit,
+          limit: pageParam.anchor === "tail" ? (pageParam.limit ?? limit) : pageParam.limit,
           anchor: pageParam.anchor,
           cursor,
           offset: pageParam.anchor === "start" ? pageParam.offset : undefined,
@@ -244,7 +265,8 @@ export function agentSessionProjectionPagesOptions(
         const cursor = firstPage.next_cursor;
         if (!firstPage.has_more || !cursor) return undefined;
         const row = firstPage.items.find((item) => item.event?.cursor === cursor)?.event?.id;
-        return { anchor: "tail", cursor, ...(row != null ? { row } : {}) };
+        const olderLimit = denseOlderLimit(firstPage, limit);
+        return { anchor: "tail", cursor, ...(row != null ? { row } : {}), ...(olderLimit ? { limit: olderLimit } : {}) };
       }
       const currentOffset = firstPage.page_offset ?? 0;
       if (currentOffset <= 0) return undefined;
