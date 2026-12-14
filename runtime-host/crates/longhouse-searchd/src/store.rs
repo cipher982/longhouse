@@ -156,17 +156,12 @@ impl SearchStore {
                 |r| r.get(0),
             )
             .map_err(StoreError::from_sqlite)?;
-        let indexed_events: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
-            .map_err(StoreError::from_sqlite)?;
         Ok(json!({
             "ready": true,
             "schema_version": schema_version,
             "schema_generation": schema_generation,
             "store_id": store_id,
             "published_sessions": published_sessions,
-            "indexed_events": indexed_events,
         }))
     }
 
@@ -2300,5 +2295,51 @@ impl SearchStore {
                 Err(StoreError::Sqlite(err))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::open_writer_database;
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::{Arc, Mutex};
+
+    /// The supervisor pings every 5 s (every 0.25 s while searchd boots) and both
+    /// projectors ping to check their store binding, so ping must stay a constant-cost
+    /// read. A `COUNT(*) FROM events` here cost about 250 ms per ping on a 9.1M-row
+    /// store, the largest share of searchd's CPU after a restart.
+    #[test]
+    fn ping_reads_only_the_meta_row_and_the_sessions_table() {
+        let dir = std::env::temp_dir().join(format!("searchd-ping-{}", uuid::Uuid::new_v4()));
+        let store = SearchStore::new(
+            open_writer_database(&dir.join("search.db")).expect("open"),
+            dir.join("objects-v2"),
+        );
+        let tables: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen = Arc::clone(&tables);
+        store
+            .conn
+            .authorizer(Some(move |ctx: AuthContext<'_>| {
+                if let AuthAction::Read { table_name, .. } = ctx.action {
+                    seen.lock().unwrap().push(table_name.to_string());
+                }
+                Authorization::Allow
+            }))
+            .expect("authorizer");
+        let ping = store.ping().expect("ping");
+        store
+            .conn
+            .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+            .expect("clear authorizer");
+        let mut read: Vec<String> = tables.lock().unwrap().clone();
+        read.sort();
+        read.dedup();
+        assert_eq!(
+            read,
+            vec!["search_meta".to_string(), "sessions".to_string()]
+        );
+        assert_eq!(ping["published_sessions"], 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
