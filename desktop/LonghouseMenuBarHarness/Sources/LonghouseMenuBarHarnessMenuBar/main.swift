@@ -10,24 +10,65 @@ private enum HarnessMenuBarLaunchState {
 private final class HarnessMenuBarAppDelegate: NSObject, NSApplicationDelegate {
     private let config: HarnessRuntimeConfig
     private let actionSink: SpyHealthActionSink
-    private let store: SnapshotStore
+    private lazy var store = SnapshotStore(source: config.source)
+    private let history = LocalHistoryWindow()
+    private var localItem: NSStatusItem?
 
     private var menuBarController: MenuBarStatusController?
     private var statusWindowController: StatusWindowController?
 
     init(
         config: HarnessRuntimeConfig,
-        actionSink: SpyHealthActionSink,
-        store: SnapshotStore
+        actionSink: SpyHealthActionSink
     ) {
         self.config = config
         self.actionSink = actionSink
-        self.store = store
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.accessory)
 
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(openHistory), name: LocalHistoryWindow.openRequest, object: nil
+        )
+        // Keep health commands, the status cache and the realtime client out
+        // of a clean local launch. Existing machines keep the live panel.
+        if config.showStatusWindowOnLaunch && LocalHistoryWindow.useForFirstLaunch {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+            localItem = item
+            item.button?.image = MenuBarBrandIcon.image()
+            item.button?.toolTip = "Longhouse"
+            let menu = NSMenu()
+            menu.addItem(withTitle: "Search this Mac…", action: #selector(openHistory), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Connection settings…", action: #selector(openStatus), keyEquivalent: "").target = self
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "Quit Longhouse", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+            item.menu = menu
+            openHistory()
+        } else {
+            startStatus()
+        }
+    }
+
+    @objc private func openHistory() {
+        history.show { [weak self] in self?.openStatus() }
+    }
+
+    @objc private func openStatus() {
+        if let localItem {
+            NSStatusBar.system.removeStatusItem(localItem)
+            self.localItem = nil
+            startStatus()
+        } else {
+            statusWindowController?.showWindow()
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        history.close()
+    }
+
+    private func startStatus() {
         statusWindowController = StatusWindowController(
             store: store,
             actionSink: actionSink,
@@ -68,7 +109,7 @@ private final class HarnessMenuBarAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        statusWindowController?.showWindow()
+        if localItem != nil { openHistory() } else { statusWindowController?.showWindow() }
         return true
     }
 }
@@ -86,8 +127,7 @@ let actionSink = SpyHealthActionSink(
     uiURL: parsed.uiURL,
     effectMode: parsed.effectMode
 )
-let snapshotStore = SnapshotStore(source: parsed.source)
-private let delegate = HarnessMenuBarAppDelegate(config: parsed, actionSink: actionSink, store: snapshotStore)
+private let delegate = HarnessMenuBarAppDelegate(config: parsed, actionSink: actionSink)
 
 HarnessMenuBarLaunchState.appDelegate = delegate
 

@@ -249,6 +249,7 @@ build_desktop_app_bundle() {
   # The bundled build identity is how the next refresh knows the app already runs this commit.
   "$ROOT_DIR/scripts/release/macos-package-app.sh" \
     --binary "$menubar_binary" \
+    --engine "$HOME/.local/bin/longhouse-engine" \
     --app-name Longhouse \
     --exec-name Longhouse \
     --bundle-id ai.longhouse.app \

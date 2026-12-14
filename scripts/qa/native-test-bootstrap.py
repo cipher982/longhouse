@@ -382,7 +382,7 @@ def main() -> int:
                 env=environment,
                 check=True,
             )
-        if args.target in {"simlab-run", "test-install"}:
+        if args.target in {"simlab-run", "test-install", "test-runtime-packaging-macos"}:
             subprocess.run(
                 ["cargo", "fetch", "--manifest-path", "engine/Cargo.toml", "--locked"],
                 cwd=ROOT,

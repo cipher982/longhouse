@@ -4,6 +4,7 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage: macos-package-app.sh \
+  --engine <path> \
   --binary <path> \
   --app-name <name> \
   --exec-name <name> \
@@ -32,6 +33,7 @@ require_value() {
 }
 
 BINARY_PATH=""
+ENGINE_PATH=""
 APP_NAME=""
 EXEC_NAME=""
 BUNDLE_ID=""
@@ -46,6 +48,11 @@ LSUIELEMENT="false"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --engine)
+      require_value "$1" "${2:-}"
+      ENGINE_PATH="$2"
+      shift 2
+      ;;
     --binary)
       require_value "$1" "${2:-}"
       BINARY_PATH="$2"
@@ -118,13 +125,18 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-for required in BINARY_PATH APP_NAME EXEC_NAME BUNDLE_ID VERSION SHORT_VERSION OUTPUT_DIR; do
+for required in ENGINE_PATH BINARY_PATH APP_NAME EXEC_NAME BUNDLE_ID VERSION SHORT_VERSION OUTPUT_DIR; do
   if [[ -z "${!required}" ]]; then
     echo "Missing required argument: ${required}" >&2
     usage >&2
     exit 1
   fi
 done
+
+if [[ ! -x "$ENGINE_PATH" ]]; then
+  echo "Missing executable local reader: $ENGINE_PATH" >&2
+  exit 1
+fi
 
 if [[ ! -f "$BINARY_PATH" ]]; then
   echo "Binary not found: $BINARY_PATH" >&2
@@ -153,6 +165,7 @@ RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 
 rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
+cp "$ENGINE_PATH" "$MACOS_DIR/longhouse-engine"
 cp "$BINARY_PATH" "${MACOS_DIR}/${EXEC_NAME}"
 chmod +x "${MACOS_DIR}/${EXEC_NAME}"
 

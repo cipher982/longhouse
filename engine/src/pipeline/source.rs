@@ -347,10 +347,8 @@ impl Witness for FileWitness<'_> {
 }
 
 /// Answers nothing: what a host holding only the transcript bytes knows.
-#[cfg(test)]
 pub struct NoWitness;
 
-#[cfg(test)]
 impl Witness for NoWitness {
     fn subagent_meta(&self) -> Option<String> {
         None

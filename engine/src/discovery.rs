@@ -676,7 +676,7 @@ pub struct ScopeSummary {
     pub total_outside_scope: u64,
 }
 
-fn is_subagent_transcript(path: &Path) -> bool {
+pub(crate) fn is_subagent_transcript(path: &Path) -> bool {
     path.components()
         .any(|component| component.as_os_str() == "subagents")
 }

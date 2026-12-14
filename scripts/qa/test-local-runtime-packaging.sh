@@ -55,9 +55,15 @@ MENUBAR_BINARY="$("$ROOT_DIR/scripts/build/resolve-swift-product-path.sh" \
   --product LonghouseMenuBarHarnessMenuBar \
   --configuration release)"
 
+log "Building the local history reader..."
+python3 scripts/build/generate_build_identity.py
+python3 scripts/build/cargo.py exec -- build --locked --manifest-path engine/Cargo.toml --profile ci-test --bin longhouse-engine
+ENGINE_BINARY="$(python3 scripts/build/cargo.py artifact --profile ci-test --bin longhouse-engine)"
+
 log "📦 Packaging Longhouse.app..."
 "$ROOT_DIR/scripts/release/macos-package-app.sh" \
   --binary "$MENUBAR_BINARY" \
+  --engine "$ENGINE_BINARY" \
   --app-name Longhouse \
   --exec-name Longhouse \
   --bundle-id ai.longhouse.app \
@@ -130,6 +136,7 @@ with zipfile.ZipFile(archive_path) as archive:
 required_names = {
     "Longhouse.app/Contents/Info.plist",
     "Longhouse.app/Contents/MacOS/Longhouse",
+    "Longhouse.app/Contents/MacOS/longhouse-engine",
     "Longhouse.app/Contents/Resources/AppIcon.icns",
 }
 # SwiftPM from Xcode 27 nests a resource bundle's files under Contents/Resources; older toolchains
@@ -165,6 +172,9 @@ with open(manifest_path, "w", encoding="utf-8") as fh:
     json.dump(manifest, fh, indent=2)
     fh.write("\n")
 PY
+
+log "Recovering fixture conversations with the signed reader from the mounted disk image..."
+LONGHOUSE_TEST_APP="$MOUNT_POINT/Longhouse.app" swift test --package-path "$PACKAGE_PATH" --filter LocalHistoryTests
 
 log "🚦 Launching packaged app smoke..."
 python3 - <<'PY' "$APP_PATH" "$FIXTURE_PATH"

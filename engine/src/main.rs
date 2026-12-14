@@ -73,6 +73,7 @@ mod import_scope;
 mod input_attachments;
 mod input_identity;
 mod launch_label;
+mod local_history;
 mod machine_agent_lock;
 mod machine_presence;
 mod managed_antigravity_scan;
@@ -944,6 +945,10 @@ enum OpencodeBridgeCommands {
 
 #[derive(Subcommand)]
 enum DeviceCommands {
+    /// Read local conversation text into the Mac app over its private stdout pipe.
+    #[command(hide = true)]
+    LocalHistory,
+
     /// Print the native device-entrypoint contract
     Plan {
         /// Emit the full native device-entrypoint contract as JSON
@@ -2328,6 +2333,7 @@ fn main() -> anyhow::Result<()> {
             } => {
                 device::cmd_shipping_discard(&source_epoch, confirm)?;
             }
+            DeviceCommands::LocalHistory => local_history::run()?,
             DeviceCommands::ImportScope { json } => {
                 discovery::cmd_import_scope(json)?;
             }

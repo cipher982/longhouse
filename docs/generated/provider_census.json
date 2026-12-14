@@ -29,6 +29,21 @@
       ]
     },
     {
+      "path": "desktop/LonghouseMenuBarHarness/Sources/LonghouseMenuBarCore/LocalHistory.swift",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
+      "path": "desktop/LonghouseMenuBarHarness/Sources/LonghouseMenuBarCore/LocalHistoryView.swift",
+      "providers": [
+        "claude",
+        "codex",
+        "omp"
+      ]
+    },
+    {
       "path": "desktop/LonghouseMenuBarHarness/Sources/LonghouseMenuBarCore/ProviderBrands.generated.swift",
       "providers": [
         "antigravity",
@@ -50,6 +65,14 @@
         "omp",
         "opencode",
         "pi"
+      ]
+    },
+    {
+      "path": "desktop/LonghouseMenuBarHarness/Tests/LonghouseMenuBarCoreTests/LocalHistoryTests.swift",
+      "providers": [
+        "claude",
+        "codex",
+        "cursor"
       ]
     },
     {
@@ -354,6 +377,15 @@
         "antigravity",
         "claude",
         "codex"
+      ]
+    },
+    {
+      "path": "engine/src/local_history.rs",
+      "providers": [
+        "claude",
+        "codex",
+        "cursor",
+        "opencode"
       ]
     },
     {
@@ -770,6 +802,13 @@
         "codex",
         "omp",
         "pi"
+      ]
+    },
+    {
+      "path": "engine/tests/local_history.rs",
+      "providers": [
+        "claude",
+        "codex"
       ]
     },
     {

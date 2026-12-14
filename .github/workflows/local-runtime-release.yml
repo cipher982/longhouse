@@ -399,6 +399,7 @@ jobs:
 
           scripts/release/macos-package-app.sh \
             --binary "$MENUBAR_BINARY" \
+            --engine "binaries/longhouse-engine-darwin-arm64" \
             --app-name Longhouse \
             --exec-name Longhouse \
             --bundle-id ai.longhouse.app \
@@ -438,6 +439,14 @@ jobs:
             --app "$RUNNER_TEMP/macos-app-bundles/Longhouse.app" \
             --identity "$CODESIGN_IDENTITY" \
             --mode "$SIGNING_MODE"
+
+      - name: Verify the signed local reader with an empty home
+        run: |
+          scratch="$(mktemp -d)"
+          reader="$RUNNER_TEMP/macos-app-bundles/Longhouse.app/Contents/MacOS/longhouse-engine"
+          codesign --verify --strict "$reader"
+          env -i HOME="$scratch" "$reader" device local-history | grep -q '"kind":"done"'
+          test ! -e "$scratch/.longhouse"
 
       - name: Initialize macOS packaging manifest
         env:

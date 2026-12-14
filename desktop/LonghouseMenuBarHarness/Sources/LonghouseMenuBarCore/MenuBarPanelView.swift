@@ -378,6 +378,10 @@ public struct MenuBarPanelView: View {
 
     private var toolsMenu: some View {
         Menu {
+            Button("Search this Mac…") {
+                NotificationCenter.default.post(name: LocalHistoryWindow.openRequest, object: nil)
+            }
+            Divider()
             Button("Doctor") {
                 setFeedback(actionSink.handle(.runDoctor, snapshot: snapshot))
             }
