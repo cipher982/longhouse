@@ -53,8 +53,8 @@ struct LocalHistoryView: View {
 
     private var start: some View {
         VStack(spacing: 16) {
-            Image(nsImage: MenuBarBrandIcon.statusItemBaseImage)
-                .resizable().scaledToFit().frame(width: 54, height: 54)
+            MenuBarBrandIcon.panelImage(severity: .gray)
+                .resizable().scaledToFit().frame(width: 36, height: 36)
             if history.reading {
                 ProgressView("Looking for conversations…")
             } else if history.counts != nil {

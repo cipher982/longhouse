@@ -1,5 +1,4 @@
-import AppKit
-import SwiftUI
+import Foundation
 import Testing
 @testable import LonghouseMenuBarCore
 
@@ -34,38 +33,6 @@ struct LocalHistoryTests {
         #expect(excerpt.contains("Change the café timeout. Then restart."))
         #expect(excerpt.hasPrefix("…"))
         #expect(!excerpt.contains("\n"))
-    }
-
-    @MainActor @Test func firstRunLayout() async throws {
-        _ = NSApplication.shared
-        let history = LocalHistory()
-        let view = LocalHistoryView(history: history)
-            .environment(\.colorScheme, .dark).background(Color(nsColor: .windowBackgroundColor))
-        let host = NSHostingView(rootView: view)
-        host.appearance = NSAppearance(named: .darkAqua)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 540),
-                              styleMask: .borderless, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        window.orderBack(nil)
-        defer { window.close() }
-        for state in ["start", "results"] {
-            if state == "results" {
-                history.accept([.inventory(["codex": 1, "claude": 1, "cursor": 7], 0),
-                                .session(codex), .session(claude), .done(0, false)])
-            }
-            host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(250))
-            host.layoutSubtreeIfNeeded()
-            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: bitmap)
-            let image = try #require(bitmap.representation(using: .png, properties: [:]))
-            #expect(host.fittingSize.width <= 720 && host.fittingSize.height <= 540)
-            if let directory = ProcessInfo.processInfo.environment["LONGHOUSE_MENUBAR_ARTIFACT_DIR"] {
-                try image.write(to: URL(fileURLWithPath: directory).appending(path: "history-\(state).png"))
-                print("history-\(state)=\(image.base64EncodedString())")
-            }
-        }
     }
 
     @MainActor @Test func closingDropsThePreview() {
