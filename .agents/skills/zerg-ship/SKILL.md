@@ -124,8 +124,9 @@ before `&&` (the pipe hides its exit status).
 - Never run a `--fix` linter over a directory (it deletes pytest fixtures it
   thinks are unused); format only files you edited. `rustfmt <file>` follows
   `mod` declarations, so check `git status` after it.
-- CI is shared and runs on David's runners (Linux lanes on `ci-*`, iOS on
-  `wisp`). Prove changes locally with the smallest test; never push or rerun just
+- CI is shared and runs on David's runners (Linux lanes on `ci-*`). macOS release,
+  install and TestFlight jobs and the iOS tests run on GitHub-hosted Macs (free on the
+  public repo); only bench lanes and the macOS soak use `wisp`, and no release waits on it. Prove changes locally with the smallest test; never push or rerun just
   to see whether CI passes. When `make ship` reports the queue SATURATED, batch
   commits. A rare `TLS handshake timeout` on a cube runner is usually the home
   WAN, not Longhouse (`control-plane/docs/runbooks/hosted-operations.md`).
@@ -233,7 +234,7 @@ the phone is unreachable, say so; that is the one case to hand back.
 
 TestFlight has no users yet. Keep it roughly current (a build after a batch of iOS
 work, or when David asks), not on every change. `make testflight` dispatches
-`ios-testflight.yml` on wisp (`make help` lists its options; `INTERNAL_ONLY=1`
+`ios-testflight.yml` on a GitHub-hosted Mac (`make help` lists its options; `INTERNAL_ONLY=1`
 skips the public group and Beta App Review). Building needs the iOS 26 SDK. `make
 testflight-status` shows builds, review state and the public link
 https://testflight.apple.com/join/CmEd5kY7 (needs `ASC_API_*`; spec

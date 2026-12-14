@@ -56,7 +56,7 @@ What the run does (steps and reasons in `scripts/ops/cut_release.py`):
 3. **Tag and release.** Pushes the tag, creates the GitHub release as a
    draft, and dispatches `release-wheel.yml` (the `longhouse` wheel) and
    `local-runtime-release.yml` (engine and CLI binaries, signed and notarized
-   DMG; notarization runs on `wisp`) on the tag. Both attach their assets to
+   DMG, built, signed and notarized on a GitHub-hosted arm64 Mac) on the tag. Both attach their assets to
    the draft. The last job, `sign-checksums`, checks every binary against
    `local-runtime-checksums.txt` and signs it with the release key
    (`local-runtime-checksums.txt.sig`). It waits for both.
@@ -69,7 +69,7 @@ What the run does (steps and reasons in `scripts/ops/cut_release.py`):
    ahead of PyPI, and a rerun of the PyPI step completes it. Releases are immutable once published (repository setting), so
    no asset or tag changes after this. Then Launch Gate and
    `verify-release-install.yml` install the published release (and upgrade to
-   it from the previous one) on Linux and `wisp`; then launch readiness of the
+   it from the previous one) on Linux and a hosted Mac; then launch readiness of the
    published release (PyPI package and runtime artifacts carry this version and
    commit).
 5. **Record the version.** Pushes "Record released version X.Y.Z" to main,

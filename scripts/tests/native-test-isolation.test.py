@@ -124,17 +124,26 @@ class NoHostedRunnerTests(unittest.TestCase):
     # Workflows (None: every job) or single jobs that must run on a GitHub-hosted runner:
     # verify-machine-upgrade needs fresh, never-used machines; pull requests from forks must
     # never reach a self-hosted runner; release signing runs in the release-signing
-    # environment, the one place the signing key exists.
+    # environment, the one place the signing key exists; and every macOS job a release or
+    # TestFlight waits on runs on a hosted Mac, so no release depends on the wisp bench.
     HOSTED_RUNNER_JOBS = {
         "verify-machine-upgrade.yml": None,
         "pull-request.yml": None,
-        "local-runtime-release.yml": {"sign-checksums"},
+        "local-runtime-release.yml": {"sign-checksums", "build-macos"},
         "contract-first-ci.yml": {"ios-tests"},
+        "launch-gate.yml": {
+            "installer-smoke",
+            "installer-public-canary",
+            "runtime-packaging-macos",
+            "onboarding-browsers-extended",
+        },
+        "verify-release-install.yml": None,
+        "ios-testflight.yml": None,
     }
 
     def test_no_workflow_asks_for_a_hosted_runner(self):
-        """macOS jobs run on wisp and Linux jobs on crunch or cube. The repository is public, so
-        hosted jobs now start, but only a job listed above may ask for one."""
+        """Linux jobs run on crunch or cube and bench-only macOS jobs on wisp. Hosted jobs are free on
+        this public repository, but only a job listed above may ask for one."""
 
         offenders = []
         for workflow in sorted((ROOT / ".github/workflows").glob("*.yml")):

@@ -27,7 +27,7 @@ jobs:
       matrix:
         include:
           - os: ci-fast
-          - os: wisp
+          - os: macos-26
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
@@ -35,9 +35,9 @@ jobs:
       GH_TOKEN: ${{ github.token }}
 
     steps:
-      - name: Use a scratch HOME on the wisp runner
-        # `uv tool install` and the release verification write into HOME; wisp is a
-        # persistent machine, so they land in a directory that goes away with the job.
+      - name: Use a scratch HOME on a self-hosted runner
+        # `uv tool install` and the release verification write into HOME; on a persistent
+        # machine they land in a directory that goes away with the job.
         if: ${{ runner.environment == 'self-hosted' }}
         run: |
           scratch="$(mktemp -d "$RUNNER_TEMP/verify-home.XXXXXX")"

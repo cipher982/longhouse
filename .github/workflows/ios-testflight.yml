@@ -37,11 +37,11 @@ concurrency:
 
 jobs:
   testflight:
-    # The wisp runner (David's bench Mac): hosted macOS is out of budget for a private
-    # repository. App Store Connect needs a release Xcode with the iOS 26 SDK or later; wisp
-    # carries the Xcode 27 GM (licenseType GM), so check `xcodebuild -version` in the
-    # Toolchain step if an upload is ever rejected for its toolchain.
-    runs-on: wisp
+    # A GitHub-hosted arm64 Mac (free on this public repository; it ran on the wisp bench Mac
+    # until 2026-12-14). App Store Connect needs a GM Xcode with the iOS 26 SDK or later; the
+    # macos-26 image's default Xcode is a 26.x GM, and the Toolchain step fails early on a beta.
+    # Signing is cloud-managed through the App Store Connect key, so no certificate lives here.
+    runs-on: macos-26
     timeout-minutes: 60
     # Secrets are scoped to this environment, which is limited to the main branch.
     environment: testflight

@@ -58,7 +58,7 @@ on:
         default: false
         type: boolean
       run_extended_hosted_matrix:
-        description: "Run the extra macOS (wisp) WebKit onboarding job"
+        description: "Run the extra macOS (hosted arm64) WebKit onboarding job"
         required: false
         default: true
         type: boolean
@@ -88,9 +88,9 @@ jobs:
   installer-smoke:
     # Scheduled runs get the public canary below instead: building the pair
     # locally proves nothing new once a release is out.
-    # Native installer + upgrade proof on hosted Linux and on the wisp runner (a Mac of David's):
-    # release candidates and by hand only. The proof runs in a disposable HOME and keeps wisp's
-    # own launchd and Applications untouched.
+    # Native installer + upgrade proof on Linux (ci-fast) and a GitHub-hosted arm64 Mac (free on this
+    # public repository; releases used to wait on the wisp bench Mac): release candidates and by hand only.
+    # The proof runs in a disposable HOME.
     if: ${{ github.event_name == 'workflow_dispatch' }}
     strategy:
       fail-fast: false
@@ -98,7 +98,7 @@ jobs:
         include:
           - os: ci-fast
             shell_path: /bin/bash
-          - os: wisp
+          - os: macos-26
             shell_path: /bin/zsh
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -149,7 +149,7 @@ jobs:
           deadline=$((SECONDS + 900))
           required_assets=("local-runtime-checksums.txt")
           case "$MATRIX_OS" in
-            wisp)
+            macos-26)
               required_assets+=(
                 "longhouse-engine-darwin-arm64"
                 "longhouse-catalogd-darwin-arm64"
@@ -280,7 +280,7 @@ jobs:
         include:
           - os: ci-fast
             shell_path: /bin/bash
-          - os: wisp
+          - os: macos-26
             shell_path: /bin/zsh
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -339,7 +339,7 @@ jobs:
 
   runtime-packaging-macos:
     if: ${{ github.event_name == 'workflow_dispatch' }}
-    runs-on: wisp
+    runs-on: macos-26
     timeout-minutes: 30
     name: "launch-gate--runtime-packaging--macos"
 
@@ -353,7 +353,7 @@ jobs:
           NATIVE_OPTIONS_JSON: '{"MODE":"test"}'
         run: python3 scripts/qa/native-test-bootstrap.py --target menubar-harness
 
-      - name: Run native packaging fixture on the wisp bench runner
+      - name: Run native packaging fixture on the hosted Mac
         env:
           NATIVE_OPTIONS_JSON: "{}"
         run: python3 scripts/qa/native-test-bootstrap.py --target test-runtime-packaging-macos
@@ -389,9 +389,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The arm64 Chromium leg that used to sit here was a hosted runner, out of budget
-          # while the repository is private; the crunch job above runs the same ring on x86-64.
-          - os: wisp
+          # A GitHub-hosted arm64 Mac (free on this public repository).
+          - os: macos-26
             project: onboarding-webkit
             browsers: "chromium firefox webkit"
     runs-on: ${{ matrix.os }}

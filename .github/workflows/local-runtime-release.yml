@@ -187,10 +187,11 @@ jobs:
         run: gh release upload "$RELEASE_TAG" binaries/longhouse-linux-arm64 binaries/longhouse-engine-linux-arm64 binaries/longhouse-sqlite3-linux-arm64 binaries/longhouse-catalogd-linux-arm64 binaries/longhouse-searchd-linux-arm64 --clobber --repo "${{ github.repository }}"
 
   build-macos:
-    # The wisp runner (a Mac of David's, see specs/private-repo-ci.md): hosted macOS is out of
-    # budget for a private repository. The job borrows the runner user's keychain search list
-    # for the signing keychain, so it restores that list at the end, whatever happened.
-    runs-on: wisp
+    # A GitHub-hosted arm64 Mac: free on this public repository, and a release never waits on
+    # one bench machine (it ran on wisp until 2026-12-14). Signing and notarization come from
+    # repository secrets into a temporary keychain. The keychain search list is still saved and
+    # restored at the end, which costs nothing on a disposable VM.
+    runs-on: macos-26
     timeout-minutes: 360
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag_name }}
@@ -279,8 +280,8 @@ jobs:
             exit 0
           fi
 
-          # wisp is a persistent machine: remember the runner user's keychain setup so the
-          # cleanup step can put it back (a hosted VM never needed this).
+          # Remember the runner user's keychain setup so the cleanup step can put it back
+          # (only a persistent runner needs it; harmless on a hosted VM).
           security list-keychains -d user > "$RUNNER_TEMP/keychains.before"
           security default-keychain -d user > "$RUNNER_TEMP/default-keychain.before"
 
