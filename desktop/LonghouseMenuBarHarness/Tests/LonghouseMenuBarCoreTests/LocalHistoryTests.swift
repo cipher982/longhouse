@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import SwiftUI
 import Testing
 @testable import LonghouseMenuBarCore
 
@@ -15,13 +16,56 @@ struct LocalHistoryTests {
 
     @Test func findsTheAnswerAndKeepsItsContext() throws {
         let sessions = [claude, codex]
-        let hit = try #require(LocalMatch.search(sessions, query: " TIMEOUT ", provider: nil).first)
+        let hit = try #require(LocalMatch.search(sessions, query: " TIMEOUT ").first)
         #expect(hit.turn == 1)
         #expect(hit.conversation.title == "Why did login hang?")
-        #expect(LocalMatch.search(sessions, query: "gateway", provider: "codex").count == 1)
-        #expect(LocalMatch.search(sessions, query: "timeout", provider: "claude").isEmpty)
-        #expect(LocalMatch.search(sessions, query: "missing", provider: nil).isEmpty)
-        #expect(LocalMatch.search(sessions, query: "", provider: nil).count == 2)
+        let project = try #require(LocalMatch.search(sessions, query: "gateway").first)
+        #expect(project.turn == nil && project.conversation.id == codex.id)
+        #expect(hit.excerpt == "Set the timeout to five seconds.")
+        #expect(LocalMatch.search(sessions, query: "missing").isEmpty)
+        #expect(LocalMatch.search(sessions, query: "").count == 2)
+    }
+
+    @Test func longRepliesShowTheMatchingPhraseInContext() throws {
+        let reply = String(repeating: "first line\n", count: 100) + "Change the café timeout.\nThen restart."
+        let chat = LocalConversation(provider: "codex", project: "app", modified: 1,
+                                     turns: [LocalTurn(role: "assistant", text: reply)])
+        let excerpt = try #require(LocalMatch.search([chat], query: "CAFE").first?.excerpt)
+        #expect(excerpt.contains("Change the café timeout. Then restart."))
+        #expect(excerpt.hasPrefix("…"))
+        #expect(!excerpt.contains("\n"))
+    }
+
+    @MainActor @Test func firstRunLayout() async throws {
+        _ = NSApplication.shared
+        let history = LocalHistory()
+        let view = LocalHistoryView(history: history)
+            .environment(\.colorScheme, .dark).background(Color(nsColor: .windowBackgroundColor))
+        let host = NSHostingView(rootView: view)
+        host.appearance = NSAppearance(named: .darkAqua)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 540),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        for state in ["start", "results"] {
+            if state == "results" {
+                history.accept([.inventory(["codex": 1, "claude": 1, "cursor": 7], 0),
+                                .session(codex), .session(claude), .done(0, false)])
+            }
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(250))
+            host.layoutSubtreeIfNeeded()
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let image = try #require(bitmap.representation(using: .png, properties: [:]))
+            #expect(host.fittingSize.width <= 720 && host.fittingSize.height <= 540)
+            if let directory = ProcessInfo.processInfo.environment["LONGHOUSE_MENUBAR_ARTIFACT_DIR"] {
+                try image.write(to: URL(fileURLWithPath: directory).appending(path: "history-\(state).png"))
+                print("history-\(state)=\(image.base64EncodedString())")
+            }
+        }
     }
 
     @MainActor @Test func closingDropsThePreview() {
@@ -68,7 +112,7 @@ struct LocalHistoryTests {
         #expect(history.failure == nil)
         #expect(history.total == 2)
         #expect(history.messages == 4)
-        let hits = LocalMatch.search(history.sessions, query: "timeout", provider: nil)
+        let hits = LocalMatch.search(history.sessions, query: "timeout")
         #expect(Set(hits.map(\.conversation.provider)) == ["codex", "claude"])
         #expect(hits.allSatisfy { $0.turn == 1 })
         #expect(!FileManager.default.fileExists(atPath: home.appending(path: ".longhouse").path))

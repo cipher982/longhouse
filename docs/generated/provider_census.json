@@ -39,7 +39,6 @@
       "path": "desktop/LonghouseMenuBarHarness/Sources/LonghouseMenuBarCore/LocalHistoryView.swift",
       "providers": [
         "claude",
-        "codex",
         "omp"
       ]
     },

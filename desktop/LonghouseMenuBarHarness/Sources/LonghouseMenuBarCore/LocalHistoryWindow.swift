@@ -13,15 +13,15 @@ public final class LocalHistoryWindow: NSObject, NSWindowDelegate {
             && LonghouseCLI.resolveEngineExecutable() == nil
     }
 
-    public func show(status: @escaping () -> Void) {
+    public func show() {
         if window == nil {
-            let view = LocalHistoryView(history: history, showStatus: status)
+            let view = LocalHistoryView(history: history)
             let window = NSWindow(contentViewController: NSHostingController(rootView: view))
             window.styleMask = [.titled, .closable, .resizable, .miniaturizable]
             window.isReleasedWhenClosed = false
             window.isRestorable = false
             window.title = "Longhouse"
-            window.setContentSize(NSSize(width: 890, height: 600))
+            window.setContentSize(NSSize(width: 720, height: 540))
             window.center()
             window.delegate = self
             self.window = window

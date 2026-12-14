@@ -23,21 +23,32 @@ struct LocalConversation: Decodable, Identifiable, Sendable {
 
 struct LocalMatch: Identifiable, Sendable {
     let conversation: LocalConversation
-    let turn: Int
+    // A project match opens the conversation without marking a message as a hit.
+    let turn: Int?
+    let excerpt: String?
     var id: UUID { conversation.id }
 
-    static func search(_ sessions: [LocalConversation], query: String, provider: String?) -> [LocalMatch] {
+    static func search(_ sessions: [LocalConversation], query: String) -> [LocalMatch] {
         let phrase = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var hits = [LocalMatch]()
-        for session in sessions {
+        sessionLoop: for session in sessions {
             if Task.isCancelled { return [] }
-            if let provider, provider != session.provider { continue }
             if phrase.isEmpty {
-                hits.append(LocalMatch(conversation: session, turn: 0))
-            } else if let index = session.turns.firstIndex(where: { $0.text.localizedStandardContains(phrase) }) {
-                hits.append(LocalMatch(conversation: session, turn: index))
-            } else if session.project.localizedStandardContains(phrase) {
-                hits.append(LocalMatch(conversation: session, turn: 0))
+                hits.append(LocalMatch(conversation: session, turn: nil, excerpt: nil))
+                continue
+            }
+            for (index, turn) in session.turns.enumerated() {
+                let text = turn.text
+                guard let range = text.localizedStandardRange(of: phrase) else { continue }
+                let start = text.index(range.lowerBound, offsetBy: -36, limitedBy: text.startIndex) ?? text.startIndex
+                let end = text.index(range.upperBound, offsetBy: 70, limitedBy: text.endIndex) ?? text.endIndex
+                let context = text[start..<end].split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+                let excerpt = (start == text.startIndex ? "" : "…") + context + (end == text.endIndex ? "" : "…")
+                hits.append(LocalMatch(conversation: session, turn: index, excerpt: excerpt))
+                continue sessionLoop
+            }
+            if session.project.localizedStandardContains(phrase) {
+                hits.append(LocalMatch(conversation: session, turn: nil, excerpt: nil))
             }
         }
         return hits

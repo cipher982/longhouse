@@ -51,7 +51,7 @@ private final class HarnessMenuBarAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openHistory() {
-        history.show { [weak self] in self?.openStatus() }
+        history.show()
     }
 
     @objc private func openStatus() {
