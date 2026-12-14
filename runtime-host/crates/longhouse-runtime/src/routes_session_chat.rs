@@ -76,12 +76,8 @@ pub const MAX_ATTACHMENTS_PER_INPUT: usize = 4;
 pub const MAX_ATTACHMENT_BYTES: usize = 2 * 1024 * 1024; // 2 MiB
 pub const MAX_MULTIPART_BODY_BYTES: usize = 12 * 1024 * 1024; // 12 MiB
 pub const BLOB_RETENTION_SECS: i64 = 24 * 3600;
-pub const ALLOWED_ATTACHMENT_MIMES: &[&str] = &[
-    "image/png",
-    "image/jpeg",
-    "image/webp",
-    "image/gif",
-];
+pub const ALLOWED_ATTACHMENT_MIMES: &[&str] =
+    &["image/png", "image/jpeg", "image/webp", "image/gif"];
 
 const MANAGED_LOCAL_HOT_LAUNCH_LEASE_SECS: i64 = 900;
 const SESSION_LOCK_TTL_SECS: u64 = 300;
@@ -253,7 +249,10 @@ pub struct SessionChatRuntimeState {
 pub fn router() -> Router<AppState> {
     Router::new()
         // Console & managed-local creation
-        .route("/api/sessions/console", post(create_console_session_handler))
+        .route(
+            "/api/sessions/console",
+            post(create_console_session_handler),
+        )
         .route(
             "/api/sessions/managed-local/this-device",
             post(launch_managed_local_this_device_handler),
@@ -269,8 +268,9 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/sessions/{session_id}/inputs-multipart",
-            post(create_session_input_multipart_handler)
-                .layer(axum::extract::DefaultBodyLimit::max(MAX_MULTIPART_BODY_BYTES)),
+            post(create_session_input_multipart_handler).layer(
+                axum::extract::DefaultBodyLimit::max(MAX_MULTIPART_BODY_BYTES),
+            ),
         )
         .route(
             "/api/sessions/{session_id}/inputs",
@@ -502,7 +502,10 @@ fn shlex_quote(s: &str) -> String {
     if !s.is_empty()
         && s.bytes().all(|b| {
             b.is_ascii_alphanumeric()
-                || matches!(b, b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-' | b'_')
+                || matches!(
+                    b,
+                    b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-' | b'_'
+                )
         })
     {
         return s.to_string();
@@ -516,7 +519,10 @@ fn attachments_supported(provider: &str, mode: &str) -> bool {
             provider.trim().to_ascii_lowercase().as_str(),
             mode.trim().to_ascii_lowercase().as_str()
         ),
-        ("codex" | "opencode" | "pi" | "omp" | "claude" | "cursor" | "antigravity", "helm" | "console")
+        (
+            "codex" | "opencode" | "pi" | "omp" | "claude" | "cursor" | "antigravity",
+            "helm" | "console"
+        )
     )
 }
 
@@ -806,9 +812,7 @@ pub fn validate_managed_session_token(
     }
     let aud_ok = match claims.get("aud") {
         Some(Value::String(s)) => s == expected_audience,
-        Some(Value::Array(arr)) => arr
-            .iter()
-            .any(|v| v.as_str() == Some(expected_audience)),
+        Some(Value::Array(arr)) => arr.iter().any(|v| v.as_str() == Some(expected_audience)),
         _ => false,
     };
     if !aud_ok {
@@ -939,10 +943,7 @@ async fn verify_directed_input_actor(
 ) -> Result<(i64, LoadedSession), Response> {
     let header_sid = parse_current_session_header(headers)?;
     let Some(raw_token) = extract_agents_token_header(headers) else {
-        return Err(json_err(
-            StatusCode::UNAUTHORIZED,
-            "Missing X-Agents-Token",
-        ));
+        return Err(json_err(StatusCode::UNAUTHORIZED, "Missing X-Agents-Token"));
     };
     if !raw_token.starts_with(MANAGED_SESSION_TOKEN_PREFIX) {
         return Err(json_err(
@@ -952,8 +953,7 @@ async fn verify_directed_input_actor(
     }
     let secret = state.auth.jwt_secret.as_deref().unwrap_or("");
     let aud = managed_session_audience(state);
-    let Some(tok) =
-        validate_managed_session_token(raw_token, &aud, secret, Utc::now().timestamp())
+    let Some(tok) = validate_managed_session_token(raw_token, &aud, secret, Utc::now().timestamp())
     else {
         return Err(json_err(
             StatusCode::UNAUTHORIZED,
@@ -1362,7 +1362,11 @@ fn input_failure_retryable(code: Option<&str>) -> bool {
     )
 }
 
-fn input_failure_sentence(code: Option<&str>, provider: Option<&str>, detail: Option<&str>) -> String {
+fn input_failure_sentence(
+    code: Option<&str>,
+    provider: Option<&str>,
+    detail: Option<&str>,
+) -> String {
     let key = code.map(normalize_failure_code).unwrap_or_default();
     let agent = provider_display_name(provider);
     match key.as_str() {
@@ -1392,20 +1396,22 @@ fn input_failure_sentence(code: Option<&str>, provider: Option<&str>, detail: Op
     }
 }
 
-fn project_receipt_summary(
-    receipt: &Value,
-    owner_id: i64,
-    jwt_secret: Option<&str>,
-) -> Value {
+fn project_receipt_summary(receipt: &Value, owner_id: i64, jwt_secret: Option<&str>) -> Value {
     let receipt_id = str_field(receipt, "id");
     let session_id = str_field(receipt, "session_id").unwrap_or("");
     let client_request_id = str_field(receipt, "client_request_id");
     let durable_event_id = str_field(receipt, "durable_event_id");
-    let durable_event_at = receipt.get("durable_event_at").cloned().unwrap_or(Value::Null);
+    let durable_event_at = receipt
+        .get("durable_event_at")
+        .cloned()
+        .unwrap_or(Value::Null);
     let status = str_field(receipt, "status").unwrap_or(INPUT_STATUS_QUEUED);
     let provider = str_field(receipt, "provider");
     let intent_raw = str_field(receipt, "intent").unwrap_or(INPUT_INTENT_AUTO);
-    let intent = if matches!(intent_raw, INPUT_INTENT_AUTO | INPUT_INTENT_STEER | INPUT_INTENT_FOLLOW_UP) {
+    let intent = if matches!(
+        intent_raw,
+        INPUT_INTENT_AUTO | INPUT_INTENT_STEER | INPUT_INTENT_FOLLOW_UP
+    ) {
         intent_raw
     } else {
         INPUT_INTENT_AUTO
@@ -1417,9 +1423,21 @@ fn project_receipt_summary(
     if let Some(err_val) = receipt.get("error_json").and_then(Value::as_str) {
         if let Ok(parsed) = serde_json::from_str::<Value>(err_val) {
             if let Some(obj) = parsed.as_object() {
-                let c = obj.get("code").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
-                let m = obj.get("message").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
-                let r = obj.get("reason").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                let c = obj
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let m = obj
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let r = obj
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
                 last_error = match (c, m) {
                     (Some(c), Some(m)) => Some(format!("{c}: {m}")),
                     (None, Some(m)) => Some(m.to_string()),
@@ -1746,7 +1764,12 @@ pub fn parse_multipart_input(
                 field_name = parse_disposition_param(v_trim, "name");
                 filename = parse_disposition_param(v_trim, "filename");
             } else if k_lower == "content-type" {
-                let ct = v_trim.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+                let ct = v_trim
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
                 if !ct.is_empty() {
                     part_ct = Some(ct);
                 }
@@ -2027,7 +2050,8 @@ async fn store_uploads_for_receipt(
                 }
                 if val.get("attachment").is_none_or(Value::is_null) {
                     let _ = fs::remove_file(&abs_path);
-                    let _ = delete_uploads_for_receipt(state, owner_id, session_id, receipt_id).await;
+                    let _ =
+                        delete_uploads_for_receipt(state, owner_id, session_id, receipt_id).await;
                     return Err(json_err(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "catalog attachment was not persisted",
@@ -2088,7 +2112,11 @@ async fn machine_supports_capability(
     device_id: &str,
     capability: &str,
 ) -> bool {
-    let Some(machine) = state.control_registry.get_machine(owner_id, device_id).await else {
+    let Some(machine) = state
+        .control_registry
+        .get_machine(owner_id, device_id)
+        .await
+    else {
         return false;
     };
     machine.supports.iter().any(|c| c == capability)
@@ -2137,7 +2165,11 @@ async fn dispatch_managed_control_command(
         };
     };
 
-    let Some(machine) = state.control_registry.get_machine(owner_id, device_id).await else {
+    let Some(machine) = state
+        .control_registry
+        .get_machine(owner_id, device_id)
+        .await
+    else {
         return ManagedControlResult {
             ok: false,
             data: json!({}),
@@ -2156,9 +2188,7 @@ async fn dispatch_managed_control_command(
                 return ManagedControlResult {
                     ok: false,
                     data: json!({}),
-                    error: Some(format!(
-                        "Machine Agent does not advertise {cap_str}"
-                    )),
+                    error: Some(format!("Machine Agent does not advertise {cap_str}")),
                     failure_reason: Some("adapter_unavailable".to_string()),
                 };
             }
@@ -2234,7 +2264,10 @@ async fn dispatch_managed_control_command(
                 let prepared_op = str_field(&val, "operation_id")
                     .map(String::from)
                     .unwrap_or(op_id);
-                (Some(prepared_op), val.get("grant").cloned().unwrap_or(Value::Null))
+                (
+                    Some(prepared_op),
+                    val.get("grant").cloned().unwrap_or(Value::Null),
+                )
             }
             Ok(val) => {
                 let reason = str_field(&val, "reason").unwrap_or("control_unavailable");
@@ -2257,19 +2290,19 @@ async fn dispatch_managed_control_command(
     };
 
     let mut wire_payload = payload.as_object().cloned().unwrap_or_default();
-    wire_payload.insert("session_id".to_string(), json!(session.id));
     wire_payload.insert("provider".to_string(), json!(session.provider));
     if !grant.is_null() {
-        wire_payload.insert("grant".to_string(), grant);
+        wire_payload.insert("longhouse_control_grant".to_string(), grant);
     }
 
     let send_res = state
         .control_registry
-        .send_command_with_id(
+        .send_command_for_session(
             owner_id,
             device_id,
             command_id.clone(),
             command_type,
+            Some(session.id.as_str()),
             Value::Object(wire_payload),
             Duration::from_secs(timeout_secs),
         )
@@ -2314,9 +2347,9 @@ async fn dispatch_managed_control_command(
                     .map(String::from)
                     .unwrap_or_else(|| "Machine Agent control command failed".to_string());
                 let failure_reason = match code.as_deref() {
-                    Some("command_indeterminate" | "delivery_unknown" | "steer_outcome_unknown") => {
-                        Some("indeterminate".to_string())
-                    }
+                    Some(
+                        "command_indeterminate" | "delivery_unknown" | "steer_outcome_unknown",
+                    ) => Some("indeterminate".to_string()),
                     _ => code,
                 };
                 ManagedControlResult {
@@ -2439,7 +2472,12 @@ pub async fn create_console_session_handler(
     };
 
     let mut provider_config = Map::new();
-    if let Some(m) = body.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(m) = body
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         provider_config.insert("model".to_string(), json!(m));
     }
     if let Some(e) = effort {
@@ -2504,11 +2542,7 @@ pub async fn create_console_session_handler(
         }
     };
 
-    if res
-        .get("idempotency_conflict")
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
+    if res.get("idempotency_conflict").and_then(Value::as_bool) == Some(true) {
         return json_err(
             StatusCode::CONFLICT,
             "Console session id was reused with different attributes",
@@ -2599,9 +2633,7 @@ fn build_shell_prelude(required_commands: &[&str]) -> String {
         .map(|c| format!("! command -v {} >/dev/null 2>&1", shlex_quote(c)))
         .collect::<Vec<_>>()
         .join(" || ");
-    format!(
-        "{path_export}; if {checks}; then source ~/.zshrc >/dev/null 2>&1 || true; fi"
-    )
+    format!("{path_export}; if {checks}; then source ~/.zshrc >/dev/null 2>&1 || true; fi")
 }
 
 fn build_managed_local_attach_command(
@@ -2640,8 +2672,14 @@ fn build_managed_local_attach_command(
             let inner = [
                 build_shell_prelude(&["claude"]),
                 format!("cd {}", shlex_quote(cwd)),
-                format!("export LONGHOUSE_MANAGED_SESSION_ID={}", shlex_quote(session_id)),
-                format!("export LONGHOUSE_CHANNEL_SESSION_ID={}", shlex_quote(session_id)),
+                format!(
+                    "export LONGHOUSE_MANAGED_SESSION_ID={}",
+                    shlex_quote(session_id)
+                ),
+                format!(
+                    "export LONGHOUSE_CHANNEL_SESSION_ID={}",
+                    shlex_quote(session_id)
+                ),
                 format!("export LONGHOUSE_PROVIDER_SESSION_ID={}", shlex_quote(psid)),
                 format!("export LONGHOUSE_CHANNEL_CWD={}", shlex_quote(cwd)),
                 perm_env.to_string(),
@@ -2654,7 +2692,8 @@ fn build_managed_local_attach_command(
             let inner = [
                 build_shell_prelude(&["longhouse-engine", "codex"]),
                 r#"engine="$(command -v longhouse-engine || true)""#.to_string(),
-                r#"[ -n "$engine" ] || { echo "longhouse-engine is not available" >&2; exit 12; }"#.to_string(),
+                r#"[ -n "$engine" ] || { echo "longhouse-engine is not available" >&2; exit 12; }"#
+                    .to_string(),
                 format!(
                     r#"exec "$engine" codex-bridge attach --session-id {}"#,
                     shlex_quote(session_id)
@@ -2728,8 +2767,17 @@ fn sanitize_managed_session_name(seed: &str, fallback: &str) -> String {
         }
     }
     let trimmed = cleaned.trim_matches('-');
-    let chosen = if trimmed.is_empty() { fallback } else { trimmed };
-    chosen.chars().take(64).collect::<String>().trim_end_matches('-').to_string()
+    let chosen = if trimmed.is_empty() {
+        fallback
+    } else {
+        trimmed
+    };
+    chosen
+        .chars()
+        .take(64)
+        .collect::<String>()
+        .trim_end_matches('-')
+        .to_string()
 }
 
 pub async fn launch_managed_local_this_device_handler(
@@ -2775,7 +2823,10 @@ pub async fn launch_managed_local_this_device_handler(
         );
     }
     if body.resume_attempt_id.is_some() && body.session_id.is_none() {
-        return json_err(StatusCode::BAD_REQUEST, "managed resume requires session_id");
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "managed resume requires session_id",
+        );
     }
 
     let provider = body.provider.trim().to_ascii_lowercase();
@@ -2899,8 +2950,11 @@ pub async fn launch_managed_local_this_device_handler(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from);
-    let hidden_from_default_timeline: i64 =
-        if launch_actor.as_deref() == Some("automation") { 1 } else { 0 };
+    let hidden_from_default_timeline: i64 = if launch_actor.as_deref() == Some("automation") {
+        1
+    } else {
+        0
+    };
 
     let rpc_res = if let Some(ref resume_id) = resume_attempt_uuid {
         let p_tid = body.provider_thread_id.as_deref().unwrap_or("").trim();
@@ -3084,7 +3138,15 @@ async fn enqueue_console_turn_input(
             Err(msg) => {
                 return json_err(
                     StatusCode::BAD_REQUEST,
-                    input_error_detail("invalid_effort", &msg, "rejected", None, Some(crid), None, None),
+                    input_error_detail(
+                        "invalid_effort",
+                        &msg,
+                        "rejected",
+                        None,
+                        Some(crid),
+                        None,
+                        None,
+                    ),
                 );
             }
         }
@@ -3114,7 +3176,9 @@ async fn enqueue_console_turn_input(
             )
             .await;
         let existing = match existing_rec {
-            Ok(v) if v.get("found").and_then(Value::as_bool) == Some(true) => v.get("receipt").cloned(),
+            Ok(v) if v.get("found").and_then(Value::as_bool) == Some(true) => {
+                v.get("receipt").cloned()
+            }
             Ok(_) => None,
             Err(_) => {
                 return json_err(
@@ -3172,7 +3236,11 @@ async fn enqueue_console_turn_input(
     if req.model_specified {
         turn_obj.insert(
             "model".to_string(),
-            json!(req.model.as_deref().map(str::trim).filter(|s| !s.is_empty())),
+            json!(req
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())),
         );
     }
     if req.effort_specified {
@@ -3228,10 +3296,22 @@ async fn enqueue_console_turn_input(
         }
         return json_err(
             StatusCode::BAD_REQUEST,
-            input_error_detail("invalid_effort", bad_eff, "rejected", None, Some(crid), None, None),
+            input_error_detail(
+                "invalid_effort",
+                bad_eff,
+                "rejected",
+                None,
+                Some(crid),
+                None,
+                None,
+            ),
         );
     }
-    if enqueue_res.get("idempotency_conflict").and_then(Value::as_bool) == Some(true) {
+    if enqueue_res
+        .get("idempotency_conflict")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
         if let Some(ref gid) = group_id {
             delete_uploads_for_receipt(state, owner_id, &session.id, gid).await;
         }
@@ -3281,17 +3361,25 @@ async fn enqueue_console_turn_input(
         );
     }
 
-    let created = enqueue_res.get("created").and_then(Value::as_bool).unwrap_or(true);
+    let created = enqueue_res
+        .get("created")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     if !created {
         if let Some(ref gid) = group_id {
             delete_uploads_for_receipt(state, owner_id, &session.id, gid).await;
         }
     }
 
-    let mut turn_val = enqueue_res.get("turn").cloned().unwrap_or_else(|| json!({}));
+    let mut turn_val = enqueue_res
+        .get("turn")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     let turn_id = str_field(&turn_val, "turn_id").unwrap_or("").to_string();
     let receipt_id = str_field(&turn_val, "receipt_id").map(String::from);
-    let mut turn_state = str_field(&turn_val, "state").unwrap_or("queued").to_string();
+    let mut turn_state = str_field(&turn_val, "state")
+        .unwrap_or("queued")
+        .to_string();
 
     // Trigger inline (or async_accept background) Console turn dispatch via Workstream 4A's ConsoleTurnDispatcher!
     if turn_state == "starting" && !turn_id.is_empty() {
@@ -3350,7 +3438,9 @@ async fn enqueue_console_turn_input(
         let err_msg = str_field(&turn_val, "error").unwrap_or("Console turn dispatch failed");
         let unknown = matches!(
             err_code,
-            "turn_start_ambiguous" | "turn_start_outcome_unknown" | "attachment_stage_outcome_unknown"
+            "turn_start_ambiguous"
+                | "turn_start_outcome_unknown"
+                | "attachment_stage_outcome_unknown"
         );
         if !unknown {
             return json_err(
@@ -3666,7 +3756,11 @@ async fn steer_console_session_input(
                         "accepted",
                         Some("unknown"),
                         Some(crid),
-                        if receipt_id.is_empty() { None } else { Some(&receipt_id) },
+                        if receipt_id.is_empty() {
+                            None
+                        } else {
+                            Some(&receipt_id)
+                        },
                         None,
                     ),
                 );
@@ -3686,7 +3780,10 @@ async fn steer_console_session_input(
             }
             // If caller asked for `auto` and turn ended before steer arrived, start a new Console turn!
             if req.intent == INPUT_INTENT_AUTO
-                && matches!(err_code, "turn_ended" | "turn_not_steerable" | "no_active_turn")
+                && matches!(
+                    err_code,
+                    "turn_ended" | "turn_not_steerable" | "no_active_turn"
+                )
             {
                 return enqueue_console_turn_input(state, session, owner_id, req, uploads).await;
             }
@@ -3698,7 +3795,11 @@ async fn steer_console_session_input(
                     "accepted",
                     Some("failed"),
                     Some(crid),
-                    if receipt_id.is_empty() { None } else { Some(&receipt_id) },
+                    if receipt_id.is_empty() {
+                        None
+                    } else {
+                        Some(&receipt_id)
+                    },
                     None,
                 ),
             )
@@ -3711,7 +3812,11 @@ async fn steer_console_session_input(
                 "accepted",
                 Some("unknown"),
                 Some(crid),
-                if receipt_id.is_empty() { None } else { Some(&receipt_id) },
+                if receipt_id.is_empty() {
+                    None
+                } else {
+                    Some(&receipt_id)
+                },
                 None,
             ),
         ),
@@ -3901,7 +4006,11 @@ async fn handle_unified_session_input(
         )
         .await
         .ok()
-        .and_then(|v| v.get("activity_state").and_then(Value::as_str).map(String::from));
+        .and_then(|v| {
+            v.get("activity_state")
+                .and_then(Value::as_str)
+                .map(String::from)
+        });
 
     let at_turn_boundary = activity_state
         .as_deref()
@@ -3938,7 +4047,10 @@ async fn handle_unified_session_input(
 
     let delivery_request_id = Uuid::new_v4().simple().to_string();
     let mut send_lock_held = false;
-    if matches!(effective_intent.as_str(), INPUT_INTENT_AUTO | INPUT_INTENT_FOLLOW_UP) {
+    if matches!(
+        effective_intent.as_str(),
+        INPUT_INTENT_AUTO | INPUT_INTENT_FOLLOW_UP
+    ) {
         send_lock_held = state
             .session_chat
             .locks
@@ -4003,8 +4115,8 @@ async fn handle_unified_session_input(
     }
 
     let send_can_dispatch = at_turn_boundary && queued_count == 0 && send_lock_held;
-    let park_for_boundary =
-        effective_intent == INPUT_INTENT_FOLLOW_UP || (effective_intent == INPUT_INTENT_AUTO && !send_can_dispatch);
+    let park_for_boundary = effective_intent == INPUT_INTENT_FOLLOW_UP
+        || (effective_intent == INPUT_INTENT_AUTO && !send_can_dispatch);
 
     if park_for_boundary {
         if send_lock_held {
@@ -4064,15 +4176,9 @@ async fn handle_unified_session_input(
             .to_string();
         if let Some(up) = uploads {
             if !receipt_id.is_empty() {
-                if let Err(resp) = store_uploads_for_receipt(
-                    state,
-                    up,
-                    owner_id,
-                    &session.id,
-                    &receipt_id,
-                    false,
-                )
-                .await
+                if let Err(resp) =
+                    store_uploads_for_receipt(state, up, owner_id, &session.id, &receipt_id, false)
+                        .await
                 {
                     return resp;
                 }
@@ -4333,7 +4439,11 @@ async fn handle_unified_session_input(
                 "accepted",
                 Some("unknown"),
                 Some(crid),
-                if receipt_id.is_empty() { None } else { Some(&receipt_id) },
+                if receipt_id.is_empty() {
+                    None
+                } else {
+                    Some(&receipt_id)
+                },
                 None,
             ),
         );
@@ -4343,7 +4453,8 @@ async fn handle_unified_session_input(
     let retryable_precond = matches!(
         result.failure_reason.as_deref(),
         Some("turn_active" | "input_not_claimed" | "session_not_attached")
-    ) || (req.intent == INPUT_INTENT_AUTO && effective_intent == INPUT_INTENT_STEER);
+    ) || (req.intent == INPUT_INTENT_AUTO
+        && effective_intent == INPUT_INTENT_STEER);
 
     if retryable_precond && !receipt_id.is_empty() {
         let _ = state
@@ -4423,7 +4534,11 @@ async fn handle_unified_session_input(
             "accepted",
             Some("failed"),
             Some(crid),
-            if receipt_id.is_empty() { None } else { Some(&receipt_id) },
+            if receipt_id.is_empty() {
+                None
+            } else {
+                Some(&receipt_id)
+            },
             None,
         ),
     )
@@ -4673,7 +4788,12 @@ async fn list_recent_input_summaries(
             json!({ "session_id": session_id }),
         )
         .await
-        .map_err(|_| json_err(StatusCode::SERVICE_UNAVAILABLE, "Live input catalog is unavailable"))?;
+        .map_err(|_| {
+            json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Live input catalog is unavailable",
+            )
+        })?;
     let jwt_secret = state.auth.jwt_secret.as_deref();
     let rows = val
         .get("receipts")
@@ -4735,7 +4855,13 @@ pub async fn list_session_inputs_handler(
         };
         let list = if res.get("found").and_then(Value::as_bool) == Some(true) {
             res.get("receipt")
-                .map(|r| vec![project_receipt_summary(r, caller.owner_id, state.auth.jwt_secret.as_deref())])
+                .map(|r| {
+                    vec![project_receipt_summary(
+                        r,
+                        caller.owner_id,
+                        state.auth.jwt_secret.as_deref(),
+                    )]
+                })
                 .unwrap_or_default()
         } else {
             Vec::new()
@@ -5042,7 +5168,10 @@ pub async fn fetch_input_attachment_preview_handler(
         HeaderValue::from_static("private, max-age=3600"),
     );
     for (k, v) in safety_headers {
-        if let (Ok(hn), Ok(hv)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v)) {
+        if let (Ok(hn), Ok(hv)) = (
+            HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(v),
+        ) {
             resp.headers_mut().insert(hn, hv);
         }
     }
@@ -5150,7 +5279,10 @@ async fn send_live_impl(
     body: SessionMessageRequest,
 ) -> Response {
     if body.message.is_empty() {
-        return json_err(StatusCode::UNPROCESSABLE_ENTITY, "message must not be empty");
+        return json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "message must not be empty",
+        );
     }
     if let Err(msg) = validate_session_input_utf8_size(&body.message) {
         return json_err(StatusCode::UNPROCESSABLE_ENTITY, msg);
@@ -5296,11 +5428,7 @@ async fn send_live_impl(
     }
     if let Some(cmd) = str_field(&res.data, "command") {
         content["command"] = json!(cmd);
-        content["turn_started"] = res
-            .data
-            .get("turn_started")
-            .cloned()
-            .unwrap_or(Value::Null);
+        content["turn_started"] = res.data.get("turn_started").cloned().unwrap_or(Value::Null);
     }
     (StatusCode::OK, Json(content)).into_response()
 }
@@ -5611,7 +5739,11 @@ pub async fn create_console_turn_agents_handler(
     if obj.is_some_and(|o| o.contains_key("model")) {
         turn_obj.insert(
             "model".to_string(),
-            json!(body.model.as_deref().map(str::trim).filter(|s| !s.is_empty())),
+            json!(body
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())),
         );
     }
     if obj.is_some_and(|o| o.contains_key("effort")) {
@@ -5671,7 +5803,9 @@ pub async fn create_console_turn_agents_handler(
     let mut turn_val = res.get("turn").cloned().unwrap_or_else(|| json!({}));
     let turn_id = str_field(&turn_val, "turn_id").unwrap_or("").to_string();
     let created = res.get("created").and_then(Value::as_bool).unwrap_or(true);
-    let mut turn_state = str_field(&turn_val, "state").unwrap_or("queued").to_string();
+    let mut turn_state = str_field(&turn_val, "state")
+        .unwrap_or("queued")
+        .to_string();
 
     // Trigger inline Console turn dispatch via Workstream 4A's ConsoleTurnDispatcher!
     if turn_state == "starting" && !turn_id.is_empty() {
@@ -5702,7 +5836,9 @@ pub async fn create_console_turn_agents_handler(
         let err_msg = str_field(&turn_val, "error").unwrap_or("Console turn dispatch failed");
         let unknown = matches!(
             err_code,
-            "turn_start_ambiguous" | "turn_start_outcome_unknown" | "attachment_stage_outcome_unknown"
+            "turn_start_ambiguous"
+                | "turn_start_outcome_unknown"
+                | "attachment_stage_outcome_unknown"
         );
         return json_err(
             if unknown {
@@ -5866,7 +6002,10 @@ async fn interrupt_console_turn_impl(
             match cmd_res {
                 Ok(msg) if msg.get("ok").and_then(Value::as_bool) == Some(true) => {
                     let result_obj = msg.get("result").and_then(Value::as_object);
-                    if result_obj.and_then(|r| r.get("closed")).and_then(Value::as_bool) != Some(true)
+                    if result_obj
+                        .and_then(|r| r.get("closed"))
+                        .and_then(Value::as_bool)
+                        != Some(true)
                     {
                         return json_err(
                             StatusCode::CONFLICT,
@@ -5886,8 +6025,12 @@ async fn interrupt_console_turn_impl(
 
                     // Record invocation_closed runtime event if engine reported invocation_id + stopped.
                     if let (Some(inv_id), Some(stopped)) = (
-                        result_obj.and_then(|r| r.get("invocation_id")).and_then(Value::as_str),
-                        result_obj.and_then(|r| r.get("stopped")).and_then(Value::as_array),
+                        result_obj
+                            .and_then(|r| r.get("invocation_id"))
+                            .and_then(Value::as_str),
+                        result_obj
+                            .and_then(|r| r.get("stopped"))
+                            .and_then(Value::as_array),
                     ) {
                         if !inv_id.trim().is_empty() && !stopped.is_empty() {
                             let mut payload = json!({
@@ -6105,7 +6248,9 @@ pub async fn create_session_branch_handler(
     let created = res.get("created").and_then(Value::as_bool).unwrap_or(true);
     let mut turn_val = res.get("turn").cloned().unwrap_or_else(|| json!({}));
     let turn_id = str_field(&turn_val, "turn_id").unwrap_or("").to_string();
-    let mut turn_state = str_field(&turn_val, "state").unwrap_or("queued").to_string();
+    let mut turn_state = str_field(&turn_val, "state")
+        .unwrap_or("queued")
+        .to_string();
 
     if turn_state == "starting" && !turn_id.is_empty() {
         let _ = state
@@ -6150,10 +6295,19 @@ pub async fn create_session_branch_handler(
 // ---------------------------------------------------------------------------
 
 pub fn sanitize_brief_text(text: &str) -> String {
-    text.replace("</longhouse_continuation_context>", "&lt;/longhouse_continuation_context&gt;")
-        .replace("<longhouse_continuation_context>", "&lt;longhouse_continuation_context&gt;")
-        .replace("<longhouse_user_message>", "&lt;longhouse_user_message&gt;")
-        .replace("</longhouse_user_message>", "&lt;/longhouse_user_message&gt;")
+    text.replace(
+        "</longhouse_continuation_context>",
+        "&lt;/longhouse_continuation_context&gt;",
+    )
+    .replace(
+        "<longhouse_continuation_context>",
+        "&lt;longhouse_continuation_context&gt;",
+    )
+    .replace("<longhouse_user_message>", "&lt;longhouse_user_message&gt;")
+    .replace(
+        "</longhouse_user_message>",
+        "&lt;/longhouse_user_message&gt;",
+    )
 }
 
 fn sanitize_single_line(text: &str, max_len: usize) -> String {
@@ -6236,7 +6390,11 @@ fn normalize_repo(value: Option<&str>) -> Option<String> {
             cleaned = after.to_string();
         }
     }
-    if cleaned.is_empty() { None } else { Some(cleaned) }
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
 }
 
 pub fn resolve_default_target_cwd(
@@ -6302,13 +6460,7 @@ pub fn resolve_default_target_cwd(
     if !origin_basename.is_empty() && !matches!(origin_basename.as_str(), "~" | "users" | "home") {
         for row in &valid_rows {
             let cand = str_field(row, "cwd").unwrap_or("").trim_end_matches('/');
-            if cand
-                .rsplit('/')
-                .next()
-                .unwrap_or("")
-                .to_ascii_lowercase()
-                == origin_basename
-            {
+            if cand.rsplit('/').next().unwrap_or("").to_ascii_lowercase() == origin_basename {
                 return str_field(row, "cwd").unwrap_or("~").to_string();
             }
         }
@@ -6392,7 +6544,9 @@ pub fn build_relocation_note(
         }
         lines.push(format!("- Previous git context: {}", parts.join(", ")));
     }
-    lines.push(format!("- Longhouse parent session ID: {parent_session_id}"));
+    lines.push(format!(
+        "- Longhouse parent session ID: {parent_session_id}"
+    ));
     lines.push(
         "- Workspace warning: Your conversation history was carried over natively, \
          but uncommitted local files on the previous machine were NOT copied. \
@@ -6537,7 +6691,10 @@ fn extract_conversation_turns(events: &[BriefEvent]) -> Vec<(String, String)> {
             continue;
         }
         if matches!(
-            ev.branch_kind.as_deref().map(str::to_ascii_lowercase).as_deref(),
+            ev.branch_kind
+                .as_deref()
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
             Some("abandoned" | "reasoning" | "conversation_reset")
         ) {
             continue;
@@ -6551,7 +6708,12 @@ fn extract_conversation_turns(events: &[BriefEvent]) -> Vec<(String, String)> {
         ) {
             continue;
         }
-        let Some(raw) = ev.content_text.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(raw) = ev
+            .content_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
             continue;
         };
         let text = if role == "user" {
@@ -6598,7 +6760,10 @@ pub fn build_handoff_brief(
         lines.push(format!("- Current machine: {target_label} ({target_path})"));
     }
     if let Some(title) = summary_title.map(str::trim).filter(|s| !s.is_empty()) {
-        lines.push(format!("- Session topic: {}", sanitize_single_line(title, 200)));
+        lines.push(format!(
+            "- Session topic: {}",
+            sanitize_single_line(title, 200)
+        ));
     }
     if git_repo.is_some() || git_branch.is_some() {
         let mut parts = Vec::new();
@@ -6625,7 +6790,9 @@ pub fn build_handoff_brief(
     let (files, commands) = extract_deterministic_ledger(events);
     if !files.is_empty() {
         lines.push(String::new());
-        lines.push("Files referenced or modified in the previous session (from tool calls):".to_string());
+        lines.push(
+            "Files referenced or modified in the previous session (from tool calls):".to_string(),
+        );
         for path in &files {
             lines.push(format!("- {}", sanitize_single_line(path, 300)));
         }
@@ -6634,7 +6801,10 @@ pub fn build_handoff_brief(
         lines.push(String::new());
         lines.push("Recent commands run on the previous machine:".to_string());
         for cmd in &commands {
-            lines.push(format!("- `{}`", sanitize_single_line(cmd, BRIEF_MAX_COMMAND_CHARS)));
+            lines.push(format!(
+                "- `{}`",
+                sanitize_single_line(cmd, BRIEF_MAX_COMMAND_CHARS)
+            ));
         }
     }
 
@@ -6738,7 +6908,9 @@ pub fn build_handoff_brief(
     }
 
     let kept_turn_count = blocks.keys().filter(|&&k| k >= 0).count();
-    let expected_turns = turns.len().saturating_sub(usize::from(first_user_is_goal.is_some()));
+    let expected_turns = turns
+        .len()
+        .saturating_sub(usize::from(first_user_is_goal.is_some()));
     if kept_turn_count < expected_turns {
         header.push_str("\n[Some turns omitted]");
     }
@@ -6770,10 +6942,9 @@ async fn load_render_events_page_for_brief(
             if cur.session_id == session_uuid {
                 gen_param = Some(cur.render_generation.to_string());
                 let ok = cur.order_key();
-                let ok_json = serde_json::to_string(&json!([
-                    ok.0, ok.1, ok.2, ok.3, ok.4, ok.5, ok.6
-                ]))
-                .unwrap_or_default();
+                let ok_json =
+                    serde_json::to_string(&json!([ok.0, ok.1, ok.2, ok.3, ok.4, ok.5, ok.6]))
+                        .unwrap_or_default();
                 if anchor == "tail" {
                     before_ok = Some(ok_json);
                 } else {
@@ -6806,14 +6977,22 @@ async fn load_render_events_page_for_brief(
             )
         })?;
 
-    if !manifest.get("found").and_then(Value::as_bool).unwrap_or(false) {
+    if !manifest
+        .get("found")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
         return Ok((Vec::new(), None));
     }
 
     let generation_uuid = manifest
         .get("current_generation_id")
         .and_then(Value::as_str)
-        .or_else(|| manifest.pointer("/generation/generation_id").and_then(Value::as_str))
+        .or_else(|| {
+            manifest
+                .pointer("/generation/generation_id")
+                .and_then(Value::as_str)
+        })
         .and_then(|s| Uuid::parse_str(s).ok())
         .unwrap_or(Uuid::nil());
     let catalog_total = manifest
@@ -6840,22 +7019,29 @@ async fn load_render_events_page_for_brief(
         .unwrap_or_default();
 
     let objects_root = resolve_objects_root(state);
-    let decoded_objects = tokio::task::spawn_blocking(move || -> Result<Vec<DecodedRenderObject>, ObjectReadError> {
-        let mut out = Vec::with_capacity(descriptors.len());
-        for desc in &descriptors {
-            let Some(obj_path) = str_field(desc, "object_path") else {
-                continue;
-            };
-            let Some(obj_hash) = str_field(desc, "object_hash") else {
-                continue;
-            };
-            out.push(read_render_object(&objects_root, obj_path, obj_hash)?);
-        }
-        Ok(out)
-    })
+    let decoded_objects = tokio::task::spawn_blocking(
+        move || -> Result<Vec<DecodedRenderObject>, ObjectReadError> {
+            let mut out = Vec::with_capacity(descriptors.len());
+            for desc in &descriptors {
+                let Some(obj_path) = str_field(desc, "object_path") else {
+                    continue;
+                };
+                let Some(obj_hash) = str_field(desc, "object_hash") else {
+                    continue;
+                };
+                out.push(read_render_object(&objects_root, obj_path, obj_hash)?);
+            }
+            Ok(out)
+        },
+    )
     .await
     .map_err(|_| json_err(StatusCode::SERVICE_UNAVAILABLE, "render worker panicked"))?
-    .map_err(|err| json_err(StatusCode::SERVICE_UNAVAILABLE, format!("render read failed: {err}")))?;
+    .map_err(|err| {
+        json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("render read failed: {err}"),
+        )
+    })?;
 
     let page = project_render_events_page(
         session_uuid,
@@ -6881,7 +7067,10 @@ async fn load_render_events_page_for_brief(
                 .and_then(|i| i.get("visibility"))
                 .and_then(Value::as_str)
                 != Some("withheld")
-                && compaction.and_then(|c| c.get("kind")).and_then(Value::as_str) == Some("full")
+                && compaction
+                    .and_then(|c| c.get("kind"))
+                    .and_then(Value::as_str)
+                    == Some("full")
                 && compaction
                     .and_then(|c| c.get("summary"))
                     .and_then(Value::as_str)
@@ -6896,7 +7085,10 @@ async fn load_render_events_page_for_brief(
                     .get("content_text")
                     .and_then(Value::as_str)
                     .map(String::from),
-                tool_name: row.get("tool_name").and_then(Value::as_str).map(String::from),
+                tool_name: row
+                    .get("tool_name")
+                    .and_then(Value::as_str)
+                    .map(String::from),
                 tool_call_id: row
                     .get("tool_call_id")
                     .and_then(Value::as_str)
@@ -7032,10 +7224,7 @@ pub async fn preview_continuation_brief_handler(
     ) {
         Ok(t) => t,
         Err((code, msg)) => {
-            return json_err(
-                StatusCode::CONFLICT,
-                json!({"code": code, "message": msg}),
-            );
+            return json_err(StatusCode::CONFLICT, json!({"code": code, "message": msg}));
         }
     };
 
@@ -7247,7 +7436,11 @@ pub async fn list_continuation_targets_handler(
         } else if NATIVE_STATE_FORK_PROVIDERS.contains(&parent.provider.as_str())
             && has_provider_thread_id
             && origin_can_export
-            && conn_opt.is_none_or(|m| m.supports.iter().any(|s| s == ANTIGRAVITY_NATIVE_FORK_CAPABILITY))
+            && conn_opt.is_none_or(|m| {
+                m.supports
+                    .iter()
+                    .any(|s| s == ANTIGRAVITY_NATIVE_FORK_CAPABILITY)
+            })
         {
             "native_fork"
         } else {
@@ -7280,9 +7473,21 @@ pub async fn list_continuation_targets_handler(
     targets.sort_by(|a, b| {
         let key = |v: &Value| {
             (
-                if v["is_origin"].as_bool() == Some(true) { 0u8 } else { 1u8 },
-                if v["provider_available"].as_bool() == Some(true) { 0u8 } else { 1u8 },
-                if v["online"].as_bool() == Some(true) { 0u8 } else { 1u8 },
+                if v["is_origin"].as_bool() == Some(true) {
+                    0u8
+                } else {
+                    1u8
+                },
+                if v["provider_available"].as_bool() == Some(true) {
+                    0u8
+                } else {
+                    1u8
+                },
+                if v["online"].as_bool() == Some(true) {
+                    0u8
+                } else {
+                    1u8
+                },
                 v["machine_name"]
                     .as_str()
                     .unwrap_or("")
@@ -7292,15 +7497,12 @@ pub async fn list_continuation_targets_handler(
         key(a).cmp(&key(b))
     });
 
-    let origin_machine_name = parent
-        .device_name
-        .clone()
-        .or_else(|| {
-            targets
-                .iter()
-                .find(|t| t["is_origin"].as_bool() == Some(true))
-                .and_then(|t| t["machine_name"].as_str().map(String::from))
-        });
+    let origin_machine_name = parent.device_name.clone().or_else(|| {
+        targets
+            .iter()
+            .find(|t| t["is_origin"].as_bool() == Some(true))
+            .and_then(|t| t["machine_name"].as_str().map(String::from))
+    });
 
     (
         StatusCode::OK,
@@ -7414,10 +7616,20 @@ pub async fn create_session_continuation_handler(
                 json!({"code": "message_required", "message": "Enter a first message without a slash command."}),
             );
         }
-        if target_cwd_raw.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        if target_cwd_raw
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
             target_cwd_raw = parent.cwd.clone();
         }
-        if target_cwd_raw.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        if target_cwd_raw
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
             return json_err(
                 StatusCode::CONFLICT,
                 json!({"code": "invalid_target_cwd", "message": "Choose a working directory."}),
@@ -7481,7 +7693,9 @@ pub async fn create_session_continuation_handler(
             let r_sid = str_field(&lookup, "session_id").unwrap_or("").to_string();
             let r_tid = str_field(&lookup, "thread_id").unwrap_or("").to_string();
             let r_turn_id = str_field(&replay_turn, "turn_id").unwrap_or("").to_string();
-            let r_state = str_field(&replay_turn, "state").unwrap_or("queued").to_string();
+            let r_state = str_field(&replay_turn, "state")
+                .unwrap_or("queued")
+                .to_string();
             let r_mech = if str_field(&lookup, "mechanism") == Some("native_fork") {
                 "native_fork"
             } else {
@@ -7580,7 +7794,13 @@ pub async fn create_session_continuation_handler(
                 .iter()
                 .any(|s| s == ANTIGRAVITY_NATIVE_FORK_CAPABILITY)
             && !origin_dev.is_empty()
-            && machine_supports_capability(&state, caller.owner_id, origin_dev, EXPORT_NATIVE_STATE_COMMAND).await
+            && machine_supports_capability(
+                &state,
+                caller.owner_id,
+                origin_dev,
+                EXPORT_NATIVE_STATE_COMMAND,
+            )
+            .await
         {
             if let Some(ref ptid) = parent.provider_session_id {
                 let export_res = state
@@ -7607,11 +7827,11 @@ pub async fn create_session_continuation_handler(
     }
 
     let prompt_prefix = if changing_agent {
-        let (events, goal) = match load_parent_events_for_brief(&state, &parent, caller.owner_id).await
-        {
-            Ok(v) => v,
-            Err(resp) => return resp,
-        };
+        let (events, goal) =
+            match load_parent_events_for_brief(&state, &parent, caller.owner_id).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
         let brief = match build_handoff_brief(
             &parent.id,
             parent.device_id.as_deref(),
@@ -7646,7 +7866,10 @@ pub async fn create_session_continuation_handler(
     } else if mechanism == "native_fork" {
         build_relocation_note(
             &parent.id,
-            parent.device_name.as_deref().or(parent.device_id.as_deref()),
+            parent
+                .device_name
+                .as_deref()
+                .or(parent.device_id.as_deref()),
             parent.cwd.as_deref(),
             &target_machine.machine_name,
             &resolved_cwd,
@@ -7654,14 +7877,17 @@ pub async fn create_session_continuation_handler(
             parent.git_repo.as_deref(),
         )
     } else {
-        let (events, goal) = match load_parent_events_for_brief(&state, &parent, caller.owner_id).await
-        {
-            Ok(v) => v,
-            Err(resp) => return resp,
-        };
+        let (events, goal) =
+            match load_parent_events_for_brief(&state, &parent, caller.owner_id).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
         match build_handoff_brief(
             &parent.id,
-            parent.device_name.as_deref().or(parent.device_id.as_deref()),
+            parent
+                .device_name
+                .as_deref()
+                .or(parent.device_id.as_deref()),
             parent.cwd.as_deref(),
             &target_machine.machine_name,
             &resolved_cwd,
@@ -7670,7 +7896,10 @@ pub async fn create_session_continuation_handler(
             goal.as_deref(),
             parent.git_branch.as_deref(),
             parent.git_repo.as_deref(),
-            parent.anchor_title.as_deref().or(parent.summary_title.as_deref()),
+            parent
+                .anchor_title
+                .as_deref()
+                .or(parent.summary_title.as_deref()),
             false,
         ) {
             Ok(b) => b,
@@ -7758,7 +7987,9 @@ pub async fn create_session_continuation_handler(
     };
     let mut turn_val = res.get("turn").cloned().unwrap_or_else(|| json!({}));
     let turn_id = str_field(&turn_val, "turn_id").unwrap_or("").to_string();
-    let mut turn_state = str_field(&turn_val, "state").unwrap_or("queued").to_string();
+    let mut turn_state = str_field(&turn_val, "state")
+        .unwrap_or("queued")
+        .to_string();
 
     if turn_state == "starting" && !turn_id.is_empty() && !child_sid.is_empty() {
         let _ = state
@@ -7915,7 +8146,10 @@ fn project_interaction(interaction: &Value) -> Value {
     );
     proj.insert(
         "resolved_at".to_string(),
-        interaction.get("resolved_at").cloned().unwrap_or(Value::Null),
+        interaction
+            .get("resolved_at")
+            .cloned()
+            .unwrap_or(Value::Null),
     );
     Value::Object(proj)
 }
@@ -7990,9 +8224,15 @@ async fn resolve_interaction_catalog(
     if res.get("resolved").and_then(Value::as_bool) != Some(true) {
         let reason = str_field(&res, "reason").unwrap_or("");
         let (code, msg) = if reason == "not_answerable" {
-            ("pause_request_not_answerable", "Answer this request in the terminal.")
+            (
+                "pause_request_not_answerable",
+                "Answer this request in the terminal.",
+            )
         } else {
-            ("pause_request_not_pending", "This provider question has already resolved.")
+            (
+                "pause_request_not_pending",
+                "This provider question has already resolved.",
+            )
         };
         return Err(json_err(
             StatusCode::CONFLICT,
@@ -8092,7 +8332,11 @@ async fn respond_pause_request_impl(
                 let rendered = match v {
                     Value::Array(arr) => arr
                         .iter()
-                        .map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string()))
+                        .map(|x| {
+                            x.as_str()
+                                .map(String::from)
+                                .unwrap_or_else(|| x.to_string())
+                        })
                         .collect::<Vec<_>>()
                         .join(", "),
                     Value::String(s) => s.clone(),
@@ -8121,7 +8365,11 @@ async fn respond_pause_request_impl(
         reply_transport,
         REPLY_TRANSPORT_CLAUDE_PULL | REPLY_TRANSPORT_CURSOR_POLL
     ) {
-        let perm_decision = if decision == "answer" { "allow" } else { "deny" };
+        let perm_decision = if decision == "answer" {
+            "allow"
+        } else {
+            "deny"
+        };
         let reason_text = message
             .clone()
             .unwrap_or_else(|| format!("Longhouse {perm_decision}"));
@@ -8480,7 +8728,14 @@ pub async fn respond_to_pause_request_agents_handler(
     ) {
         return resp;
     }
-    respond_pause_request_impl(&state, &session, principal.owner_id, &pause_request_id, body).await
+    respond_pause_request_impl(
+        &state,
+        &session,
+        principal.owner_id,
+        &pause_request_id,
+        body,
+    )
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -8522,10 +8777,20 @@ struct PermissionExpireIn {
     reason: Option<String>,
 }
 
-fn permission_contract(provider: &str) -> Result<(&'static str, &'static str, &'static str), Response> {
+fn permission_contract(
+    provider: &str,
+) -> Result<(&'static str, &'static str, &'static str), Response> {
     match provider {
-        "claude" => Ok((PERMISSION_GATE_SOURCE, REPLY_TRANSPORT_CLAUDE_PULL, "Claude")),
-        "cursor" => Ok((CURSOR_PERMISSION_GATE_SOURCE, REPLY_TRANSPORT_CURSOR_POLL, "Cursor")),
+        "claude" => Ok((
+            PERMISSION_GATE_SOURCE,
+            REPLY_TRANSPORT_CLAUDE_PULL,
+            "Claude",
+        )),
+        "cursor" => Ok((
+            CURSOR_PERMISSION_GATE_SOURCE,
+            REPLY_TRANSPORT_CURSOR_POLL,
+            "Cursor",
+        )),
         _ => Err(json_err(
             StatusCode::BAD_REQUEST,
             format!("Unsupported permission-gate provider: {provider}"),
@@ -8591,12 +8856,8 @@ pub async fn register_permission_request_handler(
     let expires_at =
         occurred_at + ChronoDuration::milliseconds((payload.wait_timeout_seconds * 1000.0) as i64);
     let runtime_key = format!("{provider}:{}", payload.session_id);
-    let request_key = make_pause_request_key(
-        Some(&provider),
-        Some(&runtime_key),
-        Some(tool_use_id),
-        None,
-    );
+    let request_key =
+        make_pause_request_key(Some(&provider), Some(&runtime_key), Some(tool_use_id), None);
     let tool_name = payload
         .tool_name
         .as_deref()
@@ -8878,14 +9139,8 @@ pub fn describe_directed_input_delivery(directed_input: &Value) -> Value {
         });
     };
 
-    let status = receipt
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let intent = receipt
-        .get("intent")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let status = receipt.get("status").and_then(Value::as_str).unwrap_or("");
+    let intent = receipt.get("intent").and_then(Value::as_str).unwrap_or("");
 
     let mut reason = String::new();
     if let Some(err_val) = receipt.get("error_json") {
@@ -8972,10 +9227,7 @@ pub fn describe_directed_input_delivery(directed_input: &Value) -> Value {
 }
 
 fn with_delivery_facts(directed_input: &Value) -> Value {
-    let mut obj = directed_input
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
+    let mut obj = directed_input.as_object().cloned().unwrap_or_default();
     obj.insert(
         "delivery".to_string(),
         describe_directed_input_delivery(directed_input),
@@ -9070,7 +9322,9 @@ async fn create_directed_input_for_actor(
     };
 
     // Best-effort automatic delivery when target can accept pushed input and no receipt is linked yet.
-    if directed_input.get("input_receipt").is_none_or(Value::is_null)
+    if directed_input
+        .get("input_receipt")
+        .is_none_or(Value::is_null)
         && provider_supports_coordination_tools(&target_session.provider)
         && target_session.capability_available("send")
     {
@@ -9099,7 +9353,11 @@ async fn create_directed_input_for_actor(
                 )
                 .await
                 .ok()
-                .and_then(|v| v.get("activity_state").and_then(Value::as_str).map(String::from));
+                .and_then(|v| {
+                    v.get("activity_state")
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                });
 
             let mut linked_receipt_id: Option<String> = None;
 
@@ -9122,7 +9380,8 @@ async fn create_directed_input_for_actor(
                     async_accept: false,
                 };
                 let resp =
-                    handle_unified_session_input(state, &target_session, owner_id, &req, None).await;
+                    handle_unified_session_input(state, &target_session, owner_id, &req, None)
+                        .await;
                 if resp.status().is_success() {
                     if let Ok(rec) = state
                         .catalog
@@ -9154,8 +9413,8 @@ async fn create_directed_input_for_actor(
                     effort: None,
                     async_accept: false,
                 };
-                let _ =
-                    handle_unified_session_input(state, &target_session, owner_id, &req, None).await;
+                let _ = handle_unified_session_input(state, &target_session, owner_id, &req, None)
+                    .await;
                 if let Ok(rec) = state
                     .catalog
                     .call(
@@ -9194,7 +9453,11 @@ async fn create_directed_input_for_actor(
         }
     }
 
-    (StatusCode::CREATED, Json(with_delivery_facts(&directed_input))).into_response()
+    (
+        StatusCode::CREATED,
+        Json(with_delivery_facts(&directed_input)),
+    )
+        .into_response()
 }
 
 /// `POST /api/agents/directed-inputs`
@@ -9337,10 +9600,7 @@ pub async fn reply_to_directed_input_handler(
         }
     };
 
-    let Some(parent) = parent_res
-        .get("directed_input")
-        .filter(|v| v.is_object())
-    else {
+    let Some(parent) = parent_res.get("directed_input").filter(|v| v.is_object()) else {
         return json_err(
             StatusCode::SERVICE_UNAVAILABLE,
             "Invalid directed input response",
@@ -9439,8 +9699,14 @@ mod tests {
             ],
         );
         let parsed = parse_multipart_input(&ct, &body).expect("valid multipart must parse");
-        assert_eq!(parsed.fields.get("text").map(String::as_str), Some("inspect these"));
-        assert_eq!(parsed.fields.get("client_request_id").map(String::as_str), Some("req-001"));
+        assert_eq!(
+            parsed.fields.get("text").map(String::as_str),
+            Some("inspect these")
+        );
+        assert_eq!(
+            parsed.fields.get("client_request_id").map(String::as_str),
+            Some("req-001")
+        );
         assert_eq!(parsed.files.len(), 4);
         // Filename traversal stripped down to basename
         assert_eq!(parsed.files[0].filename.as_deref(), Some("a.png"));
@@ -9505,10 +9771,8 @@ mod tests {
 
     #[test]
     fn private_attachment_storage_enforces_0600_perms_and_blocks_path_traversal() {
-        let tmp = std::env::temp_dir().join(format!(
-            "longhouse-att-test-{}",
-            Uuid::new_v4().simple()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("longhouse-att-test-{}", Uuid::new_v4().simple()));
         fs::create_dir_all(&tmp).unwrap();
         let sid = Uuid::new_v4().hyphenated().to_string();
         let aid = Uuid::new_v4().hyphenated().to_string();
@@ -9524,7 +9788,11 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let file_mode = fs::metadata(&abs).unwrap().permissions().mode() & 0o777;
-            let dir_mode = fs::metadata(abs.parent().unwrap()).unwrap().permissions().mode() & 0o777;
+            let dir_mode = fs::metadata(abs.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
             assert_eq!(file_mode, 0o600);
             assert_eq!(dir_mode, 0o700);
         }
@@ -9535,7 +9803,9 @@ mod tests {
         // Path traversal / absolute / backslash / NUL all blocked
         assert!(resolve_safe_attachment_path(&root, "../etc/passwd").is_none());
         assert!(resolve_safe_attachment_path(&root, "/etc/passwd").is_none());
-        assert!(resolve_safe_attachment_path(&root, &format!("7/{sid}/../../escape.bin")).is_none());
+        assert!(
+            resolve_safe_attachment_path(&root, &format!("7/{sid}/../../escape.bin")).is_none()
+        );
         assert!(resolve_safe_attachment_path(&root, "7\\bad\\path.bin").is_none());
         assert!(resolve_safe_attachment_path(&root, "7/bad\0.bin").is_none());
 
@@ -9693,15 +9963,13 @@ mod tests {
         // Wrong signing secret fails closed
         assert!(validate_managed_session_token(&tok, "tenant-a", "wrong-secret", now).is_none());
         // Expired token fails closed
-        assert!(
-            validate_managed_session_token(
-                &tok,
-                "tenant-a",
-                secret,
-                now + MANAGED_SESSION_TOKEN_LIFETIME_SECS + 10
-            )
-            .is_none()
-        );
+        assert!(validate_managed_session_token(
+            &tok,
+            "tenant-a",
+            secret,
+            now + MANAGED_SESSION_TOKEN_LIFETIME_SECS + 10
+        )
+        .is_none());
     }
 
     #[test]

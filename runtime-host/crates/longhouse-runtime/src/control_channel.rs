@@ -330,6 +330,33 @@ impl ControlRegistry {
         payload: Value,
         timeout: Duration,
     ) -> Result<Value, &'static str> {
+        let inferred_sid = payload
+            .get("session_id")
+            .and_then(Value::as_str)
+            .map(String::from);
+        self.send_command_for_session(
+            owner_id,
+            device_id,
+            command_id,
+            command_type,
+            inferred_sid.as_deref(),
+            payload,
+            timeout,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_command_for_session(
+        &self,
+        owner_id: i64,
+        device_id: &str,
+        command_id: String,
+        command_type: &str,
+        session_id: Option<&str>,
+        payload: Value,
+        timeout: Duration,
+    ) -> Result<Value, &'static str> {
         let tx = {
             let guard = self.channels.read().await;
             guard
@@ -357,8 +384,8 @@ impl ControlRegistry {
             "command_type": command_type,
             "payload": payload,
         });
-        if let Some(sid) = msg.pointer("/payload/session_id").cloned() {
-            msg["session_id"] = sid;
+        if let Some(sid) = session_id {
+            msg["session_id"] = json!(sid);
         }
         if tx.try_send(ControlOutbound::Text(msg)).is_err() {
             return Err("machine_disconnected");
