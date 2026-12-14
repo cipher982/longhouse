@@ -34,6 +34,12 @@ from zerg.storage_v2.packed import read_packed
 
 ENCODED = re.compile(rb"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{4096,}={0,2}")
 LEGACY = re.compile(rb'"raw_b64":\s*"([A-Za-z0-9+/=]*)"')
+# Tables of a pack index database (source.db, render.db). Rust catalogd reads
+# them too; its SQL audit checks those statements against this schema.
+INDEX_SCHEMA = """
+CREATE TABLE blocks(id INTEGER PRIMARY KEY,data BLOB NOT NULL);
+CREATE TABLE files(kind TEXT,digest BLOB,size INTEGER,level INTEGER,address INTEGER,path TEXT);
+"""
 
 
 def digest(data):
@@ -78,13 +84,7 @@ class Builder:
         self.blobs = {}
         self.media = {}
         self.compressor = zstandard.ZstdCompressor(level=6, write_checksum=True)
-        db.executescript("""
-        PRAGMA journal_mode=OFF;
-        PRAGMA synchronous=OFF;
-        PRAGMA cache_size=-131072;
-        CREATE TABLE blocks(id INTEGER PRIMARY KEY,data BLOB NOT NULL);
-        CREATE TABLE files(kind TEXT,digest BLOB,size INTEGER,level INTEGER,address INTEGER,path TEXT);
-        """)
+        db.executescript("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-131072;" + INDEX_SCHEMA)
 
     def flush(self, lane):
         num, buf = self.buffers.pop(lane)
@@ -109,12 +109,13 @@ class Builder:
     def encoded(self, data):
         h = digest(data)
         if h not in self.blobs:
+            binary = None
             try:
                 binary = base64.b64decode(data, validate=True)
                 ref = self.media.get(digest(binary))
             except ValueError:
                 ref = None
-            if ref is not None and base64.b64encode(binary) == data:
+            if ref is not None and binary is not None and base64.b64encode(binary) == data:
                 self.blobs[h] = ref | B64
             else:
                 self.blobs[h] = self.save("encoded", data)
@@ -202,13 +203,16 @@ def inputs(db, root, history, render):
         for row in _required_objects(db):
             if row["kind"] != kind:
                 continue
-            path = root / _safe_relative_path(row["path"])
+            key, sha256, size = row["path"], row["sha256"], row["size"]
+            if not isinstance(key, str) or not isinstance(sha256, str) or type(size) is not int:
+                raise ValueError("malformed catalog object row")
+            path = root / _safe_relative_path(key)
             if path.resolve() != path:
                 raise ValueError("unsafe object path")
-            if packed_key(row["path"]) != (kind, row["sha256"]):
+            if packed_key(key) != (kind, sha256):
                 raise ValueError("noncanonical catalog path")
-            source = path if path.exists() else read_packed(root, row["path"], row["size"])
-            yield kind, None, source, bytes.fromhex(row["sha256"]), row["size"]
+            source = path if path.exists() else read_packed(root, key, size)
+            yield kind, None, source, bytes.fromhex(sha256), size
     # Carry history through repeated compaction without extracting it. Refuse
     # conflicting versions of a historical path instead of losing either.
     if not render and (root / PACK / "source.db").is_file():
@@ -242,9 +246,11 @@ def check_coverage(snapshot, root):
                 for kind, reader in [("raw", source), ("media", source), ("render", render)]
             }
             for item in _required_objects(db):
-                kind = item["kind"]
-                if packed_key(item["path"]) != (kind, item["sha256"]) or next(cursors[kind], None) != (
-                    bytes.fromhex(item["sha256"]),
+                kind, key, sha256 = item["kind"], item["path"], item["sha256"]
+                if not isinstance(kind, str) or not isinstance(key, str) or not isinstance(sha256, str):
+                    raise ValueError("archive does not match catalog")
+                if packed_key(key) != (kind, sha256) or next(cursors[kind], None) != (
+                    bytes.fromhex(sha256),
                     item["size"],
                 ):
                     raise ValueError("archive does not match catalog")

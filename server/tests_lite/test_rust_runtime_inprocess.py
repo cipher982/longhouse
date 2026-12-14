@@ -1166,6 +1166,10 @@ def test_rust_catalogd_sql_statements_compile_against_live_schema(tmp_path: Path
     errors: list[tuple[str, int, str, str]] = []
 
     conn = sqlite3.connect(str(db))
+    # Catalogd also reads pack index databases; give the audit their tables.
+    from zerg.catalogd.pack import INDEX_SCHEMA
+
+    conn.executescript(INDEX_SCHEMA)
     try:
         for rs in sorted(src_dir.glob("*.rs")):
             prod_text = rs.read_text().split("#[cfg(test)]")[0]

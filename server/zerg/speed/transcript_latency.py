@@ -360,7 +360,7 @@ def observe_paint(
     accounting = []
     for key in ("commit_seq", "records", "raw_bytes", "body_bytes", "stored_bytes"):
         value = trace.get(key)
-        if type(value) in (int, float) and 0 <= value < 2**53 and int(value) == value:
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 2**53 and int(value) == value:
             accounting.append(f"{key}={int(value)}")
     logger.info(
         "transcript_latency session=%s via=%s reason=%s %s%s",
