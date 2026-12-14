@@ -29,7 +29,6 @@ import type {
   TimelineItem,
 } from "@/shared/session/model";
 import { AgentHandoffDialog } from "./AgentHandoffDialog";
-import { parseUTC } from "@/shared/lib/dateUtils";
 import { evaluateComposerSlash } from "@/shared/session/slashCommands";
 import { sessionModelUnavailable } from "@/shared/session/sessionRuntime";
 import { getProviderLabel } from "@/shared/lib/providers";
@@ -121,6 +120,8 @@ interface SessionChatProps {
   onOpenBranch?: () => void;
   continuationTargets?: SessionContinuationTarget[];
   onContinued?: (sessionId: string) => void;
+  /** Hand the header goal popover the session's send pipeline for "End goal". */
+  onGoalEndActionChange?: (action: ((text: string) => Promise<void>) | null) => void;
 }
 
 export type SessionChatTarget = Pick<
@@ -175,6 +176,7 @@ export function SessionChat({
   onOpenBranch,
   continuationTargets = [],
   onContinued,
+  onGoalEndActionChange,
 }: SessionChatProps) {
   const queryClient = useQueryClient();
   const windowActivity = useWindowActivity();
@@ -898,20 +900,6 @@ export function SessionChat({
   const backgroundStopAll =
     canInterruptTurn && !isStalled && parkedBackgroundWork ? () => void handleInterrupt() : undefined;
 
-  const goalTurnCount = useMemo(() => {
-    const goalAt = session.goal?.at;
-    if (!goalAt || !timelineItems?.length) return null;
-    const goalStartMs = parseUTC(goalAt).getTime();
-    if (!Number.isFinite(goalStartMs)) return null;
-    let count = 0;
-    for (const item of timelineItems) {
-      if (item.kind !== "message" || item.event.role !== "assistant") continue;
-      const ts = parseUTC(item.event.timestamp).getTime();
-      if (Number.isFinite(ts) && ts >= goalStartMs) count += 1;
-    }
-    return count > 0 ? count : null;
-  }, [session.goal?.at, timelineItems]);
-
   const handleEndGoal = useCallback(
     async (text: string) => {
       if (isComposerDisabled || isSendBlocked || isSubmitting) return;
@@ -919,6 +907,13 @@ export function SessionChat({
     },
     [handleManagedLocalSend, isComposerDisabled, isSendBlocked, isSubmitting, primaryIntent],
   );
+
+  const canEndGoal = !showComposerUnavailableState && !isComposerDisabled && !isSendBlocked;
+  useEffect(() => {
+    if (!onGoalEndActionChange) return;
+    onGoalEndActionChange(canEndGoal ? handleEndGoal : null);
+    return () => onGoalEndActionChange(null);
+  }, [onGoalEndActionChange, canEndGoal, handleEndGoal]);
 
   const slashHint = useMemo(
     () =>
@@ -954,12 +949,6 @@ export function SessionChat({
       composerElapsedSeconds={statusState.composerElapsedSeconds}
       composerLeadLabel={statusState.composerLeadLabel}
       composerObservedClock={statusState.composerObservedClock}
-      goalTurnCount={goalTurnCount}
-      onEndGoal={
-        !showComposerUnavailableState && !isComposerDisabled && !isSendBlocked
-          ? handleEndGoal
-          : undefined
-      }
     />
   );
 

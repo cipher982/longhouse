@@ -25,7 +25,7 @@ import { ACTIVITY_UNCERTAIN_LABEL, workClaimExpired } from "@/shared/session/ses
 import { renderHighlightedText } from "./searchHighlight";
 import { preloadSessionDetailPage } from "@/app/routeChunks";
 import { formatGoalDuration } from "@/shared/session/slashCommands";
-import { goalElapsedSeconds } from "@/features/session/SessionGoalStrip";
+import { goalElapsedSeconds } from "@/features/session/SessionGoalPopover";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 
 const HOVER_PREFETCH_DELAY_MS = 180;

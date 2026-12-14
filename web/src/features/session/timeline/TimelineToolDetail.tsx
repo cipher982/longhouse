@@ -20,7 +20,7 @@ import { CodeFence, detectLanguage } from "../CodeFence";
 import { EditDiffView } from "../EditDiffView";
 import { hasLiteBodies, useFullToolInteraction } from "../liteBodies";
 import { useRunningCallState } from "../RunningCallRow";
-import { PlanStepList } from "../SessionChecklistStrip";
+import { PlanStepList } from "../SessionPlan";
 import { MediaStrip, mediaRefsForEvents } from "./TimelineMedia";
 
 function CodeBlock({

@@ -3054,7 +3054,7 @@ export function buildSessionCompactingFixture(): SessionDetailFixture {
  * OMP in goal mode on a Cursor model, mid-turn: the turn's message is not
  * written yet, so its tools are the provisional starts OMP records as each
  * begins (`item.kind = tool_start`); the plan arrives live and the goal sits
- * above it in the dock.
+ * with the title in the header.
  */
 export function buildSessionOmpGoalFixture(): SessionDetailFixture {
   const fixture = buildSessionRunningCallFixture(false);

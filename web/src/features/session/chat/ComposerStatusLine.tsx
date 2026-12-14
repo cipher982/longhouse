@@ -24,8 +24,6 @@ import {
 } from "../sessionHeaderState";
 import type { SessionActivityFeed } from "../sessionActivityFeed";
 import { BackgroundWorkLine } from "../BackgroundTaskRoster";
-import { SessionChecklistStrip } from "../SessionChecklistStrip";
-import { SessionGoalStrip } from "../SessionGoalStrip";
 import { LiveLine, type LiveActivity } from "./LiveLine";
 import type { SessionChatTarget } from "./SessionChat";
 
@@ -230,8 +228,6 @@ interface ComposerStatusLineProps {
   composerElapsedSeconds: number | null;
   composerLeadLabel: string | null;
   composerObservedClock: string | null;
-  goalTurnCount?: number | null;
-  onEndGoal?: (text: string) => Promise<void> | void;
 }
 
 export function ComposerStatusLine({
@@ -256,15 +252,14 @@ export function ComposerStatusLine({
   composerElapsedSeconds,
   composerLeadLabel,
   composerObservedClock,
-  goalTurnCount = null,
-  onEndGoal,
 }: ComposerStatusLineProps) {
   // The status strip above the composer: live state only, outside the
   // composer's border, because nothing in it edits the next message. One line
-  // per source, each only when it has something to say: NEEDS YOU, NOW (the
-  // main agent itself), the goal and plan, then BACKGROUND work.
-  // A headline that is only the last background report is the BACKGROUND
-  // line's to say, with its age; saying it here too repeats it.
+  // per source, each only when it has something to say: NEEDS YOU, then NOW
+  // (the main agent itself), with background work folded into its right side.
+  // Durable intent (goal, plan) lives in the header, not here.
+  // A headline that is only the last background report is the background
+  // trigger's to say, with its age; saying it here too repeats it.
   const unknownIsBackgroundReport =
     composerState.tone === "unknown" && headlineIsLastObservedBackground(session.session_state);
   const waitingOnWork = isDelegatedWork && session.session_state?.delegation?.blocks_parent;
@@ -344,6 +339,17 @@ export function ComposerStatusLine({
               </>
             )}
           </div>
+          {!isMobileComposer ? (
+            <BackgroundWorkLine
+              inline
+              provider={session.provider}
+              delegation={session.session_state?.delegation}
+              pendingBackgroundAgentCount={session.pending_background_agent_count}
+              nowMs={activityNowMs}
+              onStopAll={backgroundStopAll}
+              stopping={isInterrupting}
+            />
+          ) : null}
           {/* At phone width the toolbar has no room: Stop rides beside the
               state it stops. */}
           {isMobileComposer && !parkedBackgroundWork && stopInterruptButton ? (
@@ -361,23 +367,16 @@ export function ComposerStatusLine({
           </div>
         </div>
       ) : null}
-      <SessionGoalStrip
-        goal={session.goal}
-        sessionId={session.id}
-        provider={session.provider}
-        nowMs={activityNowMs}
-        turns={goalTurnCount}
-        onEndGoal={onEndGoal}
-      />
-      <SessionChecklistStrip checklist={session.checklist} sessionId={session.id} />
-      <BackgroundWorkLine
-        provider={session.provider}
-        delegation={session.session_state?.delegation}
-        pendingBackgroundAgentCount={session.pending_background_agent_count}
-        nowMs={activityNowMs}
-        onStopAll={backgroundStopAll}
-        stopping={isInterrupting}
-      />
+      {!showNowLine || isMobileComposer ? (
+        <BackgroundWorkLine
+          provider={session.provider}
+          delegation={session.session_state?.delegation}
+          pendingBackgroundAgentCount={session.pending_background_agent_count}
+          nowMs={activityNowMs}
+          onStopAll={backgroundStopAll}
+          stopping={isInterrupting}
+        />
+      ) : null}
       {composerHeaderAccessory && !accessoryInToolbar ? (
         <span className="session-chat-composer__head-accessory">{composerHeaderAccessory}</span>
       ) : null}

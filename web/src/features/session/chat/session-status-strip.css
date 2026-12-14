@@ -128,6 +128,62 @@ button.status-strip-line:hover .status-strip-line__action {
   position: relative;
 }
 
+/* Inline trigger: background work rides the right side of the NOW line. */
+.status-strip-bg--inline {
+  flex: none;
+  min-width: 0;
+}
+
+.status-strip-bg__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 46ch;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.35;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.status-strip-bg__trigger:hover:not(:disabled),
+.status-strip-bg__trigger:focus-visible {
+  background: var(--color-surface-elevated);
+}
+
+.status-strip-bg__trigger:disabled {
+  cursor: default;
+}
+
+.status-strip-bg__summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status-strip-bg__trigger.is-stale .session-chat-composer__head-detail,
+.status-strip-bg__trigger.is-stale .status-strip-line__main {
+  color: var(--color-text-muted);
+}
+
+.status-strip-bg__chev {
+  flex: none;
+  color: var(--color-text-muted);
+  font-size: 9px;
+}
+
+.status-strip-bg--inline .status-strip-panel {
+  left: auto;
+  right: 0;
+  width: min(640px, calc(100vw - 40px));
+}
+
 .status-strip-panel {
   position: absolute;
   left: 0;
@@ -334,6 +390,10 @@ button.status-strip-line:hover .status-strip-line__action {
     min-width: 0;
   }
 
+  .status-strip-bg__trigger {
+    max-width: 45vw;
+  }
+
   .status-strip-panel__row {
     grid-template-columns: 16px minmax(0, 1fr) auto;
     row-gap: 2px;
@@ -358,79 +418,6 @@ button.status-strip-line:hover .status-strip-line__action {
   margin: 6px 6px 2px;
   color: var(--color-text-secondary);
   font-size: 12.5px;
-}
-
-/* The goal and plan read as strip lines: no card, no pill, same label column. */
-.session-status-strip .session-plan,
-.session-status-strip .session-plan.is-complete {
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-}
-
-.session-status-strip .session-plan__summary {
-  gap: 4px;
-  padding: 4px 8px;
-  border-radius: 6px;
-}
-
-.session-status-strip .session-plan__summary:hover,
-.session-status-strip .session-plan__summary:focus-visible {
-  background: var(--color-surface-elevated);
-}
-
-.session-status-strip .session-plan__head {
-  gap: 8px;
-  font-size: 13px;
-}
-
-.session-status-strip .session-plan__label {
-  width: 84px;
-  font-size: 10.5px;
-  font-weight: 400;
-}
-
-.session-status-strip .session-plan__progress {
-  font-weight: 400;
-}
-
-.session-status-strip .session-plan__more {
-  padding: 0;
-  border: 0;
-  color: var(--color-text-muted);
-  font-size: 12.5px;
-}
-
-.session-status-strip .session-plan__track {
-  margin-left: 92px;
-}
-
-.session-status-strip .session-plan__steps {
-  margin-left: 92px;
-}
-
-.session-plan__toggle-word {
-  flex: none;
-  margin-left: auto;
-  padding-left: 12px;
-  color: var(--color-text-secondary);
-  font-size: 13px;
-}
-
-.session-plan__summary:hover .session-plan__toggle-word {
-  color: var(--color-text-primary);
-}
-
-@media (max-width: 767px) {
-  .session-status-strip .session-plan__label {
-    width: auto;
-  }
-
-  .session-status-strip .session-plan__track,
-  .session-status-strip .session-plan__steps {
-    margin-left: 0;
-  }
 }
 
 .status-strip-line__stop {

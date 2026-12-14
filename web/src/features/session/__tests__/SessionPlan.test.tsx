@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
-import { PlanStepList, SessionChecklistStrip } from "../SessionChecklistStrip";
+import { render, screen } from "@testing-library/react";
+import { PlanPips, PlanStepList, summarizePlan } from "../SessionPlan";
 import { planFromToolInput } from "@/shared/session/model/planSteps";
 import { buildTimelineModel, isActivityEligible } from "@/shared/session/model/timelineModel";
 import type { AgentSession, AgentSessionProjectionItem, SessionChecklist } from "@/shared/api/agents";
@@ -21,129 +21,77 @@ function makeChecklist(overrides: Partial<SessionChecklist> = {}): SessionCheckl
   };
 }
 
-describe("SessionChecklistStrip", () => {
-  it("renders collapsed by default with count and current step, and expands on click", () => {
-    render(<SessionChecklistStrip checklist={makeChecklist()} sessionId="sess-1" />);
+describe("summarizePlan and PlanPips", () => {
+  it("counts completed steps only and names the current step", () => {
+    const plan = summarizePlan(makeChecklist());
+    expect(plan?.done).toBe(1);
+    expect(plan?.total).toBe(3);
+    expect(plan?.countLabel).toBe("1/3");
+    expect(plan?.progressLabel).toBe("1 of 3 done");
+    expect(plan?.currentLabel).toBe("Gate Kopia backup on battery");
 
-    const toggle = screen.getByTestId("session-checklist-toggle");
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(toggle).toHaveTextContent("1 of 3 done");
-    expect(toggle).toHaveTextContent("Gate Kopia backup on battery");
-    expect(screen.queryByTestId("session-checklist-list")).not.toBeInTheDocument();
-
-    fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    const list = screen.getByTestId("session-checklist-list");
-    expect(list).toHaveTextContent("Kill livelocked git fetch");
-    expect(list).toHaveTextContent("Gate Kopia backup on battery");
-    expect(list).toHaveTextContent("Check Low Power Mode");
-    expect(screen.getByLabelText("Kill livelocked git fetch, done")).toBeInTheDocument();
-    expect(screen.getByLabelText("Gate Kopia backup on battery, in progress")).toBeInTheDocument();
-    expect(screen.getByLabelText("Check Low Power Mode, not started")).toBeInTheDocument();
+    render(<PlanPips checklist={makeChecklist()} />);
+    const segments = screen
+      .getByTestId("session-goal-plan-pips")
+      .querySelectorAll(".session-plan__seg");
+    expect(
+      Array.from(segments, (segment) => segment.className.replace("session-plan__seg session-plan__seg--", "")),
+    ).toEqual(["completed", "in_progress", "pending"]);
   });
 
-  it("never counts in-progress steps as done and names every parallel step", () => {
-    render(
-      <SessionChecklistStrip
-        checklist={makeChecklist({
-          items: [
-            { title: "Audit the previous commit", status: "in_progress" },
-            { title: "Profile the build cache", status: "in_progress" },
-            { title: "Check the alert dashboard", status: "pending" },
-          ],
-          counts: { total: 3, done: 0, in_progress: 2 },
-          current_title: "Audit the previous commit",
-        })}
-        sessionId="sess-parallel"
-      />,
+  it("never counts in-progress steps as done and keeps every parallel step", () => {
+    const plan = summarizePlan(
+      makeChecklist({
+        items: [
+          { title: "Audit the previous commit", status: "in_progress" },
+          { title: "Profile the build cache", status: "in_progress" },
+          { title: "Check the alert dashboard", status: "pending" },
+        ],
+        counts: { total: 3, done: 0, in_progress: 2 },
+        current_title: "Audit the previous commit",
+      }),
     );
-    const toggle = screen.getByTestId("session-checklist-toggle");
-    expect(toggle).toHaveTextContent("0 of 3 done");
-    expect(toggle).toHaveTextContent("Audit the previous commit");
-    expect(toggle).toHaveTextContent("+1 running");
-    expect(toggle.querySelector("[title='Profile the build cache']")).not.toBeNull();
-    const segments = toggle.querySelectorAll(".session-plan__seg");
-    expect(Array.from(segments, (segment) => segment.className.replace("session-plan__seg session-plan__seg--", ""))).toEqual([
-      "in_progress",
-      "in_progress",
-      "pending",
-    ]);
+    expect(plan?.done).toBe(0);
+    expect(plan?.countLabel).toBe("0/3");
+    expect(plan?.progressLabel).toBe("0 of 3 done");
+    expect(plan?.currentLabel).toBe("Audit the previous commit");
+    expect(plan?.moreRunning).toBe(1);
   });
 
-  it("folds an open plan to one line with no track once every step is done", () => {
-    const { rerender } = render(<SessionChecklistStrip checklist={makeChecklist()} sessionId="sess-finish" />);
-    fireEvent.click(screen.getByTestId("session-checklist-toggle"));
-    expect(screen.getByTestId("session-checklist-list")).toBeInTheDocument();
-
-    rerender(
-      <SessionChecklistStrip
-        checklist={makeChecklist({
-          items: [
-            { id: "1", title: "Kill livelocked git fetch", status: "completed" },
-            { id: "2", title: "Gate Kopia backup on battery", status: "completed" },
-            { id: "3", title: "Check Low Power Mode", status: "completed" },
-          ],
-          counts: { total: 3, done: 3, in_progress: 0 },
-          current_title: null,
-          state: "complete",
-        })}
-        sessionId="sess-finish"
-      />,
+  it("reads a complete plan and hides stale or empty checklists", () => {
+    const complete = summarizePlan(
+      makeChecklist({
+        items: [
+          { title: "Step A", status: "completed" },
+          { title: "Step B", status: "completed" },
+        ],
+        counts: { total: 2, done: 2, in_progress: 0 },
+        current_title: null,
+        state: "complete",
+      }),
     );
-    const toggle = screen.getByTestId("session-checklist-toggle");
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(toggle).toHaveTextContent("All 3 done");
-    expect(screen.queryByTestId("session-checklist-list")).not.toBeInTheDocument();
-    expect(toggle.querySelector(".session-plan__track")).toBeNull();
-
-    // The reader can still open it.
-    fireEvent.click(toggle);
-    expect(screen.getByTestId("session-checklist-list")).toHaveTextContent("Check Low Power Mode");
+    expect(complete?.progressLabel).toBe("All 2 done");
+    expect(complete?.currentLabel).toBeNull();
+    expect(summarizePlan(makeChecklist({ state: "stale" }))).toBeNull();
+    expect(summarizePlan(null)).toBeNull();
   });
 
-  it("marks a failed step on the track and in the list", () => {
-    render(
-      <SessionChecklistStrip
-        checklist={makeChecklist({
-          items: [
-            { title: "Patch config", status: "failed" },
-            { title: "Redeploy", status: "skipped" },
-          ],
-          counts: { total: 2, done: 0 },
-          current_title: null,
-        })}
-        sessionId="sess-failed"
-      />,
+  it("marks failed steps", () => {
+    const plan = summarizePlan(
+      makeChecklist({
+        items: [
+          { title: "Patch config", status: "failed" },
+          { title: "Redeploy", status: "skipped" },
+        ],
+        counts: { total: 2, done: 0 },
+        current_title: null,
+      }),
     );
-    expect(screen.getByTestId("session-checklist-strip")).toHaveClass("has-failed");
-    fireEvent.click(screen.getByTestId("session-checklist-toggle"));
-    expect(screen.getByLabelText("Patch config, failed")).toBeInTheDocument();
-    expect(screen.getByLabelText("Redeploy, skipped")).toBeInTheDocument();
+    expect(plan?.failed).toBe(true);
   });
+});
 
-  it("renders complete state cleanly and hides stale checklists", () => {
-    const { rerender } = render(
-      <SessionChecklistStrip
-        checklist={makeChecklist({
-          items: [
-            { title: "Step A", status: "completed" },
-            { title: "Step B", status: "completed" },
-          ],
-          counts: { total: 2, done: 2, in_progress: 0 },
-          current_title: null,
-          state: "complete",
-        })}
-        sessionId="sess-2"
-      />,
-    );
-    expect(screen.getByTestId("session-checklist-toggle")).toHaveTextContent("All 2 done");
-
-    rerender(
-      <SessionChecklistStrip checklist={makeChecklist({ state: "stale" })} sessionId="sess-2" />,
-    );
-    expect(screen.queryByTestId("session-checklist-strip")).not.toBeInTheDocument();
-  });
-
+describe("PlanStepList", () => {
   it("reads each provider's plan call as steps", () => {
     expect(
       planFromToolInput({ steps: [{ status: "done", title: "Audit" }, { status: "in_progress", title: "Inspect" }] })?.items,
@@ -163,6 +111,20 @@ describe("SessionChecklistStrip", () => {
     render(<PlanStepList items={codex!.items} explanation={codex!.explanation} inline />);
     expect(screen.getByLabelText("Draft, done")).toBeInTheDocument();
     expect(screen.getByText("Two passes")).toBeInTheDocument();
+  });
+
+  it("renders failed and skipped steps with their status labels", () => {
+    const checklist = makeChecklist({
+      items: [
+        { title: "Patch config", status: "failed" },
+        { title: "Redeploy", status: "skipped" },
+      ],
+      counts: { total: 2, done: 0 },
+      current_title: null,
+    });
+    render(<PlanStepList items={checklist.items} />);
+    expect(screen.getByLabelText("Patch config, failed")).toBeInTheDocument();
+    expect(screen.getByLabelText("Redeploy, skipped")).toBeInTheDocument();
   });
 
   it("keeps update_steps out of collapsed activity groups so it never counts as 'other commands'", () => {

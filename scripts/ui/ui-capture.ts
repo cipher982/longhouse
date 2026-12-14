@@ -49,7 +49,7 @@
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-agy-image-result   # Antigravity tool-result screenshots, one present and one unavailable
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-running-call   # a long Bash call on a fresh work claim (…-uncertain: expired)
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-compacting   # Claude compacting its context mid-turn
- *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-omp-goal   # OMP goal mode mid-turn: goal strip, live plan, announced tool starts
+ *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-omp-goal   # OMP goal mode mid-turn: header goal chip with plan pips, announced tool starts
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-input-outbox --viewport=mobile
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-remote-image-outbox --viewport=mobile
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-wake-origin

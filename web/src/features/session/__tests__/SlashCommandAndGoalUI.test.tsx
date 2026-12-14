@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentEvent, SessionGoal } from "@/shared/api/agents";
 import type { TimelineItem } from "@/shared/session/model";
-import { SessionGoalStrip } from "../SessionGoalStrip";
+import { SessionGoalPopover } from "../SessionGoalPopover";
 import { MessageRow } from "../timeline/TimelineMessageRow";
 import { buildTimelineRows } from "../timeline/buildTimelineRows";
 import { presentTranscript } from "@/shared/session/model/presentTranscript";
@@ -149,7 +149,7 @@ describe("Slash command bubble, receipt, tooltip, and goal end divider (Web)", (
   });
 });
 
-describe("SessionGoalStrip end-goal actions", () => {
+describe("SessionGoalPopover end-goal actions", () => {
   const activeGoal: SessionGoal = {
     objective: "Convert the rest of the codebase to Rust",
     status: "active",
@@ -159,7 +159,7 @@ describe("SessionGoalStrip end-goal actions", () => {
   it("sends /goal clear for Codex and Cancel the goal. with pending copy for Antigravity", async () => {
     const onEndCodex = vi.fn().mockResolvedValue(undefined);
     const { rerender } = render(
-      <SessionGoalStrip
+      <SessionGoalPopover
         goal={activeGoal}
         sessionId="s-codex"
         provider="codex"
@@ -169,13 +169,14 @@ describe("SessionGoalStrip end-goal actions", () => {
       />,
     );
 
+    fireEvent.click(screen.getByTestId("session-header-goal-chip"));
     expect(screen.getByTestId("session-goal-progress")).toHaveTextContent("1h 12m · 14 turns");
     fireEvent.click(screen.getByTestId("session-goal-end-btn"));
     await waitFor(() => expect(onEndCodex).toHaveBeenCalledWith("/goal clear"));
 
     const onEndAgy = vi.fn().mockResolvedValue(undefined);
     rerender(
-      <SessionGoalStrip
+      <SessionGoalPopover
         goal={activeGoal}
         sessionId="s-agy"
         provider="antigravity"
@@ -185,6 +186,7 @@ describe("SessionGoalStrip end-goal actions", () => {
       />,
     );
 
+    fireEvent.click(screen.getByTestId("session-header-goal-chip"));
     fireEvent.click(screen.getByTestId("session-goal-end-btn"));
     await waitFor(() => expect(onEndAgy).toHaveBeenCalledWith("Cancel the goal."));
     expect(screen.getByTestId("session-goal-ending")).toHaveTextContent(

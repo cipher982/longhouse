@@ -366,6 +366,7 @@ export function BackgroundWorkLine({
   nowMs,
   onStopAll,
   stopping = false,
+  inline = false,
 }: {
   delegation: SessionStateFacts["delegation"] | null | undefined;
   provider?: string | null;
@@ -374,6 +375,8 @@ export function BackgroundWorkLine({
   /** Present only when the provider's interrupt really stops this work. */
   onStopAll?: () => void;
   stopping?: boolean;
+  /** Ride the right side of the NOW line instead of owning its own row. */
+  inline?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [confirmingStop, setConfirmingStop] = useState(false);
@@ -425,7 +428,11 @@ export function BackgroundWorkLine({
   };
 
   return (
-    <div ref={rootRef} className={`status-strip-bg${open ? " is-open" : ""}`} data-testid="session-background-work">
+    <div
+      ref={rootRef}
+      className={`status-strip-bg${inline ? " status-strip-bg--inline" : ""}${open ? " is-open" : ""}`}
+      data-testid="session-background-work"
+    >
       {open ? (
         <div className="status-strip-panel" id={panelId} role="region" aria-label="Background work">
           <div className="status-strip-panel__head">
@@ -486,38 +493,76 @@ export function BackgroundWorkLine({
           )}
         </div>
       ) : null}
-      <button
-        type="button"
-        className={`status-strip-line${live ? "" : " is-stale"}`}
-        data-testid="session-background-work-toggle"
-        aria-expanded={canOpen ? open : undefined}
-        aria-controls={open ? panelId : undefined}
-        disabled={!canOpen}
-        onClick={toggle}
-      >
-        <span className="status-strip-line__label">Background</span>
-        <span className="status-strip-line__text" data-testid="session-background-work-summary">
-          {failedItems.length > 0 ? (
-            <>
-              <span className="status-strip-line__failed">
-                <TaskIcon tone="failed" />
-                {failedItems.length} failed: {failedItems[0].description?.trim() || failedItems[0].id}
+      {inline ? (
+        <button
+          type="button"
+          className={`status-strip-bg__trigger${live ? "" : " is-stale"}`}
+          data-testid="session-background-work-toggle"
+          aria-expanded={canOpen ? open : undefined}
+          aria-controls={open ? panelId : undefined}
+          disabled={!canOpen}
+          onClick={toggle}
+        >
+          <span className="status-strip-bg__summary" data-testid="session-background-work-summary">
+            {failedItems.length > 0 ? (
+              <>
+                <span className="status-strip-line__failed">
+                  <TaskIcon tone="failed" />
+                  {failedItems.length} failed: {failedItems[0].description?.trim() || failedItems[0].id}
+                </span>
+                <span className="status-strip-line__sep"> · </span>
+              </>
+            ) : null}
+            <span className="status-strip-line__main">{running}</span>
+            {longest ? (
+              <span className="status-strip-line__muted" data-testid="session-background-work-longest">
+                {" "}
+                · longest {longest}
               </span>
-              <span className="status-strip-line__sep"> · </span>
-            </>
-          ) : null}
-          <span className="status-strip-line__main">{running}</span>
-          {longest ? (
-            <span className="status-strip-line__muted" data-testid="session-background-work-longest">
-              {" "}
-              · longest {longest}
+            ) : null}
+            {done > 0 ? <span className="status-strip-line__muted"> · {done} done</span> : null}
+            {!live && lastSeen ? <span className="status-strip-line__muted"> · no update since {lastSeen}</span> : null}
+          </span>
+          {canOpen ? (
+            <span className="status-strip-bg__chev" aria-hidden="true">
+              {open ? "▴" : "▾"}
             </span>
           ) : null}
-          {done > 0 ? <span className="status-strip-line__muted"> · {done} done</span> : null}
-          {!live && lastSeen ? <span className="status-strip-line__muted"> · no update since {lastSeen}</span> : null}
-        </span>
-        {canOpen ? <span className="status-strip-line__action">{open ? "Hide" : "Show"}</span> : null}
-      </button>
+        </button>
+      ) : (
+        <button
+          type="button"
+          className={`status-strip-line${live ? "" : " is-stale"}`}
+          data-testid="session-background-work-toggle"
+          aria-expanded={canOpen ? open : undefined}
+          aria-controls={open ? panelId : undefined}
+          disabled={!canOpen}
+          onClick={toggle}
+        >
+          <span className="status-strip-line__label">Background</span>
+          <span className="status-strip-line__text" data-testid="session-background-work-summary">
+            {failedItems.length > 0 ? (
+              <>
+                <span className="status-strip-line__failed">
+                  <TaskIcon tone="failed" />
+                  {failedItems.length} failed: {failedItems[0].description?.trim() || failedItems[0].id}
+                </span>
+                <span className="status-strip-line__sep"> · </span>
+              </>
+            ) : null}
+            <span className="status-strip-line__main">{running}</span>
+            {longest ? (
+              <span className="status-strip-line__muted" data-testid="session-background-work-longest">
+                {" "}
+                · longest {longest}
+              </span>
+            ) : null}
+            {done > 0 ? <span className="status-strip-line__muted"> · {done} done</span> : null}
+            {!live && lastSeen ? <span className="status-strip-line__muted"> · no update since {lastSeen}</span> : null}
+          </span>
+          {canOpen ? <span className="status-strip-line__action">{open ? "Hide" : "Show"}</span> : null}
+        </button>
+      )}
     </div>
   );
 }

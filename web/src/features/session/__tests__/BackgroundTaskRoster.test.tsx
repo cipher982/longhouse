@@ -218,6 +218,24 @@ describe("BackgroundWorkLine", () => {
     expect(rows.map((row) => row.getAttribute("data-task-status"))).toEqual(["unknown", "unknown", "unknown"]);
   });
 
+  it("rides inline without a label column and still opens the list", () => {
+    renderLine({
+      delegation: delegation([shell], { summary: "1 command running", observed_at: "2026-04-15T16:11:30Z", valid_until: "2026-04-15T16:13:30Z" }),
+      inline: true,
+    });
+    const toggle = screen.getByTestId("session-background-work-toggle");
+    expect(toggle).toHaveTextContent("1 command running");
+    expect(toggle).not.toHaveTextContent("Background");
+    expect(toggle.querySelector(".status-strip-bg__chev")).not.toBeNull();
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const rows = screen.getAllByTestId("session-background-work-item");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("Run cargo test");
+  });
+
   it("asks once before stopping background work, and offers it only when given a way to stop", () => {
     const onStopAll = vi.fn();
     const { rerender } = renderLine({ delegation: delegation([agentNested]), onStopAll });

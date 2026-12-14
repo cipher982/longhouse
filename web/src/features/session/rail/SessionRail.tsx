@@ -49,7 +49,7 @@ import { useTimelineSessionStream } from "@/features/timeline/useTimelineSession
 import { useTimelinePaintCommit } from "@/features/timeline/timelinePaintBeacon";
 import { getProjectLabel, getSessionCardText } from "@/shared/session/sessionLabels";
 import { formatGoalDuration } from "@/shared/session/slashCommands";
-import { goalElapsedSeconds } from "../SessionGoalStrip";
+import { goalElapsedSeconds } from "../SessionGoalPopover";
 import {
   SessionRailContext,
   type RailActiveSession,

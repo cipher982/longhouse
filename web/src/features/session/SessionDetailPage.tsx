@@ -74,8 +74,7 @@ import { SESSION_RAIL_EMPTY_PATH } from "./rail/SessionRailEmptyPane";
 import { DisplaySettingsPopover } from "./display/DisplaySettingsPopover";
 import { displaySettingsStyle } from "./display/displaySettings";
 import { useDisplaySettings } from "./display/useDisplaySettings";
-import { formatGoalDuration } from "@/shared/session/slashCommands";
-import { goalElapsedSeconds } from "./SessionGoalStrip";
+import { SessionGoalPopover } from "./SessionGoalPopover";
 import { useReportActiveSession } from "./rail/sessionRailContext";
 import { config } from "@/shared/lib/config";
 import { useReadinessFlag } from "@/shared/lib/readiness-contract";
@@ -195,6 +194,28 @@ function SessionDetailWorkspaceRoute({
     const count = countToolCallsThisTurn(items);
     return count > 0 ? count : null;
   }, [items]);
+  const goalTurnCount = useMemo(() => {
+    const goalAt = session?.goal?.at;
+    if (!goalAt || !items.length) return null;
+    const goalStartMs = parseUTC(goalAt).getTime();
+    if (!Number.isFinite(goalStartMs)) return null;
+    let count = 0;
+    for (const item of items) {
+      if (item.kind !== "message" || item.event.role !== "assistant") continue;
+      const ts = parseUTC(item.event.timestamp).getTime();
+      if (Number.isFinite(ts) && ts >= goalStartMs) count += 1;
+    }
+    return count > 0 ? count : null;
+  }, [session?.goal?.at, items]);
+  // SessionChat owns the send pipeline; the header goal popover's End goal
+  // action rides it through this registration.
+  const [goalEndAction, setGoalEndAction] = useState<((text: string) => Promise<void>) | null>(null);
+  const handleGoalEndActionChange = useCallback(
+    (action: ((text: string) => Promise<void>) | null) => {
+      setGoalEndAction(() => action);
+    },
+    [],
+  );
   // The server's lead running call; transcript evidence, so it speaks only
   // while the activity axis says a tool runs.
   const waitingOn =
@@ -860,21 +881,15 @@ function SessionDetailWorkspaceRoute({
           <span className="session-workspace-header__name" title={title}>
             {title}
           </span>
-          {displaySession.goal?.objective?.trim() ? (
-            <span
-              className="session-header-goal-chip"
-              data-testid="session-header-goal-chip"
-              title={displaySession.goal.objective.trim()}
-            >
-              <span className="session-goal-ring" aria-hidden="true" />
-              <span>
-                {(() => {
-                  const elapsed = goalElapsedSeconds(displaySession.goal, nowMs);
-                  return elapsed && elapsed > 0 ? `Goal ${formatGoalDuration(elapsed)}` : "Goal";
-                })()}
-              </span>
-            </span>
-          ) : null}
+          <SessionGoalPopover
+            goal={displaySession.goal}
+            checklist={displaySession.checklist}
+            sessionId={displaySession.id}
+            provider={displaySession.provider}
+            nowMs={nowMs}
+            turns={goalTurnCount}
+            onEndGoal={goalEndAction ?? undefined}
+          />
         </div>
         {identityLabel || gitContextLabel || permissionModeLabel || hasUsageTrigger ? (
           <div
@@ -1545,6 +1560,7 @@ function SessionDetailWorkspaceRoute({
                     onOpenBranch={branchAvailable ? () => setBranchModalOpen(true) : undefined}
                     continuationTargets={continuationTargets}
                     onContinued={(childSessionId) => navigateToSession(childSessionId, { replace: true })}
+                    onGoalEndActionChange={handleGoalEndActionChange}
                     composerHeaderAccessory={
                       <SessionRuntimeStrip
                         session={displaySession}
