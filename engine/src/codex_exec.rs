@@ -418,7 +418,20 @@ async fn console_control_within(
     }
 }
 
+// A worker multiplexes the parent and its subagents. Server requests still
+// require a reply, but only notifications for this thread drive its turn.
+fn foreign_notification(value: &Value, owner: Option<&str>) -> bool {
+    owner.is_some_and(|owner| {
+        value.get("method").is_some()
+            && value.get("id").is_none()
+            && value["params"]["threadId"]
+                .as_str()
+                .is_some_and(|id| id != owner)
+    })
+}
+
 struct AppServerRpc {
+    owner_thread: Option<String>,
     fifo_path: PathBuf,
     stdout: std::fs::File,
     stdout_path: PathBuf,
@@ -1351,6 +1364,7 @@ async fn spawn_initialized_codex_worker(
     let pid = child.id();
     let pgid = pid.and_then(|value| i32::try_from(value).ok());
     let mut rpc = AppServerRpc {
+        owner_thread: None,
         fifo_path: fifo_path.clone(),
         stdout: stdout_reader,
         stdout_path: stdout_path.clone(),
@@ -2043,6 +2057,10 @@ fn replay_codex_output(
         let value: Value = serde_json::from_slice(json_line).with_context(|| {
             format!("invalid Codex app-server JSON in {}", stdout_path.display())
         })?;
+        if foreign_notification(&value, claim.provider_thread_id.as_deref()) {
+            offset = next_offset;
+            continue;
+        }
         let method = value.get("method").and_then(Value::as_str);
         if let Some(turn_id) = json_string(&value, &["result", "turn", "id"]).or_else(|| {
             (method == Some("turn/started"))
@@ -2718,6 +2736,7 @@ async fn run_codex_invocation(
                 };
             (provider_thread_id, thread_path, None, None, projection)
         };
+    rpc.owner_thread = Some(provider_thread_id.clone());
     let pid = pid.context("Codex app-server worker has no process id")?;
     let process_group_id = pgid.context("Codex app-server worker has no process-group id")?;
     let (control_tx, mut control_rx) = mpsc::unbounded_channel();
@@ -3618,6 +3637,7 @@ impl AppServerRpc {
         let mut stdout = std::fs::File::open(stdout_path)?;
         stdout.seek(SeekFrom::Start(read_offset))?;
         Ok(Self {
+            owner_thread: None,
             fifo_path,
             stdout_path: stdout_path.to_path_buf(),
             stdout,
@@ -3742,12 +3762,18 @@ impl AppServerRpc {
                 if line[..line_end].iter().all(u8::is_ascii_whitespace) {
                     continue;
                 }
-                return serde_json::from_slice(&line[..line_end]).with_context(|| {
-                    format!(
-                        "invalid Codex app-server JSON: {}",
-                        String::from_utf8_lossy(&line[..line_end])
-                    )
-                });
+                let value: Value =
+                    serde_json::from_slice(&line[..line_end]).with_context(|| {
+                        format!(
+                            "invalid Codex app-server JSON: {}",
+                            String::from_utf8_lossy(&line[..line_end])
+                        )
+                    })?;
+                if foreign_notification(&value, self.owner_thread.as_deref()) {
+                    self.checkpoint();
+                    continue;
+                }
+                return Ok(value);
             }
 
             let mut chunk = [0; 8192];
@@ -5856,6 +5882,8 @@ for line in sys.stdin:
             sys.exit(9)
         emit({"id": msg["id"], "result": {"turn": {"id": "provider-turn", "status": "inProgress"}}})
         emit({"method": "turn/started", "params": {"turn": {"id": "provider-turn", "status": "inProgress"}}})
+        emit({"method": "item/agentMessage/delta", "params": {"threadId": "child", "itemId": "child-msg", "delta": "child output"}})
+        emit({"method": "turn/completed", "params": {"threadId": "child", "turn": {"id": "other", "status": "completed"}}})
         emit({"method": "item/agentMessage/delta", "params": {"itemId": "msg-1", "delta": "Working now"}})
         emit({"method": "item/completed", "params": {"item": {"id": "msg-1", "type": "agentMessage"}}})
         emit({"method": "item/started", "params": {"item": {"id": "exec-1", "type": "commandExecution", "command": "pwd", "status": "inProgress"}}})
@@ -5917,6 +5945,9 @@ for line in sys.stdin:
         .unwrap();
 
         assert!(summary.pid.is_some());
+        assert!(!events
+            .iter()
+            .any(|event| event.to_string().contains("child output")));
         assert!(events.iter().any(|event| {
             event.get("kind").and_then(Value::as_str) == Some("binding_signal")
                 && json_string(event, &["payload", "provider_thread_id"]).as_deref()
@@ -6034,6 +6065,11 @@ for line in sys.stdin:
             stream.write(input_text + "\n")
         emit({"id": msg["id"], "result": {"turn": {"id": turn_id, "status": "inProgress"}}})
         emit({"method": "turn/started", "params": {"turn": {"id": turn_id, "status": "inProgress"}}})
+        if scenario == "Plain":
+            for method, status in [("turn/started", "inProgress"), ("turn/completed", "completed")]:
+                emit({"method": method, "params": {"threadId": "child", "turn": {
+                    "id": "child-turn", "status": status
+                }}})
         if scenario == "TurnFailure":
             print("old startup warning", file=sys.stderr, flush=True)
             emit({"method": "turn/completed", "params": {"turn": {
