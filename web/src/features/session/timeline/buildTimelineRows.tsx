@@ -23,6 +23,7 @@ import {
   resolveTaskNotificationSubagentId,
   sendKey,
   tier3ItemLabel,
+  timelineItemRowId,
   timelineItemTimeMs,
   turnEndForGroup,
   turnEndForInteraction,
@@ -97,7 +98,8 @@ export function buildTimelineRows({
   onContinue,
   continueEventId = null,
   narration,
-}: BuildTimelineRowsOptions): ReactNode[] {
+}: BuildTimelineRowsOptions): { rows: ReactNode[]; rowIdByItem: Map<string, string> } {
+  const rowIdByItem = new Map<string, string>();
   // Pair each goal-end reply with the preceding `/goal` message in the loaded
   // window so the divider can report elapsed time and turns.
   const goalEndSummaryByEventId = new Map<AgentEventId, GoalEndSummary>();
@@ -339,8 +341,10 @@ export function buildTimelineRows({
       );
       const firstKey = timelineItemIdentity(tier3Run[0].item);
       const lastKey = timelineItemIdentity(tier3Run[tier3Run.length - 1].item);
+      const clusterId = `tier3:${firstKey}:${lastKey}`.replace(/[^\w-]/g, "-");
+      for (const { item } of tier3Run) rowIdByItem.set(timelineItemIdentity(item), clusterId);
       rows.push(
-        <details key={`tier3:${firstKey}:${lastKey}`} className="tl-tier3-cluster" data-testid="session-tier3-cluster">
+        <details key={`tier3:${firstKey}:${lastKey}`} id={clusterId} className="tl-tier3-cluster" data-testid="session-tier3-cluster">
           <summary className="tl-tier3-cluster__summary">
             <span className="tl-tier3-cluster__count">{tier3Run.length} system events</span>
             {labels.length > 0 ? <span className="tl-tier3-cluster__parts">{labels.join(", ")}</span> : null}
@@ -403,16 +407,20 @@ export function buildTimelineRows({
     }
     if (entry.kind === "work") {
       flushTier3Run();
+      const rowId = entry.stretch.key.replace(/[^\w-]/g, "-");
+      for (const workItem of entry.stretch.items) rowIdByItem.set(timelineItemIdentity(workItem), rowId);
       rows.push(renderWork(entry.stretch, entry.index, entry === tailStretch));
     } else if (isTier3MechanicalItem(item, idx, lastProgressIndex)) {
       tier3Run.push({ item, index: idx });
     } else {
       flushTier3Run();
+      const rowId = timelineItemRowId(item);
+      if (rowId) rowIdByItem.set(timelineItemIdentity(item), rowId);
       rows.push(renderTimelineItem(item, idx));
     }
   }
   flushTier3Run();
   // Every break starts a folded entry, so only sends after the last row are left.
   for (const send of splits.get(filteredItems.length) ?? []) rows.push(renderOutboxEntry(send));
-  return rows;
+  return { rows, rowIdByItem };
 }

@@ -116,7 +116,7 @@ describe("Slash command bubble, receipt, tooltip, and goal end divider (Web)", (
       },
     ];
 
-    const rows = buildTimelineRows({
+    const { rows } = buildTimelineRows({
       filteredItems: items,
       foldsWork: false,
       livePreviewStart: items.length,

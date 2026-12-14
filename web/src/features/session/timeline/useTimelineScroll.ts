@@ -10,6 +10,8 @@ interface UseTimelineScrollOptions {
   /** Keys the reader's place across visits (the session id); null keeps none. */
   readingKey?: string | null;
   items: TimelineItem[];
+  /** Item identity → rendered row id; folded work rows map every item they hold. */
+  rowIdByItem?: ReadonlyMap<string, string>;
   loadedEntries: number;
   hasPreviousPage: boolean;
   isFetchingPreviousPage: boolean;
@@ -112,6 +114,7 @@ function holdReadingAnchor(container: HTMLElement, rows: HTMLElement, anchors: R
 export function useTimelineScroll({
   readingKey = null,
   items,
+  rowIdByItem,
   loadedEntries,
   hasPreviousPage,
   isFetchingPreviousPage,
@@ -133,6 +136,8 @@ export function useTimelineScroll({
   const anchorsRef = useRef<ReadingAnchor[]>([]);
   const itemsRef = useRef(items);
   itemsRef.current = items;
+  const rowIdByItemRef = useRef(rowIdByItem);
+  rowIdByItemRef.current = rowIdByItem;
   // Coming back to a session (readingMemory.ts). The rule:
   // - left scrolled away from the tail: open on the same row at the same place;
   // - left following the tail and rows arrived since: open with the first row
@@ -260,6 +265,10 @@ export function useTimelineScroll({
       const node = id ? document.getElementById(id) : null;
       return node && rows.contains(node) && node.getBoundingClientRect().height > 0 ? node : null;
     };
+    const drawnItem = (item: TimelineItem) => {
+      const mapped = rowIdByItemRef.current?.get(timelineItemIdentity(item));
+      return drawn(mapped ?? timelineItemRowId(item));
+    };
     let target: HTMLElement | null = null;
     let gap = RETURN_TOP_GAP;
     if (!memory.atBottom) {
@@ -271,9 +280,13 @@ export function useTimelineScroll({
       const unseen = unseenStart(items, memory.seenThrough);
       if (!unseen) return false;
       returnRef.current = null;
-      const first = drawn(timelineItemRowId(items[unseen.first]));
-      const turn = unseen.turnStart === null ? null : drawn(timelineItemRowId(items[unseen.turnStart]));
-      target = first ?? turn;
+      const first = drawnItem(items[unseen.first]);
+      const turn = unseen.turnStart === null ? null : drawnItem(items[unseen.turnStart]);
+      // The turn's opening message is only a better start than the first
+      // unseen row when it sits just above it. A row folded into a work row
+      // is drawn as that work row, so an unseen row inside collapsed work
+      // still places the reader at the work row instead of the turn's start.
+      target = first;
       if (first && turn && first.getBoundingClientRect().top - turn.getBoundingClientRect().top <= container.clientHeight * 0.75) {
         target = turn;
       }

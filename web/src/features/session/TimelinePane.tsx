@@ -166,31 +166,6 @@ export const TimelinePane = memo(function TimelinePane({
     setExpandedTools((current) => current.has(interactionKey) ? current : new Set(current).add(interactionKey));
   }, [items, selectedKey]);
 
-  const {
-    paneRef,
-    dockRef,
-    olderStalled,
-    retryOlder,
-    attachScrollContainer,
-    setRowsElement,
-    unreadCount,
-    isScrolledAway,
-    handleJumpToBottom,
-  } = useTimelineScroll({
-    readingKey,
-    items,
-    loadedEntries,
-    hasPreviousPage,
-    isFetchingPreviousPage,
-    onFetchPreviousPage,
-    hasDock: Boolean(dock),
-    listRef,
-    outbox,
-    eventFilter,
-    searchQuery,
-    foldsWork,
-  });
-
   const messageCount = useMemo(
     () => items.filter((item) => item.kind === "message").length,
     [items],
@@ -294,6 +269,67 @@ export const TimelinePane = memo(function TimelinePane({
 
   const showScopedLoading = loading && filteredItems.length === 0;
   const showScopedError = !loading && !!error && filteredItems.length === 0;
+  const emptyTimeline =
+    !showScopedLoading &&
+    !showScopedError &&
+    filteredItems.length === 0 &&
+    visibleOutbox.length === 0 &&
+    placedOutbox.length === 0;
+  const builtTimeline =
+    showScopedLoading || showScopedError || emptyTimeline
+      ? null
+      : buildTimelineRows({
+          filteredItems,
+          foldsWork,
+          livePreviewStart,
+          placedOutbox,
+          tailOutbox,
+          previewPrecedesSend,
+          savedReplyPrecedesSend,
+          tailPosition,
+          messageRowKey,
+          foldIdentity,
+          lastProgressIndex,
+          selectedKey,
+          onSelectKey,
+          expandedTools,
+          expandedGroups,
+          toggleTool,
+          toggleGroup,
+          renderMedia,
+          provider,
+          liveness,
+          subagentByTaskKey,
+          onContinue: continueSessionId ? () => requestComposerSend(continueSessionId, "continue") : undefined,
+          continueEventId,
+          narration,
+        });
+
+  const {
+    paneRef,
+    dockRef,
+    olderStalled,
+    retryOlder,
+    attachScrollContainer,
+    setRowsElement,
+    unreadCount,
+    isScrolledAway,
+    handleJumpToBottom,
+  } = useTimelineScroll({
+    readingKey,
+    items,
+    rowIdByItem: builtTimeline?.rowIdByItem,
+    loadedEntries,
+    hasPreviousPage,
+    isFetchingPreviousPage,
+    onFetchPreviousPage,
+    hasDock: Boolean(dock),
+    listRef,
+    outbox,
+    eventFilter,
+    searchQuery,
+    foldsWork,
+  });
 
   const headerBar = (
     <TimelineHeaderBar
@@ -374,7 +410,7 @@ export const TimelinePane = memo(function TimelinePane({
               description="Longhouse couldn't read this session's messages. Reload the page to try again."
               details={errorDetails(error)}
             />
-          ) : filteredItems.length === 0 && visibleOutbox.length === 0 && placedOutbox.length === 0 ? (
+          ) : emptyTimeline ? (
             <EmptyState
               title="No events"
               description={
@@ -402,32 +438,7 @@ export const TimelinePane = memo(function TimelinePane({
             // height and the line spans the whole transcript.
             <>
               <div ref={setRowsElement} className="timeline-pane__rows">
-                {buildTimelineRows({
-                  filteredItems,
-                  foldsWork,
-                  livePreviewStart,
-                  placedOutbox,
-                  tailOutbox,
-                  previewPrecedesSend,
-                  savedReplyPrecedesSend,
-                  tailPosition,
-                  messageRowKey,
-                  foldIdentity,
-                  lastProgressIndex,
-                  selectedKey,
-                  onSelectKey,
-                  expandedTools,
-                  expandedGroups,
-                  toggleTool,
-                  toggleGroup,
-                  renderMedia,
-                  provider,
-                  liveness,
-                  subagentByTaskKey,
-                  onContinue: continueSessionId ? () => requestComposerSend(continueSessionId, "continue") : undefined,
-                  continueEventId,
-                  narration,
-                })}
+                {builtTimeline?.rows}
               </div>
             </>
           )}

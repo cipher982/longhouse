@@ -34,6 +34,10 @@
  *   return_nothing_new     the reader leaves scrolled up mid-history and
  *                          comes back with nothing new: the same row is at
  *                          the same place.
+ *   return_long_turn       the reader leaves at the bottom of a long running
+ *                          turn; new work lands folded into a work row while
+ *                          they are away. They come back at the first unseen
+ *                          work row, not the turn's opening message.
  *
  * With --real=dir, each captured session there (scripts/qa/capture-timeline-
  * pages.py; real transcript text, so never in the repo) adds three more:
@@ -602,6 +606,62 @@ const scenarios: Scenario[] = [
         await h.shot("return_nothing_new");
         const drift = before && after !== null ? Math.abs(after - before.top) : 9999;
         return { checks: [le("reading row drift", drift, 4, "px")], notes: { before, after } };
+      } finally {
+        await h.close();
+      }
+    },
+  },
+  {
+    name: "return_long_turn",
+    async run(browser) {
+      const h = new Harness();
+      nextId = 1;
+      const a = longSession("00000000-0000-4000-8000-0000000000a1", proseTurn, 20);
+      const b = longSession(OTHER_SESSION_ID, proseTurn, 4);
+      const longProse = Array.from(
+        { length: 12 },
+        (_, i) => `Paragraph ${i + 1}. The runtime migration moves tenant state into an explicit struct and removes the global cache.`,
+      ).join("\n\n");
+      const turnStart = eventItem(a.id, "user", { content_text: `Migrate the runtime.\n\n${longProse}` });
+      a.items.push(turnStart);
+      for (let step = 0; step < 10; step += 1) {
+        a.items.push(eventItem(a.id, "assistant", { content_text: `Update ${step}.\n\n${longProse}` }));
+        const callId = `long-call-${step}`;
+        a.items.push(eventItem(a.id, "assistant", { tool_name: "Bash", tool_call_id: callId, tool_input_json: { command: `cargo test --step ${step}` } }));
+        a.items.push(eventItem(a.id, "tool", { tool_name: "Bash", tool_call_id: callId, tool_output_text: `ok ${step}` }));
+      }
+      const lastMessage = eventItem(a.id, "assistant", { content_text: `Still running; checking the next crate.\n\n${longProse}` });
+      a.items.push(lastMessage);
+      h.add(a);
+      h.add(b);
+      try {
+        await h.open(browser, a.id);
+        await h.navigate(b.id);
+        // Work lands after the last update while they are away, folded into a
+        // work row keyed by that update.
+        const callId = "long-call-away";
+        a.items.push(eventItem(a.id, "assistant", { tool_name: "Bash", tool_call_id: callId, tool_input_json: { command: "cargo test --away" } }));
+        a.items.push(eventItem(a.id, "tool", { tool_name: "Bash", tool_call_id: callId, tool_output_text: "ok away" }));
+        a.items.push(eventItem(a.id, "assistant", { content_text: `The away check passed.\n\n${longProse}\n\n${longProse}` }));
+        a.revision += 1;
+        await h.back();
+        await sleep(2500);
+        const workRowId = `work-row-${lastMessage.event!.id}`;
+        const workTop = await h.page.evaluate((id) => {
+          const c = document.querySelector('[data-testid="session-timeline-list"]') as HTMLElement;
+          const el = document.getElementById(id);
+          return el ? el.getBoundingClientRect().top - c.getBoundingClientRect().top : null;
+        }, workRowId);
+        const turnTop = await h.rowTop(Number(turnStart.event!.id));
+        await h.shot("return_long_turn");
+        const workOffset = workTop === null ? 9999 : Math.abs(workTop - 12);
+        return {
+          checks: [
+            le("first unseen work row offset from top", workOffset, 24, "px"),
+            le("turn start above the viewport", turnTop === null ? 0 : turnTop, -1000, "px"),
+          ],
+          notes: { workTop, turnTop, workRowId },
+        };
       } finally {
         await h.close();
       }
