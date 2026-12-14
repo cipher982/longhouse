@@ -749,3 +749,31 @@ async def test_a_live_write_behind_a_spawn_slower_than_five_seconds_waits_instea
         assert await waiter >= 5.9
     finally:
         await pool.close()
+
+
+def test_every_module_the_fork_server_preloads_exists():
+    # The fork server skips a preload it cannot import without a word, and
+    # every worker would then import it again after its fork.
+    import importlib
+
+    for name in worker_module.WORKER_PRELOAD_MODULES:
+        importlib.import_module(name)
+
+
+@pytest.mark.asyncio
+async def test_workers_are_forked_from_the_fork_server_not_spawned(tmp_path):
+    # A spawned worker is a fresh interpreter that re-imports serve and the
+    # worker modules (1.6-2 s of CPU each on david010); workers forked from
+    # the preloaded fork server start in milliseconds. Their parent is the
+    # fork server, never this process.
+    pool = RawObjectWorkerPool(tmp_path, live_workers=1, repair_workers=1, user_read_workers=1, queue_multiplier=1)
+    await pool.start()
+    try:
+        owner = pool._pool_for_lane("live")
+        assert owner.executor._mp_context.get_start_method() == "forkserver"
+        worker_pid = await owner.submit(owner.executor, worker_module._worker_ping)
+        worker_parent = await owner.submit(owner.executor, os.getppid)
+        assert worker_pid != os.getpid()
+        assert worker_parent != os.getpid()
+    finally:
+        await pool.close()

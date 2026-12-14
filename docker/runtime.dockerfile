@@ -321,6 +321,15 @@ RUN echo '{}' | /usr/local/bin/longhouse-normalizer | grep -q '"error":"bad requ
     && /usr/local/bin/longhouse-runtime --help > /dev/null \
     && /usr/local/bin/longhouse-searchd --help > /dev/null
 
+# Compile the app's bytecode into the image. The root filesystem is read-only
+# and PYTHONDONTWRITEBYTECODE is set, so without this every process start
+# compiled all ~450 zerg modules from source: about 1 s of the 4 s import on
+# david010, paid again by every worker process. unchecked-hash: the image is
+# immutable, so imports skip the per-module source check; a dev bind mount over
+# /app/zerg hides these caches along with the files they were built from.
+RUN /app/.venv/bin/python -m compileall -q -j 0 --invalidation-mode unchecked-hash /app/zerg \
+    && test -n "$(find /app/zerg/__pycache__ -name 'main.*.pyc')"
+
 # Create the durable Runtime Host data root. User uploads live below this
 # volume; application source remains immutable and replaceable.
 RUN mkdir -p /data \

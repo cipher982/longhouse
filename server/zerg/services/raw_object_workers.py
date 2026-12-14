@@ -193,10 +193,44 @@ logger = logging.getLogger(__name__)
 
 
 def _configure_worker_logging() -> None:
-    """Spawned workers start with bare logging; give them serve's format and level."""
+    """Workers start with bare logging; give them serve's format and level."""
     from zerg.logging_config import configure_logging
 
     configure_logging(os.getenv("LOG_LEVEL", "INFO"))
+
+
+# Modules every object worker runs code from. The fork server imports them
+# once; each worker is then a fork of it with them already loaded.
+WORKER_PRELOAD_MODULES = (
+    "zerg.logging_config",
+    "zerg.services.raw_object_workers",
+    "zerg.services.render_object_workers",
+    "zerg.services.shape_canary",
+    "zerg.storage_v2.envelope_wire",
+)
+_worker_context: multiprocessing.context.BaseContext | None = None
+
+
+def worker_context() -> multiprocessing.context.BaseContext:
+    """The multiprocessing context object workers start from: a fork server.
+
+    Workers used to be spawned. A spawned child is a fresh interpreter that
+    re-imports serve's main module (``zerg.cli.main``) and the worker modules
+    before it can answer: 1.6-2 s of CPU each on david010. Boot started six at
+    once, 4-5 cores for 2 s inside the tenant's 6-CPU limit, while catalogd and
+    searchd were starting and clients reconnecting; every idle reap paid it
+    again on the next write. A fork server is one clean single-threaded
+    interpreter, started on first use, that imports the worker modules once
+    and forks each worker from itself: a few milliseconds per worker, and none
+    of serve's threads or sockets reach a child, which is what spawn was for.
+    """
+
+    global _worker_context
+    if _worker_context is None:
+        context = multiprocessing.get_context("forkserver")
+        context.set_forkserver_preload(list(WORKER_PRELOAD_MODULES))
+        _worker_context = context
+    return _worker_context
 
 
 def _executor_processes(executor: ProcessPoolExecutor) -> tuple[tuple[int, multiprocessing.Process], ...]:
@@ -265,7 +299,7 @@ class _OwnedProcessPool:
     def _new_executor(self) -> ProcessPoolExecutor:
         return ProcessPoolExecutor(
             max_workers=self.workers,
-            mp_context=multiprocessing.get_context("spawn"),
+            mp_context=worker_context(),
             initializer=_configure_worker_logging,
         )
 
