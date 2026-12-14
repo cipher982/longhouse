@@ -55,6 +55,7 @@ def _patch_serve(monkeypatch, tmp_path, *, config):
         lambda *, public_intent=False: os.environ.setdefault("DATABASE_URL", "sqlite:///tmp/test.db"),
     )
     monkeypatch.setattr(serve_cli, "_get_lan_ip", lambda: "192.168.1.42")
+    monkeypatch.setattr(serve_cli, "_ensure_runtime_daemons", lambda: None)
 
     import socket as socket_mod
 

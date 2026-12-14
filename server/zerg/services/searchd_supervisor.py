@@ -7,7 +7,6 @@ import hashlib
 import json
 import logging
 import os
-import shutil
 import tempfile
 import time
 from contextlib import suppress
@@ -64,26 +63,16 @@ def searchd_paths() -> tuple[Path, Path]:
 
 def _require_rust_searchd_bin() -> Path:
     """Locate the compiled Rust `longhouse-searchd` binary or fail fast."""
-    override = os.getenv("LONGHOUSE_SEARCHD_BIN", "").strip()
-    if override:
-        candidate = Path(override)
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return candidate
-    repo_root = Path(__file__).resolve().parents[3]
-    for candidate in (
-        Path("/usr/local/bin/longhouse-searchd"),
-        Path("/work/.build/runtime-host-target/ci-test/longhouse-searchd"),
-        repo_root / "runtime-host" / "target" / "release" / "longhouse-searchd",
-        repo_root / "runtime-host" / "target" / "ci" / "longhouse-searchd",
-        repo_root / "runtime-host" / "target" / "ci-test" / "longhouse-searchd",
-        repo_root / "runtime-host" / "target" / "debug" / "longhouse-searchd",
-    ):
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return candidate
-    found = shutil.which("longhouse-searchd")
-    if found:
-        return Path(found)
-    raise RuntimeError("longhouse-searchd Rust binary not found; build it with `make build-runtime-host` or set LONGHOUSE_SEARCHD_BIN")
+    from zerg.services.runtime_artifacts import RuntimeComponent
+    from zerg.services.runtime_artifacts import locate_runtime_daemon
+
+    found = locate_runtime_daemon(RuntimeComponent.SEARCHD)
+    if found is None:
+        raise RuntimeError(
+            "longhouse-searchd Rust binary not found; `longhouse-server serve` fetches it for an installed "
+            "release, a source checkout builds it with `make build-runtime-host`, or set LONGHOUSE_SEARCHD_BIN"
+        )
+    return found
 
 
 class SearchdSupervisor:

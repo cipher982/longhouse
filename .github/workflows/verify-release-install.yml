@@ -182,3 +182,25 @@ jobs:
             exit 1
           fi
           "$engine" --version
+
+      - name: Fetch catalogd and searchd from the same release via the installed wheel
+        # What the wheel's first `longhouse-server serve` does: this version's daemons from this
+        # release, checked against its signed checksums (server/zerg/services/runtime_artifacts.py).
+        run: |
+          set -euo pipefail
+          HOME="$(mktemp -d "$RUNNER_TEMP/daemon-home.XXXXXX")"
+          export HOME
+          cat > "$RUNNER_TEMP/fetch-runtime-daemons.py" <<'PY'
+          import subprocess
+
+          from zerg.services.runtime_artifacts import RUNTIME_DAEMONS
+          from zerg.services.runtime_artifacts import ensure_runtime_daemon
+          from zerg.services.runtime_artifacts import locate_runtime_daemon
+
+          for component in RUNTIME_DAEMONS:
+              assert locate_runtime_daemon(component) is None, f"{component.value} is already on this runner"
+              path = ensure_runtime_daemon(component)
+              subprocess.run([str(path), "--help"], check=True, capture_output=True)
+              print(f"{component.value}: {path}")
+          PY
+          uv tool run --from "$LONGHOUSE_VERIFY_WHEEL" python "$RUNNER_TEMP/fetch-runtime-daemons.py"

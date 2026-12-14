@@ -3,6 +3,8 @@
 This is the artifact layer for local Longhouse runtime components:
 
 - the Rust engine binary
+- the Runtime Host's Rust daemons (catalogd and searchd), which a wheel install
+  fetches from the GitHub release of its own version
 - the macOS ambient Longhouse.app bundle
 - the optional window-host binary used for debugging from source
 
@@ -51,6 +53,8 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEn3j33x3m5td020kwXvyetwQ02AEZ
 
 class RuntimeComponent(str, Enum):
     ENGINE = "engine"
+    CATALOGD = "catalogd"
+    SEARCHD = "searchd"
     DESKTOP_APP = "desktop-app"
     DESKTOP_WINDOW = "desktop-window"
     LOCAL_HEALTH_APP = "desktop-app"
@@ -69,6 +73,8 @@ class RuntimeComponent(str, Enum):
 
 CANONICAL_BINARY_NAMES: dict[RuntimeComponent, str] = {
     RuntimeComponent.ENGINE: "longhouse-engine",
+    RuntimeComponent.CATALOGD: "longhouse-catalogd",
+    RuntimeComponent.SEARCHD: "longhouse-searchd",
     RuntimeComponent.DESKTOP_WINDOW: "longhouse-desktop-window",
 }
 
@@ -88,6 +94,8 @@ class RuntimeArtifactKind(str, Enum):
 
 ARTIFACT_KINDS: dict[RuntimeComponent, RuntimeArtifactKind] = {
     RuntimeComponent.ENGINE: RuntimeArtifactKind.EXECUTABLE,
+    RuntimeComponent.CATALOGD: RuntimeArtifactKind.EXECUTABLE,
+    RuntimeComponent.SEARCHD: RuntimeArtifactKind.EXECUTABLE,
     RuntimeComponent.DESKTOP_APP: RuntimeArtifactKind.APP_BUNDLE,
     RuntimeComponent.DESKTOP_WINDOW: RuntimeArtifactKind.EXECUTABLE,
 }
@@ -108,6 +116,16 @@ RELEASE_ASSET_FILENAMES: dict[RuntimeComponent, dict[str, str]] = {
         "linux-x64": "longhouse-engine-linux-x64",
         "linux-arm64": "longhouse-engine-linux-arm64",
     },
+    RuntimeComponent.CATALOGD: {
+        "darwin-arm64": "longhouse-catalogd-darwin-arm64",
+        "linux-x64": "longhouse-catalogd-linux-x64",
+        "linux-arm64": "longhouse-catalogd-linux-arm64",
+    },
+    RuntimeComponent.SEARCHD: {
+        "darwin-arm64": "longhouse-searchd-darwin-arm64",
+        "linux-x64": "longhouse-searchd-linux-x64",
+        "linux-arm64": "longhouse-searchd-linux-arm64",
+    },
     RuntimeComponent.DESKTOP_APP: {
         "darwin-arm64": "Longhouse-macos-arm64.zip",
     },
@@ -116,6 +134,14 @@ RELEASE_ASSET_FILENAMES: dict[RuntimeComponent, dict[str, str]] = {
 LEGACY_SOURCE_ENV_VARS: dict[RuntimeComponent, tuple[str, ...]] = {
     RuntimeComponent.DESKTOP_APP: ("LONGHOUSE_LOCAL_HEALTH_APP_SOURCE",),
     RuntimeComponent.DESKTOP_WINDOW: ("LONGHOUSE_LOCAL_HEALTH_WINDOW_SOURCE",),
+}
+
+# The daemons speak the server's wire protocol and own its catalog schema, so a server runs only the daemons
+# built from its own commit. These name the binary a supervisor runs when no build is configured.
+RUNTIME_DAEMONS: tuple[RuntimeComponent, ...] = (RuntimeComponent.CATALOGD, RuntimeComponent.SEARCHD)
+RUNTIME_DAEMON_BIN_ENV_VARS: dict[RuntimeComponent, str] = {
+    RuntimeComponent.CATALOGD: "LONGHOUSE_CATALOGD_BIN",
+    RuntimeComponent.SEARCHD: "LONGHOUSE_SEARCHD_BIN",
 }
 
 LEGACY_RELEASE_ASSET_FILENAMES: dict[RuntimeComponent, dict[str, str]] = {
@@ -146,7 +172,18 @@ def _local_applications_dir() -> Path:
     return Path("/Applications")
 
 
+def _runtime_daemon_root() -> Path:
+    return Path.home() / ".local" / "share" / "longhouse" / "runtime-daemons"
+
+
+def _runtime_daemon_dir() -> Path:
+    """One directory per installed Longhouse version: an upgraded wheel never runs the old version's daemons."""
+    return _runtime_daemon_root() / metadata.version("longhouse")
+
+
 def _canonical_destination(component: RuntimeComponent) -> Path:
+    if component in RUNTIME_DAEMONS:
+        return _runtime_daemon_dir() / CANONICAL_BINARY_NAMES[component]
     kind = ARTIFACT_KINDS[component]
     if kind == RuntimeArtifactKind.APP_BUNDLE:
         return _local_applications_dir() / CANONICAL_APP_BUNDLE_NAMES[component]
@@ -542,7 +579,8 @@ def _resolve_source_override(
     component: RuntimeComponent,
     source_override: str | os.PathLike[str] | None,
 ) -> str:
-    candidates = [source_override, os.getenv(DEFAULT_SOURCE_ENV_VARS[component])]
+    default_env_var = DEFAULT_SOURCE_ENV_VARS.get(component)
+    candidates = [source_override, os.getenv(default_env_var) if default_env_var else None]
     candidates.extend(os.getenv(env_var) for env_var in LEGACY_SOURCE_ENV_VARS.get(component, ()))
     for candidate in candidates:
         raw = os.fspath(candidate).strip() if candidate is not None else ""
@@ -622,3 +660,62 @@ def ensure_runtime_binary(
     if artifact.kind != RuntimeArtifactKind.EXECUTABLE:
         raise RuntimeError(f"{component.value} is packaged as {artifact.kind.value}, not a raw executable")
     return artifact
+
+
+def _is_executable_file(path: Path) -> bool:
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+def _source_runtime_host_dir() -> Path:
+    """The runtime-host workspace beside this package when it runs from a source checkout."""
+    return Path(__file__).resolve().parents[3] / "runtime-host"
+
+
+def _runtime_daemon_build_candidates(name: str) -> list[Path]:
+    """The container image's copy, then a build in this checkout's runtime-host workspace."""
+    workspace = _source_runtime_host_dir()
+    return [
+        Path("/usr/local/bin") / name,
+        Path("/work/.build/runtime-host-target/ci-test") / name,
+        *(workspace / "target" / profile / name for profile in ("release", "ci", "ci-test", "debug")),
+    ]
+
+
+def locate_runtime_daemon(component: RuntimeComponent) -> Path | None:
+    """Find the catalogd or searchd binary to run, without fetching anything.
+
+    In order: the ``LONGHOUSE_*_BIN`` override, the container image's copy, a build in this checkout's
+    ``runtime-host/target``, the copy a wheel install fetched for its own version, then ``PATH``.
+    """
+    if component not in RUNTIME_DAEMONS:
+        raise ValueError(f"{component.value} is not a Runtime Host daemon")
+    name = CANONICAL_BINARY_NAMES[component]
+    override = os.getenv(RUNTIME_DAEMON_BIN_ENV_VARS[component], "").strip()
+    if override and _is_executable_file(Path(override)):
+        return Path(override)
+    candidates = _runtime_daemon_build_candidates(name)
+    try:
+        candidates.append(_canonical_destination(component))
+    except metadata.PackageNotFoundError:
+        pass
+    for candidate in candidates:
+        if _is_executable_file(candidate):
+            return candidate
+    found = shutil.which(name)
+    return Path(found) if found else None
+
+
+def ensure_runtime_daemon(component: RuntimeComponent) -> Path:
+    """Locate a daemon, or fetch this version's from its signed GitHub release (the engine's path)."""
+    found = locate_runtime_daemon(component)
+    if found is not None:
+        return found
+    if (_source_runtime_host_dir() / "Cargo.toml").is_file():
+        # A checkout's version string names the last release, not this code: build, never fetch.
+        raise RuntimeError("this is a source checkout; build the daemons with `make build-runtime-host`")
+    installed = Path(ensure_runtime_binary(component).path)
+    current = _runtime_daemon_dir()
+    for stale in _runtime_daemon_root().iterdir():
+        if stale != current and stale.is_dir() and not stale.is_symlink():
+            shutil.rmtree(stale, ignore_errors=True)
+    return installed

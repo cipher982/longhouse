@@ -47,10 +47,11 @@ def _run_serve(args, env):
                 os.environ.pop(var, None)
         with (
             mock.patch("zerg.cli.runtime_server.run_runtime_server") as uvicorn_run,
+            mock.patch("zerg.cli.serve._ensure_runtime_daemons"),
             mock.patch("zerg.cli.serve._get_lan_ip", return_value=None),
             mock.patch("zerg.cli.acquisition.emit_acquisition_event_once"),
         ):
-            result = runner.invoke(serve_app, ["serve"] + run_args)
+            result = runner.invoke(serve_app, ["serve", *run_args])
             return result, uvicorn_run.called
 
 

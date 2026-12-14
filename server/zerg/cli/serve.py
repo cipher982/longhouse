@@ -527,6 +527,33 @@ def _ensure_demo_corpus(database_url: str) -> None:
     _build_demo_db(db_path)
 
 
+def _ensure_runtime_daemons() -> None:
+    """Fetch catalogd and searchd before the server needs them.
+
+    The wheel is pure Python; an installed release fetches the two Rust daemons from the GitHub release of its
+    own version (signed checksums, like the engine). A source checkout or the container already has them.
+    """
+    from zerg.services.runtime_artifacts import CANONICAL_BINARY_NAMES
+    from zerg.services.runtime_artifacts import RUNTIME_DAEMON_BIN_ENV_VARS
+    from zerg.services.runtime_artifacts import RUNTIME_DAEMONS
+    from zerg.services.runtime_artifacts import ensure_runtime_daemon
+    from zerg.services.runtime_artifacts import locate_runtime_daemon
+
+    for component in RUNTIME_DAEMONS:
+        if locate_runtime_daemon(component) is not None:
+            continue
+        name = CANONICAL_BINARY_NAMES[component]
+        typer.echo(f"Fetching {name} for this Longhouse version...")
+        try:
+            path = ensure_runtime_daemon(component)
+        except Exception as error:
+            typer.secho(f"ERROR: Could not install {name}: {error}", fg=typer.colors.RED)
+            typer.echo("  From source: make build-runtime-host")
+            typer.echo(f"  Or point {RUNTIME_DAEMON_BIN_ENV_VARS[component]} at a built {name}.")
+            raise typer.Exit(code=1) from None
+        typer.echo(f"  {name}: {path}")
+
+
 @app.command()
 def serve(
     host: str = typer.Option(
@@ -811,6 +838,8 @@ def serve(
         typer.echo("  If you installed from PyPI, this may be a packaging issue.")
         typer.echo("  From source: cd web && bun run build")
         typer.echo("")
+
+    _ensure_runtime_daemons()
 
     typer.echo("Starting Longhouse server...")
     typer.echo(f"  Database: {_mask_db_url(db_url)} (SQLite)")

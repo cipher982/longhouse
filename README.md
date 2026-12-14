@@ -195,6 +195,7 @@ make test       # backend unit tests
     "bun install --frozen-lockfile --silent",
     "(cd web && bun run build)",
     "python3 scripts/build/generate_build_identity.py",
+    "(cd runtime-host && cargo build --locked --bin longhouse-catalogd --bin longhouse-searchd)",
     "uv venv .tmp-readme-serve-venv --python 3.12 -q",
     ". .tmp-readme-serve-venv/bin/activate",
     "uv sync --frozen --active --no-dev --project server --quiet",
@@ -213,6 +214,7 @@ make test       # backend unit tests
   "steps": [
     "cd {{WORKDIR}}/web && bun install --silent && bun run build",
     "cd {{WORKDIR}} && python3 scripts/build/generate_build_identity.py",
+    "cd {{WORKDIR}}/runtime-host && cargo build --locked --bin longhouse-catalogd --bin longhouse-searchd",
     "cd {{WORKDIR}}/server && uv sync",
     "cd {{WORKDIR}}/server && HOME={{WORKDIR}}/.qa-home LLM_DISABLED=1 uv run longhouse-server serve --host 127.0.0.1 --port 8080 --daemon",
     "sleep 5",

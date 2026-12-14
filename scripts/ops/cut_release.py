@@ -89,6 +89,11 @@ REQUIRED_ASSETS = (
     "longhouse-{v}-py3-none-any.whl",
     "longhouse-engine-darwin-arm64",
     "longhouse-engine-linux-x64",
+    # The wheel fetches these two at its first `longhouse-server serve`.
+    "longhouse-catalogd-darwin-arm64",
+    "longhouse-catalogd-linux-x64",
+    "longhouse-searchd-darwin-arm64",
+    "longhouse-searchd-linux-x64",
     "Longhouse-macos-arm64.dmg",
     "local-runtime-macos-packaging.json",
     "local-runtime-checksums.txt",

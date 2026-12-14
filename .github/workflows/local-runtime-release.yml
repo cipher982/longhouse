@@ -77,12 +77,25 @@ jobs:
       - name: Build native device binaries
         run: python3 scripts/build/cargo.py exec -- zigbuild --manifest-path engine/Cargo.toml --release --target "x86_64-unknown-linux-gnu.${GLIBC_FLOOR}" --bin longhouse --bin longhouse-engine
 
+      # The Runtime Host's Rust daemons. An installed wheel fetches them from this release
+      # (server/zerg/services/runtime_artifacts.py). Built from runtime-host/ so its
+      # .cargo/config.toml turns FTS5 and DBSTAT back on, in the ci profile the container
+      # image ships, into their own target directory (the engine strips those SQLite extensions).
+      - name: Build Runtime Host daemons
+        working-directory: runtime-host
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/.build/runtime-host-release
+        run: cargo zigbuild --locked --profile ci --target "x86_64-unknown-linux-gnu.${GLIBC_FLOOR}" --bin longhouse-catalogd --bin longhouse-searchd
+
       - name: Collect engine binary
         run: |
           mkdir -p binaries
           cp "$(python3 scripts/build/cargo.py artifact --profile release --target x86_64-unknown-linux-gnu --bin longhouse)" binaries/longhouse-linux-x64
           cp "$(python3 scripts/build/cargo.py artifact --profile release --target x86_64-unknown-linux-gnu --bin longhouse-engine)" binaries/longhouse-engine-linux-x64
-          chmod +x binaries/longhouse-linux-x64 binaries/longhouse-engine-linux-x64 binaries/longhouse-sqlite3-linux-x64
+          for daemon in longhouse-catalogd longhouse-searchd; do
+            cp ".build/runtime-host-release/x86_64-unknown-linux-gnu/ci/$daemon" "binaries/$daemon-linux-x64"
+          done
+          chmod +x binaries/*-linux-x64
           bash scripts/build/check-glibc-floor.sh "$GLIBC_FLOOR" binaries/*-linux-x64
 
       # Each build leg attaches its own binaries to the release; the release job reads
@@ -90,7 +103,7 @@ jobs:
       - name: Attach linux x64 binaries to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$RELEASE_TAG" binaries/longhouse-linux-x64 binaries/longhouse-engine-linux-x64 binaries/longhouse-sqlite3-linux-x64 --clobber --repo "${{ github.repository }}"
+        run: gh release upload "$RELEASE_TAG" binaries/longhouse-linux-x64 binaries/longhouse-engine-linux-x64 binaries/longhouse-sqlite3-linux-x64 binaries/longhouse-catalogd-linux-x64 binaries/longhouse-searchd-linux-x64 --clobber --repo "${{ github.repository }}"
 
   build-engine-linux-arm64:
     # Cross-compiled on crunch (an x86-64 guest): hosted arm64 runners are out of budget for a
@@ -144,12 +157,25 @@ jobs:
       - name: Build native device binaries
         run: python3 scripts/build/cargo.py exec -- zigbuild --manifest-path engine/Cargo.toml --release --target "${ARM64_TRIPLE}.${GLIBC_FLOOR}" --bin longhouse --bin longhouse-engine
 
+      # The Runtime Host's Rust daemons. An installed wheel fetches them from this release
+      # (server/zerg/services/runtime_artifacts.py). Built from runtime-host/ so its
+      # .cargo/config.toml turns FTS5 and DBSTAT back on, in the ci profile the container
+      # image ships, into their own target directory (the engine strips those SQLite extensions).
+      - name: Build Runtime Host daemons
+        working-directory: runtime-host
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/.build/runtime-host-release
+        run: cargo zigbuild --locked --profile ci --target "${ARM64_TRIPLE}.${GLIBC_FLOOR}" --bin longhouse-catalogd --bin longhouse-searchd
+
       - name: Collect engine binary
         run: |
           mkdir -p binaries
           cp "$(python3 scripts/build/cargo.py artifact --profile release --target "$ARM64_TRIPLE" --bin longhouse)" binaries/longhouse-linux-arm64
           cp "$(python3 scripts/build/cargo.py artifact --profile release --target "$ARM64_TRIPLE" --bin longhouse-engine)" binaries/longhouse-engine-linux-arm64
-          chmod +x binaries/longhouse-linux-arm64 binaries/longhouse-engine-linux-arm64 binaries/longhouse-sqlite3-linux-arm64
+          for daemon in longhouse-catalogd longhouse-searchd; do
+            cp ".build/runtime-host-release/$ARM64_TRIPLE/ci/$daemon" "binaries/$daemon-linux-arm64"
+          done
+          chmod +x binaries/*-linux-arm64
           for binary in binaries/*-linux-arm64; do
             file "$binary" | tee /dev/stderr | grep -q "ARM aarch64" || { echo "$binary is not an aarch64 executable" >&2; exit 1; }
           done
@@ -158,7 +184,7 @@ jobs:
       - name: Attach linux arm64 binaries to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$RELEASE_TAG" binaries/longhouse-linux-arm64 binaries/longhouse-engine-linux-arm64 binaries/longhouse-sqlite3-linux-arm64 --clobber --repo "${{ github.repository }}"
+        run: gh release upload "$RELEASE_TAG" binaries/longhouse-linux-arm64 binaries/longhouse-engine-linux-arm64 binaries/longhouse-sqlite3-linux-arm64 binaries/longhouse-catalogd-linux-arm64 binaries/longhouse-searchd-linux-arm64 --clobber --repo "${{ github.repository }}"
 
   build-macos:
     # The wisp runner (a Mac of David's, see specs/private-repo-ci.md): hosted macOS is out of
@@ -204,11 +230,24 @@ jobs:
       - name: Build native device binaries
         run: scripts/ci/with-bench-lock.sh python3 scripts/build/cargo.py exec -- build --manifest-path engine/Cargo.toml --release --bin longhouse --bin longhouse-engine
 
+      # The Runtime Host's Rust daemons. An installed wheel fetches them from this release
+      # (server/zerg/services/runtime_artifacts.py). Built from runtime-host/ so its
+      # .cargo/config.toml turns FTS5 and DBSTAT back on, in the ci profile the container
+      # image ships, into their own target directory (the engine strips those SQLite extensions).
+      - name: Build Runtime Host daemons
+        working-directory: runtime-host
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/.build/runtime-host-release
+        run: ../scripts/ci/with-bench-lock.sh cargo build --locked --profile ci --bin longhouse-catalogd --bin longhouse-searchd
+
       - name: Collect engine binary
         run: |
           mkdir -p binaries
           cp "$(python3 scripts/build/cargo.py artifact --profile release --bin longhouse)" binaries/longhouse-darwin-arm64
           cp "$(python3 scripts/build/cargo.py artifact --profile release --bin longhouse-engine)" binaries/longhouse-engine-darwin-arm64
+          cp .build/runtime-host-release/ci/longhouse-catalogd binaries/longhouse-catalogd-darwin-arm64
+          cp .build/runtime-host-release/ci/longhouse-searchd binaries/longhouse-searchd-darwin-arm64
+          chmod +x binaries/longhouse-catalogd-darwin-arm64 binaries/longhouse-searchd-darwin-arm64
           chmod +x binaries/longhouse-darwin-arm64
           chmod +x binaries/longhouse-engine-darwin-arm64
 
@@ -341,9 +380,12 @@ jobs:
             --timestamp \
             --sign "$CODESIGN_IDENTITY" \
             binaries/longhouse-sqlite3-darwin-arm64
-          codesign --verify --strict --verbose=2 binaries/longhouse-darwin-arm64
-          codesign --verify --strict --verbose=2 binaries/longhouse-engine-darwin-arm64
-          codesign --verify --strict --verbose=2 binaries/longhouse-sqlite3-darwin-arm64
+          for daemon in longhouse-catalogd longhouse-searchd; do
+            codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "binaries/$daemon-darwin-arm64"
+          done
+          for binary in longhouse longhouse-engine longhouse-sqlite3 longhouse-catalogd longhouse-searchd; do
+            codesign --verify --strict --verbose=2 "binaries/$binary-darwin-arm64"
+          done
 
       - name: Package macOS desktop app bundle
         env:
@@ -696,15 +738,17 @@ jobs:
             echo "tier=smoke" >> "$GITHUB_OUTPUT"
           fi
 
-      # Exactly the nine files the build legs attached; never the checksum manifest
+      # Exactly the thirteen files the build legs attached; never the checksum manifest
       # (a rerun would otherwise fold an old manifest and the arm64 files into the new one).
       - name: Read the attached runtime binaries back from the release
         run: |
           mkdir -p binaries
           for name in \
             longhouse-engine-darwin-arm64 longhouse-darwin-arm64 longhouse-sqlite3-darwin-arm64 \
+            longhouse-catalogd-darwin-arm64 longhouse-searchd-darwin-arm64 \
             Longhouse-macos-arm64.dmg Longhouse-macos-arm64.zip local-runtime-macos-packaging.json \
-            longhouse-engine-linux-x64 longhouse-linux-x64 longhouse-sqlite3-linux-x64; do
+            longhouse-engine-linux-x64 longhouse-linux-x64 longhouse-sqlite3-linux-x64 \
+            longhouse-catalogd-linux-x64 longhouse-searchd-linux-x64; do
             gh release download "$RELEASE_TAG" --pattern "$name" --dir binaries --clobber --repo "${{ github.repository }}"
           done
 
@@ -750,9 +794,13 @@ jobs:
             binaries/longhouse-engine-darwin-arm64
             binaries/longhouse-darwin-arm64
             binaries/longhouse-sqlite3-darwin-arm64
+            binaries/longhouse-catalogd-darwin-arm64
+            binaries/longhouse-searchd-darwin-arm64
             binaries/longhouse-engine-linux-x64
             binaries/longhouse-linux-x64
             binaries/longhouse-sqlite3-linux-x64
+            binaries/longhouse-catalogd-linux-x64
+            binaries/longhouse-searchd-linux-x64
             binaries/Longhouse-macos-arm64.dmg
             binaries/Longhouse-macos-arm64.zip
             binaries/local-runtime-macos-packaging.json
@@ -773,7 +821,7 @@ jobs:
       - name: Read the attached linux arm64 binaries back from the release
         run: |
           mkdir -p binaries
-          for name in longhouse-linux-arm64 longhouse-engine-linux-arm64 longhouse-sqlite3-linux-arm64; do
+          for name in longhouse-linux-arm64 longhouse-engine-linux-arm64 longhouse-sqlite3-linux-arm64 longhouse-catalogd-linux-arm64 longhouse-searchd-linux-arm64; do
             gh release download "$RELEASE_TAG" --pattern "$name" --dir binaries --clobber --repo "${{ github.repository }}"
           done
 
@@ -787,10 +835,10 @@ jobs:
             --dir binaries \
             --repo "${{ github.repository }}"
           cd binaries
-          sha256sum longhouse-linux-arm64 longhouse-engine-linux-arm64 longhouse-sqlite3-linux-arm64 >> local-runtime-checksums.txt
+          sha256sum longhouse-linux-arm64 longhouse-engine-linux-arm64 longhouse-sqlite3-linux-arm64 longhouse-catalogd-linux-arm64 longhouse-searchd-linux-arm64 >> local-runtime-checksums.txt
 
       - name: Upload arm64 assets to release
-        run: gh release upload "$RELEASE_TAG" binaries/longhouse-linux-arm64 binaries/longhouse-engine-linux-arm64 binaries/longhouse-sqlite3-linux-arm64 binaries/local-runtime-checksums.txt --clobber --repo "${{ github.repository }}"
+        run: gh release upload "$RELEASE_TAG" binaries/longhouse-linux-arm64 binaries/longhouse-engine-linux-arm64 binaries/longhouse-sqlite3-linux-arm64 binaries/longhouse-catalogd-linux-arm64 binaries/longhouse-searchd-linux-arm64 binaries/local-runtime-checksums.txt --clobber --repo "${{ github.repository }}"
 
       - name: Attest arm64 release artifacts
         # GitHub refuses attestations for a user-owned private repository (probed 2026-10-17:
@@ -802,6 +850,8 @@ jobs:
             binaries/longhouse-engine-linux-arm64
             binaries/longhouse-linux-arm64
             binaries/longhouse-sqlite3-linux-arm64
+            binaries/longhouse-catalogd-linux-arm64
+            binaries/longhouse-searchd-linux-arm64
             binaries/local-runtime-checksums.txt
 
   # Signs the finished checksum manifest with the release key, the trust root that the installer, the engine's

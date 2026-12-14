@@ -251,6 +251,84 @@ def test_ensure_runtime_binary_uses_release_url_when_override_missing(monkeypatc
     ]
 
 
+def _isolate_runtime_daemons(monkeypatch, home: Path, version: str) -> list[str]:
+    downloads: list[str] = []
+
+    def fake_install_remote(component: runtime_artifacts.RuntimeComponent, url: str, destination_path: Path) -> None:
+        downloads.append(url)
+        destination_path.parent.mkdir(parents=True, exist_ok=True)
+        destination_path.write_text("binary")
+        destination_path.chmod(0o755)
+
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("LONGHOUSE_CATALOGD_BIN", raising=False)
+    monkeypatch.delenv("LONGHOUSE_SEARCHD_BIN", raising=False)
+    monkeypatch.setattr(runtime_artifacts, "_runtime_daemon_build_candidates", lambda name: [])
+    monkeypatch.setattr(runtime_artifacts, "_source_runtime_host_dir", lambda: home / "no-checkout")
+    monkeypatch.setattr(runtime_artifacts, "_install_artifact_from_remote_source", fake_install_remote)
+    monkeypatch.setattr(runtime_artifacts, "_platform_target", lambda: "linux-x64")
+    monkeypatch.setattr(runtime_artifacts.metadata, "version", lambda package: version)
+    monkeypatch.setattr(runtime_artifacts.shutil, "which", lambda name: None)
+    return downloads
+
+
+def test_an_installed_wheel_fetches_its_own_versions_daemons_and_drops_older_ones(monkeypatch, tmp_path: Path):
+    home = tmp_path / "home"
+    downloads = _isolate_runtime_daemons(monkeypatch, home, "0.1.9")
+    daemons = home / ".local" / "share" / "longhouse" / "runtime-daemons"
+    (daemons / "0.1.8").mkdir(parents=True)
+    (daemons / "0.1.8" / "longhouse-catalogd").write_text("old")
+
+    assert runtime_artifacts.locate_runtime_daemon(runtime_artifacts.RuntimeComponent.CATALOGD) is None
+    for component in runtime_artifacts.RUNTIME_DAEMONS:
+        installed = runtime_artifacts.ensure_runtime_daemon(component)
+        assert installed == daemons / "0.1.9" / runtime_artifacts.CANONICAL_BINARY_NAMES[component]
+        assert runtime_artifacts.locate_runtime_daemon(component) == installed
+
+    assert downloads == [
+        "https://github.com/cipher982/longhouse/releases/download/v0.1.9/longhouse-catalogd-linux-x64",
+        "https://github.com/cipher982/longhouse/releases/download/v0.1.9/longhouse-searchd-linux-x64",
+    ]
+    assert not (daemons / "0.1.8").exists()
+    # Located now, so a second call fetches nothing.
+    runtime_artifacts.ensure_runtime_daemon(runtime_artifacts.RuntimeComponent.CATALOGD)
+    assert len(downloads) == 2
+
+
+def test_an_upgraded_wheel_never_runs_the_previous_versions_daemon(monkeypatch, tmp_path: Path):
+    home = tmp_path / "home"
+    _isolate_runtime_daemons(monkeypatch, home, "0.1.9")
+    runtime_artifacts.ensure_runtime_daemon(runtime_artifacts.RuntimeComponent.SEARCHD)
+    monkeypatch.setattr(runtime_artifacts.metadata, "version", lambda package: "0.1.10")
+
+    assert runtime_artifacts.locate_runtime_daemon(runtime_artifacts.RuntimeComponent.SEARCHD) is None
+
+
+def test_a_configured_daemon_binary_wins_over_the_fetched_one(monkeypatch, tmp_path: Path):
+    home = tmp_path / "home"
+    downloads = _isolate_runtime_daemons(monkeypatch, home, "0.1.9")
+    built = tmp_path / "longhouse-catalogd"
+    built.write_text("built")
+    built.chmod(0o755)
+    monkeypatch.setenv("LONGHOUSE_CATALOGD_BIN", str(built))
+
+    assert runtime_artifacts.ensure_runtime_daemon(runtime_artifacts.RuntimeComponent.CATALOGD) == built
+    assert downloads == []
+
+
+def test_a_source_checkout_builds_its_daemons_instead_of_fetching_a_release(monkeypatch, tmp_path: Path):
+    home = tmp_path / "home"
+    downloads = _isolate_runtime_daemons(monkeypatch, home, "0.1.9")
+    checkout = tmp_path / "runtime-host"
+    checkout.mkdir()
+    (checkout / "Cargo.toml").write_text("[workspace]\n")
+    monkeypatch.setattr(runtime_artifacts, "_source_runtime_host_dir", lambda: checkout)
+
+    with pytest.raises(RuntimeError, match="make build-runtime-host"):
+        runtime_artifacts.ensure_runtime_daemon(runtime_artifacts.RuntimeComponent.CATALOGD)
+    assert downloads == []
+
+
 def test_ensure_runtime_artifact_uses_release_url_for_app_bundle(monkeypatch, tmp_path: Path):
     home = tmp_path / "home"
     home.mkdir()

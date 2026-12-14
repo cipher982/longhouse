@@ -7,7 +7,6 @@ import hashlib
 import json
 import logging
 import os
-import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -94,24 +93,16 @@ def catalog_reader_socket_path() -> Path:
 
 def _require_rust_catalogd_binary() -> str:
     """Locate the compiled Rust `longhouse-catalogd` binary or fail fast."""
-    override = os.getenv("LONGHOUSE_CATALOGD_BIN", "").strip()
-    if override and os.access(override, os.X_OK):
-        return override
-    repo_root = Path(__file__).resolve().parents[3]
-    for candidate in (
-        Path("/usr/local/bin/longhouse-catalogd"),
-        Path("/work/.build/runtime-host-target/ci-test/longhouse-catalogd"),
-        repo_root / "runtime-host" / "target" / "release" / "longhouse-catalogd",
-        repo_root / "runtime-host" / "target" / "ci" / "longhouse-catalogd",
-        repo_root / "runtime-host" / "target" / "ci-test" / "longhouse-catalogd",
-        repo_root / "runtime-host" / "target" / "debug" / "longhouse-catalogd",
-    ):
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-    found = shutil.which("longhouse-catalogd")
-    if found:
-        return found
-    raise RuntimeError("longhouse-catalogd Rust binary not found; build it with `make build-runtime-host` or set LONGHOUSE_CATALOGD_BIN")
+    from zerg.services.runtime_artifacts import RuntimeComponent
+    from zerg.services.runtime_artifacts import locate_runtime_daemon
+
+    found = locate_runtime_daemon(RuntimeComponent.CATALOGD)
+    if found is None:
+        raise RuntimeError(
+            "longhouse-catalogd Rust binary not found; `longhouse-server serve` fetches it for an installed "
+            "release, a source checkout builds it with `make build-runtime-host`, or set LONGHOUSE_CATALOGD_BIN"
+        )
+    return str(found)
 
 
 def _ensure_catalog_schema_ready(database_path: Path) -> None:
