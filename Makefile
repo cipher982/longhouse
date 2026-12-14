@@ -1496,12 +1496,12 @@ qa-ui-workbench: ## @internal Capture fixture-backed timeline/session workbench 
 	echo "Workbench bundle: $$RUN_DIR"
 
 qa-ui-baseline: ## @internal Visual baseline check for app and public pages (Linux renders: run remotely, scripts/ops/remote.sh run make qa-ui-baseline)
-	@$(MAKE) ensure-playwright-browser
+	@$(MAKE) ensure-playwright-browser ensure-runtime-host-test-bins
 	cd e2e && BACKEND_PORT=$(E2E_BACKEND_PORT) FRONTEND_PORT=$(E2E_FRONTEND_PORT) \
 		bunx playwright test --project=visual-baseline tests/ui_baseline_app.spec.ts tests/ui_baseline_public.spec.ts
 
 qa-ui-baseline-update: ## @internal Rewrite visual baselines for app, public, and mobile pages (remotely via scripts/ops/remote.sh, so they stay Linux renders)
-	@$(MAKE) ensure-playwright-browser
+	@$(MAKE) ensure-playwright-browser ensure-runtime-host-test-bins
 	cd e2e && BACKEND_PORT=$(E2E_BACKEND_PORT) FRONTEND_PORT=$(E2E_FRONTEND_PORT) \
 		bunx playwright test --project=visual-baseline --update-snapshots=all
 	@# Copied under artifacts/ because an isolated run returns only artifacts. Remotely:
@@ -1510,7 +1510,7 @@ qa-ui-baseline-update: ## @internal Rewrite visual baselines for app, public, an
 	@mkdir -p artifacts/ui-baselines && cd e2e/tests && tar -cf - ui_baseline_app.spec.ts-snapshots ui_baseline_public.spec.ts-snapshots mobile/ui_baseline_mobile.spec.ts-snapshots | tar -xf - -C ../../artifacts/ui-baselines
 
 qa-ui-baseline-mobile: ## @internal Visual baseline check for mobile app pages (Linux renders: run via scripts/ops/remote.sh)
-	@$(MAKE) ensure-playwright-browser
+	@$(MAKE) ensure-playwright-browser ensure-runtime-host-test-bins
 	cd e2e && BACKEND_PORT=$(E2E_BACKEND_PORT) FRONTEND_PORT=$(E2E_FRONTEND_PORT) \
 		bunx playwright test --project=visual-baseline tests/mobile/ui_baseline_mobile.spec.ts
 

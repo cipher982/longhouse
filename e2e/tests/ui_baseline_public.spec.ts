@@ -18,25 +18,25 @@ async function waitForPublicPageReady(page: Page) {
         document.body?.offsetHeight ?? 0,
       );
 
-    if (document.fonts?.ready) {
-      try {
-        await document.fonts.ready;
-      } catch {
-        // Ignore font readiness errors and fall back to loaded markup.
+    if (document.fonts) {
+      const fontDeadline = performance.now() + 3000;
+      while (document.fonts.status !== "loaded" && performance.now() < fontDeadline) {
+        await nextFrame();
       }
     }
 
-    await Promise.all(
-      Array.from(document.images)
-        .filter((image) => !image.complete)
-        .map(
-          (image) =>
-            new Promise<void>((resolve) => {
-              image.addEventListener('load', () => resolve(), { once: true });
-              image.addEventListener('error', () => resolve(), { once: true });
-            }),
-        ),
-    );
+    for (const image of Array.from(document.images)) {
+      if (image.loading === "lazy") {
+        image.loading = "eager";
+      }
+    }
+    const imageDeadline = performance.now() + 10000;
+    while (
+      performance.now() < imageDeadline &&
+      Array.from(document.images).some((image) => !image.complete)
+    ) {
+      await nextFrame();
+    }
 
     await Promise.all(
       Array.from(document.querySelectorAll('video')).map(
@@ -109,6 +109,8 @@ async function captureBaseline(page: Page, path: string, name: string) {
 }
 
 test.describe('UI baseline: public pages', () => {
+  test.setTimeout(60_000);
+
   for (const pageDef of PUBLIC_PAGES) {
     test(`baseline: ${pageDef.name}`, async ({ page }) => {
       await captureBaseline(page, pageDef.path, pageDef.name);
