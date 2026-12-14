@@ -2411,6 +2411,13 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_shadow_console_resume.py",
+      "providers": [
+        "codex",
+        "omp"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_ship_unship_roundtrip_e2e.py",
       "providers": [
         "claude",

@@ -494,7 +494,22 @@ pub(super) async fn execute_turn_start(
         .db_path
         .clone()
         .or_else(|| crate::config::get_agent_db_path().ok());
-    let launch_result = if provider == "claude" {
+    let writer_check = match (
+        local_db_path.as_deref(),
+        resume_provider_thread_id.as_deref(),
+    ) {
+        (Some(db), Some(native))
+            if db.is_file()
+                && fork_provider_thread_id.is_none()
+                && payload_optional_string(payload, "origin").as_deref() != Some("wake") =>
+        {
+            crate::unmanaged_bindings::ensure_writer_gone(db, &provider, native)
+        }
+        _ => Ok(()),
+    };
+    let launch_result = if let Err(error) = writer_check {
+        Err(error)
+    } else if provider == "claude" {
         start_claude_print_turn(ClaudePrintRunConfig {
             session_id: session_id.to_string(),
             thread_id: thread_id.clone(),

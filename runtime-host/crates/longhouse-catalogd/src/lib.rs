@@ -29,6 +29,7 @@ pub mod store;
 pub mod store_accounts;
 pub mod store_console;
 pub mod store_console_turns;
+mod store_shadow_resume;
 pub mod store_control;
 pub mod store_control_ops;
 pub mod store_directed_prefs;

@@ -616,10 +616,13 @@ def _served_control(
     ended_helm_continuable = (
         mode == "helm" and run is not None and run.lifecycle == "ended" and _project_disposition(catalog_facts).state == "open"
     )
-    start_turn_eligible = mode == "console" or ended_helm_continuable
+    resume_facts = _mapping(catalog_facts.get("resume"))
+    shadow_import = mode == "shadow" and run is None and resume_facts.get("shadow_import") is True
+    import_blocker = _text(resume_facts.get("blocked_by")) if shadow_import else None
+    start_turn_eligible = mode == "console" or ended_helm_continuable or shadow_import
     start_turn = availability(
-        start_turn_eligible and console_projection.can_start_turn,
-        (console_projection.start_turn_blocked_by or "start_turn_unavailable" if start_turn_eligible else "not_console"),
+        start_turn_eligible and not import_blocker and console_projection.can_start_turn,
+        (import_blocker or console_projection.start_turn_blocked_by or "start_turn_unavailable" if start_turn_eligible else "not_console"),
     )
     reattach_available, reattach_reason = _durable_action_availability(
         catalog_facts,

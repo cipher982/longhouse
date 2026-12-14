@@ -61,6 +61,42 @@ const LSOF_CALL_TIMEOUT: Duration = Duration::from_secs(2);
 /// Expiry is non-authoritative, not an empty or complete process inventory.
 const UNMANAGED_REFRESH_BUDGET: Duration = Duration::from_secs(10);
 
+/// The last idle hook can outlive its terminal. Check the recorded process
+/// identity at dispatch, including its start key so a reused PID cannot block a turn.
+pub(crate) fn ensure_writer_gone(
+    db_path: &Path,
+    provider: &str,
+    native_id: &str,
+) -> anyhow::Result<()> {
+    use crate::process_identity::{inspect_process_fact, ProcessFactLookup};
+    use rusqlite::OptionalExtension;
+    let conn = crate::state::db::open_existing_connection(db_path)?;
+    let binding: Option<(u32, String)> = conn
+        .query_row(
+            "SELECT pid, process_start_time_key FROM unmanaged_process_binding_state
+         WHERE provider = ?1 AND provider_session_id = ?2",
+            [provider, native_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((pid, key)) = binding {
+        match inspect_process_fact(pid) {
+            ProcessFactLookup::Present(fact)
+                if fact.lstart == key
+                    && !fact.stat.starts_with('Z')
+                    && is_provider_process(&fact.command) == Some(provider) =>
+            {
+                anyhow::bail!("This conversation is open in a terminal. Close it before continuing in Console.");
+            }
+            ProcessFactLookup::Unavailable => {
+                anyhow::bail!("Cannot verify whether the original terminal is still running.")
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Merge fd-scanned bindings with hook-observed unmanaged provider bindings.
 ///
 /// Claude does not reliably keep its JSONL transcript open between writes, so

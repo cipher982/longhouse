@@ -669,6 +669,7 @@ async def enqueue_catalog_console_turn(
     if result.get("unavailable"):
         reason = str(result["unavailable"])
         message_by_reason = {
+            "native_thread_ambiguous": "Several sessions point to this conversation. Longhouse cannot tell which one to continue.",
             "execution_owner_conflict": "This session already has a live terminal run. Exit or stop it before sending a Console turn.",
             "native_thread_missing": "This session has no recorded native provider thread to resume in Console.",
         }

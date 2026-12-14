@@ -340,6 +340,28 @@ pub fn scan_stamp_for_path(path: &Path, provider: &str) -> Option<SourceScanStam
     source_scan_stamp_from_meta(&metadata, sidecar_meta.as_ref(), now)
 }
 
+/// Imports carry an opaque source identity. Resolve it on the original machine,
+/// applying the same duplicate-ID and Pi overlap rules as discovery. The caller
+/// still validates the entire file and its workspace before invoking OMP.
+pub(crate) fn imported_omp_file(native_id: &str) -> Option<PathBuf> {
+    let roots: Vec<_> = configured_provider_roots()
+        .into_iter()
+        .filter(|p| matches!(p.name, "omp" | "pi"))
+        .collect();
+    find_omp_file(&roots, native_id)
+}
+
+fn find_omp_file(roots: &[ProviderConfig], native_id: &str) -> Option<PathBuf> {
+    discover_all_files_with_inventory(roots)
+        .files
+        .into_iter()
+        .find(|f| {
+            f.provider == "omp"
+                && cached_omp_native_id(&f.path, f.stamp).as_deref() == Some(native_id)
+        })
+        .map(|f| f.path)
+}
+
 const MAX_OMP_HEADER_CACHE_ENTRIES: usize = 8192;
 
 static OMP_HEADER_CACHE: LazyLock<Mutex<HashMap<PathBuf, (u64, u64, i128, String)>>> =
@@ -1756,6 +1778,14 @@ mod tests {
 
         let first_discovery = discover_all_files(std::slice::from_ref(&provider));
         assert_eq!(first_discovery, vec![(source.clone(), "omp")]);
+        let id = crate::omp_session::read_session_header(&source)
+            .unwrap()
+            .native_id;
+        assert_eq!(
+            find_omp_file(std::slice::from_ref(&provider), &id),
+            Some(source.clone())
+        );
+        assert!(find_omp_file(std::slice::from_ref(&provider), "missing").is_none());
         let duplicate_root = dir.path().join("duplicate/sessions");
         std::fs::create_dir_all(duplicate_root.join("-tmp-workspace")).unwrap();
         std::fs::copy(

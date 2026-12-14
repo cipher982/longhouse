@@ -12,7 +12,6 @@ use uuid::Uuid;
 
 use crate::store::StoreError;
 use crate::store_console::live_thread_source_path;
-use crate::store_directed_prefs::session_explicitly_belongs_to_owner;
 use crate::store_inputs::{console_turns_with_reporting_run, TurnBrief};
 use crate::store_visibility_ws::{
     console_turn_from_row, live_console_turn_dto, ConsoleTurnRow, CONSOLE_TURN_COLS,
@@ -497,33 +496,19 @@ impl CatalogWriteStore {
         let observed_now = Utc::now();
 
         self.with_write_tx(|conn| {
-            let sess_row: Option<(
-                Option<String>,
-                Option<String>,
-                Option<String>,
-                String,
-            )> = conn
+            if let Some(refusal) = crate::store_shadow_resume::prepare_console_target(conn, session_id, owner_id, Utc::now())? {
+                return Ok(Ok(refusal));
+            }
+            let sess_row: Option<(Option<String>, Option<String>, String)> = conn
                 .query_row(
-                    "SELECT primary_thread_id, closed_at, origin_kind, provider \
-                     FROM live_session_catalog WHERE session_id = ?1 LIMIT 1",
+                    "SELECT primary_thread_id, origin_kind, provider FROM live_session_catalog WHERE session_id = ?1",
                     [session_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
-                .optional()
-                .map_err(StoreError::from)?;
-            let Some((Some(thread_id), closed_at, origin_kind, provider)) =
-                sess_row.filter(|(th, _, _, _)| th.as_deref().map(|s| !s.is_empty()).unwrap_or(false))
-            else {
+                .optional()?;
+            let Some((Some(thread_id), origin_kind, provider)) = sess_row else {
                 return Ok(Ok(json!({ "found": false })));
             };
-
-            if !session_explicitly_belongs_to_owner(conn, session_id, owner_id)? {
-                return Ok(Ok(json!({ "found": false })));
-            }
-            if closed_at.is_some() {
-                return Ok(Ok(json!({ "found": true, "unavailable": "session_closed" })));
-            }
-
             let is_console_origin = origin_kind
                 .as_deref()
                 .unwrap_or("")
@@ -552,32 +537,6 @@ impl CatalogWriteStore {
             else {
                 return Ok(Ok(json!({ "found": true, "unavailable": "execution_target_missing" })));
             };
-
-            if !is_console_origin {
-                let latest_origin: Option<Option<String>> = conn
-                    .query_row(
-                        "SELECT launch_origin FROM live_session_runs \
-                         WHERE thread_id = ?1 \
-                         ORDER BY started_at DESC, (ended_at IS NULL) DESC, ended_at DESC, id DESC \
-                         LIMIT 1",
-                        [&thread_id],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(StoreError::from)?;
-                let is_managed = latest_origin
-                    .flatten()
-                    .map(|o| {
-                        matches!(
-                            o.as_str(),
-                            "longhouse_spawned" | "longhouse_continued" | "console_turn"
-                        )
-                    })
-                    .unwrap_or(false);
-                if !is_managed {
-                    return Ok(Ok(json!({ "found": true, "unavailable": "not_console_session" })));
-                }
-            }
 
             let latest_turn_meta: Option<(Option<String>, Option<String>, Option<String>)> = conn
                 .query_row(
@@ -828,8 +787,10 @@ impl CatalogWriteStore {
                 if resume_alias.is_none() {
                     return Ok(Ok(json!({ "found": true, "unavailable": "native_thread_missing" })));
                 }
-                if matches!(provider.trim().to_ascii_lowercase().as_str(), "pi" | "omp")
-                    && src_path.is_none()
+                // Imported files have opaque paths. Their original Machine Agent resolves the exact native ID.
+                if matches!(provider.as_str(), "pi" | "omp") && src_path.is_none()
+                    && !conn.query_row("SELECT origin_kind IS 'shadow' FROM live_session_threads WHERE id=?1",
+                        [&thread_id], |row| row.get::<_, bool>(0))?
                 {
                     return Ok(Ok(json!({ "found": true, "unavailable": "native_thread_missing" })));
                 }
@@ -1264,59 +1225,19 @@ impl CatalogWriteStore {
         let now_ts = format_sqlite_naive_utc(updated_at);
 
         self.with_write_tx(|conn| {
-            let sess_row: Option<(Option<String>, Option<String>, Option<String>, String)> = conn
+            if let Some(refusal) = crate::store_shadow_resume::prepare_console_target(conn, session_id, owner_id, Utc::now())? {
+                return Ok(refusal);
+            }
+            let sess_row: Option<(Option<String>, Option<String>, String)> = conn
                 .query_row(
-                    "SELECT primary_thread_id, closed_at, origin_kind, provider \
-                     FROM live_session_catalog WHERE session_id = ?1 LIMIT 1",
+                    "SELECT primary_thread_id, origin_kind, provider FROM live_session_catalog WHERE session_id = ?1",
                     [session_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
-                .optional()
-                .map_err(StoreError::from)?;
-            let Some((Some(thread_id), closed_at, origin_kind, provider)) = sess_row
-                .filter(|(th, _, _, _)| th.as_deref().map(|s| !s.is_empty()).unwrap_or(false))
-            else {
+                .optional()?;
+            let Some((Some(thread_id), _, provider)) = sess_row else {
                 return Ok(json!({ "found": false }));
             };
-
-            if !session_explicitly_belongs_to_owner(conn, session_id, owner_id)? {
-                return Ok(json!({ "found": false }));
-            }
-            if closed_at.is_some() {
-                return Ok(json!({ "found": true, "unavailable": "session_closed" }));
-            }
-
-            let is_console_origin = origin_kind
-                .as_deref()
-                .unwrap_or("")
-                .trim()
-                .eq_ignore_ascii_case("console");
-            if !is_console_origin {
-                let latest_origin: Option<Option<String>> = conn
-                    .query_row(
-                        "SELECT launch_origin FROM live_session_runs \
-                         WHERE thread_id = ?1 \
-                         ORDER BY started_at DESC, (ended_at IS NULL) DESC, ended_at DESC, id DESC \
-                         LIMIT 1",
-                        [&thread_id],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(StoreError::from)?;
-                let is_managed = latest_origin
-                    .flatten()
-                    .map(|o| {
-                        matches!(
-                            o.as_str(),
-                            "longhouse_spawned" | "longhouse_continued" | "console_turn"
-                        )
-                    })
-                    .unwrap_or(false);
-                if !is_managed {
-                    return Ok(json!({ "found": true, "unavailable": "not_console_session" }));
-                }
-            }
-
             let requested_effort = if has_effort_key {
                 let raw = data.get("effort").and_then(|v| v.as_str());
                 match validate_console_effort(&provider, raw) {

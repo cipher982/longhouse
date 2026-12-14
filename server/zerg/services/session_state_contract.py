@@ -1729,6 +1729,9 @@ def _access(
     # degraded" on a healthy machine. Unowned rows are a different question —
     # archive and search projections are Console-moded but have no control at
     # all, and the ladder below is what knows how to say "Search only".
+    if mode == "shadow" and control.actions.start_turn.state == "available":
+        # Starting a Console turn grants no control over the original terminal.
+        return None
     if mode == "console" and control.ownership == "owned":
         return _console_access(control)
     # A Helm run that has ended has no access left to describe. Ending the run

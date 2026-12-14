@@ -106,8 +106,9 @@ def _resolve_command_family(
     latest_run_launch_origin: str | None,
     latest_run_ended_at: object | None,
     has_active_helm_connection: bool,
+    shadow_import: bool = False,
 ) -> Literal["console_turn", "live_control"]:
-    """Route input to Console when in Console mode or continuing an ended managed Helm run."""
+    """Use Console for new turns, including the first message on an imported thread."""
 
     normalized_origin = str(origin_kind or "").strip().lower()
     normalized_launch_origin = str(latest_run_launch_origin or "").strip()
@@ -119,7 +120,7 @@ def _resolve_command_family(
         has_active_helm_connection=has_active_helm_connection,
     ):
         return "live_control"
-    if normalized_origin == "console":
+    if normalized_origin == "console" or (shadow_import and closed_at is None and not normalized_launch_origin):
         return "console_turn"
     if normalized_launch_origin == CONSOLE_RUN_LAUNCH_ORIGIN:
         return "console_turn"
@@ -235,6 +236,7 @@ def load_live_control_session_snapshot(session_id: UUID | str, *, owner_id: int)
     )
     command_family = _resolve_command_family(
         origin_kind=catalog.get("origin_kind"),
+        shadow_import=latest_run is None and isinstance(facts.get("resume"), dict) and facts["resume"].get("shadow_import") is True,
         closed_at=_datetime(catalog.get("closed_at")),
         latest_run_launch_origin=latest_run.get("launch_origin") if latest_run is not None else None,
         latest_run_ended_at=_datetime(latest_run.get("ended_at")) if latest_run is not None else None,

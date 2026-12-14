@@ -265,14 +265,21 @@ impl Drop for ConsoleSteerRegistration {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Startup {
+    Starting,
+    WaitingForWriter,
+    Cancelled,
+}
+
 /// Console turns that have begun but have no control channel yet: from the
 /// moment the run is accepted until `turn/start` returns the provider turn id.
 /// The user already sees such a turn running, so a Stop or steer that arrives in
 /// this window waits for the channel instead of being told the turn is not
 /// there.
-fn console_starting_registry() -> &'static Mutex<HashSet<String>> {
-    static REGISTRY: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(HashSet::new()))
+fn console_starting_registry() -> &'static Mutex<HashMap<String, Startup>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<String, Startup>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 struct ConsoleStartingGuard(String);
@@ -280,7 +287,7 @@ struct ConsoleStartingGuard(String);
 impl ConsoleStartingGuard {
     fn new(run_id: &str) -> Self {
         if let Ok(mut starting) = console_starting_registry().lock() {
-            starting.insert(run_id.to_string());
+            starting.insert(run_id.to_string(), Startup::Starting);
         }
         Self(run_id.to_string())
     }
@@ -324,6 +331,14 @@ pub async fn steer_codex_console_turn(
 /// Stop the running Codex Console turn for `run_id` (`turn/interrupt` on its
 /// live connection); the run then settles as cancelled.
 pub async fn interrupt_codex_console_turn(run_id: &str) -> std::result::Result<(), String> {
+    if let Ok(mut starts) = console_starting_registry().lock() {
+        if let Some(phase) = starts.get_mut(run_id) {
+            if *phase != Startup::Starting {
+                *phase = Startup::Cancelled;
+                return Ok(());
+            }
+        }
+    }
     // For a moment after `turn/start` acknowledges, Codex can still answer "no
     // active turn" to a Stop that is already registered, so a Stop sent right
     // then is retried briefly. If the turn ended in the meantime the Stop is
@@ -377,7 +392,7 @@ async fn console_sender(
         let starting = console_starting_registry()
             .lock()
             .map_err(|_| "console control registry poisoned".to_string())?
-            .contains(run_id);
+            .contains_key(run_id);
         if std::time::Instant::now() >= deadline
             || (!starting && console_run_gone(run_id, started.elapsed()))
         {
@@ -2655,6 +2670,34 @@ fn ensure_fork_produced_a_new_thread(
     Ok(())
 }
 
+// A stock local Codex daemon retains its writer for 60 seconds after
+// terminal exit. Only a definite refusal to open the requested thread is
+// retryable. The prompt is sent once, after admission, by turn/start.
+fn writer_busy(message: &str, expected: &str) -> bool {
+    let Some(raw) = message.strip_prefix("thread/resume failed: ") else {
+        return false;
+    };
+    let Ok(error) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    error["code"] == -32600
+        && error["message"] == format!("thread {expected} already has an active writer")
+}
+
+fn set_writer_wait(run_id: &str, next: Startup) -> Result<()> {
+    let mut starts = console_starting_registry()
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Console registry unavailable"))?;
+    let phase = starts
+        .get_mut(run_id)
+        .context("Codex turn no longer starting")?;
+    if *phase == Startup::Cancelled {
+        return Err(anyhow::Error::new(CodexTurnInterrupted));
+    }
+    *phase = next;
+    Ok(())
+}
+
 async fn start_app_server_thread(
     rpc: &mut AppServerRpc,
     sink: &CodexExecRuntimeSink,
@@ -2677,13 +2720,43 @@ async fn start_app_server_thread(
     {
         thread_params["threadId"] = Value::String(thread_id.to_string());
     }
-    let response_result = rpc.request(method, thread_params, sink, projection).await;
+    let mut response_result = rpc
+        .request(method, thread_params.clone(), sink, projection)
+        .await;
+    if let (None, Some(expected)) = (&config.fork_thread_id, &config.resume_thread_id) {
+        let mut waiting = false;
+        let deadline = Instant::now() + Duration::from_secs(70);
+        while response_result
+            .as_ref()
+            .is_err_and(|e| writer_busy(&e.to_string(), expected))
+        {
+            set_writer_wait(&config.run_id, Startup::WaitingForWriter)?;
+            waiting = true;
+            if Instant::now() >= deadline {
+                bail!("Codex still has this conversation open. Close its terminal and send again.");
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            set_writer_wait(&config.run_id, Startup::WaitingForWriter)?;
+            response_result = rpc
+                .request(method, thread_params.clone(), sink, projection)
+                .await;
+        }
+        if waiting {
+            set_writer_wait(&config.run_id, Startup::Starting)?;
+        }
+    }
     if let Some(staged) = config.fork_staged_rollout.as_ref() {
         staged.cleanup_now();
     }
     let response = response_result?;
     let provider_thread_id = json_string(&response, &["thread", "id"])
         .context("Codex app-server thread response omitted thread.id")?;
+    if let (None, Some(expected)) = (&config.fork_thread_id, &config.resume_thread_id) {
+        anyhow::ensure!(
+            expected == &provider_thread_id,
+            "Codex resumed a different thread. No message was sent."
+        );
+    }
     ensure_fork_produced_a_new_thread(config.fork_thread_id.as_deref(), &provider_thread_id)?;
     let thread_path = json_string(&response, &["thread", "path"])
         .or_else(|| codex_rollout_path(&provider_thread_id).map(|path| path.display().to_string()));
@@ -2722,12 +2795,17 @@ async fn run_codex_invocation(
                 match start_app_server_thread(rpc, &runtime.sink, &mut projection, &config).await {
                     Ok(binding) => binding,
                     Err(error) => {
+                        let stopped = error.is::<CodexTurnInterrupted>();
                         runtime
                             .sink
                             .post_terminal(
-                                "run_failed",
+                                if stopped {
+                                    "run_cancelled"
+                                } else {
+                                    "run_failed"
+                                },
                                 None,
-                                Some(error.to_string()),
+                                (!stopped).then(|| error.to_string()),
                                 &launch_id,
                                 InvocationState::Closed,
                                 0,
@@ -4923,6 +5001,25 @@ mod tests {
         })
         .await;
         assert_eq!(outcome, Err("turn_not_steerable".to_string()));
+    }
+
+    #[tokio::test]
+    async fn imported_writer_wait_is_cancellable_and_only_retries_an_explicit_refusal() {
+        let refusal = r#"thread/resume failed: {"code":-32600,"message":"thread original already has an active writer"}"#;
+        assert!(writer_busy(refusal, "original"));
+        assert!(!writer_busy(refusal, "other"));
+        assert!(!writer_busy(
+            &refusal.replace("thread/resume", "turn/start"),
+            "original"
+        ));
+        assert!(!writer_busy("delivery unknown", "original"));
+        let id = "test-waiting-for-native-writer";
+        let _guard = ConsoleStartingGuard::new(id);
+        set_writer_wait(id, Startup::WaitingForWriter).unwrap();
+        interrupt_codex_console_turn(id).await.unwrap();
+        assert!(set_writer_wait(id, Startup::Starting)
+            .unwrap_err()
+            .is::<CodexTurnInterrupted>());
     }
 
     #[test]

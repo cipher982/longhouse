@@ -223,8 +223,17 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         crate::conversation_lock::OWN_RELEASE_WAIT,
     )
     .await?;
-    let (mut session_dir, mut session_file) = if let Some(path) = config.resume_session_file.clone()
-    {
+    let exact_file = match (&config.resume_session_file, &expected_provider_thread_id) {
+        (None, Some(native)) => {
+            let id = native.clone();
+            let file =
+                tokio::task::spawn_blocking(move || crate::discovery::imported_omp_file(&id))
+                    .await?;
+            Some(file.context("Cannot find a unique OMP session file on this machine")?)
+        }
+        (path, _) => path.clone(),
+    };
+    let (mut session_dir, mut session_file) = if let Some(path) = exact_file {
         let expected = expected_provider_thread_id
             .as_deref()
             .context("OMP exact resume requires a native session id")?;

@@ -235,15 +235,17 @@ def _console_control_facts(
 ) -> dict[str, Any]:
     """Project Console action gates from catalog identity plus the channel registry."""
 
-    device_id = str(thread.device_id or "").strip() if thread is not None else ""
-    cwd = str(thread.cwd or "").strip() if thread is not None else ""
+    target = session if (resume_facts or {}).get("shadow_import") else thread
+    device_id = str(target.device_id or "").strip() if target is not None else ""
+    cwd = str(target.cwd or "").strip() if target is not None else ""
     is_console_origin = str(session.origin_kind or "").strip().lower() == "console"
     if is_console_origin:
         native_thread_available = True
     else:
         provider_session_id = str((resume_facts or {}).get("provider_session_id") or "").strip()
         source_path = str((resume_facts or {}).get("source_path") or "").strip()
-        needs_source = str(session.provider or "").strip().lower() in {"pi", "omp"}
+        imported = (resume_facts or {}).get("shadow_import") or getattr(thread, "origin_kind", None) == "shadow"
+        needs_source = not imported and str(session.provider or "").strip().lower() in {"pi", "omp"}
         native_thread_available = bool(provider_session_id) and (not needs_source or bool(source_path))
     registry = get_machine_control_channel_registry()
     channel_info = registry.info(owner_id=owner_id, device_id=device_id) if (owner_id is not None and device_id) else None
@@ -359,10 +361,11 @@ def project_catalog_session_facts(
     # Build Console control facts unconditionally for any session with a primary
     # thread (or Console origin) so run-scoped Helm <-> Console transitions always
     # carry live turn_state, reachability, and adapter availability.
-    if thread is not None or str(session.origin_kind or "").strip() == "console":
+    resume_facts = facts.get("resume")
+    shadow_import = isinstance(resume_facts, dict) and resume_facts.get("shadow_import") is True
+    if shadow_import or thread is not None or str(session.origin_kind or "").strip() == "console":
         latest_console_turn = facts.get("latest_console_turn")
         owner_id = facts.get("owner_id")
-        resume_facts = facts.get("resume")
         console_control = _console_control_facts(
             session=session,
             thread=thread,

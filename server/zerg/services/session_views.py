@@ -348,8 +348,14 @@ def _control_unavailable_sentence(session_state: SessionStateFacts) -> str:
         if actions.resume.state == "available":
             return "This session's run has ended. Resume it to keep going."
         return "This session's run has ended."
-    if session_state.mode == "console":
+    if session_state.mode in {"console", "shadow"}:
         reason = actions.start_turn.reason
+        if reason == "native_thread_ambiguous":
+            return "Several sessions point to this conversation. Longhouse can’t tell which one to continue."
+        if reason == "execution_owner_conflict":
+            return "Longhouse can’t confirm exclusive access to this conversation. Close the original terminal session before sending."
+        if session_state.mode == "shadow" and reason == "native_thread_missing":
+            return "Longhouse needs the original conversation ID and any required session file to continue this import."
         if reason == "machine_offline":
             return "The machine running this session is offline. Sending resumes when it reconnects."
         if reason == "adapter_unavailable":
@@ -386,7 +392,7 @@ def _continuation_escalates_approval(
 ) -> bool:
     """True when sending transitions an ended terminal run into higher headless permissions."""
 
-    if not (send_available and console_send and session_state.mode == "helm"):
+    if not (send_available and console_send and session_state.mode in {"helm", "shadow"}):
         return False
     mode = permission_mode if permission_mode is not None else getattr(session, "permission_mode", None)
     source = permission_mode_source if permission_mode_source is not None else getattr(session, "permission_mode_source", None)
@@ -419,6 +425,14 @@ def project_compat_capabilities_from_state(
     send_available = start_turn_available if console else (live_send_available or start_turn_available)
     if launch_blocked or session_state.disposition.state == "closed":
         send_available = False
+    shadow_import = session_state.mode == "shadow" and actions.start_turn.reason in {
+        "machine_offline",
+        "execution_target_missing",
+        "adapter_unavailable",
+        "native_thread_missing",
+        "execution_owner_conflict",
+        "native_thread_ambiguous",
+    }
     start_turn_blocked_by = capabilities.start_turn_blocked_by
     if (
         console or (session_state.mode == "helm" and session_state.run is not None and session_state.run.lifecycle == "ended")
@@ -459,7 +473,7 @@ def project_compat_capabilities_from_state(
         else capabilities.composer_disabled_reason
         if launch_blocked and capabilities.composer_disabled_reason
         else _control_unavailable_sentence(session_state)
-        if control_offline
+        if control_offline or shadow_import
         else "This control path cannot accept typed input."
         if owned
         else "This imported session is searchable, but Longhouse cannot steer it."
@@ -531,6 +545,7 @@ def project_compat_capabilities_from_state(
             "input_mode": resolved_input_mode,
             "default_input_intent": "auto" if send_available else "none",
             "composer_enabled": send_available,
+            "composer_placeholder": "Continue in Console" if console_send and not console else capabilities.composer_placeholder,
             "target_machine_name": resolved_target_machine if owned or send_available else None,
             "target_machine_online": resolved_machine_online if owned or send_available else None,
             "continuation_escalates_approval": resolved_escalates,

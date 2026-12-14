@@ -1655,6 +1655,19 @@ pub(crate) fn assemble_session_facts(
         &storage_rows,
     )?;
 
+    let imported: Vec<&str> = storage_rows
+        .keys()
+        .filter(|sid| {
+            primary_by_sid
+                .get(*sid)
+                .and_then(|t| t["id"].as_str())
+                .and_then(|id| latest_run_by_tid.get(id))
+                .is_none()
+        })
+        .map(String::as_str)
+        .collect();
+    let shadow_targets = crate::store_shadow_resume::shadow_targets(conn, &imported, observed_at)?;
+
     // 16. Assemble final per-session fact dicts
     let mut out = Vec::with_capacity(session_ids.len());
     for sid in &session_ids {
@@ -1701,7 +1714,9 @@ pub(crate) fn assemble_session_facts(
         let mut all_pf = provider_facts_by_sid.get(sid).cloned().unwrap_or_default();
         all_pf.extend(runtime_failure_facts(rmeta));
 
-        let resume_val = if let Some(t) = tid {
+        let resume_val = if let Some(target) = shadow_targets.get(sid) {
+            target.facts()
+        } else if let Some(t) = tid {
             json!({
                 "provider_session_id": provider_alias_by_tid.get(t).map(|s| truncate_utf8(s, 512)),
                 "source_path": source_alias_by_tid.get(t).map(|s| truncate_utf8(s, 4096)),

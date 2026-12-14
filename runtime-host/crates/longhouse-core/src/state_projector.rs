@@ -1254,10 +1254,13 @@ pub fn project_catalog_session_facts(
     };
 
     // 4. Console control projection (when not pre-injected, default to offline for Console or ended Helm)
+    let resume_info = as_obj(facts.and_then(|f| f.get("resume")));
+    let shadow_import = mode == "shadow" && !has_run && bool_field(resume_info, "shadow_import");
     let console_control_map = as_obj(facts.and_then(|f| f.get("console_control")));
     let cp = if console_control_map.is_some() {
         ConsoleControlProj::from_catalog_facts(console_control_map)
     } else if mode == "console"
+        || shadow_import
         || (mode == "helm" && opt_wire_dt(latest_run.and_then(|r| r.get("ended_at"))).is_some())
     {
         let device_id =
@@ -1269,7 +1272,9 @@ pub fn project_catalog_session_facts(
             true
         } else {
             let has_pid = str_field(resume_obj, "provider_session_id").is_some();
-            let needs_source = matches!(provider.as_deref(), Some("pi" | "omp"));
+            let needs_source = matches!(provider.as_deref(), Some("pi" | "omp"))
+                && !shadow_import
+                && str_field(primary_thread, "origin_kind").as_deref() != Some("shadow");
             has_pid && (!needs_source || str_field(resume_obj, "source_path").is_some())
         };
         let blocked_by = if closed_at.is_some() {
@@ -1655,8 +1660,11 @@ pub fn project_catalog_session_facts(
     let ended_helm_continuable = mode == "helm"
         && run.as_ref().is_some_and(|r| r.lifecycle == "ended")
         && disposition.state == "open";
-    let start_turn_eligible = mode == "console" || ended_helm_continuable;
-    let start_turn_action = if start_turn_eligible && cp.can_start_turn {
+    let start_turn_eligible = mode == "console" || ended_helm_continuable || shadow_import;
+    let import_blocker = str_field(resume_info, "blocked_by").filter(|_| shadow_import);
+    let start_turn_action = if let Some(reason) = import_blocker {
+        SessionActionAvailability::unavailable(reason)
+    } else if start_turn_eligible && cp.can_start_turn {
         SessionActionAvailability::available()
     } else {
         SessionActionAvailability::unavailable(if start_turn_eligible {
@@ -2566,7 +2574,9 @@ fn assemble_presentation(
         },
     };
 
-    let access = if disposition.state == "closed" {
+    let access = if disposition.state == "closed"
+        || (mode == "shadow" && control.actions.start_turn.state == "available")
+    {
         None
     } else if mode == "console" && control.ownership == "owned" {
         if control.actions.start_turn.state == "available" {
