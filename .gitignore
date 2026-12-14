@@ -170,7 +170,7 @@ e2e/enhanced-analysis.js
 *.pw_tmp*
 
 # Generated files
-openapi.json
+/openapi.json
 
 # Logs (local dev only)
 logs/

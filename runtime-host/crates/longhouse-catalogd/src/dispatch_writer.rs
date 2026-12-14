@@ -46,6 +46,7 @@ use crate::writer_runtime::{WriterExecError, WriterExecutor};
 pub struct WriterContext {
     pub read_store: CatalogReadStore,
     pub writer: WriterExecutor,
+    pub events: crate::events::CatalogEventBus,
     pub runtime_boot_id: Option<String>,
     pub embedding_projector_id: String,
     pub e2e_reset_enabled: bool,
@@ -186,6 +187,27 @@ fn require_bounded_text(
 }
 
 pub async fn dispatch_writer_request(
+    ctx: Arc<WriterContext>,
+    request: CatalogRpcRequest,
+    deadline_mono_ns: Option<u128>,
+) -> CatalogRpcResponse {
+    if !ctx.events.has_subscribers() {
+        return dispatch_writer_request_inner(ctx, request, deadline_mono_ns).await;
+    }
+    let method = request.method.clone();
+    let params = request.params.clone();
+    let resp = dispatch_writer_request_inner(Arc::clone(&ctx), request, deadline_mono_ns).await;
+    if let Some(ev) = resp
+        .result
+        .as_ref()
+        .and_then(|r| crate::events::classify_mutation(&method, &params, r))
+    {
+        ctx.events.publish(ev);
+    }
+    resp
+}
+
+async fn dispatch_writer_request_inner(
     ctx: Arc<WriterContext>,
     request: CatalogRpcRequest,
     deadline_mono_ns: Option<u128>,

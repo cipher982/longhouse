@@ -16,7 +16,7 @@ use longhouse_catalog_core::time::{
     format_python_utc_iso as format_iso_utc, format_sqlite_naive_utc,
     parse_sqlite_utc as parse_iso_utc, parse_sqlite_utc,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::{json, Map, Value};
 
 use crate::store::StoreError;
@@ -123,35 +123,41 @@ pub(crate) fn load_runtime_state(
         [runtime_key],
         |r| {
             Ok(RuntimeStateRow {
-                runtime_key: r.get(0)?,
-                session_id: r.get(1)?,
-                thread_id: r.get(2)?,
-                run_id: r.get(3)?,
-                provider: r.get(4)?,
-                device_id: r.get(5)?,
-                phase: r.get(6)?,
-                phase_source: r.get(7)?,
-                active_tool: r.get(8)?,
-                phase_started_at: parse_opt(r.get(9)?),
-                execution_started_at: parse_opt(r.get(10)?),
-                last_runtime_signal_at: parse_opt(r.get(11)?),
-                last_progress_at: parse_opt(r.get(12)?),
-                last_live_at: parse_opt(r.get(13)?),
-                timeline_anchor_at: parse_opt(r.get(14)?),
-                freshness_expires_at: parse_opt(r.get(15)?),
-                terminal_state: r.get(16)?,
-                terminal_reason: r.get(17)?,
-                terminal_source: r.get(18)?,
-                terminal_at: parse_opt(r.get(19)?),
-                runtime_version: r.get::<_, Option<i64>>(20)?.unwrap_or(0),
-                last_asserted_at: parse_opt(r.get(21)?),
-                pending_interaction_id: r.get(22)?,
-                pending_interaction_kind: r.get(23)?,
-                pending_interaction_opened_at: parse_opt(r.get(24)?),
-                pending_interaction_updated_at: parse_opt(r.get(25)?),
-                pending_interaction_can_respond: r.get::<_, Option<i64>>(26)?.unwrap_or(0),
-                pending_interaction_projection_json: decode_json_opt(r.get(27)?),
-                updated_at: parse_opt(r.get(28)?),
+                runtime_key: r.get("runtime_key")?,
+                session_id: r.get("session_id")?,
+                thread_id: r.get("thread_id")?,
+                run_id: r.get("run_id")?,
+                provider: r.get("provider")?,
+                device_id: r.get("device_id")?,
+                phase: r.get("phase")?,
+                phase_source: r.get("phase_source")?,
+                active_tool: r.get("active_tool")?,
+                phase_started_at: parse_opt(r.get("phase_started_at")?),
+                execution_started_at: parse_opt(r.get("execution_started_at")?),
+                last_runtime_signal_at: parse_opt(r.get("last_runtime_signal_at")?),
+                last_progress_at: parse_opt(r.get("last_progress_at")?),
+                last_live_at: parse_opt(r.get("last_live_at")?),
+                timeline_anchor_at: parse_opt(r.get("timeline_anchor_at")?),
+                freshness_expires_at: parse_opt(r.get("freshness_expires_at")?),
+                terminal_state: r.get("terminal_state")?,
+                terminal_reason: r.get("terminal_reason")?,
+                terminal_source: r.get("terminal_source")?,
+                terminal_at: parse_opt(r.get("terminal_at")?),
+                runtime_version: r.get::<_, Option<i64>>("runtime_version")?.unwrap_or(0),
+                last_asserted_at: parse_opt(r.get("last_asserted_at")?),
+                pending_interaction_id: r.get("pending_interaction_id")?,
+                pending_interaction_kind: r.get("pending_interaction_kind")?,
+                pending_interaction_opened_at: parse_opt(r.get("pending_interaction_opened_at")?),
+                pending_interaction_updated_at: parse_opt(
+                    r.get("pending_interaction_updated_at")?,
+                ),
+                pending_interaction_can_respond: r
+                    .get::<_, Option<i64>>("pending_interaction_can_respond")?
+                    .unwrap_or(0),
+                pending_interaction_projection_json: decode_json_opt(
+                    r.get("pending_interaction_projection_json")?,
+                ),
+                updated_at: parse_opt(r.get("updated_at")?),
             })
         },
     )
@@ -248,47 +254,50 @@ pub(crate) fn save_runtime_state(
     Ok(())
 }
 
+const INTERACTION_COLS: &str = "\
+    id, session_id, runtime_key, run_id, provider, request_key, \
+    provider_request_id, source, reply_transport, kind, status, \
+    can_respond, request_payload_json, projection_json, \
+    response_payload_json, response_text, occurred_at, resolved_at, \
+    last_seen_at, expires_at, created_at, updated_at";
+
+fn interaction_from_row(r: &Row<'_>) -> rusqlite::Result<InteractionRow> {
+    Ok(InteractionRow {
+        id: r.get("id")?,
+        session_id: r.get("session_id")?,
+        runtime_key: r.get("runtime_key")?,
+        run_id: r.get("run_id")?,
+        provider: r.get("provider")?,
+        request_key: r.get("request_key")?,
+        provider_request_id: r.get("provider_request_id")?,
+        source: r.get("source")?,
+        reply_transport: r.get("reply_transport")?,
+        kind: r.get("kind")?,
+        status: r.get("status")?,
+        can_respond: r.get::<_, Option<i64>>("can_respond")?.unwrap_or(0),
+        request_payload_json: decode_json_opt(r.get("request_payload_json")?),
+        projection_json: decode_json_opt(r.get("projection_json")?),
+        response_payload_json: decode_json_opt(r.get("response_payload_json")?),
+        response_text: r.get("response_text")?,
+        occurred_at: parse_opt(r.get("occurred_at")?),
+        resolved_at: parse_opt(r.get("resolved_at")?),
+        last_seen_at: parse_opt(r.get("last_seen_at")?),
+        expires_at: parse_opt(r.get("expires_at")?),
+        created_at: parse_opt(r.get("created_at")?),
+        updated_at: parse_opt(r.get("updated_at")?),
+    })
+}
+
 fn load_interaction_by_request_key(
     conn: &Connection,
     request_key: &str,
 ) -> Result<Option<InteractionRow>, StoreError> {
-    conn.query_row(
-        "SELECT id, session_id, runtime_key, run_id, provider, request_key, \
-                provider_request_id, source, reply_transport, kind, status, \
-                can_respond, request_payload_json, projection_json, \
-                response_payload_json, response_text, occurred_at, resolved_at, \
-                last_seen_at, expires_at, created_at, updated_at \
-         FROM live_interaction_requests WHERE request_key = ?1",
-        [request_key],
-        |r| {
-            Ok(InteractionRow {
-                id: r.get(0)?,
-                session_id: r.get(1)?,
-                runtime_key: r.get(2)?,
-                run_id: r.get(3)?,
-                provider: r.get(4)?,
-                request_key: r.get(5)?,
-                provider_request_id: r.get(6)?,
-                source: r.get(7)?,
-                reply_transport: r.get(8)?,
-                kind: r.get(9)?,
-                status: r.get(10)?,
-                can_respond: r.get::<_, Option<i64>>(11)?.unwrap_or(0),
-                request_payload_json: decode_json_opt(r.get(12)?),
-                projection_json: decode_json_opt(r.get(13)?),
-                response_payload_json: decode_json_opt(r.get(14)?),
-                response_text: r.get(15)?,
-                occurred_at: parse_opt(r.get(16)?),
-                resolved_at: parse_opt(r.get(17)?),
-                last_seen_at: parse_opt(r.get(18)?),
-                expires_at: parse_opt(r.get(19)?),
-                created_at: parse_opt(r.get(20)?),
-                updated_at: parse_opt(r.get(21)?),
-            })
-        },
-    )
-    .optional()
-    .map_err(StoreError::from)
+    let sql = format!(
+        "SELECT {INTERACTION_COLS} FROM live_interaction_requests WHERE request_key = ?1"
+    );
+    conn.query_row(&sql, [request_key], interaction_from_row)
+        .optional()
+        .map_err(StoreError::from)
 }
 
 fn save_interaction(conn: &Connection, row: &InteractionRow) -> Result<(), StoreError> {
@@ -592,44 +601,13 @@ pub(crate) fn expire_live_interactions_for_terminal(
     };
     let mut rows: Vec<InteractionRow> = Vec::new();
     {
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, session_id, runtime_key, run_id, provider, request_key, \
-                        provider_request_id, source, reply_transport, kind, status, \
-                        can_respond, request_payload_json, projection_json, \
-                        response_payload_json, response_text, occurred_at, resolved_at, \
-                        last_seen_at, expires_at, created_at, updated_at \
-                 FROM live_interaction_requests \
-                 WHERE runtime_key = ?1 AND status = 'pending'",
-            )
-            .map_err(StoreError::from)?;
+        let sql = format!(
+            "SELECT {INTERACTION_COLS} FROM live_interaction_requests \
+             WHERE runtime_key = ?1 AND status = 'pending'"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
         let mapped = stmt
-            .query_map([&event.runtime_key], |r| {
-                Ok(InteractionRow {
-                    id: r.get(0)?,
-                    session_id: r.get(1)?,
-                    runtime_key: r.get(2)?,
-                    run_id: r.get(3)?,
-                    provider: r.get(4)?,
-                    request_key: r.get(5)?,
-                    provider_request_id: r.get(6)?,
-                    source: r.get(7)?,
-                    reply_transport: r.get(8)?,
-                    kind: r.get(9)?,
-                    status: r.get(10)?,
-                    can_respond: r.get::<_, Option<i64>>(11)?.unwrap_or(0),
-                    request_payload_json: decode_json_opt(r.get(12)?),
-                    projection_json: decode_json_opt(r.get(13)?),
-                    response_payload_json: decode_json_opt(r.get(14)?),
-                    response_text: r.get(15)?,
-                    occurred_at: parse_opt(r.get(16)?),
-                    resolved_at: parse_opt(r.get(17)?),
-                    last_seen_at: parse_opt(r.get(18)?),
-                    expires_at: parse_opt(r.get(19)?),
-                    created_at: parse_opt(r.get(20)?),
-                    updated_at: parse_opt(r.get(21)?),
-                })
-            })
+            .query_map([&event.runtime_key], interaction_from_row)
             .map_err(StoreError::from)?;
         for r in mapped {
             rows.push(r.map_err(StoreError::from)?);
@@ -901,45 +879,17 @@ pub(crate) fn apply_live_interaction_event(
         let occurred_ts = format_sqlite_naive_utc(occurred_at);
         let mut prev_rows: Vec<InteractionRow> = Vec::new();
         {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, session_id, runtime_key, run_id, provider, request_key, \
-                            provider_request_id, source, reply_transport, kind, status, \
-                            can_respond, request_payload_json, projection_json, \
-                            response_payload_json, response_text, occurred_at, resolved_at, \
-                            last_seen_at, expires_at, created_at, updated_at \
-                     FROM live_interaction_requests \
-                     WHERE runtime_key = ?1 AND request_key != ?2 \
-                       AND status = 'pending' AND last_seen_at <= ?3",
-                )
-                .map_err(StoreError::from)?;
+            let sql = format!(
+                "SELECT {INTERACTION_COLS} FROM live_interaction_requests \
+                 WHERE runtime_key = ?1 AND request_key != ?2 \
+                   AND status = 'pending' AND last_seen_at <= ?3"
+            );
+            let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
             let mapped = stmt
-                .query_map(params![&event.runtime_key, &request_key, &occurred_ts], |r| {
-                    Ok(InteractionRow {
-                        id: r.get(0)?,
-                        session_id: r.get(1)?,
-                        runtime_key: r.get(2)?,
-                        run_id: r.get(3)?,
-                        provider: r.get(4)?,
-                        request_key: r.get(5)?,
-                        provider_request_id: r.get(6)?,
-                        source: r.get(7)?,
-                        reply_transport: r.get(8)?,
-                        kind: r.get(9)?,
-                        status: r.get(10)?,
-                        can_respond: r.get::<_, Option<i64>>(11)?.unwrap_or(0),
-                        request_payload_json: decode_json_opt(r.get(12)?),
-                        projection_json: decode_json_opt(r.get(13)?),
-                        response_payload_json: decode_json_opt(r.get(14)?),
-                        response_text: r.get(15)?,
-                        occurred_at: parse_opt(r.get(16)?),
-                        resolved_at: parse_opt(r.get(17)?),
-                        last_seen_at: parse_opt(r.get(18)?),
-                        expires_at: parse_opt(r.get(19)?),
-                        created_at: parse_opt(r.get(20)?),
-                        updated_at: parse_opt(r.get(21)?),
-                    })
-                })
+                .query_map(
+                    params![&event.runtime_key, &request_key, &occurred_ts],
+                    interaction_from_row,
+                )
                 .map_err(StoreError::from)?;
             for pr in mapped {
                 prev_rows.push(pr.map_err(StoreError::from)?);
@@ -1006,14 +956,14 @@ pub(crate) fn upsert_live_session_live_preview(
             [&cand.session_id],
             |r| {
                 Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
+                    r.get("turn_key")?,
+                    r.get("seq")?,
+                    r.get("preview_observed_at")?,
+                    r.get("last_observation_id")?,
+                    r.get("superseded_at")?,
+                    r.get("tool_name")?,
+                    r.get("tool_input_json")?,
+                    r.get("tool_output_text")?,
                 ))
             },
         )
@@ -1183,7 +1133,14 @@ pub(crate) fn touch_live_sessions_from_runtime_events(
             .query_row(
                 "SELECT state, device_id, last_seen_at, updated_at FROM live_sessions WHERE session_id = ?1",
                 [sid],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| {
+                    Ok((
+                        r.get("state")?,
+                        r.get("device_id")?,
+                        r.get("last_seen_at")?,
+                        r.get("updated_at")?,
+                    ))
+                },
             )
             .optional()
             .map_err(StoreError::from)?;

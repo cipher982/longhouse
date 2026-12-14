@@ -138,7 +138,7 @@ def test_longhouse_runtime_single_binary_inprocess(tmp_path: Path):
                     raise RuntimeError(f"longhouse-runtime exited early: {proc.stderr.read()}")
                 try:
                     r = client.get("/api/readyz")
-                    if r.status_code == 200 and r.json().get("catalog_ready") is True:
+                    if r.status_code == 200 and r.json().get("status") == "ok":
                         ready = True
                         break
                 except httpx.HTTPError:
@@ -151,9 +151,9 @@ def test_longhouse_runtime_single_binary_inprocess(tmp_path: Path):
             assert h.status_code == 200
             h_json = h.json()
             assert h_json["status"] == "healthy"
-            assert h_json["catalog_mode"] == "inprocess"
-            assert h_json["search_mode"] == "inprocess"
-            assert h_json["catalog"]["ready"] is True
+            assert h_json["checks"]["database"]["mode"] == "inprocess"
+            assert h_json["checks"]["search"]["mode"] == "inprocess"
+            assert h_json["checks"]["catalogd"]["ready"] is True
 
             # 2. Search coverage works in-process (0 UDS hops)
             cov = client.get("/api/agents/search/coverage")
@@ -924,15 +924,25 @@ def test_longhouse_runtime_phase3d_worklog_and_recall_context_parity(tmp_path: P
             p_slp = MachineSleepsResponse.model_validate(slp.json())
             assert p_slp.recorded == 1
 
-            # Phase 3f: /api/health + /api/health/served + /api/agents/control/ws + /api/agents/sessions/stream SSE
-            h = client.get("/api/health").json()
-            assert h["admission"] == "open"
-            assert h["connected_machines"] == 0
-            assert isinstance(h["runtime_epoch"], str) and len(h["runtime_epoch"]) == 32
+            # Phase 3f: /api/health + /api/health/served + /api/livez + /api/readyz + /api/health/db
+            assert client.get("/api/livez").json() == {"status": "ok"}
+            assert client.get("/api/readyz").status_code == 200
+            h_resp = client.get("/api/health")
+            assert h_resp.status_code == 200, h_resp.text
+            h = h_resp.json()
+            assert h["status"] == "healthy"
+            assert h["runtime"]["admission"] == "open"
+            assert isinstance(h["runtime"]["epoch"], str) and len(h["runtime"]["epoch"]) == 32
+            assert h["checks"]["control_channel"]["connected_machines"] == 0
+            assert "version" in h["build"]
 
             hs = client.get("/api/health/served")
-            assert hs.status_code == 200
-            assert hs.json()["served"] is True
+            assert hs.status_code == 200, hs.text
+            assert hs.json()["status"] == "pass"
+
+            hdb = client.get("/api/health/db")
+            assert hdb.status_code == 200, hdb.text
+            assert hdb.json()["status"] == "ready"
 
             # /api/timeline/sessions sets X-Limit-Cap: 100 and fails closed on ?query= without upstream
             tl = client.get("/api/timeline/sessions")
@@ -981,7 +991,7 @@ def test_longhouse_runtime_phase3d_worklog_and_recall_context_parity(tmp_path: P
                     assert f2["type"] == "hello_ack" and f2["admission"] == "open"
 
                     # Health reflects live connected machine
-                    assert client.get("/api/health").json()["connected_machines"] == 1
+                    assert client.get("/api/health").json()["checks"]["control_channel"]["connected_machines"] == 1
 
                     # Heartbeat -> heartbeat_ack & ping -> pong roundtrips
                     await sock.send(_json.dumps({"type": "heartbeat", "ts": 100}))
@@ -1002,7 +1012,7 @@ def test_longhouse_runtime_phase3d_worklog_and_recall_context_parity(tmp_path: P
 
             _asyncio.run(_exercise_control_ws())
             time.sleep(0.05)
-            assert client.get("/api/health").json()["connected_machines"] == 0
+            assert client.get("/api/health").json()["checks"]["control_channel"]["connected_machines"] == 0
     finally:
         proc.terminate()
         try:
@@ -1172,6 +1182,10 @@ def test_rust_catalogd_sql_statements_compile_against_live_schema(tmp_path: Path
     conn.executescript(INDEX_SCHEMA)
     try:
         for rs in sorted(src_dir.glob("*.rs")):
+            # schema.rs intentionally contains pre-v5 migration DML and TEMP TABLE statements
+            # exercised by its own SQLite migration/init unit tests.
+            if rs.name == "schema.rs":
+                continue
             prod_text = rs.read_text().split("#[cfg(test)]")[0]
             for match in str_re.finditer(prod_text):
                 raw = match.group(1)
@@ -1333,3 +1347,63 @@ async def test_supervisor_spawns_rust_reader_and_routes_reads(monkeypatch):
     finally:
         await supervisor.stop()
         shutil.rmtree(root, ignore_errors=True)
+
+
+def test_rust_runtime_boots_from_brand_new_empty_db_without_python_schema(tmp_path: Path):
+    """Wave 1 proof: `longhouse-runtime --database <new>` initializes the v5 catalog schema natively."""
+    if not RUST_RUNTIME_BIN.exists():
+        pytest.skip(f"longhouse-runtime binary missing at {RUST_RUNTIME_BIN}")
+
+    live_db = tmp_path / "fresh-rust-only.db"
+    assert not live_db.exists()
+    port = _free_port()
+    proc = subprocess.Popen(
+        [
+            str(RUST_RUNTIME_BIN),
+            "--bind",
+            f"127.0.0.1:{port}",
+            "--database",
+            str(live_db),
+            "--auth-disabled",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        base = f"http://127.0.0.1:{port}"
+        deadline = time.monotonic() + 10.0
+        ready = False
+        with httpx.Client(base_url=base, timeout=5.0) as client:
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    out, err = proc.communicate(timeout=2.0)
+                    raise AssertionError(f"longhouse-runtime exited early ({proc.returncode}): stdout={out}\nstderr={err}")
+                try:
+                    r = client.get("/api/readyz")
+                    if r.status_code == 200:
+                        ready = True
+                        break
+                except httpx.HTTPError:
+                    pass
+                time.sleep(0.05)
+
+            assert ready, "longhouse-runtime never became ready on brand-new empty DB"
+            assert live_db.exists()
+            assert client.get("/api/livez").json() == {"status": "ok"}
+            h = client.get("/api/health").json()
+            assert h["status"] == "healthy"
+            assert h["checks"]["catalogd"]["status"] == "pass"
+            assert h["checks"]["catalogd"]["schema_version"] == 5
+            assert client.get("/api/health/db").json()["status"] == "ready"
+            assert client.get("/api/health/served").json()["status"] == "pass"
+            tl = client.get("/api/timeline/sessions")
+            assert tl.status_code == 200
+            assert tl.json()["sessions"] == []
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=2.0)

@@ -59,28 +59,28 @@ const INTERACTION_COLS: &str = "\
 
 fn interaction_from_row(r: &Row<'_>) -> rusqlite::Result<InteractionRow> {
     Ok(InteractionRow {
-        id: r.get(0)?,
-        session_id: r.get(1)?,
-        runtime_key: r.get(2)?,
-        run_id: r.get(3)?,
-        provider: r.get(4)?,
-        request_key: r.get(5)?,
-        provider_request_id: r.get(6)?,
-        source: r.get(7)?,
-        reply_transport: r.get(8)?,
-        kind: r.get(9)?,
-        status: r.get(10)?,
-        can_respond: r.get::<_, Option<i64>>(11)?.unwrap_or(0),
-        request_payload_json: r.get(12)?,
-        projection_json: r.get(13)?,
-        response_payload_json: r.get(14)?,
-        response_text: r.get(15)?,
-        occurred_at: r.get(16)?,
-        last_seen_at: r.get(17)?,
-        resolved_at: r.get(18)?,
-        expires_at: r.get(19)?,
-        created_at: r.get(20)?,
-        updated_at: r.get(21)?,
+        id: r.get("id")?,
+        session_id: r.get("session_id")?,
+        runtime_key: r.get("runtime_key")?,
+        run_id: r.get("run_id")?,
+        provider: r.get("provider")?,
+        request_key: r.get("request_key")?,
+        provider_request_id: r.get("provider_request_id")?,
+        source: r.get("source")?,
+        reply_transport: r.get("reply_transport")?,
+        kind: r.get("kind")?,
+        status: r.get("status")?,
+        can_respond: r.get::<_, Option<i64>>("can_respond")?.unwrap_or(0),
+        request_payload_json: r.get("request_payload_json")?,
+        projection_json: r.get("projection_json")?,
+        response_payload_json: r.get("response_payload_json")?,
+        response_text: r.get("response_text")?,
+        occurred_at: r.get("occurred_at")?,
+        last_seen_at: r.get("last_seen_at")?,
+        resolved_at: r.get("resolved_at")?,
+        expires_at: r.get("expires_at")?,
+        created_at: r.get("created_at")?,
+        updated_at: r.get("updated_at")?,
     })
 }
 
@@ -160,24 +160,28 @@ const RUNTIME_INTERACTION_COLS: &str = "\
 
 fn runtime_state_from_row(r: &Row<'_>) -> rusqlite::Result<RuntimeInteractionStateRow> {
     Ok(RuntimeInteractionStateRow {
-        runtime_key: r.get(0)?,
-        session_id: r.get(1)?,
-        thread_id: r.get(2)?,
-        run_id: r.get(3)?,
-        provider: r.get(4)?,
-        phase: r.get::<_, Option<String>>(5)?.unwrap_or_else(|| "idle".to_string()),
-        execution_started_at: r.get(6)?,
-        last_progress_at: r.get(7)?,
-        terminal_state: r.get(8)?,
-        terminal_reason: r.get(9)?,
-        terminal_at: r.get(10)?,
-        pending_interaction_id: r.get(11)?,
-        pending_interaction_kind: r.get(12)?,
-        pending_interaction_opened_at: r.get(13)?,
-        pending_interaction_updated_at: r.get(14)?,
-        pending_interaction_projection_json: r.get(15)?,
-        pending_interaction_can_respond: r.get::<_, Option<i64>>(16)?.unwrap_or(0),
-        updated_at: r.get(17)?,
+        runtime_key: r.get("runtime_key")?,
+        session_id: r.get("session_id")?,
+        thread_id: r.get("thread_id")?,
+        run_id: r.get("run_id")?,
+        provider: r.get("provider")?,
+        phase: r
+            .get::<_, Option<String>>("phase")?
+            .unwrap_or_else(|| "idle".to_string()),
+        execution_started_at: r.get("execution_started_at")?,
+        last_progress_at: r.get("last_progress_at")?,
+        terminal_state: r.get("terminal_state")?,
+        terminal_reason: r.get("terminal_reason")?,
+        terminal_at: r.get("terminal_at")?,
+        pending_interaction_id: r.get("pending_interaction_id")?,
+        pending_interaction_kind: r.get("pending_interaction_kind")?,
+        pending_interaction_opened_at: r.get("pending_interaction_opened_at")?,
+        pending_interaction_updated_at: r.get("pending_interaction_updated_at")?,
+        pending_interaction_projection_json: r.get("pending_interaction_projection_json")?,
+        pending_interaction_can_respond: r
+            .get::<_, Option<i64>>("pending_interaction_can_respond")?
+            .unwrap_or(0),
+        updated_at: r.get("updated_at")?,
     })
 }
 
@@ -604,7 +608,14 @@ pub(crate) fn touch_live_session_from_runtime_event(
         .query_row(
             "SELECT state, device_id, last_seen_at, updated_at FROM live_sessions WHERE session_id = ?1",
             params![sid],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| {
+                Ok((
+                    r.get("state")?,
+                    r.get("device_id")?,
+                    r.get("last_seen_at")?,
+                    r.get("updated_at")?,
+                ))
+            },
         )
         .optional()
         .map_err(StoreError::from)?;
@@ -658,6 +669,17 @@ pub(crate) fn touch_live_session_from_runtime_event(
     Ok(())
 }
 
+fn terminal_run_from_row(
+    r: &Row<'_>,
+) -> rusqlite::Result<(String, String, Option<String>, Option<String>)> {
+    Ok((
+        r.get("run_id")?,
+        r.get("run_thread_id")?,
+        r.get("run_ended_at")?,
+        r.get("run_started_at")?,
+    ))
+}
+
 pub(crate) fn live_run_for_terminal(
     conn: &Connection,
     session_id: Option<&str>,
@@ -672,7 +694,8 @@ pub(crate) fn live_run_for_terminal(
     if let Some(rid) = run_id {
         let mut stmt = conn
             .prepare_cached(
-                "SELECT r.id, r.thread_id, r.ended_at, r.started_at \
+                "SELECT r.id AS run_id, r.thread_id AS run_thread_id, \
+                        r.ended_at AS run_ended_at, r.started_at AS run_started_at \
                  FROM live_session_runs r \
                  JOIN live_session_threads t ON t.id = r.thread_id \
                  WHERE t.session_id = ?1 AND r.provider = ?2 AND r.started_at <= ?3 AND r.id = ?4 \
@@ -680,9 +703,7 @@ pub(crate) fn live_run_for_terminal(
             )
             .map_err(StoreError::from)?;
         let mapped = stmt
-            .query_map(params![sid, provider, occ_str, rid], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })
+            .query_map(params![sid, provider, occ_str, rid], terminal_run_from_row)
             .map_err(StoreError::from)?;
         for r in mapped {
             rows.push(r.map_err(StoreError::from)?);
@@ -690,7 +711,8 @@ pub(crate) fn live_run_for_terminal(
     } else if let Some(tid) = thread_id {
         let mut stmt = conn
             .prepare_cached(
-                "SELECT r.id, r.thread_id, r.ended_at, r.started_at \
+                "SELECT r.id AS run_id, r.thread_id AS run_thread_id, \
+                        r.ended_at AS run_ended_at, r.started_at AS run_started_at \
                  FROM live_session_runs r \
                  JOIN live_session_threads t ON t.id = r.thread_id \
                  WHERE t.session_id = ?1 AND r.provider = ?2 AND r.started_at <= ?3 AND r.thread_id = ?4 \
@@ -698,9 +720,7 @@ pub(crate) fn live_run_for_terminal(
             )
             .map_err(StoreError::from)?;
         let mapped = stmt
-            .query_map(params![sid, provider, occ_str, tid], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })
+            .query_map(params![sid, provider, occ_str, tid], terminal_run_from_row)
             .map_err(StoreError::from)?;
         for r in mapped {
             rows.push(r.map_err(StoreError::from)?);
@@ -708,7 +728,8 @@ pub(crate) fn live_run_for_terminal(
     } else {
         let mut stmt = conn
             .prepare_cached(
-                "SELECT r.id, r.thread_id, r.ended_at, r.started_at \
+                "SELECT r.id AS run_id, r.thread_id AS run_thread_id, \
+                        r.ended_at AS run_ended_at, r.started_at AS run_started_at \
                  FROM live_session_runs r \
                  JOIN live_session_threads t ON t.id = r.thread_id \
                  WHERE t.session_id = ?1 AND r.provider = ?2 AND r.started_at <= ?3 AND t.is_primary = 1 \
@@ -716,9 +737,7 @@ pub(crate) fn live_run_for_terminal(
             )
             .map_err(StoreError::from)?;
         let mapped = stmt
-            .query_map(params![sid, provider, occ_str], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })
+            .query_map(params![sid, provider, occ_str], terminal_run_from_row)
             .map_err(StoreError::from)?;
         for r in mapped {
             rows.push(r.map_err(StoreError::from)?);
@@ -1445,7 +1464,7 @@ impl CatalogWriteStore {
                     .query_row(
                         "SELECT id, session_id, status FROM live_interaction_requests WHERE request_key = ?1",
                         params![pid],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        |r| Ok((r.get("id")?, r.get("session_id")?, r.get("status")?)),
                     )
                     .optional()
                     .map_err(StoreError::from)?;
@@ -1745,6 +1764,14 @@ impl CatalogWriteStore {
         now: DateTime<Utc>,
     ) -> Result<Value, StoreError> {
         self.with_write_tx(|conn| {
+            let decision_from_row = |r: &Row<'_>| {
+                Ok((
+                    r.get("status")?,
+                    r.get("expires_at")?,
+                    r.get("response_payload_json")?,
+                    r.get("response_text")?,
+                ))
+            };
             let row: Option<(String, Option<String>, Option<String>, Option<String>)> =
                 if let Some(iid) = interaction_id {
                     conn.query_row(
@@ -1754,7 +1781,7 @@ impl CatalogWriteStore {
                            AND source IN ('claude_permission_gate', 'cursor_permission_gate') \
                            AND id = ?2",
                         params![session_id, iid],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                        decision_from_row,
                     )
                     .optional()
                     .map_err(StoreError::from)?
@@ -1766,7 +1793,7 @@ impl CatalogWriteStore {
                            AND source IN ('claude_permission_gate', 'cursor_permission_gate') \
                            AND request_key = ?2",
                         params![session_id, request_key.unwrap_or("")],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                        decision_from_row,
                     )
                     .optional()
                     .map_err(StoreError::from)?

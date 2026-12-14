@@ -3,6 +3,7 @@
 //! Mirrors `IngestMixin.commit_raw_object` in `server/zerg/catalogd/store_mixins/ingest.py`.
 
 use std::collections::{BTreeSet, HashMap};
+use std::time::Instant;
 
 use chrono::{DateTime, Duration, Utc};
 use longhouse_catalog_core::envelope::{
@@ -48,6 +49,45 @@ use crate::writer_runtime::CatalogWriteStore;
 
 const SLEEP_ROW_MIN_GAP_US: i64 = 60_000_000;
 const HUMAN_LAUNCH_ACTORS: &[&str] = &["human", "user"];
+const SLOW_RAW_COMMIT_TX_MS: u64 = 250;
+
+#[derive(Default)]
+struct RawCommitTxTimings {
+    begin_ms: u64,
+    preflight_ms: u64,
+    epoch_retire_ms: u64,
+    raw_write_ms: u64,
+    session_upsert_ms: u64,
+    render_write_ms: u64,
+    provider_facts_ms: u64,
+    input_links_ms: u64,
+    finalize_ms: u64,
+    has_predecessor: bool,
+    pred_envelopes: usize,
+    replaced_sessions: usize,
+    recomputed_projection: bool,
+    exact_replay: bool,
+}
+
+struct ElapsedGuard<'a> {
+    started: Instant,
+    out_ms: &'a mut u64,
+}
+
+impl<'a> ElapsedGuard<'a> {
+    fn new(out_ms: &'a mut u64) -> Self {
+        Self {
+            started: Instant::now(),
+            out_ms,
+        }
+    }
+}
+
+impl Drop for ElapsedGuard<'_> {
+    fn drop(&mut self) {
+        *self.out_ms = self.started.elapsed().as_millis() as u64;
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct MediaRefInput {
@@ -341,7 +381,15 @@ impl CatalogWriteStore {
         let range_end_key = u64_key(input.range_end);
         let record_count = input.record_hashes.len() as i64;
 
-        self.with_write_tx(|conn| {
+        let tx_start = Instant::now();
+        let mut timings = RawCommitTxTimings::default();
+        let mut body_ms: u64 = 0;
+
+        let result = self.with_write_tx(|conn| {
+            timings.begin_ms = tx_start.elapsed().as_millis() as u64;
+            let _body_guard = ElapsedGuard::new(&mut body_ms);
+            let mut phase_start = Instant::now();
+
             // 1. Tombstone check
             let deleted: Option<i64> = conn
                 .query_row(
@@ -473,6 +521,8 @@ impl CatalogWriteStore {
                     Utc::now(),
                 )?;
                 let receipt = raw_object_receipt_from_conn(conn, &input.envelope_id)?;
+                timings.exact_replay = true;
+                timings.preflight_ms = phase_start.elapsed().as_millis() as u64;
                 return Ok(json!({
                     "created": false,
                     "exact_replay": true,
@@ -918,9 +968,12 @@ impl CatalogWriteStore {
             let commit_time = Utc::now();
             let commit_ts = format_sqlite_naive_utc(commit_time);
             let commit_seq = Self::advance_commit_seq(conn, commit_time)?;
+            timings.preflight_ms = phase_start.elapsed().as_millis() as u64;
+            phase_start = Instant::now();
 
             if epoch_is_new {
                 if has_predecessor {
+                    timings.has_predecessor = true;
                     let pred_key = expected_predecessor.as_deref().unwrap();
                     let opened_ts = format_sqlite_naive_utc(input.epoch_opened_at);
                     conn.execute(
@@ -956,6 +1009,8 @@ impl CatalogWriteStore {
                         rows.collect::<Result<Vec<_>, _>>()
                             .map_err(StoreError::from)?
                     };
+                    timings.pred_envelopes = pred_envelopes.len();
+                    timings.replaced_sessions = replaced_sessions.len();
 
                     conn.execute(
                         "UPDATE raw_objects SET retired_at = ?1, retirement_revision = ?2 \
@@ -1069,6 +1124,8 @@ impl CatalogWriteStore {
                             }
                         }
                     }
+                    timings.epoch_retire_ms = phase_start.elapsed().as_millis() as u64;
+                    phase_start = Instant::now();
                 }
 
                 conn.execute(
@@ -1175,6 +1232,8 @@ impl CatalogWriteStore {
             }
 
             // 8. Compute session_values
+            timings.raw_write_ms = phase_start.elapsed().as_millis() as u64;
+            phase_start = Instant::now();
             let sf = &input.session_facts;
             let sf_str = |k: &str| sf.get(k).and_then(Value::as_str).map(ToString::to_string);
             let s_provider_session_id = sf_str("provider_session_id").or_else(|| {
@@ -1764,6 +1823,8 @@ impl CatalogWriteStore {
             )?;
 
             // 11. Render generation & render_object & live projection
+            timings.session_upsert_ms = phase_start.elapsed().as_millis() as u64;
+            phase_start = Instant::now();
             let mut promoted = false;
             let mut publish_render = false;
             if let Some(ref rm) = input.render_manifest {
@@ -2177,6 +2238,7 @@ impl CatalogWriteStore {
                         .and_then(|e| e.current_render_generation.clone())
                 };
                 if let Some(ref gtr) = gen_to_recompute.filter(|s| !s.is_empty()) {
+                    timings.recomputed_projection = true;
                     recompute_render_generation_projection(
                         conn,
                         &session_key,
@@ -2202,6 +2264,8 @@ impl CatalogWriteStore {
             }
 
             // 15. Render append + provider facts + delegation reconciliation + lineage
+            timings.render_write_ms = phase_start.elapsed().as_millis() as u64;
+            phase_start = Instant::now();
             let mut render_append = compute_render_append(
                 conn,
                 input.render_manifest.as_ref(),
@@ -2292,6 +2356,8 @@ impl CatalogWriteStore {
             }
 
             // 16. Best-effort input receipt linking in savepoint
+            timings.provider_facts_ms = phase_start.elapsed().as_millis() as u64;
+            phase_start = Instant::now();
             if let Some(ref cands) = input.input_link_candidates {
                 if !cands.is_empty() {
                     let _ = conn.execute_batch("SAVEPOINT raw_commit_input_links");
@@ -2308,6 +2374,9 @@ impl CatalogWriteStore {
                     }
                 }
             }
+
+            timings.input_links_ms = phase_start.elapsed().as_millis() as u64;
+            phase_start = Instant::now();
 
             let transcript_revision: i64 = conn
                 .query_row(
@@ -2336,6 +2405,8 @@ impl CatalogWriteStore {
                 .map_err(StoreError::from)?
                 .is_some();
 
+            timings.finalize_ms = phase_start.elapsed().as_millis() as u64;
+
             Ok(json!({
                 "created": true,
                 "exact_replay": false,
@@ -2347,6 +2418,39 @@ impl CatalogWriteStore {
                 "transcript_revision": transcript_revision,
                 "render_append": render_append,
             }))
-        })
+        });
+
+        let total_ms = tx_start.elapsed().as_millis() as u64;
+        if total_ms > SLOW_RAW_COMMIT_TX_MS {
+            let commit_ms = total_ms.saturating_sub(timings.begin_ms.saturating_add(body_ms));
+            tracing::warn!(
+                session_id = %session_key,
+                envelope_id = %input.envelope_id,
+                provider = %input.provider,
+                total_ms,
+                begin_ms = timings.begin_ms,
+                preflight_ms = timings.preflight_ms,
+                epoch_retire_ms = timings.epoch_retire_ms,
+                raw_write_ms = timings.raw_write_ms,
+                session_upsert_ms = timings.session_upsert_ms,
+                render_write_ms = timings.render_write_ms,
+                provider_facts_ms = timings.provider_facts_ms,
+                input_links_ms = timings.input_links_ms,
+                finalize_ms = timings.finalize_ms,
+                commit_ms,
+                has_predecessor = timings.has_predecessor,
+                pred_envelopes = timings.pred_envelopes,
+                replaced_sessions = timings.replaced_sessions,
+                recomputed_projection = timings.recomputed_projection,
+                record_count,
+                provider_facts_count = input.provider_facts.len(),
+                media_refs_count = input.media_refs.len(),
+                exact_replay = timings.exact_replay,
+                ok = result.is_ok(),
+                "slow raw_object.commit transaction"
+            );
+        }
+
+        result
     }
 }

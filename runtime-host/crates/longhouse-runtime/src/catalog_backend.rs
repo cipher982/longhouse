@@ -68,6 +68,8 @@ impl CatalogBackend {
     ) -> Result<Self> {
         let lock = CatalogFileLock::acquire(&database_path)
             .map_err(|e| anyhow!("acquire catalog flock {}: {e}", database_path.display()))?;
+        longhouse_catalogd::schema::initialize_catalog_schema(&database_path)
+            .map_err(|e| anyhow!("initialize catalog schema: {e:?}"))?;
         let read_store = CatalogReadStore::open_readonly(database_path.clone())
             .map_err(|e| anyhow!("open catalog read pool: {e:?}"))?;
         let fence = SchemaFenceState::default();
@@ -101,6 +103,7 @@ impl CatalogBackend {
         let ctx = Arc::new(WriterContext {
             read_store,
             writer,
+            events: longhouse_catalogd::events::CatalogEventBus::default(),
             runtime_boot_id,
             embedding_projector_id: emb_id,
             e2e_reset_enabled: env_e2e_reset_enabled(),
@@ -137,6 +140,15 @@ impl CatalogBackend {
         match self {
             Self::InProcess { .. } => "inprocess",
             Self::Uds { .. } => "uds",
+        }
+    }
+
+    /// Subscribe to writer-driven catalog commit events when running in-process.
+    #[allow(dead_code)]
+    pub fn subscribe_events(&self) -> Option<longhouse_catalogd::events::CatalogEventStream> {
+        match self {
+            Self::InProcess { ctx, .. } => Some(ctx.events.subscribe()),
+            Self::Uds { .. } => None,
         }
     }
 

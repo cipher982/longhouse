@@ -1,0 +1,304 @@
+//! Rust route registry and frozen FastAPI contract checker for `longhouse-runtime`.
+//!
+//! Tracks every `(method, path)` endpoint served natively in Rust and audits it against
+//! the frozen canonical route inventory in `schemas/routes.json` so route typos, method
+//! mismatches, and migration progress are checked mechanically on every `cargo test`.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+
+/// Non-FastAPI paths explicitly permitted in `longhouse-runtime`.
+///
+/// - `/_rust/metrics`: Rust runtime host telemetry endpoint.
+/// - `/api/agents/search/coverage`: Pre-existing Rust-native search coverage endpoint
+///   exercised by `scripts/qa/smoke-prod.sh` and `test_rust_runtime_inprocess.py`
+///   (FastAPI exposes `read_search_coverage` internally without an HTTP route).
+#[allow(dead_code)]
+pub const ALLOWED_RUST_ONLY_PATHS: &[&str] = &["/_rust/metrics", "/api/agents/search/coverage"];
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct RouteEntry {
+    pub method: String,
+    pub path: String,
+}
+
+impl RouteEntry {
+    pub fn new(method: impl Into<String>, path: impl Into<String>) -> Self {
+        Self {
+            method: method.into().trim().to_ascii_uppercase(),
+            path: path.into(),
+        }
+    }
+}
+
+/// Lightweight registry of `(method, path)` routes served natively by `longhouse-runtime`.
+#[derive(Debug, Clone, Default)]
+pub struct RouteInventory {
+    entries: BTreeSet<RouteEntry>,
+}
+
+#[allow(dead_code)]
+impl RouteInventory {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&mut self, method: impl Into<String>, path: impl Into<String>) -> &mut Self {
+        self.entries.insert(RouteEntry::new(method, path));
+        self
+    }
+
+    pub fn register_methods(&mut self, methods: &[&str], path: impl Into<String>) -> &mut Self {
+        let path = path.into();
+        for &method in methods {
+            self.entries.insert(RouteEntry::new(method, path.clone()));
+        }
+        self
+    }
+
+    pub fn with_route(mut self, method: impl Into<String>, path: impl Into<String>) -> Self {
+        self.register(method, path);
+        self
+    }
+
+    pub fn with_methods(mut self, methods: &[&str], path: impl Into<String>) -> Self {
+        self.register_methods(methods, path);
+        self
+    }
+
+    pub fn all_routes(&self) -> Vec<RouteEntry> {
+        self.entries.iter().cloned().collect()
+    }
+
+    pub fn contains(&self, method: &str, path: &str) -> bool {
+        self.entries.contains(&RouteEntry::new(method, path))
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
+pub struct FrozenRoute {
+    pub path: String,
+    pub methods: Vec<String>,
+    pub kind: String,
+    #[serde(default)]
+    pub include_in_schema: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
+pub struct FrozenRouteContract {
+    pub schema_version: u32,
+    pub api_routes: Vec<FrozenRoute>,
+    #[serde(default)]
+    pub root_routes: Vec<FrozenRoute>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct ContractAudit {
+    pub total_contract_endpoints: usize,
+    pub native_matched_endpoints: usize,
+    pub proxied_remaining_endpoints: usize,
+    pub unknown_rust_routes: Vec<RouteEntry>,
+}
+
+/// Compare a Rust `RouteInventory` against the frozen FastAPI contract (`schemas/routes.json`).
+///
+/// Every `(method, path)` in `inventory` must appear in `contract` unless its path is listed
+/// in `allowed_extra_paths`. WebSocket routes (`kind == "websocket"` / method `"WS"`) match
+/// either `"WS"` or `"GET"` since Axum registers WebSocket upgrade endpoints with `get(...)`.
+#[allow(dead_code)]
+pub fn audit_against_frozen(
+    inventory: &RouteInventory,
+    contract: &FrozenRouteContract,
+    allowed_extra_paths: &[&str],
+) -> ContractAudit {
+    let mut frozen_by_path: HashMap<&str, (HashSet<String>, bool)> = HashMap::new();
+    let mut total_contract_endpoints = 0usize;
+
+    for route in contract.api_routes.iter().chain(contract.root_routes.iter()) {
+        let entry = frozen_by_path
+            .entry(route.path.as_str())
+            .or_insert_with(|| (HashSet::new(), false));
+        if route.kind == "websocket" {
+            entry.1 = true;
+        }
+        for method in &route.methods {
+            let normalized = method.trim().to_ascii_uppercase();
+            if entry.0.insert(normalized) {
+                total_contract_endpoints += 1;
+            }
+        }
+    }
+
+    let allowed: HashSet<&str> = allowed_extra_paths.iter().copied().collect();
+    let mut matched: HashSet<(String, String)> = HashSet::new();
+    let mut unknown_rust_routes = Vec::new();
+
+    for entry in inventory.all_routes() {
+        if let Some((methods, is_ws)) = frozen_by_path.get(entry.path.as_str()) {
+            if methods.contains(&entry.method) {
+                matched.insert((entry.method.clone(), entry.path.clone()));
+            } else if *is_ws && (entry.method == "GET" || entry.method == "WS") {
+                matched.insert(("WS".to_string(), entry.path.clone()));
+            } else if !allowed.contains(entry.path.as_str()) {
+                unknown_rust_routes.push(entry);
+            }
+        } else if !allowed.contains(entry.path.as_str()) {
+            unknown_rust_routes.push(entry);
+        }
+    }
+
+    let native_matched_endpoints = matched.len();
+    let proxied_remaining_endpoints =
+        total_contract_endpoints.saturating_sub(native_matched_endpoints);
+
+    ContractAudit {
+        total_contract_endpoints,
+        native_matched_endpoints,
+        proxied_remaining_endpoints,
+        unknown_rust_routes,
+    }
+}
+
+/// Canonical inventory of routes implemented natively in `longhouse-runtime`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn native_rust_routes() -> RouteInventory {
+    RouteInventory::new()
+        // Strangler + single-binary native read/search/storage/presence routes
+        .with_route("GET", "/api/timeline/sessions/summary")
+        .with_route("GET", "/api/timeline/sessions/{session_id}/turn-index")
+        .with_route("GET", "/api/timeline/filters")
+        .with_route("GET", "/api/timeline/machines/{device_id}/workspaces")
+        .with_route("GET", "/api/agents/machines/{device_id}/workspaces")
+        .with_route("GET", "/api/agents/sessions/archive-manifest")
+        .with_route("GET", "/api/agents/sessions/{session_id}/turn-index")
+        .with_route("GET", "/api/agents/sessions/{session_id}/subagents")
+        .with_route("GET", "/api/agents/search/coverage")
+        .with_route("GET", "/api/agents/recall/context")
+        .with_route("GET", "/api/agents/worklog/day")
+        .with_route("GET", "/api/agents/storage/v2/capabilities")
+        .with_route("POST", "/api/agents/storage/v2/sources/resume")
+        .with_route(
+            "GET",
+            "/api/agents/storage/v2/source-epochs/{source_epoch}/manifest",
+        )
+        .with_route("GET", "/api/agents/machine-presence/policy")
+        .with_route("POST", "/api/agents/machine-presence")
+        .with_route("POST", "/api/agents/machine-sleeps")
+        .with_route("GET", "/_rust/metrics")
+        // Health parity routes (`routes_health.rs`)
+        .with_methods(&["GET", "HEAD"], "/api/livez")
+        .with_methods(&["GET", "HEAD"], "/api/readyz")
+        .with_methods(&["GET", "HEAD"], "/api/health")
+        .with_route("GET", "/api/health/served")
+        .with_route("GET", "/api/health/db")
+        // Single-binary native routes
+        .with_route("GET", "/api/timeline/sessions")
+        .with_route("GET", "/api/timeline/sessions/{session_id}")
+        .with_route("POST", "/api/agents/runtime/events/batch")
+        .with_route("GET", "/api/agents/sessions/stream")
+        .with_route("WS", "/api/agents/control/ws")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn load_frozen_contract() -> FrozenRouteContract {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../schemas/routes.json");
+        let raw = std::fs::read_to_string(&path).unwrap_or_else(|err| {
+            panic!("failed to read frozen route contract at {}: {err}", path.display())
+        });
+        serde_json::from_str(&raw).expect("schemas/routes.json must parse as FrozenRouteContract")
+    }
+
+    #[test]
+    fn inventory_normalizes_methods_and_deduplicates() {
+        let mut inv = RouteInventory::new();
+        assert!(inv.is_empty());
+        inv.register("get", "/api/livez")
+            .register("GET", "/api/livez")
+            .register_methods(&["head", "GET"], "/api/livez");
+        assert_eq!(inv.len(), 2);
+        assert!(inv.contains("GET", "/api/livez"));
+        assert!(inv.contains("head", "/api/livez"));
+        let all = inv.all_routes();
+        assert_eq!(
+            all,
+            vec![
+                RouteEntry::new("GET", "/api/livez"),
+                RouteEntry::new("HEAD", "/api/livez"),
+            ]
+        );
+    }
+
+    #[test]
+    fn frozen_contract_audit_reports_progress_and_zero_unknown_routes() {
+        let contract = load_frozen_contract();
+        assert_eq!(contract.schema_version, 1);
+        assert!(!contract.api_routes.is_empty());
+        assert!(!contract.root_routes.is_empty());
+
+        let inventory = native_rust_routes();
+        let audit = audit_against_frozen(&inventory, &contract, ALLOWED_RUST_ONLY_PATHS);
+
+        let pct = if audit.total_contract_endpoints > 0 {
+            (audit.native_matched_endpoints as f64) * 100.0
+                / (audit.total_contract_endpoints as f64)
+        } else {
+            0.0
+        };
+        eprintln!(
+            "longhouse-runtime migration progress: {}/{} endpoints native in Rust ({:.1}%), {} proxied",
+            audit.native_matched_endpoints,
+            audit.total_contract_endpoints,
+            pct,
+            audit.proxied_remaining_endpoints,
+        );
+
+        assert!(
+            audit.unknown_rust_routes.is_empty(),
+            "Rust registered routes not present in schemas/routes.json: {:?}",
+            audit.unknown_rust_routes
+        );
+        assert!(audit.total_contract_endpoints >= 200);
+        assert!(audit.native_matched_endpoints >= 25);
+        assert_eq!(
+            audit.native_matched_endpoints + audit.proxied_remaining_endpoints,
+            audit.total_contract_endpoints
+        );
+    }
+
+    #[test]
+    fn audit_catches_typo_paths_and_wrong_methods() {
+        let contract = load_frozen_contract();
+        let mut inv = RouteInventory::new();
+        inv.register("GET", "/api/livez")
+            .register("GET", "/api/timeline/sesssions")
+            .register("DELETE", "/api/livez")
+            .register("GET", "/_rust/metrics")
+            .register("GET", "/api/agents/control/ws");
+
+        let audit = audit_against_frozen(&inv, &contract, &["/_rust/metrics"]);
+        assert_eq!(audit.native_matched_endpoints, 2); // GET /api/livez + WS /api/agents/control/ws
+        assert_eq!(
+            audit.unknown_rust_routes,
+            vec![
+                RouteEntry::new("DELETE", "/api/livez"),
+                RouteEntry::new("GET", "/api/timeline/sesssions"),
+            ]
+        );
+    }
+}

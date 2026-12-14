@@ -17,6 +17,8 @@ Run from server/: uv run --no-sync python ../scripts/ci/check-web-api-routes.py
 
 from __future__ import annotations
 
+import argparse
+import json
 import logging
 import os
 import re
@@ -26,6 +28,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 API_DIR = REPO_ROOT / "web" / "src" / "shared" / "api"
+FROZEN_ROUTES_FILE = REPO_ROOT / "schemas" / "routes.json"
 # base.ts builds URLs from any path its callers pass; it names no endpoint.
 SKIP_FILES = {"base.ts"}
 
@@ -89,6 +92,12 @@ def missing_paths(sources: dict[str, str], routes: list[str]) -> list[tuple[str,
     return missing
 
 
+def frozen_routes(routes_file: Path = FROZEN_ROUTES_FILE) -> list[str]:
+    """Load served /api/... paths from the frozen schemas/routes.json inventory."""
+    payload = json.loads(routes_file.read_text(encoding="utf-8"))
+    return [entry["path"] for entry in payload.get("api_routes", []) if isinstance(entry, dict) and entry.get("path")]
+
+
 def served_routes() -> list[str]:
     os.environ.setdefault("TESTING", "1")
     os.environ.setdefault("AUTH_DISABLED", "1")
@@ -106,20 +115,47 @@ def served_routes() -> list[str]:
 
     # include_router() adds lazy router nodes; iter_route_contexts flattens them
     # the way get_openapi does, hidden routes included.
-    return ["/api" + context.path for context in routing.iter_route_contexts(api_app.routes)]
+    return ["/api" + (context.path or getattr(context.route, "path", "")) for context in routing.iter_route_contexts(api_app.routes)]
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Verify every web API path exists in the served route table.")
+    parser.add_argument(
+        "--frozen",
+        "--from-frozen",
+        dest="frozen",
+        action="store_true",
+        help="Read the frozen route inventory (schemas/routes.json) instead of importing FastAPI.",
+    )
+    parser.add_argument(
+        "--routes-file",
+        type=Path,
+        default=FROZEN_ROUTES_FILE,
+        help="Path to the frozen routes JSON file used with --frozen or automatic fallback.",
+    )
+    args = parser.parse_args(argv)
+
     sources = {f.name: f.read_text() for f in sorted(API_DIR.glob("*.ts")) if f.name not in SKIP_FILES}
-    routes = served_routes()
+    source_label = "live"
+    if args.frozen:
+        routes = frozen_routes(args.routes_file)
+        source_label = f"frozen ({args.routes_file.relative_to(REPO_ROOT) if args.routes_file.is_relative_to(REPO_ROOT) else args.routes_file})"
+    elif not (REPO_ROOT / "server" / "zerg" / "main.py").is_file():
+        if not args.routes_file.is_file():
+            raise FileNotFoundError(f"Neither server/zerg/main.py nor {args.routes_file} exists")
+        routes = frozen_routes(args.routes_file)
+        source_label = f"frozen fallback ({args.routes_file.relative_to(REPO_ROOT) if args.routes_file.is_relative_to(REPO_ROOT) else args.routes_file})"
+    else:
+        routes = served_routes()
+
     missing = missing_paths(sources, routes)
     checked = sum(len(set(web_paths(s))) for s in sources.values())
     if missing:
-        print("Web API paths with no served route:")
+        print(f"Web API paths with no served route [{source_label}]:")
         for name, path in missing:
             print(f"  web/src/shared/api/{name}: {path}")
         return 1
-    print(f"web api routes: {checked} paths in {len(sources)} modules all served")
+    print(f"web api routes: {checked} paths in {len(sources)} modules all served ({source_label})")
     return 0
 
 

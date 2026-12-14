@@ -398,7 +398,6 @@ mod tests {
     use std::path::Path;
     use std::sync::Arc;
     use std::time::Duration;
-    use tokio::sync::RwLock;
 
     async fn spawn_router(router: Router) -> std::net::SocketAddr {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -431,7 +430,7 @@ mod tests {
                 .no_proxy()
                 .build()
                 .unwrap(),
-            title_health_cache: Arc::new(RwLock::new(None)),
+            health_caches: Arc::new(crate::routes_health::HealthCaches::default()),
             metrics: Arc::new(RuntimeMetrics::default()),
         }
     }

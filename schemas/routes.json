@@ -1,0 +1,2231 @@
+{
+  "api_routes": [
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "reset_database"
+      ],
+      "path": "/api/admin/reset-database"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_super_admin_status"
+      ],
+      "path": "/api/admin/super-admin-status"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "configure_test_session_runtime"
+      ],
+      "path": "/api/admin/test/sessions/{session_id}/runtime"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "websocket",
+      "methods": [
+        "WS"
+      ],
+      "names": [
+        "machine_control_websocket"
+      ],
+      "path": "/api/agents/control/ws"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "DELETE"
+      ],
+      "names": [
+        "revoke_own_device_token"
+      ],
+      "path": "/api/agents/device-token"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "names": [
+        "create_directed_input",
+        "list_directed_inputs"
+      ],
+      "path": "/api/agents/directed-inputs"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "reply_to_directed_input"
+      ],
+      "path": "/api/agents/directed-inputs/{directed_input_id}/reply"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "ingest_heartbeat"
+      ],
+      "path": "/api/agents/heartbeat"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_ingest_health"
+      ],
+      "path": "/api/agents/ingest-health"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "update_machine_presence"
+      ],
+      "path": "/api/agents/machine-presence"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_machine_presence_policy"
+      ],
+      "path": "/api/agents/machine-presence/policy"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "record_machine_sleeps"
+      ],
+      "path": "/api/agents/machine-sleeps"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "list_machines"
+      ],
+      "path": "/api/agents/machines"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "list_machine_health"
+      ],
+      "path": "/api/agents/machines/health"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_import_status"
+      ],
+      "path": "/api/agents/machines/import-status"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "list_machine_summaries"
+      ],
+      "path": "/api/agents/machines/summary"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_machine_archive_backlog"
+      ],
+      "path": "/api/agents/machines/{device_id}/archive-backlog"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "control_machine_archive_backlog"
+      ],
+      "path": "/api/agents/machines/{device_id}/archive-backlog/control"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "list_machine_workspaces"
+      ],
+      "path": "/api/agents/machines/{device_id}/workspaces"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "read_agent_session_title_health_check"
+      ],
+      "path": "/api/agents/observability/checks/session_titles"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "read_agent_session_pushes"
+      ],
+      "path": "/api/agents/observability/sessions/{session_id}/pushes"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_permission_decision"
+      ],
+      "path": "/api/agents/permission-decision"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "register_permission_request"
+      ],
+      "path": "/api/agents/permission-requests"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "expire_permission_request"
+      ],
+      "path": "/api/agents/permission-requests/{pause_request_id}/expire"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "upsert_presence"
+      ],
+      "path": "/api/agents/presence"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "list_provider_action_coverage"
+      ],
+      "path": "/api/agents/providers/action-coverage"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "recall_sessions"
+      ],
+      "path": "/api/agents/recall"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "recall_context"
+      ],
+      "path": "/api/agents/recall/context"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_bug_report_file"
+      ],
+      "path": "/api/agents/reports/{report_id}/files/{filename}"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_bug_report_manifest"
+      ],
+      "path": "/api/agents/reports/{report_id}/manifest"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "ingest_runtime_observation_batch"
+      ],
+      "path": "/api/agents/runtime/events/batch"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_session_state_reducer_health"
+      ],
+      "path": "/api/agents/session-state/health"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "names": [
+        "create_console_session",
+        "list_sessions"
+      ],
+      "path": "/api/agents/sessions"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "list_archive_manifest"
+      ],
+      "path": "/api/agents/sessions/archive-manifest"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_startup_context"
+      ],
+      "path": "/api/agents/sessions/startup-context"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "stream_agent_sessions"
+      ],
+      "path": "/api/agents/sessions/stream"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "wall_query"
+      ],
+      "path": "/api/agents/sessions/wall"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_session"
+      ],
+      "path": "/api/agents/sessions/{session_id}"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "export_session_archive_bundle"
+      ],
+      "path": "/api/agents/sessions/{session_id}/archive-bundle"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "PATCH"
+      ],
+      "names": [
+        "patch_session_config"
+      ],
+      "path": "/api/agents/sessions/{session_id}/config"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "issue_session_coordination_token"
+      ],
+      "path": "/api/agents/sessions/{session_id}/coordination-token"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_session_event_bodies"
+      ],
+      "path": "/api/agents/sessions/{session_id}/event-bodies"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_session_events"
+      ],
+      "path": "/api/agents/sessions/{session_id}/events"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "export_session"
+      ],
+      "path": "/api/agents/sessions/{session_id}/export"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "create_session_input_agents_endpoint"
+      ],
+      "path": "/api/agents/sessions/{session_id}/input"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "fetch_attachment_blob"
+      ],
+      "path": "/api/agents/sessions/{session_id}/inputs/{input_id}/attachments/{attachment_id}/blob"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "interrupt_live_session_agents"
+      ],
+      "path": "/api/agents/sessions/{session_id}/interrupt-live"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "record_managed_local_launch_outcome"
+      ],
+      "path": "/api/agents/sessions/{session_id}/launch-outcome"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "read_session_object_manifest"
+      ],
+      "path": "/api/agents/sessions/{session_id}/objects/manifest"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "fetch_session_object"
+      ],
+      "path": "/api/agents/sessions/{session_id}/objects/{envelope_id}"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "list_pause_requests_agents"
+      ],
+      "path": "/api/agents/sessions/{session_id}/pause-requests"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "respond_to_pause_request_agents"
+      ],
+      "path": "/api/agents/sessions/{session_id}/pause-requests/{pause_request_id}/response"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "PATCH"
+      ],
+      "names": [
+        "patch_session_preferences"
+      ],
+      "path": "/api/agents/sessions/{session_id}/preferences"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_session_projection"
+      ],
+      "path": "/api/agents/sessions/{session_id}/projection"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "create_session_resume_intent"
+      ],
+      "path": "/api/agents/sessions/{session_id}/resume-intent"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "send_to_live_session_agents"
+      ],
+      "path": "/api/agents/sessions/{session_id}/send-live"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_session_state_diagnostics"
+      ],
+      "path": "/api/agents/sessions/{session_id}/state-diagnostics"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "list_session_subagents"
+      ],
+      "path": "/api/agents/sessions/{session_id}/subagents"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "session_tail"
+      ],
+      "path": "/api/agents/sessions/{session_id}/tail"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "terminate_live_session_agents"
+      ],
+      "path": "/api/agents/sessions/{session_id}/terminate-live"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_session_thread"
+      ],
+      "path": "/api/agents/sessions/{session_id}/thread"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_agents_session_turn_index"
+      ],
+      "path": "/api/agents/sessions/{session_id}/turn-index"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "create_console_turn"
+      ],
+      "path": "/api/agents/sessions/{session_id}/turns"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "interrupt_current_console_turn_agents"
+      ],
+      "path": "/api/agents/sessions/{session_id}/turns/current/interrupt"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_session_workspace"
+      ],
+      "path": "/api/agents/sessions/{session_id}/workspace"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "storage_v2_capabilities"
+      ],
+      "path": "/api/agents/storage/v2/capabilities"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "commit_storage_v2_envelope"
+      ],
+      "path": "/api/agents/storage/v2/envelopes"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "claim_storage_v2_media"
+      ],
+      "path": "/api/agents/storage/v2/media/claims"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "HEAD",
+        "PUT"
+      ],
+      "names": [
+        "head_storage_v2_media",
+        "put_storage_v2_media"
+      ],
+      "path": "/api/agents/storage/v2/media/{media_hash}"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_storage_v2_media"
+      ],
+      "path": "/api/agents/storage/v2/media/{media_hash}/blob"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "list_storage_v2_sessions"
+      ],
+      "path": "/api/agents/storage/v2/sessions"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "read_storage_v2_session_events"
+      ],
+      "path": "/api/agents/storage/v2/sessions/{session_id}/events"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET",
+        "PUT"
+      ],
+      "names": [
+        "get_storage_v2_session_native_state",
+        "put_storage_v2_session_native_state"
+      ],
+      "path": "/api/agents/storage/v2/sessions/{session_id}/native-state"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "read_storage_v2_session_raw"
+      ],
+      "path": "/api/agents/storage/v2/sessions/{session_id}/raw"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "storage_v2_source_epoch_manifest"
+      ],
+      "path": "/api/agents/storage/v2/source-epochs/{source_epoch}/manifest"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "storage_v2_source_resume"
+      ],
+      "path": "/api/agents/storage/v2/sources/resume"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "export_worklog_day"
+      ],
+      "path": "/api/agents/worklog/day"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "accept_handoff_request"
+      ],
+      "path": "/api/auth/accept-handoff"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "accept_native_handoff"
+      ],
+      "path": "/api/auth/accept-native-handoff"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "cli_login"
+      ],
+      "path": "/api/auth/cli-login"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "dev_login"
+      ],
+      "path": "/api/auth/dev-login"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "google_sign_in"
+      ],
+      "path": "/api/auth/google"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "logout"
+      ],
+      "path": "/api/auth/logout"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_auth_methods"
+      ],
+      "path": "/api/auth/methods"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "password_login"
+      ],
+      "path": "/api/auth/password"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "refresh_session"
+      ],
+      "path": "/api/auth/refresh"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "refresh_native_session"
+      ],
+      "path": "/api/auth/refresh-native-session"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "revoke_native_session"
+      ],
+      "path": "/api/auth/revoke-native-session"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "service_login"
+      ],
+      "path": "/api/auth/service-login"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "start_handoff"
+      ],
+      "path": "/api/auth/start-handoff"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "auth_status"
+      ],
+      "path": "/api/auth/status"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "verify_session"
+      ],
+      "path": "/api/auth/verify"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "end_apns_live_activity"
+      ],
+      "path": "/api/devices/apns-live-activity/end"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "register_apns_live_activity"
+      ],
+      "path": "/api/devices/apns-live-activity/register"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "register_apns_device"
+      ],
+      "path": "/api/devices/apns-register"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "create_connect_code"
+      ],
+      "path": "/api/devices/connect-codes"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "redeem_connect_code"
+      ],
+      "path": "/api/devices/connect-codes/redeem"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "revoke_machine"
+      ],
+      "path": "/api/devices/machines/{device_id}/revoke"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "names": [
+        "create_device_token",
+        "list_device_tokens"
+      ],
+      "path": "/api/devices/tokens"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "revoke_all_device_tokens"
+      ],
+      "path": "/api/devices/tokens/revoke-all"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "DELETE",
+        "GET"
+      ],
+      "names": [
+        "get_device_token",
+        "revoke_device_token"
+      ],
+      "path": "/api/devices/tokens/{token_id}"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET",
+        "HEAD"
+      ],
+      "names": [
+        "health_check"
+      ],
+      "path": "/api/health"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "health_db"
+      ],
+      "path": "/api/health/db"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "health_served"
+      ],
+      "path": "/api/health/served"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "tenant_funnel"
+      ],
+      "path": "/api/internal/funnel"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "mint_machine_summary_token"
+      ],
+      "path": "/api/internal/machine-summary-token"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET",
+        "HEAD"
+      ],
+      "names": [
+        "livez_check"
+      ],
+      "path": "/api/livez"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "HEAD"
+      ],
+      "names": [
+        "head_browser_media_blob"
+      ],
+      "path": "/api/media/{sha256}"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_browser_media_blob"
+      ],
+      "path": "/api/media/{sha256}/blob"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_models"
+      ],
+      "path": "/api/models/"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "list_machine_health"
+      ],
+      "path": "/api/observability/machines/health"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "error_beacon"
+      ],
+      "path": "/api/ops/beacon"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_frontend_errors"
+      ],
+      "path": "/api/ops/errors"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET",
+        "HEAD"
+      ],
+      "names": [
+        "readyz_check"
+      ],
+      "path": "/api/readyz"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "upload_bug_report"
+      ],
+      "path": "/api/reports"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "create_console_session_endpoint"
+      ],
+      "path": "/api/sessions/console"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "launch_managed_local_this_device"
+      ],
+      "path": "/api/sessions/managed-local/this-device"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "create_session_branch_endpoint"
+      ],
+      "path": "/api/sessions/{session_id}/branches"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "list_session_continuation_targets_endpoint"
+      ],
+      "path": "/api/sessions/{session_id}/continuation-targets"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "create_session_continuation_endpoint"
+      ],
+      "path": "/api/sessions/{session_id}/continuations"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "create_session_input_endpoint"
+      ],
+      "path": "/api/sessions/{session_id}/input"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "fetch_input_attachment_preview"
+      ],
+      "path": "/api/sessions/{session_id}/input-attachments/{client_request_id}/{index}"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "list_session_inputs_endpoint"
+      ],
+      "path": "/api/sessions/{session_id}/inputs"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "create_session_input_with_attachments"
+      ],
+      "path": "/api/sessions/{session_id}/inputs-multipart"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "DELETE"
+      ],
+      "names": [
+        "cancel_live_session_input_endpoint"
+      ],
+      "path": "/api/sessions/{session_id}/inputs/live/{live_input_id}"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "DELETE"
+      ],
+      "names": [
+        "cancel_session_input_endpoint"
+      ],
+      "path": "/api/sessions/{session_id}/inputs/{input_id}"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "interrupt_live_session"
+      ],
+      "path": "/api/sessions/{session_id}/interrupt-live"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "DELETE",
+        "GET"
+      ],
+      "names": [
+        "force_release_lock",
+        "get_session_lock_status"
+      ],
+      "path": "/api/sessions/{session_id}/lock"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "list_pause_requests_endpoint"
+      ],
+      "path": "/api/sessions/{session_id}/pause-requests"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "respond_to_pause_request_endpoint"
+      ],
+      "path": "/api/sessions/{session_id}/pause-requests/{pause_request_id}/response"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "send_to_live_session"
+      ],
+      "path": "/api/sessions/{session_id}/send-live"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "terminate_live_session"
+      ],
+      "path": "/api/sessions/{session_id}/terminate-live"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "interrupt_current_console_turn"
+      ],
+      "path": "/api/sessions/{session_id}/turns/current/interrupt"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "read_speed"
+      ],
+      "path": "/api/speed"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "system_capabilities"
+      ],
+      "path": "/api/system/capabilities"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "system_info"
+      ],
+      "path": "/api/system/info"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "reset_sessions"
+      ],
+      "path": "/api/system/reset-sessions"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "seed_demo_sessions"
+      ],
+      "path": "/api/system/seed-demo-sessions"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "canary_observation"
+      ],
+      "path": "/api/telemetry/canary-observation"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "canary_session_lookup"
+      ],
+      "path": "/api/telemetry/canary-session"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "canary_workspace_stream"
+      ],
+      "path": "/api/telemetry/canary-stream"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "client_diagnostics"
+      ],
+      "path": "/api/telemetry/client-diagnostics"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "client_render_beacon"
+      ],
+      "path": "/api/telemetry/client-render"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "recent_client_render_beacons"
+      ],
+      "path": "/api/telemetry/client-render/recent"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "latency_summary"
+      ],
+      "path": "/api/telemetry/latency-summary"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "telemetry_selfcheck"
+      ],
+      "path": "/api/telemetry/selfcheck"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "timeline_paint_beacon"
+      ],
+      "path": "/api/telemetry/timeline-paint"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "transcript_latency_beacon"
+      ],
+      "path": "/api/telemetry/transcript-latency"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "web_vitals_beacon"
+      ],
+      "path": "/api/telemetry/web-vitals"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "file_sandbox"
+      ],
+      "path": "/api/timeline/file-sandbox"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_timeline_filters"
+      ],
+      "path": "/api/timeline/filters"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "list_browser_machines"
+      ],
+      "path": "/api/timeline/machines"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_browser_import_status"
+      ],
+      "path": "/api/timeline/machines/import-status"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "stream_browser_machines"
+      ],
+      "path": "/api/timeline/machines/stream"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "list_browser_machine_summaries"
+      ],
+      "path": "/api/timeline/machines/summary"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "list_browser_machine_models"
+      ],
+      "path": "/api/timeline/machines/{device_id}/models"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "start_sign_in"
+      ],
+      "path": "/api/timeline/machines/{device_id}/providers/{provider}/sign-in"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "DELETE"
+      ],
+      "names": [
+        "cancel_sign_in"
+      ],
+      "path": "/api/timeline/machines/{device_id}/sign-in/{attempt_id}"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "submit_sign_in_code"
+      ],
+      "path": "/api/timeline/machines/{device_id}/sign-in/{attempt_id}/code"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "list_browser_machine_workspaces"
+      ],
+      "path": "/api/timeline/machines/{device_id}/workspaces"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "recall_timeline_sessions"
+      ],
+      "path": "/api/timeline/recall"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "recall_timeline_context"
+      ],
+      "path": "/api/timeline/recall/context"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "list_timeline_sessions"
+      ],
+      "path": "/api/timeline/sessions"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "stream_timeline_sessions"
+      ],
+      "path": "/api/timeline/sessions/stream"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "list_timeline_session_summaries"
+      ],
+      "path": "/api/timeline/sessions/summary"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_timeline_session"
+      ],
+      "path": "/api/timeline/sessions/{session_id}"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "PATCH"
+      ],
+      "names": [
+        "patch_timeline_session_config"
+      ],
+      "path": "/api/timeline/sessions/{session_id}/config"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_timeline_session_event_bodies"
+      ],
+      "path": "/api/timeline/sessions/{session_id}/event-bodies"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_timeline_session_events"
+      ],
+      "path": "/api/timeline/sessions/{session_id}/events"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "export_timeline_session"
+      ],
+      "path": "/api/timeline/sessions/{session_id}/export"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_timeline_session_mobile_tail"
+      ],
+      "path": "/api/timeline/sessions/{session_id}/mobile-tail"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "PATCH"
+      ],
+      "names": [
+        "patch_timeline_session_preferences"
+      ],
+      "path": "/api/timeline/sessions/{session_id}/preferences"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "preview_timeline_session"
+      ],
+      "path": "/api/timeline/sessions/{session_id}/preview"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "preview_session_file"
+      ],
+      "path": "/api/timeline/sessions/{session_id}/preview-file"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_timeline_session_projection"
+      ],
+      "path": "/api/timeline/sessions/{session_id}/projection"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "create_timeline_session_resume_intent"
+      ],
+      "path": "/api/timeline/sessions/{session_id}/resume-intent"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_timeline_session_subagents"
+      ],
+      "path": "/api/timeline/sessions/{session_id}/subagents"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_timeline_session_thread"
+      ],
+      "path": "/api/timeline/sessions/{session_id}/thread"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_timeline_session_turn_index"
+      ],
+      "path": "/api/timeline/sessions/{session_id}/turn-index"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "get_timeline_session_workspace"
+      ],
+      "path": "/api/timeline/sessions/{session_id}/workspace"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "stream_session_workspace"
+      ],
+      "path": "/api/timeline/sessions/{session_id}/workspace/stream"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "DELETE"
+      ],
+      "names": [
+        "delete_user_account_data"
+      ],
+      "path": "/api/user-data/account"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "names": [
+        "list_user_exports",
+        "start_user_export"
+      ],
+      "path": "/api/user-data/exports"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "DELETE",
+        "GET"
+      ],
+      "names": [
+        "delete_user_export",
+        "get_user_export"
+      ],
+      "path": "/api/user-data/exports/{export_id}"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "download_user_export"
+      ],
+      "path": "/api/user-data/exports/{export_id}/download"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "DELETE"
+      ],
+      "names": [
+        "delete_user_session"
+      ],
+      "path": "/api/user-data/sessions/{session_id}"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET",
+        "PUT"
+      ],
+      "names": [
+        "read_current_user",
+        "update_current_user"
+      ],
+      "path": "/api/users/me"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "upload_current_user_avatar"
+      ],
+      "path": "/api/users/me/avatar"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "update_current_user_client_presence"
+      ],
+      "path": "/api/users/me/client-presence"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET",
+        "PATCH"
+      ],
+      "names": [
+        "read_current_user_notification_settings",
+        "update_current_user_notification_settings"
+      ],
+      "path": "/api/users/me/notifications"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "websocket",
+      "methods": [
+        "WS"
+      ],
+      "names": [
+        "websocket_endpoint"
+      ],
+      "path": "/api/ws"
+    }
+  ],
+  "root_routes": [
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "GET",
+        "HEAD"
+      ],
+      "names": [
+        "read_root"
+      ],
+      "path": "/"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "serve_config_js"
+      ],
+      "path": "/config.js"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "download_macos_desktop_app"
+      ],
+      "path": "/download/macos"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "metrics"
+      ],
+      "path": "/metrics"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "GET",
+        "HEAD"
+      ],
+      "names": [
+        "runtime_host_robots_txt"
+      ],
+      "path": "/robots.txt"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "short_session_link"
+      ],
+      "path": "/s/{prefix}"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "short_session_link_preview"
+      ],
+      "path": "/s/{prefix}/preview"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "GET",
+        "HEAD"
+      ],
+      "names": [
+        "runtime_host_sitemap_xml"
+      ],
+      "path": "/sitemap.xml"
+    }
+  ],
+  "schema_version": 1,
+  "summary": {
+    "api_endpoint_count": 205,
+    "api_hidden_path_count": 20,
+    "api_path_count": 191,
+    "root_endpoint_count": 11,
+    "root_path_count": 8
+  }
+}

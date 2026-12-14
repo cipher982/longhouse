@@ -137,6 +137,11 @@ async fn run_writer(args: Args) {
         }
     };
 
+    if let Err(err) = longhouse_catalogd::schema::initialize_catalog_schema(&args.database) {
+        error!("failed to initialize catalog schema: {:?}", err);
+        std::process::exit(3);
+    }
+
     let read_store = match CatalogReadStore::open_readonly(args.database.clone()) {
         Ok(s) => s,
         Err(err) => {
@@ -217,6 +222,7 @@ async fn run_writer(args: Args) {
     let ctx = Arc::new(WriterContext {
         read_store,
         writer,
+        events: longhouse_catalogd::events::CatalogEventBus::default(),
         runtime_boot_id,
         embedding_projector_id: embedding_id,
         e2e_reset_enabled: env_e2e_reset_enabled(),

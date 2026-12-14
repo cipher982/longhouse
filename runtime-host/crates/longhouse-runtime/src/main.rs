@@ -14,7 +14,9 @@ mod catalog_backend;
 mod control_channel;
 mod host_guard;
 mod proxy;
+mod route_inventory;
 mod routes_agents;
+mod routes_health;
 mod routes_read;
 mod routes_search;
 mod routes_storage;
@@ -42,7 +44,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::RwLock;
 
 #[derive(Debug, Parser)]
 #[command(name = "longhouse-runtime", about = "Longhouse Rust Runtime Host")]
@@ -82,11 +83,6 @@ struct Cli {
     control_plane_url: Option<String>,
 }
 
-struct CachedTitleHealth {
-    fetched_at: Instant,
-    value: Value,
-}
-
 #[derive(Default)]
 pub struct RuntimeMetrics {
     pub rust_requests_total: AtomicU64,
@@ -108,7 +104,7 @@ pub struct AppState {
     pub control_registry: Arc<control_channel::ControlRegistry>,
     pub sse_limiter: Arc<control_channel::SseStreamLimiter>,
     pub http: reqwest::Client,
-    title_health_cache: Arc<RwLock<Option<CachedTitleHealth>>>,
+    pub health_caches: Arc<routes_health::HealthCaches>,
     pub metrics: Arc<RuntimeMetrics>,
 }
 
@@ -160,142 +156,6 @@ async fn metrics_handler(State(state): State<AppState>) -> impl IntoResponse {
         "rust_timeline_calls": calls,
         "rust_timeline_mean_ms": if calls > 0 { (rust_us as f64) / (calls as f64) / 1000.0 } else { 0.0 },
     }))
-}
-
-async fn readyz_handler(State(state): State<AppState>) -> impl IntoResponse {
-    match state.catalog.call("ping.v2", json!({})).await {
-        Ok(ping_body)
-            if ping_body
-                .get("ready")
-                .and_then(Value::as_bool)
-                .unwrap_or(false) =>
-        {
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "status": "ready",
-                    "catalog_ready": true,
-                })),
-            )
-        }
-        Ok(_) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "status": "not_ready",
-                "catalog_ready": false,
-            })),
-        ),
-        Err(err) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "status": "not_ready",
-                "error": err.to_string(),
-            })),
-        ),
-    }
-}
-
-async fn health_handler(State(state): State<AppState>) -> impl IntoResponse {
-    let ping = state.catalog.call("ping.v2", json!({})).await;
-    match ping {
-        Ok(ping_body) => {
-            let title_health = cached_title_health(&state).await;
-            let connected_machines = state.control_registry.connected_count().await;
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "status": "healthy",
-                    "message": "Longhouse Rust Runtime Host is running",
-                    "catalog_mode": state.catalog.mode_label(),
-                    "search_mode": state.search.mode_label(),
-                    "admission": state.admission.admission_str(),
-                    "runtime_epoch": state.admission.runtime_epoch,
-                    "connected_machines": connected_machines,
-                    "catalog": {
-                        "ready": ping_body.get("ready").and_then(Value::as_bool).unwrap_or(true),
-                        "schema_version": ping_body.get("schema_version"),
-                        "schema_generation": ping_body.get("schema_generation"),
-                    },
-                    "title_health": title_health,
-                })),
-            )
-        }
-        Err(err) => (
-            // Python /api/health always returns 200 (unlike /api/readyz and /api/health/served).
-            StatusCode::OK,
-            Json(json!({
-                "status": "degraded",
-                "admission": state.admission.admission_str(),
-                "runtime_epoch": state.admission.runtime_epoch,
-                "error": err.to_string(),
-            })),
-        ),
-    }
-}
-
-async fn health_served_handler(State(state): State<AppState>) -> impl IntoResponse {
-    match state.catalog.call("ping.v2", json!({})).await {
-        Ok(ping_body)
-            if ping_body
-                .get("ready")
-                .and_then(Value::as_bool)
-                .unwrap_or(false) =>
-        {
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "status": "ok",
-                    "served": true,
-                    "admission": state.admission.admission_str(),
-                    "runtime_epoch": state.admission.runtime_epoch,
-                    "catalog_ready": true,
-                })),
-            )
-        }
-        Ok(_) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "status": "degraded",
-                "served": false,
-                "catalog_ready": false,
-            })),
-        ),
-        Err(err) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "status": "degraded",
-                "served": false,
-                "error": err.to_string(),
-            })),
-        ),
-    }
-}
-
-async fn cached_title_health(state: &AppState) -> Value {
-    const TTL: Duration = Duration::from_secs(120);
-    {
-        let guard = state.title_health_cache.read().await;
-        if let Some(entry) = guard.as_ref() {
-            if entry.fetched_at.elapsed() < TTL {
-                return entry.value.clone();
-            }
-        }
-    }
-    match state
-        .catalog
-        .call("storage.session.title.dependency.health.v2", json!({}))
-        .await
-    {
-        Ok(val) => {
-            let mut guard = state.title_health_cache.write().await;
-            *guard = Some(CachedTitleHealth {
-                fetched_at: Instant::now(),
-                value: val.clone(),
-            });
-            val
-        }
-        Err(err) => json!({"error": err.to_string()}),
-    }
 }
 
 async fn project_timeline_page_rust(
@@ -673,9 +533,11 @@ fn build_router(state: AppState, enforce_local_host: bool) -> Router {
     // full timeline card/detail fields, SSE pubsub, and MachineControlChannelRegistry.
     if single_binary {
         router = router
-            .route("/api/health", get(health_handler))
-            .route("/api/health/served", get(health_served_handler))
-            .route("/api/readyz", get(readyz_handler))
+            .route("/api/livez", get(routes_health::livez_handler))
+            .route("/api/health", get(routes_health::health_handler))
+            .route("/api/health/served", get(routes_health::health_served_handler))
+            .route("/api/health/db", get(routes_health::health_db_handler))
+            .route("/api/readyz", get(routes_health::readyz_handler))
             .route("/api/timeline/sessions", get(timeline_sessions_handler))
             .route(
                 "/api/timeline/sessions/{session_id}",
@@ -772,7 +634,7 @@ async fn main() -> Result<()> {
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .build()?,
-        title_health_cache: Arc::new(RwLock::new(None)),
+        health_caches: Arc::new(routes_health::HealthCaches::default()),
         metrics: Arc::new(RuntimeMetrics::default()),
     };
     let shutdown_state = state.clone();
@@ -781,7 +643,10 @@ async fn main() -> Result<()> {
 
     let listener = tokio::net::TcpListener::bind(cli.bind).await?;
     tracing::info!(bind = %cli.bind, "longhouse-runtime listening");
-    axum::serve(listener, app)
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
         .with_graceful_shutdown(async move {
             shutdown_signal().await;
             shutdown_state.admission.begin_drain();
