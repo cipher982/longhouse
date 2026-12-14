@@ -870,6 +870,9 @@ _SLASH_CASE_KEYS = frozenset({"command", "args", "literal", "expect", "note"})
 _SLASH_CASE_EXPECTS = frozenset({"ran", "refused", "text"})
 
 
+_SLASH_CONFIRMATIONS = frozenset({"provider_reply", "transcript", "none"})
+
+
 def _validate_slash_commands(item: dict[str, Any]) -> None:
     """``slash_commands``: how app-sent slash commands reach the provider.
 
@@ -899,9 +902,17 @@ def _validate_slash_commands(item: dict[str, Any]) -> None:
         "pickers",
         "reads_leading_slash",
         "cases",
+        "confirmation",
     }
     if unknown:
         raise ValueError(f"{prefix} has unknown keys {', '.join(sorted(unknown))}")
+    # How the app learns the provider ran a command: provider_reply (the send
+    # returns the provider's answer), transcript (the provider records the
+    # command it recognized) or none. The app claims a command ran only on that
+    # evidence; this says what it may wait for.
+    confirmation = section.get("confirmation")
+    if confirmation is not None and confirmation not in _SLASH_CONFIRMATIONS:
+        raise ValueError(f"{prefix}.confirmation must be one of {sorted(_SLASH_CONFIRMATIONS)}")
     for mode in ("helm", "console"):
         if section.get(mode) not in _SLASH_MODE_VALUES:
             raise ValueError(f"{prefix}.{mode} must be one of {sorted(_SLASH_MODE_VALUES)}")
