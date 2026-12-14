@@ -74,6 +74,7 @@ from zerg.schemas.history_import import HistoryImportSnapshot
 from zerg.services.agent_heartbeat_health import DEFAULT_MACHINE_HEARTBEAT_STALE_AFTER_SECONDS
 from zerg.services.agents.kernel_capabilities import project_session_capabilities
 from zerg.services.catalogd_supervisor import get_catalogd_client
+from zerg.services.funnel_facts import observe_heartbeat
 from zerg.services.machine_identity import resolve_machine_id
 from zerg.services.session_kernel_projection import project_provider_session_id
 from zerg.services.session_runtime import RuntimeEventIngest
@@ -1563,6 +1564,8 @@ async def ingest_heartbeat(
         write_ms = round((time.monotonic() - write_started) * 1000, 1)
         agents_heartbeat_write_seconds.observe(write_ms / 1000.0)
 
+        if _token is not None:
+            observe_heartbeat()
         request_status_label = "ok"
         response_headers = {_MACHINE_EVIDENCE_ACK_HEADER: evidence_disposition}
         if evidence_admission.refusals:

@@ -416,8 +416,10 @@ def _legacy_lease(session_id, *, provider: str, machine_id: str) -> dict[str, ob
 # ---------------------------------------------------------------------------
 
 
-def test_heartbeat_endpoint_creates_row(live_catalog, live_catalog_client):
+def test_heartbeat_endpoint_creates_row(live_catalog, live_catalog_client, monkeypatch):
     """POST /agents/heartbeat commits one heartbeat stamp to the live catalog."""
+    observed = []
+    monkeypatch.setattr("zerg.routers.heartbeat.observe_heartbeat", lambda: observed.append(True))
 
     response = live_catalog_client.post(
         "/agents/heartbeat",
@@ -431,6 +433,7 @@ def test_heartbeat_endpoint_creates_row(live_catalog, live_catalog_client):
             "is_offline": False,
         },
     )
+    assert observed == [True]
     assert response.status_code == 204, response.text
     assert response.headers["x-longhouse-machine-evidence"] == "no_evidence"
     assert response.headers["x-longhouse-request-encodings"] == "gzip"

@@ -12,6 +12,7 @@
 
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useNavigate, useSearchParams, useLocation } from "react-router";
+import { useVisibleUsage } from "@/shared/lib/useVisibleUsage";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   agentSessionWorkspaceQueryOptions,
@@ -262,6 +263,7 @@ export default function SessionsPage() {
   }, [timelineStreamBootstrapKey, timelineStreamEnabled]);
 
   const sessions = useMemo(() => data?.sessions || [], [data?.sessions]);
+  useVisibleUsage("timeline_visible", sessions.length > 0 ? "timeline" : null);
   // Working state goes out when its evidence window does, not at the next minute.
   const relativeNowMs = Math.max(wallNowMs, useActivityExpiryClock(data?.sessions));
   // Phase 4 (Instruments): activity sparkline beside search, bucketed from

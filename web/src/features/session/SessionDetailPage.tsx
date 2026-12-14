@@ -18,6 +18,7 @@ import {
   useParams,
   useSearchParams,
 } from "react-router";
+import { useVisibleUsage } from "@/shared/lib/useVisibleUsage";
 import { toast } from "react-hot-toast";
 import { parseUTC } from "@/shared/lib/dateUtils";
 import { Button, EmptyState, Spinner } from "@/shared/ui";
@@ -169,6 +170,10 @@ function SessionDetailWorkspaceRoute({
     streamConnected,
     activityFeed,
   } = workspace;
+  useVisibleUsage(
+    `open_${session?.session_state.mode ?? "unknown"}`,
+    session && session.id === sessionId && items.length > 0 ? session.id : null,
+  );
   const nowMs = useWallClock(Boolean(session && !isSessionClosed(session)));
   const transcriptCounts = useMemo(() => countTimelineItems(items), [items]);
   // Phase 4 (Instruments): sparkline + readout-rail counts derived from

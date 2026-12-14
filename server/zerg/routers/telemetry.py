@@ -29,6 +29,7 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter
+from fastapi import Body
 from fastapi import Depends
 from fastapi import HTTPException
 from fastapi import Request
@@ -44,6 +45,7 @@ from zerg.dependencies.agents_auth import owner_id_from_caller
 from zerg.dependencies.agents_auth import require_single_tenant
 from zerg.dependencies.agents_auth import verify_agents_caller
 from zerg.dependencies.auth import require_admin
+from zerg.dependencies.browser_auth import require_current_browser_user_short_lived
 from zerg.dependencies.request_db import no_request_db
 from zerg.metrics import canary_latency_seconds
 from zerg.metrics import canary_observations_total
@@ -56,6 +58,7 @@ from zerg.metrics import web_vitals_cls
 from zerg.metrics import web_vitals_seconds
 from zerg.models.agents import AgentSession
 from zerg.models.agents import SessionObservation
+from zerg.services import funnel_facts
 from zerg.services.session_observations import OBS_KIND_CLIENT_RENDER
 from zerg.services.session_observations import SOURCE_DOMAIN_CLIENT
 from zerg.services.session_observations import record_session_observation
@@ -107,6 +110,17 @@ def _take_token(ip: str, now: float) -> bool:
         _buckets.clear()
     _buckets[ip] = (tokens, now)
     return True
+
+
+@beacon_router.post("/usage", include_in_schema=False, status_code=204, dependencies=[Depends(require_current_browser_user_short_lived)])
+async def usage_beacon(request: Request, action: str = Body(...)) -> None:
+    """Only an action name. The access log observer records it after authentication."""
+    if not funnel_facts.usage_enabled():
+        raise HTTPException(status_code=404)
+    if action not in funnel_facts.WEB_ACTIONS:
+        raise HTTPException(status_code=422)
+    if _take_token(request.client.host if request.client else "unknown", time.monotonic()):
+        request.state.usage_action = action
 
 
 class WebKitRenderDiagnostics(BaseModel):

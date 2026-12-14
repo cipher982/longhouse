@@ -1060,6 +1060,35 @@ impl CatalogReadStore {
                     }));
                 }
             }
+            // A successful input request can still end in a failed turn. Read the
+            // durable outcome, excluding automated wakes and deleted sessions.
+            let mut console_turns = Vec::new();
+            let turn_sql = format!(
+                "SELECT date(t.terminal_at), t.state, COUNT(*), \
+                        MIN(t.terminal_at), MAX(t.terminal_at) \
+                 FROM live_console_turns t JOIN sessions s ON s.session_id = t.session_id \
+                 WHERE s.owner_id = ?1 AND t.origin = 'user' \
+                   AND t.state IN ('completed', 'failed', 'cancelled') \
+                   AND date(t.terminal_at) IS NOT NULL \
+                   AND NOT EXISTS (SELECT 1 FROM session_tombstones tb WHERE tb.session_id = s.session_id) \
+                   AND NOT {SYSTEM_HIDDEN_SESSIONS_SQL} \
+                 GROUP BY 1, 2 ORDER BY 1, 2"
+            );
+            let mut stmt = conn.prepare(&turn_sql).map_err(StoreError::from)?;
+            let rows = stmt
+                .query_map([owner_id], |r| {
+                    Ok(json!({
+                        "day": r.get::<_, String>(0)?,
+                        "outcome": r.get::<_, String>(1)?,
+                        "count": r.get::<_, i64>(2)?,
+                        "first_at": enc_opt_ts(r.get(3)?),
+                        "last_at": enc_opt_ts(r.get(4)?),
+                    }))
+                })
+                .map_err(StoreError::from)?;
+            for row in rows {
+                console_turns.push(row.map_err(StoreError::from)?);
+            }
             let first_created_at: Option<String> = conn
                 .query_row(
                     "SELECT MIN(created_at) FROM device_tokens WHERE owner_id = ?1",
@@ -1070,6 +1099,7 @@ impl CatalogReadStore {
 
             Ok(json!({
                 "providers": providers,
+                "console_turns": console_turns,
                 "devices": {
                     "first_created_at": enc_opt_ts(first_created_at),
                 },

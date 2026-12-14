@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router";
+import { sendUsage } from "@/shared/api/telemetry";
+import { useVisibleUsage } from "@/shared/lib/useVisibleUsage";
 import { copyToClipboard } from "@/shared/lib/clipboard";
 import { connectMachineCommand, insecureHttpNote } from "./connectCommands";
 import { Button } from "@/shared/ui";
@@ -17,7 +19,11 @@ function CopyLine({ terminal }: { terminal: boolean }) {
         <Button
           variant="primary"
           size="sm"
-          onClick={async () => setResult((await copyToClipboard(value)) ? "copied" : "failed")}
+          onClick={async () => {
+            const copied = await copyToClipboard(value);
+            setResult(copied ? "copied" : "failed");
+            sendUsage(copied ? (terminal ? "command_copy" : "address_copy") : "copy_failed");
+          }}
           data-testid="connect-machine-copy"
           aria-label={`Copy ${label}`}
         >
@@ -37,6 +43,7 @@ function CopyLine({ terminal }: { terminal: boolean }) {
 export default function ConnectMachine() {
   const [terminal, setTerminal] = useState(true);
   const insecureNote = insecureHttpNote();
+  useVisibleUsage("setup_view", "setup");
 
   return (
     <div className="connect-machine">
@@ -65,7 +72,7 @@ export default function ConnectMachine() {
       ) : (
         <ol className="connect-machine-steps" data-testid="connect-machine-mac-app">
           <li>
-            <strong>Download the <a href={MAC_DOWNLOAD_URL}>Longhouse app</a></strong>
+            <strong>Download the <a href={MAC_DOWNLOAD_URL} onClick={() => sendUsage("mac_download")}>Longhouse app</a></strong>
             <p>For an Apple silicon Mac with macOS 14 or later. Open the disk image and move Longhouse to Applications.</p>
           </li>
           <li>

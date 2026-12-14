@@ -80,6 +80,20 @@ function postBeacon(path: string, payload: unknown): void {
   }
 }
 
+declare global {
+  interface Window {
+    __FUNNEL_USAGE__?: boolean;
+  }
+}
+
+export type UsageAction =
+  | "setup_view" | "timeline_visible" | "command_copy" | "address_copy" | "mac_download" | "copy_failed"
+  | "open_shadow" | "open_helm" | "open_console" | "open_unknown";
+
+export function sendUsage(action: UsageAction): void {
+  if (window.__FUNNEL_USAGE__ === true) postBeacon("/telemetry/usage", action);
+}
+
 export interface TimelinePaintSample {
   view: "rail" | "timeline";
   session_id: string | null;

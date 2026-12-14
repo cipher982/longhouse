@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from fastapi import Request
 
 from zerg.services import funnel_facts
 from zerg.services.funnel_facts import FunnelFactsStore
@@ -60,65 +61,65 @@ OPEN = "/api/timeline/sessions/0b6d3c7e-1f4a-4a51-9d0c-3f4e5a6b7c8d"
 
 class TestClassify:
     def test_opening_a_session_in_the_iphone_app_is_a_phone_view(self):
-        assert funnel_facts.classify(_scope(path=OPEN), 200) == ("ios", ["phone_view"])
-        assert funnel_facts.classify(_scope(path=OPEN + "/mobile-tail"), 200) == ("ios", ["phone_view"])
+        assert funnel_facts.classify(_scope(path=OPEN), 200) == ("ios", "phone_detail")
+        assert funnel_facts.classify(_scope(path=OPEN + "/mobile-tail"), 200) == ("ios", "phone_detail")
 
     def test_the_explicit_ios_agent_string_counts_too(self):
         assert funnel_facts.classify(_scope(path=OPEN, user_agent="Longhouse-iOS"), 200)[0] == "ios"
 
     def test_opening_a_session_in_a_browser_is_a_day_of_web_use_and_no_milestone(self):
         scope = _scope(path=OPEN, user_agent=CHROME_UA, authorization=None, cookie="longhouse_session=abc")
-        assert funnel_facts.classify(scope, 200) == ("web", [])
+        assert funnel_facts.classify(scope, 200) == ("web", "detail")
 
     def test_the_plain_timeline_list_is_not_a_view(self):
         """The app fetches it on its own from a silent push, without the person opening it."""
-        assert funnel_facts.classify(_scope(path="/api/timeline/sessions"), 200) == (None, [])
-        assert funnel_facts.classify(_scope(path="/api/timeline/sessions/summary"), 200) == (None, [])
-        assert funnel_facts.classify(_scope(path="/api/timeline/filters"), 200) == (None, [])
+        assert funnel_facts.classify(_scope(path="/api/timeline/sessions"), 200) == (None, None)
+        assert funnel_facts.classify(_scope(path="/api/timeline/sessions/summary"), 200) == (None, None)
+        assert funnel_facts.classify(_scope(path="/api/timeline/filters"), 200) == (None, None)
 
     @pytest.mark.parametrize(
         "principal",
         ["device:machine-1", "session:abc", "unattributed", None],
     )
     def test_machines_agents_and_anonymous_callers_are_not_people(self, principal):
-        assert funnel_facts.classify(_scope(path=OPEN, principal=principal), 200) == (None, [])
+        assert funnel_facts.classify(_scope(path=OPEN, principal=principal), 200) == (None, None)
 
     def test_the_widget_and_scripts_are_not_the_app(self):
         widget = _scope(path=OPEN, user_agent="LonghouseWidget/12339 CFNetwork/3860.100.1 Darwin/25.0.0")
         script = _scope(path=OPEN, user_agent="python-httpx/0.27")
-        assert funnel_facts.classify(widget, 200) == (None, [])
-        assert funnel_facts.classify(script, 200) == (None, [])
+        assert funnel_facts.classify(widget, 200) == (None, None)
+        assert funnel_facts.classify(script, 200) == (None, None)
 
     @pytest.mark.parametrize("status", [199, 301, 401, 404, 500])
     def test_only_a_successful_response_counts(self, status):
-        assert funnel_facts.classify(_scope(path=OPEN), status) == (None, [])
+        assert funnel_facts.classify(_scope(path=OPEN), status) == (None, None)
 
     def test_background_refresh_and_streams_are_not_a_return(self):
-        assert funnel_facts.classify(_scope(path="/api/auth/refresh-native"), 200) == (None, [])
-        assert funnel_facts.classify(_scope(path="/api/timeline/sessions/stream"), 200) == (None, [])
-        assert funnel_facts.classify(_scope(path=OPEN + "/workspace/stream"), 200) == (None, [])
+        assert funnel_facts.classify(_scope(path="/api/auth/refresh-native"), 200) == (None, None)
+        assert funnel_facts.classify(_scope(path="/api/timeline/sessions/stream"), 200) == (None, None)
+        assert funnel_facts.classify(_scope(path=OPEN + "/workspace/stream"), 200) == (None, None)
 
     def test_websockets_are_ignored(self):
-        assert funnel_facts.classify(_scope(path=OPEN, scope_type="websocket"), 200) == (None, [])
+        assert funnel_facts.classify(_scope(path=OPEN, scope_type="websocket"), 200) == (None, None)
 
     def test_a_search_needs_query_text_on_a_search_route(self):
         # A search from the phone is a day of use and a search, not a phone view.
-        assert funnel_facts.classify(_scope(query="query=refresh+token"), 200) == ("ios", ["search"])
-        assert funnel_facts.classify(_scope(path="/api/timeline/recall", query="query=x"), 200)[1] == ["search"]
-        assert funnel_facts.classify(_scope(query=""), 200) == (None, [])  # just listing
-        assert funnel_facts.classify(_scope(query="query=%20"), 200) == (None, [])
-        assert funnel_facts.classify(_scope(query="query=x", method="POST"), 200) == (None, [])
+        assert funnel_facts.classify(_scope(query="query=refresh+token"), 200) == ("ios", "search")
+        assert funnel_facts.classify(_scope(path="/api/timeline/recall", query="query=x"), 200)[1] == "search"
+        assert funnel_facts.classify(_scope(query=""), 200) == (None, None)  # just listing
+        assert funnel_facts.classify(_scope(query="query=%20"), 200) == (None, None)
+        assert funnel_facts.classify(_scope(query="query=x", method="POST"), 200) == (None, None)
 
     @pytest.mark.parametrize("route", ["input", "inputs-multipart", "send-live"])
     def test_sending_an_instruction_is_a_steer(self, route):
         scope = _scope(method="POST", path=f"/api/sessions/abc123/{route}")
-        assert funnel_facts.classify(scope, 200) == ("ios", ["steer"])
+        assert funnel_facts.classify(scope, 200) == ("ios", "steer")
 
     def test_reading_or_interrupting_is_not_a_steer(self):
-        assert funnel_facts.classify(_scope(method="GET", path="/api/sessions/abc123/inputs"), 200) == (None, [])
+        assert funnel_facts.classify(_scope(method="GET", path="/api/sessions/abc123/inputs"), 200) == (None, None)
         assert funnel_facts.classify(_scope(method="POST", path="/api/sessions/abc123/interrupt-live"), 200) == (
             None,
-            [],
+            None,
         )
 
 
@@ -388,15 +389,16 @@ def daemon_paths():
 @pytest.mark.asyncio
 async def test_the_catalog_reports_machines_and_sessions_per_provider(daemon_paths):
     from tests_lite._storage_v2_helpers import _raw_params
+    from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
     from zerg.catalogd.client import CatalogClient
     from zerg.catalogd.client import CatalogRemoteError
     from zerg.catalogd.schema import create_catalog_engine
     from zerg.catalogd.schema import initialize_catalog_schema
-    from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
     from zerg.models.live_store import LiveDeviceToken
 
     database_path, socket_path = daemon_paths
     first, later = _at(1, 9), _at(2, 9)
+    session_id = uuid4()
     engine = create_catalog_engine(database_path)
     initialize_catalog_schema(engine)
     with engine.begin() as connection:
@@ -427,6 +429,13 @@ async def test_the_catalog_reports_machines_and_sessions_per_provider(daemon_pat
         connection.execute(
             LiveDeviceToken.__table__.insert().values(id="other", owner_id=7, device_id="theirs", token_hash="o" * 64, created_at=_at(1, 1))
         )
+        for i, (origin, state) in enumerate([("user", "completed"), ("user", "failed"), ("wake", "completed")]):
+            connection.exec_driver_sql(
+                """INSERT INTO live_console_turns
+                (id, session_id, thread_id, receipt_id, state, origin, provider, device_id, cwd, created_at, updated_at, terminal_at)
+                VALUES (?, ?, 'thread', ?, ?, ?, 'codex', 'machine', '/private', ?, ?, ?)""",
+                (str(i), str(session_id), str(i), state, origin, first.isoformat(), first.isoformat(), first.isoformat()),
+            )
     engine.dispose()
 
     daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
@@ -438,7 +447,7 @@ async def test_the_catalog_reports_machines_and_sessions_per_provider(daemon_pat
                 "storage.raw_object.commit.v2",
                 _raw_params(
                     epoch=uuid4(),
-                    session_id=uuid4(),
+                    session_id=session_id if provider == "codex" else uuid4(),
                     start=0,
                     end=6,
                     records=(b"hello\n",),
@@ -452,10 +461,15 @@ async def test_the_catalog_reports_machines_and_sessions_per_provider(daemon_pat
 
         providers = {row["provider"]: row for row in facts["providers"]}
         assert providers["claude"]["sessions"] == 2 and providers["codex"]["sessions"] == 1
+        assert [(row["day"], row["outcome"], row["count"]) for row in facts["console_turns"]] == [
+            ("2026-10-01", "completed", 1),
+            ("2026-10-01", "failed", 1),
+        ]
         # History, not state: the revoked machine still connected first.
         assert facts["devices"] == {"first_created_at": _at(1, 5).isoformat()}
 
         nobody = await client.call("tenant.funnel.facts.read.v2", {"owner_id": "9"})
+        assert nobody["console_turns"] == []
         assert nobody["providers"] == [] and nobody["devices"] == {"first_created_at": None}
 
         for bad in ("not-a-number", "9" * 19, "", "\u00b2"):
@@ -508,3 +522,88 @@ async def test_polling_noise_never_reaches_the_facts(facts_runtime):
     await _run_through_access_log(_scope(path="/api/agents/heartbeat", principal=None))
 
     assert not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_usage_counts_real_actions_and_failures_without_prefetch_or_content(facts_runtime, monkeypatch):
+    monkeypatch.setenv("LONGHOUSE_FUNNEL_USAGE", "1")
+    path = facts_runtime(True)
+    web = dict(user_agent=CHROME_UA, authorization=None, cookie="longhouse_session=abc")
+    funnel_facts.observe_request(_scope(path=OPEN + "/workspace", **web), 200)
+    funnel_facts.observe_request(_scope(path=OPEN + "/preview", **web), 200)
+    funnel_facts.observe_request(_scope(method="POST", path="/api/sessions/console", **web), 503)
+    funnel_facts.observe_request(_scope(method="POST", path="/api/devices/connect-codes", **web), 200)
+    await _drain_executor()
+    assert FunnelFactsStore(path).snapshot()["active_days"]["web"] == []
+    for _ in range(3):
+        funnel_facts.observe_request(_scope(query="query=never_store_me", **web), 200)
+    funnel_facts.observe_request(_scope(method="POST", path="/api/sessions/secret/input"), 409)
+    funnel_facts.observe_request(_scope(method="POST", path="/api/sessions/secret/input"), 200)
+    funnel_facts.observe_request(_scope(method="POST", path="/api/sessions/secret/input", principal="device:x"), 200)
+    await _drain_executor()
+    snapshot = FunnelFactsStore(path).snapshot()
+    assert {(r["surface"], r["action"], r["outcome"]): r["count"] for r in snapshot["daily_usage"]} == {
+        ("web", "search", "ok"): 3,
+        ("web", "start_console", "5xx"): 1,
+        ("web", "approve_device", "ok"): 1,
+        ("ios", "steer", "4xx"): 1,
+        ("ios", "steer", "ok"): 1,
+    }
+    assert set(snapshot["milestones"]) == {"search", "steer"}
+    assert b"never_store_me" not in path.read_bytes() and b"secret" not in path.read_bytes()
+
+
+@pytest.mark.asyncio
+async def test_token_is_not_a_connection_and_heartbeats_are_not_activity(facts_runtime, monkeypatch):
+    facts_runtime(True)
+    catalog = {"devices": {"first_created_at": "issued"}, "console_turns": [{"count": 1}]}
+    assert "console_turns" not in funnel_facts.build_document(catalog, {})
+    monkeypatch.setenv("LONGHOUSE_FUNNEL_USAGE", "1")
+    before = funnel_facts.build_document(catalog, {})
+    assert before["machines"] == {"first_token_at": "issued", "first_connected_at": None}
+    funnel_facts.observe_heartbeat()
+    await _drain_executor()
+    store = funnel_facts.get_store()
+    first = funnel_facts.build_document(catalog, store.snapshot())
+    assert first["machines"]["first_connected_at"] and first["active_days"] == {"web": [], "ios": []}
+    assert first["console_turns"] == [{"count": 1}]
+    assert first["milestones"] == {} and first["daily_usage"] == []
+    assert store.has_heartbeat()
+
+
+def test_daily_usage_survives_restart_and_orders_concurrent_writes(store, monkeypatch):
+    monkeypatch.setenv("LONGHOUSE_FUNNEL_FACTS", "1")
+    monkeypatch.setenv("LONGHOUSE_FUNNEL_USAGE", "1")
+    store.note_usage("web", "open_console", "ok", _at(1, 19))
+    store.note_usage("web", "open_console", "ok", _at(1, 8))
+    after = FunnelFactsStore(store.path)
+    after.note_usage("web", "open_console", "ok", _at(2, 8))
+    first, second = after.snapshot()["daily_usage"]
+    assert (first["count"], first["first_at"], first["last_at"]) == (2, "2026-10-01T08:00:00Z", "2026-10-01T19:00:00Z")
+    assert second["day"] == "2026-10-02" and second["count"] == 1
+
+
+def test_usage_endpoint_only_accepts_fixed_names_and_requires_expanded_consent(funnel_route, monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from zerg.dependencies.browser_auth import require_current_browser_user_short_lived
+    from zerg.main import api_app
+    from zerg.main import app
+
+    def user(request: Request):
+        request.state.principal = "user:7"
+
+    funnel_route(True)
+    client = TestClient(app, headers={"user-agent": CHROME_UA, "cookie": "longhouse_session=test"})
+    api_app.dependency_overrides[require_current_browser_user_short_lived] = user
+    try:
+        url = "/api/telemetry/usage"
+        assert client.post(url, json="open_helm").status_code == 404
+        monkeypatch.setenv("LONGHOUSE_FUNNEL_USAGE", "1")
+        assert client.post(url, json="arbitrary text").status_code == 422
+        assert client.post(url, json="open_helm").status_code == 204
+        snapshot = FunnelFactsStore(tmp_path / "funnel-facts.sqlite3").snapshot()
+        assert [row["action"] for row in snapshot["daily_usage"]] == ["open_helm"]
+        assert len(snapshot["active_days"]["web"]) == 1
+    finally:
+        api_app.dependency_overrides.pop(require_current_browser_user_short_lived)

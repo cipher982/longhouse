@@ -394,6 +394,7 @@ async def serve_config_js():
         ws_host = f"{ws_scheme}://{parsed.netloc}"
 
     from zerg.models_config import is_capability_available
+    from zerg.services.funnel_facts import usage_enabled
 
     _emb_avail_bool = is_capability_available("embedding")
     google_client_id = "" if _settings.control_plane_url else (_settings.google_client_id or "")
@@ -407,6 +408,7 @@ async def serve_config_js():
         # the landing page stays reachable at /landing.
         "__SINGLE_TENANT__": _settings.single_tenant,
         "__EMBEDDINGS_AVAILABLE__": _emb_avail_bool,
+        "__FUNNEL_USAGE__": usage_enabled(),
         "__UMAMI_WEBSITE_ID__": _settings.umami_website_id or "",
         "__UMAMI_SCRIPT_SRC__": _settings.umami_script_src or "",
         "__UMAMI_DOMAINS__": _settings.umami_domains or "",

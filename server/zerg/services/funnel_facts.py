@@ -15,7 +15,8 @@ Ground rules, all enforced here:
   tenant's own internal secret (which a hosted tenant is given by the control
   plane that operates it).
 * Content-free. The vocabulary is fixed below: a milestone name with the time it
-  first happened, and a (day, surface) pair. `observe_request` reads the method,
+  first happened, and a (day, surface) pair. With expanded consent the same file also keeps
+  daily counts by action, surface and outcome, with first and last timestamps. `observe_request` reads the method,
   route and query string of a finished request to decide *whether* it was a
   search or a steer, then keeps only that fact: no query text, path, session id,
   user id, prompt or transcript is ever stored or returned.
@@ -23,7 +24,7 @@ Ground rules, all enforced here:
   fails because of this file. Writes are rare (each milestone once ever, each
   surface once per day) and run off the event loop.
 
-The catalog-derived facts (machines, sessions per provider) are read separately,
+The catalog-derived facts (tokens, provider totals, Console outcomes) are read separately,
 through one catalogd read RPC, and merged into the same document.
 """
 
@@ -49,7 +50,27 @@ logger = logging.getLogger(__name__)
 SCHEMA = "longhouse.tenant-funnel.v1"
 
 # The complete vocabulary. Anything else is refused at the door of `note`.
-MILESTONES = ("search", "steer", "phone_view")
+MILESTONES = ("search", "steer", "phone_view", "heartbeat")
+WEB_ACTIONS = frozenset(
+    {
+        "timeline_visible",
+        "setup_view",
+        "command_copy",
+        "address_copy",
+        "copy_failed",
+        "mac_download",
+        "open_shadow",
+        "open_helm",
+        "open_console",
+        "open_unknown",
+    }
+)
+POST_ACTIONS = {
+    "/api/devices/connect-codes": "approve_device",
+    "/api/devices/tokens": "create_token",
+    "/api/sessions/console": "start_console",
+}
+USAGE_ACTIONS = WEB_ACTIONS | set(POST_ACTIONS.values()) | {"search", "steer", "resume_intent", "continuation", "phone_detail"}
 SURFACES = ("web", "ios")
 
 # The iOS app's default User-Agent is `Longhouse/<build> CFNetwork/<v> Darwin/<v>`
@@ -92,6 +113,12 @@ class FunnelFactsStore:
         if not self._ready:
             for statement in _SCHEMA_SQL:
                 connection.execute(statement)
+            if usage_enabled():
+                connection.execute(
+                    """CREATE TABLE IF NOT EXISTS daily_usage (
+                       day TEXT, surface TEXT, action TEXT, outcome TEXT, count INTEGER, first_at TEXT, last_at TEXT,
+                       PRIMARY KEY(day, surface, action, outcome))"""
+                )
             connection.commit()
             self._ready = True
         return connection
@@ -104,6 +131,10 @@ class FunnelFactsStore:
         """Whether recording this observation would write anything new."""
         with self._lock:
             return any(key not in self._seen for key in self._keys(surface, milestones, at or _now()))
+
+    def has_heartbeat(self) -> bool:
+        with self._lock:
+            return ("heartbeat", "ever") in self._seen
 
     def _mark(self, key: tuple[str, str]) -> None:
         with self._lock:
@@ -134,6 +165,18 @@ class FunnelFactsStore:
         self._mark(key)
         return True
 
+    def note_usage(self, surface: str, action: str, outcome: str, at: datetime) -> None:
+        if surface not in SURFACES or action not in USAGE_ACTIONS or outcome not in ("ok", "4xx", "5xx"):
+            raise ValueError("unsupported usage bucket")
+        stamp = _stamp(at)
+        with closing(self._connect()) as connection, connection:
+            connection.execute(
+                """INSERT INTO daily_usage VALUES (?, ?, ?, ?, 1, ?, ?)
+                ON CONFLICT(day, surface, action, outcome) DO UPDATE SET
+                    count=count+1, first_at=min(first_at,excluded.first_at), last_at=max(last_at,excluded.last_at)""",
+                (stamp[:10], surface, action, outcome, stamp, stamp),
+            )
+
     def snapshot(self) -> dict[str, Any]:
         if not self.path.exists():
             return {"milestones": {}, "active_days": {surface: [] for surface in SURFACES}}
@@ -143,9 +186,18 @@ class FunnelFactsStore:
             days: dict[str, list[str]] = {surface: [] for surface in SURFACES}
             for day, surface in connection.execute("SELECT day, surface FROM active_days ORDER BY day"):
                 days.setdefault(surface, []).append(day)
+            result: dict[str, Any] = {"milestones": milestones, "active_days": days}
+            if usage_enabled() and connection.execute("SELECT 1 FROM sqlite_master WHERE name='daily_usage'").fetchone():
+                connection.row_factory = sqlite3.Row
+                result["daily_usage"] = [
+                    dict(row)
+                    for row in connection.execute(
+                        "SELECT day,surface,action,outcome,count,first_at,last_at FROM daily_usage ORDER BY day,first_at,surface,action,outcome"
+                    )
+                ]
+            return result
         finally:
             connection.close()
-        return {"milestones": milestones, "active_days": days}
 
 
 _store: FunnelFactsStore | None = None
@@ -183,78 +235,111 @@ def enabled() -> bool:
     return os.environ.get("LONGHOUSE_FUNNEL_FACTS", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def usage_enabled() -> bool:
+    # Set together only for tenants launched with the expanded consent card.
+    return enabled() and os.environ.get("LONGHOUSE_FUNNEL_USAGE") == "1"
+
+
 def _headers(scope: Scope) -> dict[str, str]:
     return {key.decode("latin-1").lower(): value.decode("latin-1") for key, value in scope.get("headers", ())}
 
 
-def classify(scope: Scope, status_code: int) -> tuple[str | None, list[str]]:
-    """Decide what one finished request means: (surface, milestones).
+def _action(scope: Scope, extended: bool) -> str | None:
+    path, method = scope.get("path", ""), scope.get("method", "")
+    if method == "GET":
+        if path in _SEARCH_PATHS:
+            query = parse_qs(scope.get("query_string", b"").decode("latin-1")).get("query", [""])[0]
+            return "search" if query.strip() else None
+        if _OPEN_SESSION_PATH.match(path):
+            return "detail"
+    if method == "POST":
+        if _STEER_PATH.match(path):
+            return "steer"
+        if extended:
+            if path == "/api/telemetry/usage":
+                return (scope.get("state") or {}).get("usage_action")
+            if re.fullmatch(r"/api/timeline/sessions/[^/]+/resume-intent", path):
+                return "resume_intent"
+            if re.fullmatch(r"/api/sessions/[^/]+/continuations", path):
+                return "continuation"
+            return POST_ACTIONS.get(path)
+    return None
 
-    Only a signed-in person's *deliberate* act counts: opening a session, searching,
-    or sending an instruction. A machine agent shipping (`device:` principal), an
-    agent (`session:`), a rejected request, token refresh, a stream, and a plain
-    timeline list all count for nothing. The list is excluded because the iPhone app
-    also fetches it on its own, from a silent push, without the person opening it;
-    opening a session is what a person does.
-    """
-    if scope.get("type") != "http" or not 200 <= status_code < 300:
-        return None, []
-    state = scope.get("state") or {}
-    if not str(state.get("principal") or "").startswith("user:"):
-        return None, []
 
-    path, method = str(scope.get("path", "")), scope.get("method", "")
-    milestones: list[str] = []
-    opened = method == "GET" and _OPEN_SESSION_PATH.match(path) is not None
-    if method == "GET" and path in _SEARCH_PATHS:
-        query = parse_qs(scope.get("query_string", b"").decode("latin-1")).get("query", [""])[0]
-        if query.strip():
-            milestones.append("search")
-    elif method == "POST" and _STEER_PATH.match(path):
-        milestones.append("steer")
-    if not (opened or milestones):
-        return None, []
-
+def classify(scope: Scope, status_code: int, *, extended: bool = False) -> tuple[str | None, str | None]:
+    """Return the surface and action. Only expanded consent covers failed requests."""
+    if not (200 <= status_code < 300 or (extended and 400 <= status_code < 600)):
+        return None, None
+    if scope.get("type") != "http" or not str((scope.get("state") or {}).get("principal")).startswith("user:"):
+        return None, None
+    action = _action(scope, extended)
+    if action is None:
+        return None, None
     headers = _headers(scope)
-    authorization = headers.get("authorization", "")
     user_agent = headers.get("user-agent", "")
-    if authorization.lower().startswith("bearer "):
-        surface = "ios" if _IOS_USER_AGENT.match(user_agent) else None
-    else:
-        surface = "web" if headers.get("cookie") and "mozilla" in user_agent.lower() else None
-    if surface is None:
-        return None, []
-    # Only opening a session on the phone is a "phone view"; a search or an instruction
-    # from the phone is a day of use, not a view.
-    if opened and surface == "ios":
-        milestones.insert(0, "phone_view")
-    return surface, milestones
+    if headers.get("authorization", "").lower().startswith("bearer "):
+        if not _IOS_USER_AGENT.match(user_agent) or action in WEB_ACTIONS:
+            return None, None
+        return "ios", "phone_detail" if action == "detail" else action
+    if not headers.get("cookie") or "mozilla" not in user_agent.lower():
+        return None, None
+    # A hover or focus can fetch a whole workspace. Only a visible web view
+    # counts with the new client. Legacy clients keep their existing signal.
+    if action == "detail" and extended:
+        return None, None
+    return "web", action
 
 
-def _record(store: FunnelFactsStore, surface: str, milestones: list[str]) -> None:
+def _milestones(action: str) -> list[str]:
+    if action in ("search", "steer"):
+        return [action]
+    return ["phone_view"] if action == "phone_detail" else []
+
+
+def _record(store: FunnelFactsStore, surface: str, action: str, outcome: str, moment: datetime) -> None:
     try:
-        store.note_active(surface)
-        for name in milestones:
-            store.note_milestone(name)
+        if action == "heartbeat":
+            store.note_milestone("heartbeat", at=moment)
+            return
+        if usage_enabled():
+            store.note_usage(surface, action, outcome, moment)
+        if outcome == "ok" and (
+            action.startswith("open_") or action in {"detail", "phone_detail", "search", "steer", "start_console", "continuation"}
+        ):
+            store.note_active(surface, at=moment)
+            for name in _milestones(action):
+                store.note_milestone(name, at=moment)
     except Exception:  # noqa: BLE001 - facts must never affect the product
         logger.warning("funnel facts write failed", exc_info=True)
 
 
-def observe_request(scope: Scope, status_code: int) -> None:
-    """Called once per finished request by the access-log middleware."""
+def observe_heartbeat() -> None:
+    """Heartbeat requests bypass the access log. Only the committed write calls here."""
     try:
-        if not enabled():
+        if usage_enabled():
+            store = get_store()
+            if store is not None and not store.has_heartbeat():
+                asyncio.get_running_loop().run_in_executor(None, _record, store, "machine", "heartbeat", "ok", _now())
+    except Exception:  # noqa: BLE001
+        logger.debug("funnel heartbeat observe failed", exc_info=True)
+
+
+def observe_request(scope: Scope, status_code: int) -> None:
+    """Schedule writes off the event loop. Only fixed labels and a timestamp reach the store."""
+    try:
+        if not enabled() or scope.get("type") != "http":
             return
-        surface, milestones = classify(scope, status_code)
-        if surface is None:
+        extended = usage_enabled()
+        surface, action = classify(scope, status_code, extended=extended)
+        if not surface or not action:
             return
         store = get_store()
         if store is None:
             return
-        # Cheap pre-check on the event loop: only hand a write to the executor
-        # when one is actually due.
-        if store.pending(surface, milestones):
-            asyncio.get_running_loop().run_in_executor(None, _record, store, surface, milestones)
+        outcome = "ok" if status_code < 300 else "4xx" if status_code < 500 else "5xx"
+        moment = _now()
+        if extended or store.pending(surface, _milestones(action), at=moment):
+            asyncio.get_running_loop().run_in_executor(None, _record, store, surface, action, outcome, moment)
     except Exception:  # noqa: BLE001
         logger.debug("funnel facts observe failed", exc_info=True)
 
@@ -262,7 +347,9 @@ def observe_request(scope: Scope, status_code: int) -> None:
 def build_document(catalog_facts: dict[str, Any], side_facts: dict[str, Any]) -> dict[str, Any]:
     """The one document the control plane reads: catalog facts plus the side file."""
     devices = catalog_facts.get("devices") or {}
-    return {
+    milestones = dict(side_facts.get("milestones") or {})
+    heartbeat = milestones.pop("heartbeat", {})
+    document: dict[str, Any] = {
         "schema": SCHEMA,
         "generated_at": _stamp(_now()),
         # Only what the tester's consent card lists: when the first machine connected.
@@ -271,6 +358,11 @@ def build_document(catalog_facts: dict[str, Any], side_facts: dict[str, Any]) ->
             row["provider"]: {"sessions": int(row["sessions"]), "first_shipped_at": row.get("first_shipped_at")}
             for row in catalog_facts.get("providers") or []
         },
-        "milestones": side_facts.get("milestones") or {},
+        "milestones": milestones,
         "active_days": side_facts.get("active_days") or {surface: [] for surface in SURFACES},
     }
+    if usage_enabled():
+        document["machines"] = {"first_token_at": devices.get("first_created_at"), "first_connected_at": heartbeat.get("first_at")}
+        document["daily_usage"] = side_facts.get("daily_usage", [])
+        document["console_turns"] = catalog_facts.get("console_turns", [])
+    return document
