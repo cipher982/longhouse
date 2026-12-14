@@ -47,6 +47,13 @@ impl Default for TokenRateLimiter {
 }
 
 impl TokenRateLimiter {
+    pub fn with_max_requests(max_requests: usize) -> Self {
+        Self {
+            max_requests,
+            buckets: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
     pub async fn check(&self, rate_key: &str) -> Result<(), u64> {
         if self.max_requests == 0 {
             return Ok(());
@@ -117,6 +124,11 @@ impl DeviceTokenCache {
                 principal,
             },
         );
+    }
+
+    /// Clear cached device tokens immediately (called on token revocation).
+    pub async fn clear(&self) {
+        self.inner.write().await.clear();
     }
 }
 

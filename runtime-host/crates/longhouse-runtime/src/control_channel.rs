@@ -731,6 +731,7 @@ fn build_session_sse_stream(
         }
 
         let mut drain_rx = state.admission.subscribe_drain();
+        let cancel = state.lifecycle.cancel.clone();
         let mut last_commit_seq: i64 = -1;
         let mut seen: HashMap<String, Value> = HashMap::new();
         let mut first = true;
@@ -739,6 +740,14 @@ fn build_session_sse_stream(
         loop {
             if !first {
                 tokio::select! {
+                    _ = cancel.cancelled() => {
+                        let _ = tx.send(Ok(
+                            Event::default()
+                                .event("host_lifecycle")
+                                .data(state.admission.host_lifecycle_frame().to_string()),
+                        )).await;
+                        break;
+                    }
                     _ = drain_rx.changed() => {
                         if *drain_rx.borrow() {
                             let _ = tx.send(Ok(
@@ -752,7 +761,7 @@ fn build_session_sse_stream(
                     _ = ticker.tick() => {}
                 }
             }
-            if tx.is_closed() || !state.admission.is_open() {
+            if tx.is_closed() || !state.admission.is_open() || cancel.is_cancelled() {
                 break;
             }
             let rpc_params = json!({

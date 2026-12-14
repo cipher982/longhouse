@@ -11,21 +11,28 @@
 mod agent_auth;
 mod auth;
 mod catalog_backend;
+mod context;
 mod control_channel;
+mod cp_jwks;
 mod host_guard;
 mod proxy;
 mod route_inventory;
 mod routes_agents;
+mod routes_auth;
+mod routes_devices;
+mod routes_frontend;
 mod routes_health;
 mod routes_read;
 mod routes_search;
 mod routes_storage;
+mod routes_workspace;
 mod search_backend;
+mod transcript_render;
 
 use agent_auth::{DeviceTokenCache, TokenRateLimiter};
 use anyhow::Result;
 use auth::{authenticate_headers, AuthConfig, AuthOutcome};
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{Query, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -43,7 +50,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 #[derive(Debug, Parser)]
 #[command(name = "longhouse-runtime", about = "Longhouse Rust Runtime Host")]
@@ -94,10 +101,15 @@ pub struct RuntimeMetrics {
 
 #[derive(Clone)]
 pub struct AppState {
+    pub host: Arc<context::HostContext>,
     pub catalog: CatalogBackend,
     pub search: SearchBackend,
+    pub objects_root: PathBuf,
+    #[allow(dead_code)]
+    pub data_dir: PathBuf,
     pub upstream: Option<String>,
     pub auth: AuthConfig,
+    pub auth_runtime: Arc<routes_auth::AuthRuntimeState>,
     pub device_token_cache: DeviceTokenCache,
     pub rate_limiter: TokenRateLimiter,
     pub admission: Arc<control_channel::RuntimeAdmission>,
@@ -105,7 +117,12 @@ pub struct AppState {
     pub sse_limiter: Arc<control_channel::SseStreamLimiter>,
     pub http: reqwest::Client,
     pub health_caches: Arc<routes_health::HealthCaches>,
+    pub import_rate_tracker: Arc<routes_workspace::ImportRateTracker>,
     pub metrics: Arc<RuntimeMetrics>,
+    pub lifecycle: Arc<context::TenantLifecycle>,
+    pub internal_api_secret: Option<String>,
+    pub public_origin_configured: bool,
+    pub default_list_days_back: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -323,98 +340,6 @@ async fn timeline_sessions_handler(
     }
 }
 
-async fn timeline_session_detail_handler(
-    State(state): State<AppState>,
-    Path(session_id): Path<String>,
-    req: Request,
-) -> Response {
-    let owner_id = match authenticate_headers(req.headers(), &state.auth) {
-        AuthOutcome::Authenticated { owner_id } => owner_id,
-        AuthOutcome::DeviceToken(raw_tok) => {
-            match agent_auth::resolve_device_token_raw(&raw_tok, &state).await {
-                Ok(p) => p.owner_id,
-                Err((code, body)) => return (code, Json(body)).into_response(),
-            }
-        }
-        AuthOutcome::DelegateToUpstream => {
-            return proxy_fallback(State(state), req).await;
-        }
-        AuthOutcome::Unauthorized(reason) => {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({"detail": format!("Not authenticated ({reason})")})),
-            )
-                .into_response();
-        }
-    };
-
-    let res = state
-        .catalog
-        .call(
-            "session.shadow_state.read.v2",
-            json!({
-                "session_id": session_id,
-                "owner_id": owner_id,
-            }),
-        )
-        .await;
-    match res {
-        Ok(snapshot) => {
-            let found = snapshot
-                .get("found")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let Some(legacy_facts) = snapshot.get("legacy_facts").filter(|v| !v.is_null()) else {
-                return (
-                    StatusCode::NOT_FOUND,
-                    Json(json!({"detail": format!("Session {session_id} not found")})),
-                )
-                    .into_response();
-            };
-            if !found {
-                return (
-                    StatusCode::NOT_FOUND,
-                    Json(json!({"detail": format!("Session {session_id} not found")})),
-                )
-                    .into_response();
-            }
-            let commit_seq = snapshot
-                .get("commit_seq")
-                .and_then(|v| {
-                    v.as_i64()
-                        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
-                })
-                .unwrap_or(0);
-            let observed_at = snapshot
-                .get("observed_at")
-                .and_then(Value::as_str)
-                .map(String::from)
-                .unwrap_or_else(|| Utc::now().to_rfc3339());
-            let row = json!({
-                "facts": legacy_facts,
-                "heads_truncated": snapshot.get("heads_truncated").cloned().unwrap_or(json!(false)),
-                "heads": snapshot.get("heads").cloned().unwrap_or(json!([])),
-            });
-            let proj = project_catalog_session_facts(&row, commit_seq, &observed_at);
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "id": session_id,
-                    "last_activity_at": proj.last_activity_at,
-                    "timeline_anchor_at": proj.timeline_anchor_at,
-                    "session_state": proj.session_state,
-                })),
-            )
-                .into_response()
-        }
-        Err(err) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"detail": err.to_string()})),
-        )
-            .into_response(),
-    }
-}
-
 async fn runtime_header_middleware(
     State(metrics): State<Arc<RuntimeMetrics>>,
     req: Request,
@@ -527,10 +452,10 @@ fn build_router(state: AppState, enforce_local_host: bool) -> Router {
         )
         .route("/_rust/metrics", get(metrics_handler));
 
-    // In single-binary mode (no Python upstream), Rust also owns health, timeline list/detail,
-    // runtime events, SSE stream, and machine control WebSocket. In strangler mode these fall
-    // through to `proxy_fallback` so Python preserves build/frontend_assets/health_served,
-    // full timeline card/detail fields, SSE pubsub, and MachineControlChannelRegistry.
+    // In single-binary mode (no Python upstream), Rust owns health, auth, devices/users,
+    // full timeline/workspace/machine read path, frontend SPA/root routes, runtime events,
+    // SSE stream, and machine control WebSocket. In strangler mode these fall through to
+    // `proxy_fallback` until cutover.
     if single_binary {
         router = router
             .route("/api/livez", get(routes_health::livez_handler))
@@ -539,10 +464,6 @@ fn build_router(state: AppState, enforce_local_host: bool) -> Router {
             .route("/api/health/db", get(routes_health::health_db_handler))
             .route("/api/readyz", get(routes_health::readyz_handler))
             .route("/api/timeline/sessions", get(timeline_sessions_handler))
-            .route(
-                "/api/timeline/sessions/{session_id}",
-                get(timeline_session_detail_handler),
-            )
             .route(
                 "/api/agents/runtime/events/batch",
                 post(routes_agents::runtime_events_batch_handler),
@@ -554,15 +475,21 @@ fn build_router(state: AppState, enforce_local_host: bool) -> Router {
             .route(
                 "/api/agents/control/ws",
                 get(control_channel::control_ws_handler),
-            );
+            )
+            .merge(routes_auth::router())
+            .merge(routes_devices::router())
+            .merge(routes_workspace::router())
+            .merge(routes_frontend::frontend_routes())
+            .fallback(routes_frontend::spa_fallback_handler);
     } else {
         // Forward non-matching methods (e.g. OPTIONS CORS preflight, DELETE/PATCH on shared
         // paths) cleanly to upstream instead of returning 405.
-        router = router.method_not_allowed_fallback(proxy_fallback);
+        router = router
+            .method_not_allowed_fallback(proxy_fallback)
+            .fallback(proxy_fallback);
     }
 
     router
-        .fallback(proxy_fallback)
         .with_state(state)
         .layer(axum::extract::DefaultBodyLimit::disable())
         .layer(axum::middleware::from_fn_with_state(
@@ -588,33 +515,17 @@ async fn main() -> Result<()> {
     // With auth disabled, answer only localhost and IP-literal Host names
     // unless the operator opted into public no-auth serving.
     let enforce_local_host = cli.auth_disabled && !cli.allow_public_no_auth;
-    let catalog = if let Some(db_path) = cli.database {
-        CatalogBackend::open_inprocess(db_path, cli.runtime_boot_id.clone(), None)?
-    } else if let Some(sock) = cli.catalog_socket {
-        CatalogBackend::connect_uds(&sock, cli.reader_socket.as_deref())
-    } else {
-        anyhow::bail!("specify either --database (in-process) or --catalog-socket (UDS)");
-    };
-
-    let search = if let Some(search_db) = cli.search_database {
-        let objects_root = cli.objects_root.unwrap_or_else(|| {
-            search_db
-                .parent()
-                .unwrap_or_else(|| std::path::Path::new("."))
-                .join("objects-v2")
-        });
-        SearchBackend::open_inprocess(search_db, objects_root)?
-    } else if let Some(search_sock) = cli.search_socket {
-        SearchBackend::connect_uds(&search_sock)
-    } else {
-        SearchBackend::Disabled
-    };
-
-    let state = AppState {
-        catalog,
-        search,
-        upstream: cli.upstream,
-        auth: AuthConfig {
+    let host = Arc::new(context::HostContext::from_env()?);
+    let tenant_cfg = context::TenantConfig::from_cli_and_env(
+        cli.database,
+        cli.catalog_socket,
+        cli.reader_socket,
+        cli.search_database,
+        cli.search_socket,
+        cli.objects_root,
+        cli.upstream,
+        cli.runtime_boot_id,
+        AuthConfig {
             auth_disabled: cli.auth_disabled,
             jwt_secret: cli.jwt_secret,
             default_owner_id: cli.owner_id,
@@ -623,22 +534,10 @@ async fn main() -> Result<()> {
                 .as_deref()
                 .is_some_and(|s| !s.trim().is_empty()),
         },
-        device_token_cache: DeviceTokenCache::default(),
-        rate_limiter: TokenRateLimiter::default(),
-        admission: Arc::new(control_channel::RuntimeAdmission::new()),
-        control_registry: Arc::new(control_channel::ControlRegistry::default()),
-        sse_limiter: Arc::new(control_channel::SseStreamLimiter::default()),
-        http: reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .pool_idle_timeout(Duration::from_secs(60))
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .build()?,
-        health_caches: Arc::new(routes_health::HealthCaches::default()),
-        metrics: Arc::new(RuntimeMetrics::default()),
-    };
+    )?;
+    let tenant = context::TenantContext::open(host, tenant_cfg)?;
+    let state = tenant.app_state();
     let shutdown_state = state.clone();
-    let post_shutdown_catalog = state.catalog.clone();
     let app = build_router(state, enforce_local_host);
 
     let listener = tokio::net::TcpListener::bind(cli.bind).await?;
@@ -647,15 +546,15 @@ async fn main() -> Result<()> {
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-        .with_graceful_shutdown(async move {
-            shutdown_signal().await;
-            shutdown_state.admission.begin_drain();
-            shutdown_state
-                .control_registry
-                .broadcast_lifecycle(shutdown_state.admission.host_lifecycle_frame())
-                .await;
-        })
-        .await?;
-    post_shutdown_catalog.shutdown();
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        shutdown_state.admission.begin_drain();
+        shutdown_state
+            .control_registry
+            .broadcast_lifecycle(shutdown_state.admission.host_lifecycle_frame())
+            .await;
+    })
+    .await?;
+    tenant.shutdown();
     Ok(())
 }

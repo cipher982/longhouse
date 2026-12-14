@@ -411,6 +411,7 @@ pub fn is_trusted_health_request_with(
     false
 }
 
+#[allow(dead_code)]
 pub fn is_trusted_health_request(headers: &HeaderMap, peer_addr: Option<SocketAddr>) -> bool {
     let secret = std::env::var("INTERNAL_API_SECRET").ok();
     let public_origin = ["PUBLIC_SITE_URL", "APP_PUBLIC_URL", "PUBLIC_API_URL"]
@@ -674,7 +675,12 @@ pub async fn health_handler(
     let peer_addr = extensions
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(addr)| *addr);
-    let trusted = is_trusted_health_request(&headers, peer_addr);
+    let trusted = is_trusted_health_request_with(
+        &headers,
+        peer_addr,
+        state.internal_api_secret.as_deref(),
+        state.public_origin_configured,
+    );
     let ping_res = tokio::time::timeout(
         CATALOG_HEALTH_TIMEOUT,
         state.catalog.call("ping.v2", json!({})),
@@ -688,9 +694,8 @@ pub async fn health_handler(
     };
 
     let connected_machines = state.control_registry.connected_count().await;
-    let build = load_build_info();
-    let dist_dir = resolve_frontend_dist_dir();
-    let assets = scan_frontend_assets(dist_dir.as_deref());
+    let build = &state.host.build_info;
+    let assets = scan_frontend_assets(state.host.frontend_dist_dir.as_deref());
 
     let (code, body) = match ping_res {
         Ok(Ok(ref val)) => evaluate_health_response(
@@ -779,7 +784,7 @@ pub async fn health_served_handler(State(state): State<AppState>) -> Response {
                     "include_automation": false,
                     "include_hidden": false,
                     "device_id": Value::Null,
-                    "days_back": crate::default_list_days_back(),
+                    "days_back": state.default_list_days_back,
                     "limit": 20,
                     "offset": 0,
                     "owner_id": owner_id,
@@ -860,7 +865,12 @@ pub async fn health_db_handler(
     let peer_addr = extensions
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(addr)| *addr);
-    let trusted = is_trusted_health_request(&headers, peer_addr);
+    let trusted = is_trusted_health_request_with(
+        &headers,
+        peer_addr,
+        state.internal_api_secret.as_deref(),
+        state.public_origin_configured,
+    );
     let ping = tokio::time::timeout(
         CATALOG_HEALTH_TIMEOUT,
         state.catalog.call("ping.v2", json!({})),

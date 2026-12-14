@@ -1170,6 +1170,27 @@
       ]
     },
     {
+      "path": "runtime-host/crates/longhouse-runtime/src/routes_workspace.rs",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
+      ]
+    },
+    {
+      "path": "runtime-host/crates/longhouse-runtime/src/transcript_render.rs",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor"
+      ]
+    },
+    {
       "path": "runtime-host/crates/longhouse-search-core/src/ranking.rs",
       "providers": [
         "claude",

@@ -386,12 +386,8 @@ pub async fn proxy_fallback(State(state): State<AppState>, req: Request) -> Resp
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_auth::{DeviceTokenCache, TokenRateLimiter};
     use crate::auth::AuthConfig;
-    use crate::catalog_backend::CatalogBackend;
-    use crate::control_channel::{ControlRegistry, RuntimeAdmission, SseStreamLimiter};
-    use crate::search_backend::SearchBackend;
-    use crate::{build_router, RuntimeMetrics};
+    use crate::build_router;
     use axum::extract::ws::WebSocketUpgrade;
     use axum::routing::{get, options, post};
     use axum::Router;
@@ -409,30 +405,40 @@ mod tests {
     }
 
     fn test_strangler_state(upstream_url: String) -> AppState {
-        AppState {
-            catalog: CatalogBackend::connect_uds(Path::new("/tmp/nonexistent-lh-test.sock"), None),
-            search: SearchBackend::Disabled,
-            upstream: Some(upstream_url),
-            auth: AuthConfig {
-                auth_disabled: true,
-                jwt_secret: Some("test-secret-0123456789".to_string()),
-                default_owner_id: 1,
-                control_plane_auth: false,
+        let host = Arc::new(
+            crate::context::HostContext::new(crate::context::HostContextConfig {
+                build_info: crate::routes_health::load_build_info().clone(),
+                frontend_dist_dir: None,
+                static_dir: None,
+            })
+            .unwrap(),
+        );
+        crate::context::TenantContext::open(
+            host,
+            crate::context::TenantConfig {
+                tenant_id: "proxy-test".to_string(),
+                catalog: crate::context::CatalogConfig::Uds {
+                    catalog_socket: Path::new("/tmp/nonexistent-lh-test.sock").to_path_buf(),
+                    reader_socket: None,
+                },
+                search: crate::context::SearchConfig::Disabled,
+                objects_root: Path::new("/tmp/nonexistent-lh-objects").to_path_buf(),
+                data_dir: Path::new("/tmp/nonexistent-lh-data").to_path_buf(),
+                upstream: Some(upstream_url),
+                auth: AuthConfig {
+                    auth_disabled: true,
+                    jwt_secret: Some("test-secret-0123456789".to_string()),
+                    default_owner_id: 1,
+                    control_plane_auth: false,
+                },
+                agents_rate_limit_max_requests: 600,
+                default_list_days_back: 14,
+                internal_api_secret: None,
+                public_origin_configured: false,
             },
-            device_token_cache: DeviceTokenCache::default(),
-            rate_limiter: TokenRateLimiter::default(),
-            admission: Arc::new(RuntimeAdmission::new()),
-            control_registry: Arc::new(ControlRegistry::default()),
-            sse_limiter: Arc::new(SseStreamLimiter::default()),
-            http: reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(5))
-                .redirect(reqwest::redirect::Policy::none())
-                .no_proxy()
-                .build()
-                .unwrap(),
-            health_caches: Arc::new(crate::routes_health::HealthCaches::default()),
-            metrics: Arc::new(RuntimeMetrics::default()),
-        }
+        )
+        .unwrap()
+        .app_state()
     }
 
     #[tokio::test]

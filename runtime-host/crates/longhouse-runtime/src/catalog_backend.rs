@@ -25,7 +25,7 @@ use serde_json::Value;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[derive(Debug, Clone)]
@@ -46,25 +46,76 @@ impl fmt::Display for CatalogBackendError {
 
 impl std::error::Error for CatalogBackendError {}
 
+pub struct InProcessCatalogHandle {
+    ctx: Arc<WriterContext>,
+    maintenance_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    _lock: CatalogFileLock,
+    req_seq: AtomicU64,
+    default_timeout: Duration,
+}
+
+impl InProcessCatalogHandle {
+    fn shutdown(&self) {
+        if let Ok(mut guard) = self.maintenance_task.lock() {
+            if let Some(handle) = guard.take() {
+                handle.abort();
+            }
+        }
+        self.ctx.writer.shutdown();
+    }
+}
+
+impl Drop for InProcessCatalogHandle {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
 #[derive(Clone)]
 pub enum CatalogBackend {
-    InProcess {
-        ctx: Arc<WriterContext>,
-        _lock: Arc<CatalogFileLock>,
-        req_seq: Arc<AtomicU64>,
-        default_timeout: Duration,
-    },
+    InProcess(Arc<InProcessCatalogHandle>),
     Uds {
         client: CatalogClient,
     },
 }
 
 impl CatalogBackend {
-    /// Open `longhouse-catalogd` directly in-process against `database_path` (0 UDS hops).
+    /// Open `longhouse-catalogd` directly in-process against `database_path` (0 UDS hops),
+    /// reading writer depth & e2e reset defaults from process env.
     pub fn open_inprocess(
         database_path: PathBuf,
         runtime_boot_id: Option<String>,
         embedding_projector_id: Option<String>,
+    ) -> Result<Self> {
+        let max_depth = std::env::var("CATALOGD_WRITER_MAX_DEPTH")
+            .ok()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .unwrap_or(CATALOG_WRITER_MAX_DEPTH_DEFAULT)
+            .max(1);
+        let derived_max_depth = std::env::var("CATALOGD_WRITER_DERIVED_MAX_DEPTH")
+            .ok()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .unwrap_or(CATALOG_WRITER_DERIVED_MAX_DEPTH_DEFAULT)
+            .max(1);
+        Self::open_inprocess_with_config(
+            database_path,
+            runtime_boot_id,
+            embedding_projector_id,
+            max_depth,
+            derived_max_depth,
+            env_e2e_reset_enabled(),
+        )
+    }
+
+    /// Open `longhouse-catalogd` directly in-process from explicit typed configuration
+    /// (zero environment reads, cleanly droppable and re-openable in the same process).
+    pub fn open_inprocess_with_config(
+        database_path: PathBuf,
+        runtime_boot_id: Option<String>,
+        embedding_projector_id: Option<String>,
+        writer_max_depth: usize,
+        writer_derived_max_depth: usize,
+        e2e_reset_enabled: bool,
     ) -> Result<Self> {
         let lock = CatalogFileLock::acquire(&database_path)
             .map_err(|e| anyhow!("acquire catalog flock {}: {e}", database_path.display()))?;
@@ -88,45 +139,46 @@ impl CatalogBackend {
         let emb_id = embedding_projector_id.unwrap_or_else(|| EMBEDDING_PROJECTOR_ID.to_string());
         let write_store = CatalogWriteStore::open(&database_path, Some(emb_id.clone()))
             .map_err(|e| anyhow!("open catalog write store: {e:?}"))?;
-        let max_depth = std::env::var("CATALOGD_WRITER_MAX_DEPTH")
-            .ok()
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .unwrap_or(CATALOG_WRITER_MAX_DEPTH_DEFAULT)
-            .max(1);
-        let derived_max_depth = std::env::var("CATALOGD_WRITER_DERIVED_MAX_DEPTH")
-            .ok()
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .unwrap_or(CATALOG_WRITER_DERIVED_MAX_DEPTH_DEFAULT)
-            .max(1);
-        let writer =
-            WriterExecutor::spawn(write_store, Some(max_depth), Some(derived_max_depth), 250.0);
+        let writer = WriterExecutor::spawn(
+            write_store,
+            Some(writer_max_depth.max(1)),
+            Some(writer_derived_max_depth.max(1)),
+            250.0,
+        );
         let ctx = Arc::new(WriterContext {
             read_store,
             writer,
             events: longhouse_catalogd::events::CatalogEventBus::default(),
             runtime_boot_id,
             embedding_projector_id: emb_id,
-            e2e_reset_enabled: env_e2e_reset_enabled(),
+            e2e_reset_enabled,
         });
 
-        // Spawn shared periodic WAL checkpoint/reclaim + catalog maintenance loop.
-        longhouse_catalogd::writer_runtime::spawn_catalog_maintenance_loop(
-            Arc::clone(&ctx),
-            database_path.clone(),
-            30.0,
-        );
+        // Spawn periodic WAL checkpoint/reclaim + catalog maintenance loop owned by this handle.
+        let maintenance_task = if tokio::runtime::Handle::try_current().is_ok() {
+            Some(
+                longhouse_catalogd::writer_runtime::spawn_catalog_maintenance_loop(
+                    Arc::clone(&ctx),
+                    database_path.clone(),
+                    30.0,
+                ),
+            )
+        } else {
+            None
+        };
 
         tracing::info!(
             database = %database_path.display(),
             catalog_id = %initial_meta.catalog_id,
             "longhouse-runtime opened in-process catalogd (0 UDS hops)"
         );
-        Ok(Self::InProcess {
+        Ok(Self::InProcess(Arc::new(InProcessCatalogHandle {
             ctx,
-            _lock: Arc::new(lock),
-            req_seq: Arc::new(AtomicU64::new(1)),
+            maintenance_task: Mutex::new(maintenance_task),
+            _lock: lock,
+            req_seq: AtomicU64::new(1),
             default_timeout: Duration::from_secs(5),
-        })
+        })))
     }
 
     /// Connect to an external `catalogd` / `reader` over LHR2 Unix domain sockets.
@@ -138,7 +190,7 @@ impl CatalogBackend {
 
     pub fn mode_label(&self) -> &'static str {
         match self {
-            Self::InProcess { .. } => "inprocess",
+            Self::InProcess(_) => "inprocess",
             Self::Uds { .. } => "uds",
         }
     }
@@ -147,28 +199,23 @@ impl CatalogBackend {
     #[allow(dead_code)]
     pub fn subscribe_events(&self) -> Option<longhouse_catalogd::events::CatalogEventStream> {
         match self {
-            Self::InProcess { ctx, .. } => Some(ctx.events.subscribe()),
+            Self::InProcess(handle) => Some(handle.ctx.events.subscribe()),
             Self::Uds { .. } => None,
         }
     }
 
     pub fn shutdown(&self) {
-        if let Self::InProcess { ctx, .. } = self {
-            ctx.writer.shutdown();
+        if let Self::InProcess(handle) = self {
+            handle.shutdown();
         }
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, CatalogBackendError> {
         match self {
-            Self::InProcess {
-                ctx,
-                req_seq,
-                default_timeout,
-                ..
-            } => {
-                let seq = req_seq.fetch_add(1, Ordering::Relaxed);
-                let deadline: u128 =
-                    u128::from(monotonic_ns_now()).saturating_add(default_timeout.as_nanos());
+            Self::InProcess(handle) => {
+                let seq = handle.req_seq.fetch_add(1, Ordering::Relaxed);
+                let deadline: u128 = u128::from(monotonic_ns_now())
+                    .saturating_add(handle.default_timeout.as_nanos());
                 let req = CatalogRpcRequest {
                     v: PROTOCOL_VERSION,
                     id: format!("inproc-{seq}"),
@@ -177,7 +224,8 @@ impl CatalogBackend {
                     params,
                     request_id: None,
                 };
-                let resp = dispatch_writer_request(Arc::clone(ctx), req, Some(deadline)).await;
+                let resp =
+                    dispatch_writer_request(Arc::clone(&handle.ctx), req, Some(deadline)).await;
                 if let Some(err) = resp.error {
                     return Err(CatalogBackendError {
                         code: err.code,
