@@ -107,6 +107,16 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
         .await
     {
         Ok(val) => {
+            if let Some(next_turns) = val.get("console_next_turns").and_then(Value::as_array) {
+                if !next_turns.is_empty() {
+                    crate::control_dispatch::trigger_console_next_turns(
+                        &state,
+                        principal.owner_id,
+                        next_turns,
+                    )
+                    .await;
+                }
+            }
             let (Some(accepted), Some(duplicates), Some(updated_keys), Some(ignored)) = (
                 val.get("accepted"),
                 val.get("duplicates"),
@@ -172,7 +182,7 @@ pub async fn session_subagents_handler(
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let owner_id = principal.owner_id;
-    if longhouse_catalog_core::validation::is_canonical_uuid(&session_id) == false {
+    if !longhouse_catalog_core::validation::is_canonical_uuid(&session_id) {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({"detail": "session_id must be a valid UUID"})),

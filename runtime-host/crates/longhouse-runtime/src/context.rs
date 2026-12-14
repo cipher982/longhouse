@@ -29,11 +29,14 @@ use crate::agent_auth::{DeviceTokenCache, TokenRateLimiter};
 use crate::auth::AuthConfig;
 use crate::catalog_backend::CatalogBackend;
 use crate::control_channel::{ControlRegistry, RuntimeAdmission, SseStreamLimiter};
+use crate::control_dispatch::ConsoleTurnDispatcher;
 use crate::cp_jwks::{resolve_data_dir, GoogleJwksVerifier};
 use crate::normalizer_pool::{NormalizerPool, NormalizerPoolConfig};
 use crate::routes_auth::AuthRuntimeState;
 use crate::routes_health::{load_build_info, resolve_frontend_dist_dir, BuildInfo, HealthCaches};
 use crate::routes_ingest::IngestRuntimeState;
+use crate::routes_session_chat::SessionChatRuntimeState;
+use crate::routes_streams::ClientWsHub;
 use crate::search_backend::SearchBackend;
 use crate::{AppState, RuntimeMetrics};
 
@@ -452,6 +455,9 @@ impl TenantContext {
             ),
             admission,
             control_registry: Arc::new(ControlRegistry::default()),
+            console_dispatcher: Arc::new(ConsoleTurnDispatcher::new()),
+            session_chat: Arc::new(SessionChatRuntimeState::default()),
+            client_ws_hub: Arc::new(ClientWsHub::from_env()),
             sse_limiter: Arc::new(SseStreamLimiter::default()),
             http,
             health_caches: Arc::new(HealthCaches::default()),

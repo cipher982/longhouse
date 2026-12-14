@@ -404,7 +404,7 @@ mod tests {
         addr
     }
 
-    fn test_strangler_state(upstream_url: String) -> AppState {
+    fn test_strangler_tenant(upstream_url: String) -> crate::context::TenantContext {
         let host = Arc::new(
             crate::context::HostContext::new(crate::context::HostContextConfig {
                 build_info: crate::routes_health::load_build_info().clone(),
@@ -439,7 +439,6 @@ mod tests {
             },
         )
         .unwrap()
-        .app_state()
     }
 
     #[tokio::test]
@@ -464,7 +463,8 @@ mod tests {
             }),
         );
         let up_addr = spawn_router(upstream).await;
-        let front_state = test_strangler_state(format!("http://{up_addr}"));
+        let _tenant = test_strangler_tenant(format!("http://{up_addr}"));
+        let front_state = _tenant.app_state();
         let admission = front_state.admission.clone();
         let router = build_router(front_state, false);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -547,7 +547,8 @@ mod tests {
             )
             .layer(axum::extract::DefaultBodyLimit::disable());
         let up_addr = spawn_router(upstream).await;
-        let front_state = test_strangler_state(format!("http://{up_addr}"));
+        let _tenant = test_strangler_tenant(format!("http://{up_addr}"));
+        let front_state = _tenant.app_state();
         let front_addr = spawn_router(build_router(front_state, false)).await;
 
         let client = reqwest::Client::builder()
@@ -679,7 +680,8 @@ mod tests {
             }),
         );
         let up_addr = spawn_router(upstream).await;
-        let front_state = test_strangler_state(format!("http://{up_addr}"));
+        let _tenant = test_strangler_tenant(format!("http://{up_addr}"));
+        let front_state = _tenant.app_state();
         let front_addr = spawn_router(build_router(front_state, false)).await;
 
         // 1. Rejected WS upgrade returns exact 401 from upstream
@@ -749,7 +751,8 @@ mod tests {
                 get(echo_cookie("turn-index")),
             );
         let up_addr = spawn_router(upstream).await;
-        let mut front_state = test_strangler_state(format!("http://{up_addr}"));
+        let _tenant = test_strangler_tenant(format!("http://{up_addr}"));
+        let mut front_state = _tenant.app_state();
         front_state.auth.auth_disabled = false;
         front_state.auth.control_plane_auth = true;
         let front_addr = spawn_router(build_router(front_state, false)).await;

@@ -13,6 +13,7 @@ mod auth;
 mod catalog_backend;
 mod context;
 mod control_channel;
+mod control_dispatch;
 mod cp_jwks;
 mod host_guard;
 mod normalizer_pool;
@@ -27,7 +28,9 @@ mod routes_health;
 mod routes_ingest;
 mod routes_read;
 mod routes_search;
+mod routes_session_chat;
 mod routes_storage;
+mod routes_streams;
 mod routes_workspace;
 mod search_backend;
 mod transcript_render;
@@ -117,6 +120,9 @@ pub struct AppState {
     pub rate_limiter: TokenRateLimiter,
     pub admission: Arc<control_channel::RuntimeAdmission>,
     pub control_registry: Arc<control_channel::ControlRegistry>,
+    pub console_dispatcher: Arc<control_dispatch::ConsoleTurnDispatcher>,
+    pub session_chat: Arc<routes_session_chat::SessionChatRuntimeState>,
+    pub client_ws_hub: Arc<routes_streams::ClientWsHub>,
     pub sse_limiter: Arc<control_channel::SseStreamLimiter>,
     pub http: reqwest::Client,
     pub health_caches: Arc<routes_health::HealthCaches>,
@@ -483,6 +489,9 @@ fn build_router(state: AppState, enforce_local_host: bool) -> Router {
             .merge(routes_auth::router())
             .merge(routes_devices::router())
             .merge(routes_ingest::router())
+            .merge(control_dispatch::router())
+            .merge(routes_session_chat::router())
+            .merge(routes_streams::router())
             .merge(routes_workspace::router())
             .merge(routes_frontend::frontend_routes())
             .fallback(routes_frontend::spa_fallback_handler);
@@ -542,6 +551,11 @@ async fn main() -> Result<()> {
     )?;
     let tenant = context::TenantContext::open(host, tenant_cfg)?;
     let state = tenant.app_state();
+    let _console_bg = if state.upstream.is_none() {
+        Some(control_dispatch::spawn_background_loops(state.clone()))
+    } else {
+        None
+    };
     let shutdown_state = state.clone();
     let app = build_router(state, enforce_local_host);
 
@@ -553,11 +567,13 @@ async fn main() -> Result<()> {
     )
     .with_graceful_shutdown(async move {
         shutdown_signal().await;
+        shutdown_state.lifecycle.cancel.cancel();
         shutdown_state.admission.begin_drain();
         shutdown_state
             .control_registry
             .broadcast_lifecycle(shutdown_state.admission.host_lifecycle_frame())
             .await;
+        shutdown_state.client_ws_hub.close_all(1012, "host.lifecycle");
     })
     .await?;
     tenant.shutdown();

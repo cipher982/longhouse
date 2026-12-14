@@ -1188,6 +1188,18 @@
       ]
     },
     {
+      "path": "runtime-host/crates/longhouse-runtime/src/control_dispatch.rs",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
+      ]
+    },
+    {
       "path": "runtime-host/crates/longhouse-runtime/src/object_store.rs",
       "providers": [
         "claude",
@@ -1200,6 +1212,25 @@
         "antigravity",
         "claude",
         "cursor"
+      ]
+    },
+    {
+      "path": "runtime-host/crates/longhouse-runtime/src/routes_session_chat.rs",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
+      ]
+    },
+    {
+      "path": "runtime-host/crates/longhouse-runtime/src/routes_streams.rs",
+      "providers": [
+        "claude",
+        "codex"
       ]
     },
     {

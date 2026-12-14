@@ -22,7 +22,7 @@ use chrono::Utc;
 use futures_util::stream::Stream;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, oneshot, watch, RwLock};
+use tokio::sync::{broadcast, mpsc, oneshot, watch, RwLock};
 use uuid::Uuid;
 
 use longhouse_core::state_projector::project_catalog_session_facts;
@@ -32,6 +32,8 @@ use crate::{proxy_fallback, AppState};
 
 const CONTROL_HELLO_TIMEOUT_SECS: u64 = 10;
 const CONTROL_HEARTBEAT_TIMEOUT_SECS: u64 = 35;
+const CONTROL_WS_SEND_TIMEOUT_SECS: u64 = 5;
+const CONTROL_OUTBOUND_QUEUE_CAP: usize = 256;
 const CLOSE_DEVICE_TAKEN: u16 = 4409;
 const CLOSE_UNAUTHORIZED: u16 = 4401;
 const CLOSE_SERVICE_RESTART: u16 = 1012;
@@ -86,7 +88,7 @@ impl RuntimeAdmission {
 
     pub fn begin_drain(&self) {
         self.open.store(false, Ordering::Release);
-        let _ = self.drain_tx.send(true);
+        self.drain_tx.send_replace(true);
     }
 
     /// Matches Python `RuntimeAdmission.host_lifecycle()` and Engine `HostLifecycle`.
@@ -116,15 +118,46 @@ pub struct ConnectedMachine {
     pub supports: Vec<String>,
     pub connected_at: String,
     pub connection_id: String,
-    tx: mpsc::UnboundedSender<ControlOutbound>,
+    tx: mpsc::Sender<ControlOutbound>,
 }
 
-#[derive(Debug, Default)]
+type PendingCommandMap =
+    HashMap<(i64, String, String), oneshot::Sender<Result<Value, &'static str>>>;
+
+#[derive(Debug)]
 pub struct ControlRegistry {
     channels: RwLock<HashMap<(i64, String), ConnectedMachine>>,
     /// Owner+device-scoped pending command results: `(owner_id, device_id, command_id)`.
-    pending_commands:
-        RwLock<HashMap<(i64, String, String), oneshot::Sender<Result<Value, &'static str>>>>,
+    /// Protected by `std::sync::Mutex` so cancelled futures remove their entry synchronously on Drop.
+    pending_commands: std::sync::Mutex<PendingCommandMap>,
+    /// Broadcasts `(owner_id, device_id, connected)` on machine connect/disconnect.
+    connect_events: broadcast::Sender<(i64, String, bool)>,
+}
+
+impl Default for ControlRegistry {
+    fn default() -> Self {
+        let (connect_events, _) = broadcast::channel(256);
+        Self {
+            channels: RwLock::new(HashMap::new()),
+            pending_commands: std::sync::Mutex::new(HashMap::new()),
+            connect_events,
+        }
+    }
+}
+
+struct PendingCommandCleanup<'a> {
+    pending: &'a std::sync::Mutex<PendingCommandMap>,
+    key: Option<(i64, String, String)>,
+}
+
+impl Drop for PendingCommandCleanup<'_> {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            if let Ok(mut guard) = self.pending.lock() {
+                guard.remove(&key);
+            }
+        }
+    }
 }
 
 impl ControlRegistry {
@@ -136,14 +169,19 @@ impl ControlRegistry {
         engine_build: Option<String>,
         supports: Vec<String>,
         yield_if_connected: bool,
-    ) -> Option<(String, mpsc::UnboundedReceiver<ControlOutbound>)> {
+    ) -> Option<(String, mpsc::Receiver<ControlOutbound>)> {
         let mut guard = self.channels.write().await;
         let key = (owner_id, device_id.clone());
         if yield_if_connected && guard.contains_key(&key) {
             return None;
         }
         let displaced = guard.remove(&key);
-        let (tx, rx) = mpsc::unbounded_channel();
+        if displaced.is_some() {
+            // Fail pending commands from the previous connection BEFORE exposing the new
+            // connection in `channels` so newly issued commands are never falsely failed.
+            self.fail_pending_for_machine(owner_id, &device_id, "channel_replaced");
+        }
+        let (tx, rx) = mpsc::channel(CONTROL_OUTBOUND_QUEUE_CAP);
         let conn_id = Uuid::new_v4().simple().to_string();
         guard.insert(
             key,
@@ -161,15 +199,17 @@ impl ControlRegistry {
         drop(guard);
 
         if let Some(prev) = displaced {
-            let _ = prev.tx.send(ControlOutbound::Displaced);
-            self.fail_pending_for_machine(owner_id, &device_id, "channel_replaced")
-                .await;
+            let _ = prev.tx.try_send(ControlOutbound::Displaced);
         }
+        let _ = self.connect_events.send((owner_id, device_id, true));
         Some((conn_id, rx))
     }
 
-    async fn fail_pending_for_machine(&self, owner_id: i64, device_id: &str, reason: &'static str) {
-        let mut pending = self.pending_commands.write().await;
+    fn fail_pending_for_machine(&self, owner_id: i64, device_id: &str, reason: &'static str) {
+        let mut pending = self
+            .pending_commands
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let keys: Vec<(i64, String, String)> = pending
             .keys()
             .filter(|(o, d, _)| *o == owner_id && d == device_id)
@@ -197,20 +237,44 @@ impl ControlRegistry {
         };
         drop(guard);
         if removed {
-            self.fail_pending_for_machine(owner_id, device_id, "machine_disconnected")
-                .await;
+            self.fail_pending_for_machine(owner_id, device_id, "machine_disconnected");
+            let _ = self
+                .connect_events
+                .send((owner_id, device_id.to_string(), false));
         }
     }
 
     pub async fn broadcast_lifecycle(&self, frame: Value) {
         let guard = self.channels.read().await;
         for machine in guard.values() {
-            let _ = machine.tx.send(ControlOutbound::Text(frame.clone()));
+            let _ = machine.tx.try_send(ControlOutbound::Text(frame.clone()));
         }
     }
 
     pub async fn connected_count(&self) -> usize {
         self.channels.read().await.len()
+    }
+
+    pub async fn list_for_owner(&self, owner_id: i64) -> Vec<ConnectedMachine> {
+        self.channels
+            .read()
+            .await
+            .values()
+            .filter(|m| m.owner_id == owner_id)
+            .cloned()
+            .collect()
+    }
+
+    pub async fn get_machine(&self, owner_id: i64, device_id: &str) -> Option<ConnectedMachine> {
+        self.channels
+            .read()
+            .await
+            .get(&(owner_id, device_id.to_string()))
+            .cloned()
+    }
+
+    pub fn subscribe_connect_events(&self) -> broadcast::Receiver<(i64, String, bool)> {
+        self.connect_events.subscribe()
     }
 
     pub async fn resolve_command_result(
@@ -221,16 +285,34 @@ impl ControlRegistry {
         payload: Value,
     ) {
         let key = (owner_id, device_id.to_string(), command_id.to_string());
-        if let Some(tx) = self.pending_commands.write().await.remove(&key) {
+        let tx = self
+            .pending_commands
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+        if let Some(tx) = tx {
             let _ = tx.send(Ok(payload));
         }
     }
 
-    #[allow(dead_code)]
     pub async fn send_command(
         &self,
         owner_id: i64,
         device_id: &str,
+        command_type: &str,
+        payload: Value,
+        timeout: Duration,
+    ) -> Result<Value, &'static str> {
+        let command_id = Uuid::new_v4().simple().to_string();
+        self.send_command_with_id(owner_id, device_id, command_id, command_type, payload, timeout)
+            .await
+    }
+
+    pub async fn send_command_with_id(
+        &self,
+        owner_id: i64,
+        device_id: &str,
+        command_id: String,
         command_type: &str,
         payload: Value,
         timeout: Duration,
@@ -243,31 +325,42 @@ impl ControlRegistry {
         }
         .ok_or("machine_offline")?;
 
-        let command_id = Uuid::new_v4().simple().to_string();
         let key = (owner_id, device_id.to_string(), command_id.clone());
         let (resp_tx, resp_rx) = oneshot::channel();
-        self.pending_commands
-            .write()
-            .await
-            .insert(key.clone(), resp_tx);
-        let msg = json!({
+        {
+            let mut pending = self
+                .pending_commands
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            pending.insert(key.clone(), resp_tx);
+        }
+        let mut _cleanup = PendingCommandCleanup {
+            pending: &self.pending_commands,
+            key: Some(key),
+        };
+        let mut msg = json!({
             "type": "command",
             "command_id": command_id,
             "command_type": command_type,
             "payload": payload,
         });
-        if tx.send(ControlOutbound::Text(msg)).is_err() {
-            self.pending_commands.write().await.remove(&key);
+        if let Some(sid) = msg.pointer("/payload/session_id").cloned() {
+            msg["session_id"] = sid;
+        }
+        if tx.try_send(ControlOutbound::Text(msg)).is_err() {
             return Err("machine_disconnected");
         }
         match tokio::time::timeout(timeout, resp_rx).await {
-            Ok(Ok(Ok(val))) => Ok(val),
-            Ok(Ok(Err(reason))) => Err(reason),
-            Ok(Err(_)) => Err("command_cancelled"),
-            Err(_) => {
-                self.pending_commands.write().await.remove(&key);
-                Err("command_timeout")
+            Ok(Ok(Ok(val))) => {
+                _cleanup.key = None;
+                Ok(val)
             }
+            Ok(Ok(Err(reason))) => {
+                _cleanup.key = None;
+                Err(reason)
+            }
+            Ok(Err(_)) => Err("command_cancelled"),
+            Err(_) => Err("command_timeout"),
         }
     }
 }
@@ -437,25 +530,55 @@ async fn handle_control_socket(
     }
 
     let mut drain_rx = state.admission.subscribe_drain();
+    let cancel = state.lifecycle.cancel.clone();
     let heartbeat_timeout = Duration::from_secs(CONTROL_HEARTBEAT_TIMEOUT_SECS);
+    let send_timeout = Duration::from_secs(CONTROL_WS_SEND_TIMEOUT_SECS);
     loop {
         tokio::select! {
+            _ = cancel.cancelled() => {
+                let _ = tokio::time::timeout(
+                    send_timeout,
+                    socket.send(Message::Text(state.admission.host_lifecycle_frame().to_string().into())),
+                )
+                .await;
+                let _ = tokio::time::timeout(
+                    send_timeout,
+                    close_ws(&mut socket, CLOSE_SERVICE_RESTART, "host.lifecycle"),
+                )
+                .await;
+                break;
+            }
             _ = drain_rx.changed() => {
                 if *drain_rx.borrow() {
-                    let _ = socket.send(Message::Text(state.admission.host_lifecycle_frame().to_string().into())).await;
-                    close_ws(&mut socket, CLOSE_SERVICE_RESTART, "host.lifecycle").await;
+                    let _ = tokio::time::timeout(
+                        send_timeout,
+                        socket.send(Message::Text(state.admission.host_lifecycle_frame().to_string().into())),
+                    )
+                    .await;
+                    let _ = tokio::time::timeout(
+                        send_timeout,
+                        close_ws(&mut socket, CLOSE_SERVICE_RESTART, "host.lifecycle"),
+                    )
+                    .await;
                     break;
                 }
             }
             outbound = outbound_rx.recv() => {
                 match outbound {
                     Some(ControlOutbound::Text(frame)) => {
-                        if socket.send(Message::Text(frame.to_string().into())).await.is_err() {
+                        if !matches!(
+                            tokio::time::timeout(send_timeout, socket.send(Message::Text(frame.to_string().into()))).await,
+                            Ok(Ok(()))
+                        ) {
                             break;
                         }
                     }
                     Some(ControlOutbound::Displaced) => {
-                        close_ws(&mut socket, CLOSE_DEVICE_TAKEN, "replaced by newer Machine Agent connection").await;
+                        let _ = tokio::time::timeout(
+                            send_timeout,
+                            close_ws(&mut socket, CLOSE_DEVICE_TAKEN, "replaced by newer Machine Agent connection"),
+                        )
+                        .await;
                         break;
                     }
                     None => break,
@@ -471,7 +594,10 @@ async fn handle_control_socket(
                                         "type": "heartbeat_ack",
                                         "ts": val.get("ts").cloned().unwrap_or_else(|| json!(Utc::now().timestamp_millis())),
                                     });
-                                    if socket.send(Message::Text(ack.to_string().into())).await.is_err() {
+                                    if !matches!(
+                                        tokio::time::timeout(send_timeout, socket.send(Message::Text(ack.to_string().into()))).await,
+                                        Ok(Ok(()))
+                                    ) {
                                         break;
                                     }
                                 }
@@ -480,7 +606,10 @@ async fn handle_control_socket(
                                         "type": "pong",
                                         "ts": val.get("ts").cloned().unwrap_or_else(|| json!(Utc::now().timestamp_millis())),
                                     });
-                                    if socket.send(Message::Text(pong.to_string().into())).await.is_err() {
+                                    if !matches!(
+                                        tokio::time::timeout(send_timeout, socket.send(Message::Text(pong.to_string().into()))).await,
+                                        Ok(Ok(()))
+                                    ) {
                                         break;
                                     }
                                 }
@@ -498,6 +627,24 @@ async fn handle_control_socket(
                                 }
                                 _ => {}
                             }
+                        }
+                    }
+                    Ok(Some(Ok(Message::Binary(bytes)))) => {
+                        if let Some(blk) = crate::control_dispatch::decode_file_block_frame(&bytes) {
+                            use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+                            use base64::Engine;
+                            state
+                                .control_registry
+                                .resolve_command_result(
+                                    owner_id,
+                                    &device_id,
+                                    &blk.command_id,
+                                    json!({
+                                        "size": blk.size,
+                                        "block_b64": BASE64_STANDARD.encode(&blk.data),
+                                    }),
+                                )
+                                .await;
                         }
                     }
                     Ok(Some(Ok(Message::Ping(payload)))) => {
@@ -586,7 +733,7 @@ pub struct SseStreamLimiter {
     counts: std::sync::Mutex<(usize, HashMap<i64, usize>)>,
 }
 
-struct SseStreamGuard {
+pub struct SseStreamGuard {
     limiter: std::sync::Arc<SseStreamLimiter>,
     owner_id: i64,
 }
@@ -606,7 +753,7 @@ impl Drop for SseStreamGuard {
 }
 
 impl SseStreamLimiter {
-    fn try_acquire(self: &std::sync::Arc<Self>, owner_id: i64) -> Option<SseStreamGuard> {
+    pub fn try_acquire(self: &std::sync::Arc<Self>, owner_id: i64) -> Option<SseStreamGuard> {
         let mut guard = self.counts.lock().ok()?;
         let owner_count = guard.1.get(&owner_id).copied().unwrap_or(0);
         if guard.0 >= MAX_SSE_STREAMS_GLOBAL || owner_count >= MAX_SSE_STREAMS_PER_OWNER {

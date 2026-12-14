@@ -1663,6 +1663,17 @@
         "POST"
       ],
       "names": [
+        "usage_beacon"
+      ],
+      "path": "/api/telemetry/usage"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
         "web_vitals_beacon"
       ],
       "path": "/api/telemetry/web-vitals"
