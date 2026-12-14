@@ -389,6 +389,16 @@ def main() -> int:
                 env=environment,
                 check=True,
             )
+        if args.target == "test-e2e-onboarding":
+            # qa-oss.sh builds the runtime-host daemons (make ensure-runtime-host-test-bins) with
+            # cargo offline; a fresh hosted VM has an empty registry, which only wisp's warm
+            # cache hid.
+            subprocess.run(
+                ["cargo", "fetch", "--manifest-path", "runtime-host/Cargo.toml", "--locked"],
+                cwd=ROOT,
+                env=environment,
+                check=True,
+            )
         if args.target in {"simlab-run", "test-e2e-onboarding"}:
             subprocess.run(
                 ["uv", "sync", "--project", "server", "--frozen", "--extra", "dev"],
