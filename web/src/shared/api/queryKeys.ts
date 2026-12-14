@@ -15,6 +15,7 @@
  * and use it from the hook or `queryOptions` that reads it.
  */
 export const QUERY_KEY_ROOTS = [
+  "agent-handoff",
   "agent-session-event-bodies",
   "agent-session-filters",
   "agent-session-projection-infinite",

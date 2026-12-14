@@ -995,6 +995,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/continuation-brief": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview Agent Handoff */
+        get: operations["preview_agent_handoff_sessions__session_id__continuation_brief_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/continuations": {
         parameters: {
             query?: never;
@@ -1006,7 +1023,7 @@ export interface paths {
         put?: never;
         /**
          * Create Session Continuation Endpoint
-         * @description Continue a session on another online machine as a linked child Console session.
+         * @description Continue a session on another agent or machine as a linked child Console session.
          */
         post: operations["create_session_continuation_endpoint_sessions__session_id__continuations_post"];
         delete?: never;
@@ -3658,6 +3675,15 @@ export interface components {
          * @enum {string}
          */
         ActivityRecency: "live" | "recent" | "stale" | "none";
+        /** AgentHandoffPreview */
+        AgentHandoffPreview: {
+            /** Text */
+            text: string;
+            /** Digest */
+            digest: string;
+            /** Estimated Tokens */
+            estimated_tokens: number;
+        };
         /** ArchiveBacklogControlRequest */
         ArchiveBacklogControlRequest: {
             /**
@@ -7227,6 +7253,10 @@ export interface components {
         };
         /** SessionContinuationCreateRequest */
         SessionContinuationCreateRequest: {
+            /** Target Provider */
+            target_provider?: string | null;
+            /** Handoff Digest */
+            handoff_digest?: string | null;
             /** Target Device Id */
             target_device_id: string;
             /** Target Cwd */
@@ -7294,6 +7324,8 @@ export interface components {
             workspaces?: string[];
             /** Provider Available */
             provider_available: boolean;
+            /** Other Providers */
+            other_providers?: string[];
             /** Unavailable Reason */
             unavailable_reason?: string | null;
         };
@@ -12668,6 +12700,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionContinuationTargetsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_agent_handoff_sessions__session_id__continuation_brief_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentHandoffPreview"];
                 };
             };
             /** @description Validation Error */

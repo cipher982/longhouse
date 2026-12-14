@@ -97,6 +97,8 @@ protocol SessionWorkspaceClient: Sendable {
     func sessionResumeIntent(id: String) async throws -> SessionResumeIntent
     func createSessionBranch(id: String, message: String, clientRequestId: String) async throws -> SessionBranch
     func sessionContinuationTargets(id: String) async throws -> SessionContinuationTargetsResponse
+    func previewAgentHandoff(id: String) async throws -> AgentHandoffPreview
+    func continueWithAgent(id: String, handoff: AgentHandoffRequest, clientRequestId: String) async throws -> SessionContinuation
     func createSessionContinuation(
         id: String,
         targetDeviceId: String,
@@ -240,6 +242,14 @@ extension SessionWorkspaceClient {
     }
 
     func createSessionBranch(id: String, message: String, clientRequestId: String) async throws -> SessionBranch {
+        throw LonghouseAPIError.requestFailed
+    }
+
+    func previewAgentHandoff(id: String) async throws -> AgentHandoffPreview {
+        throw LonghouseAPIError.requestFailed
+    }
+
+    func continueWithAgent(id: String, handoff: AgentHandoffRequest, clientRequestId: String) async throws -> SessionContinuation {
         throw LonghouseAPIError.requestFailed
     }
 

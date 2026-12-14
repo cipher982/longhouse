@@ -23,6 +23,7 @@ import { parseUTC } from "@/shared/lib/dateUtils";
 import { Button, EmptyState, Spinner } from "@/shared/ui";
 import { SessionChat, type SessionChatTarget } from "./chat/SessionChat";
 import { RoutePill } from "@/features/launch/ModelPicker";
+import { getProviderLabel } from "@/shared/lib/providers";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 import { SessionContextPane } from "./SessionContextPane";
 import { SessionInfoDrawer } from "./SessionInfoDrawer";
@@ -547,6 +548,7 @@ function SessionDetailWorkspaceRoute({
     provider: branchSourceSession.provider,
     device_id: branchSourceSession.device_id,
     cwd: branchSourceSession.cwd ?? null,
+    worktree: branchSourceSession.worktree ?? displaySession.worktree,
     selected_model: branchSourceSession.selected_model,
     selected_effort: branchSourceSession.selected_effort,
     usage_latest: branchSourceSession.usage_latest,
@@ -721,15 +723,11 @@ function SessionDetailWorkspaceRoute({
   // Served from the live thread edge before a branch has shipped, and from the
   // same edge afterwards, so the relationship is visible for the whole life of
   // the child rather than appearing once its first transcript lands.
-  const isCrossDeviceContinuation =
+  const isContinuation =
     displaySession.continuation_kind === "continuation";
-  const isStitchedContinuation =
-    isCrossDeviceContinuation && threadSessions.length > 1;
-  // Show the parent jump button for explicit branches ("fork"), or for a
-  // continuation only if its parent history wasn't stitched inline.
+  const parentAgent = threadSessions.find((item) => item.id === displaySession.continued_from_session_id)?.provider;
   const branchedFromSessionId =
-    displaySession.continuation_kind === "fork" ||
-    (isCrossDeviceContinuation && !isStitchedContinuation)
+    displaySession.continuation_kind === "fork" || isContinuation
       ? displaySession.continued_from_session_id
       : null;
   const continuedToHeadSessionId =
@@ -1040,13 +1038,13 @@ function SessionDetailWorkspaceRoute({
             data-testid="session-branched-from"
             onClick={() => navigateToSession(branchedFromSessionId)}
             title={
-              isCrossDeviceContinuation
+              isContinuation
                 ? "Open the session this continued from"
                 : "Open the session this branched from"
             }
           >
-            {isCrossDeviceContinuation
-              ? "Continued from an earlier session"
+            {isContinuation
+              ? parentAgent ? `Continued from ${getProviderLabel(parentAgent)}` : "Continued from an earlier session"
               : "Branched from an earlier session"}
           </button>
         ) : null}

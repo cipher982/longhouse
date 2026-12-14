@@ -1466,6 +1466,14 @@ impl CatalogWriteStore {
             }
             let mut parent = parent.unwrap();
 
+            let child_provider = opt_str(data, "target_provider")
+                .unwrap_or(&parent.provider)
+                .to_string();
+            let changing_agent = child_provider != parent.provider;
+            if changing_agent && mechanism != "handoff_brief" {
+                return Ok(json!({"found": true, "unavailable": "native_fork_provider_mismatch"}));
+            }
+
             // Idempotency check
             let existing: Option<(String, String, String, String, String, Option<String>, Option<String>, Option<String>)> = conn
                 .query_row(
@@ -1502,7 +1510,9 @@ impl CatalogWriteStore {
                 let Some(turn) = turn else {
                     return Ok(json!({"found": true, "unavailable": "continuation_turn_missing"}));
                 };
-                let exact = rec_text == message
+                let exact = turn.provider == child_provider
+                    && turn.model == requested_model
+                    && rec_text == message
                     && c_dev.as_deref().unwrap_or("") == target_device_id
                     && c_cwd.as_deref().unwrap_or("") == target_cwd;
                 let mech = if turn.fork_from_session_id.is_some() {
@@ -1738,27 +1748,26 @@ impl CatalogWriteStore {
                 .or_else(|| nonempty(parent.first_user_message_preview.as_deref()));
 
             let mut child_pcfg = Map::new();
-            if let Some(raw_cfg) = parent_thread_cfg.as_deref() {
-                if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw_cfg) {
-                    if let Some(eff @ Value::String(_)) = obj.get("effort") {
-                        child_pcfg.insert("effort".to_string(), eff.clone());
-                    }
-                }
+            let child_effort = if data.contains_key("effort") || changing_agent {
+                opt_str(data, "effort").map(str::to_string)
+            } else {
+                parent_thread_cfg.as_deref()
+                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                    .and_then(|cfg| cfg.get("effort")?.as_str().map(str::to_string))
+            };
+            if let Some(ref effort) = child_effort {
+                child_pcfg.insert("effort".to_string(), json!(effort));
             }
             if let Some(ref m) = requested_model {
                 child_pcfg.insert("model".to_string(), Value::String(m.clone()));
             }
-            let child_effort = child_pcfg
-                .get("effort")
-                .and_then(Value::as_str)
-                .map(str::to_string);
             let child_pcfg_json = canonical_json_compact(&Value::Object(child_pcfg.clone()));
 
             let mut shell = Map::new();
             shell.insert("session_id".to_string(), json!(child_session_id));
             shell.insert("thread_id".to_string(), json!(child_thread_id));
             shell.insert("owner_id".to_string(), json!(owner_id));
-            shell.insert("provider".to_string(), json!(parent.provider));
+            shell.insert("provider".to_string(), json!(child_provider));
             shell.insert("device_id".to_string(), json!(target_device_id));
             shell.insert("cwd".to_string(), json!(target_cwd));
             shell.insert("project".to_string(), json!(parent.project));
@@ -1790,7 +1799,7 @@ impl CatalogWriteStore {
                             "INSERT INTO live_session_thread_aliases \
                              (thread_id, provider, alias_kind, alias_value, first_seen_at, last_seen_at) \
                              VALUES (?1, ?2, 'forked_from_provider_session_id', ?3, ?4, ?4)",
-                            params![child_thread_id, parent.provider, alias_val, now_str],
+                            params![child_thread_id, child_provider, alias_val, now_str],
                         )
                         .map_err(StoreError::from)?;
                     }
@@ -1821,7 +1830,7 @@ impl CatalogWriteStore {
                     owner_id,
                     child_session_id,
                     child_thread_id,
-                    parent.provider,
+                    child_provider,
                     target_device_id,
                     client_request_id,
                     message,
@@ -1843,7 +1852,7 @@ impl CatalogWriteStore {
                     child_thread_id,
                     receipt_id,
                     run_id,
-                    parent.provider,
+                    child_provider,
                     target_device_id,
                     target_cwd,
                     requested_model,
@@ -1863,7 +1872,7 @@ impl CatalogWriteStore {
                 params![
                     run_id,
                     child_thread_id,
-                    parent.provider,
+                    child_provider,
                     target_device_id,
                     target_cwd,
                     now_str,
@@ -1881,7 +1890,7 @@ impl CatalogWriteStore {
                 state: "starting".to_string(),
                 report_id: None,
                 attachments_json: None,
-                provider: parent.provider,
+                provider: child_provider,
                 device_id: Some(target_device_id.to_string()),
                 cwd: Some(target_cwd.to_string()),
                 model: requested_model.clone(),

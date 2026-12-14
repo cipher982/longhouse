@@ -4,6 +4,23 @@ import Testing
 
 struct SessionModelsTests {
     @Test
+    func agentHandoffDecodesOriginChoicesAndPreview() throws {
+        let target = """
+        {"device_id":"desktop","machine_name":"Desktop","online":true,"is_origin":true,
+         "mechanism":"in_place","default_cwd":"/work","workspaces":[],"provider_available":false,
+         "other_providers":["codex","pi"]}
+        """
+        let preview = """
+        {"text":"History","estimated_tokens":120,"digest":"reviewed"}
+        """
+        let origin = try JSONDecoder.snakeCase.decode(SessionContinuationTarget.self, from: Data(target.utf8))
+        #expect(origin.otherProviders == ["codex", "pi"])
+        let brief = try JSONDecoder.snakeCase.decode(AgentHandoffPreview.self, from: Data(preview.utf8))
+        #expect(brief.estimatedTokens == 120)
+        #expect(brief.digest == "reviewed")
+    }
+
+    @Test
     func productionLiveCatalogWorkspaceEventDecodesBeforeDurability() throws {
         let json = """
         {

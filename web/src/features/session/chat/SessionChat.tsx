@@ -27,6 +27,7 @@ import type {
   ManagedLaunchSuggestion,
   TimelineItem,
 } from "@/shared/session/model";
+import { AgentHandoffDialog } from "./AgentHandoffDialog";
 import { sessionModelUnavailable } from "@/shared/session/sessionRuntime";
 import { getProviderLabel } from "@/shared/lib/providers";
 import { useMediaQuery } from "@/shared/hooks/useMediaQuery";
@@ -125,6 +126,7 @@ export type SessionChatTarget = Pick<
   | "project"
   | "provider"
   | "device_id"
+  | "worktree"
   | "selected_model"
   | "selected_effort"
   | "usage_latest"
@@ -808,6 +810,15 @@ export function SessionChat({
   // Offer another model only when the provider said the model was the
   // problem, and never beside a turn that is running: any other failure (a
   // crash, a sign-in, a usage limit) has its own headline and its own fix.
+  const [handoffSession, setHandoffSession] = useState<string | null>(null);
+  const handoffOrigin = continuationTargets.find((target) =>
+    target.is_origin && target.online && target.other_providers?.length,
+  );
+  const openHandoff = handoffOrigin && onContinued && !isRelocatedTarget
+    ? () => setHandoffSession(session.id)
+    : undefined;
+  const providerFailed = session.session_state.presentation.primary?.key === "provider_error" ||
+    ["provider_quota_exceeded", "provider_rate_limited"].includes(session.session_state.run?.end_reason ?? "");
   const offerModelRecovery =
     session.session_state.mode === "console" &&
     hasComposerToolbar &&
@@ -929,6 +940,28 @@ export function SessionChat({
         providerSignInNotice={session.provider_sign_in_notice ?? null}
       />
 
+      {openHandoff && (providerFailed || !targetHonorsModelOverride || showComposerUnavailableState) && (
+        <div className="session-chat-agent-action">
+          <button type="button" className="session-chat-model-recovery__action" data-testid="session-agent-recovery" disabled={isSubmitting} onClick={openHandoff}>
+            Continue with another agent…
+          </button>
+        </div>
+      )}
+      {handoffSession === session.id && handoffOrigin && onContinued && (
+        <AgentHandoffDialog
+          key={session.id}
+          sessionId={session.id}
+          origin={handoffOrigin}
+          cwd={session.worktree?.path || session.cwd || ""}
+          draft={draft}
+          active={isSessionExecuting || isSendLocked}
+          onClose={() => setHandoffSession(null)}
+          onContinued={(id) => {
+            setHandoffSession(null);
+            onContinued(id);
+          }}
+        />
+      )}
       {composerStatusLine}
 
       <form
@@ -1087,6 +1120,7 @@ export function SessionChat({
                   {targetHonorsModelOverride ? (
                     <ModelPicker
                       pickerRef={modelPickerRef}
+                      onChangeAgent={openHandoff}
                       deviceId={selectedContinuationTarget?.device_id ?? session.device_id}
                       provider={session.provider}
                       value={selectedModel}

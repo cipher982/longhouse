@@ -971,7 +971,8 @@
         "claude",
         "codex",
         "cursor",
-        "opencode"
+        "opencode",
+        "pi"
       ]
     },
     {
@@ -1563,7 +1564,8 @@
       "providers": [
         "claude",
         "codex",
-        "omp"
+        "omp",
+        "pi"
       ]
     },
     {
@@ -1592,6 +1594,14 @@
       "providers": [
         "cursor",
         "omp",
+        "pi"
+      ]
+    },
+    {
+      "path": "server/tests_lite/test_agent_continuation.py",
+      "providers": [
+        "claude",
+        "codex",
         "pi"
       ]
     },
@@ -3441,7 +3451,8 @@
         "claude",
         "codex",
         "cursor",
-        "omp"
+        "omp",
+        "pi"
       ]
     },
     {

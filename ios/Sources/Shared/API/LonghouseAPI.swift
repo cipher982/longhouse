@@ -1257,6 +1257,30 @@ struct LonghouseAPI: Sendable {
         model: String?,
         effort: String?
     ) async throws -> SessionContinuation {
+        try await postContinuation(id: id, targetDeviceId: targetDeviceId, targetCwd: targetCwd,
+                                   message: message, clientRequestId: clientRequestId, model: model, effort: effort)
+    }
+
+    func previewAgentHandoff(id: String) async throws -> AgentHandoffPreview {
+        var request = URLRequest(url: baseURL.appendingPathComponent("/api/sessions/\(id)/continuation-brief"))
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await data(for: request)
+        guard response.statusCode == 200 else {
+            throw LonghouseAPIError.from(statusCode: response.statusCode)
+        }
+        return try JSONDecoder.snakeCase.decode(AgentHandoffPreview.self, from: data)
+    }
+
+    func continueWithAgent(id: String, handoff: AgentHandoffRequest, clientRequestId: String) async throws -> SessionContinuation {
+        try await postContinuation(id: id, targetDeviceId: handoff.deviceId, targetCwd: handoff.cwd,
+                                   message: handoff.message, clientRequestId: clientRequestId, model: handoff.model,
+                                   effort: nil, targetProvider: handoff.provider, digest: handoff.digest)
+    }
+
+    private func postContinuation(
+        id: String, targetDeviceId: String, targetCwd: String?, message: String, clientRequestId: String,
+        model: String?, effort: String?, targetProvider: String? = nil, digest: String? = nil
+    ) async throws -> SessionContinuation {
         var request = URLRequest(url: baseURL.appendingPathComponent("/api/sessions/\(id)/continuations"))
         request.httpMethod = "POST"
         request.addValue("application/json", forHTTPHeaderField: "Accept")
@@ -1267,6 +1291,8 @@ struct LonghouseAPI: Sendable {
             "client_request_id": clientRequestId,
             "launch_surface": "ios",
         ]
+        if let targetProvider { body["target_provider"] = targetProvider }
+        if let digest { body["handoff_digest"] = digest }
         if let targetCwd, !targetCwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             body["target_cwd"] = targetCwd
         }

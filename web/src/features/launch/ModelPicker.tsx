@@ -30,6 +30,7 @@ export interface ModelPickerProps {
   value: string;
   onChange: (model: string) => void;
   testId: string;
+  onChangeAgent?: () => void;
   pickerRef?: RefObject<HTMLDetailsElement | null>;
   deviceLabels?: Record<string, string>;
   /**
@@ -70,6 +71,7 @@ export default function ModelPicker({
   onChange,
   testId,
   pickerRef,
+  onChangeAgent,
   deviceLabels,
   allowDefault = true,
   effort = null,
@@ -605,6 +607,14 @@ export default function ModelPicker({
               </div>
             ) : null}
           </div>
+          {onChangeAgent && (
+            <button type="button" className="model-chip__agent" onClick={() => {
+              if (detailsRef.current) detailsRef.current.open = false;
+              onChangeAgent();
+            }}>
+              Continue with another agent…
+            </button>
+          )}
         </div>
       </details>
 

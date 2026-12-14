@@ -178,6 +178,7 @@ struct SessionContinuationTarget: Codable, Hashable, Identifiable, Sendable {
     let defaultCwd: String
     let workspaces: [String]
     let providerAvailable: Bool
+    var otherProviders: [String]? = nil
     let unavailableReason: String?
 
     var id: String { deviceId }
@@ -201,4 +202,19 @@ struct SessionContinuation: Codable, Sendable {
     let targetDeviceId: String
     let targetMachineName: String
     let targetCwd: String
+}
+
+struct AgentHandoffPreview: Decodable, Sendable {
+    let text: String
+    let digest: String
+    let estimatedTokens: Int
+}
+
+struct AgentHandoffRequest: Equatable, Sendable {
+    let deviceId: String
+    let provider: String
+    let model: String?
+    let cwd: String
+    let message: String
+    let digest: String
 }

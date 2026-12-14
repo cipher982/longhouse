@@ -1087,6 +1087,10 @@ export async function installSceneMocks(
         });
         return;
       }
+      if (pathname === `/api/sessions/${fixture.session.id}/continuation-brief`) {
+        await route.fulfill({ json: { text: "[Initial user request]\nFinish the import and verify the results.", estimated_tokens: 320, digest: "fixture" } });
+        return;
+      }
       if (pathname === `/api/sessions/${fixture.session.id}/continuation-targets`) {
         const provider = String(fixture.session.provider || "claude").toLowerCase();
         const originDeviceId = String(fixture.session.device_id || "laptop");
@@ -1107,6 +1111,7 @@ export async function installSceneMocks(
                 machine_name: originMachineName,
                 online: fixture.session.capabilities?.target_machine_online !== false,
                 is_origin: true,
+                other_providers: provider === "codex" ? ["claude", "pi"] : ["codex", "pi"],
                 mechanism: "in_place",
                 default_cwd: fixture.session.cwd || "/Users/example/git/formula-lab",
                 workspaces: [fixture.session.cwd || "/Users/example/git/formula-lab"],

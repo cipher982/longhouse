@@ -1,22 +1,11 @@
-"""Cross-device session continuation (native fork and structured handoff brief).
-
-Keep transcript shipping strictly one-way. Continuing a session on another
-machine always creates a linked child Console session (`branch_kind="continuation"`)
-using one of two explicit mechanisms:
-
-1. ``native_fork`` for providers with proven cross-directory native fork
-   support (`claude`, `codex`): the target Machine Agent stages the parent's
-   verbatim raw transcript and runs the provider CLI's native fork, plus a
-   short relocation note on turn 1.
-2. ``handoff_brief`` for closed-store providers (`antigravity`, `cursor`) and
-   providers without proven cross-device native fork (`pi`, `omp`, `opencode`),
-   or when no raw archive exists yet: starts a fresh session whose first turn
-   carries a bounded structured brief plus a deterministic ledger of files and
-   commands computed from Longhouse's normalized events.
+"""Create linked Console sessions. A change of agent always starts from
+a reviewed brief on the original machine. A change of machine keeps the
+agent and can also use its native fork when the source state is available.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import posixpath
 from collections.abc import Mapping
@@ -24,12 +13,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from datetime import timezone
+from hashlib import sha256
 from typing import Any
 from typing import Literal
 from uuid import UUID
 from uuid import uuid4
 
 from zerg.provider_contract.managed_provider_contracts import contract_for_provider
+from zerg.provider_contract.provider_interaction_semantics import semantic_event_included
 from zerg.services.catalog_read_gateway import CatalogReadError
 from zerg.services.catalog_read_gateway import enrolled_machines
 from zerg.services.catalog_read_gateway import machine_workspaces
@@ -42,6 +33,8 @@ from zerg.services.machines_directory import build_machines_directory
 from zerg.services.machines_directory import note_provider_launched
 from zerg.services.machines_directory import provider_not_ready_detail
 from zerg.services.machines_directory import recent_provider_order
+from zerg.services.transcript_content import redact_secrets
+from zerg.services.transcript_content import strip_noise
 
 logger = logging.getLogger(__name__)
 
@@ -72,9 +65,10 @@ NATIVE_STATE_EXPORT_TIMEOUT_SECS = 60
 ContinuationMechanism = Literal["native_fork", "handoff_brief"]
 TargetMechanism = Literal["in_place", "native_fork", "handoff_brief"]
 
-_BRIEF_CONVERSATION_CHAR_BUDGET = 9_000
-_BRIEF_MAX_FIRST_GOAL_CHARS = 600
-_BRIEF_MAX_TURN_TEXT_CHARS = 1_400
+# Reserve space for instructions, tool descriptions and the new turn. The byte
+# ceiling also leaves room for adapters that pass the first prompt via argv.
+_BRIEF_TOKEN_LIMIT = 32_000
+_BRIEF_BYTE_LIMIT = 90_000
 _BRIEF_MAX_FILES = 25
 _BRIEF_MAX_COMMANDS = 12
 _BRIEF_MAX_COMMAND_CHARS = 120
@@ -129,6 +123,7 @@ class ContinuationTarget:
     default_cwd: str
     workspaces: tuple[str, ...]
     provider_available: bool
+    other_providers: tuple[str, ...] = ()
     unavailable_reason: str | None = None
 
 
@@ -277,13 +272,6 @@ def build_relocation_note(
     return "\n".join(lines)
 
 
-def _truncate_text(text: str, limit: int) -> str:
-    cleaned = text.strip()
-    if len(cleaned) <= limit:
-        return cleaned
-    return cleaned[: max(0, limit - 16)].rstrip() + "\n[...truncated]"
-
-
 def _extract_deterministic_ledger(events: Sequence[Mapping[str, Any]]) -> tuple[list[str], list[str]]:
     """Compute files touched and commands run directly from normalized tool-call facts."""
 
@@ -293,6 +281,9 @@ def _extract_deterministic_ledger(events: Sequence[Mapping[str, Any]]) -> tuple[
     seen_commands: set[str] = set()
 
     for event in events:
+        item = event.get("item") or {}
+        if item.get("visibility") == "withheld" or event.get("branch_kind") == "abandoned":
+            continue
         tool_name = str(event.get("tool_name") or "").strip()
         if not tool_name:
             continue
@@ -315,10 +306,12 @@ def _extract_deterministic_ledger(events: Sequence[Mapping[str, Any]]) -> tuple[
             for key in _COMMAND_INPUT_KEYS:
                 raw_cmd = tool_input.get(key)
                 if isinstance(raw_cmd, str):
-                    cmd = " ".join(raw_cmd.strip().split())
+                    cmd = " ".join(redact_secrets(raw_cmd).strip().split())
                     if cmd:
                         if len(cmd) > _BRIEF_MAX_COMMAND_CHARS:
                             cmd = cmd[: _BRIEF_MAX_COMMAND_CHARS - 3].rstrip() + "..."
+                        if item.get("outcome") in {"failed", "background"}:
+                            cmd = f"[{item['outcome']}] {cmd}"
                         if cmd not in seen_commands:
                             seen_commands.add(cmd)
                             commands.append(cmd)
@@ -335,22 +328,25 @@ def _extract_conversation_turns(events: Sequence[Mapping[str, Any]]) -> list[tup
         role = str(event.get("role") or "").strip().lower()
         if role not in {"user", "assistant"}:
             continue
+        item = event.get("item") or {}
+        if isinstance(item, Mapping) and (
+            item.get("visibility") == "withheld" or item.get("kind") in {"reasoning", "compaction", "turn_end"} or item.get("compaction")
+        ):
+            continue
         if event.get("tool_name") or event.get("tool_call_id"):
             continue
         branch_kind = str(event.get("branch_kind") or "").strip().lower()
         if branch_kind in {"abandoned", "reasoning", "conversation_reset"}:
             continue
         interaction_kind = str(event.get("interaction_kind") or "").strip().lower()
-        if interaction_kind in {"local_control", "local_control_output"}:
+        if interaction_kind in {"local_control", "local_control_output", "conversation_boundary"}:
+            continue
+        if not semantic_event_included(None, role=role, content_text=event.get("content_text"), interaction_kind=interaction_kind or None):
             continue
         text = str(event.get("content_text") or "").strip()
         if not text:
             continue
-        if turns and turns[-1][0] == role:
-            # Collapse adjacent messages from the same role (e.g. assistant commentary + final).
-            turns[-1] = (role, f"{turns[-1][1]}\n\n{text}")
-        else:
-            turns.append((role, text))
+        turns.append((role, text))
     return turns
 
 
@@ -367,6 +363,7 @@ def build_handoff_brief(
     git_branch: str | None = None,
     git_repo: str | None = None,
     summary_title: str | None = None,
+    changing_agent: bool = False,
 ) -> str:
     """Build a compact, structured handoff brief from Longhouse's normalized events."""
 
@@ -376,9 +373,11 @@ def build_handoff_brief(
     target_path = _sanitize_single_line(target_cwd, max_len=300)
     lines = [
         "<longhouse_continuation_context>",
-        f"Structured handoff for continuing a {_sanitize_single_line(provider)} session on a different machine.",
+        f"Continuing a {_sanitize_single_line(provider)} session with another agent."
+        if changing_agent
+        else f"Continuing a {_sanitize_single_line(provider)} session on a different machine.",
         f"- Previous machine: {origin_label} ({origin_path})",
-        f"- Current machine: {target_label} ({target_path})",
+        *([] if changing_agent else [f"- Current machine: {target_label} ({target_path})"]),
     ]
     if summary_title and summary_title.strip():
         lines.append(f"- Session topic: {_sanitize_single_line(summary_title)}")
@@ -387,7 +386,9 @@ def build_handoff_brief(
         lines.append(f"- Previous git context: {', '.join(git_parts)}")
     lines.append(f"- Longhouse parent session ID: {parent_session_id} (use Longhouse recall if you need exact earlier details)")
     lines.append(
-        "- Workspace warning: Uncommitted local files on the previous machine were NOT copied. "
+        "- Inspect the current working directory, git status and diff before editing. Local changes may be shared with the previous agent."
+        if changing_agent
+        else "- Workspace warning: Uncommitted local files on the previous machine were NOT copied. "
         "File paths below are from the previous machine; verify git status and re-read files on this machine before editing."
     )
     lines.append(
@@ -398,7 +399,7 @@ def build_handoff_brief(
     files, commands = _extract_deterministic_ledger(events)
     if files:
         lines.append("")
-        lines.append("Files referenced or modified on the previous machine (computed from tool calls):")
+        lines.append("Files referenced or modified in the previous session (from tool calls):")
         for path in files:
             lines.append(f"- {_sanitize_single_line(path, max_len=300)}")
     if commands:
@@ -407,52 +408,70 @@ def build_handoff_brief(
         for cmd in commands:
             lines.append(f"- `{_sanitize_single_line(cmd, max_len=_BRIEF_MAX_COMMAND_CHARS)}`")
 
+    from zerg.services.session_processing.tokens import count_tokens
+    from zerg.services.session_processing.tokens import truncate
+
     turns = _extract_conversation_turns(events)
-    if turns or (initial_user_request and initial_user_request.strip()):
-        lines.append("")
-        lines.append("Quoted conversation history (verbatim user messages and assistant replies):")
+    users = [i for i, (role, _) in enumerate(turns) if role == "user"]
+    goal = initial_user_request or (turns[users[0]][1] if users else None)
+    if changing_agent and not goal:
+        raise ConsoleTurnUnavailable("history_unavailable", "No user request is available yet. Wait for history to sync and retry.")
 
-        first_block: str | None = None
-        remaining_turns = list(turns)
-        if initial_user_request and initial_user_request.strip():
-            first_text = _truncate_text(_sanitize_brief_text(initial_user_request), _BRIEF_MAX_FIRST_GOAL_CHARS)
-            first_block = f"[Initial user request]\n{first_text}"
-            if remaining_turns and remaining_turns[0][0] == "user" and remaining_turns[0][1].strip() == initial_user_request.strip():
-                remaining_turns = remaining_turns[1:]
-        else:
-            first_user_idx = next((idx for idx, (role, _) in enumerate(turns) if role == "user"), None)
-            if first_user_idx is not None:
-                first_text = _truncate_text(_sanitize_brief_text(turns[first_user_idx][1]), _BRIEF_MAX_FIRST_GOAL_CHARS)
-                first_block = f"[Initial user request]\n{first_text}"
-                remaining_turns = list(turns[first_user_idx + 1 :])
+    # Never let tool traffic or long stretches of commentary displace the
+    # request, its preceding proposal ("yes, do that"), or the last update.
+    lines.append(
+        "Selected history follows. Older turns, tool output and attachments may be omitted. Consult the parent session for details."
+    )
+    header = redact_secrets("\n".join(lines))
+    header = truncate(header, 5000, strategy="head")[0]
+    footer = "</longhouse_continuation_context>"
+    remaining = _BRIEF_TOKEN_LIMIT - count_tokens(header) - 128
+    byte_room = _BRIEF_BYTE_LIMIT - len(header.encode()) - 256
+    blocks: dict[int, str] = {}
 
-        budget = max(800, _BRIEF_CONVERSATION_CHAR_BUDGET - (len(first_block) if first_block else 0))
-        kept_tail: list[str] = []
-        used = 0
-        omitted = 0
-        for role, text in reversed(remaining_turns):
-            label = "User" if role == "user" else "Assistant"
-            safe_text = _sanitize_brief_text(text)
-            formatted = f"[{label}]\n{_truncate_text(safe_text, _BRIEF_MAX_TURN_TEXT_CHARS)}"
-            if used + len(formatted) + 2 > budget:
-                if not kept_tail:
-                    kept_tail.append(_truncate_text(formatted, budget))
-                    used = budget
-                else:
-                    omitted += 1
-                continue
-            kept_tail.append(formatted)
-            used += len(formatted) + 2
-        kept_tail.reverse()
+    def keep(index: int, label: str, raw: str, cap: int) -> None:
+        nonlocal remaining, byte_room
+        if index in blocks or remaining < 64 or byte_room < 256:
+            return
+        safe = _sanitize_brief_text(redact_secrets(strip_noise(raw)))
+        text = truncate(safe, min(remaining - 24, cap), strategy="sandwich")[0]
+        block = f"[{label}]\n{text}"
+        if len(block.encode()) > byte_room:
+            block = block.encode()[: byte_room - 32].decode(errors="ignore") + "\n[...truncated]"
+        blocks[index] = block
+        remaining -= count_tokens(block) + 2
+        byte_room -= len(block.encode()) + 2
 
-        if first_block:
-            lines.append(first_block)
-        if omitted > 0:
-            lines.append(f"[... {omitted} earlier turns omitted; recall parent session {parent_session_id} if needed ...]")
-        lines.extend(kept_tail)
+    if goal:
+        keep(-2, "Initial user request", goal, 3500)
+    first = users[0] if users and turns[users[0]][1] == goal else None
 
-    lines.append("</longhouse_continuation_context>")
-    return "\n".join(lines)
+    def keep_turn(i: int) -> None:
+        if i >= 0 and i != first:
+            role, text = turns[i]
+            keep(i, role.title(), text, 5000)
+
+    if users:
+        keep_turn(users[-1])
+        keep_turn(users[-1] - 1)
+    keep_turn(len(turns) - 1)
+    for event in reversed(events):
+        item = event.get("item")
+        facts = item.get("compaction") if isinstance(item, Mapping) else None
+        if (
+            isinstance(facts, Mapping)
+            and item.get("visibility") != "withheld"
+            and facts.get("kind") == "full"
+            and facts.get("summary") == "text"
+            and event.get("content_text")
+        ):
+            keep(-1, "Earlier compaction summary", str(event["content_text"]), 4000)
+            break
+    for i in reversed(range(len(turns))):
+        keep_turn(i)
+    if len([i for i in blocks if i >= 0]) < len(turns) - int(first is not None):
+        header += "\n[Some turns omitted]"
+    return "\n".join([header, *(blocks[i] for i in sorted(blocks)), footer])
 
 
 async def _session_has_raw_archive(catalog: Any, *, session_id: UUID, owner_id: int) -> bool:
@@ -482,7 +501,7 @@ async def _load_parent_events_for_brief(
 
     from zerg.routers.agents_storage_v2 import read_storage_v2_session_events_page
 
-    chain = [sid for sid in (ancestor_session_ids or (session_id,))]
+    chain = list(ancestor_session_ids or (session_id,))
     if not chain or chain[-1] != session_id:
         chain = [*chain, session_id]
     # Deduplicate preserving order.
@@ -493,56 +512,113 @@ async def _load_parent_events_for_brief(
             seen.add(sid)
             deduped.append(sid)
 
-    collected_segments: list[list[dict[str, Any]]] = []
-    remaining = _BRIEF_EVENTS_FETCH_LIMIT
-    root_truncated = False
-    for idx in range(len(deduped) - 1, -1, -1):
-        if remaining <= 0:
-            root_truncated = True
-            break
-        seg_id = deduped[idx]
-        try:
+    # Limit each storage read, discard raw outputs immediately, and page
+    # backwards past tool-only tails before selecting conversation turns.
+    events: list[dict[str, Any]] = []
+    pages_left = 12
+    for sid in reversed(deduped):
+        cursor = None
+        while pages_left:
             page = await read_storage_v2_session_events_page(
-                session_id=seg_id,
+                session_id=sid,
                 owner_id=str(owner_id),
-                cursor=None,
+                cursor=cursor,
                 anchor="tail",
-                limit=remaining,
-                retain_product_metrics=False,
+                limit=_BRIEF_EVENTS_FETCH_LIMIT,
+                branch_mode="head",
             )
-        except Exception:
-            logger.warning("Failed reading parent events for continuation brief session=%s", seg_id, exc_info=True)
-            continue
-        events = page.get("events")
-        seg_events = [dict(item) for item in events if isinstance(item, Mapping)] if isinstance(events, list) else []
-        if seg_events:
-            collected_segments.append(seg_events)
-            remaining -= len(seg_events)
-        if idx == 0 and page.get("has_more") is True:
-            root_truncated = True
+            pages_left -= 1
+            batch = []
+            for row in page.get("events") or []:
+                if row.get("branch_kind") == "abandoned" or (row.get("item") or {}).get("visibility") == "withheld":
+                    continue
+                event = {
+                    key: row.get(key)
+                    for key in (
+                        "role",
+                        "branch_kind",
+                        "interaction_kind",
+                        "tool_name",
+                        "tool_call_id",
+                        "item",
+                    )
+                }
+                if row.get("tool_name"):
+                    inputs = row.get("tool_input_json")
+                    if isinstance(inputs, Mapping):
+                        event["tool_input_json"] = {
+                            k: v[:1024]
+                            for k, v in inputs.items()
+                            if k in (*_FILE_PATH_INPUT_KEYS, *_COMMAND_INPUT_KEYS) and isinstance(v, str)
+                        }
+                else:
+                    text = str(row.get("content_text") or "")
+                    event["content_text"] = text if len(text) <= 32000 else text[:16000] + "\n[...truncated]\n" + text[-16000:]
+                batch.append(event)
+            events[:0] = batch
+            cursor = page.get("next_cursor")
+            if not cursor:
+                if sid == deduped[0]:
+                    return events, None
+                break
+            if sum(role == "user" for role, _ in _extract_conversation_turns(events)) >= 8:
+                pages_left = 0
+        if not pages_left:
+            break
+    # When even the entire scan is tool traffic, the catalog still has
+    # the latest real request. Mark its preview explicitly, never promote
+    # the opening goal to the current instruction.
+    if not any(role == "user" for role, _ in _extract_conversation_turns(events)):
+        from zerg.services.storage_v2_turn_index import read_session_turn_index
 
-    collected_segments.reverse()
-    tail_events = [ev for seg in collected_segments for ev in seg]
+        index = await read_session_turn_index(session_id=session_id, owner_id=owner_id, limit=1)
+        latest = next(iter(index.get("turns") or []), None)
+        if latest and latest.get("preview"):
+            events.insert(0, {"role": "user", "content_text": "[Latest request preview] " + str(latest["preview"])})
+    head = await read_storage_v2_session_events_page(
+        session_id=deduped[0],
+        owner_id=str(owner_id),
+        cursor=None,
+        anchor="start",
+        limit=32,
+        branch_mode="head",
+    )
+    goal = next((text for role, text in _extract_conversation_turns(head.get("events") or []) if role == "user"), None)
+    return events, goal
 
-    initial_user_request: str | None = None
-    root_id = deduped[0]
-    if root_truncated or (len(deduped) > 1 and not collected_segments):
-        try:
-            head_page = await read_storage_v2_session_events_page(
-                session_id=root_id,
-                owner_id=str(owner_id),
-                cursor=None,
-                anchor="start",
-                limit=10,
-                retain_product_metrics=False,
-            )
-            head_events = head_page.get("events")
-            if isinstance(head_events, list):
-                head_turns = _extract_conversation_turns([item for item in head_events if isinstance(item, Mapping)])
-                initial_user_request = next((text for role, text in head_turns if role == "user"), None)
-        except Exception:
-            logger.debug("Could not read head events for continuation brief root=%s", root_id)
-    return tail_events, initial_user_request
+
+async def agent_handoff(
+    *,
+    parent_session_id: UUID,
+    owner_id: int,
+    provider: str,
+    origin_device_id: str | None,
+    origin_cwd: str | None,
+    git_branch: str | None,
+    git_repo: str | None,
+    ancestor_session_ids: Sequence[UUID] | None,
+) -> str:
+    events, goal = await _load_parent_events_for_brief(
+        session_id=parent_session_id, owner_id=owner_id, ancestor_session_ids=ancestor_session_ids
+    )
+    return await asyncio.to_thread(
+        build_handoff_brief,
+        parent_session_id=parent_session_id,
+        provider=provider,
+        origin_machine=origin_device_id,
+        origin_cwd=origin_cwd,
+        target_machine=origin_device_id or "",
+        target_cwd=origin_cwd or "",
+        git_branch=git_branch,
+        git_repo=git_repo,
+        events=events,
+        initial_user_request=goal,
+        changing_agent=True,
+    )
+
+
+def brief_digest(text: str) -> str:
+    return sha256(text.encode()).hexdigest()
 
 
 def _target_workspaces_for_machine(owner_id: int, device_id: str) -> list[dict[str, Any]]:
@@ -695,6 +771,11 @@ async def list_continuation_targets(
                 default_cwd=default_cwd,
                 workspaces=workspace_paths,
                 provider_available=provider_available,
+                other_providers=tuple(
+                    option.provider
+                    for option in entry.launch.providers
+                    if is_origin and entry.online and option.provider != normalized_provider
+                ),
                 unavailable_reason=unavailable_reason,
             )
         )
@@ -727,6 +808,8 @@ async def create_continuation_with_first_turn(
     parent_last_activity_at: datetime | None = None,
     ancestor_session_ids: Sequence[UUID] | None = None,
     target_device_id: str,
+    target_provider: str | None = None,
+    handoff_digest: str | None = None,
     target_cwd: str | None,
     message: str,
     client_request_id: str,
@@ -747,7 +830,9 @@ async def create_continuation_with_first_turn(
         raise ConsoleTurnUnavailable("catalog_unavailable", "Console turn catalog is unavailable")
 
     control = registry or get_machine_control_channel_registry()
-    normalized_provider = str(provider or "").strip().lower()
+    source_provider = provider.strip().lower()
+    normalized_provider = (target_provider or source_provider).strip().lower()
+    changing_agent = normalized_provider != source_provider
     contract = contract_for_provider(normalized_provider)
     if contract is None or not getattr(contract, "console_adapter", None):
         raise ConsoleTurnUnavailable(
@@ -759,7 +844,16 @@ async def create_continuation_with_first_turn(
     target_device = target_device_id.strip()
     if not target_device:
         raise ConsoleTurnUnavailable("target_device_required", "Choose a target machine")
-    if origin_device_id and target_device == origin_device_id.strip():
+    if changing_agent:
+        if target_device != (origin_device_id or "").strip():
+            raise ConsoleTurnUnavailable("agent_machine_mismatch", "Choose another agent on the original machine.")
+        if not message.strip() or message.lstrip().startswith("/"):
+            raise ConsoleTurnUnavailable("message_required", "Enter a first message without a slash command.")
+        target_cwd = target_cwd or origin_cwd
+        if not target_cwd:
+            raise ConsoleTurnUnavailable("invalid_target_cwd", "Choose a working directory.")
+        has_provider_thread_id = False
+    elif origin_device_id and target_device == origin_device_id.strip():
         raise ConsoleTurnUnavailable("already_on_machine", "This session already runs on that machine")
 
     explicit_cwd = (target_cwd or "").strip()
@@ -790,6 +884,8 @@ async def create_continuation_with_first_turn(
         if existing_lookup.get("idempotency_conflict") is True:
             raise ConsoleTurnConflict("client_request_id was reused with different message or target")
         replay_turn = dict(existing_lookup.get("turn") or {})
+        if replay_turn.get("provider") != normalized_provider or (replay_turn.get("provider_config") or {}).get("model") != model:
+            raise ConsoleTurnConflict("client_request_id was reused with a different agent or model")
         replay_session_id = UUID(str(existing_lookup["session_id"]))
         replay_thread_id = UUID(str(existing_lookup["thread_id"]))
         replay_turn_id = UUID(str(replay_turn["turn_id"]))
@@ -872,6 +968,8 @@ async def create_continuation_with_first_turn(
     if not target_entry.online:
         raise ConsoleTurnUnavailable("target_machine_offline", f"{target_entry.machine_name} is offline")
 
+    if changing_agent and normalized_provider not in {option.provider for option in target_entry.launch.providers}:
+        raise ConsoleTurnUnavailable("adapter_unavailable", "That agent is no longer available on this machine.")
     not_ready = provider_not_ready_detail(control, owner_id=owner_id, device_id=target_device, provider=normalized_provider)
     if not_ready is not None:
         raise ConsoleTurnUnavailable(str(not_ready["code"]), str(not_ready["message"]))
@@ -973,6 +1071,20 @@ async def create_continuation_with_first_turn(
     )
 
     async def _build_prefix(selected: ContinuationMechanism) -> str:
+        if changing_agent:
+            brief = await agent_handoff(
+                parent_session_id=parent_session_id,
+                owner_id=owner_id,
+                provider=source_provider,
+                origin_device_id=origin_device_id,
+                origin_cwd=origin_cwd,
+                git_branch=origin_git_branch,
+                git_repo=origin_git_repo,
+                ancestor_session_ids=ancestor_session_ids,
+            )
+            if brief_digest(brief) != handoff_digest:
+                raise ConsoleTurnUnavailable("history_changed", "The conversation changed. Refresh the handoff before continuing.")
+            return brief
         if selected == "native_fork":
             return build_relocation_note(
                 parent_session_id=parent_session_id,
@@ -988,7 +1100,8 @@ async def create_continuation_with_first_turn(
             owner_id=owner_id,
             ancestor_session_ids=ancestor_session_ids,
         )
-        return build_handoff_brief(
+        return await asyncio.to_thread(
+            build_handoff_brief,
             parent_session_id=parent_session_id,
             origin_machine=resolved_origin_machine_name or origin_device_id,
             origin_cwd=origin_cwd,
@@ -1015,6 +1128,7 @@ async def create_continuation_with_first_turn(
                     "thread_id": str(uuid4()),
                     "owner_id": int(owner_id),
                     "target_device_id": target_device,
+                    "target_provider": normalized_provider,
                     "target_cwd": resolved_cwd,
                     "mechanism": selected,
                     "provider_prompt_prefix": prefix,
@@ -1058,7 +1172,7 @@ async def create_continuation_with_first_turn(
             try:
                 publish_session_runtime_update(
                     session_id=wake_sid,
-                    provider=normalized_provider,
+                    provider=source_provider if wake_sid == str(parent_session_id) else normalized_provider,
                     source="continuation_create",
                     catalog_commit_seq=commit_seq,
                 )

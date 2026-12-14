@@ -413,6 +413,54 @@ describe("SessionChat", () => {
     expect(chip.querySelector(".model-chip__caution-dot")).not.toBeNull();
   });
 
+  it("continues a quota failure with the reviewed history, new model and original worktree", async () => {
+    const user = userEvent.setup();
+    const state = makeSessionStateFacts({ access: "live_control", mode: "console" });
+    state.run = { lifecycle: "ended", end_reason: "provider_quota_exceeded" };
+    const onContinued = vi.fn();
+    const sent: Record<string, unknown>[] = [];
+    requestMock.mockImplementation((path: string, init?: RequestInit) => {
+      if (path.endsWith("/lock")) return Promise.resolve({ locked: false, fork_available: false });
+      if (path.endsWith("/models")) return Promise.resolve({ providers: [
+        { provider: "codex", models: [{ model: "test-model", label: "Test model" }] },
+      ] });
+      if (path.endsWith("/continuation-brief")) return Promise.resolve({ text: "Reviewed proposal", digest: "hash", estimated_tokens: 12 });
+      if (path.endsWith("/continuations")) {
+        sent.push(JSON.parse(String(init?.body)));
+        if (sent.length === 1) return Promise.reject(new Error("Timed out"));
+        return Promise.resolve({ session_id: "child" });
+      }
+      return Promise.reject(new Error("Unexpected request " + path));
+    });
+    renderSessionChat({
+      chatMode: "managed_local", onContinued,
+      session: makeSession({ device_id: "desk", cwd: "/original", selected_model: "old-model", worktree: { path: "/work" }, session_state: state }),
+      continuationTargets: [{
+        device_id: "desk", machine_name: "Desk", online: true, is_origin: true, mechanism: "in_place",
+        default_cwd: "/original", workspaces: [], provider_available: false, other_providers: ["codex", "pi"],
+      }],
+    });
+    const draft = screen.getByRole("textbox", { name: "Next instruction" });
+    await user.type(draft, "Finish the work");
+    await user.click(screen.getByTestId("session-agent-recovery"));
+    expect(await screen.findByLabelText("First message")).toHaveValue("Finish the work");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(draft).toHaveValue("Finish the work");
+    await user.click(screen.getByTestId("session-model-select").querySelector("summary")!);
+    await user.click(screen.getByTestId("session-model-select").querySelector("button.model-chip__agent")!);
+    await user.click(await screen.findByText(/Review handoff/));
+    expect(screen.getByText("Reviewed proposal")).toBeVisible();
+    await user.selectOptions(screen.getByLabelText("Model"), "test-model");
+    const submit = screen.getByRole("button", { name: "Continue in Codex" });
+    await user.click(submit);
+    expect(await screen.findByText("Timed out")).toBeVisible();
+    await user.click(submit);
+    await waitFor(() => expect(onContinued).toHaveBeenCalledWith("child"));
+    expect(sent[0]).toEqual(sent[1]);
+    expect(sent[0]).toMatchObject({ target_provider: "codex", target_device_id: "desk", target_cwd: "/work",
+      message: "Finish the work", handoff_digest: "hash", model: "test-model" });
+  });
+
   it("offers another model only when the provider said the model was unavailable", async () => {
     requestMock.mockImplementation((path: string) => {
       if (String(path).endsWith("/lock")) return Promise.resolve({ locked: false, fork_available: false });

@@ -1,0 +1,59 @@
+.session-chat-agent-action { padding: 4px 0 8px; }
+.model-chip__agent {
+  background: transparent;
+  color: var(--color-brand-primary);
+  border: 0;
+  border-top: 1px solid var(--color-border-primary);
+  padding: 12px;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.model-chip__agent:hover { background: var(--color-signal-attention-soft); }
+.agent-handoff {
+  width: min(480px, 94vw);
+  max-height: 92dvh;
+  margin: auto;
+  padding: clamp(16px, 4vw, 24px);
+  background: var(--color-surface-elevated);
+  color: var(--color-text-primary);
+  border: 1px solid var(--color-border-primary);
+  border-radius: 16px;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.agent-handoff::backdrop { background: rgb(0 0 0 / 65%); }
+.agent-handoff h2 { margin: 0; font-size: 21px; }
+.agent-handoff p { margin: 6px 0 12px; color: var(--color-text-secondary); }
+.agent-handoff strong, .agent-handoff [role=alert] { color: var(--color-signal-attention-text); }
+.agent-handoff fieldset {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 0;
+  margin: 8px 0 0;
+  border: none;
+  min-width: 0;
+}
+.agent-handoff :is(input, textarea, select, button) {
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-surface-well);
+  color: var(--color-text-primary);
+  font: inherit;
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.agent-handoff :is(input, textarea, select) { display: block; width: 100%; margin-top: 4px; font-size: 16px; }
+.agent-handoff textarea { resize: vertical; }
+.agent-handoff summary { color: var(--color-brand-primary); cursor: pointer; }
+.agent-handoff pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.agent-handoff footer { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.agent-handoff button { cursor: pointer; }
+.agent-handoff button:disabled { opacity: .5; cursor: default; }
+.agent-handoff footer button:last-child {
+  background: var(--color-brand-primary);
+  color: var(--color-surface-well);
+  font-weight: 600;
+}

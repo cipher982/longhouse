@@ -355,6 +355,29 @@
         "title": "ActivityRecency",
         "type": "string"
       },
+      "AgentHandoffPreview": {
+        "properties": {
+          "digest": {
+            "title": "Digest",
+            "type": "string"
+          },
+          "estimated_tokens": {
+            "title": "Estimated Tokens",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "digest",
+          "estimated_tokens"
+        ],
+        "title": "AgentHandoffPreview",
+        "type": "object"
+      },
       "ArchiveBacklogControlRequest": {
         "additionalProperties": false,
         "properties": {
@@ -9058,6 +9081,17 @@
             ],
             "title": "Effort"
           },
+          "handoff_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handoff Digest"
+          },
           "launch_surface": {
             "default": "web",
             "title": "Launch Surface",
@@ -9094,6 +9128,17 @@
             "minLength": 1,
             "title": "Target Device Id",
             "type": "string"
+          },
+          "target_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Provider"
           }
         },
         "required": [
@@ -9203,6 +9248,13 @@
           "online": {
             "title": "Online",
             "type": "boolean"
+          },
+          "other_providers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Other Providers",
+            "type": "array"
           },
           "provider_available": {
             "title": "Provider Available",
@@ -25937,6 +25989,49 @@
         ]
       }
     },
+    "/api/sessions/{session_id}/continuation-brief": {
+      "get": {
+        "operationId": "preview_agent_handoff_sessions__session_id__continuation_brief_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentHandoffPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Agent Handoff",
+        "tags": [
+          "session-chat"
+        ]
+      }
+    },
     "/api/sessions/{session_id}/continuation-targets": {
       "get": {
         "description": "List enrolled machines that can run or continue this session.",
@@ -25983,7 +26078,7 @@
     },
     "/api/sessions/{session_id}/continuations": {
       "post": {
-        "description": "Continue a session on another online machine as a linked child Console session.",
+        "description": "Continue a session on another agent or machine as a linked child Console session.",
         "operationId": "create_session_continuation_endpoint_sessions__session_id__continuations_post",
         "parameters": [
           {

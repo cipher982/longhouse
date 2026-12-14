@@ -1320,6 +1320,17 @@
         "GET"
       ],
       "names": [
+        "preview_agent_handoff"
+      ],
+      "path": "/api/sessions/{session_id}/continuation-brief"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
         "list_session_continuation_targets_endpoint"
       ],
       "path": "/api/sessions/{session_id}/continuation-targets"
@@ -2222,9 +2233,9 @@
   ],
   "schema_version": 1,
   "summary": {
-    "api_endpoint_count": 205,
+    "api_endpoint_count": 206,
     "api_hidden_path_count": 20,
-    "api_path_count": 191,
+    "api_path_count": 192,
     "root_endpoint_count": 11,
     "root_path_count": 8
   }

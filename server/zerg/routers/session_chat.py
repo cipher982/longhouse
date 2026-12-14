@@ -239,6 +239,7 @@ class SessionContinuationTargetItem(BaseModel):
     default_cwd: str
     workspaces: list[str] = Field(default_factory=list)
     provider_available: bool
+    other_providers: list[str] = Field(default_factory=list)
     unavailable_reason: str | None = None
 
 
@@ -249,7 +250,15 @@ class SessionContinuationTargetsResponse(BaseModel):
     targets: list[SessionContinuationTargetItem] = Field(default_factory=list)
 
 
+class AgentHandoffPreview(BaseModel):
+    text: str
+    digest: str
+    estimated_tokens: int
+
+
 class SessionContinuationCreateRequest(BaseModel):
+    target_provider: str | None = None
+    handoff_digest: str | None = None
     target_device_id: str = Field(..., min_length=1)
     target_cwd: str | None = None
     message: str = Field(..., min_length=1)
@@ -1684,11 +1693,60 @@ async def list_session_continuation_targets_endpoint(
                 default_cwd=item.default_cwd,
                 workspaces=list(item.workspaces),
                 provider_available=item.provider_available,
+                other_providers=list(item.other_providers),
                 unavailable_reason=item.unavailable_reason,
             )
             for item in targets
         ],
     )
+
+
+def _continuation_ancestors(parent: Any) -> list[UUID] | None:
+    lineage = getattr(parent, "_continuation_lineage", None)
+    raw_ancestors = lineage.get("path_session_ids") if isinstance(lineage, dict) else None
+    ancestor_uuids: list[UUID] | None = None
+    if isinstance(raw_ancestors, list) and len(raw_ancestors) > 1:
+        parsed_ancestors: list[UUID] = []
+        for raw_sid in raw_ancestors:
+            try:
+                parsed_ancestors.append(UUID(str(raw_sid)))
+            except ValueError:
+                continue
+        if parsed_ancestors:
+            ancestor_uuids = parsed_ancestors
+    return ancestor_uuids
+
+
+@router.get("/{session_id}/continuation-brief")
+async def preview_agent_handoff(
+    session_id: UUID,
+    response: Response,
+    db: Session | None = Depends(_catalog_control_db_dependency),
+    current_user: Caller = Depends(get_current_browser_route_caller),
+) -> AgentHandoffPreview:
+    from zerg.services.session_continuation import agent_handoff
+    from zerg.services.session_continuation import brief_digest
+    from zerg.services.session_processing.tokens import count_tokens
+
+    owner_id = int(current_user.id)
+    parent = await asyncio.to_thread(
+        _sessions_router.session_detail_payload, session_id=session_id, response=response, db=db, _auth=None, owner_id=owner_id
+    )
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        text = await agent_handoff(
+            parent_session_id=session_id,
+            owner_id=owner_id,
+            provider=str(parent.provider or "").strip().lower(),
+            origin_device_id=parent.device_id,
+            origin_cwd=parent.cwd,
+            git_branch=parent.git_branch,
+            git_repo=parent.git_repo,
+            ancestor_session_ids=_continuation_ancestors(parent),
+        )
+    except ConsoleTurnUnavailable as exc:
+        raise HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc)}) from exc
+    return AgentHandoffPreview(text=text, digest=brief_digest(text), estimated_tokens=count_tokens(text))
 
 
 @router.post(
@@ -1703,7 +1761,7 @@ async def create_session_continuation_endpoint(
     db: Session | None = Depends(_catalog_control_db_dependency),
     current_user: Caller = Depends(get_current_browser_route_caller),
 ) -> SessionContinuationCreateResponse:
-    """Continue a session on another online machine as a linked child Console session."""
+    """Continue a session on another agent or machine as a linked child Console session."""
 
     from zerg.services.session_continuation import create_continuation_with_first_turn
 
@@ -1722,23 +1780,12 @@ async def create_session_continuation_endpoint(
         if parent.capabilities is not None and parent.capabilities.target_machine_name
         else parent.device_id
     )
-    lineage = getattr(parent, "_continuation_lineage", None)
-    raw_ancestors = lineage.get("path_session_ids") if isinstance(lineage, dict) else None
-    ancestor_uuids: list[UUID] | None = None
-    if isinstance(raw_ancestors, list) and len(raw_ancestors) > 1:
-        parsed_ancestors: list[UUID] = []
-        for raw_sid in raw_ancestors:
-            try:
-                parsed_ancestors.append(UUID(str(raw_sid)))
-            except ValueError:
-                continue
-        if parsed_ancestors:
-            ancestor_uuids = parsed_ancestors
+    target_provider = (body.target_provider or provider).strip().lower()
     effort_specified = "effort" in body.model_fields_set
     resolved_effort: str | None = None
     if effort_specified:
         try:
-            resolved_effort = resolve_console_effort(provider, body.effort, allow_clear=True)
+            resolved_effort = resolve_console_effort(target_provider, body.effort, allow_clear=True)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     try:
@@ -1756,7 +1803,9 @@ async def create_session_continuation_endpoint(
             has_provider_thread_id=bool(parent.provider_session_id),
             parent_provider_thread_id=parent.provider_session_id,
             parent_last_activity_at=parent.last_activity_at,
-            ancestor_session_ids=ancestor_uuids,
+            ancestor_session_ids=_continuation_ancestors(parent),
+            target_provider=target_provider,
+            handoff_digest=body.handoff_digest,
             target_device_id=body.target_device_id,
             target_cwd=body.target_cwd,
             message=body.message,

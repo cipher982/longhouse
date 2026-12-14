@@ -37,6 +37,8 @@ struct SessionView: View {
     @StateObject private var attachmentStore = ComposerAttachmentStore()
     @State private var pickerSelection: [PhotosPickerItem] = []
     @State private var isShowingPhotoPicker: Bool = false
+    @State private var showHandoff = false
+    @State private var handoffAfterPicker = false
     @State private var isShowingModelPicker: Bool = false
     @State private var isShowingBugReport = false
     @State private var bugReportAutoStartFix = false
@@ -284,7 +286,25 @@ struct SessionView: View {
                 )
             )
         }
-        .sheet(isPresented: $isShowingModelPicker, onDismiss: { modelPickerRefillsLastMessage = false }) {
+        .sheet(isPresented: $showHandoff) {
+            if let target = handoffTarget, let detail = viewModel.detail {
+                AgentHandoffSheet(
+                    sessionId: sessionId, target: target, detail: detail, draft: composerText,
+                    serverURL: appState.serverURL, api: viewModel.apiFactory(appState.serverURL)
+                ) { child in
+                    showHandoff = false
+                    viewModel.lastCreatedWasContinuation = true
+                    viewModel.branchedSessionId = child
+                }
+            }
+        }
+        .sheet(isPresented: $isShowingModelPicker, onDismiss: {
+            modelPickerRefillsLastMessage = false
+            if handoffAfterPicker {
+                handoffAfterPicker = false
+                showHandoff = true
+            }
+        }) {
             NavigationStack {
                 ModelPickerView(
                     choices: composerModelChoices,
@@ -306,6 +326,16 @@ struct SessionView: View {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
             .presentationBackground(Ember.page)
+            .safeAreaInset(edge: .bottom) {
+                if handoffTarget != nil {
+                    Button("Continue with another agent…") {
+                        handoffAfterPicker = true
+                        isShowingModelPicker = false
+                    }
+                    .foregroundStyle(Ember.gold)
+                    .padding()
+                }
+            }
             .task { await refreshComposerModels() }
         }
         .sheet(isPresented: $isShowingBugReport, onDismiss: finishBugReportDismissal) {
@@ -949,9 +979,35 @@ struct SessionView: View {
         }
     }
 
+    private var handoffTarget: SessionContinuationTarget? {
+        guard !viewModel.isRelocationSelected else { return nil }
+        return viewModel.continuationTargets.first {
+            $0.isOrigin && $0.online && $0.otherProviders?.isEmpty == false
+        }
+    }
+
     @ViewBuilder
     private var composer: some View {
         if let detail = viewModel.detail {
+            if let parent = detail.continuedFromSessionId, detail.continuationKind == "continuation" {
+                Button("Continued from an earlier session") {
+                    if let onOpenSession {
+                        onOpenSession(parent)
+                    } else {
+                        branchedSessionRoute = SessionRoute(sessionId: parent, fallbackTitle: detail.displayTitle, fallbackSubtitle: nil)
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(Ember.gold)
+            }
+            if handoffTarget != nil && (detail.stateFacts.primary?.key == "provider_error"
+                || detail.stateFacts.runEndReason == "provider_quota_exceeded"
+                || detail.stateFacts.runEndReason == "provider_rate_limited" || composerModelChip == nil) {
+                Button("Continue with another agent…") { showHandoff = true }
+                    .foregroundStyle(Ember.gold)
+                    .font(.callout.weight(.medium))
+                    .accessibilityIdentifier("session-agent-recovery")
+            }
             if let headId = detail.threadHeadSessionId,
                !headId.isEmpty,
                headId != detail.id {

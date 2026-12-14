@@ -1674,6 +1674,7 @@ export interface SessionContinuationTarget {
   default_cwd: string;
   workspaces: string[];
   provider_available: boolean;
+  other_providers?: string[];
   unavailable_reason?: string | null;
 }
 
@@ -1684,7 +1685,15 @@ export interface SessionContinuationTargetsResponse {
   targets: SessionContinuationTarget[];
 }
 
+export function previewAgentHandoff(sessionId: string) {
+  return request<{ text: string; digest: string; estimated_tokens: number }>(
+    `/sessions/${sessionId}/continuation-brief`,
+  );
+}
+
 export interface SessionContinuationCreateRequest {
+  target_provider?: string;
+  handoff_digest?: string;
   target_device_id: string;
   target_cwd?: string | null;
   message: string;
