@@ -1164,37 +1164,17 @@ fn terminal_state_for_projection(
     output_drained: bool,
     source_bound: bool,
 ) -> (&'static str, Option<String>) {
-    // As with the other Console adapters, an owned cancellation takes
-    // precedence over the nonzero exit caused by our SIGINT.
-    if cancel_requested {
-        return ("run_cancelled", None);
-    }
-    if process_exit == PiProcessExitEvidence::Failed {
-        return (
-            "run_failed",
-            Some("Pi process exited unsuccessfully".to_string()),
-        );
-    }
-    if let Some(error) = stream_error.or(projection.native_error.as_deref()) {
-        return ("run_failed", Some(error.to_string()));
-    }
-    if !output_drained {
-        return (
-            "run_failed",
-            Some("Pi JSON stream ended with an incomplete event".to_string()),
-        );
-    }
-    if !source_bound {
-        return (
-            "run_failed",
-            Some("Pi completed without an exact native session file".to_string()),
-        );
-    }
-    if !projection.identity_confirmed {
-        return (
-            "run_failed",
-            Some("Pi JSON stream never confirmed its native session identity".to_string()),
-        );
+    let evidence = crate::console_rpc::RpcTurnEvidence {
+        cancelled: cancel_requested,
+        error: stream_error.or(projection.native_error.as_deref()),
+        exit_failed: process_exit == PiProcessExitEvidence::Failed,
+        output_drained,
+        source_bound,
+        source_drain_error: None,
+        identity_confirmed: projection.identity_confirmed,
+    };
+    if let Some(outcome) = evidence.terminal_override("Pi") {
+        return outcome;
     }
     if !projection.agent_settled {
         return (
@@ -1549,11 +1529,7 @@ impl PiPrintSink {
             .as_ref()
             .map(|path| path.to_string_lossy()));
         let payload = self.with_invocation(payload, invocation_state, pending_count);
-        let terminal_event = self.run_event("terminal_signal", "terminal", payload);
-        let terminal_error = (terminal_state == "run_failed")
-            .then(|| stderr.clone())
-            .flatten();
-        self.hand_off_terminal(terminal_state, terminal_error, terminal_event);
+        self.hand_off_terminal(terminal_state, payload);
     }
 
     #[cfg(unix)]

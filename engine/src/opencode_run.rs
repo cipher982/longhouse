@@ -2852,12 +2852,7 @@ impl OpenCodeRunSink {
         let mut payload =
             self.terminal_payload(terminal_state, terminal_reason, exit_code, error.as_deref());
         payload["provider_thread_id"] = json!(provider_thread_id);
-        let terminal_event = self.run_event("terminal_signal", "terminal", payload);
-        let terminal_error = (terminal_state == "run_failed")
-            .then(|| error.clone())
-            .flatten();
-        self.run
-            .hand_off_terminal(terminal_state, terminal_error, terminal_event);
+        self.run.hand_off_terminal(terminal_state, payload);
     }
 }
 

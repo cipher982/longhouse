@@ -3330,42 +3330,22 @@ fn terminal_state_for_projection(
     source_bound: bool,
     source_drained: bool,
 ) -> (&'static str, Option<String>) {
-    if cancel_requested {
-        return ("run_cancelled", None);
-    }
-    if let Some(error) = stream_error.or(projection.native_error.as_deref()) {
-        return ("run_failed", Some(error.into()));
-    }
-    if process_succeeded == Some(false) {
-        return (
-            "run_failed",
-            Some("OMP process exited unsuccessfully".into()),
-        );
-    }
-    if !output_drained {
-        return (
-            "run_failed",
-            Some("OMP JSON stream ended with an incomplete event".into()),
-        );
-    }
-    if !source_bound {
-        return (
-            "run_failed",
-            Some("OMP completed without an exact native session file".into()),
-        );
-    }
-    if !source_drained {
-        let reason = projection.persistence_notice.clone();
-        return (
-            "run_failed",
-            reason.or_else(|| Some("OMP native session source did not drain completely".into())),
-        );
-    }
-    if !projection.identity_confirmed {
-        return (
-            "run_failed",
-            Some("OMP JSON stream never confirmed its native session identity".into()),
-        );
+    let evidence = crate::console_rpc::RpcTurnEvidence {
+        cancelled: cancel_requested,
+        error: stream_error.or(projection.native_error.as_deref()),
+        exit_failed: process_succeeded == Some(false),
+        output_drained,
+        source_bound,
+        source_drain_error: (!source_drained).then(|| {
+            projection
+                .persistence_notice
+                .as_deref()
+                .unwrap_or("OMP native session source did not drain completely")
+        }),
+        identity_confirmed: projection.identity_confirmed,
+    };
+    if let Some(outcome) = evidence.terminal_override("OMP") {
+        return outcome;
     }
     if !projection.turn_settled {
         return (
@@ -3978,11 +3958,7 @@ impl OmpPrintSink {
         payload["provider_thread_id"] = json!(self.provider_thread_id);
         payload["source_path"] = json!(self.session_file.to_string_lossy());
         let payload = self.with_invocation(payload, invocation_state, pending_count);
-        let terminal_event = self.run_event("terminal_signal", "terminal", payload);
-        let terminal_error = (terminal_state == "run_failed")
-            .then_some(reason.clone())
-            .flatten();
-        self.hand_off_terminal(terminal_state, terminal_error, terminal_event);
+        self.hand_off_terminal(terminal_state, payload);
     }
     async fn wake_transcript_shipper(&self) {
         let Ok(socket_path) = crate::config::get_agent_transcript_wake_socket_path() else {

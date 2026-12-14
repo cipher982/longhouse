@@ -8,7 +8,7 @@ import {
   isToolIntentAuthored,
   isToolInteractionRunning,
 } from "@/shared/session/model";
-import { isSessionClosed } from "@/shared/session/sessionRuntime";
+import { isSessionClosed, sessionHasFailedRun } from "@/shared/session/sessionRuntime";
 import { StatusBulb } from "@/shared/instruments/StatusLamp";
 import {
   getRunningTurnStartMs,
@@ -155,6 +155,7 @@ export function useComposerStatusState({
   const streamAhead =
     composerState.tone === "cool" &&
     !isSessionClosed(session) &&
+    !sessionHasFailedRun(session) &&
     streamAheadAt > (Date.parse(activity.observed_at ?? "") || 0);
   const composerElapsedSeconds =
     composerState.tone === "live" && !isDelegatedWork && turnStartMs != null

@@ -1,3 +1,9 @@
+//! Longhouse owns the lifetime of a Console turn. Elapsed time alone never
+//! ends active work, including after monitor recovery. Adapters may bound
+//! individual protocol exchanges (startup, acknowledgement, shutdown) and
+//! report provider evidence. A turn ends on settlement, cancellation or
+//! failure. A parked invocation can outlive that turn to collect background work.
+
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::path::PathBuf;

@@ -5327,6 +5327,21 @@ describe("SessionChat composer status", () => {
     expect(screen.queryByTestId("session-chat-composer-turn-clock")).toBeNull();
   });
 
+  it("does not revive a failed run from a late stream frame", () => {
+    const now = Date.now();
+    const state = makeSessionStateFacts({ access: "live_control", mode: "console", observedAt: new Date(now - 5000).toISOString() });
+    state.presentation = {
+      ...state.presentation,
+      primary: { key: "ended", label: "Run failed", tone: "blocked", observed_at: new Date(now).toISOString() },
+    };
+    renderSessionChat({
+      session: makeSession({ session_state: state }),
+      liveActivity: { call: null, thinkingAt: new Date(now - 1000).toISOString() },
+    }, { queryClient: lockedClient() });
+
+    expect(composerHead()).toHaveTextContent("Run failed");
+  });
+
   it("leads with the served running call and counts the turn from the served start", async () => {
     const now = Date.now();
     const facts = makeSessionStateFacts({

@@ -235,7 +235,14 @@ pub fn read_growth(path: &Path, offset: &mut u64, pending: &mut Vec<u8>) -> Resu
 
 /// The last few lines of a provider's stderr, for attaching to a terminal.
 pub fn stderr_tail(path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
+    // Persistent workers can accumulate a large log across many turns.
+    const LIMIT: u64 = 64 * 1024;
+    let mut file = File::open(path).ok()?;
+    let start = file.metadata().ok()?.len().saturating_sub(LIMIT);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(LIMIT).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
     let mut lines = text
         .lines()
         .rev()
@@ -295,6 +302,15 @@ pub fn agent_state_guard() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stderr_is_bounded_even_for_a_single_long_line() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), format!("{}\nlast", "x".repeat(100_000))).unwrap();
+        let tail = stderr_tail(file.path()).unwrap();
+        assert!(tail.ends_with("last"));
+        assert!(tail.len() <= 64 * 1024);
+    }
 
     /// A steer for a run this machine has not spawned yet is retried until it
     /// is taken; once the run is settled (or spawned), the adapter's refusal

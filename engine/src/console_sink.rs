@@ -306,53 +306,17 @@ impl ConsoleRun {
         payload
     }
 
-    /// Retain the terminal on the turn claim and hand it to the runtime
-    /// outbox. The status slot is retired only once the outbox owns the
-    /// record; if the claim cannot be written the event goes straight to the
-    /// outbox so it is not lost.
-    pub fn hand_off_terminal(
-        &self,
-        terminal_state: &str,
-        terminal_error: Option<String>,
-        terminal_event: Value,
-    ) {
-        let auth_failure = terminal_event
-            .pointer("/payload/terminal_reason")
-            .and_then(Value::as_str)
-            .is_some_and(crate::provider_auth::is_auth_failure_reason);
-        let tag = self.provider.tag;
-        let handoff = crate::turn_claims::default_registry().and_then(|registry| {
-            crate::outbox::retain_and_enqueue_terminal_event(
-                &registry,
-                &self.runtime_events_outbox_dir,
-                &self.run_id,
-                terminal_state,
-                terminal_error,
-                terminal_event.clone(),
-            )
-        });
-        match handoff {
-            Ok((_, true)) => crate::status_slot::retire_console_run(
-                self.provider.provider,
-                self.provider.adapter,
-                &self.session_id,
-                &self.run_id,
-            ),
-            Ok((_, false)) => eprintln!(
-                "[{tag}] terminal record remains pending for {} run {}; keeping the status slot",
-                self.session_id, self.run_id
-            ),
-            Err(error) => {
-                eprintln!(
-                    "[{tag}] terminal claim write failed for {} run {}: {error:#}; keeping the status slot",
-                    self.session_id, self.run_id
-                );
-                self.post_event(&terminal_event);
-            }
-        }
-        if auth_failure {
-            crate::sign_in::readiness_refresh_now().notify_one();
-        }
+    pub fn hand_off_terminal(&self, state: &str, payload: Value) {
+        let event = self.run_event("terminal_signal", "terminal", payload);
+        deliver_terminal(
+            self.provider.provider,
+            self.provider.adapter,
+            &self.session_id,
+            &self.run_id,
+            &self.runtime_events_outbox_dir,
+            state,
+            event,
+        );
     }
 
     /// The same run identity rebound to another turn of the invocation.
@@ -363,6 +327,92 @@ impl ConsoleRun {
         run.client_request_id = binding.client_request_id.clone();
         run
     }
+}
+
+/// Every Console provider settles through the same claim and outbox. Only
+/// the winning event may also be sent over a low-latency transport.
+pub fn deliver_terminal(
+    provider: &str,
+    adapter: &str,
+    session: &str,
+    run: &str,
+    outbox: &std::path::Path,
+    state: &str,
+    event: Value,
+) -> Option<Value> {
+    let error = if state == "run_failed" {
+        event
+            .pointer("/payload/stderr_tail")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    } else {
+        None
+    };
+    let handoff = crate::turn_claims::default_registry().and_then(|registry| {
+        crate::outbox::retain_and_enqueue_terminal_event(
+            &registry,
+            outbox,
+            run,
+            state,
+            error,
+            event.clone(),
+        )
+    });
+    let (direct, durable) = match handoff {
+        Ok(result) => result,
+        Err(error) => {
+            tracing::warn!(%error, run, "Could not retain Console terminal");
+            recover_terminal(run, outbox, event, &error)
+        }
+    };
+    if durable {
+        crate::status_slot::retire_console_run(provider, adapter, session, run);
+    } else {
+        tracing::warn!(run, "Console terminal pending, keeping status slot");
+    }
+    if direct
+        .as_ref()
+        .and_then(|event| event.pointer("/payload/terminal_reason"))
+        .and_then(Value::as_str)
+        .is_some_and(crate::provider_auth::is_auth_failure_reason)
+    {
+        crate::sign_in::readiness_refresh_now().notify_one();
+    }
+    direct
+}
+
+fn recover_terminal(
+    run: &str,
+    outbox: &std::path::Path,
+    observed: Value,
+    error: &anyhow::Error,
+) -> (Option<Value>, bool) {
+    // A prior monitor may have won the race. Replay exactly its result.
+    if let Ok(registry) = crate::turn_claims::default_registry() {
+        if let Ok(claim) = registry.read(run) {
+            if let Some(retained) = claim.terminal_event {
+                if claim.terminal_event_handed_off {
+                    return (None, true);
+                }
+                let durable = crate::outbox::retry_retained_terminal_event(&registry, outbox, run)
+                    .unwrap_or_else(|error| {
+                        tracing::warn!(%error, run, "Cannot retry retained Console terminal");
+                        false
+                    });
+                return (Some(retained), durable);
+            }
+        }
+    }
+    if error.is::<crate::turn_claims::TerminalEventConflict>() {
+        return (None, false);
+    }
+    // Even if the claim was lost, preserve the outcome in the independent outbox.
+    let durable = crate::outbox::enqueue_runtime_event_for_handoff(outbox, &observed)
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, run, "Cannot enqueue fallback Console terminal");
+            false
+        });
+    (Some(observed), durable)
 }
 
 /// Put the spawned provider in a process group of its own, so teardown can

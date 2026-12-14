@@ -1403,7 +1403,10 @@ async fn monitor_recovered_claude_claim(
                 if let Some(outcome) = invocation.idle(IdleSignal {
                     terminal_state: terminal,
                     exit_code: None,
-                    stderr: stderr_tail(&stderr_path).or(stream.auth_failure.clone()),
+                    stderr: stream
+                        .auth_failure
+                        .clone()
+                        .or_else(|| stderr_tail(&stderr_path)),
                     terminal_reason: None,
                 }) {
                     let closed = complete_idle(&invocation, &sink, outcome).await;
@@ -1685,7 +1688,6 @@ async fn monitor_claude_print(
                     &mut child,
                     &invocation,
                     &sink,
-                    &stderr_path,
                     error.to_string(),
                     &mut conversation_lock,
                     None,
@@ -1716,7 +1718,6 @@ async fn monitor_claude_print(
                     &mut child,
                     &invocation,
                     &sink,
-                    &stderr_path,
                     error.to_string(),
                     &mut conversation_lock,
                     None,
@@ -1737,7 +1738,6 @@ async fn monitor_claude_print(
                     &mut child,
                     &invocation,
                     &sink,
-                    &stderr_path,
                     stream.auth_failure.clone().unwrap_or_else(|| {
                         "Claude authentication failed before the model ran".to_string()
                     }),
@@ -1793,7 +1793,10 @@ async fn monitor_claude_print(
                     stream.identity_confirmed,
                     stream.terminal_from_stream,
                 );
-                let stderr = stderr_tail(&stderr_path).or(stream.auth_failure.clone());
+                let stderr = stream
+                    .auth_failure
+                    .clone()
+                    .or_else(|| stderr_tail(&stderr_path));
                 if let Some(outcome) = invocation.idle(IdleSignal {
                     terminal_state: terminal,
                     exit_code: None,
@@ -1871,7 +1874,6 @@ async fn monitor_claude_print(
                     &mut child,
                     &invocation,
                     &sink,
-                    &stderr_path,
                     error.to_string(),
                     &mut conversation_lock,
                     None,
@@ -1901,12 +1903,10 @@ async fn fail_active_turn(
     child: &mut Child,
     invocation: &ConsoleInvocation,
     sink: &ClaudePrintSink,
-    stderr_path: &Path,
     error: String,
     lock: &mut Option<File>,
     terminal_reason: Option<&str>,
 ) {
-    let stderr = stderr_tail(stderr_path).unwrap_or(error);
     let pending_count = invocation.pending_count();
     let active = invocation.take_active_turn();
     if let Some(binding) = active {
@@ -1914,7 +1914,7 @@ async fn fail_active_turn(
             .post_terminal_with_lifecycle(
                 "run_failed",
                 None,
-                Some(stderr),
+                Some(error),
                 Some("closed"),
                 Some(pending_count),
                 terminal_reason,
@@ -2205,11 +2205,7 @@ impl ClaudePrintSink {
         );
         payload["provider_thread_id"] = json!(self.provider_thread_id);
         let payload = self.with_invocation(payload, invocation_state, pending_count);
-        let terminal_event = self.run_event("terminal_signal", "terminal", payload);
-        let terminal_error = (terminal_state == "run_failed")
-            .then(|| stderr.clone())
-            .flatten();
-        self.hand_off_terminal(terminal_state, terminal_error, terminal_event);
+        self.hand_off_terminal(terminal_state, payload);
     }
 }
 

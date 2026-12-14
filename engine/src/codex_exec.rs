@@ -32,7 +32,6 @@ use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use walkdir::WalkDir;
 
 const CODEX_EXEC_RUNTIME_SOURCE: &str = "codex_app_server";
-const APP_SERVER_TURN_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const CONSOLE_WARM_POOL_TARGET: usize = 1;
 /// A user waits on this one, and the Runtime Host waits only 10 s for the
 /// turn-start reply (`CONSOLE_CONTROL_REPLY_TIMEOUT_SECONDS`), so it stays
@@ -1233,23 +1232,6 @@ fn private_codex_output_file(path: &Path) -> Result<std::fs::File> {
         .mode(0o600)
         .open(path)?)
 }
-fn codex_stderr_tail(path: &Path) -> Option<String> {
-    const TAIL_BYTES: u64 = 64 * 1024;
-    const TAIL_LINES: usize = 40;
-    let mut file = std::fs::File::open(path).ok()?;
-    let start = file.metadata().ok()?.len().saturating_sub(TAIL_BYTES);
-    file.seek(SeekFrom::Start(start)).ok()?;
-    let mut bytes = Vec::new();
-    file.take(TAIL_BYTES).read_to_end(&mut bytes).ok()?;
-    if bytes.is_empty() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&bytes);
-    let lines = text.lines().collect::<Vec<_>>();
-    let start = lines.len().saturating_sub(TAIL_LINES);
-    Some(lines[start..].join("\n"))
-}
-
 impl InitializedCodexWorker {
     fn move_to_run_dir(&mut self, run_dir: &Path) -> Result<()> {
         if self.run_dir == run_dir {
@@ -2845,46 +2827,22 @@ async fn run_codex_invocation(
                     .downcast_ref::<CodexTurnFailure>()
                     .and_then(|failure| failure.auth_reason)
             });
-            let exited = error
-                .chain()
-                .any(|cause| cause.is::<CodexAppServerExited>());
-            let stderr_tail = (!interrupted).then(|| {
-                // A worker that died wrote nothing about it; its last stderr
-                // line is about something else.
-                exited
-                    .then(|| CodexAppServerExited.to_string())
-                    .or_else(|| codex_stderr_tail(stderr_path))
-                    .filter(|tail| !tail.is_empty())
-                    .unwrap_or_else(|| error.to_string())
-            });
+            // A warm worker's stderr can predate this turn by hours.
+            let detail = (!interrupted).then(|| format!("{error:#}"));
             let pending_count = invocation.pending_count();
             invocation.take_active_turn();
-            if let Some(reason) = auth_reason {
-                runtime
-                    .sink
-                    .post_terminal_with_reason(
-                        terminal_state,
-                        reason,
-                        None,
-                        stderr_tail,
-                        &launch_id,
-                        InvocationState::Closed,
-                        pending_count,
-                    )
-                    .await;
-            } else {
-                runtime
-                    .sink
-                    .post_terminal(
-                        terminal_state,
-                        None,
-                        stderr_tail,
-                        &launch_id,
-                        InvocationState::Closed,
-                        pending_count,
-                    )
-                    .await;
-            }
+            runtime
+                .sink
+                .post_terminal_with_reason(
+                    terminal_state,
+                    auth_reason.unwrap_or(terminal_state),
+                    None,
+                    detail,
+                    &launch_id,
+                    InvocationState::Closed,
+                    pending_count,
+                )
+                .await;
             finish_runtime_turn(runtime, &current_config.session_id, &current_config.run_id).await;
             invocation.process_exited();
             if let Ok(registry) = crate::turn_claims::default_registry() {
@@ -3339,7 +3297,7 @@ async fn run_app_server_turn(
         ),
     > = HashMap::new();
 
-    let turn_outcome = tokio::time::timeout(APP_SERVER_TURN_TIMEOUT, async {
+    let turn_outcome = async {
         loop {
             let value = tokio::select! {
                 value = rpc.next_value() => value?,
@@ -3447,7 +3405,7 @@ async fn run_app_server_turn(
             }
         }
         Ok::<(), anyhow::Error>(())
-    })
+    }
     .await;
     drop(_steer_registration);
     for (_, (reply, _)) in pending_steers.drain() {
@@ -3457,8 +3415,7 @@ async fn run_app_server_turn(
         let (ConsoleControl::Steer { reply, .. } | ConsoleControl::Interrupt { reply }) = control;
         let _ = reply.send(Err("turn_ended".to_string()));
     }
-    turn_outcome.context("Codex app-server turn timed out")??;
-    Ok(())
+    turn_outcome
 }
 fn retain_surviving_codex_invocation(launch_id: &str) {
     let recovery = (|| -> Result<()> {
@@ -4339,100 +4296,25 @@ impl CodexExecRuntimeSink {
                 }
             }
         });
-        let handoff = crate::turn_claims::default_registry().and_then(|registry| {
-            crate::config::get_agent_runtime_events_outbox_dir().and_then(|outbox| {
-                crate::outbox::retain_and_enqueue_terminal_event(
-                    &registry,
-                    &outbox,
-                    &self.run_id,
-                    terminal_state,
-                    stderr_tail.clone(),
-                    terminal_event.clone(),
-                )
-            })
-        });
-        let (direct_event, safe_to_retire) = match handoff {
-            Ok((event, safe_to_retire)) => (event, safe_to_retire),
-            Err(error) => {
-                eprintln!(
-                    "[codex-exec] terminal claim write failed for {} run {}: {error:#}; keeping the status slot",
-                    self.session_id,
-                    self.run_id
-                );
-                let conflict = error
-                    .downcast_ref::<crate::turn_claims::TerminalEventConflict>()
-                    .is_some();
-                let (event, already_durable, retained_in_claim) =
-                    match crate::turn_claims::default_registry()
-                        .and_then(|registry| registry.read(&self.run_id))
-                    {
-                        Ok(claim) => match claim.terminal_event {
-                            Some(_) if claim.terminal_event_handed_off => (None, true, false),
-                            Some(event) => (Some(event), false, true),
-                            None if conflict => (None, false, false),
-                            None => (Some(terminal_event), false, false),
-                        },
-                        Err(read_error) => {
-                            eprintln!(
-                            "[codex-exec] terminal claim unreadable for {} run {}: {read_error:#}",
-                            self.session_id, self.run_id
-                        );
-                            // A known conflict cannot publish the replacement.
-                            // IO failure must still preserve the observed native
-                            // outcome in the independent durable outbox.
-                            if conflict {
-                                (None, false, false)
-                            } else {
-                                (Some(terminal_event), false, false)
-                            }
-                        }
-                    };
-                let durable = if let Some(event) = event.as_ref() {
-                    match crate::config::get_agent_runtime_events_outbox_dir().and_then(|outbox| {
-                        crate::outbox::enqueue_runtime_event_for_handoff(&outbox, event)
-                    }) {
-                        Ok(true) if retained_in_claim => crate::turn_claims::default_registry()
-                            .and_then(|registry| registry.mark_terminal_event_handed_off(&self.run_id, event))
-                            .unwrap_or_else(|error| {
-                                eprintln!("[codex-exec] terminal handoff acknowledgment failed: {error:#}");
-                                false
-                            }),
-                        Ok(durable) => durable,
-                        Err(error) => {
-                            eprintln!(
-                                "[codex-exec] fallback terminal outbox write failed for {} run {}: {error:#}",
-                                self.session_id, self.run_id
-                            );
-                            false
-                        }
-                    }
-                } else {
-                    already_durable
-                };
-                (event, durable)
-            }
-        };
-        if safe_to_retire {
-            crate::status_slot::retire_console_run(
+        let direct_event = match crate::config::get_agent_runtime_events_outbox_dir() {
+            Ok(outbox) => crate::console_sink::deliver_terminal(
                 "codex",
                 CODEX_EXEC_RUNTIME_SOURCE,
                 &self.session_id,
                 &self.run_id,
-            );
-        } else {
-            eprintln!(
-                "[codex-exec] terminal record remains pending for {} run {}; keeping the status slot",
-                self.session_id,
-                self.run_id
-            );
-        }
+                &outbox,
+                terminal_state,
+                terminal_event,
+            ),
+            Err(error) => {
+                tracing::warn!(%error, "Cannot open Codex terminal outbox");
+                Some(terminal_event)
+            }
+        };
         // Keep the low-latency pump alongside the durable outbox handoff. It
         // receives the claim's exact stored event, not a freshly rebuilt retry.
         if let Some(event) = direct_event {
             self.post_events(vec![event]).await;
-        }
-        if crate::provider_auth::is_auth_failure_reason(terminal_reason) {
-            crate::sign_in::readiness_refresh_now().notify_one();
         }
     }
 
@@ -6150,6 +6032,12 @@ for line in sys.stdin:
             stream.write(input_text + "\n")
         emit({"id": msg["id"], "result": {"turn": {"id": turn_id, "status": "inProgress"}}})
         emit({"method": "turn/started", "params": {"turn": {"id": turn_id, "status": "inProgress"}}})
+        if scenario == "TurnFailure":
+            print("old startup warning", file=sys.stderr, flush=True)
+            emit({"method": "turn/completed", "params": {"turn": {
+                "id": turn_id, "status": "failed", "error": {"message": "request rejected"}
+            }}})
+            continue
         if scenario == "DieMidTurn":
             import os, signal
             os.kill(os.getpid(), signal.SIGKILL)
@@ -6336,15 +6224,22 @@ for line in sys.stdin:
         assert!(refused.is_empty(), "{refused:?}");
     }
 
-    /// The app-server killed mid-turn: the turn fails as a crash at once, not
-    /// after the turn timeout with "Thinking" on screen the whole time.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_turn_whose_app_server_dies_fails_as_a_crash() {
+        assert_turn_failure("DieMidTurn", "exited before the turn ended").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_turn_failure_takes_precedence_over_worker_stderr() {
+        assert_turn_failure("TurnFailure", "request rejected").await;
+    }
+
+    async fn assert_turn_failure(scenario: &str, expected: &str) {
         let _agent_state = crate::console_adapter::agent_state_guard();
         let temp = tempfile::tempdir().unwrap();
         let longhouse_home = temp.path().join("longhouse");
         let _home = IsolatedLonghouseHome::set(&longhouse_home);
-        let (fake_codex, _input_log) = fake_app_server_for_scenario(temp.path(), "DieMidTurn");
+        let (fake_codex, _input_log) = fake_app_server_for_scenario(temp.path(), scenario);
         let (api_url, mut received) = spawn_runtime_capture_server().await;
         let config = scenario_run_config(temp.path(), &api_url, &fake_codex, "say hello");
         claim_codex_test_run(&config);
@@ -6369,12 +6264,9 @@ for line in sys.stdin:
             event["kind"] == "terminal_signal"
         })
         .await;
-        assert!(
-            terminal
-                .to_string()
-                .contains("exited before the turn ended"),
-            "{terminal}"
-        );
+        let detail = terminal["payload"]["stderr_tail"].as_str().unwrap();
+        assert!(detail.contains(expected), "{terminal}");
+        assert!(!detail.contains("old startup warning"), "{terminal}");
         if let Some(launch_id) = claim.launch_id.as_deref() {
             wait_for_codex_invocation_closed(launch_id).await;
         }
@@ -6391,9 +6283,22 @@ for line in sys.stdin:
     ) -> crate::console_lifecycle::conformance::ScenarioOutcome {
         use crate::console_lifecycle::conformance::{LifecycleScenario, ScenarioOutcome};
 
-        if scenario == LifecycleScenario::Restart {
-            run_codex_restart_scenario().await;
-            return ScenarioOutcome::Passed;
+        // Decide support before launching a fake worker. Returning while it
+        // is parked leaves the provider thread owned across tests.
+        match scenario {
+            LifecycleScenario::Restart => {
+                run_codex_restart_scenario().await;
+                return ScenarioOutcome::Passed;
+            }
+            LifecycleScenario::WakeUserSend
+            | LifecycleScenario::WakeUnboundDrained
+            | LifecycleScenario::WakeImmediateUnbound
+            | LifecycleScenario::CompletionDuringReply => {
+                return ScenarioOutcome::Unsupported(
+                    "Codex uses explicit background terminal polling",
+                );
+            }
+            _ => {}
         }
         let _agent_state = crate::console_adapter::agent_state_guard();
         let temp = tempfile::tempdir().unwrap();
@@ -6464,8 +6369,7 @@ for line in sys.stdin:
                     "parked background work retains its claim but not foreground thinking"
                 );
             }
-            LifecycleScenario::Restart => unreachable!(),
-            _ => return ScenarioOutcome::Unsupported("not_implemented:scenario_not_in_phase_one"),
+            _ => unreachable!("handled before launching the worker"),
         }
         if scenario == LifecycleScenario::StopWhileParked {
             let background_pid: u32 = fs::read_to_string(format!("{}.pid", input_log.display()))
@@ -6953,6 +6857,7 @@ for line in sys.stdin:
     async fn user_turn_supersedes_unbound_codex_wake_on_same_worker() {
         let _agent_state = crate::console_adapter::agent_state_guard();
         let temp = tempfile::tempdir().unwrap();
+        let _home = IsolatedLonghouseHome::set(&temp.path().join("longhouse"));
         let scenario = "UserDuringPendingWake";
         let (fake_codex, input_log) = fake_app_server_for_scenario(temp.path(), scenario);
         let (api_url, mut received) = spawn_runtime_capture_server().await;

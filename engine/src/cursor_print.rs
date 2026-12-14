@@ -869,11 +869,7 @@ impl CursorPrintSink {
         let mut payload =
             self.terminal_payload(terminal_state, terminal_state, exit_code, stderr.as_deref());
         payload["provider_thread_id"] = json!(self.provider_thread_id);
-        let terminal_event = self.run_event("terminal_signal", "terminal", payload);
-        let terminal_error = (terminal_state == "run_failed")
-            .then(|| stderr.clone())
-            .flatten();
-        self.hand_off_terminal(terminal_state, terminal_error, terminal_event);
+        self.hand_off_terminal(terminal_state, payload);
     }
 }
 

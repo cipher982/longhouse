@@ -24,6 +24,43 @@ pub const RPC_STDIN: &str = "stdin.fifo";
 pub const RPC_IDENTITY_ID: &str = "longhouse-identity";
 pub const RPC_PROMPT_ID: &str = "longhouse-prompt";
 
+/// Evidence common to the live and recovered Pi and OMP monitors. Only
+/// after these checks can their different native settlement signals count.
+pub struct RpcTurnEvidence<'a> {
+    pub cancelled: bool,
+    pub error: Option<&'a str>,
+    pub exit_failed: bool,
+    pub output_drained: bool,
+    pub source_bound: bool,
+    pub source_drain_error: Option<&'a str>,
+    pub identity_confirmed: bool,
+}
+
+impl RpcTurnEvidence<'_> {
+    pub fn terminal_override(&self, provider: &str) -> Option<(&'static str, Option<String>)> {
+        // A signal we sent can cause both an error frame and a nonzero exit.
+        if self.cancelled {
+            return Some(("run_cancelled", None));
+        }
+        let reason = if let Some(error) = self.error {
+            error.to_owned()
+        } else if self.exit_failed {
+            format!("{provider} process exited unsuccessfully")
+        } else if !self.output_drained {
+            format!("{provider} JSON stream ended with an incomplete event")
+        } else if !self.source_bound {
+            format!("{provider} completed without an exact native session file")
+        } else if let Some(error) = self.source_drain_error {
+            error.to_owned()
+        } else if !self.identity_confirmed {
+            format!("{provider} JSON stream never confirmed its native session identity")
+        } else {
+            return None;
+        };
+        Some(("run_failed", Some(reason)))
+    }
+}
+
 #[derive(Clone)]
 pub struct ConsoleRpcInput {
     fifo: PathBuf,
@@ -606,6 +643,29 @@ pub fn compact_retained_stdout_log(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owned_stop_wins_over_native_error_then_exit_status() {
+        let mut evidence = RpcTurnEvidence {
+            cancelled: true,
+            error: Some("request rejected"),
+            exit_failed: true,
+            output_drained: true,
+            source_bound: true,
+            source_drain_error: None,
+            identity_confirmed: true,
+        };
+        assert_eq!(
+            evidence.terminal_override("Pi"),
+            Some(("run_cancelled", None))
+        );
+        evidence.cancelled = false;
+        assert_eq!(
+            evidence.terminal_override("Pi"),
+            Some(("run_failed", Some("request rejected".into())))
+        );
+    }
+
     use std::os::unix::fs::OpenOptionsExt;
 
     #[test]

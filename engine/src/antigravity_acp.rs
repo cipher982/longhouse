@@ -2617,11 +2617,7 @@ impl AntigravityAcpSink {
         self.persist_local_phase("finished", None, Utc::now());
         let payload =
             self.terminal_payload(terminal_state, terminal_state, exit_code, stderr.as_deref());
-        let terminal_event = self.run_event("terminal_signal", "terminal", payload);
-        let terminal_error = (terminal_state == "run_failed")
-            .then(|| stderr.clone())
-            .flatten();
-        self.hand_off_terminal(terminal_state, terminal_error, terminal_event);
+        self.hand_off_terminal(terminal_state, payload);
     }
 
     #[cfg(unix)]
