@@ -27,13 +27,13 @@ const STICK_THRESHOLD = 24;
 const RETURN_WINDOW_MS = 8_000;
 /** Space left above the row a return opens at. */
 const RETURN_TOP_GAP = 12;
-/** Rows remembered after the reader's top row, so a row that vanishes has a successor. */
+/** Rows remembered after the reader's row, so a row that vanishes has a successor. */
 const ANCHOR_FALLBACK_ROWS = 4;
 
 /**
- * A row near the top of the viewport and where it sits in the scroll content
- * (its offset from the content's top). The reader scrolling does not change
- * that offset; only rows above it changing height do, which is exactly the
+ * A row the reader is looking at and where it sits in the scroll content (its
+ * offset from the content's top). The reader scrolling does not change that
+ * offset; only content above it changing height does, which is exactly the
  * movement to cancel. Comparing viewport positions instead would undo a
  * scroll whose event has not fired yet.
  */
@@ -43,22 +43,28 @@ interface ReadingAnchor {
   offset: number;
 }
 
+/** Where the reader's eye rests: a third of the way down the viewport. */
+const EYE_LINE = 1 / 3;
+const ROW_SELECTOR = "[data-row-kind][id], [data-testid='session-timeline-row'][id]";
+
 const contentOffset = (container: HTMLElement, node: HTMLElement) =>
   node.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
 
 /**
- * The rows at the top of the viewport, nearest first: the innermost row that
- * crosses the top edge (a work row opened above the reader holds many), then
- * the top-level rows from there down.
+ * The rows under the reader's eye, nearest first: the innermost row crossing
+ * the eye line (a work row opened around it holds many), then the top-level
+ * rows from there down. Anchoring at the eye, not the top edge, keeps what is
+ * being read still when the row crossing the top edge changes height: its top
+ * stays put while everything below it moves.
  */
 function readingAnchors(container: HTMLElement, rows: HTMLElement): ReadingAnchor[] {
-  const viewTop = container.getBoundingClientRect().top;
+  const eye = container.getBoundingClientRect().top + container.clientHeight * EYE_LINE;
   const children = rows.children;
   let lo = 0;
   let hi = children.length;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    if (children[mid].getBoundingClientRect().bottom > viewTop) hi = mid;
+    if (children[mid].getBoundingClientRect().bottom > eye) hi = mid;
     else lo = mid + 1;
   }
   const out: ReadingAnchor[] = [];
@@ -66,11 +72,13 @@ function readingAnchors(container: HTMLElement, rows: HTMLElement): ReadingAncho
     if (node.getBoundingClientRect().height <= 0) return;
     out.push({ node, id: node.id, offset: contentOffset(container, node) });
   };
-  const top = children[lo] as HTMLElement | undefined;
-  if (top) {
-    const inner = Array.from(top.querySelectorAll<HTMLElement>("[data-row-kind][id], [data-testid='session-timeline-row'][id]")).find(
-      (node) => node.getBoundingClientRect().bottom > viewTop && node.getBoundingClientRect().height > 0,
-    );
+  const at = children[lo] as HTMLElement | undefined;
+  if (at) {
+    let inner: HTMLElement | undefined;
+    for (const node of at.querySelectorAll<HTMLElement>(ROW_SELECTOR)) {
+      const box = node.getBoundingClientRect();
+      if (box.height > 0 && box.top <= eye && box.bottom > eye) inner = node;
+    }
     if (inner) take(inner);
   }
   for (let index = lo; index < children.length && out.length <= ANCHOR_FALLBACK_ROWS; index += 1) {
@@ -81,14 +89,17 @@ function readingAnchors(container: HTMLElement, rows: HTMLElement): ReadingAncho
 
 /**
  * Puts the remembered row back where it was in the content by scrolling the
- * difference. False when no remembered row is still drawn.
+ * difference. A row is found by its id, and a node React reused for another
+ * row (its id changed: a work row's id follows its first item, which changes
+ * when older calls fold into it) does not count. False when no remembered row
+ * is still drawn.
  */
 function holdReadingAnchor(container: HTMLElement, rows: HTMLElement, anchors: ReadingAnchor[]): boolean {
   for (const anchor of anchors) {
-    const node = anchor.node.isConnected && rows.contains(anchor.node)
-      ? anchor.node
-      : anchor.id
-        ? (document.getElementById(anchor.id) as HTMLElement | null)
+    const node = anchor.id
+      ? (document.getElementById(anchor.id) as HTMLElement | null)
+      : anchor.node.isConnected
+        ? anchor.node
         : null;
     if (!node || !rows.contains(node) || node.getBoundingClientRect().height <= 0) continue;
     const shift = contentOffset(container, node) - anchor.offset;
@@ -574,6 +585,12 @@ export function useTimelineScroll({
     if (!container) return;
     recordScrollGeometry(container);
     const onScroll = () => {
+      // Scroll events fire before ResizeObserver callbacks in a frame. A row
+      // that changed height earlier in this frame has moved the reader's row
+      // in the content, which scrolling never does: put it back before this
+      // handler records the place, or the move becomes the new place and the
+      // observer finds nothing to correct.
+      if (!wasAtBottomRef.current && !scrollingToBottomRef.current) holdReaderPlace(container);
       const { scrollTop, scrollHeight, clientHeight } = container;
       const distance = scrollHeight - scrollTop - clientHeight;
       const atBottom = distance < STICK_THRESHOLD;
@@ -630,7 +647,7 @@ export function useTimelineScroll({
       container.removeEventListener("scrollend", onScrollEnd);
       for (const type of inputs) container.removeEventListener(type, onInput);
     };
-  }, [pinToBottom, recordScrollGeometry, captureReadingAnchor, rememberPlace]);
+  }, [pinToBottom, recordScrollGeometry, captureReadingAnchor, rememberPlace, holdReaderPlace]);
 
   // A new send always brings the tail into view, wherever the reader was:
   // the user just acted and expects to see their message land. Filtered or

@@ -933,7 +933,8 @@ attachments: [{ filename: "image.webp", mime_type: "image/webp", byte_size: 1, u
     fireEvent.error(screen.getByAltText("Session media abc123def456"));
 
     expect(screen.queryByAltText("Session media abc123def456")).not.toBeInTheDocument();
-    expect(screen.getByText("Media unavailable")).toBeInTheDocument();
+    // The failed image keeps its tile, so the row does not change height.
+    expect(screen.getByText("Media unavailable")).toHaveClass("tl-media__missing");
   });
 
   it("marks an animated image's preview as a still", () => {

@@ -41,13 +41,14 @@ export function MediaStrip({
         const key = `${ref.sha256}:${ref.blob_url}:${ref.thumb_url || ""}`;
         const present = ref.media_state === "present";
         const imageLike = !ref.mime_type || ref.mime_type.startsWith("image/");
-        if (!present || !imageLike || failed.has(key)) {
+        if (!present || !imageLike) {
           return (
             <span key={key} className="tl-media__placeholder">
               {ref.media_state === "pending" ? "Media pending" : "Media unavailable"}
             </span>
           );
         }
+        if (failed.has(key)) return <MissingTile key={key} label="Media unavailable" ratio={mediaAspectRatio(ref)} />;
         // Only a generated preview is a still; the original GIF still animates.
         const animatedStill = ref.mime_type === "image/gif" && Boolean(ref.thumb_url);
         return (
@@ -79,11 +80,23 @@ export function MediaStrip({
   );
 }
 
+/**
+ * An image that would not load keeps the tile's footprint, so the row it sits
+ * in never changes height after it drew: content the reader is looking at
+ * below it stays where it was.
+ */
+function MissingTile({ label, ratio }: { label: string; ratio?: string }) {
+  return (
+    <span className="tl-media__item tl-media__missing" style={{ aspectRatio: ratio }}>
+      {label}
+    </span>
+  );
+}
+
 export function AttachedImages({ urls, count }: { urls: readonly string[]; count: number }) {
   const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
   const { open, lightbox } = useImageLightbox();
-  const live = urls.filter((url) => !failed.has(url));
-  if (live.length === 0) {
+  if (urls.length === 0) {
     return (
       <div className="tl-msg__attached" data-testid="session-attached-images">
         {count === 1 ? "1 image attached" : `${count} images attached`}
@@ -92,7 +105,9 @@ export function AttachedImages({ urls, count }: { urls: readonly string[]; count
   }
   return (
     <div className="tl-media tl-media--message" data-testid="session-attached-thumbs">
-      {live.map((url) => (
+      {urls.map((url) => failed.has(url) ? (
+        <MissingTile key={url} label="Image unavailable" />
+      ) : (
         <a
           key={url}
           className="tl-media__item"

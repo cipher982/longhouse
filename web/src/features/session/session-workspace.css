@@ -2349,6 +2349,23 @@ button.timeline-pane__status-chip:hover {
     transform: none;
   }
 }
+.tl-media__missing {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--tl-media-height);
+  aspect-ratio: 4 / 3;
+  max-width: var(--tl-media-max-width);
+  padding: 8px;
+  cursor: default;
+  border-style: dashed;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  text-align: center;
+}
+.tl-media__missing:hover {
+  transform: none;
+}
 .tl-media__note {
   display: block;
   padding: 4px 6px;
