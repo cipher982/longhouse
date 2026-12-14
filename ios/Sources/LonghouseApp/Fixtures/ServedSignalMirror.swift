@@ -12,7 +12,8 @@ extension SessionStateFacts {
         var copy = self
         copy.signal = Self.mirroredSignal(primary: primary, activityState: activityState,
                                           activityValidUntil: activityValidUntil,
-                                          delegationValidUntil: delegation?.validUntil)
+                                          delegationValidUntil: delegation?.validUntil,
+                                          workingSet: workingSet)
         return copy
     }
 
@@ -20,16 +21,20 @@ extension SessionStateFacts {
         primary: SessionStateLabel?,
         activityState: String,
         activityValidUntil: String?,
-        delegationValidUntil: String?
+        delegationValidUntil: String?,
+        workingSet: String = "open"
     ) -> SessionStateSignal {
         guard let primary else { return SessionStateSignal(state: "unknown", validUntil: nil) }
         if primary.key == "closed" || primary.tone == "closed" {
             return SessionStateSignal(state: "closed", validUntil: nil)
         }
+        let signal: SessionStateSignal
         if primary.tone == "blocked" || primary.tone == "stalled" {
-            return SessionStateSignal(state: "attention", validUntil: primary.key == "stalled" ? activityValidUntil : nil)
-        }
-        if ["running", "thinking", "active"].contains(primary.tone) {
+            signal = SessionStateSignal(
+                state: "attention",
+                validUntil: primary.key == "stalled" ? activityValidUntil : nil
+            )
+        } else if ["running", "thinking", "active"].contains(primary.tone) {
             let validUntil: String?
             if primary.key == "delegated_work" {
                 validUntil = delegationValidUntil
@@ -38,15 +43,18 @@ extension SessionStateFacts {
             } else {
                 validUntil = nil
             }
-            return SessionStateSignal(state: "working", validUntil: validUntil)
+            signal = SessionStateSignal(state: "working", validUntil: validUntil)
+        } else if primary.key == "delegated_work" && primary.tone == "idle" {
+            signal = SessionStateSignal(state: "quiet", validUntil: delegationValidUntil)
+        } else if ["idle", "ready"].contains(primary.key) {
+            signal = SessionStateSignal(state: "quiet", validUntil: nil)
+        } else {
+            signal = SessionStateSignal(state: "unknown", validUntil: nil)
         }
-        if primary.key == "delegated_work" && primary.tone == "idle" {
-            return SessionStateSignal(state: "quiet", validUntil: delegationValidUntil)
-        }
-        if ["idle", "ready"].contains(primary.key) {
+        if workingSet != "open", signal.state == "working" || signal.state == "attention" {
             return SessionStateSignal(state: "quiet", validUntil: nil)
         }
-        return SessionStateSignal(state: "unknown", validUntil: nil)
+        return signal
     }
 }
 #endif

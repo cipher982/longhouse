@@ -122,6 +122,46 @@ describe("SessionRow status label", () => {
     expect(row).toHaveAttribute("data-closed", "true");
   });
 
+  it("keeps a history failed run quiet and static while preserving its label", () => {
+    const facts = makeSessionStateFacts({ activity: "quiescent", workingSet: "history" });
+    facts.run = { lifecycle: "ended", end_reason: "provider_quota_exceeded" };
+    facts.presentation.primary = {
+      key: "provider_error",
+      label: "Usage limit reached",
+      tone: "blocked",
+      observed_at: "2026-05-19T15:00:00Z",
+    };
+    facts.presentation.signal = mirrorServedSignal(facts.presentation.primary, {
+      workingSet: facts.working_set,
+    });
+    renderRow(card(facts));
+
+    const row = screen.getByTestId("session-row");
+    const activity = row.querySelector(".inbox-row-activity");
+    expect(activity).toHaveTextContent("Usage limit reached");
+    expect(activity).toHaveAttribute("data-signal", "quiet");
+    expect(row.querySelector(".hearth-lamp")).toHaveAttribute("data-mode", "idle");
+    expect(row.querySelector(".hearth-lamp__cell")).toHaveAttribute("data-hearth", "glyph");
+  });
+
+  it("renders a history row at rest even if its served signal still says working", () => {
+    const facts = makeSessionStateFacts({
+      activity: "executing",
+      tool: "Bash",
+      observedAt: "2026-05-19T15:59:00Z",
+      activityValidUntil: "2026-05-19T16:05:00Z",
+      workingSet: "history",
+    });
+    facts.presentation.signal = { state: "working", valid_until: "2026-05-19T16:05:00Z" };
+    expect(facts.presentation.signal?.state).toBe("working");
+    renderRow(card(facts));
+
+    const row = screen.getByTestId("session-row");
+    expect(row.querySelector(".inbox-row-activity")).toHaveAttribute("data-signal", "working");
+    expect(row.querySelector(".hearth-lamp")).toHaveAttribute("data-mode", "idle");
+    expect(row.querySelector(".hearth-lamp__cell")).toHaveAttribute("data-hearth", "glyph");
+  });
+
   it("renders passive background shell as quiet signal with Background label until delegation window expires", () => {
     const facts = makeSessionStateFacts({
       activity: "quiescent",

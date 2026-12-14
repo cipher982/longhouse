@@ -141,6 +141,7 @@ export const HearthLamp = memo(function HearthLamp({
   state,
   label,
   title,
+  resting = false,
 }: {
   /** Heat is kept per session, so a row that remounts keeps its fire. */
   sessionKey: string;
@@ -149,6 +150,8 @@ export const HearthLamp = memo(function HearthLamp({
   state: StatusLampState;
   label: string;
   title?: string;
+  /** Archive rows keep a static glyph and never register an animated tile. */
+  resting?: boolean;
 }) {
   const ctx = useContext(HearthContext);
   const cellRef = useRef<HTMLSpanElement>(null);
@@ -164,19 +167,19 @@ export const HearthLamp = memo(function HearthLamp({
 
   useLayoutEffect(() => {
     const el = cellRef.current;
-    if (!register || !unregister || !el) return;
+    if (resting || !register || !unregister || !el) return;
     register(id, sessionKey, el, setStarved);
     return () => {
       unregister(id);
       setStarved(false);
     };
-  }, [register, unregister, id, sessionKey]);
+  }, [register, unregister, id, sessionKey, resting]);
 
   useEffect(() => {
-    update?.(id, snapRef.current);
-  }, [update, id, sessionKey, signature]);
+    if (!resting) update?.(id, snapRef.current);
+  }, [update, id, sessionKey, signature, resting]);
 
-  const glyph = !ctx || ctx.status === "fallback" || starved;
+  const glyph = resting || !ctx || ctx.status === "fallback" || starved;
   // The fire is decoration: the visible label beside it carries the state.
   return (
     <span className="hearth-lamp" data-state={state} data-mode={snapshot.mode} title={title ?? label}>

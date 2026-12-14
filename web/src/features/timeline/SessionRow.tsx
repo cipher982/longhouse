@@ -117,7 +117,12 @@ export const SessionRow = memo(function SessionRow({
     closed: isClosed,
     unread: effectiveUnread,
   });
-  const hearthSnapshot = hearthSnapshotFromSession(session, hearthModeForLamp(lampState), relativeNowMs);
+  const resting = !isOnShelf(thread, relativeNowMs);
+  const hearthMode = resting
+    ? (isClosed || signal === "closed" ? "ended" : "idle")
+    : hearthModeForLamp(lampState);
+  const hearthBase = hearthSnapshotFromSession(session, hearthMode, relativeNowMs);
+  const hearthSnapshot = resting ? { ...hearthBase, mode: hearthMode } : hearthBase;
 
   // When the user is searching and the backend returned a match snippet,
   // show that as the row's secondary line with the query highlighted.
@@ -315,6 +320,7 @@ export const SessionRow = memo(function SessionRow({
           snapshot={hearthSnapshot}
           state={lampState}
           label={statusLabel || timelineSignalLabel(signal)}
+          resting={resting}
         />
       </span>
 

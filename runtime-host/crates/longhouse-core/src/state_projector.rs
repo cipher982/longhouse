@@ -1966,10 +1966,11 @@ pub fn project_catalog_session_facts(
         }
     };
 
-    // 18. Presentation (Policy v9)
+    // 18. Presentation (Policy v10)
     let presentation = assemble_presentation(
         &mode,
         &disposition,
+        &working_set,
         launch.as_ref(),
         run.as_ref(),
         &activity,
@@ -2273,6 +2274,7 @@ fn project_turn_facts(
 fn assemble_presentation(
     mode: &str,
     disposition: &SessionDispositionFacts,
+    working_set: &str,
     launch: Option<&SessionLaunchFacts>,
     run: Option<&SessionRunFacts>,
     activity: &SessionActivityFacts,
@@ -2530,7 +2532,7 @@ fn assemble_presentation(
         None
     };
 
-    let signal = match &primary {
+    let mut signal = match &primary {
         None => SessionPresentationSignal {
             state: "unknown".to_string(),
             valid_until: None,
@@ -2573,6 +2575,12 @@ fn assemble_presentation(
             valid_until: None,
         },
     };
+    if working_set != "open" && matches!(signal.state.as_str(), "working" | "attention") {
+        signal = SessionPresentationSignal {
+            state: "quiet".to_string(),
+            valid_until: None,
+        };
+    }
 
     let access = if disposition.state == "closed"
         || (mode == "shadow" && control.actions.start_turn.state == "available")
@@ -2878,6 +2886,62 @@ mod tests {
         });
         let proj = project_catalog_session_facts(&row, 100, "2026-12-04T02:14:10Z");
         assert_eq!(proj.session_state.activity.state, "executing");
+    }
+
+    #[test]
+    fn failed_run_keeps_its_label_and_is_attention_only_while_open() {
+        let row_with_mode = |launch_origin: &str, origin_kind: &str| {
+            json!({
+                "facts": {
+                    "catalog": {
+                        "session_id": "s-failed",
+                        "provider": "claude",
+                        "origin_kind": origin_kind,
+                        "started_at": "2026-12-04T00:00:00Z",
+                        "last_activity_at": "2026-12-04T02:00:00Z"
+                    },
+                    "latest_run": {
+                        "id": "run-1",
+                        "launch_origin": launch_origin,
+                        "started_at": "2026-12-04T01:00:00Z",
+                        "ended_at": "2026-12-04T02:00:00Z"
+                    },
+                    "runtime": {
+                        "run_id": "run-1",
+                        "terminal_state": "run_failed",
+                        "terminal_reason": "provider_quota_exceeded"
+                    }
+                },
+                "heads": [],
+                "heads_truncated": false
+            })
+        };
+
+        let history = project_catalog_session_facts(
+            &row_with_mode("longhouse_spawned", "cli"),
+            1,
+            "2026-12-04T02:05:00Z",
+        );
+        assert_eq!(history.session_state.working_set, "history");
+        assert_eq!(
+            history
+                .session_state
+                .presentation
+                .primary
+                .as_ref()
+                .map(|p| p.label.as_str()),
+            Some("Usage limit reached")
+        );
+        assert_eq!(history.session_state.presentation.signal.state, "quiet");
+        assert_eq!(history.session_state.presentation.signal.valid_until, None);
+
+        let open = project_catalog_session_facts(
+            &row_with_mode("console_turn", "console"),
+            2,
+            "2026-12-04T02:05:00Z",
+        );
+        assert_eq!(open.session_state.working_set, "open");
+        assert_eq!(open.session_state.presentation.signal.state, "attention");
     }
 
     #[test]

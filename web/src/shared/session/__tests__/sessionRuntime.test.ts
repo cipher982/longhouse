@@ -272,6 +272,7 @@ describe("resolveTimelineSignal", () => {
         closed: overrides.lifecycle === "closed",
         activity,
         pendingInteraction: overrides.needs_attention,
+        workingSet: overrides.lifecycle === "closed" ? "history" : "open",
       }),
     }, opts);
   };

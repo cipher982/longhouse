@@ -91,6 +91,56 @@ struct HearthHeatTests {
     }
 
     @Test
+    func workingToIdleDoesNotReplayCounterGrowth() {
+        let heat = HearthHeat()
+        heat.update(snapshot: HearthSnapshot(mode: .working, toolCalls: 10), time: 0, wall: wall)
+        _ = events(heat, from: 0, seconds: 2)
+        heat.update(snapshot: HearthSnapshot(mode: .idle, toolCalls: 25, assistantMessages: 10),
+                    time: 3, wall: wall.addingTimeInterval(3))
+        #expect(events(heat, from: 3, seconds: 4).isEmpty)
+        #expect(heat.target(time: 3) == 0)
+        #expect(!heat.hasPending)
+        #expect(heat.isCooling(wall: wall.addingTimeInterval(3.1)))
+    }
+
+    @Test
+    func rebasingAStaleWorkingCardToIdleEmitsNoEventsAndSnapsCold() {
+        let heat = HearthHeat()
+        heat.update(snapshot: HearthSnapshot(mode: .working, toolCalls: 10), time: 0, wall: wall)
+        _ = events(heat, from: 0, seconds: 2)
+        heat.update(snapshot: HearthSnapshot(mode: .idle, toolCalls: 40, assistantMessages: 20),
+                    time: 30, wall: wall.addingTimeInterval(30), rebase: true)
+        #expect(events(heat, from: 30, seconds: 4).isEmpty)
+        #expect(!heat.hasPending)
+        #expect(heat.target(time: 30) == 0)
+        #expect(heat.surface == HearthHeat.ambientTemperature)
+        #expect(heat.core == HearthHeat.ambientTemperature)
+    }
+
+    @Test
+    func rebasingAWorkingCardKeepsBurningWithoutCreditingOldCounters() {
+        let heat = HearthHeat()
+        heat.update(snapshot: HearthSnapshot(mode: .working, toolCalls: 10), time: 0, wall: wall)
+        _ = events(heat, from: 0, seconds: 2)
+        heat.update(snapshot: HearthSnapshot(mode: .working, toolCalls: 40),
+                    time: 30, wall: wall.addingTimeInterval(30), rebase: true)
+        #expect(events(heat, from: 30, seconds: 3).isEmpty)
+        #expect(heat.target(time: 30) >= HearthHeat.heightFloor)
+        #expect(heat.target(time: 30) <= HearthHeat.heightTop)
+    }
+
+    @Test
+    func nonWorkingModesNeverFireOnCounterGrowth() {
+        let heat = HearthHeat()
+        heat.update(snapshot: HearthSnapshot(mode: .idle, toolCalls: 10), time: 0, wall: wall)
+        heat.update(snapshot: HearthSnapshot(mode: .idle, toolCalls: 40, assistantMessages: 30),
+                    time: 1, wall: wall)
+        #expect(events(heat, from: 1, seconds: 4).isEmpty)
+        #expect(!heat.hasPending)
+        #expect(heat.target(time: 1) == 0)
+    }
+
+    @Test
     func toolNamesMapToSparkKinds() {
         #expect(HearthToolKind(name: "Bash") == .exec)
         #expect(HearthToolKind(name: "mcp__fs__write_file") == .edit)
@@ -200,7 +250,7 @@ struct HearthSimulationTests {
             snapshot: HearthSnapshot(mode: .idle, toolCalls: 25, lastActivity: wall.addingTimeInterval(-60)),
             time: 125,
             wall: wall,
-            snap: true
+            rebase: true
         )
         #expect(heat.target(time: 125) == 0)
         #expect(!heat.isCooling(wall: wall))

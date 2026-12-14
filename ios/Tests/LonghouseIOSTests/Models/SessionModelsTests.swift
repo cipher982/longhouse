@@ -346,6 +346,7 @@ struct SessionModelsTests {
         let primary = SessionStateLabel(key: "delegated_work", label: "Background · 1 agent", tone: "active", observedAt: nil)
         var facts = makeSessionStateFacts(
             activity: "quiescent",
+            workingSet: "open",
             activityValidUntil: "2026-09-25T16:01:00Z",
             primaryOverride: primary
         )

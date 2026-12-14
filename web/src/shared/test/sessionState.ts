@@ -21,6 +21,7 @@ type SessionStateOptions = {
   launchState?: NonNullable<SessionStateFacts["launch"]>["state"] | null;
   launchErrorCode?: string | null;
   launchErrorMessage?: string | null;
+  workingSet?: SessionStateFacts["working_set"];
 };
 
 type ServedSignal = NonNullable<SessionStateFacts["presentation"]["signal"]>;
@@ -36,29 +37,40 @@ export function mirrorServedSignal(
   evidence: {
     activity?: { state?: string | null; valid_until?: string | null } | null;
     delegation?: { valid_until?: string | null } | null;
+    workingSet?: string | null;
   } = {},
 ): ServedSignal {
   if (!primary) return { state: "unknown", valid_until: null };
   if (primary.key === "closed" || primary.tone === "closed") return { state: "closed", valid_until: null };
+  let signal: ServedSignal;
   if (primary.tone === "blocked" || primary.tone === "stalled") {
-    return { state: "attention", valid_until: primary.key === "stalled" ? (evidence.activity?.valid_until ?? null) : null };
-  }
-  if (primary.tone === "running" || primary.tone === "thinking" || primary.tone === "active") {
+    signal = {
+      state: "attention",
+      valid_until: primary.key === "stalled" ? (evidence.activity?.valid_until ?? null) : null,
+    };
+  } else if (primary.tone === "running" || primary.tone === "thinking" || primary.tone === "active") {
     const activityState = evidence.activity?.state;
     const validUntil = primary.key === "delegated_work"
       ? (evidence.delegation?.valid_until ?? null)
       : activityState === "thinking" || activityState === "executing"
         ? (evidence.activity?.valid_until ?? null)
         : null;
-    return { state: "working", valid_until: validUntil };
+    signal = { state: "working", valid_until: validUntil };
+  } else if (primary.key === "delegated_work" && primary.tone === "idle") {
+    signal = { state: "quiet", valid_until: evidence.delegation?.valid_until ?? null };
+  } else if (primary.key === "idle" || primary.key === "ready") {
+    signal = { state: "quiet", valid_until: null };
+  } else {
+    signal = { state: "unknown", valid_until: null };
   }
-  if (primary.key === "delegated_work" && primary.tone === "idle") {
-    return { state: "quiet", valid_until: evidence.delegation?.valid_until ?? null };
-  }
-  if (primary.key === "idle" || primary.key === "ready") {
+  if (
+    evidence.workingSet != null
+    && evidence.workingSet !== "open"
+    && (signal.state === "working" || signal.state === "attention")
+  ) {
     return { state: "quiet", valid_until: null };
   }
-  return { state: "unknown", valid_until: null };
+  return signal;
 }
 
 export function makeSessionStateFacts(options: SessionStateOptions = {}): SessionStateFacts {
@@ -83,9 +95,6 @@ export function makeSessionStateFacts(options: SessionStateOptions = {}): Sessio
             // The server has no `blocked` rung: a raw provider block is not a headline.
             : { key: "activity_unknown", label: "Activity unknown", tone: "quiet" };
 
-  const signal = mirrorServedSignal(primary, {
-    activity: { state: activity, valid_until: options.activityValidUntil ?? null },
-  });
   const accessLabels = {
     live_control: { label: "Live control", tone: "connected" },
     reattach: { label: "Reattach", tone: "reattach" },
@@ -99,7 +108,7 @@ export function makeSessionStateFacts(options: SessionStateOptions = {}): Sessio
   const lastResultAt = options.lastResultAt ?? null;
   const consoleDoneCoversResult =
     doneAt != null && (lastResultAt == null || Date.parse(lastResultAt) <= Date.parse(doneAt));
-  const workingSet: SessionStateFacts["working_set"] = options.closed
+  const workingSet: SessionStateFacts["working_set"] = options.workingSet ?? (options.closed
     ? "history"
     : options.pendingInteraction || activity === "thinking" || activity === "executing"
       ? "open"
@@ -109,7 +118,11 @@ export function makeSessionStateFacts(options: SessionStateOptions = {}): Sessio
           : "open"
         : terminalAttached === true
           ? "open"
-          : "history";
+          : "history");
+  const signal = mirrorServedSignal(primary, {
+    activity: { state: activity, valid_until: options.activityValidUntil ?? null },
+    workingSet,
+  });
 
   // Mirror the server's `_project_run`: a launch that has not landed yet has no
   // run row, and the projector reports its run as `starting` rather than

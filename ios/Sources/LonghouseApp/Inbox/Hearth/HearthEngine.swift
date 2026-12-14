@@ -36,6 +36,7 @@ final class HearthEngine {
     private struct Entry {
         let heat = HearthHeat()
         var orphanSince: Double?
+        var needsRebase = true
     }
 
     private var phase = Phase.idle
@@ -100,7 +101,14 @@ final class HearthEngine {
     func register(_ view: HearthLayerView) {
         start()
         views.add(view)
-        if entries[view.key] == nil { entries[view.key] = Entry() }
+        let now = CACurrentMediaTime()
+        if let orphan = entries[view.key]?.orphanSince, now - orphan > Self.heatTimeToLive {
+            entries[view.key] = Entry()
+        } else if entries[view.key] == nil {
+            entries[view.key] = Entry()
+        } else {
+            entries[view.key]?.needsRebase = true
+        }
         entries[view.key]?.orphanSince = nil
         update(view)
     }
@@ -118,8 +126,11 @@ final class HearthEngine {
     /// in flight so returning to the app never flashes old fires before truth lands.
     func beginResumeRevalidation() {
         revalidating = true
-        for entry in entries.values where entry.heat.snapshot?.mode == .working {
-            entry.heat.snapToRest(mode: .idle)
+        for key in Array(entries.keys) {
+            entries[key]?.needsRebase = true
+            if entries[key]?.heat.snapshot?.mode == .working {
+                entries[key]?.heat.snapToRest(mode: .idle)
+            }
         }
         if case .ready(let simulation) = phase {
             for index in tileKeys.indices {
@@ -149,10 +160,13 @@ final class HearthEngine {
         guard let snapshot = view.snapshot, let entry = entries[view.key] else { return }
         let now = CACurrentMediaTime()
         let shouldSnap = !revalidating && now < snapUntil
+        let rebase = shouldSnap || (entries[view.key]?.needsRebase ?? true)
         let previousMode = entry.heat.snapshot?.mode
-        if entry.heat.snapshot.map({ !Self.sameCard($0, snapshot) }) ?? true {
-            entry.heat.update(snapshot: snapshot, time: now, wall: Date(), snap: shouldSnap)
-            if shouldSnap, case .ready(let simulation) = phase,
+        let changed = entry.heat.snapshot.map { !Self.sameCard($0, snapshot) } ?? true
+        if changed || rebase {
+            entry.heat.update(snapshot: snapshot, time: now, wall: Date(), rebase: rebase)
+            entries[view.key]?.needsRebase = false
+            if rebase, case .ready(let simulation) = phase,
                let index = tileKeys.firstIndex(of: view.key) {
                 if snapshot.mode != .working {
                     simulation.quenchTile(index, freeze: snapshot.mode != .waiting)

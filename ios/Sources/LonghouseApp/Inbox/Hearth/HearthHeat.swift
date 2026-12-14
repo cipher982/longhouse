@@ -111,7 +111,6 @@ final class HearthHeat {
     private var coreBaseline = HearthHeat.ambientTemperature
     private var deposits: [Deposit] = []
     private var pending: [Pending] = []
-    private var lastEventTime = -TimeInterval.infinity
     private var lastUpdateTime = -TimeInterval.infinity
     private var stoppedWall: Date?
     private var wasActive = false
@@ -128,56 +127,54 @@ final class HearthHeat {
         work = 0
         pending.removeAll()
         deposits.removeAll()
-        lastEventTime = -.infinity
         stoppedWall = nil
         wasActive = false
     }
 
-    func update(snapshot next: HearthSnapshot, time: TimeInterval, wall: Date, snap: Bool = false) {
+    private func reset(to next: HearthSnapshot, time: TimeInterval) {
+        let bed = Self.restBed(for: next.mode)
+        surface = bed.surface
+        core = bed.core
+        surfaceBaseline = bed.surface
+        coreBaseline = bed.core
+        work = next.mode == .working ? 18 + densityWork(next) : 0
+        pending.removeAll()
+        deposits.removeAll()
+        stoppedWall = nil
+        wasActive = next.mode == .working
+        lastUpdateTime = time
+    }
+
+    func update(snapshot next: HearthSnapshot, time: TimeInterval, wall: Date, rebase: Bool = false) {
         let previous = snapshot
         var retained = next
         if retained.tool == nil { retained.tool = previous?.tool }
         snapshot = retained
-        guard let previous else {
-            let bed = Self.restBed(for: next.mode)
-            surface = bed.surface
-            core = bed.core
-            surfaceBaseline = bed.surface
-            coreBaseline = bed.core
-            stoppedWall = nil
-            if next.mode == .working {
-                work = 18 + densityWork(next)
-            }
-            wasActive = next.mode == .working
-            lastUpdateTime = time
+        guard let previous, !rebase else {
+            reset(to: retained, time: time)
             return
         }
 
         let since = time - lastUpdateTime
-        let spread = max(0.3, min(2.5, since))
         lastUpdateTime = time
-        let staleStop = next.mode != .working && snap
-        if staleStop {
-            snapToRest(mode: next.mode)
+        if previous.mode != retained.mode {
+            if previous.mode == .working, retained.mode != .ended, retained.acceptsEvents {
+                // Live work stopped: let the bed cool without replaying its last
+                // counter jump as sparks and flame.
+                pending.removeAll()
+                deposits.removeAll()
+                work = 0
+                if wasActive { stopHeating(wall: wall) }
+            } else {
+                reset(to: retained, time: time)
+            }
             return
         }
-        if snap && next.mode == .working && previous.mode != .working {
-            let bed = Self.restBed(for: .working)
-            surface = max(surface, bed.surface)
-            core = max(core, bed.core)
-            work = max(work, 18 + densityWork(next))
+        guard retained.mode == .working, retained.acceptsEvents else {
             pending.removeAll()
             deposits.removeAll()
-            stoppedWall = nil
-            wasActive = true
-            return
-        }
-        guard next.mode != .ended, next.acceptsEvents else {
-            pending.removeAll()
-            deposits.removeAll()
-            lastEventTime = -.infinity
             work = 0
-            if next.mode == .ended {
+            if retained.mode == .ended || !retained.acceptsEvents {
                 surface = Self.ambientTemperature
                 core = Self.ambientTemperature
                 surfaceBaseline = surface
@@ -190,6 +187,7 @@ final class HearthHeat {
             return
         }
 
+        let spread = max(0.3, min(2.5, since))
         var tools = increase(previous.toolCalls, next.toolCalls)
         var messages = increase(previous.assistantMessages, next.assistantMessages)
         var prompts = increase(previous.userMessages, next.userMessages)
@@ -236,7 +234,6 @@ final class HearthHeat {
         pending.removeAll { $0.at <= time }
         for item in due {
             deposit(item.event, time: time)
-            lastEventTime = time
             switch item.event {
             case .prompt: surface += 0.3 * (Self.hotTemperature - surface)
             case .tool: surface += 0.03 * (Self.hotTemperature - surface)
@@ -284,10 +281,9 @@ final class HearthHeat {
 
     var hasPending: Bool { !pending.isEmpty }
 
-    func isActive(time: TimeInterval) -> Bool {
-        guard let snapshot, snapshot.mode != .ended, snapshot.acceptsEvents else { return false }
-        return snapshot.mode == .working || pending.contains { time < $0.at + 5 }
-            || deposits.contains { $0.end > time } || time - lastEventTime < 5
+    func isActive(time _: TimeInterval) -> Bool {
+        guard let snapshot else { return false }
+        return snapshot.mode == .working && snapshot.acceptsEvents
     }
 
     func isCooling(wall: Date) -> Bool {

@@ -138,7 +138,7 @@ const SCRIPTS: Script[] = [
       ...burst(7.4, "Edit", 2, 0.8),
       ...burst(9.2, "Bash", 2, 0.6),
       { at: 10.8, message: true },
-      // Idle when the flame actually drops (ACTIVE_HOLD after the last event), so label and fire agree.
+      // Idle when the flame actually drops, after the last event, so label and fire agree.
       { at: 15.6, activity: "quiescent" },
     ],
   },

@@ -85,8 +85,6 @@ export const H_FLOOR = 0.42;
 export const H_TOP = 0.8;
 export const WORK_SCALE = 60;
 const WORK_TAU = 8;
-/** Seconds after the last observed event before an otherwise idle session goes quiet. */
-export const ACTIVE_HOLD = 5;
 /** Token-equivalents credited per tool call and per assistant message. */
 export const TOOL_WORK = 150;
 export const MSG_WORK = 90;
@@ -209,7 +207,6 @@ export class SessionHeat {
   private core0 = T_AMB;
   private deposits: Deposit[] = [];
   private pending: Pending[] = [];
-  private lastEventT = -Infinity;
   private lastUpdateT = -Infinity;
   /** Wall ms when an active fire stopped, for short post-flame coal cooling. */
   private stoppedWallMs: number | null = null;
@@ -227,46 +224,65 @@ export class SessionHeat {
     this.work = 0;
     this.deposits = [];
     this.pending = [];
-    this.lastEventT = -Infinity;
     this.stoppedWallMs = null;
     this.wasActive = false;
   }
 
-  /** Apply a new card snapshot. Returns the delta it found (for tests/debug). */
-  update(next: HearthSnapshot, t: number, wallMs: number, options?: { snap?: boolean }): CardDelta {
+  private baseline(next: HearthSnapshot, t: number): void {
+    const bed = restBed(next.mode);
+    this.surface = bed.surface;
+    this.core = bed.core;
+    this.surface0 = bed.surface;
+    this.core0 = bed.core;
+    this.work = next.mode === "working" ? BASE_WORK.working + densityWork(next) : 0;
+    this.pending = [];
+    this.deposits = [];
+    this.lastUpdateT = t;
+    this.stoppedWallMs = null;
+    this.wasActive = next.mode === "working";
+  }
+
+  /** Apply a new card snapshot. Returns the delta it found (for tests/debug).
+   * Counter growth only becomes live events while the same card stays working;
+   * a remount or state change rebaselines instead of replaying old work. */
+  update(next: HearthSnapshot, t: number, wallMs: number, options?: { rebase?: boolean }): CardDelta {
     const prev = this.snap;
     const delta = diffSnapshots(prev, next);
-    this.snap = next.tool == null && prev?.tool ? { ...next, tool: prev.tool } : next;
-    if (!prev) {
-      const bed = initialBed(next, wallMs);
-      this.surface = bed.surface;
-      this.core = bed.core;
-      this.surface0 = bed.surface;
-      this.core0 = bed.core;
-      this.stoppedWallMs = null;
-      this.wasActive = next.mode === "working";
-      this.work = next.mode === "working" ? BASE_WORK.working + densityWork(next) : 0;
-      this.lastUpdateT = t;
+    const retained = next.tool == null && prev?.tool ? { ...next, tool: prev.tool } : next;
+    this.snap = retained;
+    if (!prev || options?.rebase === true) {
+      this.baseline(retained, t);
       return delta;
     }
     const since = Number.isFinite(this.lastUpdateT) ? t - this.lastUpdateT : SPREAD_MAX;
     this.lastUpdateT = t;
-    // Explicit resume catch-up: snap directly to rest instead of playing a
-    // fake 4.5s "just finished" cool-down animation for work that ended away.
-    const staleStop = next.mode !== "working" && options?.snap === true;
-    if (staleStop) {
-      this.snapToRest(next.mode);
+    if (prev.mode !== retained.mode) {
+      if (prev.mode === "working" && retained.mode !== "ended") {
+        // Live work stopped: let the bed cool, without replaying its last
+        // counter jump as sparks and flame.
+        this.pending = [];
+        this.deposits = [];
+        this.work = 0;
+        if (this.wasActive) {
+          this.surface0 = this.surface;
+          this.core0 = Math.max(this.core, this.surface);
+          this.stoppedWallMs = wallMs;
+          this.wasActive = false;
+        }
+      } else {
+        this.baseline(retained, t);
+      }
       return delta;
     }
-    if (options?.snap === true && next.mode === "working" && prev.mode !== "working") {
-      const bed = restBed("working");
-      this.surface = Math.max(this.surface, bed.surface);
-      this.core = Math.max(this.core, bed.core);
-      this.work = Math.max(this.work, BASE_WORK.working + densityWork(next));
+    if (retained.mode !== "working") {
       this.pending = [];
       this.deposits = [];
-      this.wasActive = true;
-      this.stoppedWallMs = null;
+      this.work = 0;
+      if (retained.mode === "ended") {
+        this.surface = this.core = this.surface0 = this.core0 = T_AMB;
+        this.stoppedWallMs = null;
+        this.wasActive = false;
+      }
       return delta;
     }
     const spread = Math.max(0.3, Math.min(SPREAD_MAX, since));
@@ -316,7 +332,6 @@ export class SessionHeat {
           const p = this.pending[i];
           if (p.at <= t) {
             this.deposit(p.event, t);
-            this.lastEventT = t;
             if (p.event.type === "prompt") this.surface += 0.3 * (T_HOT - this.surface);
             if (p.event.type === "tool") this.surface += 0.03 * (T_HOT - this.surface);
             emit?.(p.event);
@@ -392,10 +407,8 @@ export class SessionHeat {
     return this.surface > target.surface + 5 || this.core > target.core + 5;
   }
 
-  isActive(t: number): boolean {
-    const snap = this.snap;
-    if (!snap || snap.mode === "ended") return false;
-    return snap.mode === "working" || this.pending.length > 0 || this.deposits.length > 0 || t - this.lastEventT < ACTIVE_HOLD;
+  isActive(_t: number): boolean {
+    return this.snap?.mode === "working";
   }
 
   /** Flame height this session is asking for right now. */

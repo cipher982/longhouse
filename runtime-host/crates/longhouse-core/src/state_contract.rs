@@ -1,12 +1,12 @@
 //! Canonical session-state contract types matching
 //! `server/zerg/services/session_state_contract.py` (state_contract_version = 4,
-//! presentation_policy_version = 9).
+//! presentation_policy_version = 10).
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const STATE_CONTRACT_VERSION: u32 = 4;
-pub const PRESENTATION_POLICY_VERSION: u32 = 9;
+pub const PRESENTATION_POLICY_VERSION: u32 = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionStateFacts {

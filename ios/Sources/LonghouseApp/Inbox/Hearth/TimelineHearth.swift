@@ -10,16 +10,17 @@ struct TimelineHearthLamp: View {
     let session: SessionSummary
     let suppressed: Bool
     var revalidating: Bool = false
+    var resting: Bool = false
     @Environment(\.colorScheme) private var colorScheme
     @State private var failed = !HearthEngine.shared.isAvailable
 
     var body: some View {
-        let snapshot = HearthSnapshot(session: session, suppressed: suppressed, revalidating: revalidating, now: Date())
+        let snapshot = HearthSnapshot(session: session, suppressed: suppressed, revalidating: revalidating, resting: resting, now: Date())
         let bounds = HearthGeometry(cell: Self.cell).bounds
         Color.clear
             .frame(width: Self.cell.width, height: Self.cell.height)
             .overlay(alignment: .topLeading) {
-                if failed {
+                if resting || failed {
                     HearthGlyph(mode: snapshot.mode)
                 } else {
                     HearthLayer(
@@ -75,19 +76,23 @@ private struct HearthGlyph: View {
 extension HearthSnapshot {
     /// The fire's inputs from a timeline card (web: hearthSnapshotFromSession).
     /// A suppressed or unknown card still shows its bed but never fires events.
-    init(session: SessionSummary, suppressed: Bool, revalidating: Bool = false, now: Date) {
+    init(session: SessionSummary, suppressed: Bool, revalidating: Bool = false, resting: Bool = false, now: Date) {
         let signal = TimelineSignal.resolve(for: session, suppressed: suppressed, asOf: now)
         let mode: HearthMode
-        switch signal {
-        case .working: mode = revalidating ? .idle : .working
-        case .attention: mode = .waiting
-        case .closed: mode = .ended
-        case .quiet:
-            let passiveDelegated = !suppressed
-                && session.stateFacts.primary?.key == "delegated_work"
-                && !session.stateFacts.workClaimExpired(asOf: now)
-            mode = passiveDelegated ? .background : .idle
-        case .unknown: mode = .idle
+        if resting {
+            mode = signal == .closed ? .ended : .idle
+        } else {
+            switch signal {
+            case .working: mode = revalidating ? .idle : .working
+            case .attention: mode = .waiting
+            case .closed: mode = .ended
+            case .quiet:
+                let passiveDelegated = !suppressed
+                    && session.stateFacts.primary?.key == "delegated_work"
+                    && !session.stateFacts.workClaimExpired(asOf: now)
+                mode = passiveDelegated ? .background : .idle
+            case .unknown: mode = .idle
+            }
         }
         var subagents = 0
         var children: [String: ChildCounters] = [:]
@@ -121,6 +126,6 @@ extension HearthSnapshot {
             lastActivity: session.lastActivityAt.flatMap(LonghouseDateParser.parse),
             started: session.startedAt.flatMap(LonghouseDateParser.parse)
         )
-        acceptsEvents = !suppressed && !revalidating && signal != .unknown && mode != .ended
+        acceptsEvents = !resting && !suppressed && !revalidating && signal != .unknown && mode != .ended
     }
 }

@@ -169,7 +169,7 @@ export class HearthRenderer {
   private vis: Vis[];
   private tileCell: (Cell | null)[];
   private cells = new Map<string, Cell>();
-  private heats = new Map<string, { heat: SessionHeat; orphanSince: number }>();
+  private heats = new Map<string, { heat: SessionHeat; orphanSince: number; needsRebase: boolean }>();
   private simRuns: [number, number][] = [];
   private io: IntersectionObserver | null = null;
   private ro: ResizeObserver | null = null;
@@ -304,9 +304,18 @@ export class HearthRenderer {
     const occluder = (el.closest(".inbox-repo")?.querySelector(".inbox-repo-header") as HTMLElement | null) ?? null;
     const cell: Cell = { id, key, el, occluder, scroller: scrollParent(el), visible: !this.io, hiddenSince: 0, tile: -1, starved: false, onStarved };
     this.cells.set(id, cell);
+    const nowMs = performance.now();
+    const existing = this.heats.get(key);
+    if (existing && existing.orphanSince && nowMs - existing.orphanSince > HEAT_TTL_MS) {
+      this.heats.delete(key);
+    }
     const entry = this.heats.get(key);
-    if (entry) entry.orphanSince = 0;
-    else this.heats.set(key, { heat: new SessionHeat(), orphanSince: 0 });
+    if (entry) {
+      entry.orphanSince = 0;
+      entry.needsRebase = true;
+    } else {
+      this.heats.set(key, { heat: new SessionHeat(), orphanSince: 0, needsRebase: true });
+    }
     this.layoutDirty = true;
     this.io?.observe(el);
     this.requestFrame();
@@ -319,9 +328,11 @@ export class HearthRenderer {
     if (!entry) return;
     const nowMs = performance.now();
     const shouldSnap = !this.revalidating && nowMs < this.snapUntilMs;
+    const rebase = entry.needsRebase || shouldSnap;
     const prevMode = entry.heat.snap?.mode;
-    entry.heat.update(snap, nowMs / 1000, Date.now(), { snap: shouldSnap });
-    if (shouldSnap && cell.tile >= 0) {
+    entry.heat.update(snap, nowMs / 1000, Date.now(), { rebase });
+    entry.needsRebase = false;
+    if (rebase && cell.tile >= 0) {
       const v = this.vis[cell.tile];
       if (snap.mode !== "working") {
         v.hcmd = 0;
@@ -349,6 +360,7 @@ export class HearthRenderer {
     this.revalidating = revalidating;
     const nowMs = performance.now();
     if (revalidating) {
+      for (const entry of this.heats.values()) entry.needsRebase = true;
       this.quenchStaleWorkingTiles(nowMs);
       this.stillUntil = Math.max(this.stillUntil, nowMs + 80);
       this.requestFrame();
@@ -364,7 +376,7 @@ export class HearthRenderer {
       if (!heat?.snap) continue;
       const v = this.vis[i];
       if (heat.snap.mode === "working") {
-        heat.update(heat.snap, nowMs / 1000, Date.now(), { snap: true });
+        heat.update(heat.snap, nowMs / 1000, Date.now(), { rebase: true });
         const target = this.reducedMotion ? 0 : heat.target(nowMs / 1000);
         v.hcmd = target;
         if (!this.reducedMotion && target > 0) v.warm = WARM_STEPS;
@@ -382,9 +394,10 @@ export class HearthRenderer {
   }
 
   private quenchStaleWorkingTiles(_nowMs: number): void {
-    for (const { heat } of this.heats.values()) {
-      if (heat.snap?.mode === "working") {
-        heat.snapToRest("idle");
+    for (const entry of this.heats.values()) {
+      if (entry.heat.snap?.mode === "working") {
+        entry.heat.snapToRest("idle");
+        entry.needsRebase = true;
       }
     }
     for (let i = 0; i < this.nt; i++) {

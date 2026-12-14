@@ -104,7 +104,8 @@ struct TimelineSessionCardRow: View {
             TimelineHearthLamp(
                 session: session,
                 suppressed: connectivityBanner != .none,
-                revalidating: revalidating
+                revalidating: revalidating,
+                resting: role == .history
             )
                 .frame(maxHeight: .infinity, alignment: .center)
         }

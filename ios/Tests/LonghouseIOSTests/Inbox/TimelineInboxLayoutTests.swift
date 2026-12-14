@@ -381,6 +381,24 @@ struct TimelineInboxLayoutTests {
         #expect(HearthSnapshot(session: passiveRow, suppressed: false, now: expired).mode == .idle)
     }
 
+    @Test
+    func historyHearthSnapshotsRestEvenWhenTheServedSignalIsLive() {
+        let now = LonghouseDateParser.parse("2026-08-01T12:05:00Z")!
+        let liveHistory = session(
+            id: "live-history",
+            facts: makeSessionStateFacts(activity: "executing", workingSet: "history")
+        )
+        #expect(TimelineSignal.resolve(for: liveHistory, asOf: now) == .working)
+        #expect(HearthSnapshot(session: liveHistory, suppressed: false, now: now).mode == .working)
+        #expect(HearthSnapshot(session: liveHistory, suppressed: false, resting: true, now: now).mode == .idle)
+
+        let closedHistory = session(
+            id: "closed-history",
+            facts: makeSessionStateFacts(activity: "quiescent", closed: true, workingSet: "history")
+        )
+        #expect(HearthSnapshot(session: closedHistory, suppressed: false, resting: true, now: now).mode == .ended)
+    }
+
     private func session(
         id: String,
         facts: SessionStateFacts,

@@ -128,14 +128,46 @@ describe("work curve", () => {
     expect(heat.target(0)).toBeGreaterThan(targetHeight(20, true));
   });
 
-  it("stops fuel once a session goes quiet", () => {
+  it("stops fuel without replaying counter growth when a session goes quiet", () => {
     const heat = new SessionHeat();
     heat.update(snap({ mode: "working" }), 0, NOW);
+    drain(heat, 0, 1);
     heat.update(snap({ mode: "idle", toolCalls: 11 }), 1, NOW);
-    drain(heat, 1, 4);
-    expect(heat.target(4)).toBeGreaterThan(0);
-    drain(heat, 4.05, 12);
-    expect(heat.target(12)).toBe(0);
+    expect(drain(heat, 1, 4)).toEqual([]);
+    expect(heat.target(1)).toBe(0);
+    expect(heat.hasPending()).toBe(false);
+    expect(heat.isCooling(NOW + 100)).toBe(true);
+  });
+
+  it("replays no stale counter growth after a remount rebase", () => {
+    const heat = new SessionHeat();
+    heat.update(snap({ mode: "working", toolCalls: 10 }), 0, NOW);
+    drain(heat, 0, 2);
+    heat.update(snap({ mode: "idle", toolCalls: 25, assistantMessages: 20 }), 10, NOW, { rebase: true });
+    expect(drain(heat, 10, 14)).toEqual([]);
+    expect(heat.hasPending()).toBe(false);
+    expect(heat.target(10)).toBe(0);
+    expect(heat.surface).toBe(T_AMB);
+    expect(heat.core).toBe(T_AMB);
+  });
+
+  it("keeps a rebased working card burning without credit for old counters", () => {
+    const heat = new SessionHeat();
+    heat.update(snap({ mode: "working", toolCalls: 10 }), 0, NOW);
+    drain(heat, 0, 2);
+    heat.update(snap({ mode: "working", toolCalls: 40 }), 10, NOW, { rebase: true });
+    expect(drain(heat, 10, 13)).toEqual([]);
+    expect(heat.target(10)).toBeGreaterThanOrEqual(H_FLOOR);
+    expect(heat.target(10)).toBeLessThanOrEqual(H_TOP);
+  });
+
+  it("never fires events in non-working modes", () => {
+    const heat = new SessionHeat();
+    heat.update(snap({ mode: "idle", toolCalls: 10 }), 0, NOW);
+    heat.update(snap({ mode: "idle", toolCalls: 40, assistantMessages: 30 }), 1, NOW);
+    expect(drain(heat, 1, 5)).toEqual([]);
+    expect(heat.hasPending()).toBe(false);
+    expect(heat.target(1)).toBe(0);
   });
 });
 
@@ -196,7 +228,7 @@ describe("mode coal beds", () => {
     expect(heat.target(5)).toBeGreaterThan(0);
 
     // Returning after a gap with an already-finished session snaps immediately.
-    heat.update(snap({ mode: "idle", toolCalls: 25, lastActivityMs: NOW - 60_000 }), 125, NOW, { snap: true });
+    heat.update(snap({ mode: "idle", toolCalls: 25, lastActivityMs: NOW - 60_000 }), 125, NOW, { rebase: true });
     expect(heat.target(125)).toBe(0);
     expect(heat.isCooling(NOW)).toBe(false);
     expect(heat.surface).toBe(T_AMB);
