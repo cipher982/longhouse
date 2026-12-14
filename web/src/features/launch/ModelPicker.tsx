@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   fetchMachineModels,
@@ -43,26 +43,23 @@ export interface ModelPickerProps {
   allowDefault?: boolean;
   /** Current reasoning effort for orthogonal harnesses; null when unset or variant-encoded. */
   effort?: string | null;
-  /** When supplied, renders the Direction B split capsule with Reasoning segment + inline row pills. */
+  /** When supplied, shows the reasoning control for the selected model inside the picker. */
   onEffortChange?: (effort: string | null) => void;
-  /** Test id on the Reasoning half of the split capsule. */
+  /** Test id on the reasoning control inside the picker. */
   effortTestId?: string;
 }
 
 type Option =
   | { kind: "default"; key: string }
-  | { kind: "row"; key: string; row: MachineModel; group: "suggest" | "listed" | "history" }
+  | { kind: "row"; key: string; row: MachineModel; group: "suggest" | "recent" | "more" | "results" }
   | { kind: "custom"; key: string; model: string; current?: boolean };
 
+const RECENT_MODEL_LIMIT = 4;
+
 /**
- * Unified Direction B Model + Reasoning split capsule.
- *
- * Left half opens the Model popover (with route filter tabs on multi-provider
- * harnesses and inline reasoning pills per row for one-click picks). Right half
- * opens a compact Reasoning popover when the selected model supports effort tiers.
- *
- * Both panels anchor to the composer toolbar (`position: static` on the capsule)
- * so at phone width neither popover can overflow past the composer's edges.
+ * One combined Model capsule. The popover ranks recently used models first,
+ * keeps every other listed model under "More models", and puts reasoning for
+ * the selected model in one control at the bottom.
  */
 export default function ModelPicker({
   deviceId,
@@ -80,7 +77,6 @@ export default function ModelPicker({
 }: ModelPickerProps) {
   const internalRef = useRef<HTMLDetailsElement | null>(null);
   const detailsRef = pickerRef ?? internalRef;
-  const effortDetailsRef = useRef<HTMLDetailsElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const listId = useId();
   const modelsQuery = useMachineModels(deviceId, provider);
@@ -92,36 +88,19 @@ export default function ModelPicker({
   const configuredDefault = modelsQuery.data?.default ?? null;
   const showDefault = allowDefault || configuredDefault !== null;
   const [query, setQuery] = useState("");
-  const [routeFilter, setRouteFilter] = useState<string>("all");
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [isModelOpen, setIsModelOpen] = useState(false);
 
   useDismissOnOutsideOrEscape(detailsRef);
-  useDismissOnOutsideOrEscape(effortDetailsRef);
 
-  const distinctRoutes = useMemo(() => {
-    const routes: string[] = [];
-    const seen = new Set<string>();
-    for (const row of models) {
-      const route = row.upstream_provider?.trim().toLowerCase();
-      if (route && !seen.has(route)) {
-        seen.add(route);
-        routes.push(route);
-      }
-    }
-    return routes;
-  }, [models]);
-
-  // Opening Model starts a fresh search with the search box focused and closes Effort.
+  // Opening Model starts a fresh search with the search box focused.
   useEffect(() => {
     const details = detailsRef.current;
     if (!details) return;
     const onToggle = () => {
       setIsModelOpen(details.open);
       if (!details.open) return;
-      if (effortDetailsRef.current) effortDetailsRef.current.open = false;
       setQuery("");
-      setRouteFilter("all");
       setActiveKey(null);
       requestAnimationFrame(() => {
         if (!details.open) return;
@@ -133,14 +112,7 @@ export default function ModelPicker({
     return () => details.removeEventListener("toggle", onToggle);
   }, [detailsRef]);
 
-  // Opening Effort closes Model (wired below after showEffortSegment is computed).
-
-  const routeFilteredModels = useMemo(() => {
-    if (routeFilter === "all") return models;
-    return models.filter((row) => (row.upstream_provider?.trim().toLowerCase() ?? "") === routeFilter);
-  }, [models, routeFilter]);
-
-  const typedSearch = useMemo(() => searchModels(routeFilteredModels, query), [routeFilteredModels, query]);
+  const typedSearch = useMemo(() => searchModels(models, query), [models, query]);
   const currentSuggestion = useMemo(
     () => (query.trim() ? null : searchModels(models, selectedModel).didYouMean),
     [models, query, selectedModel],
@@ -148,16 +120,32 @@ export default function ModelPicker({
   const search = currentSuggestion
     ? { ...typedSearch, didYouMean: currentSuggestion, matches: typedSearch.matches.filter((row) => row !== currentSuggestion) }
     : typedSearch;
-  const listed = search.matches.filter((row) => row.source === "machine");
-  const history = search.matches.filter((row) => row.source === "history");
   const searching = query.trim() !== "";
-  const currentUnlisted = !searching && routeFilter === "all" && modelsQuery.isSuccess && isUnlistedModel(models, selectedModel);
+  const currentUnlisted = !searching && modelsQuery.isSuccess && isUnlistedModel(models, selectedModel);
+  const rowsByRecency = useMemo(() => {
+    if (searching) return { recent: [] as MachineModel[], more: search.matches };
+    const used = search.matches
+      .map((row) => ({ row, at: row.last_used_at ? Date.parse(row.last_used_at) : Number.NaN }))
+      .filter((entry) => Number.isFinite(entry.at))
+      .sort((a, b) => b.at - a.at)
+      .slice(0, RECENT_MODEL_LIMIT)
+      .map((entry) => entry.row);
+    const recentModels = new Set(used.map((row) => row.model));
+    return {
+      recent: used,
+      more: search.matches.filter((row) => !recentModels.has(row.model)),
+    };
+  }, [search.matches, searching]);
   const options: Option[] = [
     ...(currentUnlisted ? [{ kind: "custom", key: "current", model: selectedModel, current: true } as const] : []),
     ...(search.didYouMean ? [{ kind: "row", key: `s:${search.didYouMean.model}`, row: search.didYouMean, group: "suggest" } as const] : []),
-    ...(showDefault && !searching && routeFilter === "all" ? [{ kind: "default", key: "default" } as const] : []),
-    ...listed.map((row) => ({ kind: "row", key: `m:${row.model}`, row, group: "listed" }) as const),
-    ...history.map((row) => ({ kind: "row", key: `h:${row.model}`, row, group: "history" }) as const),
+    ...(searching ? [] : showDefault ? [{ kind: "default", key: "default" } as const] : []),
+    ...(searching
+      ? rowsByRecency.more.map((row) => ({ kind: "row", key: `q:${row.model}`, row, group: "results" }) as const)
+      : [
+          ...rowsByRecency.recent.map((row) => ({ kind: "row", key: `r:${row.model}`, row, group: "recent" }) as const),
+          ...rowsByRecency.more.map((row) => ({ kind: "row", key: `m:${row.model}`, row, group: "more" }) as const),
+        ]),
     ...(search.custom ? [{ kind: "custom", key: "custom", model: search.custom } as const] : []),
   ];
 
@@ -229,35 +217,37 @@ export default function ModelPicker({
         : isVariantSelection
           ? (activeEfforts[0] ?? rawActiveEffort)
           : null;
-  const showEffortSegment = Boolean(onEffortChange) && activeEfforts.length > 0;
+  const showReasoning = Boolean(onEffortChange) && activeEfforts.length > 0;
   const effortTriggerLabel = activeEffort ? formatEffortLabel(activeEffort) : "default";
-
-  // Opening Effort closes Model. Re-run whenever the effort chip mounts/unmounts
-  // so an asynchronously populated catalog still wires mutual exclusion.
-  useEffect(() => {
-    const details = effortDetailsRef.current;
-    if (!details) return;
-    const onToggle = () => {
-      if (details.open && detailsRef.current) {
-        detailsRef.current.open = false;
-      }
-    };
-    details.addEventListener("toggle", onToggle);
-    return () => details.removeEventListener("toggle", onToggle);
-  }, [detailsRef, showEffortSegment]);
-
+  const explicitEffort = effort?.trim().toLowerCase() || null;
+  const hasExplicitEffort = Boolean(explicitEffort && activeEfforts.includes(explicitEffort));
+  const sliderValue = activeEffort ?? effectiveDefaultEffort ?? activeEfforts[0] ?? null;
+  const sliderIndex = sliderValue ? Math.max(0, activeEfforts.indexOf(sliderValue)) : 0;
+  const sliderPercent =
+    activeEfforts.length > 1 ? Math.round((sliderIndex / (activeEfforts.length - 1)) * 100) : 0;
   const closeModelPopover = () => {
     setQuery("");
-    setRouteFilter("all");
     if (detailsRef.current) detailsRef.current.open = false;
     detailsRef.current?.querySelector("summary")?.focus();
   };
 
-  const applyModelAndEffort = (nextModel: string, row?: MachineModel, explicitEffort?: string | null) => {
+  const rowHasReasoning = (row?: MachineModel) => {
+    if (!onEffortChange) return false;
+    if (row?.efforts?.length) return true;
+    if (row?.effort_variants && Object.keys(row.effort_variants).length > 0) return true;
+    return harnessFallbackEfforts.length > 0;
+  };
+
+  const applyModelAndEffort = (
+    nextModel: string,
+    row?: MachineModel,
+    chosenEffort?: string | null,
+    keepOpen = false,
+  ) => {
     if (row?.effort_variants) {
       const targetEffort =
-        explicitEffort && row.effort_variants[explicitEffort]
-          ? explicitEffort
+        chosenEffort && row.effort_variants[chosenEffort]
+          ? chosenEffort
           : activeEffort && row.effort_variants[activeEffort]
             ? activeEffort
             : row.default_effort && row.effort_variants[row.default_effort]
@@ -266,7 +256,12 @@ export default function ModelPicker({
       const wireModel = (targetEffort && row.effort_variants[targetEffort]) || row.model;
       onChange(wireModel);
       onEffortChange?.(null);
-      closeModelPopover();
+      if (keepOpen) {
+        setQuery("");
+        setActiveKey(null);
+      } else {
+        closeModelPopover();
+      }
       return;
     }
     if (!nextModel) {
@@ -284,9 +279,9 @@ export default function ModelPicker({
         : harnessFallbackEfforts;
       if (levels.length === 0) {
         onEffortChange(null);
-      } else if (explicitEffort && levels.includes(explicitEffort)) {
-        onEffortChange(explicitEffort);
-        rememberModelEffort(provider, nextModel, explicitEffort);
+      } else if (chosenEffort && levels.includes(chosenEffort)) {
+        onEffortChange(chosenEffort);
+        rememberModelEffort(provider, nextModel, chosenEffort);
       } else {
         const remembered = readModelEffort(provider, nextModel);
         const currentClean = effort?.trim().toLowerCase() ?? null;
@@ -301,7 +296,12 @@ export default function ModelPicker({
         onEffortChange(fallback);
       }
     }
-    closeModelPopover();
+    if (keepOpen) {
+      setQuery("");
+      setActiveKey(null);
+    } else {
+      closeModelPopover();
+    }
   };
 
   const pickOption = (option: Option) => {
@@ -310,7 +310,7 @@ export default function ModelPicker({
     } else if (option.kind === "custom") {
       applyModelAndEffort(option.model);
     } else {
-      applyModelAndEffort(option.row.model, option.row);
+      applyModelAndEffort(option.row.model, option.row, undefined, rowHasReasoning(option.row));
     }
   };
 
@@ -328,8 +328,6 @@ export default function ModelPicker({
       const keyModel = targetRow?.model || selectedModel;
       if (keyModel) rememberModelEffort(provider, keyModel, level);
     }
-    if (effortDetailsRef.current) effortDetailsRef.current.open = false;
-    effortDetailsRef.current?.querySelector("summary")?.focus();
   };
 
   const optionModelId = (option: Option): string | null =>
@@ -356,17 +354,15 @@ export default function ModelPicker({
         ? "Default model"
         : "Choose a model";
   const chipLabel =
-    !showEffortSegment && variantEffort && !baseChipLabel.toLowerCase().includes(variantEffort)
+    !showReasoning && variantEffort && !baseChipLabel.toLowerCase().includes(variantEffort)
       ? `${baseChipLabel} · ${formatEffortLabel(variantEffort)}`
       : baseChipLabel;
   const chipRoute = selectedModel
     ? (selectedRow?.upstream_provider ?? null)
     : (configuredDefault?.upstream_provider ?? defaultMatchingRow?.upstream_provider ?? null);
-  const listedOn = listed[0]?.device_id ?? models.find((row) => row.source === "machine")?.device_id;
-  const listedHeading = listedOn && listedOn !== deviceId ? `Listed on ${machineLabel(listedOn)}` : `On ${thisMachine}`;
   const chipTitle = unlisted
     ? `${selectedModel} is not on ${thisMachine}'s list for ${providerLabel}`
-    : selectedModel || `${providerLabel}'s default on ${thisMachine}`;
+    : `${selectedModel || `${providerLabel}'s default on ${thisMachine}`}${showReasoning ? ` · reasoning ${effortTriggerLabel}` : ""}`;
 
   const renderOption = (option: Option) => {
     const isActive = active?.key === option.key;
@@ -429,8 +425,7 @@ export default function ModelPicker({
     const isRowSelected = selectedRow
       ? row.model.toLowerCase() === selectedRow.model.toLowerCase()
       : row.model.toLowerCase() === selectedModel.toLowerCase();
-    const ranOn = option.group === "history" && row.device_id !== deviceId ? machineLabel(row.device_id) : null;
-    const rowEfforts = onEffortChange ? (row.efforts ?? []) : [];
+    const ranOn = row.source === "history" && row.device_id !== deviceId ? machineLabel(row.device_id) : null;
     const titleText = row.label || row.model;
     const showWireSubtitle = row.model !== titleText;
     const rowDetail =
@@ -448,34 +443,18 @@ export default function ModelPicker({
         selected={isRowSelected}
         name={
           <span className="model-chip__option-title-line">
+            {row.source === "history" ? (
+              <span
+                className="model-chip__caution-dot"
+                title="Used before, not listed on this machine. Availability is unverified."
+                aria-hidden="true"
+              />
+            ) : null}
             <span className="model-chip__option-title-text">{titleText}</span>
             {row.upstream_provider ? <RoutePill route={row.upstream_provider} /> : null}
           </span>
         }
         detail={rowDetail}
-        inlineEfforts={
-          rowEfforts.length > 0 ? (
-            <div className="model-chip__inline-efforts" role="group" aria-label={`Reasoning levels for ${row.label || row.model}`}>
-              {rowEfforts.map((level) => {
-                const isLevelActive = isRowSelected && activeEffort === level;
-                return (
-                  <button
-                    key={level}
-                    type="button"
-                    className={`model-chip__inline-effort${isLevelActive ? " is-active" : ""}`}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      applyModelAndEffort(row.model, row, level);
-                    }}
-                  >
-                    {formatEffortLabel(level)}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null
-        }
         trailing={row.last_used_at ? compactAgo(row.last_used_at) : null}
         onEdit={() => prefillQuery(row.model)}
         editLabel={row.model}
@@ -485,25 +464,34 @@ export default function ModelPicker({
 
   const suggestOptions = options.filter((option) => option.kind === "row" && option.group === "suggest");
   const defaultOptions = options.filter((option) => option.kind === "default");
-  const listedOptions = options.filter((option) => option.kind === "row" && option.group === "listed");
-  const historyOptions = options.filter((option) => option.kind === "row" && option.group === "history");
+  const recentOptions = options.filter((option) => option.kind === "row" && option.group === "recent");
+  const moreOptions = options.filter((option) => option.kind === "row" && option.group === "more");
+  const resultOptions = options.filter((option) => option.kind === "row" && option.group === "results");
   const currentOptions = options.filter((option) => option.kind === "custom" && option.current);
   const customOptions = options.filter((option) => option.kind === "custom" && !option.current);
   const loading = modelsQuery.isLoading && models.length === 0;
   const failed = modelsQuery.isError && models.length === 0;
 
   return (
-    <div className={`model-capsule${showEffortSegment ? " model-capsule--split" : ""}`}>
+    <div className="model-capsule">
       <details ref={detailsRef} className="model-chip" data-testid={testId}>
-        <summary aria-haspopup="listbox" aria-label={`Model: ${chipLabel}`} title={chipTitle}>
+        <summary
+          aria-haspopup="listbox"
+          aria-label={`Model: ${chipLabel}${showReasoning ? `, reasoning ${effortTriggerLabel}` : ""}`}
+          title={chipTitle}
+        >
           {unlisted ? <span className="model-chip__caution-dot" aria-hidden="true" /> : null}
           {chipRoute ? <RoutePill route={chipRoute} compact /> : null}
           <span className="model-chip__label">{chipLabel}</span>
-          {!showEffortSegment ? (
-            <svg className="model-chip__caret" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-              <path d="M2 6.5 5 3.5l3 3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
+          {showReasoning ? (
+            <span className="model-chip__summary-effort">
+              <EffortBars level={activeEffort ?? effectiveDefaultEffort ?? "medium"} />
+              <span>{effortTriggerLabel}</span>
+            </span>
           ) : null}
+          <svg className="model-chip__caret" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+            <path d="M2 6.5 5 3.5l3 3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
         </summary>
         <div className="model-chip__panel" data-popover-panel>
           <div className="model-chip__header">
@@ -546,7 +534,7 @@ export default function ModelPicker({
                   if (active) pickOption(active);
                 }
               }}
-              placeholder={distinctRoutes.length > 1 ? "Search model, provider, or id" : "Search or enter a model id"}
+              placeholder="Search or enter a model id"
               role="combobox"
               aria-expanded={isModelOpen}
               aria-autocomplete="list"
@@ -558,45 +546,25 @@ export default function ModelPicker({
               data-testid={`${testId}-input`}
             />
           </label>
-          {distinctRoutes.length > 1 ? (
-            <div className="model-chip__route-filters" role="group" aria-label="Filter by provider">
-              <button
-                type="button"
-                className={`model-chip__route-filter${routeFilter === "all" ? " is-active" : ""}`}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => {
-                  setRouteFilter("all");
-                  setActiveKey(null);
-                }}
-              >
-                All
-              </button>
-              {distinctRoutes.map((route) => (
-                <button
-                  key={route}
-                  type="button"
-                  className={`model-chip__route-filter${routeFilter === route ? " is-active" : ""}`}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => {
-                    setRouteFilter(route);
-                    setActiveKey(null);
-                  }}
-                >
-                  {route}
-                </button>
-              ))}
-            </div>
-          ) : null}
           <div className="model-chip__list" id={listId} role="listbox" aria-label="Models">
             {currentOptions.length ? <Group label="Current" /> : null}
             {currentOptions.map(renderOption)}
             {suggestOptions.length ? <Group label="Did you mean" /> : null}
             {suggestOptions.map(renderOption)}
             {defaultOptions.map(renderOption)}
-            {listedOptions.length ? <Group label={listedHeading} /> : null}
-            {listedOptions.map(renderOption)}
-            {historyOptions.length ? <Group label="Used before · availability unverified" /> : null}
-            {historyOptions.map(renderOption)}
+            {searching ? (
+              <>
+                {resultOptions.length ? <Group label="Results" /> : null}
+                {resultOptions.map(renderOption)}
+              </>
+            ) : (
+              <>
+                {recentOptions.length ? <Group label="Recent" /> : null}
+                {recentOptions.map(renderOption)}
+                {moreOptions.length ? <Group label={recentOptions.length ? "More models" : "Models"} /> : null}
+                {moreOptions.map(renderOption)}
+              </>
+            )}
             {customOptions.length && options.length > 1 ? <div className="model-chip__divider" /> : null}
             {customOptions.map(renderOption)}
             {loading ? <div className="model-chip__note">Loading models…</div> : null}
@@ -607,6 +575,94 @@ export default function ModelPicker({
               </div>
             ) : null}
           </div>
+          {showReasoning ? (
+            <div className="model-chip__reasoning" data-testid={effortTestId}>
+              <div className="model-chip__reasoning-head">
+                <span className="model-chip__reasoning-title">Reasoning</span>
+                <span className="model-chip__reasoning-model">{baseChipLabel}</span>
+                {!isVariantSelection ? (
+                  <button
+                    type="button"
+                    className={`model-chip__reasoning-default${hasExplicitEffort ? "" : " is-active"}`}
+                    aria-pressed={!hasExplicitEffort}
+                    title={
+                      effectiveDefaultEffort
+                        ? `Use default (${formatEffortLabel(effectiveDefaultEffort)})`
+                        : "Use provider default"
+                    }
+                    onClick={() => handleEffortSelect(null)}
+                  >
+                    Default
+                  </button>
+                ) : null}
+              </div>
+              {activeEfforts.length <= 3 ? (
+                <div className="model-chip__effort-segments" role="group" aria-label="Reasoning effort">
+                  {activeEfforts.map((level) => {
+                    const activeLevel = isVariantSelection
+                      ? level === activeEffort
+                      : hasExplicitEffort
+                        ? level === activeEffort
+                        : level === effectiveDefaultEffort;
+                    return (
+                      <button
+                        key={level}
+                        type="button"
+                        aria-pressed={activeLevel}
+                        className={`model-chip__effort-segment${activeLevel ? " is-active" : ""}`}
+                        onClick={() => handleEffortSelect(level)}
+                      >
+                        {formatEffortLabel(level)}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="model-chip__slider-wrap">
+                  <input
+                    type="range"
+                    min={0}
+                    max={activeEfforts.length - 1}
+                    step={1}
+                    value={sliderIndex}
+                    onChange={(event) => {
+                      const level = activeEfforts[Number(event.target.value)];
+                      if (level) handleEffortSelect(level);
+                    }}
+                    className="model-chip__slider"
+                    style={{ "--slider-progress": `${sliderPercent}%` } as CSSProperties}
+                    aria-label={`Reasoning effort for ${baseChipLabel}`}
+                    aria-valuetext={formatEffortLabel(sliderValue)}
+                    data-testid={`${testId}-slider`}
+                  />
+                  <div className="model-chip__ticks" aria-hidden="true">
+                    {activeEfforts.map((level) => {
+                      const activeLevel = isVariantSelection
+                        ? level === activeEffort
+                        : hasExplicitEffort
+                          ? level === activeEffort
+                          : level === effectiveDefaultEffort;
+                      return (
+                        <span key={level} className={activeLevel ? "is-active" : undefined}>
+                          {formatEffortLabel(level)}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              <div className="model-chip__reasoning-foot">
+                <span className="model-chip__reasoning-current">
+                  {isVariantSelection || hasExplicitEffort ? formatEffortLabel(activeEffort) : "Default"}
+                </span>
+                <span>
+                  {effectiveDefaultEffort
+                    ? `Model default: ${formatEffortLabel(effectiveDefaultEffort)}`
+                    : "Provider default"}
+                </span>
+              </div>
+            </div>
+          ) : null}
           {onChangeAgent && (
             <button type="button" className="model-chip__agent" onClick={() => {
               if (detailsRef.current) detailsRef.current.open = false;
@@ -617,72 +673,6 @@ export default function ModelPicker({
           )}
         </div>
       </details>
-
-      {showEffortSegment ? (
-        <details ref={effortDetailsRef} className="effort-chip" data-testid={effortTestId}>
-          <summary
-            aria-haspopup="menu"
-            aria-label={`Reasoning effort: ${effortTriggerLabel}`}
-            title={`Reasoning effort: ${effortTriggerLabel}`}
-          >
-            <EffortBars level={activeEffort ?? "medium"} />
-            <span className="effort-chip__label">{effortTriggerLabel}</span>
-            <svg className="model-chip__caret" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-              <path d="M2 6.5 5 3.5l3 3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </summary>
-          <div className="model-chip__panel effort-chip__panel" data-popover-panel>
-            <div className="model-chip__header">
-              <span className="model-chip__title">Reasoning</span>
-              <span className="model-chip__context">{chipLabel}</span>
-            </div>
-            <div className="model-chip__list" role="group" aria-label="Reasoning effort">
-              {!(selectedRow?.effort_variants || (!selectedModel && defaultMatchingRow?.effort_variants)) ? (
-                <button
-                  type="button"
-                  aria-pressed={!effort || !activeEffort}
-                  className={`model-chip__option effort-chip__option${!effort || !activeEffort ? " is-selected" : ""}`}
-                  onClick={() => handleEffortSelect(null)}
-                >
-                  <EffortBars level={effectiveDefaultEffort ?? "medium"} />
-                  <span className="effort-chip__option-name">Default</span>
-                  <span className="model-chip__option-when">
-                    {effectiveDefaultEffort ? formatEffortLabel(effectiveDefaultEffort) : "CLI default"}
-                  </span>
-                  <span className="model-chip__option-mark" aria-hidden="true">
-                    {!effort || !activeEffort ? <CheckIcon /> : null}
-                  </span>
-                </button>
-              ) : null}
-              {activeEfforts.map((level) => {
-                const isVariantRow = Boolean(
-                  selectedRow?.effort_variants || (!selectedModel && defaultMatchingRow?.effort_variants),
-                );
-                const isSelected = isVariantRow
-                  ? level === activeEffort
-                  : Boolean(effort) && level === activeEffort;
-                const isDefaultLevel = level === effectiveDefaultEffort;
-                return (
-                  <button
-                    key={level}
-                    type="button"
-                    aria-pressed={isSelected}
-                    className={`model-chip__option effort-chip__option${isSelected ? " is-selected" : ""}`}
-                    onClick={() => handleEffortSelect(level)}
-                  >
-                    <EffortBars level={level} />
-                    <span className="effort-chip__option-name">{formatEffortLabel(level)}</span>
-                    {isDefaultLevel ? <span className="model-chip__option-when">default</span> : null}
-                    <span className="model-chip__option-mark" aria-hidden="true">
-                      {isSelected ? <CheckIcon /> : null}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </details>
-      ) : null}
     </div>
   );
 }
@@ -790,7 +780,6 @@ function OptionRow({
   isActive,
   name,
   detail,
-  inlineEfforts = null,
   trailing = null,
   caution = false,
   onPick,
@@ -804,7 +793,6 @@ function OptionRow({
   isActive: boolean;
   name: React.ReactNode;
   detail: React.ReactNode;
-  inlineEfforts?: React.ReactNode;
   trailing?: string | null;
   caution?: boolean;
   onPick: () => void;
@@ -838,7 +826,6 @@ function OptionRow({
             {selected ? <CheckIcon /> : null}
           </span>
         </div>
-        {inlineEfforts}
       </div>
       {onEdit ? (
         <button

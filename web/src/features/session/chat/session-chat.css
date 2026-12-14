@@ -792,18 +792,11 @@
   color: var(--color-text-muted);
 }
 
-/* Unified Direction B split capsule in the session composer toolbar: matches the
-   machine chip height (28px) and keeps both halves visually joined. */
-.session-chat-composer-toolbar .model-chip > summary,
-.session-chat-composer-toolbar .effort-chip > summary {
-  height: 28px;
-  font-size: 12px;
-}
+/* Match the machine chip height (28px) in the session composer toolbar. */
 .session-chat-composer-toolbar .model-chip > summary {
+  height: 28px;
   padding: 0 9px;
-}
-.session-chat-composer-toolbar .effort-chip > summary {
-  padding: 0 8px;
+  font-size: 12px;
 }
 @media (max-width: 640px) {
   .session-chat-composer-toolbar {

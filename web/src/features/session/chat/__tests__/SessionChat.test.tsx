@@ -349,8 +349,10 @@ describe("SessionChat", () => {
         session_state: makeSessionStateFacts({ access: "live_control", mode: "console" }),
       }),
     });
-    const effortChip = await screen.findByTestId("session-effort");
-    expect(effortChip.querySelector("summary")).toHaveTextContent("xhigh");
+    const modelChip = await screen.findByTestId("session-model-select");
+    expect(modelChip.querySelector("summary")).toHaveTextContent("claude-opus-5-5");
+    expect(modelChip.querySelector("summary")).toHaveTextContent("xhigh");
+    expect(screen.queryByTestId("session-effort")?.tagName).not.toBe("DETAILS");
   });
 
   it("searches models, corrects a mistyped id, and cautions on an unlisted one", async () => {
@@ -6551,9 +6553,12 @@ describe("SessionChat composer status", () => {
       session: baseSession,
     });
 
-    const effortChip = (await screen.findByTestId("session-effort")) as HTMLDetailsElement;
-    await user.click(effortChip.querySelector("summary")!);
-    await user.click(within(effortChip).getByRole("button", { name: /^low/ }));
+    const picker = (await screen.findByTestId("session-model-select")) as HTMLDetailsElement;
+    await user.click(picker.querySelector("summary")!);
+    const reasoning = await screen.findByTestId("session-effort");
+    fireEvent.change(within(reasoning).getByRole("slider", { name: /Reasoning effort/ }), {
+      target: { value: "0" },
+    });
 
     await waitFor(() => expect(configPatches).toHaveLength(1));
     expect(configPatches[0].path).toBe("/timeline/sessions/sess-config-sync/config");
@@ -6570,14 +6575,15 @@ describe("SessionChat composer status", () => {
       </QueryClientProvider>,
     );
     await waitFor(() => {
-      expect(screen.getByTestId("session-model-select")).toHaveTextContent("sonnet");
+      expect(screen.getByTestId("session-model-select").querySelector("summary")).toHaveTextContent("sonnet");
+      expect(screen.getByTestId("session-model-select").querySelector("summary")).toHaveTextContent("xhigh");
       expect(screen.getByTestId("session-effort")).toHaveTextContent("xhigh");
     });
 
     // Clearing effort back to Default on a Console session must NOT snap back to usage_latest.effort ("high").
-    const refreshedEffortChip = screen.getByTestId("session-effort") as HTMLDetailsElement;
-    await user.click(refreshedEffortChip.querySelector("summary")!);
-    await user.click(within(refreshedEffortChip).getByRole("button", { name: /^Default/ }));
+    const refreshedPicker = screen.getByTestId("session-model-select") as HTMLDetailsElement;
+    if (!refreshedPicker.open) await user.click(refreshedPicker.querySelector("summary")!);
+    await user.click(within(screen.getByTestId("session-effort")).getByRole("button", { name: "Default" }));
     await waitFor(() => expect(configPatches).toHaveLength(2));
     expect(configPatches[1].body).toEqual({ effort: null });
 
@@ -6591,7 +6597,7 @@ describe("SessionChat composer status", () => {
       </QueryClientProvider>,
     );
     await waitFor(() => {
-      expect(screen.getByTestId("session-effort").querySelector("summary")).toHaveTextContent("default");
+      expect(screen.getByTestId("session-model-select").querySelector("summary")).toHaveTextContent("default");
     });
   });
 });

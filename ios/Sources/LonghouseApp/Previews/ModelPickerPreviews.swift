@@ -187,8 +187,7 @@ private func variantEffortChoices() -> MachineModelsResponse {
                 choices: multiProviderChoices(),
                 noModelTitle: "Default"
             ),
-            action: {},
-            onEffortSelect: { _ in }
+            action: {}
         )
         ModelChip(
             display: ModelChipDisplay.resolve(
@@ -197,8 +196,7 @@ private func variantEffortChoices() -> MachineModelsResponse {
                 choices: variantEffortChoices(),
                 noModelTitle: "Default"
             ),
-            action: {},
-            onEffortSelect: { _ in }
+            action: {}
         )
     }
     .padding()

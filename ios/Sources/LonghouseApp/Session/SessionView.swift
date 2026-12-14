@@ -553,48 +553,6 @@ struct SessionView: View {
             }
         }
         modelPickerRefillsLastMessage = false
-        isShowingModelPicker = false
-    }
-
-    private func chooseComposerEffort(_ pickedEffort: String?) {
-        composerModelSessionId = sessionId
-        guard let pickedEffort else {
-            composerEffort = nil
-            composerEffortWasChosen = true
-            persistComposerConfigIfOrigin(
-                includeModel: false,
-                model: nil,
-                includeEffort: true,
-                effort: nil
-            )
-            return
-        }
-        let resolved = ModelEffortStyle.resolveEffortSwitch(
-            pickedEffort: pickedEffort,
-            selectedModel: composerModel,
-            choices: composerModelChoices
-        )
-        if resolved.didChangeModel {
-            composerModel = resolved.model
-            composerModelWasChosen = true
-            composerEffort = nil
-            composerEffortWasChosen = true
-            persistComposerConfigIfOrigin(
-                includeModel: true,
-                model: resolved.model,
-                includeEffort: true,
-                effort: nil
-            )
-        } else {
-            composerEffort = resolved.effort
-            composerEffortWasChosen = true
-            persistComposerConfigIfOrigin(
-                includeModel: false,
-                model: nil,
-                includeEffort: true,
-                effort: resolved.effort
-            )
-        }
     }
 
     private func refreshComposerModels() async {
@@ -1100,9 +1058,6 @@ struct SessionView: View {
             onModelTap: {
                 modelPickerRefillsLastMessage = false
                 isShowingModelPicker = true
-            },
-            onEffortSelect: { level in
-                chooseComposerEffort(level)
             },
             failedRunLabel: composerFailedRunLabel,
             onTryAnotherModel: {

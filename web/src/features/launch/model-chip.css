@@ -1,6 +1,5 @@
-/* Unified Direction B split capsule: left half picks Model, right half picks Reasoning.
-   Both stay `position: static` so their panels anchor to the composer toolbar and
-   never overflow at phone width. */
+/* One combined Model capsule. The popover holds the recent-first model list and
+   one reasoning control for the selected model. */
 .model-capsule {
   display: inline-flex;
   align-items: center;
@@ -33,79 +32,17 @@
   user-select: none;
 }
 
-.model-capsule--split .model-chip > summary {
-  border-right: 0;
-  border-radius: 15px 0 0 15px;
-  padding-right: 9px;
-}
-
-.effort-chip {
-  flex: none;
-}
-
-.effort-chip > summary {
-  display: flex;
+.model-chip__summary-effort {
+  display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 30px;
-  padding: 0 9px;
-  border: 1px solid var(--color-border-primary);
-  border-left: 0;
-  border-radius: 0 15px 15px 0;
-  background: var(--color-surface-elevated);
+  flex: none;
+  gap: 4px;
+  margin-left: 1px;
+  padding-left: 7px;
+  border-left: 1px solid var(--color-border-primary);
   color: var(--color-brand-primary);
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-weight: 500;
-  list-style: none;
-  cursor: pointer;
-  user-select: none;
-  position: relative;
-}
-
-.effort-chip > summary::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 6px;
-  bottom: 6px;
-  width: 1px;
-  background: var(--color-border-primary);
-}
-
-.effort-chip > summary::-webkit-details-marker {
-  display: none;
-}
-
-.effort-chip > summary:hover,
-.effort-chip[open] > summary {
-  border-color: rgba(233, 185, 73, 0.45);
-  background: rgba(233, 185, 73, 0.08);
-}
-
-.effort-chip > summary:focus-visible {
-  outline: 2px solid rgba(233, 185, 73, 0.6);
-  outline-offset: 2px;
-}
-
-.effort-chip[open] .model-chip__caret {
-  transform: none;
-}
-
-.effort-chip__panel {
-  width: min(15rem, 100%);
-}
-
-.effort-chip__option {
-  min-height: 34px;
-  padding-top: 6px;
-  padding-bottom: 6px;
-}
-
-.effort-chip__option-name {
-  flex: 1;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--color-text-primary);
 }
 
 .effort-bars {
@@ -178,37 +115,6 @@
   color: #d4b2ff;
 }
 
-.model-chip__route-filters {
-  flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  padding: 0 10px 8px;
-}
-
-.model-chip__route-filter {
-  border: 1px solid var(--color-border-primary);
-  background: var(--color-surface-well);
-  color: var(--color-text-secondary);
-  border-radius: 999px;
-  padding: 2px 9px;
-  font: inherit;
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.model-chip__route-filter:hover {
-  border-color: rgba(233, 185, 73, 0.45);
-  color: var(--color-text-primary);
-}
-
-.model-chip__route-filter.is-active {
-  background: rgba(233, 185, 73, 0.16);
-  border-color: rgba(233, 185, 73, 0.55);
-  color: var(--color-brand-primary);
-}
-
 .model-chip__option-title-line {
   display: inline-flex;
   align-items: center;
@@ -239,36 +145,6 @@
   color: var(--color-brand-secondary);
   font-weight: 500;
   flex: none;
-}
-
-.model-chip__inline-efforts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 5px;
-}
-
-.model-chip__inline-effort {
-  border: 1px solid var(--color-border-primary);
-  background: var(--color-surface-well);
-  color: var(--color-text-secondary);
-  border-radius: 5px;
-  padding: 1px 7px;
-  font: inherit;
-  font-size: 10.5px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.model-chip__inline-effort:hover {
-  border-color: rgba(233, 185, 73, 0.5);
-  color: var(--color-text-primary);
-}
-
-.model-chip__inline-effort.is-active {
-  background: rgba(233, 185, 73, 0.2);
-  border-color: rgba(233, 185, 73, 0.65);
-  color: var(--color-brand-primary);
 }
 
 .model-chip > summary::-webkit-details-marker {
@@ -321,7 +197,7 @@
   display: flex;
   flex-direction: column;
   width: min(23rem, 100%);
-  max-height: min(28rem, calc(100vh - 160px));
+  max-height: min(30rem, calc(100vh - 160px));
   box-sizing: border-box;
   border: 1px solid var(--color-border-primary);
   border-radius: 12px;
@@ -415,6 +291,7 @@
 
 .model-chip__list {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 1px;
   min-height: 0;
@@ -455,11 +332,6 @@
   cursor: pointer;
 }
 
-.effort-chip__option {
-  gap: 10px;
-  padding: 6px 8px 6px 10px;
-}
-
 .model-chip__option.is-active {
   background: var(--color-surface-elevated);
 }
@@ -484,11 +356,6 @@
   min-width: 0;
   padding: 6px 6px 6px 10px;
   cursor: pointer;
-}
-
-.model-chip__option-body > .model-chip__inline-efforts {
-  padding: 0 6px 6px 10px;
-  margin-top: -2px;
 }
 
 .model-chip__option-copy {
@@ -601,4 +468,200 @@
   font-size: 12px;
   line-height: 1.45;
   color: var(--color-text-muted);
+}
+
+.model-chip__reasoning {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.model-chip__reasoning-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.model-chip__reasoning-title {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.model-chip__reasoning-model {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--color-text-muted);
+}
+
+.model-chip__reasoning-default {
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--color-border-primary);
+  border-radius: 999px;
+  background: var(--color-surface-well);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.model-chip__reasoning-default:hover {
+  border-color: rgba(233, 185, 73, 0.45);
+  color: var(--color-text-primary);
+}
+
+.model-chip__reasoning-default.is-active {
+  border-color: rgba(233, 185, 73, 0.55);
+  background: rgba(233, 185, 73, 0.16);
+  color: var(--color-brand-primary);
+}
+
+.model-chip__slider-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.model-chip__slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.model-chip__slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    var(--color-brand-primary) 0%,
+    var(--color-brand-primary) var(--slider-progress, 0%),
+    rgba(138, 120, 98, 0.28) var(--slider-progress, 0%),
+    rgba(138, 120, 98, 0.28) 100%
+  );
+}
+
+.model-chip__slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  border: 3px solid var(--color-surface-overlay);
+  border-radius: 50%;
+  background: var(--color-brand-primary);
+  box-shadow: 0 0 0 1px rgba(233, 185, 73, 0.55);
+}
+
+.model-chip__slider::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(138, 120, 98, 0.28);
+}
+
+.model-chip__slider::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--color-brand-primary);
+}
+
+.model-chip__slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 3px solid var(--color-surface-overlay);
+  border-radius: 50%;
+  background: var(--color-brand-primary);
+  box-shadow: 0 0 0 1px rgba(233, 185, 73, 0.55);
+}
+
+.model-chip__slider:focus-visible {
+  outline: 2px solid rgba(233, 185, 73, 0.6);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.model-chip__ticks {
+  display: flex;
+  justify-content: space-between;
+  gap: 2px;
+  font-size: 10px;
+  line-height: 1.1;
+  color: var(--color-text-muted);
+}
+
+.model-chip__ticks span {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-chip__ticks span:first-child {
+  text-align: left;
+}
+
+.model-chip__ticks span:last-child {
+  text-align: right;
+}
+
+.model-chip__ticks span.is-active {
+  color: var(--color-brand-primary);
+  font-weight: 600;
+}
+
+.model-chip__effort-segments {
+  display: flex;
+  gap: 4px;
+}
+
+.model-chip__effort-segment {
+  flex: 1;
+  height: 28px;
+  border: 1px solid var(--color-border-primary);
+  border-radius: 7px;
+  background: var(--color-surface-well);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.model-chip__effort-segment:hover {
+  border-color: rgba(233, 185, 73, 0.45);
+  color: var(--color-text-primary);
+}
+
+.model-chip__effort-segment.is-active {
+  border-color: rgba(233, 185, 73, 0.55);
+  background: rgba(233, 185, 73, 0.16);
+  color: var(--color-brand-primary);
+}
+
+.model-chip__reasoning-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 10.5px;
+  color: var(--color-text-muted);
+}
+
+.model-chip__reasoning-current {
+  color: var(--color-text-primary);
+  font-weight: 600;
 }

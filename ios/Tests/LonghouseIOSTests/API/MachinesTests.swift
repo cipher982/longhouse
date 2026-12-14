@@ -222,7 +222,7 @@ struct MachinesTests {
     func aTypoSuggestsTheListedIdAndStillOffersTheTypedOne() {
         let result = ModelPickerQuery.filter(claudeChoices(), query: " claude-opus-5.5 ")
         #expect(result.didYouMean?.model == "claude-opus-5-5")
-        #expect(result.listed.isEmpty)
+        #expect(result.recent.isEmpty && result.more.isEmpty && result.results.isEmpty)
         #expect(result.custom == "claude-opus-5.5")
     }
 
@@ -231,30 +231,51 @@ struct MachinesTests {
         let result = ModelPickerQuery.filter(claudeChoices(), query: "", selectedModel: "claude-opus-5.5")
         #expect(result.current == "claude-opus-5.5")
         #expect(result.didYouMean?.model == "claude-opus-5-5")
-        #expect(result.listed.map(\.model) == ["claude-sonnet-5-5"])
+        #expect(result.recent.isEmpty)
+        #expect(result.more.map(\.model) == ["claude-sonnet-5-5", "claude-opus-4-8"])
         #expect(result.custom == nil)
         let listed = ModelPickerQuery.filter(claudeChoices(), query: "", selectedModel: "Claude-Sonnet-5-5")
-        #expect(listed.current == nil && listed.didYouMean == nil && listed.listed.count == 2)
+        #expect(listed.current == nil && listed.didYouMean == nil && listed.recent.isEmpty && listed.more.count == 3)
         let unknown = ModelPickerQuery.filter(claudeChoices(), query: "", selectedModel: "gpt-6")
-        #expect(unknown.current == "gpt-6" && unknown.didYouMean == nil)
+        #expect(unknown.current == "gpt-6" && unknown.didYouMean == nil && unknown.more.count == 3)
     }
 
     @Test
     func anExactIdOffersNoCustomRowAndNoSuggestion() {
         let result = ModelPickerQuery.filter(claudeChoices(), query: "CLAUDE-SONNET-5-5")
         #expect(result.didYouMean == nil)
-        #expect(result.listed.map(\.model) == ["claude-sonnet-5-5"])
+        #expect(result.results.map(\.model) == ["claude-sonnet-5-5"])
         #expect(result.custom == nil)
     }
 
     @Test
-    func searchMatchesLabelsAndIdsAcrossSections() {
+    func searchMatchesLabelsIdsAndRoutes() {
         let result = ModelPickerQuery.filter(claudeChoices(), query: "opus")
-        #expect(result.listed.map(\.model) == ["claude-opus-5-5"])
-        #expect(result.history.map(\.model) == ["claude-opus-4-8"])
+        #expect(result.results.map(\.model) == ["claude-opus-5-5", "claude-opus-4-8"])
         #expect(result.custom == "opus")
         let empty = ModelPickerQuery.filter(claudeChoices(), query: "")
-        #expect(empty.listed.count == 2 && empty.history.count == 1 && empty.custom == nil)
+        #expect(empty.recent.isEmpty && empty.more.count == 3 && empty.custom == nil)
+    }
+
+    @Test
+    func recentModelsRankByLastUseAndKeepUnlistedHistoryAsMore() {
+        let now = Date()
+        func ago(_ seconds: TimeInterval) -> String {
+            ISO8601DateFormatter().string(from: now.addingTimeInterval(-seconds))
+        }
+        let choices = MachineModelsResponse(
+            configuredDefault: nil,
+            models: [
+                MachineModel(model: "gpt-5.5", label: "gpt-5.5", source: .machine, deviceId: "cinder"),
+                MachineModel(model: "gpt-6.3-astra", label: "GPT-6.3 Astra", source: .machine, deviceId: "cinder", lastUsedAt: ago(60)),
+                MachineModel(model: "gpt-5.6-luna", label: "GPT-5.6 Luna", source: .machine, deviceId: "cinder"),
+                MachineModel(model: "gpt-5.5-legacy", label: "legacy", source: .history, deviceId: "cinder", lastUsedAt: ago(3 * 86_400)),
+                MachineModel(model: "gemini-4-neon", label: "Gemini 4 Neon", source: .history, deviceId: "cinder", lastUsedAt: ago(2 * 3600)),
+            ]
+        )
+        let result = ModelPickerQuery.filter(choices, query: "")
+        #expect(result.recent.map(\.model) == ["gpt-6.3-astra", "gemini-4-neon", "gpt-5.5-legacy"])
+        #expect(result.more.map(\.model) == ["gpt-5.5", "gpt-5.6-luna"])
     }
 
     @Test
@@ -348,13 +369,9 @@ struct MachinesTests {
         #expect(omp.configuredDefault?.upstreamProvider == "cursor")
         #expect(omp.configuredDefault?.effort == "high")
 
-        // Route filter narrows rows to that upstream route only.
-        let bedrockOnly = ModelPickerQuery.filter(omp, query: "", routeFilter: "bedrock")
-        #expect(bedrockOnly.listed.map(\.model) == ["amazon-bedrock/global.openai.gpt-6.2-sol"])
-
         // Search matches upstream route name.
         let cursorSearch = ModelPickerQuery.filter(omp, query: "cursor")
-        #expect(cursorSearch.listed.map(\.model) == ["cursor/gemini-4-neon"])
+        #expect(cursorSearch.results.map(\.model) == ["cursor/gemini-4-neon"])
 
         // Multi-provider chip surfaces route pill + orthogonal effort.
         let ompChip = ModelChipDisplay.resolve(
@@ -389,7 +406,8 @@ struct MachinesTests {
         let agy = catalog.choices(for: "antigravity")
         let agyQuery = ModelPickerQuery.filter(agy, query: "", selectedModel: "gemini-4-neon-xhigh")
         #expect(agyQuery.current == nil)
-        #expect(agyQuery.listed.count == 1)
+        #expect(agyQuery.results.isEmpty)
+        #expect(agyQuery.recent.isEmpty && agyQuery.more.count == 1)
 
         let agyChip = ModelChipDisplay.resolve(
             model: "gemini-4-neon-xhigh",

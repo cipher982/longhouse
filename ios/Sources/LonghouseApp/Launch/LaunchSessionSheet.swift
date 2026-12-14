@@ -169,6 +169,9 @@ struct LaunchSessionSheet: View {
     private var selectedModelSubtitle: String {
         if selectedModelDisplay.isUnlisted { return "Not on this machine's list" }
         var parts = ["Model"]
+        if !selectedModelDisplay.efforts.isEmpty, let effort = selectedModelDisplay.effort {
+            parts.append(ModelEffortStyle.formatLabel(effort))
+        }
         if let route = selectedModelDisplay.route, !route.isEmpty {
             parts.append(route)
         }
@@ -176,26 +179,6 @@ struct LaunchSessionSheet: View {
             parts.append("set for this session")
         }
         return parts.joined(separator: " · ")
-    }
-
-    private func applyLaunchEffort(_ level: String?) {
-        guard let level else {
-            selectedEffort = nil
-            submitError = nil
-            return
-        }
-        let resolved = ModelEffortStyle.resolveEffortSwitch(
-            pickedEffort: level,
-            selectedModel: normalizedModel,
-            choices: modelChoices
-        )
-        if resolved.didChangeModel {
-            selectedModel = resolved.model
-            selectedEffort = nil
-        } else {
-            selectedEffort = resolved.effort
-        }
-        submitError = nil
     }
 
     /// A new session starts on the machine's default when it named one, else
@@ -384,64 +367,6 @@ struct LaunchSessionSheet: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("launch-model-picker")
-
-                    if !selectedModelDisplay.efforts.isEmpty {
-                        Divider().padding(.leading, 16)
-
-                        Menu {
-                            if !selectedModelDisplay.isVariantEffort {
-                                Button {
-                                    applyLaunchEffort(nil)
-                                } label: {
-                                    if normalizedEffort == nil {
-                                        Label("Default", systemImage: "checkmark")
-                                    } else {
-                                        Text("Default")
-                                    }
-                                }
-                                Divider()
-                            }
-                            ForEach(selectedModelDisplay.efforts, id: \.self) { level in
-                                let isSelected = selectedModelDisplay.isVariantEffort
-                                    ? selectedModelDisplay.effort == level
-                                    : (normalizedEffort != nil && selectedModelDisplay.effort == level)
-                                Button {
-                                    applyLaunchEffort(level)
-                                } label: {
-                                    if isSelected {
-                                        Label(ModelEffortStyle.formatLabel(level), systemImage: "checkmark")
-                                    } else {
-                                        Text(ModelEffortStyle.formatLabel(level))
-                                    }
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 6) {
-                                        EffortSignalBars(effort: selectedModelDisplay.effort)
-                                        Text(selectedModelDisplay.effort.map(ModelEffortStyle.formatLabel) ?? "Default")
-                                            .font(.body)
-                                            .foregroundStyle(Ember.text)
-                                    }
-                                    Text("Reasoning")
-                                        .font(.subheadline)
-                                        .foregroundStyle(Ember.textSecondary)
-                                }
-                                Spacer(minLength: 12)
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(Ember.textMuted)
-                                    .accessibilityHidden(true)
-                            }
-                            .frame(minHeight: 48)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 9)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("launch-effort-picker")
-                    }
 
                     Divider().padding(.leading, 16)
 

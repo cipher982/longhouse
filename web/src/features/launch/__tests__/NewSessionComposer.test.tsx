@@ -1,7 +1,7 @@
 import { ConfirmProvider } from "@/shared/ui/confirm";
 import { LaunchDraft } from "../LaunchDraft";
 import NewSessionPage from "../NewSessionPage";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
@@ -351,7 +351,7 @@ describe("NewSessionComposer", () => {
     const modelPicker = await screen.findByTestId("launch-model-select");
     await user.click(modelPicker.querySelector("summary")!);
     expect(screen.getByRole("option", { name: /gpt-5\.6-luna/ })).toBeInTheDocument();
-    expect(screen.getByText("Used before · availability unverified")).toBeInTheDocument();
+    expect(screen.getByText("Recent")).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /gpt-5\.5/ })).toBeInTheDocument();
     await user.click(screen.getByRole("option", { name: /gpt-5\.6-luna/ }));
 
@@ -630,12 +630,15 @@ describe("NewSessionComposer", () => {
     const first = renderModal({ onLaunched });
 
     await user.type(await screen.findByTestId("launch-cwd-input"), "/Users/me/repo");
-    const chip = screen.getByTestId("launch-effort-select") as HTMLDetailsElement;
-    expect(chip).toHaveTextContent("high");
-    chip.open = true;
-    await user.click(screen.getByRole("button", { name: /^xhigh/ }));
-    expect(chip).not.toHaveAttribute("open");
-    expect(chip).toHaveTextContent("xhigh");
+    const picker = (await screen.findByTestId("launch-model-select")) as HTMLDetailsElement;
+    await user.click(picker.querySelector("summary")!);
+    expect(picker.querySelector("summary")).toHaveTextContent("default");
+    const reasoning = await screen.findByTestId("launch-effort-select");
+    fireEvent.change(within(reasoning).getByRole("slider", { name: /Reasoning effort/ }), {
+      target: { value: "3" },
+    });
+    expect(picker.querySelector("summary")).toHaveTextContent("xhigh");
+    await user.click(picker.querySelector("summary")!);
     await user.click(screen.getByTestId("launch-submit"));
 
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith("s-e"));
@@ -645,7 +648,8 @@ describe("NewSessionComposer", () => {
 
     first.unmount();
     renderModal();
-    expect(await screen.findByTestId("launch-effort-select")).toHaveTextContent("xhigh");
+    const reopened = (await screen.findByTestId("launch-model-select")) as HTMLDetailsElement;
+    await waitFor(() => expect(reopened.querySelector("summary")).toHaveTextContent("xhigh"));
   });
 
   it("offers no effort for an agent Longhouse cannot set one on", async () => {
@@ -997,9 +1001,10 @@ describe("NewSessionComposer", () => {
     await waitFor(() => expect(modelChip.querySelector("summary")).toHaveTextContent("opus 5.5"));
     await user.click(modelChip.querySelector("summary")!);
     expect(screen.getByRole("option", { name: /^Default opus 5\.5/ })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByText("On cube-ws")).toBeInTheDocument();
+    expect(screen.getByText("Claude on cube-ws")).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /^sonnet/ })).toBeInTheDocument();
-    expect(screen.getByText("Used before · availability unverified")).toBeInTheDocument();
+    expect(screen.getByText("Recent")).toBeInTheDocument();
+    expect(screen.getByText("More models")).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /fable 5\.2/ })).toHaveTextContent("on cinder");
     expect(screen.getByTestId("launch-model-select-input")).toHaveAttribute("placeholder", "Search or enter a model id");
 

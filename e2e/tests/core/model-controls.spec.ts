@@ -140,7 +140,7 @@ test.describe("Model, route, and reasoning controls", () => {
     await resetDatabase(request);
   });
 
-  test("split capsule, popover mutual exclusion, route tabs, live SSE sync, effort reset, and reload persistence", async ({
+  test("combined capsule, recency order, reasoning control, live SSE sync, effort reset, and reload persistence", async ({
     page,
     context,
     request,
@@ -184,55 +184,61 @@ test.describe("Model, route, and reasoning controls", () => {
 
       await page.goto(`/timeline/${agy.session_id}`);
       const modelChip = page.getByTestId("session-model-select");
-      const effortChip = page.getByTestId("session-effort");
       await expect(modelChip.locator("summary")).toContainText("gemini-4-hydrogen");
-      await expect(effortChip.locator("summary")).toContainText("xhigh");
+      await expect(modelChip.locator("summary")).toContainText("xhigh");
 
       // Open a second tab on the same session to verify live SSE fan-out on PATCH /config.
       await tab2.goto(`/timeline/${agy.session_id}`);
       await expect(tab2.getByTestId("session-model-select").locator("summary")).toContainText(
         "gemini-4-hydrogen",
       );
-      await expect(tab2.getByTestId("session-effort").locator("summary")).toContainText("xhigh");
+      await expect(tab2.getByTestId("session-model-select").locator("summary")).toContainText("xhigh");
 
-      // Popover mutual exclusion: opening Model then Effort closes Model.
+      // One combined capsule reveals the model list and the reasoning control.
       await modelChip.locator("summary").click();
       await expect(modelChip).toHaveAttribute("open", "");
-      await effortChip.locator("summary").click();
-      await expect(effortChip).toHaveAttribute("open", "");
-      await expect(modelChip).not.toHaveAttribute("open", "");
+      const reasoning = page.getByTestId("session-effort");
+      await expect(reasoning).toBeVisible();
 
-      // Switch to gemini-4-neon -> medium via inline effort pill; verify PATCH /config
+      // Switch to gemini-4-neon, then medium in the reasoning control; verify PATCH /config
       // fans out live to Tab 2 over SSE and persists across reload.
-      await modelChip.locator("summary").click();
       const neonRow = modelChip.locator(".model-chip__option", {
         hasText: "gemini-4-neon",
       });
       await expect(neonRow).toBeVisible();
-      const patchPromise = page.waitForResponse(
+      const modelPatch = page.waitForResponse(
         (res) =>
           res.url().includes(`/sessions/${agy.session_id}/config`) &&
           res.request().method() === "PATCH" &&
           res.status() === 200,
       );
-      await neonRow.getByRole("button", { name: "medium" }).click();
-      await patchPromise;
+      await neonRow.locator(".model-chip__option-main").click();
+      await modelPatch;
+      await expect(modelChip).toHaveAttribute("open", "");
       await expect(modelChip.locator("summary")).toContainText("gemini-4-neon");
-      await expect(effortChip.locator("summary")).toContainText("medium");
+      const effortPatch = page.waitForResponse(
+        (res) =>
+          res.url().includes(`/sessions/${agy.session_id}/config`) &&
+          res.request().method() === "PATCH" &&
+          res.status() === 200,
+      );
+      await reasoning.getByRole("button", { name: "medium" }).click();
+      await effortPatch;
+      await expect(modelChip.locator("summary")).toContainText("medium");
       await expect(tab2.getByTestId("session-model-select").locator("summary")).toContainText(
         "gemini-4-neon",
       );
-      await expect(tab2.getByTestId("session-effort").locator("summary")).toContainText("medium");
+      await expect(tab2.getByTestId("session-model-select").locator("summary")).toContainText("medium");
 
       await page.reload();
       await expect(
         page.getByTestId("session-model-select").locator("summary"),
       ).toContainText("gemini-4-neon");
       await expect(
-        page.getByTestId("session-effort").locator("summary"),
+        page.getByTestId("session-model-select").locator("summary"),
       ).toContainText("medium");
 
-      // 2. OMP multi-provider session: route tabs filter rows, route pill displays, and Effort -> Default clears effort.
+      // 2. OMP multi-provider session: one list shows every route, and Default clears effort.
       const ompRes = await request.post("/api/sessions/console", {
         data: {
           device_id: deviceId,
@@ -249,36 +255,32 @@ test.describe("Model, route, and reasoning controls", () => {
 
       await page.goto(`/timeline/${omp.session_id}`);
       const ompModel = page.getByTestId("session-model-select");
-      const ompEffort = page.getByTestId("session-effort");
       await expect(ompModel.locator("summary")).toContainText("bedrock");
       await expect(ompModel.locator("summary")).toContainText(
         "global.openai.gpt-6.2-sol",
       );
-      await expect(ompEffort.locator("summary")).toContainText("xhigh");
+      await expect(ompModel.locator("summary")).toContainText("xhigh");
 
-      // Route filter tabs narrow to cursor only.
+      // No route tabs: both upstream routes are visible in the same list.
       await ompModel.locator("summary").click();
-      const cursorTab = ompModel.getByRole("button", { name: "cursor", exact: true });
-      await expect(cursorTab).toBeVisible();
-      await cursorTab.click();
       await expect(
         ompModel.getByRole("option", { name: /gemini-4-neon/ }),
       ).toBeVisible();
       await expect(
         ompModel.getByRole("option", { name: /global\.openai\.gpt-6\.2-sol/ }),
-      ).toHaveCount(0);
+      ).toBeVisible();
 
-      // Clear pinned effort back to CLI default via Effort -> Default and verify persistence across reload.
-      // Because OMP's machine config names default effort "high", the chip displays the CLI default ("high")
-      // while the server clears selected_effort to null and marks "Default" active in the menu.
-      await ompEffort.locator("summary").click();
+      // Clear pinned effort back to CLI default via the reasoning control and verify persistence across reload.
+      // Because OMP's machine config names default effort "high", the capsule displays "high" while the
+      // server clears selected_effort to null and marks Default active in the picker.
+      const ompReasoning = page.getByTestId("session-effort");
       const clearPatchPromise = page.waitForResponse(
         (res) =>
           res.url().includes(`/sessions/${omp.session_id}/config`) &&
           res.request().method() === "PATCH" &&
           res.status() === 200,
       );
-      await ompEffort.getByRole("button", { name: /^Default/ }).click();
+      await ompReasoning.getByRole("button", { name: "Default" }).click();
       await clearPatchPromise;
 
       await page.reload();
@@ -286,11 +288,11 @@ test.describe("Model, route, and reasoning controls", () => {
         await request.get(`/api/timeline/sessions/${omp.session_id}`)
       ).json();
       expect(reloadedOmp.selected_effort).toBeNull();
-      const reloadedOmpEffort = page.getByTestId("session-effort");
-      await expect(reloadedOmpEffort.locator("summary")).toContainText("high");
-      await reloadedOmpEffort.locator("summary").click();
+      const reloadedOmpModel = page.getByTestId("session-model-select");
+      await expect(reloadedOmpModel.locator("summary")).toContainText("high");
+      await reloadedOmpModel.locator("summary").click();
       await expect(
-        reloadedOmpEffort.getByRole("button", { name: /^Default/ }),
+        page.getByTestId("session-effort").getByRole("button", { name: "Default" }),
       ).toHaveAttribute("aria-pressed", "true");
 
       // 3. Claude session with no configured CLI default effort: clearing returns chip to "default".
@@ -309,16 +311,16 @@ test.describe("Model, route, and reasoning controls", () => {
       const claude = await claudeRes.json();
 
       await page.goto(`/timeline/${claude.session_id}`);
-      const claudeEffort = page.getByTestId("session-effort");
-      await expect(claudeEffort.locator("summary")).toContainText("max");
-      await claudeEffort.locator("summary").click();
+      const claudeModel = page.getByTestId("session-model-select");
+      await expect(claudeModel.locator("summary")).toContainText("max");
+      await claudeModel.locator("summary").click();
       const claudeClearPatch = page.waitForResponse(
         (res) =>
           res.url().includes(`/sessions/${claude.session_id}/config`) &&
           res.request().method() === "PATCH" &&
           res.status() === 200,
       );
-      await claudeEffort.getByRole("button", { name: /^Default/ }).click();
+      await page.getByTestId("session-effort").getByRole("button", { name: "Default" }).click();
       await claudeClearPatch;
 
       await page.reload();
@@ -327,7 +329,7 @@ test.describe("Model, route, and reasoning controls", () => {
       ).json();
       expect(reloadedClaude.selected_effort).toBeNull();
       await expect(
-        page.getByTestId("session-effort").locator("summary"),
+        page.getByTestId("session-model-select").locator("summary"),
       ).toContainText("default");
     } finally {
       await tab2.close();

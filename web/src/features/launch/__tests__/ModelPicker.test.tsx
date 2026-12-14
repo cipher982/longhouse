@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import ModelPicker from "../ModelPicker";
@@ -131,7 +131,7 @@ describe("ModelPicker", () => {
     expect(picker.open).toBe(true);
   });
 
-  it("filters multi-provider rows by route pill and selects model + effort in one click via inline pills", async () => {
+  it("ranks recently used models first and keeps reasoning inside the picker", async () => {
     fetchMachineModelsMock.mockResolvedValue({
       device_id: "cinder",
       providers: [
@@ -144,27 +144,37 @@ describe("ModelPicker", () => {
             upstream_provider: "cursor",
             effort: "high",
           },
-          default_efforts: ["low", "medium", "high", "xhigh"],
-          default_effort: "medium",
+          default_efforts: ["off", "low", "medium", "high", "xhigh"],
+          default_effort: "high",
           models: [
             {
-              source: "history",
+              source: "machine",
               device_id: "cinder",
               last_used_at: null,
-              model: "amazon-bedrock/global.openai.gpt-6.2-sol",
-              label: "global.openai.gpt-6.2-sol",
+              model: "global.openai.gpt-5.6-luna",
+              label: "GPT-5.6 Luna",
+              upstream_provider: "opencode-go",
+              efforts: ["off", "low", "medium", "high", "xhigh"],
+              default_effort: "medium",
+            },
+            {
+              source: "machine",
+              device_id: "cinder",
+              last_used_at: "2026-12-14T10:00:00Z",
+              model: "amazon-bedrock/global.openai.gpt-6.3-astra",
+              label: "GPT-6.3 Astra",
               upstream_provider: "bedrock",
-              efforts: ["low", "medium", "high", "xhigh"],
-              default_effort: "high",
+              efforts: ["off", "low", "medium", "high", "xhigh"],
+              default_effort: "medium",
             },
             {
               source: "history",
               device_id: "cinder",
-              last_used_at: null,
+              last_used_at: "2026-12-13T10:00:00Z",
               model: "cursor/gemini-4-neon",
-              label: "gemini-4-neon",
+              label: "Gemini 4 Neon",
               upstream_provider: "cursor",
-              efforts: ["low", "medium", "high"],
+              efforts: ["off", "low", "medium", "high", "xhigh"],
               default_effort: "high",
             },
           ],
@@ -175,26 +185,36 @@ describe("ModelPicker", () => {
     const onChange = vi.fn();
     const onEffortChange = vi.fn();
     renderPicker({
-      value: "amazon-bedrock/global.openai.gpt-6.2-sol",
+      value: "amazon-bedrock/global.openai.gpt-6.3-astra",
       effort: "high",
       onChange,
       onEffortChange,
     });
 
     const picker = screen.getByTestId("test-model-picker") as HTMLDetailsElement;
+    await waitFor(() => expect(picker.querySelector("summary")).toHaveTextContent("GPT-6.3 Astra"));
+    expect(picker.querySelector("summary")).toHaveTextContent("high");
     await user.click(picker.querySelector("summary")!);
-    // Route filter pills appear for bedrock & cursor.
-    const cursorFilter = await within(picker).findByRole("button", { name: "cursor" });
-    await user.click(cursorFilter);
-    const listbox = within(picker).getByRole("listbox", { name: "Models" });
-    expect(within(listbox).queryByText("global.openai.gpt-6.2-sol")).toBeNull();
-    expect(within(listbox).getByText("gemini-4-neon")).toBeInTheDocument();
 
-    // Clicking an inline effort pill selects both model and effort in one click.
-    await user.click(within(listbox).getByRole("button", { name: "low" }));
-    expect(onChange).toHaveBeenCalledWith("cursor/gemini-4-neon");
+    const listbox = within(picker).getByRole("listbox", { name: "Models" });
+    expect(within(listbox).getAllByRole("option").slice(1).map((option) => option.textContent)).toEqual([
+      expect.stringContaining("GPT-6.3 Astra"),
+      expect.stringContaining("Gemini 4 Neon"),
+      expect.stringContaining("GPT-5.6 Luna"),
+    ]);
+    expect(within(listbox).getByText("Recent")).toBeInTheDocument();
+    expect(within(listbox).getByText("More models")).toBeInTheDocument();
+    expect(within(listbox).queryByRole("button", { name: "low" })).not.toBeInTheDocument();
+
+    const reasoning = screen.getByTestId("test-effort-picker");
+    const slider = within(reasoning).getByRole("slider", { name: /Reasoning effort for GPT-6\.3 Astra/ });
+    expect(slider).toHaveValue("3");
+    fireEvent.change(slider, { target: { value: "1" } });
     expect(onEffortChange).toHaveBeenCalledWith("low");
-    expect(picker.open).toBe(false);
+
+    await user.click(within(listbox).getByRole("option", { name: /GPT-5\.6 Luna/ }));
+    expect(onChange).toHaveBeenCalledWith("global.openai.gpt-5.6-luna");
+    expect(picker.open).toBe(true);
   });
 
   it("maps variant-effort harnesses (Antigravity/Cursor) back to concrete variant model ids", async () => {
@@ -237,15 +257,18 @@ describe("ModelPicker", () => {
       onEffortChange,
     });
 
-    const effortChip = (await screen.findByTestId("test-effort-picker")) as HTMLDetailsElement;
-    expect(effortChip.querySelector("summary")).toHaveTextContent("high");
-    await user.click(effortChip.querySelector("summary")!);
-    await user.click(within(effortChip).getByRole("button", { name: /^low/ }));
+    const picker = screen.getByTestId("test-model-picker") as HTMLDetailsElement;
+    await waitFor(() => expect(picker.querySelector("summary")).toHaveTextContent("gemini 4 neon"));
+    expect(picker.querySelector("summary")).toHaveTextContent("high");
+    await user.click(picker.querySelector("summary")!);
+    const reasoning = await screen.findByTestId("test-effort-picker");
+    await user.click(within(reasoning).getByRole("button", { name: "low" }));
     expect(onChange).toHaveBeenCalledWith("gemini-4-neon-low");
     expect(onEffortChange).toHaveBeenCalledWith(null);
+    expect(picker.open).toBe(true);
   });
 
-  it("closes Model popover when asynchronously mounted Effort popover opens", async () => {
+  it("shows reasoning inside the picker once the async catalog resolves", async () => {
     let resolveCatalog!: (value: unknown) => void;
     fetchMachineModelsMock.mockReturnValue(
       new Promise((resolve) => {
@@ -261,8 +284,11 @@ describe("ModelPicker", () => {
       onEffortChange: vi.fn(),
     });
 
-    // Effort chip does not exist before catalog resolves (antigravity has no fallback efforts).
+    const picker = screen.getByTestId("test-model-picker") as HTMLDetailsElement;
+    await user.click(picker.querySelector("summary")!);
+    // Antigravity has no fallback efforts, so the reasoning control waits for its catalog.
     expect(screen.queryByTestId("test-effort-picker")).toBeNull();
+    expect(picker.open).toBe(true);
 
     resolveCatalog({
       device_id: "workbench",
@@ -294,13 +320,12 @@ describe("ModelPicker", () => {
       ],
     });
 
-    const picker = screen.getByTestId("test-model-picker") as HTMLDetailsElement;
-    const effortChip = (await screen.findByTestId("test-effort-picker")) as HTMLDetailsElement;
-    await user.click(picker.querySelector("summary")!);
+    const reasoning = await screen.findByTestId("test-effort-picker");
+    expect(within(reasoning).getByRole("button", { name: "medium" })).toBeInTheDocument();
+    expect(within(reasoning).getByRole("button", { name: "high" })).toBeInTheDocument();
+    expect(within(reasoning).getByRole("button", { name: "xhigh" })).toBeInTheDocument();
     expect(picker.open).toBe(true);
-    await user.click(effortChip.querySelector("summary")!);
-    expect(effortChip.open).toBe(true);
-    expect(picker.open).toBe(false);
+    expect(screen.queryByTestId("test-effort-picker")?.tagName).toBe("DIV");
   });
 
   it("renders singleton variant effort and matches label-only Antigravity default", async () => {
@@ -355,8 +380,9 @@ describe("ModelPicker", () => {
       onEffortChange,
     });
 
-    const effortChip = (await screen.findByTestId("test-effort-picker")) as HTMLDetailsElement;
-    expect(effortChip.querySelector("summary")).toHaveTextContent("xhigh");
+    const picker = screen.getByTestId("test-model-picker") as HTMLDetailsElement;
+    await waitFor(() => expect(picker.querySelector("summary")).toHaveTextContent("gemini-4-hydrogen"));
+    expect(picker.querySelector("summary")).toHaveTextContent("xhigh");
 
     // Switching to Default on label-only Antigravity default still exposes neon's efforts and swaps wire id cleanly.
     rerender(
@@ -374,10 +400,12 @@ describe("ModelPicker", () => {
         />
       </QueryClientProvider>,
     );
-    const defaultEffortChip = (await screen.findByTestId("test-effort-picker")) as HTMLDetailsElement;
-    expect(defaultEffortChip.querySelector("summary")).toHaveTextContent("high");
-    await user.click(defaultEffortChip.querySelector("summary")!);
-    await user.click(within(defaultEffortChip).getByRole("button", { name: /^xhigh/ }));
+    const defaultPicker = screen.getByTestId("test-model-picker") as HTMLDetailsElement;
+    await waitFor(() => expect(defaultPicker.querySelector("summary")).toHaveTextContent("Gemini 4 Neon"));
+    expect(defaultPicker.querySelector("summary")).toHaveTextContent("high");
+    await user.click(defaultPicker.querySelector("summary")!);
+    const reasoning = await screen.findByTestId("test-effort-picker");
+    await user.click(within(reasoning).getByRole("button", { name: "xhigh" }));
     expect(onChange).toHaveBeenCalledWith("gemini-4-neon-xhigh");
     expect(onEffortChange).toHaveBeenCalledWith(null);
   });
@@ -430,7 +458,7 @@ describe("ModelPicker", () => {
     expect(onEffortChange).toHaveBeenCalledWith(null);
   });
 
-  it("offers Default in the Effort menu to clear pinned effort and suppresses multi-word custom ids", async () => {
+  it("offers Default beside the reasoning slider and suppresses multi-word custom ids", async () => {
     fetchMachineModelsMock.mockResolvedValue({
       device_id: "workbench",
       providers: [
@@ -463,17 +491,14 @@ describe("ModelPicker", () => {
       onEffortChange,
     });
 
-    const effortChip = (await screen.findByTestId("test-effort-picker")) as HTMLDetailsElement;
-    await user.click(effortChip.querySelector("summary")!);
-    const defaultEffortBtn = within(effortChip).getByRole("button", { name: /Default/i });
-    await user.click(defaultEffortBtn);
-    expect(onEffortChange).toHaveBeenCalledWith(null);
-
-    // Inline effort pills are keyboard-reachable buttons (not tabIndex=-1).
     const modelChip = screen.getByTestId("test-model-picker") as HTMLDetailsElement;
+    expect(modelChip.querySelector("summary")).toHaveTextContent("xhigh");
     await user.click(modelChip.querySelector("summary")!);
-    const inlineHigh = within(modelChip).getByRole("button", { name: "high" });
-    expect(inlineHigh).not.toHaveAttribute("tabindex", "-1");
+    const reasoning = await screen.findByTestId("test-effort-picker");
+    expect(within(reasoning).getByRole("slider", { name: /Reasoning effort for opus/ })).toHaveValue("3");
+    expect(within(reasoning).queryByRole("button", { name: "high" })).not.toBeInTheDocument();
+    await user.click(within(reasoning).getByRole("button", { name: "Default" }));
+    expect(onEffortChange).toHaveBeenCalledWith(null);
 
     // Multi-word search phrase that matches a row does not offer a bogus custom model id.
     const input = screen.getByTestId("test-model-picker-input");

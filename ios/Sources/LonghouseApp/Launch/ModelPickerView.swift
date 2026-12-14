@@ -47,8 +47,7 @@ enum ModelEffortStyle {
         return choices.availableEfforts(for: selectedModel)
     }
 
-    /// Resolve the wire `(model, effort)` pair when a user selects a model row
-    /// (optionally tapping one of its inline effort pills).
+    /// Resolve the wire `(model, effort)` pair when a user selects a model row.
     static func resolveSelection(
         row: MachineModel?,
         wireModel: String?,
@@ -95,7 +94,7 @@ enum ModelEffortStyle {
     }
 
     /// Resolve the wire `(model, effort)` pair when a user changes ONLY the
-    /// effort tier from the split capsule or launch Reasoning menu.
+    /// effort tier in the picker's reasoning control.
     static func resolveEffortSwitch(
         pickedEffort: String,
         selectedModel: String?,
@@ -198,15 +197,16 @@ struct ModelChipDisplay: Equatable {
     }
 }
 
-/// The picker's filter. Pure, so the "did you mean", route filter, and custom-id
-/// rules are tested without a view.
+/// The picker's filter. Pure, so the "did you mean", recency grouping, and
+/// custom-id rules are tested without a view.
 struct ModelPickerQuery: Equatable {
     /// With no search typed: the selected id when no row has it (the one a
     /// failed run just used), shown first with a caution.
     var current: String? = nil
     var didYouMean: MachineModel?
-    var listed: [MachineModel]
-    var history: [MachineModel]
+    var recent: [MachineModel] = []
+    var more: [MachineModel] = []
+    var results: [MachineModel] = []
     /// The typed id, offered as its own row when no row has exactly that id.
     var custom: String?
 
@@ -230,45 +230,40 @@ struct ModelPickerQuery: Equatable {
     static func filter(
         _ choices: MachineModelsResponse,
         query: String,
-        selectedModel: String? = nil,
-        routeFilter: String? = nil
+        selectedModel: String? = nil
     ) -> ModelPickerQuery {
-        let activeRoute = routeFilter?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let filteredModels: [MachineModel] = {
-            guard let activeRoute, !activeRoute.isEmpty else { return choices.models }
-            return choices.models.filter {
-                ($0.upstreamProvider?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "") == activeRoute
-            }
-        }()
-        let listedPool = filteredModels.filter { $0.source == .machine }
-        let historyPool = filteredModels.filter { $0.source == .history }
-
+        let all = choices.models
+        let usedAt: (MachineModel) -> Date? = { $0.lastUsedAt.flatMap(LonghouseDateParser.parse) }
         let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !typed.isEmpty else {
-            // An id no row has leads the list (when not filtered by route),
-            // and a row it misspells sits right under it.
+            // An id no row has leads the list, and a row it misspells sits
+            // right under it. Everything else is ranked by recent use.
             let selected = selectedModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let unlisted = (activeRoute == nil || activeRoute?.isEmpty == true)
-                && !selected.isEmpty
-                && !choices.models.contains { $0.matches(modelId: selected) }
+            let unlisted = !selected.isEmpty && !all.contains { $0.matches(modelId: selected) }
             let current = unlisted ? selected : nil
             let suggestion = current.flatMap { id in
                 let normalizedId = normalize(id)
-                return choices.models.first {
+                return all.first {
                     normalize($0.model) == normalizedId || normalize($0.label) == normalizedId
                 }
             }
+            let candidates = all.filter { $0.model != suggestion?.model }
+            let recent = candidates
+                .filter { usedAt($0) != nil }
+                .sorted { (usedAt($0) ?? .distantPast) > (usedAt($1) ?? .distantPast) }
+                .prefix(4)
+            let recentModels = Set(recent.map(\.model))
             return ModelPickerQuery(
                 current: current,
                 didYouMean: suggestion,
-                listed: listedPool.filter { $0.model != suggestion?.model },
-                history: historyPool.filter { $0.model != suggestion?.model },
+                recent: Array(recent),
+                more: candidates.filter { !recentModels.contains($0.model) },
                 custom: nil
             )
         }
         let needle = normalize(typed)
-        let exact = filteredModels.contains { $0.matches(modelId: typed) }
-        let suggestion = exact ? nil : filteredModels.first {
+        let exact = all.contains { $0.matches(modelId: typed) }
+        let suggestion = exact ? nil : all.first {
             normalize($0.model) == needle || normalize($0.label) == needle
         }
         let matches: (MachineModel) -> Bool = { row in
@@ -287,8 +282,7 @@ struct ModelPickerQuery: Equatable {
         }
         return ModelPickerQuery(
             didYouMean: suggestion,
-            listed: listedPool.filter(matches),
-            history: historyPool.filter(matches),
+            results: all.filter(matches),
             custom: exact ? nil : typed
         )
     }
@@ -314,7 +308,7 @@ struct RoutePillBadge: View {
     }
 }
 
-/// Tiny 3-bar reasoning effort indicator matching the web split capsule.
+/// Tiny 3-bar reasoning effort indicator matching the web model capsule.
 struct EffortSignalBars: View {
     let effort: String?
     var activeColor: Color = Ember.gold
@@ -354,7 +348,6 @@ struct ModelPickerView: View {
     let onSelectWithEffort: ((String?, String?) -> Void)?
 
     @State private var query: String
-    @State private var routeFilter: String?
 
     init(
         choices: MachineModelsResponse,
@@ -367,7 +360,6 @@ struct ModelPickerView: View {
         loading: Bool = false,
         failed: Bool = false,
         initialQuery: String = "",
-        initialRouteFilter: String? = nil,
         onSelect: @escaping (String?) -> Void = { _ in },
         onSelectWithEffort: ((String?, String?) -> Void)? = nil
     ) {
@@ -383,18 +375,53 @@ struct ModelPickerView: View {
         self.onSelect = onSelect
         self.onSelectWithEffort = onSelectWithEffort
         _query = State(initialValue: initialQuery)
-        _routeFilter = State(initialValue: initialRouteFilter)
     }
 
     private var machineName: String { Self.machineName(currentDeviceId, names: machineNamesByDeviceId) }
     private var showsDefault: Bool { allowsDefault || choices.configuredDefault != nil }
-    private var distinctRoutes: [String] { choices.distinctRoutes }
+    private var normalizedSelectedModel: String? {
+        let trimmed = selectedModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
     private var filtered: ModelPickerQuery {
-        ModelPickerQuery.filter(choices, query: query, selectedModel: selectedModel, routeFilter: routeFilter)
+        ModelPickerQuery.filter(choices, query: query, selectedModel: normalizedSelectedModel)
     }
     private var isSearching: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var selectedRow: MachineModel? { choices.matchingRow(for: normalizedSelectedModel) }
+    private var defaultMatchingRow: MachineModel? { ModelEffortStyle.defaultMatchingRow(in: choices) }
+    private var activeEfforts: [String] {
+        ModelEffortStyle.availableEfforts(for: normalizedSelectedModel, in: choices)
+    }
     private var activeEffort: String? {
-        choices.resolvedEffort(for: selectedModel, explicitEffort: selectedEffort)
+        choices.resolvedEffort(for: normalizedSelectedModel, explicitEffort: selectedEffort)
+    }
+    private var isVariantSelection: Bool {
+        if let row = selectedRow { return !(row.effortVariants?.isEmpty ?? true) }
+        if normalizedSelectedModel == nil, let row = defaultMatchingRow {
+            return !(row.effortVariants?.isEmpty ?? true)
+        }
+        return false
+    }
+    private var hasExplicitEffort: Bool {
+        guard !isVariantSelection else { return false }
+        let cleaned = selectedEffort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        guard !cleaned.isEmpty else { return false }
+        return activeEfforts.isEmpty || activeEfforts.contains(cleaned)
+    }
+    private var effectiveDefaultEffort: String? {
+        if let row = selectedRow, let effort = row.defaultEffort { return effort }
+        if normalizedSelectedModel == nil {
+            if let effort = choices.configuredDefault?.effort, !effort.isEmpty { return effort }
+            if let effort = defaultMatchingRow?.defaultEffort { return effort }
+        }
+        return choices.defaultEffort
+    }
+    private var reasoningIndex: Int {
+        let value = activeEffort ?? effectiveDefaultEffort ?? activeEfforts.first
+        return value.flatMap { activeEfforts.firstIndex(of: $0) } ?? 0
+    }
+    private var showsReasoning: Bool {
+        onSelectWithEffort != nil && !activeEfforts.isEmpty
     }
 
     nonisolated static func machineName(_ deviceId: String?, names: [String: String]) -> String {
@@ -429,14 +456,6 @@ struct ModelPickerView: View {
         return date.formatted(.dateTime.month(.abbreviated).day())
     }
 
-    private var listedHeading: String {
-        let listedOn = choices.listed.first?.deviceId
-        if let listedOn, listedOn != currentDeviceId {
-            return "Listed on \(Self.machineName(listedOn, names: machineNamesByDeviceId))"
-        }
-        return "On \(machineName)"
-    }
-
     private var defaultDetail: String {
         if let cfg = choices.configuredDefault {
             var parts: [String] = []
@@ -452,18 +471,143 @@ struct ModelPickerView: View {
         return "\(providerName)'s config on \(machineName) decides"
     }
 
+    private func isReasoningLevelActive(_ level: String) -> Bool {
+        if isVariantSelection { return level == activeEffort }
+        if hasExplicitEffort { return level == activeEffort }
+        return level == effectiveDefaultEffort
+    }
+
+    private var reasoningDock: some View {
+        let count = activeEfforts.count
+        let currentLabel: String = {
+            if isVariantSelection || hasExplicitEffort { return activeEffort.map(ModelEffortStyle.formatLabel) ?? "" }
+            return "Default"
+        }()
+        let defaultLabel: String = {
+            if let effort = effectiveDefaultEffort { return "Model default: \(ModelEffortStyle.formatLabel(effort))" }
+            return "Provider default"
+        }()
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("Reasoning")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Ember.text)
+                if let name = selectedRow?.label ?? (normalizedSelectedModel == nil ? defaultMatchingRow?.label : nil) {
+                    Text(name)
+                        .font(.caption)
+                        .foregroundStyle(Ember.textMuted)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 8)
+                if !isVariantSelection {
+                    Button {
+                        applyEffort(nil)
+                    } label: {
+                        Text("Default")
+                            .font(.caption.weight(hasExplicitEffort ? .medium : .semibold))
+                            .foregroundStyle(hasExplicitEffort ? Ember.textSecondary : Ember.gold)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(hasExplicitEffort ? Ember.well : Ember.gold.opacity(0.14), in: Capsule())
+                            .overlay {
+                                Capsule().strokeBorder(
+                                    hasExplicitEffort ? Ember.hairline : Ember.gold.opacity(0.55),
+                                    lineWidth: 1
+                                )
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("launch-model-reasoning-default")
+                    .accessibilityAddTraits(hasExplicitEffort ? [] : .isSelected)
+                }
+            }
+            if count <= 3 {
+                HStack(spacing: 6) {
+                    ForEach(activeEfforts, id: \.self) { level in
+                        let isActive = isReasoningLevelActive(level)
+                        Button {
+                            applyEffort(level)
+                        } label: {
+                            Text(ModelEffortStyle.formatLabel(level))
+                                .font(.caption.weight(isActive ? .semibold : .medium))
+                                .foregroundStyle(isActive ? Ember.gold : Ember.textSecondary)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 30)
+                                .background(isActive ? Ember.gold.opacity(0.14) : Ember.well, in: RoundedRectangle(cornerRadius: 7))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 7).strokeBorder(
+                                        isActive ? Ember.gold.opacity(0.55) : Ember.hairline,
+                                        lineWidth: 1
+                                    )
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("launch-model-effort-\(level)")
+                        .accessibilityAddTraits(isActive ? .isSelected : [])
+                    }
+                }
+            } else {
+                Slider(
+                    value: Binding(
+                        get: { Double(reasoningIndex) },
+                        set: { raw in
+                            let index = min(max(Int(raw.rounded()), 0), count - 1)
+                            if index != reasoningIndex {
+                                applyEffort(activeEfforts[index])
+                            }
+                        }
+                    ),
+                    in: 0...Double(max(1, count - 1)),
+                    step: 1
+                )
+                .tint(Ember.gold)
+                .accessibilityLabel("Reasoning effort")
+                .accessibilityValue(ModelEffortStyle.formatLabel(activeEffort ?? effectiveDefaultEffort ?? activeEfforts[reasoningIndex]))
+                .accessibilityIdentifier("launch-model-effort-slider")
+                HStack(spacing: 2) {
+                    ForEach(Array(activeEfforts.enumerated()), id: \.offset) { index, level in
+                        let isActive = isReasoningLevelActive(level)
+                        Button {
+                            applyEffort(level)
+                        } label: {
+                            Text(ModelEffortStyle.formatLabel(level))
+                                .font(.system(size: 10, weight: isActive ? .semibold : .regular))
+                                .foregroundStyle(isActive ? Ember.gold : Ember.textMuted)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .frame(maxWidth: .infinity, alignment: index == 0 ? .leading : (index == count - 1 ? .trailing : .center))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("launch-model-effort-\(level)")
+                        .accessibilityAddTraits(isActive ? .isSelected : [])
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                Text(currentLabel)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Ember.text)
+                Spacer(minLength: 8)
+                Text(defaultLabel)
+                    .font(.caption)
+                    .foregroundStyle(Ember.textMuted)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Ember.card)
+        .overlay(alignment: .top) {
+            Rectangle().fill(Ember.hairline).frame(height: 1)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("launch-model-reasoning")
+    }
+
     var body: some View {
         let result = filtered
         ScrollViewReader { proxy in
             List {
-                if distinctRoutes.count > 1 {
-                    Section {
-                        routeFilterStrip
-                    }
-                    .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                    .listRowBackground(Color.clear)
-                }
-
                 if let current = result.current {
                     Section {
                         currentRow(current)
@@ -481,7 +625,7 @@ struct ModelPickerView: View {
                     .listRowBackground(Ember.gold.opacity(0.10))
                 }
 
-                if showsDefault && !isSearching && routeFilter == nil {
+                if showsDefault && !isSearching {
                     Section {
                         pickerRow(
                             name: "Default",
@@ -518,21 +662,32 @@ struct ModelPickerView: View {
                     }
                     .listRowBackground(Ember.gold.opacity(0.10))
                 }
-                if !result.listed.isEmpty {
-                    Section {
-                        ForEach(result.listed) { modelRow($0) }
-                    } header: {
-                        sectionHeader(listedHeading)
+                if isSearching {
+                    if !result.results.isEmpty {
+                        Section {
+                            ForEach(result.results) { modelRow($0) }
+                        } header: {
+                            sectionHeader("Results")
+                        }
+                        .listRowBackground(Ember.card)
                     }
-                    .listRowBackground(Ember.card)
-                }
-                if !result.history.isEmpty {
-                    Section {
-                        ForEach(result.history) { modelRow($0) }
-                    } header: {
-                        sectionHeader("Used before")
+                } else {
+                    if !result.recent.isEmpty {
+                        Section {
+                            ForEach(result.recent) { modelRow($0) }
+                        } header: {
+                            sectionHeader("Recent")
+                        }
+                        .listRowBackground(Ember.card)
                     }
-                    .listRowBackground(Ember.card)
+                    if !result.more.isEmpty {
+                        Section {
+                            ForEach(result.more) { modelRow($0) }
+                        } header: {
+                            sectionHeader(result.recent.isEmpty ? "Models" : "More models")
+                        }
+                        .listRowBackground(Ember.card)
+                    }
                 }
                 if let custom = result.custom {
                     Section {
@@ -544,6 +699,11 @@ struct ModelPickerView: View {
             .listStyle(.insetGrouped)
             .listSectionSpacing(14)
             .emberListGround()
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if showsReasoning {
+                    reasoningDock
+                }
+            }
             // Open on the current choice, not the top of a long list. An
             // unlisted current id already leads the list.
             .onAppear {
@@ -564,7 +724,7 @@ struct ModelPickerView: View {
             // Return takes the first row on screen: the suggestion, then a
             // match, then the typed id itself.
             let result = filtered
-            if let row = result.didYouMean ?? result.listed.first ?? result.history.first {
+            if let row = result.didYouMean ?? result.results.first ?? result.recent.first ?? result.more.first {
                 pick(model: row.model, row: row, explicitEffort: nil)
             } else if let custom = result.custom {
                 pick(model: custom, row: nil, explicitEffort: nil)
@@ -587,39 +747,13 @@ struct ModelPickerView: View {
                 }
                 .accessibilityElement(children: .combine)
             }
-        }
-    }
-
-    private var routeFilterStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                routeFilterButton(title: "All", route: nil)
-                ForEach(distinctRoutes, id: \.self) { route in
-                    routeFilterButton(title: route, route: route)
+            if onSelectWithEffort != nil {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .accessibilityIdentifier("launch-model-done")
                 }
             }
         }
-        .accessibilityIdentifier("launch-model-route-filters")
-    }
-
-    private func routeFilterButton(title: String, route: String?) -> some View {
-        let isSelected = routeFilter == route
-        return Button {
-            routeFilter = route
-        } label: {
-            Text(title)
-                .font(.caption.weight(isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? Ember.gold : Ember.textSecondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(isSelected ? Ember.gold.opacity(0.14) : Ember.card, in: Capsule())
-                .overlay {
-                    Capsule().strokeBorder(isSelected ? Ember.gold.opacity(0.55) : Ember.hairline, lineWidth: 1)
-                }
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("launch-model-route-\(route ?? "all")")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private static let defaultRowId = "model-row-default"
@@ -667,11 +801,33 @@ struct ModelPickerView: View {
             choices: choices
         )
         if let onSelectWithEffort {
+            // Keep the picker open so the reasoning dock can adjust the new model.
+            onSelectWithEffort(resolved.model, resolved.effort)
+            return
+        }
+        onSelect(resolved.model)
+        dismiss()
+    }
+
+    private func applyEffort(_ level: String?) {
+        guard let level else {
+            if let onSelectWithEffort {
+                onSelectWithEffort(normalizedSelectedModel, nil)
+            } else {
+                onSelect(normalizedSelectedModel)
+            }
+            return
+        }
+        let resolved = ModelEffortStyle.resolveEffortSwitch(
+            pickedEffort: level,
+            selectedModel: normalizedSelectedModel,
+            choices: choices
+        )
+        if let onSelectWithEffort {
             onSelectWithEffort(resolved.model, resolved.effort)
         } else {
             onSelect(resolved.model)
         }
-        dismiss()
     }
 
     private func sectionHeader(_ title: String) -> some View {
@@ -690,56 +846,20 @@ struct ModelPickerView: View {
 
     private func modelRow(_ row: MachineModel, highlighted: Bool = false) -> some View {
         let isSelected = selectedModel.map { row.matches(modelId: $0) } ?? false
-        let showEffortPills = onSelectWithEffort != nil && !row.efforts.isEmpty
-        return VStack(alignment: .leading, spacing: 8) {
-            pickerRow(
-                name: row.label,
-                route: row.upstreamProvider,
-                detail: Self.rowDetail(for: row, currentDeviceId: currentDeviceId, machineNamesByDeviceId: machineNamesByDeviceId),
-                monospacedDetail: true,
-                recency: Self.relativeRecency(row.lastUsedAt),
-                selected: isSelected,
-                highlighted: highlighted,
-                identifier: "launch-model-row-\(row.model)"
-            ) {
-                pick(model: row.model, row: row, explicitEffort: nil)
-            }
-            if showEffortPills {
-                inlineEffortPills(for: row, isRowSelected: isSelected)
-            }
+        return pickerRow(
+            name: row.label,
+            route: row.upstreamProvider,
+            detail: Self.rowDetail(for: row, currentDeviceId: currentDeviceId, machineNamesByDeviceId: machineNamesByDeviceId),
+            monospacedDetail: true,
+            recency: Self.relativeRecency(row.lastUsedAt),
+            selected: isSelected,
+            highlighted: highlighted,
+            caution: row.source == .history,
+            identifier: "launch-model-row-\(row.model)"
+        ) {
+            pick(model: row.model, row: row, explicitEffort: nil)
         }
         .id(Self.rowId(row.model))
-    }
-
-    private func inlineEffortPills(for row: MachineModel, isRowSelected: Bool) -> some View {
-        let highlightedEffort: String? = isRowSelected
-            ? (row.variantEffort(for: selectedModel) ?? activeEffort ?? row.defaultEffort)
-            : row.defaultEffort
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 5) {
-                ForEach(row.efforts, id: \.self) { level in
-                    let isActive = isRowSelected && highlightedEffort == level
-                    Button {
-                        pick(model: row.model, row: row, explicitEffort: level)
-                    } label: {
-                        Text(ModelEffortStyle.formatLabel(level))
-                            .font(.caption2.weight(isActive ? .semibold : .medium))
-                            .foregroundStyle(isActive ? Ember.gold : Ember.textMuted)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(isActive ? Ember.gold.opacity(0.14) : Ember.well, in: Capsule())
-                            .overlay {
-                                Capsule().strokeBorder(
-                                    isActive ? Ember.gold.opacity(0.55) : Ember.hairline,
-                                    lineWidth: 0.75
-                                )
-                            }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("launch-model-effort-\(row.model)-\(level)")
-                }
-            }
-        }
     }
 
     private func pickerRow(
@@ -750,6 +870,7 @@ struct ModelPickerView: View {
         recency: String?,
         selected: Bool,
         highlighted: Bool = false,
+        caution: Bool = false,
         identifier: String,
         action: @escaping () -> Void
     ) -> some View {
@@ -757,6 +878,12 @@ struct ModelPickerView: View {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
+                        if caution {
+                            Circle()
+                                .fill(Ember.signalAttention)
+                                .frame(width: 6, height: 6)
+                                .accessibilityHidden(true)
+                        }
                         Text(name)
                             .font(.body.weight(selected || highlighted ? .semibold : .regular))
                             .foregroundStyle(highlighted ? Ember.gold : Ember.text)
@@ -823,108 +950,62 @@ struct ModelPickerView: View {
     }
 }
 
-/// Direction B split capsule in the session composer: left half opens the Model
-/// picker (with optional upstream route badge), right half opens an instant
-/// native menu for reasoning effort whenever the selected model supports tiers.
+/// One combined capsule in the session composer. Tapping it opens the model
+/// picker, where reasoning is adjusted for the selected model.
 struct ModelChip: View {
     let display: ModelChipDisplay
     let action: () -> Void
-    var onEffortSelect: ((String?) -> Void)? = nil
 
-    private var showsEffortSegment: Bool {
-        !display.efforts.isEmpty && onEffortSelect != nil
-    }
+    private var showsEffort: Bool { !display.efforts.isEmpty }
 
     var body: some View {
-        HStack(spacing: 0) {
-            Button(action: action) {
-                HStack(spacing: 5) {
-                    if display.isUnlisted {
-                        Circle()
-                            .fill(Ember.signalAttention)
-                            .frame(width: 6, height: 6)
-                            .accessibilityHidden(true)
-                    } else {
-                        Image(systemName: "cpu")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(Ember.textMuted)
-                            .accessibilityHidden(true)
-                    }
-                    if let route = display.route, !route.isEmpty {
-                        RoutePillBadge(route: route, compact: true)
-                    }
-                    Text(display.title)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(display.isUnlisted ? Ember.signalAttentionText : Ember.textSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Image(systemName: "chevron.up.chevron.down")
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if display.isUnlisted {
+                    Circle()
+                        .fill(Ember.signalAttention)
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: "cpu")
                         .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Ember.textMuted)
                         .accessibilityHidden(true)
                 }
-                .padding(.leading, 9)
-                .padding(.trailing, showsEffortSegment ? 7 : 9)
-                .padding(.vertical, 4)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(
-                display.isUnlisted
-                    ? "Model \(display.title), not on this machine's list"
-                    : "Model \(display.title)"
-            )
-            .accessibilityIdentifier("session-model-chip")
-
-            if showsEffortSegment, let onEffortSelect {
-                Rectangle()
-                    .fill(Ember.hairline)
-                    .frame(width: 1, height: 14)
-                    .accessibilityHidden(true)
-
-                Menu {
-                    if !display.isVariantEffort {
-                        Button {
-                            onEffortSelect(nil)
-                        } label: {
-                            if display.pinnedEffort == nil || display.effort == nil {
-                                Label("Default", systemImage: "checkmark")
-                            } else {
-                                Text("Default")
-                            }
-                        }
-                        Divider()
-                    }
-                    ForEach(display.efforts, id: \.self) { level in
-                        let isSelected = display.isVariantEffort
-                            ? (display.effort == level)
-                            : (display.pinnedEffort != nil && display.effort == level)
-                        Button {
-                            onEffortSelect(level)
-                        } label: {
-                            if isSelected {
-                                Label(ModelEffortStyle.formatLabel(level), systemImage: "checkmark")
-                            } else {
-                                Text(ModelEffortStyle.formatLabel(level))
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        EffortSignalBars(effort: display.effort)
-                        Text(display.effort.map(ModelEffortStyle.formatLabel) ?? "default")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(display.effort != nil ? Ember.gold : Ember.textSecondary)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
+                if let route = display.route, !route.isEmpty {
+                    RoutePillBadge(route: route, compact: true)
                 }
-                .accessibilityLabel("Reasoning effort \(display.effort ?? "default")")
-                .accessibilityIdentifier("session-effort-chip")
+                Text(display.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(display.isUnlisted ? Ember.signalAttentionText : Ember.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if showsEffort {
+                    Rectangle()
+                        .fill(Ember.hairline)
+                        .frame(width: 1, height: 12)
+                        .padding(.horizontal, 1)
+                        .accessibilityHidden(true)
+                    EffortSignalBars(effort: display.effort)
+                    Text(display.effort.map(ModelEffortStyle.formatLabel) ?? "default")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(display.effort != nil ? Ember.gold : Ember.textSecondary)
+                        .lineLimit(1)
+                }
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
             }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+            "\(display.isUnlisted ? "Model \(display.title), not on this machine's list" : "Model \(display.title)")\(showsEffort ? ", reasoning \(display.effort ?? "default")" : "")"
+        )
+        .accessibilityIdentifier("session-model-chip")
         .background(Ember.well, in: Capsule())
         .overlay {
             Capsule().strokeBorder(

@@ -89,15 +89,9 @@
 
 .launch-chip,
 .new-session__chips .model-capsule,
-.new-session__chips .model-chip,
-.new-session__chips .effort-chip {
+.new-session__chips .model-chip {
   position: relative;
   min-width: 0;
-}
-
-.new-session__chips .effort-chip__panel {
-  left: auto;
-  right: 0;
 }
 
 .launch-chip > summary,
@@ -495,12 +489,7 @@ button.launch-machine-row:focus-visible {
    so give it the other menus' width and keep it clear of the app bar at 720p. */
 .new-session__chips .model-chip__panel {
   width: min(22rem, calc(100vw - 2 * var(--space-4)));
-  max-height: min(21rem, 42vh);
-}
-
-.new-session__chips .effort-chip__panel {
-  width: min(15rem, calc(100vw - 2 * var(--space-4)));
-  max-height: min(15rem, 29vh);
+  max-height: min(24rem, 46vh);
 }
 
 .new-session__start {
@@ -609,8 +598,7 @@ button.launch-machine-row:focus-visible {
   }
 
   .launch-chip__panel,
-  .new-session__chips .model-chip__panel,
-  .new-session__chips .effort-chip__panel {
+  .new-session__chips .model-chip__panel {
     width: 100%;
   }
 }
