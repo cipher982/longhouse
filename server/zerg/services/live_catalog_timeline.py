@@ -1043,9 +1043,29 @@ def _row_projection_cache_key(
     canonical_heads: Any,
     *,
     has_heads: bool,
+    observed_at: datetime,
 ) -> tuple[Any, ...]:
+    """Key a row's projection on everything it depends on.
+
+    The Machine Agent heartbeat's ``received_at`` moves every few seconds on
+    every row of an online machine, so keying on it made the cache miss on
+    every read (david010, 2026-12-14: 0 of 50 rows hit between reads 1.5 s
+    apart). The projection reads it only as the host state it implies at
+    ``observed_at`` and as ``host.observed_at``; the key carries the state and
+    a hit rebinds ``host.observed_at`` (``_rebind_cached_host``).
+    """
+
     catalog = facts.get("catalog") if isinstance(facts.get("catalog"), Mapping) else {}
     session_id = str(catalog.get("session_id") or "")
+    heartbeat = facts.get("machine_heartbeat")
+    if isinstance(heartbeat, Mapping) and "received_at" in heartbeat:
+        facts = {
+            **facts,
+            "machine_heartbeat": {
+                **{key: value for key, value in heartbeat.items() if key != "received_at"},
+                "host_state": _host_facts(dict(facts), now=observed_at).state,
+            },
+        }
     digest = blake2b(
         json.dumps(
             {"f": facts, "h": canonical_heads if has_heads else None},
@@ -1056,6 +1076,17 @@ def _row_projection_cache_key(
         digest_size=16,
     ).digest()
     return (session_id, has_heads, _console_registry_cache_key(facts), digest)
+
+
+def _rebind_cached_host(projected: SessionResponse, *, facts: Mapping[str, Any], observed_at: datetime) -> SessionResponse:
+    """Give a cached projection this read's ``host.observed_at`` (its state is in the key)."""
+
+    host = _host_facts(dict(facts), now=observed_at)
+    state = projected.session_state
+    if state.host == host:
+        return projected
+    next_state = state.model_copy(update={"host": host})
+    return projected.model_copy(update={"session_state": next_state})
 
 
 def _rebind_cached_commit_seq(projected: SessionResponse, *, commit_seq: int | None) -> SessionResponse:
@@ -1086,7 +1117,7 @@ def project_catalog_timeline_row(
     use_cache = project_catalog_session_facts is _DEFAULT_PROJECT_CATALOG_SESSION_FACTS
     cache_key: tuple[Any, ...] | None = None
     if use_cache:
-        cache_key = _row_projection_cache_key(facts, canonical_heads, has_heads=has_heads)
+        cache_key = _row_projection_cache_key(facts, canonical_heads, has_heads=has_heads, observed_at=observed_at)
         with _timeline_row_cache_lock:
             cached = _timeline_row_cache.get(cache_key)
             if cached is not None:
@@ -1094,6 +1125,7 @@ def project_catalog_timeline_row(
                 if observed_at >= cached_observed_at and (earliest_expiry is None or observed_at < earliest_expiry):
                     _timeline_row_cache.move_to_end(cache_key)
                     projected = _rebind_cached_commit_seq(cached_response, commit_seq=effective_commit_seq)
+                    projected = _rebind_cached_host(projected, facts=facts, observed_at=observed_at)
                     record_served_state(projected, surface=surface)
                     return projected
 
