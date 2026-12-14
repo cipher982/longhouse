@@ -37,6 +37,15 @@ pub(crate) const BRANCH_KIND_SQL: &str = "CASE WHEN t.branch_kind = 'continuatio
     SELECT 1 FROM live_session_threads parent WHERE parent.id = t.parent_thread_id \
     AND parent.provider <> t.provider) THEN 'fork' ELSE t.branch_kind END";
 
+// The launch row stores a snapshot of the original task. Only agent forks
+// inherit it permanently. Native same-agent branches keep their own titles.
+// Caller aliases live_session_catalog as catalog.
+pub(crate) const AGENT_FORK_SQL: &str = "EXISTS (\
+    SELECT 1 FROM live_session_threads child \
+    JOIN live_session_threads parent ON parent.id = child.parent_thread_id \
+    WHERE child.id = catalog.primary_thread_id AND child.branch_kind IN ('fork', 'continuation') \
+    AND parent.provider <> child.provider)";
+
 fn encode_opt_dt(raw: Option<&str>) -> Value {
     match raw.and_then(parse_sqlite_utc) {
         Some(dt) => Value::String(format_python_utc_iso(dt)),
@@ -393,16 +402,24 @@ fn load_storage_map(
     let mut out = HashMap::new();
     for chunk in session_ids.chunks(500) {
         let ph = in_placeholders(1, chunk.len());
+        // Early agent forks kept the inherited title only on their launch
+        // row. Recover that snapshot until storage has its own title.
         let sql = format!(
-            "SELECT session_id, owner_id, provider, environment, machine_id, project, cwd, \
-                    git_repo, git_branch, started_at, ended_at, last_activity_at, \
-                    user_messages, assistant_messages, tool_calls, summary_title, \
-                    anchor_title, anchor_title_source, title_retry_at, title_last_error, \
-                    first_user_message_preview, transcript_revision, last_user_input_at, \
-                    turn_state, notification_muted, origin_kind, hidden_from_default_timeline, \
-                    user_hidden_from_timeline, user_hidden_at, launch_actor, launch_surface, \
-                    render_state, current_render_generation, COALESCE(commit_seq, 0) \
-             FROM sessions s \
+            "SELECT s.session_id, s.owner_id, s.provider, s.environment, s.machine_id, s.project, s.cwd, \
+                    s.git_repo, s.git_branch, s.started_at, s.ended_at, s.last_activity_at, \
+                    s.user_messages, s.assistant_messages, s.tool_calls, \
+                    COALESCE(catalog.summary_title, s.summary_title), \
+                    COALESCE(catalog.anchor_title, s.anchor_title), \
+                    COALESCE(catalog.anchor_title_source, s.anchor_title_source), \
+                    CASE WHEN catalog.anchor_title IS NULL THEN s.title_retry_at END, \
+                    CASE WHEN catalog.anchor_title IS NULL THEN s.title_last_error END, \
+                    COALESCE(catalog.first_user_message_preview, s.first_user_message_preview), \
+                    s.transcript_revision, s.last_user_input_at, s.turn_state, s.notification_muted, \
+                    s.origin_kind, s.hidden_from_default_timeline, s.user_hidden_from_timeline, \
+                    s.user_hidden_at, s.launch_actor, s.launch_surface, s.render_state, \
+                    s.current_render_generation, COALESCE(s.commit_seq, 0) \
+             FROM sessions s LEFT JOIN live_session_catalog catalog \
+               ON catalog.session_id = s.session_id AND NULLIF(s.anchor_title, '') IS NULL AND {AGENT_FORK_SQL} \
              WHERE s.session_id IN ({ph}) \
                AND NOT EXISTS (SELECT 1 FROM session_tombstones t WHERE t.session_id = s.session_id)"
         );

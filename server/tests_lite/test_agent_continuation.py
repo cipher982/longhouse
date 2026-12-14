@@ -67,8 +67,8 @@ async def test_catalog_agent_change_creates_a_fresh_linked_turn(live_catalog):
     assert not live_catalog.rpc("session.read.v2", {"session_id": str(parent.session_id)})["facts"]["continuation_lineage"]
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_preview_and_dispatch_read_real_history(live_catalog, live_catalog_client, monkeypatch, legacy):
+@pytest.mark.parametrize(("legacy", "source"), [(False, "ai"), (True, "ai"), (False, "user"), (False, "prompt")])
+def test_preview_and_dispatch_read_real_history(live_catalog, live_catalog_client, monkeypatch, legacy, source):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -80,8 +80,21 @@ def test_preview_and_dispatch_read_real_history(live_catalog, live_catalog_clien
     parent = live_catalog.commit_session(
         owner_id=owner, device_id="desk", provider="claude", texts=("Build a calendar with /goal", "Use the third design")
     )
+
+    def set_title(sid, title, source="user"):
+        return live_catalog.rpc(
+            "storage.session.title.complete.v2",
+            {"session_id": str(sid), "title": title, "completed_at": datetime.now(timezone.utc).isoformat(), "source": source},
+        )
+
     client = live_catalog_client
     client.cookies.set("longhouse_session", live_catalog.browser_cookie(owner_id=owner, email=email))
+    task_title = "Calendar layout and event controls"
+    if source == "prompt":
+        task_title = client.get(f"/timeline/sessions/{parent.session_id}").json()["timeline_title"]
+        assert task_title.startswith("Build a calendar")
+    else:
+        assert set_title(parent.session_id, task_title, source)["changed"]
     route = f"/sessions/{parent.session_id}"
     dest = SimpleNamespace(provider="codex")
     machine = SimpleNamespace(
@@ -120,6 +133,7 @@ def test_preview_and_dispatch_read_real_history(live_catalog, live_catalog_clien
     child = client.get(f"/timeline/sessions/{child_id}")
     assert child.status_code == 200, child.text
     assert child.json()["provider"] == "codex" and child.json()["continued_from_session_id"] == str(parent.session_id)
+    assert child.json()["timeline_title"] == task_title
     retry = client.post(route + "/continuations", json=payload)
     assert retry.status_code == 201 and retry.json()["session_id"] == child_id, retry.text
     assert client.post(route + "/continuations", json={**payload, "target_provider": "pi"}).status_code == 409
@@ -141,12 +155,48 @@ def test_preview_and_dispatch_read_real_history(live_catalog, live_catalog_clien
     assert user_input_candidates(records)[0]["text"] == records[0]["content_text"]
     live_catalog.commit_session(owner_id=owner, device_id="desk", provider="codex", session_id=UUID(child_id), texts=(echo,))
     parent_id = str(parent.session_id)
+    if legacy:
+        # Earlier builds persisted only the raw prompt on first ingest.
+        with sqlite3.connect(catalogd_paths()[0]) as db:
+            db.execute(
+                "UPDATE sessions SET anchor_title=NULL, anchor_title_source=NULL, summary_title=?, first_user_message_preview=? WHERE session_id=?",
+                ("<longhouse_continuation_context>", echo[:384], child_id),
+            )
+    else:
+        stored = live_catalog.rpc("storage.session.read.v2", {"session_id": child_id})["session"]
+        if source == "prompt":
+            assert stored["first_user_message_preview"].startswith("Build a calendar")
+            assert not stored["anchor_title"]
+        else:
+            assert stored["anchor_title"] == task_title
+            assert stored["anchor_title_source"] == source
+            assert not set_title(child_id, "Continuing a session", "ai")["changed"]
     cards = client.get("/timeline/sessions").json()["sessions"]
     assert {c["head"]["id"] for c in cards} == {parent_id, child_id}
+    for card in cards:
+        assert card["head"]["timeline_title"] == task_title
+        assert card["head"]["title_state"] == ("pending" if source == "prompt" else "ready")
+        assert card["head"]["title_source"] == source
+    matches = live_catalog.rpc(
+        "session.titles.search.v2",
+        {
+            "owner_id": owner,
+            "query": "calendar",
+            "project": None,
+            "provider": None,
+            "environment": None,
+            "include_test": False,
+            "include_automation": False,
+            "days_back": 1,
+            "limit": 10,
+        },
+    )["matches"]
+    assert {row["session_id"] for row in matches} == {parent_id, child_id}
     for sid in (parent_id, child_id):
         workspace = client.get(f"/timeline/sessions/{sid}/workspace?branch_mode=head")
         assert workspace.status_code == 200, workspace.text
         body = workspace.json()
+        assert body["session"]["timeline_title"] == task_title
         assert body["session"]["thread_head_session_id"] == sid
         assert body["session"]["thread_root_session_id"] == sid
         assert body["projection"]["path_session_ids"] == [sid]
@@ -156,6 +206,12 @@ def test_preview_and_dispatch_read_real_history(live_catalog, live_catalog_clien
             events = [i["event"] for i in body["projection"]["items"] if i.get("event")]
             assert [e["content_text"] for e in events] == ["Continue"]
             assert events[0]["input_origin"]["client_request_id"] == payload["client_request_id"]
+
+    assert set_title(parent_id, "Original calendar")["changed"]
+    assert client.get(f"/timeline/sessions/{child_id}").json()["timeline_title"] == task_title
+    assert set_title(child_id, "Alternate layout")["changed"]
+    assert client.get(f"/timeline/sessions/{parent_id}").json()["timeline_title"] == "Original calendar"
+    assert client.get(f"/timeline/sessions/{child_id}").json()["timeline_title"] == "Alternate layout"
 
 
 @pytest.mark.asyncio

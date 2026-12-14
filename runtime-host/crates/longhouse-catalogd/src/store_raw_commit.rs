@@ -43,6 +43,7 @@ use crate::store_render_repair::{
     advance_projector_desired_revision, promote_generation_if_covering,
     recompute_render_generation_projection,
 };
+use crate::store_session_facts::AGENT_FORK_SQL;
 use crate::store_storage_writes::advance_transcript_revision;
 use crate::store_title_dep::TITLE_OBLIGATION_SQL;
 use crate::writer_runtime::CatalogWriteStore;
@@ -1594,6 +1595,7 @@ impl CatalogWriteStore {
             let mut s_media_state = media_state.to_string();
             let mut s_missing_json = missing_json.clone();
 
+            let mut seeded_fork_title = false;
             if existing_session.is_none() {
                 let (user_hidden, user_hidden_at, notif_muted) = match &live_catalog {
                     Some(lc) => (
@@ -1657,6 +1659,19 @@ impl CatalogWriteStore {
                     ],
                 )
                 .map_err(StoreError::from)?;
+                // Keep the task name copied at launch across the first transcript
+                // commit. The handoff text itself is never a title candidate.
+                if matches!(primary_branch_kind.as_deref(), Some("fork" | "continuation")) {
+                    seeded_fork_title = conn.execute(
+                        &format!("UPDATE sessions SET anchor_title = catalog.anchor_title, \
+                            anchor_title_source = catalog.anchor_title_source, summary_title = catalog.summary_title, \
+                            first_user_message_preview = catalog.first_user_message_preview, \
+                            title_source_text = catalog.first_user_message_preview \
+                         FROM live_session_catalog catalog \
+                         WHERE sessions.session_id = ?1 AND catalog.session_id = ?1 AND {AGENT_FORK_SQL}"),
+                        params![session_key],
+                    ).map_err(StoreError::from)? > 0;
+                }
             } else {
                 let ex_sess = existing_session.as_ref().unwrap();
                 if has_predecessor {
@@ -2031,20 +2046,10 @@ impl CatalogWriteStore {
                             .min(rm_sem_ver)
                     };
 
-                    let is_continuation_child: bool = conn
-                        .query_row(
-                            "SELECT 1 FROM live_session_threads \
-                             WHERE session_id = ?1 AND is_primary = 1 AND branch_kind = 'continuation' LIMIT 1",
-                            params![session_key],
-                            |r| r.get::<_, i64>(0),
-                        )
-                        .optional()
-                        .map_err(StoreError::from)?
-                        .is_some();
-
                     let immediate_title = sanitize_timeline_title(rm_first_preview, 6);
                     let set_summary_title = if !input.provider.trim().eq_ignore_ascii_case("claude")
-                        && !is_continuation_child
+                        && primary_branch_kind.as_deref() != Some("continuation")
+                        && !seeded_fork_title
                         && existing_session
                             .as_ref()
                             .and_then(|e| e.summary_title.as_deref())
@@ -2055,7 +2060,7 @@ impl CatalogWriteStore {
                         None
                     };
 
-                    let set_first_preview = existing_session
+                    let set_first_preview = !seeded_fork_title && existing_session
                         .as_ref()
                         .and_then(|e| e.first_user_message_preview.as_deref())
                         .map_or(true, str::is_empty)

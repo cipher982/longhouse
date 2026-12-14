@@ -20,7 +20,7 @@ use serde_json::{json, Map, Value};
 
 use crate::store::{CatalogReadStore, StoreError};
 use crate::store_session_facts::{
-    assemble_session_facts, read_typed_sessions_heads, BRANCH_KIND_SQL,
+    assemble_session_facts, read_typed_sessions_heads, AGENT_FORK_SQL, BRANCH_KIND_SQL,
 };
 use crate::store_session_views::enrich_subagent_child_stats;
 
@@ -1257,8 +1257,12 @@ impl CatalogReadStore {
 
             let legacy_title =
                 "COALESCE(NULLIF(catalog.anchor_title, ''), NULLIF(card.summary_title, ''), card.first_user_message_preview, '')";
-            let storage_title =
-                "COALESCE(NULLIF(storage.anchor_title, ''), NULLIF(storage.summary_title, ''), storage.first_user_message_preview, '')";
+            let storage_title = format!(
+                "COALESCE(NULLIF(storage.anchor_title, ''), \
+                    CASE WHEN catalog.primary_thread_id IS NOT NULL AND {AGENT_FORK_SQL} \
+                        THEN COALESCE(NULLIF(catalog.anchor_title, ''), catalog.first_user_message_preview) END, \
+                    NULLIF(storage.summary_title, ''), storage.first_user_message_preview, '')"
+            );
 
             if mode == "title" {
                 for term in &title_terms {
