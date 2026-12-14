@@ -323,7 +323,10 @@ def test_runtime_batch_dispatches_exactly_the_console_turns_catalogd_claimed(mon
 
         catalog = CatalogClient()
 
+        acknowledged = asyncio.Event()
+
         async def fake_dispatch(**kwargs):
+            await asyncio.wait_for(acknowledged.wait(), timeout=2)
             dispatched.append(kwargs)
 
         monkeypatch.setattr(runtime_router, "get_catalogd_client", lambda: catalog)
@@ -350,10 +353,12 @@ def test_runtime_batch_dispatches_exactly_the_console_turns_catalogd_claimed(mon
             None,
         )
         assert result.accepted == 1
+        acknowledged.set()
+        await asyncio.gather(*console_turns._BACKGROUND_DISPATCH_TASKS)
         return dispatched, catalog
 
     dispatched, catalog = asyncio.run(run_test([{"owner_id": 3, "turn": claimed_turn}]))
-    assert dispatched == [{"owner_id": 3, "turn": claimed_turn, "client": catalog}]
+    assert dispatched == [{"owner_id": 3, "turn": claimed_turn, "client": catalog, "registry": None}]
 
     dispatched, _catalog = asyncio.run(run_test([]))
     assert dispatched == []

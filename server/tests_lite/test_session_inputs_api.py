@@ -420,6 +420,109 @@ def test_console_auth_failure_summary_exposes_typed_reason_and_action():
     assert summary.last_error_retryable is True
 
 
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_linked_message_never_offers_resend_and_only_ingested_rows_confirm_delivery(confirmed):
+    receipt = LiveInputReceiptSnapshot(
+        id="linked",
+        owner_id=1,
+        session_id=str(uuid4()),
+        provider="codex",
+        text="start work",
+        intent="auto",
+        status=INPUT_STATUS_FAILED,
+        client_request_id="linked-request",
+        durable_event_id="line-42",
+        durable_event_at=datetime.now(timezone.utc) if confirmed else None,
+        error_json=json.dumps({"code": "provider_auth_missing", "message": "signed out"}),
+    )
+    summary = _live_queued_summary(receipt)
+    assert summary.status == INPUT_STATUS_FAILED
+    assert summary.last_error_code == "provider_auth_required"
+    assert summary.last_error_retryable is False
+    assert summary.delivery_status == (INPUT_STATUS_DELIVERED if confirmed else INPUT_STATUS_FAILED)
+
+
+@pytest.mark.parametrize("known_at_terminal", [False, True])
+def test_console_failure_survives_confirmed_delivery_in_either_order(live_catalog, known_at_terminal):
+    owner = live_catalog.create_user("terminal-identity@test.local")
+    sid, thread = str(uuid4()), str(uuid4())
+    now = datetime.now(timezone.utc)
+    live_catalog.rpc(
+        "session.console.create.v2",
+        {
+            "session": {
+                "session_id": sid,
+                "thread_id": thread,
+                "owner_id": owner,
+                "provider": "codex",
+                "device_id": "test-machine",
+                "cwd": "/workspace/test",
+                "started_at": now.isoformat(),
+            }
+        },
+    )
+    turn = live_catalog.rpc(
+        "session.console.turn.enqueue.v2",
+        {
+            "turn": {
+                "session_id": sid,
+                "owner_id": owner,
+                "message": "same words",
+                "client_request_id": "my-request",
+                "report_id": None,
+                "attachments": [],
+                "attachments_digest": None,
+                "created_at": now.isoformat(),
+            }
+        },
+    )["turn"]
+    payload = {"terminal_state": "run_failed", "terminal_reason": "run_failed", "stderr_tail": "provider stopped"}
+    if known_at_terminal:
+        payload["transcript_event_id"] = "line-42"
+    live_catalog.rpc(
+        "session.runtime.apply.v2",
+        {
+            "events": [
+                {
+                    "runtime_key": f"codex:{sid}",
+                    "session_id": sid,
+                    "thread_id": thread,
+                    "run_id": turn["run_id"],
+                    "provider": "codex",
+                    "device_id": "test-machine",
+                    "source": "codex_exec",
+                    "kind": "terminal_signal",
+                    "phase": "finished",
+                    "tool_name": None,
+                    "occurred_at": now.isoformat(),
+                    "freshness_ms": None,
+                    "dedupe_key": f"terminal:{sid}",
+                    "payload": payload,
+                }
+            ]
+        },
+    )
+
+    def read():
+        return _live_catalog_receipt(live_catalog, owner_id=owner, session_id=sid, client_request_id="my-request")
+
+    failed = read()
+    assert failed["status"] == "failed" and failed["error_json"]
+    assert failed["durable_event_id"] == ("line-42" if known_at_terminal else None)
+    live_catalog.rpc(
+        "session.input.link_events.v2",
+        {
+            "session_id": sid,
+            "observed_at": (now + timedelta(seconds=5)).isoformat(),
+            "candidates": [{"input_id": "my-request", "event_id": "line-42", "text": "same words", "timestamp": now.isoformat()}],
+        },
+    )
+    linked = read()
+    assert linked["durable_event_id"] == "line-42" and linked["durable_event_at"]
+    for field in ("status", "error_json", "updated_at"):
+        assert linked[field] == failed[field]
+
+
 def test_delivered_input_summary_exposes_exact_transcript_echo():
     summary = _live_queued_summary(
         LiveInputReceiptSnapshot(
@@ -699,7 +802,7 @@ def test_session_input_api_schema_exposes_typed_lifecycle_contract():
 
 def test_live_receipt_replay_exposes_provider_handoff_ambiguity():
     def receipt(status: str, error_json: str | None = None):
-        return SimpleNamespace(status=status, error_json=error_json)
+        return SimpleNamespace(status=status, error_json=error_json, durable_event_id=None, durable_event_at=None)
 
     assert _live_receipt_outcome(receipt("delivered")) == "sent"
     assert _live_receipt_outcome(receipt("queued")) == "queued"
@@ -1216,7 +1319,11 @@ def test_auto_input_dedupes_on_the_live_receipt(live_catalog, live_catalog_clien
         asyncio.run(_clear_machine_control_registry())
 
 
-def test_failed_delivery_unknown_replay_returns_existing_receipt_without_redispatch(live_catalog, live_catalog_client):
+@pytest.mark.parametrize(
+    "code, recorded, outcome",
+    [("delivery_unknown", False, "unknown"), ("delivery_unknown", True, "sent"), ("provider_launch_failed", True, "sent")],
+)
+def test_failed_replay_returns_existing_receipt_without_redispatch(live_catalog, live_catalog_client, code, recorded, outcome):
     import json
 
     email = "live-unknown-replay@test.local"
@@ -1258,7 +1365,7 @@ def test_failed_delivery_unknown_replay_returns_existing_receipt_without_redispa
                     "delivery_request_id": "delivery-unknown-1",
                     "enqueue_archive_projection": False,
                     "error": {
-                        "code": "delivery_unknown",
+                        "code": code,
                         "message": "provider acknowledgement was lost",
                     },
                     "expires_at": None,
@@ -1266,6 +1373,16 @@ def test_failed_delivery_unknown_replay_returns_existing_receipt_without_redispa
             },
         )
         receipt_id = created["receipt"]["id"]
+        if recorded:
+            import sqlite3
+
+            from zerg.services.catalogd_supervisor import catalogd_paths
+
+            with sqlite3.connect(catalogd_paths()[0]) as conn:
+                conn.execute(
+                    "UPDATE live_session_input_receipts SET durable_event_id = 'line-42', durable_event_at = created_at WHERE id = ?",
+                    (receipt_id,),
+                )
         response = live_catalog_client.post(
             f"/sessions/{session_id}/input",
             json={
@@ -1278,7 +1395,7 @@ def test_failed_delivery_unknown_replay_returns_existing_receipt_without_redispa
 
         assert response.status_code == 200, response.text
         body = response.json()
-        assert body["outcome"] == "unknown"
+        assert body["outcome"] == outcome
         assert body["disposition"] == "accepted"
         assert body["client_request_id"] == client_request_id
         assert body["live_input_id"] == receipt_id
@@ -1290,7 +1407,7 @@ def test_failed_delivery_unknown_replay_returns_existing_receipt_without_redispa
             client_request_id=client_request_id,
         )
         assert receipt["status"] == INPUT_STATUS_FAILED
-        assert json.loads(receipt["error_json"])["code"] == "delivery_unknown"
+        assert json.loads(receipt["error_json"])["code"] == code
     finally:
         asyncio.run(session_lock_manager.release(str(session_id)))
         asyncio.run(_clear_machine_control_registry())

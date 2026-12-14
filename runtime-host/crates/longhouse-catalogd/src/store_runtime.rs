@@ -1403,6 +1403,15 @@ fn settle_console_turns_from_runtime(
                 None
             }
         } else {
+            // Bind only a receipt owned by this exact run. Link before
+            // settling so the run's own failure notice survives delivery.
+            if let (Some(receipt), Some(event_id)) = (
+                turn.receipt_id.as_deref(),
+                event.payload.get("transcript_event_id").and_then(Value::as_str)
+                    .filter(|id| !id.is_empty() && id.len() <= 128),
+            ) {
+                crate::store_inputs::link_by_identity(conn, receipt, sid, event_id, observed_at)?;
+            }
             let (err_code, err_msg) = console_terminal_failure(
                 event.payload.get("terminal_state").and_then(|v| v.as_str()),
                 event

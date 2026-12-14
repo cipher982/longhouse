@@ -1012,6 +1012,8 @@ pub struct CodexExecRunSummary {
 
 #[derive(Clone)]
 struct CodexExecRuntimeSink {
+    // One sink per turn, including when the app-server stays warm.
+    input_marker: Arc<std::sync::OnceLock<(PathBuf, u64, String)>>,
     session_id: String,
     run_id: String,
     thread_id: Option<String>,
@@ -1488,6 +1490,7 @@ fn start_runtime_turn(config: &CodexExecRunConfig) -> Result<CodexRuntimeTurn> {
     let (critical_event_tx, critical_event_rx) = mpsc::channel(EVENT_PUMP_CRITICAL_CAPACITY);
     let queued_events = Arc::new(AtomicUsize::new(0));
     let sink = CodexExecRuntimeSink {
+        input_marker: Default::default(),
         session_id: config.session_id.clone(),
         run_id: config.run_id.clone(),
         thread_id: config.thread_id.clone(),
@@ -3256,6 +3259,12 @@ async fn run_app_server_turn(
             "threadId": provider_thread_id,
             "input": crate::codex_attachments::build_user_input_items_from_paths(&message, image_paths),
         });
+        if let (Some(path), Some(request)) = (thread_path, sink.client_request_id.as_deref()) {
+            let marker = crate::input_identity::input_event_id(&sink.session_id, request);
+            let cursor = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            turn_params["clientUserMessageId"] = json!(marker);
+            let _ = sink.input_marker.set((PathBuf::from(path), cursor, marker));
+        }
         if let Some(model) = model {
             turn_params["model"] = Value::String(model.to_string());
         }
@@ -4294,7 +4303,7 @@ impl CodexExecRuntimeSink {
     ) {
         let observed_at = Utc::now();
         self.persist_local_phase("finished", None, observed_at);
-        let terminal_event = json!({
+        let mut terminal_event = json!({
             "runtime_key": format!("codex:{}", self.session_id),
             "session_id": self.session_id,
             "run_id": self.run_id,
@@ -4324,6 +4333,17 @@ impl CodexExecRuntimeSink {
                 }
             }
         });
+        // Reuse the durable terminal delivery. Never hold up turn/start or
+        // infer an identity from repeated text when the marker is missing.
+        if let Some((path, cursor, marker)) = self.input_marker.get().cloned() {
+            if let Ok(Some(row)) = tokio::task::spawn_blocking(move || {
+                crate::codex_bridge::rollout_user_row_from(&path, &marker, Some(cursor))
+            })
+            .await
+            {
+                terminal_event["payload"]["transcript_event_id"] = json!(row);
+            }
+        }
         let direct_event = match crate::config::get_agent_runtime_events_outbox_dir() {
             Ok(outbox) => crate::console_sink::deliver_terminal(
                 "codex",
@@ -5314,6 +5334,7 @@ for line in sys.stdin:
     fn runtime_sink(transcript_wake_socket: Option<PathBuf>) -> CodexExecRuntimeSink {
         let config = config();
         CodexExecRuntimeSink {
+            input_marker: Default::default(),
             session_id: config.session_id,
             run_id: config.run_id,
             thread_id: config.thread_id,

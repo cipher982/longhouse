@@ -1820,6 +1820,11 @@ async def get_session_lock_status(
         )
 
 
+def _failed_after_delivery(receipt: LiveInputReceiptSnapshot) -> bool:
+    # Identity can arrive before ingest. Only the actual transcript row supplies its timestamp.
+    return receipt.status == INPUT_STATUS_FAILED and bool(receipt.durable_event_id) and receipt.durable_event_at is not None
+
+
 def _live_queued_summary(receipt: LiveInputReceiptSnapshot) -> QueuedInputSummary:
     last_error = None
     reason = None
@@ -1839,6 +1844,7 @@ def _live_queued_summary(receipt: LiveInputReceiptSnapshot) -> QueuedInputSummar
         # A stored `reason` (delivery_expired, max_delivery_attempts) is more
         # exact than the message it rides with; `transient` names no outcome.
         last_error_code = input_failure_code(reason if reason and reason != "transient" else last_error) or input_failure_code(last_error)
+    recorded = _failed_after_delivery(receipt)
     return QueuedInputSummary(
         id=receipt.archive_session_input_id,
         live_input_id=receipt.id,
@@ -1850,12 +1856,14 @@ def _live_queued_summary(receipt: LiveInputReceiptSnapshot) -> QueuedInputSummar
         intent=receipt.intent if receipt.intent in VALID_INTENTS else INPUT_INTENT_AUTO,
         status=receipt.status,
         disposition="accepted",
-        delivery_status=receipt.status,
+        delivery_status=INPUT_STATUS_DELIVERED if recorded else receipt.status,
         last_error=last_error,
         last_error_code=last_error_code,
-        last_error_retryable=input_failure_retryable(last_error_code),
+        last_error_retryable=not receipt.durable_event_id and input_failure_retryable(last_error_code),
         last_error_message=(
-            input_failure_sentence(last_error_code, provider=receipt.provider, detail=message or last_error)
+            "The provider recorded this message in the transcript."
+            if recorded
+            else input_failure_sentence(last_error_code, provider=receipt.provider, detail=message or last_error)
             if last_error is not None
             else None
         ),
@@ -2049,9 +2057,15 @@ async def _set_catalog_live_receipt_error(
     return recorded == receipt_id
 
 
+def _can_replay_receipt(receipt: LiveInputReceiptSnapshot) -> bool:
+    if receipt.status == INPUT_STATUS_FAILED:
+        return _failed_after_delivery(receipt) or _delivery_unknown_error(receipt.error_json)
+    return receipt.status in (INPUT_STATUS_DELIVERED, INPUT_STATUS_QUEUED, INPUT_STATUS_DELIVERING)
+
+
 def _live_receipt_outcome(receipt: LiveInputReceiptSnapshot) -> InputOutcome:
     """Project a receipt into the POST response without upgrading ambiguity."""
-    if receipt.status == INPUT_STATUS_DELIVERED:
+    if receipt.status == INPUT_STATUS_DELIVERED or _failed_after_delivery(receipt):
         return "sent"
     if receipt.status == INPUT_STATUS_DELIVERING:
         return "unknown"
@@ -2311,9 +2325,7 @@ async def _retry_runtime_draining_catalog_input(
         )
     if current.status != INPUT_STATUS_DELIVERING or not _runtime_draining_error(current.error_json):
         await session_lock_manager.release(lock_scope_id, delivery_request_id)
-        if current.status in (INPUT_STATUS_DELIVERED, INPUT_STATUS_QUEUED, INPUT_STATUS_DELIVERING) or (
-            current.status == INPUT_STATUS_FAILED and _delivery_unknown_error(current.error_json)
-        ):
+        if _can_replay_receipt(current):
             state = await _catalog_recent_input_summaries(source_session.id)
             recent = state[0] if state is not None else []
             return _live_receipt_response(source_session=source_session, db=db, receipt=current, recent=recent)
@@ -3386,11 +3398,7 @@ async def _create_catalog_session_input_response(
                 existing=existing,
                 uploads=uploads,
             )
-        if existing.status in (INPUT_STATUS_DELIVERED, INPUT_STATUS_QUEUED, INPUT_STATUS_DELIVERING) or (
-            existing.status == INPUT_STATUS_FAILED and _delivery_unknown_error(existing.error_json)
-        ):
-            # A failed receipt with an ambiguous provider outcome is still the
-            # same accepted operation; resolve it instead of rejecting or dispatching it again.
+        if _can_replay_receipt(existing):
             state = await _catalog_recent_input_summaries(source_session.id)
             recent = state[0] if state is not None else []
             return _live_receipt_response(source_session=source_session, db=db, receipt=existing, recent=recent)

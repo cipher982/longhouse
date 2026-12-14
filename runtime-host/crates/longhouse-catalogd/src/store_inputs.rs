@@ -378,22 +378,27 @@ fn set_identity_link(
     .map_err(StoreError::from)?;
     conn.execute(
         "UPDATE live_session_input_receipts \
-         SET durable_event_at = NULL \
-         WHERE id = ?1 AND (durable_event_id IS NULL OR durable_event_id != ?2)",
-        params![receipt_id, event_id],
+         SET durable_event_id = ?2, durable_event_at = NULL \
+         WHERE id = ?1 AND session_id = ?3 AND durable_event_id IS NOT ?2",
+        params![receipt_id, event_id, session_id],
     )
     .map_err(StoreError::from)?;
+    // A late echo resolves delivery ambiguity, but cannot undo a failed
+    // Console run. Its error and timestamp feed the transcript notice.
     conn.execute(
         "UPDATE live_session_input_receipts \
-         SET durable_event_id = ?1, status = 'delivered', error_json = NULL, updated_at = ?2 \
-         WHERE id = ?3",
-        params![event_id, obs_ts, receipt_id],
+         SET status = 'delivered', error_json = NULL, updated_at = ?1 \
+         WHERE id = ?2 AND session_id = ?3 AND (status != 'failed' OR NOT EXISTS (\
+             SELECT 1 FROM live_console_turns \
+             WHERE session_id = ?3 AND receipt_id = ?2 AND state = 'failed'\
+         ))",
+        params![obs_ts, receipt_id, session_id],
     )
     .map_err(StoreError::from)?;
     Ok(())
 }
 
-fn link_by_identity(
+pub(crate) fn link_by_identity(
     conn: &Connection,
     receipt_id: &str,
     session_id: &str,

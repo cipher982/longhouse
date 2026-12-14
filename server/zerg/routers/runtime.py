@@ -327,10 +327,12 @@ async def apply_runtime_observation_batch(
         # left here is dispatching the FIFO turns that transition claimed.
         console_next_turns = raw_result.pop("console_next_turns", None) or []
         if console_next_turns:
-            from zerg.services.console_turns import dispatch_catalog_claimed_turn
+            from zerg.services.console_turns import schedule_claimed_turn
 
             for claimed in console_next_turns:
-                await dispatch_catalog_claimed_turn(
+                # A worker can need this batch's acknowledgement before it can
+                # start the next turn. Never wait on that worker in this request.
+                schedule_claimed_turn(
                     owner_id=int(claimed["owner_id"]),
                     turn=claimed["turn"],
                     client=catalogd,

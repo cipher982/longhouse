@@ -2844,21 +2844,34 @@ async fn await_rollout_user_row(rollout: &Path, client_id: &str, wait: Duration)
 }
 
 /// The event id of the rollout row a message became: `line-<offset>` of the
-/// user `message` response item Codex wrote just before the `user_message`
+/// user `message` response item Codex wrote just before the user message
 /// event that carries the message's `client_id`. Longhouse's Codex parser
 /// gives a rollout line with no id of its own exactly that event id (its byte
 /// offset), so the row is named before it is shipped. Only whole lines count:
 /// Codex may be writing the next one.
 pub(crate) fn rollout_user_row(rollout: &Path, client_id: &str) -> Option<String> {
+    rollout_user_row_from(rollout, client_id, None)
+}
+
+/// Console knows the pre-send cursor. Read forward from there even when
+/// the reply has since grown beyond the tail scanned by Helm.
+pub(crate) fn rollout_user_row_from(
+    rollout: &Path,
+    client_id: &str,
+    cursor: Option<u64>,
+) -> Option<String> {
     use std::io::{BufRead, Read, Seek, SeekFrom};
 
     let mut file = std::fs::File::open(rollout).ok()?;
     let len = file.metadata().ok()?.len();
-    let mut at = len.saturating_sub(ROLLOUT_SCAN_BYTES);
+    let mut at = cursor.unwrap_or_else(|| len.saturating_sub(ROLLOUT_SCAN_BYTES));
+    if at >= len {
+        return None;
+    }
     file.seek(SeekFrom::Start(at)).ok()?;
-    let mut reader = std::io::BufReader::new(file.take(len - at));
+    let mut reader = std::io::BufReader::new(file.take((len - at).min(ROLLOUT_SCAN_BYTES)));
     let mut line = Vec::new();
-    if at > 0 {
+    if cursor.is_none() && at > 0 {
         // Started inside a line: skip to the next whole one.
         at += reader.read_until(b'\n', &mut line).ok()? as u64;
     }
@@ -2897,13 +2910,19 @@ pub(crate) fn rollout_user_row(rollout: &Path, client_id: &str) -> Option<String
             {
                 user_row = Some(start);
             }
-            (Some("event_msg"), Some("user_message"))
-                if payload
-                    .and_then(|payload| payload.get("client_id"))
-                    .and_then(Value::as_str)
-                    == Some(client_id) =>
-            {
-                return user_row.map(|offset| format!("line-{offset}"));
+            (Some("event_msg"), Some("user_message" | "item_completed")) => {
+                let payload = payload?;
+                let message = if kind == Some("item_completed") {
+                    match payload.get("item") {
+                        Some(item) if item["type"] == "UserMessage" => item,
+                        _ => continue,
+                    }
+                } else {
+                    payload
+                };
+                if message["client_id"].as_str() == Some(client_id) {
+                    return user_row.map(|offset| format!("line-{offset}"));
+                }
             }
             _ => {}
         }
@@ -7769,6 +7788,27 @@ mod tests {
             Some(format!("line-{}", offsets[4]))
         );
         assert_eq!(rollout_user_row(&rollout, "other"), None);
+        assert_eq!(
+            rollout_user_row_from(&rollout, "mine", Some(offsets[4] as u64)),
+            Some(format!("line-{}", offsets[4]))
+        );
+        assert_eq!(
+            rollout_user_row_from(&rollout, "mine", Some(offsets[5] as u64)),
+            None
+        );
+        for (kind, expected) in [
+            ("AgentMessage", None),
+            ("UserMessage", Some(format!("line-{}", offsets[4]))),
+        ] {
+            let completed = json!({"type":"event_msg","payload":{"type":"item_completed",
+                "item":{"type":kind, "client_id":"mine"}}});
+            std::fs::write(
+                &rollout,
+                format!("{}{completed}\n", &written[..before_event]),
+            )
+            .unwrap();
+            assert_eq!(rollout_user_row(&rollout, "mine"), expected);
+        }
         // A half-written event line is not read.
         std::fs::write(&rollout, &written[..written.len() - 3]).unwrap();
         assert_eq!(rollout_user_row(&rollout, "mine"), None);

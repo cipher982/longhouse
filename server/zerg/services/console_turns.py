@@ -813,6 +813,20 @@ async def _turn_start_reply_unless_drained(
     return None
 
 
+def schedule_claimed_turn(*, owner_id: int, turn: dict[str, object], client, registry=None) -> None:
+    """The starting turn is durable. Reconciliation can retry the same run ID after interruption."""
+
+    async def dispatch() -> None:
+        try:
+            await dispatch_catalog_claimed_turn(owner_id=owner_id, turn=turn, client=client, registry=registry)
+        except Exception:
+            logger.exception("Background Console turn dispatch failed run=%s", turn.get("run_id"))
+
+    task = asyncio.create_task(dispatch(), name=f"console-turn-dispatch-{turn['run_id']}")
+    _BACKGROUND_DISPATCH_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_DISPATCH_TASKS.discard)
+
+
 async def _dispatch_committed_turn(
     *,
     client,
@@ -844,24 +858,7 @@ async def _dispatch_committed_turn(
         error_code = "adapter_unavailable"
         error = f"Machine Agent does not advertise {capability}"
     elif async_accept:
-        # Durable turn row is already committed (`starting`); dispatch over the
-        # control link in the background and return `outcome: queued` at once.
-        # `reconcile_starting_console_turns_for_device` retries every 15 s while
-        # connected and `send_command` joins the same `run_id` safely.
-        async def _background_dispatch() -> None:
-            try:
-                await dispatch_catalog_claimed_turn(
-                    owner_id=owner_id,
-                    turn=turn,
-                    client=client,
-                    registry=control,
-                )
-            except Exception:  # noqa: BLE001 - durable turn is recovered by reconciler
-                logger.exception("Background Console turn dispatch failed session=%s run=%s", session_id, run_id)
-
-        task = asyncio.create_task(_background_dispatch(), name=f"console-turn-dispatch-{run_id}")
-        _BACKGROUND_DISPATCH_TASKS.add(task)
-        task.add_done_callback(_BACKGROUND_DISPATCH_TASKS.discard)
+        schedule_claimed_turn(owner_id=owner_id, turn=turn, client=client, registry=control)
         return CatalogConsoleTurn(
             turn_id=turn_id,
             run_id=run_id,
