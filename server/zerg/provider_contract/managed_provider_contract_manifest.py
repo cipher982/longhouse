@@ -910,8 +910,7 @@ def _validate_slash_commands(item: dict[str, Any]) -> None:
     # returns the provider's answer), transcript (the provider records the
     # command it recognized) or none. The app claims a command ran only on that
     # evidence; this says what it may wait for.
-    confirmation = section.get("confirmation")
-    if confirmation is not None and confirmation not in _SLASH_CONFIRMATIONS:
+    if section.get("confirmation") not in _SLASH_CONFIRMATIONS:
         raise ValueError(f"{prefix}.confirmation must be one of {sorted(_SLASH_CONFIRMATIONS)}")
     for mode in ("helm", "console"):
         if section.get(mode) not in _SLASH_MODE_VALUES:
