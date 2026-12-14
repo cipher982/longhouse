@@ -67,11 +67,13 @@ try {
       });
       await page.goto(qaUrl.toString(), { waitUntil: "domcontentloaded" });
 
-      const firstPaint = page.locator(".field-recording .hero-demo-fallback");
-      await firstPaint.waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
-      const firstPaintState = await page.evaluate(() => {
-        const fallback = document.querySelector(".field-recording .hero-demo-fallback");
-        if (!fallback) return null;
+      // During hydration React hides the prerendered copy while Suspense
+      // paints the visible placeholder. Measure the one a visitor sees.
+      const firstPaintState = await page.waitForFunction(() => {
+        const visible = Array.from(document.querySelectorAll(".field-recording .hero-demo-fallback"))
+          .filter((element) => element.getBoundingClientRect().width > 0 && getComputedStyle(element).visibility === "visible");
+        if (visible.length !== 1) return null;
+        const [fallback] = visible;
         const terminals = fallback.querySelectorAll(".hero-demo-terminal");
         const titles = fallback.querySelectorAll(".hero-demo-terminal-title");
         const rect = fallback.getBoundingClientRect();
@@ -81,7 +83,7 @@ try {
           width: Math.round(rect.width),
           height: Math.round(rect.height),
         };
-      });
+      }, undefined, { timeout: 5000 }).then((handle) => handle.jsonValue()).catch(() => null);
       check(
         `${viewport.name}: cold load paints the terminal deck`,
         Boolean(
@@ -99,7 +101,7 @@ try {
         path: path.join(shotsDir, `${viewport.name}-hero-first-paint.png`),
       });
 
-      const hero = page.locator(".field-recording .hero-demo");
+      const hero = page.locator(".field-recording .hero-demo[data-hero-chapter]");
       await hero.waitFor({ state: "visible", timeout: 20000 });
       await page
         .waitForFunction(
@@ -156,7 +158,7 @@ try {
           handoff.reached,
           handoff.bubble || "no follow-up bubble",
         );
-        await page.locator(".field-recording .hero-demo").scrollIntoViewIfNeeded();
+        await hero.scrollIntoViewIfNeeded();
         await page.screenshot({
           path: path.join(shotsDir, `${viewport.name}-hero-handoff.png`),
         });
