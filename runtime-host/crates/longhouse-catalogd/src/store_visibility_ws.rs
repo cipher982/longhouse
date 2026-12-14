@@ -86,7 +86,24 @@ pub(crate) const CONSOLE_TURN_COLS: &str = "\
     resume_provider_thread_id, fork_from_provider_thread_id, fork_from_session_id, \
     provider_prompt_prefix, error, created_at, updated_at, terminal_at";
 
+pub(crate) const CONSOLE_TURN_T_COLS: &str = "\
+    t.id, t.session_id, t.thread_id, t.run_id, t.receipt_id, t.state, t.report_id, t.attachments_json, \
+    t.provider, t.device_id, t.cwd, t.model, t.effort, t.origin, t.wake_id, t.invocation_id, \
+    t.resume_provider_thread_id, t.fork_from_provider_thread_id, t.fork_from_session_id, \
+    t.provider_prompt_prefix, t.error, t.created_at, t.updated_at, t.terminal_at";
+
+pub(crate) const CONSOLE_TURN_COL_COUNT: usize = 24;
+
 pub(crate) fn console_turn_from_row(row: &Row<'_>) -> rusqlite::Result<ConsoleTurnRow> {
+    #[cfg(debug_assertions)]
+    {
+        let stmt = row.as_ref();
+        debug_assert_eq!(stmt.column_name(0), Ok("id"));
+        debug_assert_eq!(stmt.column_name(12), Ok("effort"));
+        debug_assert_eq!(stmt.column_name(13), Ok("origin"));
+        debug_assert_eq!(stmt.column_name(16), Ok("resume_provider_thread_id"));
+        debug_assert_eq!(stmt.column_name(23), Ok("terminal_at"));
+    }
     Ok(ConsoleTurnRow {
         id: row.get(0)?,
         session_id: row.get(1)?,
@@ -810,5 +827,28 @@ impl CatalogWriteStore {
                 "commit_seq": commit_seq.to_string(),
             }))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn console_turn_col_lists_match_and_have_expected_width() {
+        let plain: Vec<&str> = CONSOLE_TURN_COLS.split(',').map(str::trim).collect();
+        let aliased: Vec<String> = CONSOLE_TURN_T_COLS
+            .split(',')
+            .map(|c| c.trim().strip_prefix("t.").expect("t. prefix").to_string())
+            .collect();
+        assert_eq!(plain.len(), CONSOLE_TURN_COL_COUNT);
+        assert_eq!(aliased.len(), CONSOLE_TURN_COL_COUNT);
+        for (p, a) in plain.iter().zip(aliased.iter()) {
+            assert_eq!(*p, a.as_str());
+        }
+        assert_eq!(plain[12], "effort");
+        assert_eq!(plain[13], "origin");
+        assert_eq!(plain[16], "resume_provider_thread_id");
+        assert_eq!(plain[23], "terminal_at");
     }
 }

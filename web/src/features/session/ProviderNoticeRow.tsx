@@ -31,8 +31,14 @@ export function ProviderNoticeRow({
   onContinue?: () => void;
 }) {
   // Held here so a notice the reader opened stays open when the task's next
-  // event arrives and the row becomes a stream.
-  const [expanded, setExpanded] = useState(false);
+  // event arrives and the row becomes a stream. Unclassified provider errors
+  // open by default while unrecovered so the provider's actual words are
+  // visible instead of buried behind generic "Provider error" advice.
+  const defaultExpanded =
+    !(stream && stream.length > 0) &&
+    !recovered &&
+    event.api_error?.failure_class === "other";
+  const [expanded, setExpanded] = useState(defaultExpanded);
   if (stream && stream.length > 0) {
     return (
       <TaskStreamRow

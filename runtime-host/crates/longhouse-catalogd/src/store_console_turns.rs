@@ -16,6 +16,7 @@ use crate::store_directed_prefs::session_explicitly_belongs_to_owner;
 use crate::store_inputs::{console_turns_with_reporting_run, TurnBrief};
 use crate::store_visibility_ws::{
     console_turn_from_row, live_console_turn_dto, ConsoleTurnRow, CONSOLE_TURN_COLS,
+    CONSOLE_TURN_COL_COUNT, CONSOLE_TURN_T_COLS,
 };
 use crate::writer_runtime::CatalogWriteStore;
 
@@ -717,12 +718,7 @@ impl CatalogWriteStore {
 
             if let Some(ref rep_id) = report_id {
                 let rq = format!(
-                    "SELECT t.id, t.session_id, t.thread_id, t.run_id, t.receipt_id, t.state, \
-                            t.report_id, t.attachments_json, t.provider, t.device_id, t.cwd, t.model, \
-                            t.effort, t.origin, t.wake_id, t.invocation_id, t.resume_provider_thread_id, \
-                            t.fork_from_provider_thread_id, t.fork_from_session_id, \
-                            t.provider_prompt_prefix, t.error, t.created_at, t.updated_at, \
-                            t.terminal_at \
+                    "SELECT {CONSOLE_TURN_T_COLS} \
                      FROM live_console_turns t \
                      JOIN live_session_input_receipts r ON r.id = t.receipt_id \
                      WHERE r.owner_id = ?1 AND t.report_id = ?2 \
@@ -1088,18 +1084,15 @@ impl CatalogWriteStore {
         let observed_now = Utc::now();
 
         self.with_write_tx(|conn| {
-            let q = "SELECT t.id, t.session_id, t.thread_id, t.run_id, t.receipt_id, t.state, \
-                            t.report_id, t.attachments_json, t.provider, t.device_id, t.cwd, t.model, \
-                            t.origin, t.wake_id, t.invocation_id, t.resume_provider_thread_id, \
-                            t.fork_from_provider_thread_id, t.fork_from_session_id, \
-                            t.provider_prompt_prefix, t.error, t.created_at, t.updated_at, \
-                            t.terminal_at, \
-                            r.text, r.client_request_id, r.status, r.error_json \
-                     FROM live_console_turns t \
-                     JOIN live_session_input_receipts r ON r.id = t.receipt_id \
-                     WHERE t.run_id = ?1 AND t.session_id = ?2 AND t.thread_id = ?3 \
-                       AND t.provider = ?4 AND t.device_id = ?5 AND r.owner_id = ?6 \
-                     LIMIT 1";
+            let q = format!(
+                "SELECT {CONSOLE_TURN_T_COLS}, \
+                        r.text, r.client_request_id, r.status, r.error_json \
+                 FROM live_console_turns t \
+                 JOIN live_session_input_receipts r ON r.id = t.receipt_id \
+                 WHERE t.run_id = ?1 AND t.session_id = ?2 AND t.thread_id = ?3 \
+                   AND t.provider = ?4 AND t.device_id = ?5 AND r.owner_id = ?6 \
+                 LIMIT 1"
+            );
             let found: Option<(
                 ConsoleTurnRow,
                 String,
@@ -1108,15 +1101,15 @@ impl CatalogWriteStore {
                 Option<String>,
             )> = conn
                 .query_row(
-                    q,
+                    &q,
                     params![run_id, session_id, thread_id, provider, device_id, owner_id],
                     |r| {
                         Ok((
                             console_turn_from_row(r)?,
-                            r.get::<_, String>(23)?,
-                            r.get::<_, Option<String>>(24)?,
-                            r.get::<_, String>(25)?,
-                            r.get::<_, Option<String>>(26)?,
+                            r.get::<_, String>(CONSOLE_TURN_COL_COUNT)?,
+                            r.get::<_, Option<String>>(CONSOLE_TURN_COL_COUNT + 1)?,
+                            r.get::<_, String>(CONSOLE_TURN_COL_COUNT + 2)?,
+                            r.get::<_, Option<String>>(CONSOLE_TURN_COL_COUNT + 3)?,
                         ))
                     },
                 )
@@ -1214,9 +1207,8 @@ impl CatalogWriteStore {
                 updated_at,
             )?;
 
-            let reload_q = format!(
-                "SELECT {CONSOLE_TURN_COLS} FROM live_console_turns WHERE id = ?1 LIMIT 1"
-            );
+            let reload_q =
+                format!("SELECT {CONSOLE_TURN_COLS} FROM live_console_turns WHERE id = ?1 LIMIT 1");
             let updated_turn = conn
                 .query_row(&reload_q, [&turn.id], console_turn_from_row)
                 .map_err(StoreError::from)?;
@@ -1281,8 +1273,8 @@ impl CatalogWriteStore {
                 )
                 .optional()
                 .map_err(StoreError::from)?;
-            let Some((Some(thread_id), closed_at, origin_kind, provider)) =
-                sess_row.filter(|(th, _, _, _)| th.as_deref().map(|s| !s.is_empty()).unwrap_or(false))
+            let Some((Some(thread_id), closed_at, origin_kind, provider)) = sess_row
+                .filter(|(th, _, _, _)| th.as_deref().map(|s| !s.is_empty()).unwrap_or(false))
             else {
                 return Ok(json!({ "found": false }));
             };
@@ -1462,5 +1454,238 @@ impl CatalogWriteStore {
                 "commit_seq": commit_seq.to_string(),
             }))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::CatalogReadStore;
+    use rusqlite::Connection;
+    use std::path::PathBuf;
+
+    fn setup_console_turn_db(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "longhouse-console-turns-{}-{}",
+            name,
+            Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("live.db");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE catalog_meta (
+                singleton INTEGER PRIMARY KEY,
+                commit_seq INTEGER NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO catalog_meta (singleton, commit_seq, updated_at)
+            VALUES (1, 10, '2026-12-14T04:23:41Z');
+
+            CREATE TABLE live_session_catalog (
+                session_id TEXT PRIMARY KEY,
+                last_console_result_at TEXT,
+                last_console_result_outcome TEXT,
+                updated_at TEXT
+            );
+            CREATE TABLE live_session_threads (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                provider_config_json TEXT,
+                branch_kind TEXT
+            );
+            CREATE TABLE live_session_thread_aliases (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                thread_id TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                alias_kind TEXT NOT NULL,
+                alias_value TEXT NOT NULL,
+                first_seen_at TEXT,
+                last_seen_at TEXT
+            );
+            CREATE TABLE live_session_input_receipts (
+                id TEXT PRIMARY KEY,
+                owner_id INTEGER NOT NULL,
+                text TEXT NOT NULL,
+                client_request_id TEXT,
+                status TEXT NOT NULL,
+                error_json TEXT,
+                updated_at TEXT
+            );
+            CREATE TABLE live_console_turns (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                thread_id TEXT NOT NULL,
+                run_id TEXT,
+                receipt_id TEXT,
+                state TEXT NOT NULL,
+                report_id TEXT,
+                attachments_json TEXT,
+                provider TEXT NOT NULL,
+                device_id TEXT,
+                cwd TEXT,
+                model TEXT,
+                effort TEXT,
+                origin TEXT,
+                wake_id TEXT,
+                invocation_id TEXT,
+                resume_provider_thread_id TEXT,
+                fork_from_provider_thread_id TEXT,
+                fork_from_session_id TEXT,
+                provider_prompt_prefix TEXT,
+                error TEXT,
+                created_at TEXT,
+                updated_at TEXT,
+                terminal_at TEXT
+            );
+            CREATE TABLE live_session_runs (
+                id TEXT PRIMARY KEY,
+                thread_id TEXT,
+                ended_at TEXT,
+                exit_status TEXT
+            );
+            CREATE TABLE live_session_connections (
+                run_id TEXT,
+                state TEXT,
+                released_at TEXT,
+                last_health_at TEXT,
+                can_send_input INTEGER,
+                can_interrupt INTEGER,
+                can_terminate INTEGER,
+                can_tail_output INTEGER,
+                can_resume INTEGER
+            );",
+        )
+        .unwrap();
+        let now_str = format_sqlite_naive_utc(Utc::now());
+        conn.execute(
+            "INSERT INTO live_session_catalog (session_id, updated_at) VALUES (?1, ?2)",
+            params!["sess-1", now_str],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO live_session_threads (id, session_id, provider, provider_config_json, branch_kind)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                "thread-1",
+                "sess-1",
+                "codex",
+                r#"{"model":"gpt-6.3-astra","effort":"high"}"#,
+                "root"
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO live_session_input_receipts (id, owner_id, text, client_request_id, status, error_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                "rec-1",
+                1i64,
+                "Keep iterating",
+                "web-req-1",
+                "queued",
+                Option::<String>::None,
+                now_str
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO live_console_turns (
+                id, session_id, thread_id, run_id, receipt_id, state,
+                report_id, attachments_json, provider, device_id, cwd, model,
+                effort, origin, wake_id, invocation_id, resume_provider_thread_id,
+                fork_from_provider_thread_id, fork_from_session_id,
+                provider_prompt_prefix, error, created_at, updated_at, terminal_at
+             ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, 'starting',
+                NULL, NULL, 'codex', 'cube-ws', '/Users/davidrose', 'gpt-6.3-astra',
+                'high', 'user', NULL, NULL, '01a272b8-6760-7f80-bcd8-1265ee838a73',
+                NULL, NULL,
+                NULL, NULL, ?6, ?6, NULL
+             )",
+            params!["turn-1", "sess-1", "thread-1", "run-1", "rec-1", now_str],
+        )
+        .unwrap();
+        (dir, db)
+    }
+
+    #[test]
+    fn starting_console_turns_and_update_preserve_effort_origin_and_resume_thread_id() {
+        let (dir, db) = setup_console_turn_db("column-alignment");
+
+        // Regression test for missing `t.effort` in joined SELECT lists, which
+        // shifted `t.origin` ("user") into `effort` and dropped `resume_provider_thread_id`.
+        let reader = CatalogReadStore::open_readonly(db.clone()).unwrap();
+        let listed = reader
+            .list_starting_console_turns_for_device(1, "cube-ws", None)
+            .unwrap();
+        let turns = listed["turns"].as_array().unwrap();
+        assert_eq!(turns.len(), 1);
+        let turn = &turns[0];
+        assert_eq!(turn["turn_id"], "turn-1");
+        assert_eq!(turn["message"], "Keep iterating");
+        assert_eq!(turn["client_request_id"], "web-req-1");
+        assert_eq!(turn["origin"], "user");
+        assert_eq!(turn["provider_config"]["model"], "gpt-6.3-astra");
+        assert_eq!(turn["provider_config"]["effort"], "high");
+        assert_eq!(
+            turn["resume_provider_thread_id"],
+            "01a272b8-6760-7f80-bcd8-1265ee838a73"
+        );
+        assert!(turn["error"].is_null());
+        drop(reader);
+
+        let mut writer = CatalogWriteStore::open(&db, None).unwrap();
+        let stale_payload = json!({
+            "run_id": "run-1",
+            "session_id": "sess-1",
+            "thread_id": "thread-1",
+            "provider": "codex",
+            "device_id": "cube-ws",
+            "owner_id": 1,
+            "expected_state": "active",
+            "state": "completed",
+        });
+        let stale = writer
+            .update_console_turn(stale_payload.as_object().unwrap(), Utc::now())
+            .unwrap();
+        assert_eq!(stale["found"], true);
+        assert_eq!(stale["applied"], false);
+        assert_eq!(stale["stale"], true);
+        assert_eq!(stale["turn"]["message"], "Keep iterating");
+        assert_eq!(stale["turn"]["client_request_id"], "web-req-1");
+        assert_eq!(stale["turn"]["origin"], "user");
+        assert_eq!(stale["turn"]["provider_config"]["effort"], "high");
+        assert_eq!(
+            stale["turn"]["resume_provider_thread_id"],
+            "01a272b8-6760-7f80-bcd8-1265ee838a73"
+        );
+
+        let activate_payload = json!({
+            "run_id": "run-1",
+            "session_id": "sess-1",
+            "thread_id": "thread-1",
+            "provider": "codex",
+            "device_id": "cube-ws",
+            "owner_id": 1,
+            "expected_state": "starting",
+            "state": "active",
+        });
+        let updated = writer
+            .update_console_turn(activate_payload.as_object().unwrap(), Utc::now())
+            .unwrap();
+        assert_eq!(updated["found"], true);
+        assert_eq!(updated["applied"], true);
+        assert_eq!(updated["turn"]["state"], "active");
+        assert_eq!(updated["turn"]["origin"], "user");
+        assert_eq!(updated["turn"]["provider_config"]["effort"], "high");
+        assert_eq!(
+            updated["turn"]["resume_provider_thread_id"],
+            "01a272b8-6760-7f80-bcd8-1265ee838a73"
+        );
+
+        drop(writer);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

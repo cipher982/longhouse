@@ -16,6 +16,7 @@ use crate::store_directed_prefs::session_explicitly_belongs_to_owner;
 use crate::store_inputs::{console_turns_with_reporting_run, TurnBrief};
 use crate::store_visibility_ws::{
     console_turn_from_row, live_console_turn_dto, ConsoleTurnRow, CONSOLE_TURN_COLS,
+    CONSOLE_TURN_COL_COUNT, CONSOLE_TURN_T_COLS,
 };
 use crate::writer_runtime::CatalogWriteStore;
 
@@ -265,12 +266,7 @@ impl CatalogReadStore {
         let observed_at = Utc::now();
         self.with_snapshot(deadline_mono_ns, |conn| {
             let q = format!(
-                "SELECT t.id, t.session_id, t.thread_id, t.run_id, t.receipt_id, t.state, \
-                        t.report_id, t.attachments_json, t.provider, t.device_id, t.cwd, t.model, \
-                        t.origin, t.wake_id, t.invocation_id, t.resume_provider_thread_id, \
-                        t.fork_from_provider_thread_id, t.fork_from_session_id, \
-                        t.provider_prompt_prefix, t.error, t.created_at, t.updated_at, \
-                        t.terminal_at, \
+                "SELECT {CONSOLE_TURN_T_COLS}, \
                         r.text, r.client_request_id, th.provider_config_json \
                  FROM live_console_turns t \
                  JOIN live_session_input_receipts r ON r.id = t.receipt_id \
@@ -287,9 +283,9 @@ impl CatalogReadStore {
                     .query_map(params![device_id, owner_id], |r| {
                         Ok((
                             console_turn_from_row(r)?,
-                            r.get::<_, String>(23)?,
-                            r.get::<_, Option<String>>(24)?,
-                            r.get::<_, Option<String>>(25)?,
+                            r.get::<_, String>(CONSOLE_TURN_COL_COUNT)?,
+                            r.get::<_, Option<String>>(CONSOLE_TURN_COL_COUNT + 1)?,
+                            r.get::<_, Option<String>>(CONSOLE_TURN_COL_COUNT + 2)?,
                         ))
                     })
                     .map_err(StoreError::from)?;

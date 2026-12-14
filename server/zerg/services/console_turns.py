@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
+from zerg.catalogd.client import MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS
 from zerg.services.bug_reports import read_manifest
 from zerg.services.console_turn_failures import console_terminal_failure
 from zerg.services.session_turns import SESSION_TURN_STATE_ACTIVE
@@ -631,6 +632,9 @@ async def enqueue_catalog_console_turn(
     client = get_catalogd_client()
     accepted_wall_ms = int(time.time() * 1000)
     accepted_mono = time.monotonic()
+    # Human-initiated turn writes do not belong under the 1.0 s hot-read budget:
+    # on 2026-12-14 a 0.9 s transcript commit ahead of enqueue caused a 1.0 s
+    # deadline timeout (503) while catalogd finished committing at 2.5 s.
     result = await client.call(
         "session.console.turn.enqueue.v2",
         {
@@ -649,6 +653,7 @@ async def enqueue_catalog_console_turn(
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }
         },
+        timeout_seconds=MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS,
     )
     if result.get("found") is not True:
         raise ConsoleTurnUnavailable("session_not_found", "Console session was not found")
@@ -1058,6 +1063,7 @@ async def _dispatch_committed_turn(
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
         },
+        timeout_seconds=MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS,
     )
     persisted_turn = dict(update_result.get("turn") or {})
     state = str(persisted_turn.get("state") or state)
@@ -1144,6 +1150,7 @@ async def create_branch_with_first_turn(
                 "created_at": now.isoformat(),
             }
         },
+        timeout_seconds=MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS,
     )
     if result.get("found") is not True:
         raise ConsoleTurnUnavailable("session_not_found", "Parent session was not found")
@@ -1368,6 +1375,7 @@ async def dispatch_catalog_claimed_turn(
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
         },
+        timeout_seconds=MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS,
     )
     persisted_turn = dict(update_result.get("turn") or {})
     state = str(persisted_turn.get("state") or state)
@@ -1586,6 +1594,7 @@ async def _mark_catalog_start_outcome_unknown(
                 "updated_at": updated_at or datetime.now(timezone.utc).isoformat(),
             }
         },
+        timeout_seconds=MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS,
     )
 
 
@@ -1619,4 +1628,5 @@ async def _mark_catalog_start_failed(
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
         },
+        timeout_seconds=MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS,
     )

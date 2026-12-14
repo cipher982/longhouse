@@ -3058,6 +3058,36 @@ describe("TimelinePane cut-off notice", () => {
     expect(notice.querySelector(".tl-reasoning__time")?.getAttribute("title")).toBe(formatTime("2026-12-10T00:24:40Z"));
   });
 
+  it("expands unclassified provider error details by default until recovered", () => {
+    const otherError = {
+      kind: "event" as const,
+      session_id: "sess-1",
+      timestamp: "2026-12-14T04:23:53Z",
+      event: {
+        ...messageItem.event,
+        id: 43,
+        role: "system" as const,
+        content_text: "Invalid response.create payload: Invalid value: 'user'.",
+        interaction_kind: "provider_notification",
+        timestamp: "2026-12-14T04:23:53Z",
+        api_error: {
+          error: "Invalid response.create payload: Invalid value: 'user'.",
+          failure_class: "other",
+          headline: "Provider error",
+          sentence: "Codex stopped with an error before it replied. Send again; if it keeps failing, check the session on its machine.",
+        },
+      },
+    };
+
+    const unrecovered = renderWith([otherError], "sess-1");
+    expect(screen.getByTestId("session-api-error-detail")).toHaveTextContent("Invalid value: 'user'");
+    unrecovered.unmount();
+
+    // Once a subsequent assistant reply arrives, the earlier error stays collapsed.
+    renderWith([otherError, reply(44)], "sess-1");
+    expect(screen.queryByTestId("session-api-error-detail")).toBeNull();
+  });
+
   it("shows a mid-turn steer at the time the provider stamped, not the time it sorts at", () => {
     const steer: TimelineItem = {
       kind: "message",

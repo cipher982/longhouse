@@ -39,6 +39,7 @@ import zerg.database as database_module  # noqa: F401  # tests_lite monkeypatche
 from zerg.auth.caller import Caller
 from zerg.auth.caller import caller_principal
 from zerg.auth.device_scope import require_session_on_own_device
+from zerg.catalogd.client import CatalogUnavailable
 from zerg.config import get_settings
 from zerg.database import catalog_db_dependency
 from zerg.dependencies.agents_auth import require_single_tenant
@@ -3252,6 +3253,22 @@ async def _enqueue_console_turn_input(
         raise HTTPException(
             status_code=error_status,
             detail=_input_error_detail(exc.code, str(exc), disposition="rejected", client_request_id=client_request_id),
+        ) from exc
+    except CatalogUnavailable as exc:
+        logger.warning(
+            "console input catalog unavailable for session %s (outcome_unknown=%s): %s",
+            source_session.id,
+            exc.outcome_unknown,
+            exc,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=_input_error_detail(
+                "catalog_unavailable",
+                "Longhouse is briefly busy saving updates; retry with the same client_request_id.",
+                disposition="unknown",
+                client_request_id=client_request_id,
+            ),
         ) from exc
     except HTTPException:
         raise

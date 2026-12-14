@@ -513,7 +513,7 @@ async def test_control_reconnect_replays_live_catalog_turn_with_same_run_id(monk
     }
 
     class Catalog:
-        async def call(self, method, params):
+        async def call(self, method, params, **_kwargs):
             calls.append((method, params))
             if method == "session.console.turn.starting_for_device.v2":
                 return {"turns": [turn], "commit_seq": "7"}
@@ -581,7 +581,7 @@ async def test_reconnect_replays_terminal_machine_claim_as_completed_turn():
     }
 
     class Catalog:
-        async def call(self, method, params):
+        async def call(self, method, params, **_kwargs):
             assert method == "session.console.turn.update.v2"
             assert params["turn"]["state"] == "completed"
             assert params["turn"]["session_id"] == str(session_id)
@@ -637,7 +637,7 @@ async def test_terminal_machine_claim_surfaces_typed_auth_reason_to_the_receipt(
     expected_error = "OMP has no OpenAI credential; run `omp /login` on the selected machine."
 
     class Catalog:
-        async def call(self, method, params):
+        async def call(self, method, params, **_kwargs):
             assert method == "session.console.turn.update.v2"
             assert params["turn"]["error_code"] == "provider_auth_missing"
             assert params["turn"]["error"] == expected_error
@@ -699,7 +699,7 @@ async def test_reconcile_process_gone_completes_turn_as_failed(monkeypatch):
     }
 
     class Catalog:
-        async def call(self, method, params):
+        async def call(self, method, params, **_kwargs):
             if method == "session.console.turn.starting_for_device.v2":
                 return {"turns": [turn], "commit_seq": "7"}
             assert method == "session.console.turn.update.v2"
@@ -776,7 +776,7 @@ async def test_reconcile_fails_only_expired_unstaged_turns(monkeypatch, age_seco
     }
 
     class Catalog:
-        async def call(self, method, params):
+        async def call(self, method, params, **_kwargs):
             if method == "session.console.turn.starting_for_device.v2":
                 return {"turns": [turn]}
             return {"applied": True, "turn": {**turn, "state": params["turn"]["state"]}, "next_turn": None}
@@ -824,9 +824,10 @@ async def test_catalog_dispatch_failure_releases_and_attempts_next_claimed_turn(
             return False
 
     class Catalog:
-        calls = []
+        def __init__(self):
+            self.calls = []
 
-        async def call(self, _method, params):
+        async def call(self, _method, params, **_kwargs):
             self.calls.append(params["turn"])
             if len(self.calls) == 1:
                 return {"next_turn": payload(second_turn, second_run, "second")}
@@ -875,7 +876,7 @@ async def test_replayed_terminal_turn_reports_launch_failures_only(monkeypatch, 
     }
 
     class Catalog:
-        async def call(self, method, params):
+        async def call(self, method, params, **_kwargs):
             assert method == "session.console.turn.enqueue.v2"
             return {"found": True, "created": False, "turn": turn, "commit_seq": "9"}
 
@@ -912,7 +913,7 @@ async def test_replayed_stale_nonterminal_turn_is_not_presented_as_current(monke
     }
 
     class Catalog:
-        async def call(self, method, params):
+        async def call(self, method, params, **_kwargs):
             assert method == "session.console.turn.enqueue.v2"
             return {"found": True, "created": False, "turn": turn, "commit_seq": "9"}
 
@@ -1162,3 +1163,70 @@ async def test_console_pause_answer_is_refused_once_the_asking_turn_is_gone(monk
 
     assert answered.failure is not None
     assert answered.failure[0] == "question_not_answerable"
+
+
+@pytest.mark.asyncio
+async def test_console_turn_enqueue_and_update_use_launch_catalog_timeout(monkeypatch):
+    from zerg.catalogd.client import MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS
+    from zerg.services.console_turns import enqueue_catalog_console_turn
+
+    session_id = uuid4()
+    thread_id = uuid4()
+    turn_id = uuid4()
+    run_id = uuid4()
+    receipt_id = uuid4()
+    recorded_timeouts: list[tuple[str, float | None]] = []
+    turn = {
+        "turn_id": str(turn_id),
+        "session_id": str(session_id),
+        "thread_id": str(thread_id),
+        "run_id": str(run_id),
+        "receipt_id": str(receipt_id),
+        "state": SESSION_TURN_STATE_STARTING,
+        "provider": "codex",
+        "device_id": "cube-ws",
+        "cwd": "/Users/davidrose",
+        "message": "Keep iterating",
+        "client_request_id": "web-timeout-check",
+        "provider_config": {"model": "gpt-6.3-astra", "effort": "high"},
+        "origin": "user",
+        "resume_provider_thread_id": "01a272b8-6760-7f80-bcd8-1265ee838a73",
+    }
+
+    class Catalog:
+        async def call(self, method, params, *, timeout_seconds=None):
+            recorded_timeouts.append((method, timeout_seconds))
+            if method == "session.console.turn.enqueue.v2":
+                return {"found": True, "created": True, "turn": turn, "commit_seq": "1"}
+            assert method == "session.console.turn.update.v2"
+            return {
+                "found": True,
+                "applied": True,
+                "stale": False,
+                "turn": {**turn, "state": SESSION_TURN_STATE_ACTIVE},
+                "next_turn": None,
+                "commit_seq": "2",
+            }
+
+    class Registry:
+        def supports(self, **_kwargs):
+            return True
+
+        async def send_command(self, **_kwargs):
+            return SimpleNamespace(transport_ok=True, message={"ok": True, "result": {}}, error=None)
+
+    monkeypatch.setattr("zerg.services.catalogd_supervisor.get_catalogd_client", lambda: Catalog())
+    monkeypatch.setattr("zerg.services.machine_control_channel.get_machine_control_channel_registry", lambda: Registry())
+
+    result = await enqueue_catalog_console_turn(
+        owner_id=1,
+        session_id=session_id,
+        message="Keep iterating",
+        client_request_id="web-timeout-check",
+    )
+
+    assert result.state == SESSION_TURN_STATE_ACTIVE
+    assert recorded_timeouts == [
+        ("session.console.turn.enqueue.v2", MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS),
+        ("session.console.turn.update.v2", MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS),
+    ]

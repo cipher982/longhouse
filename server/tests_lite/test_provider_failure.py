@@ -167,3 +167,30 @@ def test_launch_failure_with_model_not_found_classifies_and_strips_readiness_wra
     # Generic spawn failures stay generic so they remain provider_launch_failed.
     assert classify_launch_failure("spawn failed: ENOENT") is None
     assert classify_launch_failure("process did not start") is None
+
+
+def test_provider_words_unwraps_json_error_envelopes():
+    from zerg.services.provider_failure import describe_failure
+    from zerg.services.provider_failure import provider_words
+
+    codex_400 = (
+        "run_failed: Codex turn ended with status failed: "
+        '{"type":"error","error":{"message":"Invalid response.create payload: Invalid value: \'user\'. '
+        "Supported values are: 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', and 'max'.\","
+        '"type":"invalid_request_error","param":null,"code":null},"status":400}'
+    )
+    expected = (
+        "Invalid response.create payload: Invalid value: 'user'. "
+        "Supported values are: 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', and 'max'."
+    )
+    assert provider_words(codex_400) == expected
+    described = describe_failure(codex_400, provider="codex")
+    assert described["words"] == expected
+    assert described["failure_class"] == "other"
+    # Non-JSON error strings stay intact.
+    assert provider_words("plain error text") == "plain error text"
+    # Classification still inspects raw JSON fields like status/type even when unwrapped.
+    quota_json = '{"type":"error","error":{"message":"Check your billing details.","type":"insufficient_quota"},"status":429}'
+    described_quota = describe_failure(quota_json, provider="codex")
+    assert described_quota["failure_class"] == "quota"
+    assert described_quota["words"] == "Check your billing details."

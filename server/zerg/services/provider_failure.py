@@ -23,6 +23,7 @@ description every surface serves; clients render it and do not classify.
 
 from __future__ import annotations
 
+import json
 import re
 
 from zerg.generated.provider_brands import provider_display_name
@@ -239,6 +240,30 @@ def describe_failure(
     }
 
 
+def _unwrap_json_error_message(text: str) -> str:
+    """Pull the human message out of a provider JSON error envelope when present."""
+
+    if not text.startswith("{"):
+        return text
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return text
+    if not isinstance(parsed, dict):
+        return text
+    inner = parsed.get("error")
+    if isinstance(inner, dict):
+        message = inner.get("message")
+        if isinstance(message, str) and message.strip():
+            return " ".join(message.split())
+    elif isinstance(inner, str) and inner.strip():
+        return " ".join(inner.split())
+    message = parsed.get("message")
+    if isinstance(message, str) and message.strip():
+        return " ".join(message.split())
+    return text
+
+
 def provider_words(detail: object, *, limit: int = 400) -> str:
     """The provider's message, on one line, without the wrapper text Longhouse adds around it."""
 
@@ -248,6 +273,7 @@ def provider_words(detail: object, *, limit: int = 400) -> str:
             text = text[len(prefix) :].strip()
     text = re.sub(r"^waiting for [A-Za-z0-9 _-]+ to become ready:\s*", "", text, flags=re.IGNORECASE)
     text = re.sub(r"^Codex turn ended with status \w+:\s*", "", text)
+    text = _unwrap_json_error_message(text)
     if len(text) > limit:
         text = text[: limit - 1].rstrip() + "…"
     return text
