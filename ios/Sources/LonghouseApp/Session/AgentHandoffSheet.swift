@@ -74,7 +74,7 @@ struct AgentHandoffSheet: View {
                         Text(failure).foregroundStyle(Ember.signalAttentionText)
                         Button("Refresh handoff") { Task { await load() } }
                     }
-                    Button(sending ? "Starting…" : "Continue in \(ProviderBrands.displayName(agent))") {
+                    Button(sending ? "Starting…" : "Fork to \(ProviderBrands.displayName(agent))") {
                         Task { await submit() }
                     }
                     .disabled(request == nil)
@@ -82,7 +82,7 @@ struct AgentHandoffSheet: View {
                 }
             }
             .disabled(sending)
-            .navigationTitle("Continue in a new session")
+            .navigationTitle("Fork to another agent")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

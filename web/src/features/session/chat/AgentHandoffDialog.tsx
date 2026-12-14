@@ -71,8 +71,8 @@ export function AgentHandoffDialog({ sessionId, origin, cwd, draft, active, onCl
       event.preventDefault();
       if (!sending) onClose();
     }}>
-      <h2 id="handoff-title">Continue in a new session</h2>
-      <p>The original conversation stays here. Both agents can edit files on {origin.machine_name}.</p>
+      <h2 id="handoff-title">Fork to another agent</h2>
+      <p>Both sessions will appear in the sidebar. They can edit the same files on {origin.machine_name}.</p>
       {active && <strong>The original agent is still working. Edits in the same folder could conflict.</strong>}
       <fieldset disabled={sending}>
         <label>Agent
@@ -112,7 +112,7 @@ export function AgentHandoffDialog({ sessionId, origin, cwd, draft, active, onCl
         <footer>
           <button type="button" onClick={onClose}>Cancel</button>
           <button type="button" disabled={invalid || !preview.data} onClick={() => void submit()}>
-            {sending ? "Starting…" : `Continue in ${getProviderLabel(agent)}`}
+            {sending ? "Starting…" : `Fork to ${getProviderLabel(agent)}`}
           </button>
         </footer>
       </fieldset>

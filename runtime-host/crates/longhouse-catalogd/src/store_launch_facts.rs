@@ -1786,7 +1786,9 @@ impl CatalogWriteStore {
             shell.insert("launch_surface".to_string(), json!(launch_surface));
             shell.insert("parent_thread_id".to_string(), json!(parent_thread_id));
             shell.insert("parent_session_id".to_string(), json!(parent_session_id));
-            shell.insert("branch_kind".to_string(), json!("continuation"));
+            // Only a move within the same provider advances the existing thread.
+            let branch_kind = if changing_agent { "fork" } else { "continuation" };
+            shell.insert("branch_kind".to_string(), json!(branch_kind));
 
             create_live_console_session_shell(conn, &shell, now)?;
             let shell_val = Value::Object(shell.clone());

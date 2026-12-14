@@ -39,6 +39,7 @@ from zerg.services.compaction_view import assign_legacy_keys
 from zerg.services.compaction_view import served_compaction
 from zerg.services.fidelity_canary import canary as fidelity_canary
 from zerg.services.live_catalog_timeline import read_live_catalog_session
+from zerg.services.session_input_links import handoff_user_message
 from zerg.services.session_input_links import input_origins_by_event
 from zerg.services.session_input_links import input_receipts_from_rows
 from zerg.services.session_input_links import served_input_receipts
@@ -347,7 +348,7 @@ def served_user_text(
     content_text = event.get("content_text")
     if event.get("role") != "user" or not isinstance(content_text, str):
         return content_text, input_origin
-    text, image_count = split_engine_suffixes(content_text)
+    text, image_count = split_engine_suffixes(handoff_user_message(content_text) or content_text)
     if image_count == 0:
         return text, input_origin
     origin = (
@@ -972,6 +973,34 @@ def _queued_copies_of_delivered_notices(facts: list[dict[str, object]]) -> set[i
     return {pos for pos, slots in queue_entries.items() if slots and all(slot is not None and slot in paired for slot in slots)}
 
 
+def _link_handoff_echo(events: list[dict[str, object]], receipts: list[dict[str, object]]) -> None:
+    """Reconcile old, already-ingested handoffs in this workspace response.
+
+    A handoff is the first send. Require its envelope, exact receipt text and
+    matching send time before assigning its request ID to a transcript row.
+    """
+    if not receipts:
+        return
+    first = min(receipts, key=lambda r: str(r.get("created_at") or ""))
+    if first.get("event_id") or first.get("status") != "delivered" or not first.get("text"):
+        return
+    sent = _parse_ts(first.get("created_at"))
+    if sent is None:
+        return
+    for event in events:
+        if event.get("role") != "user":
+            continue
+        recorded = _parse_ts(event.get("timestamp"))
+        if (
+            recorded
+            and abs(recorded - sent) <= timedelta(minutes=5)
+            and handoff_user_message(str(event.get("content_text"))) == first["text"]
+        ):
+            first["event_id"] = event["event_id"]
+            first["event_at"] = event["timestamp"]
+        return
+
+
 def _page_items(
     *,
     owner_id: int,
@@ -991,11 +1020,13 @@ def _page_items(
 
     sleeps = machine_sleeps or []
 
-    input_origins = input_origins_by_event(receipts, session_id, owner_id)
     media_by_owner = _media_refs_by_owner(media_refs or [], owner_id=owner_id)
     events = page.get("events") if page is not None else []
     if not isinstance(events, list) or any(not isinstance(event, dict) for event in events):
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The render projection is invalid.")
+    if getattr(session, "continuation_kind", None) == "fork":
+        _link_handoff_echo(events, receipts)
+    input_origins = input_origins_by_event(receipts, session_id, owner_id)
     completed_tool_call_ids = {str(event["tool_call_id"]) for event in events if event.get("role") == "tool" and event.get("tool_call_id")}
     # A provisional start has no result row until the turn ends; one an
     # earlier batch or later activity has passed is finished.

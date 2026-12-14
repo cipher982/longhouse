@@ -30,6 +30,13 @@ use crate::store_directed_prefs::{resolve_session_owner_id, session_explicitly_b
 const MACHINE_ENROLLMENT_LIMIT: i64 = 128;
 const MAX_CONTINUATION_CHAIN_DEPTH: usize = 64;
 
+// The first agent handoffs were stored as continuations. Interpret each
+// cross-provider edge as a fork in both directions without rewriting history.
+// Caller aliases the child thread as t. Its parent_thread_id is indexed by PK.
+pub(crate) const BRANCH_KIND_SQL: &str = "CASE WHEN t.branch_kind = 'continuation' AND EXISTS (\
+    SELECT 1 FROM live_session_threads parent WHERE parent.id = t.parent_thread_id \
+    AND parent.provider <> t.provider) THEN 'fork' ELSE t.branch_kind END";
+
 fn encode_opt_dt(raw: Option<&str>) -> Value {
     match raw.and_then(parse_sqlite_utc) {
         Some(dt) => Value::String(format_python_utc_iso(dt)),
@@ -1110,10 +1117,10 @@ pub(crate) fn assemble_session_facts(
         let ph = in_placeholders(1, chunk.len());
         let sql = format!(
             "SELECT id, session_id, provider, device_id, cwd, provider_config_json, \
-                    parent_thread_id, parent_session_id, parent_event_id, branch_kind, \
+                    parent_thread_id, parent_session_id, parent_event_id, {BRANCH_KIND_SQL}, \
                     origin_kind, hidden_from_default_timeline, is_primary, created_at, updated_at, \
                     config_updated_at \
-             FROM live_session_threads WHERE session_id IN ({ph}) \
+             FROM live_session_threads t WHERE session_id IN ({ph}) \
              ORDER BY created_at ASC, id ASC"
         );
         let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
@@ -1876,7 +1883,7 @@ fn resolve_continuation_lineages(
         let ph = in_placeholders(1, chunk.len());
         let sql = format!(
             "SELECT t.parent_session_id, t.session_id FROM live_session_threads t \
-             WHERE t.parent_session_id IN ({ph}) AND t.branch_kind = 'continuation' AND t.is_primary = 1 \
+             WHERE t.parent_session_id IN ({ph}) AND ({BRANCH_KIND_SQL}) = 'continuation' AND t.is_primary = 1 \
                AND NOT EXISTS (SELECT 1 FROM session_tombstones st WHERE st.session_id = t.session_id) \
              ORDER BY t.created_at DESC, t.session_id DESC"
         );
@@ -1945,10 +1952,10 @@ fn resolve_continuation_lineages(
             if !thread_cache.contains_key(&cur) {
                 let row: Option<(String, Option<String>, Option<String>)> = conn
                     .query_row(
-                        "SELECT id, parent_session_id, branch_kind FROM live_session_threads t \
+                        &format!("SELECT id, parent_session_id, {BRANCH_KIND_SQL} FROM live_session_threads t \
                          WHERE t.session_id = ?1 AND t.is_primary = 1 \
                            AND NOT EXISTS (SELECT 1 FROM session_tombstones st WHERE st.session_id = t.session_id) \
-                         LIMIT 1",
+                         LIMIT 1"),
                         params![cur],
                         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )
@@ -1993,10 +2000,10 @@ fn resolve_continuation_lineages(
             if !child_cache.contains_key(&cur) {
                 let c: Option<String> = conn
                     .query_row(
-                        "SELECT session_id FROM live_session_threads t \
-                         WHERE t.parent_session_id = ?1 AND t.branch_kind = 'continuation' AND t.is_primary = 1 \
+                        &format!("SELECT session_id FROM live_session_threads t \
+                         WHERE t.parent_session_id = ?1 AND ({BRANCH_KIND_SQL}) = 'continuation' AND t.is_primary = 1 \
                            AND NOT EXISTS (SELECT 1 FROM session_tombstones st WHERE st.session_id = t.session_id) \
-                         ORDER BY t.created_at DESC, t.session_id DESC LIMIT 1",
+                         ORDER BY t.created_at DESC, t.session_id DESC LIMIT 1"),
                         params![cur],
                         |r| r.get(0),
                     )
@@ -2026,10 +2033,10 @@ fn resolve_continuation_lineages(
             if !thread_cache.contains_key(csid) {
                 let row: Option<(String, Option<String>, Option<String>)> = conn
                     .query_row(
-                        "SELECT id, parent_session_id, branch_kind FROM live_session_threads t \
+                        &format!("SELECT id, parent_session_id, {BRANCH_KIND_SQL} FROM live_session_threads t \
                          WHERE t.session_id = ?1 AND t.is_primary = 1 \
                            AND NOT EXISTS (SELECT 1 FROM session_tombstones st WHERE st.session_id = t.session_id) \
-                         LIMIT 1",
+                         LIMIT 1"),
                         params![csid],
                         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )

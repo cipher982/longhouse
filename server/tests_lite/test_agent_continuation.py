@@ -1,5 +1,7 @@
+import sqlite3
 from datetime import datetime
 from datetime import timezone
+from uuid import UUID
 from uuid import uuid4
 
 import pytest
@@ -45,11 +47,28 @@ async def test_catalog_agent_change_creates_a_fresh_linked_turn(live_catalog):
     facts = live_catalog.rpc("session.read.v2", {"session_id": data["session_id"]})["facts"]
     assert facts["primary_thread"]["provider"] == "codex"
     assert facts["primary_thread"]["parent_session_id"] == str(parent.session_id)
+    assert facts["primary_thread"]["branch_kind"] == "fork"
     assert create()["created"] is False
     assert create(target_provider="pi")["idempotency_conflict"]
 
+    # Moving the fork to a different machine still advances only that fork.
+    next_id = str(uuid4())
+    moved = create(
+        parent_session_id=data["session_id"],
+        session_id=next_id,
+        thread_id=str(uuid4()),
+        client_request_id=str(uuid4()),
+        target_device_id="laptop",
+    )
+    assert moved["created"]
+    facts = live_catalog.rpc("session.read.v2", {"session_id": next_id})["facts"]
+    assert facts["primary_thread"]["branch_kind"] == "continuation"
+    assert facts["continuation_lineage"]["path_session_ids"] == [data["session_id"], next_id]
+    assert not live_catalog.rpc("session.read.v2", {"session_id": str(parent.session_id)})["facts"]["continuation_lineage"]
 
-def test_preview_and_dispatch_read_real_history(live_catalog, live_catalog_client, monkeypatch):
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_preview_and_dispatch_read_real_history(live_catalog, live_catalog_client, monkeypatch, legacy):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -59,7 +78,7 @@ def test_preview_and_dispatch_read_real_history(live_catalog, live_catalog_clien
     email = "review@test.local"
     owner = live_catalog.create_user(email)
     parent = live_catalog.commit_session(
-        owner_id=owner, device_id="desk", provider="claude", texts=("Build a calendar", "Use the third design")
+        owner_id=owner, device_id="desk", provider="claude", texts=("Build a calendar with /goal", "Use the third design")
     )
     client = live_catalog_client
     client.cookies.set("longhouse_session", live_catalog.browser_cookie(owner_id=owner, email=email))
@@ -105,6 +124,38 @@ def test_preview_and_dispatch_read_real_history(live_catalog, live_catalog_clien
     assert retry.status_code == 201 and retry.json()["session_id"] == child_id, retry.text
     assert client.post(route + "/continuations", json={**payload, "target_provider": "pi"}).status_code == 409
     dispatch.assert_awaited_once()
+
+    if legacy:
+        # Reproduce the original release's persisted edge and unmatched echo.
+        from zerg.services.catalogd_supervisor import catalogd_paths
+
+        with sqlite3.connect(catalogd_paths()[0]) as db:
+            assert db.execute("UPDATE live_session_threads SET branch_kind='continuation' WHERE session_id=?", (child_id,)).rowcount == 1
+
+    echo = brief["text"] + "\n<longhouse_user_message>\nContinue\n</longhouse_user_message>/goal"
+    from zerg.services.session_input_links import user_input_candidates
+
+    records = [{"role": "user", "event_id": "first", "order_time_us": 1, "content_text": echo}]
+    assert user_input_candidates(records)[0]["text"] == "Continue"
+    records[0]["content_text"] += " with additional user text"
+    assert user_input_candidates(records)[0]["text"] == records[0]["content_text"]
+    live_catalog.commit_session(owner_id=owner, device_id="desk", provider="codex", session_id=UUID(child_id), texts=(echo,))
+    parent_id = str(parent.session_id)
+    cards = client.get("/timeline/sessions").json()["sessions"]
+    assert {c["head"]["id"] for c in cards} == {parent_id, child_id}
+    for sid in (parent_id, child_id):
+        workspace = client.get(f"/timeline/sessions/{sid}/workspace?branch_mode=head")
+        assert workspace.status_code == 200, workspace.text
+        body = workspace.json()
+        assert body["session"]["thread_head_session_id"] == sid
+        assert body["session"]["thread_root_session_id"] == sid
+        assert body["projection"]["path_session_ids"] == [sid]
+        if sid == child_id:
+            assert body["session"]["continuation_kind"] == "fork"
+            assert body["session"]["continued_from_session_id"] == parent_id
+            events = [i["event"] for i in body["projection"]["items"] if i.get("event")]
+            assert [e["content_text"] for e in events] == ["Continue"]
+            assert events[0]["input_origin"]["client_request_id"] == payload["client_request_id"]
 
 
 @pytest.mark.asyncio

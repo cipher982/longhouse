@@ -328,7 +328,7 @@ struct SessionView: View {
             .presentationBackground(Ember.page)
             .safeAreaInset(edge: .bottom) {
                 if handoffTarget != nil {
-                    Button("Continue with another agent…") {
+                    Button("Fork to another agent…") {
                         handoffAfterPicker = true
                         isShowingModelPicker = false
                     }
@@ -989,8 +989,8 @@ struct SessionView: View {
     @ViewBuilder
     private var composer: some View {
         if let detail = viewModel.detail {
-            if let parent = detail.continuedFromSessionId, detail.continuationKind == "continuation" {
-                Button("Continued from an earlier session") {
+            if let parent = detail.continuedFromSessionId, detail.continuationKind == "continuation" || detail.continuationKind == "fork" {
+                Button(detail.continuationKind == "fork" ? "Forked session · View original" : "Continued from an earlier session") {
                     if let onOpenSession {
                         onOpenSession(parent)
                     } else {
@@ -1003,7 +1003,7 @@ struct SessionView: View {
             if handoffTarget != nil && (detail.stateFacts.primary?.key == "provider_error"
                 || detail.stateFacts.runEndReason == "provider_quota_exceeded"
                 || detail.stateFacts.runEndReason == "provider_rate_limited" || composerModelChip == nil) {
-                Button("Continue with another agent…") { showHandoff = true }
+                Button("Fork to another agent…") { showHandoff = true }
                     .foregroundStyle(Ember.gold)
                     .font(.callout.weight(.medium))
                     .accessibilityIdentifier("session-agent-recovery")

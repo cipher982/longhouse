@@ -33,6 +33,7 @@ from zerg.services.machines_directory import build_machines_directory
 from zerg.services.machines_directory import note_provider_launched
 from zerg.services.machines_directory import provider_not_ready_detail
 from zerg.services.machines_directory import recent_provider_order
+from zerg.services.session_input_links import handoff_user_message
 from zerg.services.transcript_content import redact_secrets
 from zerg.services.transcript_content import strip_noise
 
@@ -346,6 +347,8 @@ def _extract_conversation_turns(events: Sequence[Mapping[str, Any]]) -> list[tup
         text = str(event.get("content_text") or "").strip()
         if not text:
             continue
+        if role == "user":
+            text = handoff_user_message(text) or text
         turns.append((role, text))
     return turns
 

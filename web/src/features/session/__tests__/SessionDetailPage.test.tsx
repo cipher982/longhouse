@@ -2043,7 +2043,8 @@ describe("SessionDetailPage — header affordances", () => {
         continued_from_session_id: "session-parent",
       }),
     });
-    expect(screen.getByTestId("session-branched-from")).toBeInTheDocument();
+    expect(screen.getByText("Forked from an earlier session")).toBeVisible();
+    expect(screen.getByRole("button", { name: "View original" })).toBeVisible();
   });
 
   it("does not claim parentage for an ordinary session", () => {

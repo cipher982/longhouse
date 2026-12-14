@@ -943,7 +943,7 @@ export function SessionChat({
       {openHandoff && (providerFailed || !targetHonorsModelOverride || showComposerUnavailableState) && (
         <div className="session-chat-agent-action">
           <button type="button" className="session-chat-model-recovery__action" data-testid="session-agent-recovery" disabled={isSubmitting} onClick={openHandoff}>
-            Continue with another agent…
+            Fork to another agent…
           </button>
         </div>
       )}

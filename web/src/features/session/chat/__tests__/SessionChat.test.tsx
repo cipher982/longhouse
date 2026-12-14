@@ -451,7 +451,7 @@ describe("SessionChat", () => {
     await user.click(await screen.findByText(/Review handoff/));
     expect(screen.getByText("Reviewed proposal")).toBeVisible();
     await user.selectOptions(screen.getByLabelText("Model"), "test-model");
-    const submit = screen.getByRole("button", { name: "Continue in Codex" });
+    const submit = screen.getByRole("button", { name: "Fork to Codex" });
     await user.click(submit);
     expect(await screen.findByText("Timed out")).toBeVisible();
     await user.click(submit);

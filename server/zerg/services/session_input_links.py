@@ -115,6 +115,26 @@ def _field(record: Any, name: str) -> Any:
     return getattr(record, name, None)
 
 
+def handoff_user_message(text: str) -> str | None:
+    """Recover a Longhouse handoff when the provider echoed its envelope.
+
+    Antigravity can repeat a slash command from the history after the closing
+    tag. Only accept that exact kind of suffix. Leave other prose intact.
+    """
+    if not text.startswith("<longhouse_continuation_context>\nContinuing a "):
+        return None
+    history, marker, rest = text.partition("</longhouse_continuation_context>\n<longhouse_user_message>\n")
+    if not marker or "- Longhouse parent session ID: " not in history:
+        return None
+    message, end, trailer = rest.rpartition("\n</longhouse_user_message>")
+    if not end or not message.strip():
+        return None
+    trailer = trailer.strip()
+    if trailer and (not re.fullmatch(r"/[\w-]+", trailer) or trailer not in history):
+        return None
+    return message
+
+
 def user_input_candidates(records: list[Any]) -> list[dict[str, Any]]:
     """Durable user text events from one ingested render batch, as link candidates.
 
@@ -132,7 +152,7 @@ def user_input_candidates(records: list[Any]) -> list[dict[str, Any]]:
         candidate = {
             "event_id": event_id,
             "timestamp": datetime.fromtimestamp(order_time_us / 1_000_000, tz=UTC).isoformat(),
-            "text": strip_claude_channel_wrapper(text),
+            "text": handoff_user_message(text) or strip_claude_channel_wrapper(text),
         }
         # The send this row is, where the provider recorded its id (a steer).
         item = _field(record, "item")

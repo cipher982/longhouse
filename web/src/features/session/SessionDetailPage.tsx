@@ -1031,23 +1031,6 @@ function SessionDetailWorkspaceRoute({
             </div>
           </div>
         ) : null}
-        {branchedFromSessionId ? (
-          <button
-            type="button"
-            className="session-branched-from"
-            data-testid="session-branched-from"
-            onClick={() => navigateToSession(branchedFromSessionId)}
-            title={
-              isContinuation
-                ? "Open the session this continued from"
-                : "Open the session this branched from"
-            }
-          >
-            {isContinuation
-              ? parentAgent ? `Continued from ${getProviderLabel(parentAgent)}` : "Continued from an earlier session"
-              : "Branched from an earlier session"}
-          </button>
-        ) : null}
         {continuedToHeadSessionId ? (
           <button
             type="button"
@@ -1219,6 +1202,7 @@ function SessionDetailWorkspaceRoute({
             outbox={outboxEntries}
             liveness={{ facts: displaySession.session_state, host: identityHost }}
             topBanner={
+              branchedFromSessionId ||
               Boolean(displaySession.sync_warning) ||
               showAttentionBanner ||
               primaryModelLabel ||
@@ -1228,6 +1212,20 @@ function SessionDetailWorkspaceRoute({
               costLabel ||
               showAwayRecap ? (
                 <div className="session-top-stack">
+                  {branchedFromSessionId ? (
+                    <div className="session-source">
+                      <span>
+                        {isContinuation ? "Continued" : "Forked"} from {parentAgent ? getProviderLabel(parentAgent) : "an earlier session"}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="session-branched-from"
+                        onClick={() => navigateToSession(branchedFromSessionId)}
+                      >
+                        View original
+                      </button>
+                    </div>
+                  ) : null}
                   {displaySession.sync_warning ? (
                     <div
                       className="session-attention-banner"

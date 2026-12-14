@@ -19,7 +19,9 @@ use rusqlite::{params_from_iter, types::Value as SqlVal, Connection};
 use serde_json::{json, Map, Value};
 
 use crate::store::{CatalogReadStore, StoreError};
-use crate::store_session_facts::{assemble_session_facts, read_typed_sessions_heads};
+use crate::store_session_facts::{
+    assemble_session_facts, read_typed_sessions_heads, BRANCH_KIND_SQL,
+};
 use crate::store_session_views::enrich_subagent_child_stats;
 
 const CONSOLE_TURN_FRESHNESS_SECS: i64 = 30 * 60;
@@ -1080,20 +1082,14 @@ impl CatalogReadStore {
             );
 
             if mode != "machine" {
-                legacy_where.push(
-                    "NOT EXISTS (SELECT 1 FROM live_session_threads th_c \
-                       WHERE th_c.parent_session_id = card.session_id \
-                         AND th_c.branch_kind = 'continuation' AND th_c.is_primary = 1 \
-                         AND NOT EXISTS (SELECT 1 FROM session_tombstones tb2 WHERE tb2.session_id = th_c.session_id))"
-                        .to_string(),
+                let is_head = |source: &str| format!(
+                    "NOT EXISTS (SELECT 1 FROM live_session_threads t \
+                       WHERE t.parent_session_id = {source}.session_id \
+                         AND t.is_primary = 1 AND ({BRANCH_KIND_SQL}) = 'continuation' \
+                         AND NOT EXISTS (SELECT 1 FROM session_tombstones tb2 WHERE tb2.session_id = t.session_id))"
                 );
-                storage_where.push(
-                    "NOT EXISTS (SELECT 1 FROM live_session_threads th_c \
-                       WHERE th_c.parent_session_id = storage.session_id \
-                         AND th_c.branch_kind = 'continuation' AND th_c.is_primary = 1 \
-                         AND NOT EXISTS (SELECT 1 FROM session_tombstones tb2 WHERE tb2.session_id = th_c.session_id))"
-                        .to_string(),
-                );
+                legacy_where.push(is_head("card"));
+                storage_where.push(is_head("storage"));
             }
 
             if !req.include_hidden {

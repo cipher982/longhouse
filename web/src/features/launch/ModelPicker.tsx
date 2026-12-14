@@ -612,7 +612,7 @@ export default function ModelPicker({
               if (detailsRef.current) detailsRef.current.open = false;
               onChangeAgent();
             }}>
-              Continue with another agent…
+              Fork to another agent…
             </button>
           )}
         </div>
