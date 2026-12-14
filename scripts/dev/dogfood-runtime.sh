@@ -36,8 +36,7 @@ FORWARD_ARGS=()
 # Unattended refresh (autorefresh on|off|status): a LaunchAgent (macOS) or a
 # systemd user timer (Linux) runs `auto-run` every AUTO_INTERVAL_SECS from its
 # own worktree of origin/main. A run that finds the served commit installed
-# costs a git fetch and one health GET, so the interval is short: a deploy
-# reaches this machine within a minute of the Runtime Host serving it.
+# costs one health GET after the first successful check.
 AUTO_DIR="${LONGHOUSE_DOGFOOD_AUTO_DIR:-$HOME/.longhouse/dogfood-autorefresh}"
 AUTO_LABEL=ai.longhouse.dogfood-autorefresh
 AUTO_PLIST="$HOME/Library/LaunchAgents/$AUTO_LABEL.plist"
@@ -80,10 +79,9 @@ Usage:
 
 Purpose:
   Refresh installs the real local Longhouse runtime from one exact commit: the
-  one this Mac's Runtime Host serves (its /api/health build commit; Release only
-  deploys commits whose CI passed), unless --sha names another. It refuses a
-  --sha whose CI has not passed, and does nothing when this Mac already runs
-  that commit; --force does both anyway. It builds from a disposable worktree
+  one this machine's Runtime Host serves (/api/health build.commit), unless
+  --sha names another. An explicit SHA needs green CI. Refresh skips an
+  installed commit. Use --force to override both checks. It builds from a disposable worktree
   of that commit under /tmp/agents, removed on exit, under the machine-wide
   heavy-build lock, reusing the primary checkout's Cargo target. --here builds
   this working tree as it is instead (uncommitted edits included).
@@ -94,12 +92,11 @@ Purpose:
   Check shows the installed runtime state and local health.
   Autorefresh on installs a LaunchAgent (macOS) or a systemd user timer (Linux)
   that refreshes this machine by itself: every minute it reads the commit the
-  Runtime Host serves, and when that is new it moves its own worktree
-  ($AUTO_DIR/checkout) to origin/main and refreshes to it. It skips while on
-  battery, does nothing when that commit is installed or nothing a CLI release
-  ships changed since the installed one, and retries a commit that failed
-  once per 2 h. Each attempt is logged to $AUTO_DIR/autorefresh.log and its
-  outcome to $AUTO_DIR/status. Off removes the LaunchAgent.
+  Runtime Host serves. It runs the refresh script from origin/main but
+  installs the served commit. It skips builds on battery and when the
+  installed commit already covers the local build inputs. It retries a
+  failed commit once per 2 h. Each attempt is logged to $AUTO_DIR/autorefresh.log and its
+  outcome to $AUTO_DIR/status. Off removes the timer or LaunchAgent.
 
 Notes:
   - DMG/drag-install is release transport only. Daily dogfooding should use this script.
@@ -515,9 +512,8 @@ auto_trim_log() {
   rm -f "$tail_file"
 }
 
-# auto_nothing_ships SHA: 0 when nothing a CLI release ships (cut_release.py RELEASE_INPUTS: engine, CLI, web,
-# desktop, config) changed between the installed engine's commit and SHA, so the install stands as it is. The
-# installed binaries keep reporting their own commit; $AUTO_DIR/handled stops the timer asking again.
+# Return 0 if the installed engine already covers this commit's local build inputs.
+# The binaries keep reporting their own commit. The timer records the new one in handled.
 auto_nothing_ships() {
   local sha="$1" installed
   installed="$("$LH" build-identity 2>/dev/null | sed -n 's/.*+\([0-9a-f]\{8,\}\).*/\1/p' | head -1)"
@@ -530,7 +526,10 @@ from pathlib import Path
 root, base, head = sys.argv[1:]
 sys.path.insert(0, str(Path(root) / "scripts" / "ops"))
 import cut_release
-sys.exit(1 if cut_release.shipped_changes(base, head, Path(root)) else 0)
+# Local refresh builds the engine, wheel and app. The release workflow alone
+# builds the standalone runtime daemons and publishes the installer.
+changes = cut_release.shipped_changes(base, head, Path(root))
+sys.exit(any(cut_release.is_refresh_input(path) for path in changes))
 PY
 }
 
@@ -553,8 +552,8 @@ run_auto() {
     return 0
   fi
   log "$stamp $url serves ${sha:0:10}; refreshing"
-  # --force skips the gh CI lookup (no gh credentials needed under launchd): a
-  # served commit is green by construction, and the install check ran above.
+  # --force skips the gh CI lookup (no gh credentials needed under launchd): the
+  # default refresh follows the served commit even while CI is running.
   local awake=()
   ! command -v caffeinate >/dev/null 2>&1 || awake=(caffeinate -is)
   LONGHOUSE_DOGFOOD_DETACHED=1 ${awake[@]+"${awake[@]}"} bash "$ROOT_DIR/scripts/dev/dogfood-runtime.sh" refresh --sha "$sha" --force \
@@ -716,29 +715,32 @@ run_autorefresh() {
 }
 
 auto_status() {
-  local at="" outcome="" sha=""
-  if [[ "$(uname -s)" != "Darwin" ]]; then
-    if systemctl --user is-active --quiet "$AUTO_UNIT.timer" 2>/dev/null; then
-      log "autorefresh: on, every $AUTO_INTERVAL_SECS s ($AUTO_UNIT.timer)"
-    else
-      log "autorefresh: off (make dogfood-autorefresh turns it on)"
+  local at="" outcome="" sha="" handled="" active=0
+  local date_flag=-d
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    date_flag=-r
+    if [[ -f "$AUTO_PLIST" ]]; then
+      if launchctl print "gui/$(id -u)/$AUTO_LABEL" >/dev/null 2>&1; then
+        active=1
+      else
+        log "autorefresh: plist present but not loaded ($AUTO_PLIST)"
+      fi
     fi
-    if [[ -f "$AUTO_DIR/status" ]] && read -r at outcome sha <"$AUTO_DIR/status"; then
-      log "autorefresh last attempt: $outcome ${sha:0:10} at $(date -d "@$at" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "$at")"
-    fi
-    return 0
+  elif systemctl --user is-active --quiet "$AUTO_UNIT.timer" 2>/dev/null; then
+    active=1
   fi
-  if [[ ! -f "$AUTO_PLIST" ]]; then
-    log "autorefresh: off (make dogfood-autorefresh turns it on)"
-    return 0
-  fi
-  if launchctl print "gui/$(id -u)/$AUTO_LABEL" >/dev/null 2>&1; then
-    log "autorefresh: on, every $((AUTO_INTERVAL_SECS / 60)) min"
+  if (( active )); then
+    log "autorefresh: on, every $AUTO_INTERVAL_SECS s"
+    on_ac_power || log "autorefresh paused on battery"
   else
-    log "autorefresh: plist present but not loaded ($AUTO_PLIST)"
+    log "autorefresh: off (make dogfood-autorefresh turns it on)"
+  fi
+  if [[ -f "$AUTO_DIR/handled" ]] && read -r handled <"$AUTO_DIR/handled"; then
+    log "autorefresh last handled: ${handled:0:10} (includes skipped builds)"
   fi
   if [[ -f "$AUTO_DIR/status" ]] && read -r at outcome sha <"$AUTO_DIR/status"; then
-    log "autorefresh last attempt: $outcome ${sha:0:10} at $(date -r "$at" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "$at")"
+    [[ "$date_flag" != -d ]] || at="@$at"
+    log "autorefresh last attempt: $outcome ${sha:0:10} at $(date "$date_flag" "$at" '+%Y-%m-%d %H:%M %Z' 2>/dev/null || echo "$at")"
   fi
 }
 

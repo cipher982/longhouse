@@ -7,7 +7,7 @@
 
 `plan` decides, for one exact commit, whether a release has anything to do and which gates apply. It reads
 what dogfood serves right now (and, for a gated range, whether CI is green for SHA), writes `key=value` lines to
-$GITHUB_OUTPUT (or stdout) and prints the same as JSON:
+$GITHUB_OUTPUT and prints JSON including runtime_inputs (the matched paths, when compared):
 
   deploy      true when the runtime image must be built and deployed; false when there is nothing to do
   reason      one line saying why
@@ -76,6 +76,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dogfood_sensitive_paths as paths  # noqa: E402
 import normalizer_closure  # noqa: E402
+from release_inputs import web_input  # noqa: E402
 import terminal_truth_cover as cover  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -191,16 +192,26 @@ def normalizer_inputs(base: str, head: str) -> set[str] | None:
         return None
 
 
-def runtime_changed(base: str, head: str) -> bool:
-    """True when base..head changes an input of the runtime image. engine/ is an input only because the image
-    builds `longhouse-normalizer` from a listed subset of it (engine/src/normalizer.rs); the rest of the engine
-    (daemon, CLI, launchers) is the Machine Agent and cannot change the hosted binary."""
+def runtime_inputs(base: str, head: str) -> list[str]:
+    """Files in the whole unserved range that can change the hosted image."""
     patterns = [paths.compile_glob(g) for g in runtime_image_globs()]
-    changed = [name for name in paths.changed_paths(ROOT, base, head) if any(p.fullmatch(name) for p in patterns)]
-    if not any(name.startswith("engine/") for name in changed):
-        return bool(changed)
-    inputs = normalizer_inputs(base, head)
-    return any(not name.startswith("engine/") or inputs is None or name in inputs for name in changed)
+    # These server trees are excluded by .dockerignore even though COPY takes server/.
+    excluded = ("server/tests/", "server/tests_lite/", "server/zerg/qa/", "server/apscheduler/")
+    changed = [
+        name for name in paths.changed_paths(ROOT, base, head)
+        if any(p.fullmatch(name) for p in patterns)
+        and not name.startswith(excluded)
+        and (not name.startswith("web/") or web_input(name))
+    ]
+    if any(name.startswith("engine/") for name in changed):
+        inputs = normalizer_inputs(base, head)
+        if inputs is not None:
+            changed = [name for name in changed if not name.startswith("engine/") or name in inputs]
+    return changed
+
+
+def runtime_changed(base: str, head: str) -> bool:
+    return bool(runtime_inputs(base, head))
 
 
 def newer_release_commit(sha: str) -> str | None:
@@ -298,8 +309,11 @@ def plan(sha: str, dogfood: bool, rollback: bool, wait_ci: int = 0, settle: int 
     if not is_ancestor(served, sha):
         return {**result, "deploy": "false",
                 "reason": f"{sha[:12]} does not contain {served[:12]}, which {DOGFOOD} serves; never moves dogfood backwards or sideways"}
-    if not runtime_changed(served, sha):
-        return {**result, "deploy": "false", "reason": f"no runtime input changed in {served[:12]}..{sha[:12]}"}
+    inputs = runtime_inputs(served, sha)
+    # The workflow prints the JSON plan. Keep filenames out of GITHUB_OUTPUT.
+    result["runtime_inputs"] = inputs
+    if not inputs:
+        return {**result, "deploy": "false", "no_runtime_change": "true", "reason": f"no runtime input changed in {served[:12]}..{sha[:12]}"}
     if settle:
         newer = settle_superseded(sha, settle)
         if newer:
@@ -310,8 +324,8 @@ def plan(sha: str, dogfood: bool, rollback: bool, wait_ci: int = 0, settle: int 
     schema = paths.schema_changes(ROOT, served, sha)
     result.update(sensitive=str(sensitive).lower(), tt_commit=tt)
     if not schema:
-        return {**result, "reason": f"{served[:12]}..{sha[:12]} changes the runtime; dogfood deploys now and CI, the "
-                                    "canary" + (", Hosted Live QA" if sensitive else "") + " and Terminal Truth qualify it beside"}
+        return {**result, "reason": f"{served[:12]}..{sha[:12]} changes the runtime. Dogfood can queue immediately. CI, the "
+                                    "canary" + (", Hosted Live QA" if sensitive else "") + " and Terminal Truth run in parallel."}
     result.update(gated="true", schema="; ".join(schema))
     if not wait_ci_green(sha, wait_ci):
         return {**result, "deploy": "false",
@@ -397,7 +411,7 @@ def wait_terminal_truth(commit: str, wait: int) -> int:
 
 
 def emit(result: dict) -> None:
-    lines = [f"{key}={value}" for key, value in result.items()]
+    lines = [f"{key}={value}" for key, value in result.items() if key != "runtime_inputs"]
     target = os.environ.get("GITHUB_OUTPUT")
     if target:
         with open(target, "a", encoding="utf-8") as handle:

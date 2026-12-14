@@ -48,6 +48,9 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_inputs import web_input  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 REPO = "cipher982/longhouse"
 WORKFLOW = "cut-release.yml"
@@ -61,10 +64,14 @@ STAMP_SCRIPT = "scripts/build/stamp_release_version.py"
 # installer). Only the automatic trigger reads this: a release by hand is always allowed.
 RELEASE_INPUTS = (
     "engine/", "server/zerg/", "server/pyproject.toml", "server/hatch_build.py", "server/uv.lock",
-    "web/src/", "web/public/", "web/index.html", "web/package.json", "bun.lock",
-    "desktop/", "config/", "schemas/transcript_shapes/", "scripts/qa/transcript_census.py", "scripts/install.sh",
+    ".cargo/config.toml", "runtime-host/.cargo/config.toml", "runtime-host/Cargo.toml", "runtime-host/Cargo.lock",
+    "runtime-host/crates/",
+    "desktop/", "config/models.json", "config/model-capabilities.json", "config/tool-tiers.json",
+    "config/speed-slos.toml", "config/native_device_entrypoints.json", "config/longhouse-antigravity-hook.sh",
+    "config/release-signing-public-key.pem", "schemas/transcript_shapes/", "scripts/qa/transcript_census.py", "scripts/install.sh",
 )
-NOT_RELEASE_INPUTS = ("engine/tests/", "server/zerg/qa/")
+# The hosted proxy is not one of the catalog/search binaries attached to a release.
+NOT_RELEASE_INPUTS = ("engine/tests/", "engine/README.md", "server/zerg/qa/", "runtime-host/crates/longhouse-runtime/")
 # (workflow, timeout, dispatch inputs) for the runs that build a tag's assets onto the draft release.
 PUBLISH_WORKFLOWS = (
     ("release-wheel.yml", 90 * 60, ("tag_name={v}",)),
@@ -160,7 +167,14 @@ def next_patch(tag: str | None) -> str:
 
 
 def is_release_input(path: str) -> bool:
-    return path.startswith(RELEASE_INPUTS) and not path.startswith(NOT_RELEASE_INPUTS)
+    return web_input(path) or (not path.startswith(NOT_RELEASE_INPUTS) and any(
+        path.startswith(item) if item.endswith("/") else path == item for item in RELEASE_INPUTS
+    ))
+
+
+def is_refresh_input(path: str) -> bool:
+    """Source refresh builds neither the release-only daemon assets nor the installer."""
+    return is_release_input(path) and not path.startswith(("runtime-host/", "scripts/install.sh"))
 
 
 def candidate_head(commit: str, cwd: Path = ROOT) -> str:
@@ -174,7 +188,7 @@ def candidate_head(commit: str, cwd: Path = ROOT) -> str:
 def shipped_changes(prev_commit: str, sha: str, cwd: Path = ROOT) -> list[str]:
     """Release inputs changed in prev_commit..sha, not counting "Record released version" commits: they touch the
     manifests (release inputs) after every release and would otherwise make every later push look releasable."""
-    log = git("log", "--format=%x00%s", "--name-only", f"{prev_commit}..{sha}", cwd=cwd)
+    log = git("log", "--format=%x00%s", "--no-renames", "--diff-merges=first-parent", "--name-only", f"{prev_commit}..{sha}", cwd=cwd)
     paths: set[str] = set()
     for entry in log.split("\x00")[1:]:
         subject, _, names = entry.partition("\n")

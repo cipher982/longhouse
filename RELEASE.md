@@ -1,12 +1,16 @@
 # Releasing Longhouse
 
-A release is how installed users and self-hosters get new code: installed CLIs,
-the macOS app, and self-hosted Runtime Hosts only change when a `vX.Y.Z` release
-ships. A green push to `main` does not do that. The Release workflow
-(`.github/workflows/release.yml`) builds the runtime image, qualifies it on the
-hosted canary and deploys personal dogfood by itself (no tag or release
-needed). The `zerg-ship` skill has those commands and gates. The iOS app ships
-separately to TestFlight with `make testflight`.
+## What moves after a push to main?
+
+| Destination | Trigger | How to check |
+|---|---|---|
+| Hosted web app and API | Release compares the served commit with the target. A change to the image can restart the tenant even if the web bundle is unchanged. | Read the Release summary for matching files. Run `make deploy-status` for live commits. |
+| Existing user tenants | An operator runs Promote User Tenants after qualification. | Check the tenant’s `/api/health` response. |
+| New signups | Advance Signup Default checks eligible images every six hours. | Check the workflow summary. |
+| Development machines | With `make dogfood-autorefresh` enabled, the timer reads the served commit and rebuilds when local inputs changed. An agent-only change waits for a later hosted deployment or an explicit refresh. | Run `make dogfood-autorefresh STATUS=1` on the machine. The last handled commit can be newer than the last install. |
+| PyPI, CLI binaries, runtime daemons and macOS app | Cut Release checks for package changes nightly. Stable Machine Agents follow promotion after compatibility and upgrade checks. | Check the release tag and the machine’s `longhouse build-identity`. |
+| iOS | `make phone-deploy` installs a revision on a connected phone. `make testflight` starts a separate distribution build. | Run `make testflight-status` for distribution status. |
+| Public site | `make public-site` publishes the static pages separately. | Check the published pages. |
 
 ## Tags
 
@@ -100,12 +104,9 @@ own manifests hold the previous release's version.
 
 **Automatic releases** are nightly: a scheduled Cut Release (08:17 UTC)
 releases main's head as the next patch when its range since the last tag
-changed what a CLI release ships (`RELEASE_INPUTS` in `cut_release.py`;
+changed what a CLI release ships (`is_release_input` in `cut_release.py`,
 "Record released version" commits do not count) and no tag already points at
-it. Otherwise the run ends after Plan, green. Nobody waits on it: dogfood
-deploys on every push and David's machines follow dogfood
-(`make dogfood-autorefresh`). To turn it off, comment out the `schedule:` block
-in `cut-release.yml`.
+it. Otherwise the workflow ends after Plan. To disable nightly releases, remove the schedule in `cut-release.yml`.
 
 ## Verify an install
 
@@ -150,21 +151,29 @@ signing step fails fast. The secrets are `MACOS_SIGNING_CERT_P12_BASE64`,
 
 ## Runtime image
 
-The runtime image is built on a `main` push that touches runtime paths
-(`server/`, `web/`, `engine/`, `config/`, the runtime Dockerfile; the
-`runtime_image` list in `.github/path-filters.yml`) once CI is green, and tagged
-with the commit SHA. The Release workflow's `latest` job moves `:latest` to it
-if it is still main's head. GHCR is the only copy of the image.
-Hosted tenants always get the digest-pinned image through a deployment, never
-`:latest`.
+Release checks the whole range since dogfood’s served commit. A push can carry
+a web change from an earlier commit even when the newest commit only edits tests.
+The `runtime_image` filter in `.github/path-filters.yml` selects candidates.
+`scripts/ops/release_plan.py` removes excluded server trees, nonproduction web
+files and engine files outside the normalizer. The summary lists up to 20
+matching paths. The Decide log contains the full list.
+
+The fast path queues dogfood once the image is ready. CI and canary checks
+run in parallel. The control plane normally spaces successful deployment starts
+by at least 15 minutes. Schema changes also wait for green CI, canary and
+applicable QA checks, and the schema window. A successful canary can therefore
+serve a newer commit than dogfood.
+
+The workflow tags images with the commit SHA and moves `:latest` only if the
+commit is still the head of main. Hosted deployments use a pinned digest.
 
 ## Rollback
 
 - **PyPI:** wheels are immutable. Publish a new `vX.Y.Z+1` with the previous commit's content.
 - **Desktop app:** replace the DMG on the old release, or cut a new release at the previous commit.
-- **Hosted runtime (canary and dogfood):** there is no automatic rollback. A red
-  Release leaves dogfood on the last good image (dogfood is deployed last, after
-  the canary and, for sensitive ranges, QA). To go back on purpose, run
+- **Hosted runtime (canary and dogfood)**. The control plane rolls back a failed
+  readiness check. Later CI or QA failures can leave a fast deployment live.
+  To roll back manually, run
   `make rollback SHA=<previous full sha>`: it runs Release for that commit with
   `rollback=true`, reusing its image, through the canary and QA gate. Rollback
   is by GHCR digest only: an image GHCR no longer has must be rebuilt from its
@@ -174,5 +183,3 @@ Hosted tenants always get the digest-pinned image through a deployment, never
   back across a forward migration can leave a tenant on an image that cannot
   read its own data; david010 holds irreplaceable history, so do not roll back
   across a schema change without a backup and a decision from the owner.
-- **Production (longhouse.ai):** dark, no deploy target. One is added to
-  `release.yml` when it launches.

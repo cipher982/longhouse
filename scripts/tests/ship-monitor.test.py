@@ -108,7 +108,16 @@ def test_a_release_with_nothing_to_deploy_does_not_require_the_live_sha() -> Non
     with_fakes({1: {"Plan": "success", ship_monitor.RELEASE_CANARY_JOB: "skipped"}})
     runs = [run_info(RELEASE, 1)]
     assert ship_monitor.verify_live_state(ROOT, "r", SHA, runs)[1] == []
+    assert ship_monitor.release_disposition("r", runs) == "unverified"
+    ship_monitor.fetch_run_jobs = lambda repo, run_id: [
+        {"name": "Plan", "conclusion": "success", "steps": [{"name": "No runtime inputs changed", "conclusion": "success"}]}
+    ]
     assert ship_monitor.release_disposition("r", runs) == "no_runtime_change"
+    with_fakes({1: {ship_monitor.RELEASE_CANARY_JOB: "success", "Deploy dogfood (schema lane)": "skipped"}})
+    assert ship_monitor.release_disposition("r", runs) == "canary_only"
+    for job in ("Deploy dogfood", "Deploy dogfood (schema lane)"):
+        with_fakes({1: {ship_monitor.RELEASE_CANARY_JOB: "success", job: "success"}})
+        assert ship_monitor.release_disposition("r", runs) == "deployed"
     assert ship_monitor.release_disposition("r", [run_info("CI", 2)]) == "unverified"
 
 

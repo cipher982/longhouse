@@ -171,6 +171,25 @@ class PlanTests(RepoFixture):
         # served predates engine/src/normalizer.rs: unsure, so restart.
         self.assertEqual(self.plan_engine("generation", "engine-agent")["deploy"], "true")
 
+    def test_only_shipped_inputs_explain_a_deploy(self):
+        skipped = [
+            "server/tests/a.py", "server/tests_lite/t.py", "server/zerg/qa/check.py", "server/apscheduler/a.py",
+            "web/src/a.test.ts", "web/src/a.test.tsx", "web/vite.transcript.config.ts", "web/scripts/build-ios-transcript.mjs",
+            "ios/Resources/Transcript/transcript.html", "schemas/host_link.yml", "config/provider-brands.json",
+            "video/package.json", "runtime-host/README.md", "desktop/App.swift",
+        ]
+        shipped = [
+            "web/src/a.ts", "web/public/a.test.ts", "web/scripts/prerender.mjs", "web/vite.config.ts",
+            "video/src/demo/index.ts", "config/models.json", "server/zerg/auth.py", "schemas/transcript_shapes/a.json",
+            "runtime-host/crates/longhouse-runtime/src/main.rs", "runtime-host/Cargo.lock",
+        ]
+        self.served = self.shas["engine-tests"]
+        with mock.patch.object(rp.paths, "changed_paths", return_value=skipped + ["engine/src/daemon/mod.rs"]):
+            plan = rp.plan(self.shas["engine-agent"], True, False)
+            self.assertEqual((plan["deploy"], plan["runtime_inputs"], plan["no_runtime_change"]), ("false", [], "true"))
+        with mock.patch.object(rp.paths, "changed_paths", return_value=skipped + shipped):
+            self.assertEqual(rp.runtime_inputs(self.served, self.shas["engine-agent"]), shipped)
+
     def test_a_web_only_range_still_deploys(self):
         self.served = self.shas["docs"]
         self.assertEqual(rp.plan(self.shas["web"], True, False)["deploy"], "true")

@@ -4,7 +4,7 @@ name: Release
 # default-branch head as its own head_sha, so consumers (ship-monitor, Sauron) match on this title.
 run-name: Release ${{ inputs.sha || github.sha }}
 
-# The one deploy path. Every push to main becomes a runtime image and goes straight to personal dogfood (david010);
+# Plan checks every push against the served commit. Only runtime changes build an image and deploy to dogfood.
 # CI, the canary, Hosted Live QA and Terminal Truth qualify the same commit beside it and gate nothing. A range that
 # changes what dogfood's database holds is the exception: it waits for green CI, the canary and (when sensitive) QA
 # and Terminal Truth first, because swapping the image back does not undo a migration.
@@ -145,9 +145,18 @@ jobs:
             echo "## Release plan"
             echo ""
             echo '```json'
-            jq . "$RUNNER_TEMP/plan.json"
+            jq 'del(.runtime_inputs)' "$RUNNER_TEMP/plan.json"
             echo '```'
+            jq -r 'if .runtime_inputs then
+              "### Hosted build inputs (\(.runtime_inputs | length))", "",
+              (.runtime_inputs[:20][] | "    " + .),
+              (if (.runtime_inputs | length) > 20 then "See the Decide log for the full list." else empty end)
+              else empty end' "$RUNNER_TEMP/plan.json"
           } >> "$GITHUB_STEP_SUMMARY"
+      # A skipped canary can also mean CI refused a schema change. ship-monitor reads this step.
+      - name: No runtime inputs changed
+        if: steps.plan.outputs.no_runtime_change == 'true'
+        run: echo "The served image already covers this range." >> "$GITHUB_STEP_SUMMARY"
       - name: Say that a schema deploy is waiting for the quiet window
         if: steps.plan.outputs.hold == 'true'
         env:

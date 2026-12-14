@@ -19,16 +19,15 @@ except for a schema range.
 
 | Ring | Surface | Moves when |
 |---|---|---|
-| Dogfood | the maintainer's own tenant | every `main` push that changes a runtime input, as soon as its image is built (fast lane). A schema range waits for green CI and the canary first (schema lane) |
-| Machines | the engine and CLI on cube-ws and cinder | follow the commit dogfood serves within a minute (`make dogfood-autorefresh`), rebuilding only when something a CLI release ships changed |
+| Dogfood | the maintainer's own tenant | every `main` push that changes a runtime input, queued when the image is built (fast lane). A schema range waits for green CI and the canary first (schema lane) |
+| Machines | the engine and CLI on development machines | check the served commit each minute (`make dogfood-autorefresh`) and rebuild on AC power when local inputs changed |
 | Canary | the one canary tenant (newest active `release-canary-*` on the canary control plane; `canary_tenant.py resolve`) | every push that changes a runtime input, beside dogfood |
 | QA (not a ring) | the same canary tenant, after the canary job of the same release | Release runs Hosted Live QA there when the range touches a dogfood-sensitive path. The nightly QA gets its own disposable `rh-*` tenant instead |
 | User tenants | every tenant except dogfood and demo | only the manual Promote User Tenants workflow (below); Release never moves them. The image new signups start on is separate: `advance-signup-default.yml` moves it every six hours to the newest soaked, canary-green commit, and the control plane refuses signups if it goes stale |
 | Packages | PyPI, binaries, notarized DMG | Cut Release, nightly, when something that ships changed. Nobody waits on it |
 
-The Release workflow (`.github/workflows/release.yml`) starts on every push to
-`main`: plan, image, then dogfood at once, with the canary, QA and CI running
-beside it. Its gates are in `scripts/ops/release_plan.py`. A **schema range**
+On a push to main, Release compares the entire range since the served commit.
+Read the summary for the files that triggered the build. Its gates are in `scripts/ops/release_plan.py`. A **schema range**
 (`schema_paths` in `scripts/ops/dogfood-sensitive-paths.toml`, or an added or
 removed `*_GENERATION` marker under `server/zerg/catalogd/`) waits in Plan for
 green CI, then deploys dogfood only after the canary (and QA and Terminal Truth
@@ -52,8 +51,8 @@ range is unserved, newer fast-lane commits wait behind it too (dogfood never mov
 unserved schema change). The control plane
 rolls back an image that fails readiness. A red main after a fast deploy is fixed
 forward. One release runs at a time and is never cancelled; a newer push replaces
-a waiting one. A push deploys as soon as its image is built: no settle wait, because a
-dogfood restart now costs seconds. After dogfood reopens, the deploy job polls
+a waiting one. The control plane normally spaces dogfood deployment starts
+by at least 15 minutes. Canary and rollback are exempt. After dogfood reopens, the deploy job polls
 `/api/health/served` (the reads a timeline and session page run) for 5 minutes and
 fails with an ops alert if the session list does not come back; it never rolls back
 by itself. An engine change restarts the tenant only when it touches a file the hosted
@@ -70,8 +69,8 @@ cutover.
 
 | Change touches | Lane | What moves it |
 |---|---|---|
-| `server/`, `web/`, `engine/`, `config/`, runtime Dockerfile | Hosted runtime | The push starts Release by itself; dogfood serves it in about 5 minutes (schema ranges after green CI and the canary). |
-| `longhouse` CLI, hooks, installer, `longhouse machine repair`, engine, Desktop App | Machines | Each machine with `make dogfood-autorefresh` on rebuilds from the commit dogfood serves within a minute of it serving. Packages for other users come from the nightly Cut Release; `make release` cuts one by hand. |
+| `server/`, `web/`, `engine/`, `config/`, runtime Dockerfile | Hosted runtime | Release checks the runtime inputs above. Confirm the live commit with `make deploy-status`. |
+| `longhouse` CLI, hooks, installer, `longhouse machine repair`, engine, Desktop App | Machines | An agent-only change waits for a later hosted deployment or an explicit refresh. Packages for other users come from the nightly Cut Release; `make release` cuts one by hand. |
 | `ios/` (including the generated `ios/Resources/Transcript/transcript.html`) | David's phone | `make phone-deploy` (below). Never a hosted deploy. |
 | Control plane | Not this repo | `~/git/zerg/control-plane`, its README ("Production activation and rollback"). |
 
@@ -159,12 +158,10 @@ no `pgrep`/`curl` loops. `gh api rate_limit` is free.
 
 ## Reading the result
 
-- Release runs are titled `Release <full sha>`. A docs-only or already-served
-  commit runs only the Plan job and ends green: nothing deployed, and the summary
-  says why. Do not say the canary changed in that case.
+- Release runs are titled `Release <full sha>`. When the whole range has no runtime changes,
+  only Plan runs. Check the summary for the reason. Do not say the canary changed in that case.
 - Hosted Live QA is a Release job, run only for sensitive ranges (or by hand with
-  `-f qa=true`). It records passed, superseded or failed; dogfood proceeds only on
-  `passed`.
+  `-f qa=true`). Only the schema lane waits for its `passed` verdict.
 - `make qa-live` is not a developer command; it refuses personal and dogfood
   targets and needs a canary-control-plane test tenant and a device token for it.
 - If the canary deploy fails for an infrastructure reason (paused or ineligible target, host-agent or read timeout),
@@ -259,7 +256,7 @@ edits under `server/zerg/cli/` can use `cd server && uv tool install -e .` inste
 
 ## Report
 
-Give the task SHA, runtime disposition (`deployed` or `no_runtime_change`), the
+Give the task SHA, runtime disposition (`deployed`, `canary_only`, `no_runtime_change` or `unverified`), the
 Release run URL, the Hosted Live QA verdict (or "skipped"/"pending"/"failed"), the
 commit dogfood serves (its `/api/health` build commit), and which local refresh,
 release or device install was needed. There is no production deploy. If nothing

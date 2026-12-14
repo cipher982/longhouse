@@ -349,12 +349,6 @@ def failed_runs(runs: list[RunInfo]) -> list[RunInfo]:
     return [run for run in runs if run.status == "completed" and run.conclusion not in ACCEPTED_CONCLUSIONS]
 
 
-def job_succeeded(repo: str, run: RunInfo, expected_job_name: str) -> bool:
-    if run.status != "completed" or run.conclusion != "success":
-        return False
-    return any(job.get("name") == expected_job_name and job.get("conclusion") == "success" for job in fetch_run_jobs(repo, run.databaseId))
-
-
 def select_load_bearing_runs(runs: list[RunInfo]) -> tuple[list[RunInfo], list[str]]:
     """CI and Release speak for a ship; other push workflows (Terminal Truth, Launch Gate) do not hold it."""
     workflow_names = {run.workflowName for run in runs}
@@ -647,19 +641,29 @@ def parse_deploy_status(output: str) -> dict[str, SurfaceInfo]:
 
 
 def release_disposition(repo: str, runs: list[RunInfo]) -> str:
-    """deployed (the Release canary job succeeded), no_runtime_change (Release had nothing to deploy) or unverified."""
-    releases = [run for run in runs if run.workflowName == RELEASE_WORKFLOW and run.status == "completed" and run.conclusion == "success"]
-    if not releases:
-        return "unverified"
-    if any(job_succeeded(repo, run, RELEASE_CANARY_JOB) for run in releases):
-        return "deployed"
-    return "no_runtime_change"
+    """A skipped deployment alone says nothing about the diff."""
+    disposition = "unverified"
+    for run in runs:
+        if run.workflowName != RELEASE_WORKFLOW or run.status != "completed" or run.conclusion != "success":
+            continue
+        jobs = fetch_run_jobs(repo, run.databaseId)
+        passed = {job["name"] for job in jobs if job.get("conclusion") == "success"}
+        if passed.intersection({"Deploy dogfood", "Deploy dogfood (schema lane)"}):
+            return "deployed"
+        if RELEASE_CANARY_JOB in passed:
+            disposition = "canary_only"
+        elif disposition == "unverified" and any(
+            step.get("name") == "No runtime inputs changed" and step.get("conclusion") == "success"
+            for job in jobs if job.get("name") == "Plan" for step in job.get("steps", [])
+        ):
+            disposition = "no_runtime_change"
+    return disposition
 
 
-def verify_live_state(root: Path, repo: str, sha: str, runs: list[RunInfo]) -> tuple[dict[str, SurfaceInfo], list[str], str]:
-    # Only a release that deployed must show: the canary serves this commit or one that contains it. Dogfood
-    # follows the canary under its own gates and is printed in the status table for reference.
-    deployed = release_disposition(repo, runs) == "deployed"
+def verify_live_state(root: Path, repo: str, sha: str, runs: list[RunInfo], *,
+                      disposition: str | None = None) -> tuple[dict[str, SurfaceInfo], list[str], str]:
+    # A schema hold still moves the canary. Check it even while dogfood waits.
+    deployed = (disposition or release_disposition(repo, runs)) in {"deployed", "canary_only"}
 
     def read_deploy_status() -> tuple[dict[str, SurfaceInfo], str]:
         proc = run(
@@ -804,7 +808,7 @@ def main() -> int:
     live_errors: list[str] = []
     live_output = ""
     if not args.skip_live:
-        surfaces, live_errors, live_output = verify_live_state(root, args.repo, target_sha, runs)
+        surfaces, live_errors, live_output = verify_live_state(root, args.repo, target_sha, runs, disposition=runtime_disposition)
         live_surfaces = {name: asdict(info) for name, info in surfaces.items()}
         if live_errors:
             payload = {
@@ -842,7 +846,7 @@ def main() -> int:
     if args.json:
         emit_json(payload)
     else:
-        print(f"Ship verification passed for {short_sha}.", file=sys.stderr)
+        print(f"Ship verification passed for {short_sha}. Runtime: {runtime_disposition}.", file=sys.stderr)
         print_ci_profile(root, args.repo, monitored_runs)
         if live_output:
             print("", file=sys.stderr)

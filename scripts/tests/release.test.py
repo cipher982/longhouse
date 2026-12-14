@@ -190,6 +190,28 @@ def test_a_record_released_version_commit_does_not_make_later_pushes_releasable(
         repo.close()
 
 
+def test_moving_a_shipped_file_out_of_the_package_counts_as_a_deletion() -> None:
+    repo = Repo()
+    try:
+        base = repo.commit("add module", "web/src/module.ts")
+        sh(repo.work, "git", "mv", "web/src/module.ts", "example.ts")
+        head = repo.commit("move to example")
+        assert cr.shipped_changes(base, head, repo.work) == ["web/src/module.ts"]
+    finally:
+        repo.close()
+
+
+def test_release_and_local_refresh_inputs() -> None:
+    for path in ("runtime-host/Cargo.lock", "runtime-host/.cargo/config.toml", "scripts/install.sh",
+                 "runtime-host/crates/longhouse-searchd/src/main.rs", "runtime-host/crates/longhouse-catalog-core/src/lib.rs"):
+        assert cr.is_release_input(path) and not cr.is_refresh_input(path), path
+    for path in ("web/vite.config.ts", "web/scripts/prerender-page.mjs", "video/src/demo/index.ts",
+                 "web/public/a.test.ts", "engine/src/daemon/mod.rs", "server/zerg/runtime.py"):
+        assert cr.is_refresh_input(path), path
+    for path in ("web/src/a.test.tsx", "config/shell-salience-fixtures.json", "engine/README.md", "runtime-host/crates/longhouse-runtime/src/main.rs"):
+        assert not cr.is_release_input(path), path
+
+
 def test_release_inputs() -> None:
     for path in ("engine/src/main.rs", "server/zerg/cli/main.py", "web/src/App.tsx", "desktop/x.swift",
                  "scripts/install.sh", "server/pyproject.toml", "config/models.json"):

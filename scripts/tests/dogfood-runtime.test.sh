@@ -104,6 +104,18 @@ grep -Fxq "ExecStart=/bin/bash $AUTO_DIR/bootstrap.sh" "$AUTO_UNIT_DIR/$AUTO_UNI
 grep -Fxq "OnUnitInactiveSec=60" "$AUTO_UNIT_DIR/$AUTO_UNIT.timer" || { echo "the timer ticks every minute" >&2; exit 1; }
 bash -n "$AUTO_DIR/bootstrap.sh" || { echo "the bootstrap file is valid bash" >&2; exit 1; }
 [[ "$(cat "$AUTO_DIR/bootstrap.sh")" == "$(auto_bootstrap "/Users/x/git/zerg/longhouse")" ]] || { echo "both platforms run one bootstrap" >&2; exit 1; }
+# The timer can handle a release without installing anything.
+echo 1234567890abcdef >"$AUTO_DIR/handled"
+echo "1710000000 ok abcdef123456" >"$AUTO_DIR/status"
+output="$(
+  uname() { echo Linux; }
+  systemctl() { return 0; }
+  on_ac_power() { return 1; }
+  auto_status
+)"
+require_line "autorefresh paused on battery"
+require_line "last handled: 1234567890"
+require_line "last attempt: ok abcdef1234"
 rm -rf "$unit_root"
 
 rm -f "$snapshot"
