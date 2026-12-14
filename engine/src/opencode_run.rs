@@ -1178,7 +1178,6 @@ async fn drive_turn(
     config: OpenCodeRunConfig,
     _lock: File,
 ) {
-    sink.post_phase("thinking", None).await;
     let (frames_tx, mut frames) = mpsc::channel::<Frame>(256);
     let mut pump = None;
     let begun = begin_turn(
@@ -1299,6 +1298,9 @@ async fn begin_turn(
 
     submit_console_prompt(server, &provider_session_id, config).await?;
     let posted_at = Instant::now();
+    // Launch already reports Working. Only an accepted prompt is evidence
+    // that OpenCode has started processing this turn.
+    sink.post_phase("thinking", None).await;
     // OpenCode assigns the user message id; the session has one execution owner,
     // so the first user message that was not there before is this turn's.
     let deadline = Instant::now() + Duration::from_secs(10);
