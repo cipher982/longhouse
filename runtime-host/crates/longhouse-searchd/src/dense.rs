@@ -4,7 +4,9 @@ use anyhow::Result;
 use longhouse_search_core::episodes::{
     decode_f32_le, validate_unit_vector, EmbeddingCoverage, VectorValidity,
 };
-use longhouse_search_core::ranking::{DenseEpisodeRow, DenseHit, DenseSessionMeta, DenseSnapshot};
+use longhouse_search_core::ranking::{
+    DenseEpisodeRow, DenseHit, DenseSessionMeta, DenseSnapshot, DEAD_EPISODE_SESSION_IDX,
+};
 use longhouse_search_core::visibility::SessionScopeFilter;
 use parking_lot::RwLock;
 use rusqlite::Connection;
@@ -15,7 +17,13 @@ struct DenseInner {
     loaded: bool,
     snapshot: Arc<DenseSnapshot>,
     coverage: EmbeddingCoverage,
+    /// Episodes marked dead by in-place session updates and not yet compacted away.
+    dead_episodes: usize,
 }
+
+/// Compact once dead episodes reach this many and at least 1/DIVISOR of the snapshot.
+const DEAD_EPISODE_COMPACT_MIN: usize = 4_096;
+const DEAD_EPISODE_COMPACT_DIVISOR: usize = 8;
 
 pub struct ResidentDenseIndex {
     pub model: String,
@@ -32,6 +40,7 @@ impl ResidentDenseIndex {
                 loaded: false,
                 snapshot: Arc::new(DenseSnapshot::empty(dims)),
                 coverage: EmbeddingCoverage::empty(),
+                dead_episodes: 0,
             }),
         }
     }
@@ -231,53 +240,62 @@ impl ResidentDenseIndex {
             return self.refresh_from_db(conn);
         }
 
-        // Copy-on-write update of the snapshot (fast memcpy of flat Vec<f32>, zero SQLite full-table scan)
-        let old = &*g.snapshot;
+        // Update the snapshot in place: mark this session's old episodes dead and
+        // append its new ones, O(session) instead of copying every vector (106k
+        // episodes, about 109 MB on david010, took about 200 ms per embedding write).
+        // `make_mut` still copies when a search holds the current snapshot, so a
+        // running search never sees a half-applied update.
         let dims = self.dims;
-        let old_s_idx = old
+        let inner = &mut *g;
+        let snap = Arc::make_mut(&mut inner.snapshot);
+        let old_s_idx = snap
             .sessions
             .iter()
             .position(|s| s.session_id == session_id)
             .map(|i| i as u32);
 
-        let mut sessions = old.sessions.clone();
-        let mut episodes = Vec::with_capacity(old.episodes.len() + new_eps.len());
-        let mut vectors = Vec::with_capacity((old.episodes.len() + new_eps.len()) * dims);
         let mut removed_eps = 0usize;
-
-        for (ep_i, ep) in old.episodes.iter().enumerate() {
-            if Some(ep.session_idx) == old_s_idx {
-                removed_eps += 1;
-                continue;
+        if let Some(idx) = old_s_idx {
+            for ep in snap.episodes.iter_mut() {
+                if ep.session_idx == idx {
+                    ep.session_idx = DEAD_EPISODE_SESSION_IDX;
+                    removed_eps += 1;
+                }
             }
-            episodes.push(ep.clone());
-            let base = ep_i * dims;
-            vectors.extend_from_slice(&old.vectors[base..base + dims]);
         }
+        inner.dead_episodes += removed_eps;
 
         let added_eps = new_eps.len();
         if let Some(meta) = new_meta {
             let s_idx = match old_s_idx {
                 Some(idx) => {
-                    sessions[idx as usize] = meta;
+                    snap.sessions[idx as usize] = meta;
                     idx
                 }
                 None => {
-                    let idx = sessions.len() as u32;
-                    sessions.push(meta);
+                    let idx = snap.sessions.len() as u32;
+                    snap.sessions.push(meta);
                     idx
                 }
             };
+            snap.episodes.reserve(added_eps);
+            snap.vectors.reserve(added_eps * dims);
             for (mut ep, vec) in new_eps {
                 ep.session_idx = s_idx;
-                episodes.push(ep);
-                vectors.extend_from_slice(&vec);
+                snap.episodes.push(ep);
+                snap.vectors.extend_from_slice(&vec);
             }
         } else if let Some(idx) = old_s_idx {
-            sessions[idx as usize].tombstoned = true;
+            snap.sessions[idx as usize].tombstoned = true;
+        }
+        if inner.dead_episodes >= DEAD_EPISODE_COMPACT_MIN
+            && inner.dead_episodes * DEAD_EPISODE_COMPACT_DIVISOR >= snap.episodes.len()
+        {
+            snap.compact_dead_episodes();
+            inner.dead_episodes = 0;
         }
 
-        let mut cov = g.coverage.clone();
+        let mut cov = inner.coverage.clone();
         let was_missing = cov.missing_session_ids.iter().position(|s| s == session_id);
         if new_expected_eps.is_some() {
             if let Some(pos) = was_missing {
@@ -293,13 +311,7 @@ impl ResidentDenseIndex {
         cov.unpublished_sessions = cov.expected_sessions.saturating_sub(cov.published_sessions);
         cov.complete = cov.integrity_ready && cov.missing_session_ids.is_empty();
 
-        g.snapshot = Arc::new(DenseSnapshot {
-            dims,
-            vectors,
-            sessions,
-            episodes,
-        });
-        g.coverage = cov.clone();
+        inner.coverage = cov.clone();
         Ok(cov)
     }
 
@@ -547,7 +559,124 @@ impl ResidentDenseIndex {
             g.loaded = true;
             g.snapshot = snapshot;
             g.coverage = coverage.clone();
+            g.dead_episodes = 0;
         }
         Ok(coverage)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::open_writer_database;
+    use longhouse_search_core::visibility::SessionScopeFilter;
+
+    const MODEL: &str = "test-model";
+
+    fn put_session(conn: &Connection, sid: &str, revision: i64, vectors: &[[f32; 2]]) {
+        conn.execute(
+            "INSERT INTO sessions (session_id, generation_id, owner_id, desired_revision,
+                 indexed_through, object_count, object_set_hash, event_count, user_messages,
+                 assistant_messages, tool_calls, is_sidechain, provider, environment,
+                 started_at, published_at)
+             VALUES (?1, 'gen', '1', ?2, ?2, 1, 'h', 10, 1, 1, 0, 0, 'codex', 'dev',
+                 '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')
+             ON CONFLICT(session_id) DO UPDATE SET
+                 desired_revision = excluded.desired_revision,
+                 indexed_through = excluded.indexed_through",
+            rusqlite::params![sid, revision],
+        )
+        .unwrap();
+        conn.execute(
+            "DELETE FROM episode_embeddings WHERE session_id = ?1",
+            [sid],
+        )
+        .unwrap();
+        for (ordinal, v) in vectors.iter().enumerate() {
+            let blob: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+            conn.execute(
+                "INSERT INTO episode_embeddings (session_id, owner_id, generation_id, revision,
+                     episode_ordinal, event_index_start, event_index_end, start_order_time_us,
+                     model, dims, content_hash, embedding, updated_at)
+                 VALUES (?1, '1', 'gen', ?2, ?3, 0, 1, 100, ?4, 2, ?5, ?6, 'now')",
+                rusqlite::params![
+                    sid,
+                    revision,
+                    ordinal as i64,
+                    MODEL,
+                    format!("{sid}-{revision}-{ordinal}"),
+                    blob
+                ],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO embedding_publications (session_id, model, dims, generation_id,
+                 revision, expected_episode_count, completed_at)
+             VALUES (?1, ?2, 2, 'gen', ?3, ?4, 'now')
+             ON CONFLICT(session_id, model) DO UPDATE SET
+                 revision = excluded.revision,
+                 expected_episode_count = excluded.expected_episode_count",
+            rusqlite::params![sid, MODEL, revision, vectors.len() as i64],
+        )
+        .unwrap();
+    }
+
+    fn hits(index: &ResidentDenseIndex, query: [f32; 2]) -> Vec<(String, i64, i64, i32)> {
+        let filter = SessionScopeFilter {
+            owner_id: "1",
+            ..Default::default()
+        };
+        let mut out: Vec<_> = index
+            .search(&query, &filter, 10)
+            .expect("search")
+            .into_iter()
+            .map(|h| {
+                (
+                    h.session_id,
+                    h.episode_ordinal,
+                    h.revision,
+                    (h.score * 1000.0).round() as i32,
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// An in-place session update must leave the index exactly as a full rebuild would.
+    #[test]
+    fn session_update_in_place_matches_a_full_rebuild() {
+        let dir = std::env::temp_dir().join(format!("searchd-dense-{}", uuid::Uuid::new_v4()));
+        let conn = open_writer_database(&dir.join("search.db")).expect("open");
+        let a = "00000000-0000-4000-8000-00000000000a";
+        let b = "00000000-0000-4000-8000-00000000000b";
+        put_session(&conn, a, 1, &[[1.0, 0.0], [0.6, 0.8]]);
+        put_session(&conn, b, 1, &[[0.0, 1.0]]);
+
+        let live = ResidentDenseIndex::new(MODEL, 2);
+        live.refresh_from_db(&conn).expect("initial load");
+
+        // a grows and changes, b is replaced, a changes again: each in place.
+        put_session(&conn, a, 2, &[[0.8, 0.6], [0.0, 1.0], [1.0, 0.0]]);
+        live.refresh_session_from_db(&conn, a).expect("update a");
+        put_session(&conn, b, 2, &[[0.6, 0.8], [0.8, 0.6]]);
+        live.refresh_session_from_db(&conn, b).expect("update b");
+        put_session(&conn, a, 3, &[[0.0, 1.0]]);
+        let coverage = live
+            .refresh_session_from_db(&conn, a)
+            .expect("update a again");
+
+        let rebuilt = ResidentDenseIndex::new(MODEL, 2);
+        let rebuilt_coverage = rebuilt.refresh_from_db(&conn).expect("rebuild");
+        for q in [[1.0, 0.0], [0.0, 1.0], [0.6, 0.8]] {
+            assert_eq!(hits(&live, q), hits(&rebuilt, q), "query {q:?}");
+        }
+        assert_eq!(
+            serde_json::to_value(&coverage).unwrap(),
+            serde_json::to_value(&rebuilt_coverage).unwrap()
+        );
+        assert_eq!(live.inner.read().dead_episodes, 2 + 1 + 3);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

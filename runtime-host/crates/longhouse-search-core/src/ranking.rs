@@ -28,6 +28,10 @@ pub struct DenseSessionMeta {
     pub tombstoned: bool,
 }
 
+/// `session_idx` of an episode an in-place update replaced. Search skips it and
+/// `DenseSnapshot::compact_dead_episodes` drops it.
+pub const DEAD_EPISODE_SESSION_IDX: u32 = u32::MAX;
+
 #[derive(Debug, Clone)]
 pub struct DenseEpisodeRow {
     pub session_idx: u32,
@@ -76,6 +80,25 @@ impl DenseSnapshot {
 
     /// Filter sessions first, score matching episode vectors via dot product,
     /// dedupe by `(session_idx, content_hash)` / best-per-session, and return top `limit`.
+    /// Drop episodes marked `DEAD_EPISODE_SESSION_IDX`, keeping order, in place.
+    pub fn compact_dead_episodes(&mut self) {
+        let dims = self.dims;
+        let mut write = 0usize;
+        for read in 0..self.episodes.len() {
+            if self.episodes[read].session_idx == DEAD_EPISODE_SESSION_IDX {
+                continue;
+            }
+            if write != read {
+                self.episodes.swap(write, read);
+                self.vectors
+                    .copy_within(read * dims..(read + 1) * dims, write * dims);
+            }
+            write += 1;
+        }
+        self.episodes.truncate(write);
+        self.vectors.truncate(write * dims);
+    }
+
     pub fn search(
         &self,
         query: &[f32],
@@ -108,7 +131,9 @@ impl DenseSnapshot {
         let dims = self.dims;
         let mut scored: Vec<(f32, usize)> = Vec::new();
         for (ep_idx, ep) in self.episodes.iter().enumerate() {
-            if !session_allowed[ep.session_idx as usize] {
+            if ep.session_idx == DEAD_EPISODE_SESSION_IDX
+                || !session_allowed[ep.session_idx as usize]
+            {
                 continue;
             }
             let base = ep_idx * dims;
@@ -350,6 +375,68 @@ mod tests {
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].session_id, "s0");
         assert!(hits[0].score > hits[1].score);
+    }
+
+    fn meta(id: &str) -> DenseSessionMeta {
+        DenseSessionMeta {
+            session_id: id.into(),
+            generation_id: "g".into(),
+            revision: 1,
+            owner_id: "1".into(),
+            device_id: None,
+            project: None,
+            provider: "codex".into(),
+            environment: "dev".into(),
+            started_at: "2026-12-11T00:00:00Z".into(),
+            hidden_from_default_timeline: false,
+            test_scope_visible: false,
+            user_hidden_from_timeline: false,
+            tombstoned: false,
+        }
+    }
+
+    fn episode(session_idx: u32, ordinal: i64) -> DenseEpisodeRow {
+        DenseEpisodeRow {
+            session_idx,
+            episode_ordinal: ordinal,
+            start_order_time_us: 100,
+            event_index_start: 0,
+            event_index_end: 1,
+            content_hash: format!("h{session_idx}-{ordinal}"),
+        }
+    }
+
+    #[test]
+    fn dead_episodes_are_skipped_and_compaction_keeps_order_and_vectors() {
+        let mut snap = DenseSnapshot {
+            dims: 2,
+            vectors: vec![1.0, 0.0, 0.6, 0.8, 0.0, 1.0, 0.8, 0.6],
+            sessions: vec![meta("s0"), meta("s1")],
+            episodes: vec![episode(0, 0), episode(1, 0), episode(1, 1), episode(0, 1)],
+        };
+        // s1's episodes were replaced: mark them dead as an in-place update does.
+        snap.episodes[1].session_idx = DEAD_EPISODE_SESSION_IDX;
+        snap.episodes[2].session_idx = DEAD_EPISODE_SESSION_IDX;
+        let filter = SessionScopeFilter {
+            owner_id: "1",
+            ..Default::default()
+        };
+        let hits = snap.search(&[0.0, 1.0], &filter, 10);
+        assert_eq!(hits.len(), 1, "only s0 is live");
+        assert_eq!(hits[0].session_id, "s0");
+        assert_eq!(hits[0].episode_ordinal, 1, "s0's best live episode");
+
+        snap.compact_dead_episodes();
+        assert_eq!(snap.episodes.len(), 2);
+        assert_eq!(
+            snap.episodes
+                .iter()
+                .map(|e| (e.session_idx, e.episode_ordinal))
+                .collect::<Vec<_>>(),
+            vec![(0, 0), (0, 1)]
+        );
+        assert_eq!(snap.vectors, vec![1.0, 0.0, 0.8, 0.6]);
+        assert_eq!(snap.search(&[0.0, 1.0], &filter, 10)[0].episode_ordinal, 1);
     }
 
     #[test]
