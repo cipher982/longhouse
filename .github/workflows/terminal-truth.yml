@@ -28,7 +28,8 @@ on:
       - "engine/**"
       - "config/**"
       - "schemas/**"
-      # --- the Runtime Host: ingest, live preview, stream, and the harness, scripted model and ledger under zerg/qa
+      # --- the Runtime Host (runtime-host/), and the harness, scripted model and ledger under zerg/qa
+      - "runtime-host/**"
       - "server/zerg/**"
       - "server/pyproject.toml"
       - "server/uv.lock"
