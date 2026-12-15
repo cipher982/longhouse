@@ -17,7 +17,7 @@ make stop
   database. Ctrl+C stops it. It starts no local API; the demo backend on `:47300`
   is `make dev-demo`.
 - Do not assume a dev stack is already running.
-- `make stop` runs `pkill -f` on every `uvicorn zerg.main:app` and `vite` on the
+- `make stop` runs `pkill -f` on every `longhouse-server serve` and `vite` on the
   machine, not only yours. Do not use it while another session's stack may be up;
   stop your own PIDs.
 - For rendering a page to a PNG without a running stack, use `zerg-ui`.

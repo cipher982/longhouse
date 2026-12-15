@@ -20,7 +20,7 @@ live outside this repository. See EDITIONS.md.
 Third-party components are distributed under their own licenses. Dependency
 licenses are declared in the respective manifests:
 
-  - Python (Runtime Host / CLI): server/pyproject.toml and its lockfile
+  - Python development/test tooling: server/pyproject.toml and its lockfile
   - Rust (Machine Agent): engine/Cargo.toml and Cargo.lock
   - JavaScript/TypeScript (web UI, runner): the package.json files and bun.lock
 

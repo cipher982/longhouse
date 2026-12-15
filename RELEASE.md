@@ -8,7 +8,7 @@
 | Existing user tenants | An operator runs Promote User Tenants after qualification. | Check the tenant’s `/api/health` response. |
 | New signups | Advance Signup Default checks eligible images every six hours. | Check the workflow summary. |
 | Development machines | With `make dogfood-autorefresh` enabled, the timer reads the served commit and rebuilds when local inputs changed. An agent-only change waits for a later hosted deployment or an explicit refresh. | Run `make dogfood-autorefresh STATUS=1` on the machine. The last handled commit can be newer than the last install. |
-| PyPI, CLI binaries, runtime daemons and macOS app | Cut Release checks for package changes nightly. Stable Machine Agents follow promotion after compatibility and upgrade checks. | Check the release tag and the machine’s `longhouse build-identity`. |
+| CLI binaries, runtime daemons and macOS app | Cut Release checks for package changes nightly. Stable Machine Agents follow promotion after compatibility and upgrade checks. | Check the release tag and the machine’s `longhouse build-identity`. |
 | iOS | `make phone-deploy` installs a revision on a connected phone. `make testflight` starts a separate distribution build. | Run `make testflight-status` for distribution status. |
 | Public site | `make public-site` publishes the static pages separately. | Check the published pages. |
 
@@ -27,7 +27,7 @@ require the separate action in the table above.
 
 | Tag | Workflow | Ships |
 |---|---|---|
-| `vX.Y.Z` | `cut-release.yml`, which dispatches `release-wheel.yml`, `local-runtime-release.yml`, then (after the GitHub release is published) `publish.yml`, and Launch Gate's install check | PyPI wheel, `longhouse` and `longhouse-engine` binaries, signed macOS DMG |
+| `vX.Y.Z` | `cut-release.yml`, which dispatches `local-runtime-release.yml` and Launch Gate's install check | `longhouse` and `longhouse-engine` binaries, runtime daemons, signed macOS DMG |
 
 `vX.Y.Z` is what ships to users. The tag is the release version: main's
 manifests are not bumped before a release.
@@ -65,32 +65,28 @@ What the run does (steps and reasons in `scripts/ops/cut_release.py`):
    rerun at most twice, and a skipped Release behind a superseded CI waits for
    its cover).
 3. **Tag and release.** Pushes the tag, creates the GitHub release as a
-   draft, and dispatches `release-wheel.yml` (the `longhouse` wheel) and
-   `local-runtime-release.yml` (engine and CLI binaries, signed and notarized
-   DMG, built, signed and notarized on a GitHub-hosted arm64 Mac) on the tag. Both attach their assets to
+   draft, and dispatches `local-runtime-release.yml` (engine and CLI binaries,
+   runtime daemons and archive, signed and notarized DMG, built, signed and
+   notarized on a GitHub-hosted arm64 Mac) on the tag. It attaches its assets to
    the draft. The last job, `sign-checksums`, checks every binary against
    `local-runtime-checksums.txt` and signs it with the release key
-   (`local-runtime-checksums.txt.sig`). It waits for both.
+   (`local-runtime-checksums.txt.sig`).
 4. **Verify and publish.** Every expected asset is on the release, the
    checksums signature verifies against `config/release-signing-public-key.pem`
    and both notarization fields read `notarized`; only then is the draft
-   published, and only after that does `publish.yml` upload the release's own
-   wheel to PyPI (it refuses a draft). Uploading earlier left v0.1.96 on PyPI
-   with no published GitHub release; in this order a failure leaves GitHub
-   ahead of PyPI, and a rerun of the PyPI step completes it. Releases are immutable once published (repository setting), so
+   published. Releases are immutable once published (repository setting), so
    no asset or tag changes after this. Then Launch Gate and
    `verify-release-install.yml` install the published release (and upgrade to
    it from the previous one) on Linux and a hosted Mac; then launch readiness of the
-   published release (PyPI package and runtime artifacts carry this version and
-   commit).
+   published release (runtime artifacts carry this version and commit).
 5. **Record the version.** Pushes "Record released version X.Y.Z" to main,
    replaying it when another push wins the race, so development builds, the
    hosted runtime and the iOS app report the released version.
 
-**Release signature.** The installer, the engine's self-update and the wheel's
-runtime-artifact fetcher trust a release's checksums only with a valid ECDSA
-P-256 signature from the release key, whose public half each of them pins
-(canonical copy `config/release-signing-public-key.pem`). The key signs the
+**Release signature.** The installer and the engine's self-update trust a
+release's checksums only with a valid ECDSA P-256 signature from the release
+key, whose public half each of them pins (canonical copy
+`config/release-signing-public-key.pem`). The key signs the
 line `longhouse release vX.Y.Z` and then the checksums, so a signature is valid
 for its own tag only: one release's manifest and signature attached to another
 tag are refused. `sign-checksums` signs only after every binary in the manifest
@@ -98,7 +94,7 @@ carries that tag's build-provenance attestation from `local-runtime-release.yml`
 the `RELEASE_SIGNING_KEY` secret of the `release-signing` environment (`v*` tags
 only), read only by `sign-checksums` on a GitHub-hosted runner; its backup is
 Infisical `ops-infra/prod` `LONGHOUSE_RELEASE_SIGNING_KEY`. To rotate it, change
-all four pinned copies (`scripts/tests/release-signing-key.test.py`) and the
+both pinned copies (`scripts/tests/release-signing-key.test.py`) and the
 secret together; releases signed by the old key stop installing.
 
 One release runs at a time (a concurrency group, never cancelled). Rerunning a
@@ -180,7 +176,6 @@ commit is still the head of main. Hosted deployments use a pinned digest.
 
 ## Rollback
 
-- **PyPI:** wheels are immutable. Publish a new `vX.Y.Z+1` with the previous commit's content.
 - **Desktop app:** replace the DMG on the old release, or cut a new release at the previous commit.
 - **Hosted runtime (canary and dogfood)**. The control plane rolls back a failed
   readiness check. Later CI or QA failures can leave a fast deployment live.

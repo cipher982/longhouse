@@ -17,15 +17,22 @@ def main() -> int:
     pyproject = (ROOT / "server/pyproject.toml").read_text(encoding="utf-8")
     problems: list[str] = []
     upgrade = (ROOT / "scripts/ci/machine_upgrade_test.py").read_text(encoding="utf-8")
-    wheel = (ROOT / "scripts/qa/wheel-fresh-install-smoke.sh").read_text(encoding="utf-8")
     if "zerg.main:app" in upgrade or ".local/bin/longhouse-server" not in upgrade:
         problems.append("machine upgrade test must use the installed Runtime Host")
     if "/api/auth/password" not in upgrade or "LONGHOUSE_PASSWORD" not in upgrade:
         problems.append("machine upgrade test must authenticate to the self-hosted Runtime Host")
     if 'id="react-root"' not in verify or 'id="react-root"' not in (ROOT / "web/index.html").read_text():
         problems.append("release install must check the actual frontend root")
-    if "uv tool install" in wheel or "onboard --topology" in wheel:
-        problems.append("wheel smoke still depends on the deleted Python CLI")
+    for obsolete in (
+        ".github/workflows/release-wheel.yml",
+        ".github/workflows/publish.yml",
+        "scripts/qa/check-wheel.py",
+        "scripts/qa/test-wheel-package.sh",
+        "scripts/qa/wheel-fresh-install-smoke.sh",
+        "server/hatch_build.py",
+    ):
+        if (ROOT / obsolete).exists():
+            problems.append(f"obsolete wheel/PyPI artifact returned: {obsolete}")
     if "serve --demo" not in verify or "assert sessions" not in verify:
         problems.append("release install must start the native demo and check for sessions")
 
@@ -47,8 +54,10 @@ def main() -> int:
         problems.append("Quick Start still tells visitors to install the Python wheel")
     if "longhouse-server serve --demo" not in quickstart:
         problems.append("Quick Start does not show the installed Runtime Host demo")
-    if "longhouse-server =" in pyproject:
-        problems.append("server/pyproject.toml still publishes the deleted Python CLI entrypoint")
+    if "longhouse-server =" in pyproject or "[project.scripts]" in pyproject:
+        problems.append("server/pyproject.toml still publishes an installable Python entrypoint")
+    if "uv tool install" in (ROOT / "server/README.md").read_text(encoding="utf-8"):
+        problems.append("server/README.md still tells readers to install the Python wheel")
 
     if problems:
         print("Release install contract drifted:")

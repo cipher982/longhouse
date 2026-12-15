@@ -23,7 +23,7 @@ release uses the canary. Read the served commit to see which changes arrived.
 | Canary | the one canary tenant (newest active `release-canary-*` on the canary control plane; `canary_tenant.py resolve`) | every push that changes a runtime input, beside dogfood |
 | QA (not a ring) | the same canary tenant, after the canary job of the same release | Release runs Hosted Live QA there when the range touches a dogfood-sensitive path. The nightly QA gets its own disposable `rh-*` tenant instead |
 | User tenants | every tenant except dogfood and demo | only the manual Promote User Tenants workflow (below); Release never moves them. The image new signups start on is separate: `advance-signup-default.yml` moves it every six hours to the newest soaked, canary-green commit, and the control plane refuses signups if it goes stale |
-| Packages | PyPI, binaries, notarized DMG | Cut Release, nightly, when something that ships changed. Nobody waits on it |
+| Packages | binaries, runtime daemons, notarized DMG | Cut Release, nightly, when something that ships changed. Nobody waits on it |
 
 On a push to main, Release compares the entire range since the served commit.
 Read the summary for the files that triggered the build. Its gates are in `scripts/ops/release_plan.py`. A **schema range**
@@ -209,10 +209,10 @@ full SHA and the commits it sweeps in.
 ## CLI release
 
 A CLI release is automatic and nightly: when main's range since the last tag
-changed the engine, CLI, server wheel, web bundle, desktop app or installer, the
+changed the engine, CLI, runtime daemons, web bundle, desktop app or installer, the
 scheduled Cut Release cuts the next patch. Nobody waits on it; David's machines
 already follow dogfood. Do not cut one by hand for that. `make release` dispatches `.github/workflows/cut-release.yml` and returns; the
-whole release (gates, tag, PyPI, binaries, notarized DMG, verification, the
+whole release (gates, tag, binaries, notarized DMG, verification, the
 "Record released version" commit on main) runs in GitHub Actions. Default
 version: next patch after the newest tag; default commit: main's head. Pass
 `VERSION=`, `SHA=`, `DRY_RUN=1`, or `WATCH=1` to follow it (once a minute, never
@@ -255,8 +255,7 @@ engine, Desktop App, installer or hooks, run `make dogfood-refresh` (`make help`
 lists `SHA`, `HERE`, `FORCE`). It runs detached and kept awake, so a
 dropped SSH session only stops the log you follow. Then confirm the machine still ships
 (`longhouse-server sessions list --limit 1` shows fresh activity). Skip it for
-web-only, docs-only, test-only and hosted-runtime-only changes. Python-CLI-only
-edits under `server/zerg/cli/` can use `cd server && uv tool install -e .` instead.
+web-only, docs-only, test-only and hosted-runtime-only changes.
 
 ## Report
 

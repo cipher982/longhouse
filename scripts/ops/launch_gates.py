@@ -454,7 +454,7 @@ def gate_selfhost_stranger(ctx: Context) -> Result:
 
 
 def gate_build_alignment(ctx: Context) -> Result:
-    """`make launch-readiness SHA=<release commit>`: workflows, canary, release, PyPI and runtime artifacts agree."""
+    """`make launch-readiness SHA=<release commit>`: workflows, canary, release and runtime artifacts agree."""
     result = Result(
         "build-alignment",
         f"Build alignment for {ctx.current}",

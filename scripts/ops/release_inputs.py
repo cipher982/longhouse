@@ -1,8 +1,8 @@
-"""Inputs common to the hosted image and the installable release."""
+"""Inputs common to the hosted image and the native release."""
 
 
 def web_input(path: str) -> bool:
-    """The web dist goes into both the image and the wheel. Keep public files regardless of suffix."""
+    """The web dist goes into the image and the native runtime archive. Keep public files regardless of suffix."""
     if path.startswith("web/src/"):
         # web/tsconfig.json excludes these from the production build.
         return not path.endswith((".test.ts", ".test.tsx"))

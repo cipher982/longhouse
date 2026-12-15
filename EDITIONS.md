@@ -4,8 +4,8 @@ Longhouse is open-core.
 
 ## This repository (Apache-2.0)
 
-- Python CLI and package layer
-- Runtime Host (`longhouse-server serve`): FastAPI API, bundled web UI, SQLite state
+- Runtime Host (`longhouse-server serve`): pure-Rust API, bundled web UI, SQLite state
+- Python QA, contract, and test tooling (not part of the shipped distribution)
 - Rust Machine Agent (`longhouse-engine`)
 - macOS local status and setup app
 - iOS read and steer client

@@ -73,7 +73,6 @@ jobs:
       runtime_host: ${{ steps.filter.outputs.runtime_host }}
       schemas: ${{ steps.filter.outputs.schemas }}
       ci_plumbing: ${{ steps.filter.outputs.ci_plumbing }}
-      packaging: ${{ steps.filter.outputs.packaging }}
       ios: ${{ steps.filter.outputs.ios }}
       e2e: ${{ steps.filter.outputs.e2e }}
       models: ${{ steps.filter.outputs.models }}

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Steps of the Cut Release workflow (.github/workflows/cut-release.yml), and `make release`.
 
-A CLI release (PyPI wheel, `longhouse` and `longhouse-engine` binaries, the notarized DMG) runs in
+A CLI release (`longhouse` and `longhouse-engine` binaries, runtime daemons, and the notarized DMG) runs in
 GitHub Actions from start to finish; nobody keeps a laptop open for it. RELEASE.md has the overview.
 
   cut_release.py plan [--version vX.Y.Z] [--sha SHA] [--nightly]
@@ -10,7 +10,6 @@ GitHub Actions from start to finish; nobody keeps a laptop open for it. RELEASE.
   cut_release.py publish --version vX.Y.Z --sha SHA [--prev-tag vA.B.C] [--rerun-failed]
   cut_release.py verify --version vX.Y.Z
   cut_release.py finalize --version vX.Y.Z
-  cut_release.py pypi --version vX.Y.Z [--rerun-failed]
   cut_release.py release-check --version vX.Y.Z [--rerun-failed] [--resume-only]
   cut_release.py upgrade-check --version vX.Y.Z [--rerun-failed]
   cut_release.py record-version --version vX.Y.Z [--dry-run]
@@ -18,8 +17,7 @@ GitHub Actions from start to finish; nobody keeps a laptop open for it. RELEASE.
 
 A release is created as a draft prerelease. The publish runs attach every asset to the draft, the release's
 signing job (local-runtime-release.yml, sign-checksums) signs the checksum manifest, `verify` checks the assets,
-the signature and notarization, and only then does `finalize` publish it, and only then does `pypi` upload the
-wheel to PyPI. Releases are immutable once published
+the signature and notarization, and only then does `finalize` publish it. Releases are immutable once published
 (repository setting), so nothing attaches or replaces an asset afterwards; the install and upgrade checks run
 against the published release. The installer and stable Machine Agents keep the previous release until
 promote_machine_release.py (Promote Machine Release) makes it the latest after a soak and a compatibility check.
@@ -61,10 +59,11 @@ RECORD_SUBJECT = "Record released version "
 BOT = "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
 # The commit that taught release builds to take their version from the tag; older commits cannot be released here.
 STAMP_SCRIPT = "scripts/build/stamp_release_version.py"
-# What ships in a CLI release (the wheel, its bundled web UI and configs, the engine pair, the desktop app, the
-# installer). Only the automatic trigger reads this: a release by hand is always allowed.
+# What ships in a CLI release (the engine pair, runtime daemons and archive, the desktop app, the installer and its
+# bundled web UI and configs). Python tooling under server/ is QA/dev only and does not ship. Only the automatic
+# trigger reads this: a release by hand is always allowed.
 RELEASE_INPUTS = (
-    "engine/", "server/zerg/", "server/pyproject.toml", "server/hatch_build.py", "server/uv.lock",
+    "engine/",
     ".cargo/config.toml", "runtime-host/.cargo/config.toml", "runtime-host/Cargo.toml", "runtime-host/Cargo.lock",
     "runtime-host/crates/",
     "desktop/", "config/models.json", "config/model-capabilities.json", "config/tool-tiers.json",
@@ -72,16 +71,11 @@ RELEASE_INPUTS = (
     "config/release-signing-public-key.pem", "schemas/transcript_shapes/", "scripts/qa/transcript_census.py", "scripts/install.sh",
 )
 # The native server now ships in each runtime archive.
-NOT_RELEASE_INPUTS = ("engine/tests/", "engine/README.md", "server/zerg/qa/")
+NOT_RELEASE_INPUTS = ("engine/tests/", "engine/README.md")
 # (workflow, timeout, dispatch inputs) for the runs that build a tag's assets onto the draft release.
 PUBLISH_WORKFLOWS = (
-    ("release-wheel.yml", 90 * 60, ("tag_name={v}",)),
     ("local-runtime-release.yml", 8 * 3600, ("tag_name={v}",)),
 )
-# The PyPI upload, run only after the GitHub release is verified and published. It ran with the builds until
-# 2026-12-08, so a failed verify left PyPI ahead of GitHub: v0.1.96 reached PyPI while its release stayed a draft.
-# In this order a failure leaves GitHub ahead of PyPI, which a rerun of this one step completes.
-PYPI_UPLOAD = ("publish.yml", 30 * 60, ("tag_name={v}",))
 # Installs the published release on Linux and macOS. It runs only after
 # the artifacts exist: started by the `release` event it gave up waiting while notarization ran (v0.1.87).
 # Its other lanes already ran for the candidate commit before the tag.
@@ -93,10 +87,8 @@ INSTALL_CHECK = ("verify-release-install.yml", 90 * 60, ("tag_name={v}",))
 # runners (verify-machine-upgrade.yml). Its receipts are what Promote Machine Release requires.
 UPGRADE_CHECK = ("verify-machine-upgrade.yml", 90 * 60, ("to_tag={v}",))
 REQUIRED_ASSETS = (
-    "longhouse-{v}-py3-none-any.whl",
     "longhouse-engine-darwin-arm64",
     "longhouse-engine-linux-x64",
-    # The wheel fetches these two at its first `longhouse-server serve`.
     "longhouse-catalogd-darwin-arm64",
     "longhouse-catalogd-linux-x64",
     "longhouse-searchd-darwin-arm64",
@@ -468,14 +460,6 @@ def publish(version: str, sha: str, prev_tag: str, *, rerun_failed: bool) -> Non
         wait_for_run(workflow, version, timeout, fields, rerun_failed=rerun_failed)
 
 
-def pypi(version: str, *, rerun_failed: bool) -> None:
-    published = json.loads(gh_retry("release", "view", version, "-R", REPO, "--json", "isDraft"))
-    if published.get("isDraft"):
-        raise Refused(f"release {version} is still a draft; PyPI waits until GitHub has published it")
-    workflow, timeout, fields = PYPI_UPLOAD
-    wait_for_run(workflow, version, timeout, fields, rerun_failed=rerun_failed)
-
-
 def release_check(version: str, *, rerun_failed: bool, resume_only: bool = False) -> None:
     # A tag's install run can be the newest Launch Gate at this SHA. Recover it before
     # readiness sees a failed attempt. A tag alone does not mean any assets are public.
@@ -711,9 +695,6 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--sha", required=True)
     p.add_argument("--prev-tag", default="")
     p.add_argument("--rerun-failed", action="store_true")
-    p = sub.add_parser("pypi")
-    p.add_argument("--version", required=True)
-    p.add_argument("--rerun-failed", action="store_true")
     p = sub.add_parser("release-check")
     p.add_argument("--resume-only", action="store_true")
     p.add_argument("--version", required=True)
@@ -746,8 +727,6 @@ def main(argv: list[str] | None = None) -> int:
             candidate_ci(args.sha, args.ref)
         elif args.command == "publish":
             publish(args.version, args.sha, args.prev_tag, rerun_failed=args.rerun_failed)
-        elif args.command == "pypi":
-            pypi(args.version, rerun_failed=args.rerun_failed)
         elif args.command == "release-check":
             release_check(args.version, rerun_failed=args.rerun_failed, resume_only=args.resume_only)
         elif args.command == "upgrade-check":

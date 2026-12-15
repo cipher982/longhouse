@@ -105,7 +105,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--skip-release", action="store_true")
     parser.add_argument("--release-tag", help="Check this release instead of the latest (a prerelease is not the latest).")
-    parser.add_argument("--skip-public-package", action="store_true")
     parser.add_argument("--skip-runtime-artifacts", action="store_true")
     parser.add_argument("--wait", action="store_true", help="Poll until every check passes or timeout elapses.")
     parser.add_argument("--timeout", type=int, default=3600, help="Wait timeout in seconds. Default: 3600.")
@@ -407,25 +406,6 @@ def check_latest_release(repo: str, sha: str, tag: str | None = None) -> tuple[C
     return Check("release:latest", "succeeded" if ok else "pending", f"{tag} commit={commit}"), tag
 
 
-def check_public_package(tag: str, sha: str) -> Check:
-    """The PyPI package is an archive/metadata companion now; verify the version exists."""
-    del sha
-    version = tag.removeprefix("v")
-    url = f"https://pypi.org/pypi/longhouse/{version}/json"
-    try:
-        with urllib.request.urlopen(url, timeout=30) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except Exception as exc:  # noqa: BLE001 - report the network/API reason as pending
-        return Check("package:pypi", "pending", f"{url}: {exc}")
-    actual_version = str((payload.get("info") or {}).get("version") or "")
-    ok = actual_version == version
-    return Check(
-        "package:pypi",
-        "succeeded" if ok else "pending",
-        f"version={actual_version}",
-    )
-
-
 def runtime_artifact_components() -> tuple[str, ...]:
     components = ["engine", "runtime-host"]
     if platform.system() == "Darwin":
@@ -569,14 +549,6 @@ def run_checks(
     if not args.skip_release:
         release_check, release_tag = check_latest_release(args.repo, sha, named_tag)
         checks.append(release_check)
-    if not args.skip_public_package and release_tag:
-        checks.append(
-            _cached_immutable_check(
-                cache,
-                ("package:pypi", release_tag, sha),
-                lambda: check_public_package(release_tag, sha),
-            )
-        )
     if not args.skip_runtime_artifacts and release_tag:
         for component in runtime_artifact_components():
             checks.append(

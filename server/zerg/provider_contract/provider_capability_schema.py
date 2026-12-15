@@ -1,7 +1,7 @@
 """What schemas/managed_providers.yml declares: the capability -> assertion mapping.
 
 Read from the repository checkout by the provider qualification tooling and its
-tests. The Runtime Host image and the wheel do not ship the schema or read it.
+tests. The Runtime Host image does not ship the schema or read it.
 """
 
 from __future__ import annotations

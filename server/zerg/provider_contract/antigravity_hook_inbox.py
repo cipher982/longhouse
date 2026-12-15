@@ -39,12 +39,9 @@ def _read_antigravity_hook_script() -> str | None:
     """
 
     package_root = Path(__file__).resolve().parents[1]
-    for candidate in (
-        package_root.parents[1] / "config" / _ANTIGRAVITY_HOOK_SCRIPT_NAME,  # repo / CI checkout
-        package_root / "_config" / _ANTIGRAVITY_HOOK_SCRIPT_NAME,  # pip wheel
-    ):
-        if candidate.is_file():
-            return candidate.read_text(encoding="utf-8")
+    candidate = package_root.parents[1] / "config" / _ANTIGRAVITY_HOOK_SCRIPT_NAME
+    if candidate.is_file():
+        return candidate.read_text(encoding="utf-8")
     return None
 
 

@@ -12,18 +12,15 @@ strings, and requires a route on the served api_app (mounted at /api) with the
 same segments, where a `${...}` segment matches any path parameter. Paths only,
 not methods. Routes hidden from OpenAPI (include_in_schema=False) count.
 
-Run from server/: uv run --no-sync python ../scripts/ci/check-web-api-routes.py
+Reads the frozen route inventory in schemas/routes.json; the Python API app
+and its FastAPI runtime are gone.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import logging
-import os
 import re
-import secrets
-import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -98,26 +95,6 @@ def frozen_routes(routes_file: Path = FROZEN_ROUTES_FILE) -> list[str]:
     return [entry["path"] for entry in payload.get("api_routes", []) if isinstance(entry, dict) and entry.get("path")]
 
 
-def served_routes() -> list[str]:
-    os.environ.setdefault("TESTING", "1")
-    os.environ.setdefault("AUTH_DISABLED", "1")
-    os.environ.setdefault("DATABASE_URL", "sqlite://")
-    os.environ.setdefault("JWT_SECRET", secrets.token_urlsafe(24))
-    os.environ.setdefault("INTERNAL_API_SECRET", secrets.token_urlsafe(24))
-    from cryptography.fernet import Fernet
-
-    os.environ.setdefault("FERNET_SECRET", Fernet.generate_key().decode())
-    sys.path.insert(0, str(REPO_ROOT / "server"))
-    logging.disable(logging.INFO)  # app import logs its CORS/config choices
-    from fastapi import routing
-
-    from zerg.main import api_app
-
-    # include_router() adds lazy router nodes; iter_route_contexts flattens them
-    # the way get_openapi does, hidden routes included.
-    return ["/api" + (context.path or getattr(context.route, "path", "")) for context in routing.iter_route_contexts(api_app.routes)]
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Verify every web API path exists in the served route table.")
     parser.add_argument(
@@ -125,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
         "--from-frozen",
         dest="frozen",
         action="store_true",
-        help="Read the frozen route inventory (schemas/routes.json) instead of importing FastAPI.",
+        help="Read the frozen route inventory (schemas/routes.json); retained for existing callers.",
     )
     parser.add_argument(
         "--routes-file",
@@ -136,17 +113,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     sources = {f.name: f.read_text() for f in sorted(API_DIR.glob("*.ts")) if f.name not in SKIP_FILES}
-    source_label = "live"
-    if args.frozen:
-        routes = frozen_routes(args.routes_file)
-        source_label = f"frozen ({args.routes_file.relative_to(REPO_ROOT) if args.routes_file.is_relative_to(REPO_ROOT) else args.routes_file})"
-    elif not (REPO_ROOT / "server" / "zerg" / "main.py").is_file():
-        if not args.routes_file.is_file():
-            raise FileNotFoundError(f"Neither server/zerg/main.py nor {args.routes_file} exists")
-        routes = frozen_routes(args.routes_file)
-        source_label = f"frozen fallback ({args.routes_file.relative_to(REPO_ROOT) if args.routes_file.is_relative_to(REPO_ROOT) else args.routes_file})"
-    else:
-        routes = served_routes()
+    routes = frozen_routes(args.routes_file)
+    source_label = f"frozen ({args.routes_file.relative_to(REPO_ROOT) if args.routes_file.is_relative_to(REPO_ROOT) else args.routes_file})"
 
     missing = missing_paths(sources, routes)
     checked = sum(len(set(web_paths(s))) for s in sources.values())

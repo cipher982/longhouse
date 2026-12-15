@@ -374,7 +374,7 @@ CLI_THREAD_ID=""
 LONGHOUSE_BIN="${LONGHOUSE_BIN:-$(command -v longhouse 2>/dev/null || echo "")}"
 if [ -z "$LONGHOUSE_BIN" ]; then
     fail "longhouse CLI not found"
-    dim "  Install: cd server && uv tool install -e ."
+    dim "  Install: make build-runtime-host (or the signed release installer)"
 else
     CLI_OUTPUT=$("$LONGHOUSE_BIN" codex \
         --no-attach \

@@ -50,8 +50,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUTPUT = REPO_ROOT / ".build" / "build-identity.json"
 PYPROJECT_PATH = REPO_ROOT / "server" / "pyproject.toml"
 # Python loads identity as a package resource. The generator stages it
-# directly into the source tree so editable installs, source runs, and
-# wheels all read the same file with no env-var fallback.
+# directly into the source tree so editable installs and source runs read
+# the same file with no env-var fallback.
 PYTHON_PACKAGE_OUTPUT = REPO_ROOT / "server" / "zerg" / "build_identity.json"
 
 VERSION_RE = re.compile(r'^version\s*=\s*"([^"]+)"', re.MULTILINE)
@@ -312,7 +312,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args.skip_python_package:
             # Stage the same bytes into the Python package tree so
             # `importlib.resources.files("zerg") / "build_identity.json"` always
-            # resolves, regardless of install mode (editable, wheel, docker).
+            # resolves, regardless of install mode (editable, source, docker).
             write_identity(identity, PYTHON_PACKAGE_OUTPUT)
     if args.print:
         print(json.dumps(identity, indent=2))

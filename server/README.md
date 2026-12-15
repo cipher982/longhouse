@@ -1,14 +1,10 @@
-# Longhouse Backend
+# Longhouse Python Tooling
 
-FastAPI backend and CLI package for Longhouse.
+This directory holds Longhouse's Python QA harness, provider contract checks,
+and backend test suite. There is no Python Runtime Host or installable Python
+package: Longhouse ships as the signed native Runtime Host, CLI, engine, and
+desktop app through GitHub Releases and `scripts/install.sh`.
 
-## Install
-
-```bash
-uv tool install --python 3.12 longhouse
-longhouse-server serve
-```
-
-`longhouse-server serve` runs the Runtime Host; the native `longhouse` binary has no `serve`.
-
-Full docs and the recommended hosted/self-host flows live in the main repository README: https://github.com/cipher982/longhouse
+Run the tests from the repository root with `make test` (or a focused file with
+`make test-backend-single TEST=tests_lite/<file>.py`). Full documentation lives
+in the main repository README: https://github.com/cipher982/longhouse

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Every pinned copy of the release signing public key is the canonical one.
 
-The installer, the engine's self-update and the wheel's runtime-artifact fetcher each pin the public key that
-signs local-runtime-checksums.txt, inline, because each ships on its own (install.sh is served alone, the engine
-and the wheel are separate builds). config/release-signing-public-key.pem is the canonical copy. Rotating the key
-means changing all four and signing new releases with the new private key.
+The installer and the engine's self-update each pin the public key that signs local-runtime-checksums.txt
+inline, because each ships on its own (install.sh is served alone, and the engine binary is a separate build).
+config/release-signing-public-key.pem is the canonical copy. Rotating the key means changing both pinned copies
+and signing new releases with the new private key.
 """
 
 from __future__ import annotations

@@ -364,13 +364,12 @@ def test_wait_mode_suppresses_unchanged_pending_output(monkeypatch, capsys):
 def test_run_checks_memoizes_successful_immutable_release_checks(monkeypatch):
     mod = _load_module()
     sha = "3b40315871558fe77984c90423851d0194337923"
-    calls = {"package": 0, "artifact": 0}
+    calls = {"artifact": 0}
     args = SimpleNamespace(
         repo="cipher982/longhouse",
         skip_workflows=True,
         skip_live=True,
         skip_release=False,
-        skip_public_package=False,
         skip_runtime_artifacts=False,
     )
 
@@ -384,10 +383,6 @@ def test_run_checks_memoizes_successful_immutable_release_checks(monkeypatch):
     )
     monkeypatch.setattr(mod, "runtime_artifact_components", lambda: ("engine",))
 
-    def package(tag, target):
-        calls["package"] += 1
-        return mod.Check("package:pypi", "succeeded", f"version=0.1.30 commit={target}")
-
     def artifact(root, tag, target, component):
         calls["artifact"] += 1
         return mod.Check(
@@ -396,7 +391,6 @@ def test_run_checks_memoizes_successful_immutable_release_checks(monkeypatch):
             f"version=0.1.30 commit={target}",
         )
 
-    monkeypatch.setattr(mod, "check_public_package", package)
     monkeypatch.setattr(mod, "check_runtime_artifact", artifact)
     cache = {}
 
@@ -404,7 +398,7 @@ def test_run_checks_memoizes_successful_immutable_release_checks(monkeypatch):
     second = mod.run_checks(args, sha, (), immutable_success_cache=cache)
 
     assert first == second
-    assert calls == {"package": 1, "artifact": 1}
+    assert calls == {"artifact": 1}
 
 
 def test_check_states_cover_machine_readable_contract():
@@ -418,47 +412,6 @@ def test_check_states_cover_machine_readable_contract():
     ]
 
     assert [check.state for check in checks] == ["missing", "pending", "succeeded", "failed"]
-
-
-def test_public_package_requires_the_released_version(monkeypatch):
-    mod = _load_module()
-
-    class Response:
-        def __init__(self, payload):
-            self.payload = payload
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return False
-
-        def read(self):
-            return json.dumps(self.payload).encode()
-
-    monkeypatch.setattr(mod.urllib.request, "urlopen", lambda *a, **k: Response({"info": {"version": "0.1.17"}}))
-    check = mod.check_public_package("v0.1.17", "3b403158")
-    assert check.ok is True
-    assert "version=0.1.17" in check.detail
-
-
-def test_public_package_fails_on_stale_version(monkeypatch):
-    mod = _load_module()
-
-    class Response:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return False
-
-        def read(self):
-            return json.dumps({"info": {"version": "0.1.16"}}).encode()
-
-    monkeypatch.setattr(mod.urllib.request, "urlopen", lambda *a, **k: Response())
-    check = mod.check_public_package("v0.1.17", "3b403158")
-    assert check.ok is False
-    assert "0.1.16" in check.detail
 
 
 def test_asset_download_in_tempdir_uses_explicit_repository(monkeypatch, tmp_path):
@@ -743,7 +696,6 @@ def test_wait_mode_reruns_an_uncovered_superseded_run_a_bounded_number_of_times(
             "CI",
             "--skip-live",
             "--skip-release",
-            "--skip-public-package",
             "--skip-runtime-artifacts",
             "--accept-covering",
             "--redispatch-superseded",
@@ -795,7 +747,6 @@ def test_wait_mode_passes_once_a_rerun_succeeds(monkeypatch, capsys):
             "CI",
             "--skip-live",
             "--skip-release",
-            "--skip-public-package",
             "--skip-runtime-artifacts",
             "--accept-covering",
             "--redispatch-superseded",
@@ -837,7 +788,6 @@ def test_run_checks_forwards_a_named_release_tag_to_every_release_check(monkeypa
     seen = {}
     ok = lambda name: mod.Check(name, "succeeded", "ok")  # noqa: E731
     monkeypatch.setattr(mod, "check_latest_release", lambda repo, target, tag=None: (ok("release:latest"), tag))
-    monkeypatch.setattr(mod, "check_public_package", lambda tag, target: seen.setdefault("package", tag) and ok("package"))
     monkeypatch.setattr(mod, "runtime_artifact_components", lambda: ["engine"])
     monkeypatch.setattr(
         mod, "check_runtime_artifact", lambda root, tag, target, component: seen.setdefault("artifact", tag) and ok("artifact")
@@ -847,12 +797,11 @@ def test_run_checks_forwards_a_named_release_tag_to_every_release_check(monkeypa
         skip_workflows=True,
         skip_live=True,
         skip_release=False,
-        skip_public_package=False,
         skip_runtime_artifacts=False,
         release_tag="v0.1.96",
     )
     mod.run_checks(args, sha, ())
-    assert seen == {"package": "v0.1.96", "artifact": "v0.1.96"}
+    assert seen == {"artifact": "v0.1.96"}
     seen.clear()
     mod.run_checks(SimpleNamespace(**{**vars(args), "skip_release": True}), sha, ())
-    assert seen == {"package": "v0.1.96", "artifact": "v0.1.96"}
+    assert seen == {"artifact": "v0.1.96"}

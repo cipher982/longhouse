@@ -41,7 +41,7 @@ on:
       - "scripts/build/resolve-swift-product-path.sh"
   # No `release` trigger: that run started with the release, waited 15 min for artifacts that notarization can
   # hold back for hours, and failed v0.1.87's verification while everything published fine. Cut Release
-  # dispatches the release check (release_tag) after the release is published and publish.yml has put its wheel on PyPI.
+  # dispatches the release check (release_tag) after the release is published.
   workflow_dispatch:
     inputs:
       release_tag:
@@ -118,11 +118,6 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Setup uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
-        with:
-          version: "0.13.13"  # explicit: no "latest" lookup on the network (see the terminal-truth action)
-
       - name: Setup Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
@@ -187,29 +182,6 @@ jobs:
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' >&2
           exit 1
 
-      - name: Wait for released companion wheel on PyPI
-        if: ${{ inputs.release_tag != '' }}
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: |
-          release_version="${RELEASE_TAG#v}"
-          deadline=$((SECONDS + 900))
-
-          while (( SECONDS < deadline )); do
-            if python3 -c 'import json, sys, urllib.request; release_version = sys.argv[1]; payload = json.load(urllib.request.urlopen("https://pypi.org/pypi/longhouse/json", timeout=10)); raise SystemExit(0 if release_version in payload.get("releases", {}) and payload["releases"][release_version] else 1)' "$release_version"
-            then
-              echo "PyPI longhouse==$release_version is available."
-              exit 0
-            fi
-
-            echo "Waiting for PyPI release longhouse==$release_version"
-            sleep 15
-          done
-
-          echo "Timed out waiting for PyPI release longhouse==$release_version." >&2
-          python3 -c 'import json, urllib.request; payload = json.load(urllib.request.urlopen("https://pypi.org/pypi/longhouse/json", timeout=10)); print("Latest PyPI versions:"); [print(version) for version in list(payload.get("releases", {}).keys())[-10:]]' >&2 || true
-          exit 1
-
       - name: Run disposable installer smoke
         env:
           GH_TOKEN: ${{ github.token }}
@@ -237,21 +209,6 @@ jobs:
             export LONGHOUSE_NATIVE_SMOKE_PREVIOUS_TAG="$previous_tag"
           fi
           scripts/ci/with-bench-lock.sh ./scripts/ci/native-installer-smoke.sh
-
-      - name: Check the companion wheel with fresh dependencies
-        if: ${{ matrix.os == 'ci-fast' }}
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: |
-          if [[ -n "$RELEASE_TAG" ]]; then
-            ./scripts/qa/wheel-fresh-install-smoke.sh "longhouse==${RELEASE_TAG#v}"
-          else
-            python3 scripts/build/generate_build_identity.py
-            bun install --frozen-lockfile --silent
-            (cd web && bunx vite build >/dev/null)
-            (cd server && uv build --wheel --out-dir "$RUNNER_TEMP/fresh-wheel" >/dev/null)
-            ./scripts/qa/wheel-fresh-install-smoke.sh "$RUNNER_TEMP"/fresh-wheel/longhouse-*.whl
-          fi
 
   installer-public-canary:
     # Installs what the world actually gets: the latest published release,

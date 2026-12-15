@@ -2,8 +2,8 @@
 """Assert that .build/build-identity.json matches git HEAD.
 
 The generator (`scripts/build/generate_build_identity.py`) is supposed to
-run immediately before any consumer (cargo, docker build, iOS stage, wheel
-pack). When it doesn't — as with the 2026-04 dogfood dogfood engine bug —
+run immediately before any consumer (cargo, docker build, iOS stage).
+When it doesn't — as with the 2026-04 dogfood dogfood engine bug —
 consumers silently stamp a stale SHA into their binaries.
 
 This script lets CI and local scripts turn that class of bug into a loud

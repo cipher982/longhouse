@@ -917,7 +917,7 @@ jobs:
             binaries/local-runtime-checksums.txt
 
   # Signs the finished checksum manifest with the release key, the trust root that the installer, the engine's
-  # self-update and the wheel verify against their pinned public key (config/release-signing-public-key.pem). It
+  # self-update verify against their pinned public key (config/release-signing-public-key.pem). It
   # runs on a GitHub-hosted runner in the release-signing environment (v* tags only), the one place the private key
   # exists, after every binary is attached to the draft release, and signs only a manifest that every one of them
   # matches. Cut Release checks the signature and publishes the draft; the install check runs after that

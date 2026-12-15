@@ -35,7 +35,7 @@ FULL_PATTERNS = (
     (re.compile(r"^server/zerg/generated/"), "generated SDK shared by tests"),
     (re.compile(r"^server/tests_lite/conftest\.py$"), "shared conftest"),
     (re.compile(r"^server/tests_lite/fixtures/"), "shared fixtures"),
-    (re.compile(r"^server/(pyproject\.toml|uv\.lock|run_backend_tests_lite\.sh|setup\.cfg|hatch_build\.py)$"), "test runtime"),
+    (re.compile(r"^server/(pyproject\.toml|uv\.lock|run_backend_tests_lite\.sh|setup\.cfg)$"), "test runtime"),
     (re.compile(r"^scripts/qa/test[-_]isolation"), "test isolation wrapper"),
 )
 _ZERG_STRING = re.compile(r"\b(zerg(?:\.[A-Za-z_][A-Za-z0-9_]*)+)")
