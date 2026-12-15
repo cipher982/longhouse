@@ -124,7 +124,6 @@ pub struct SubagentsQuery {
     pub limit: Option<i64>,
 }
 
-
 // ---------------------------------------------------------------------------
 // 1. Session Detail Routes
 // ---------------------------------------------------------------------------
@@ -410,41 +409,26 @@ pub async fn agents_session_workspace_handler(
 // 3. Projection Routes
 // ---------------------------------------------------------------------------
 
-async fn session_projection_impl(
+pub(crate) async fn read_session_projection(
     state: AppState,
     owner_id: i64,
     session_id: String,
     query: ProjectionQuery,
     require_zero_offset: bool,
-) -> Response {
+) -> Result<Value, Response> {
     if require_zero_offset && query.offset.unwrap_or(0) != 0 {
-        return json_err(
+        return Err(json_err(
             StatusCode::UNPROCESSABLE_ENTITY,
             "offset pagination is not supported on storage-v2; use cursor",
-        );
+        ));
     }
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
-    let branch_mode = match parse_branch_mode(query.branch_mode.as_deref()) {
-        Ok(m) => m,
-        Err(r) => return r,
-    };
-    let detail = match parse_detail_mode(query.detail.as_deref()) {
-        Ok(d) => d,
-        Err(r) => return r,
-    };
-    let anchor = match parse_anchor(query.anchor.as_deref(), "start") {
-        Ok(a) => a,
-        Err(r) => return r,
-    };
+    let branch_mode = parse_branch_mode(query.branch_mode.as_deref())?;
+    let detail = parse_detail_mode(query.detail.as_deref())?;
+    let anchor = parse_anchor(query.anchor.as_deref(), "start")?;
 
-    let resolved = match resolve_live_session(&state, &session_id, owner_id, true).await {
-        Ok(r) => r,
-        Err(resp) => return resp,
-    };
-    let effective_uuid = match parse_uuid_or_422(&resolved.effective_session_id, "session_id") {
-        Ok(u) => u,
-        Err(r) => return r,
-    };
+    let resolved = resolve_live_session(&state, &session_id, owner_id, true).await?;
+    let effective_uuid = parse_uuid_or_422(&resolved.effective_session_id, "session_id")?;
     let (_storage, provider_facts, _input_receipts, media_refs, _sync_warning) =
         load_session_hud_extras(&state, &resolved, owner_id, false).await;
     let sleeps = load_machine_sleeps(&state, &resolved, owner_id).await;
@@ -465,7 +449,7 @@ async fn session_projection_impl(
         .unwrap_or(&resolved.effective_session_id);
     let transcript_rev = Some(resolved.session_state.transcript.transcript_revision);
 
-    let loaded = match read_storage_v2_events_page(
+    let loaded = read_storage_v2_events_page(
         &state,
         effective_uuid,
         owner_id,
@@ -474,11 +458,7 @@ async fn session_projection_impl(
         limit,
         &branch_mode,
     )
-    .await
-    {
-        Ok(l) => l,
-        Err(resp) => return resp,
-    };
+    .await?;
 
     let (items, _turn_ends) = project_page_items(
         effective_uuid,
@@ -509,7 +489,20 @@ async fn session_projection_impl(
     } else {
         full
     };
-    (StatusCode::OK, Json(body)).into_response()
+    Ok(body)
+}
+
+async fn session_projection_impl(
+    state: AppState,
+    owner_id: i64,
+    session_id: String,
+    query: ProjectionQuery,
+    require_zero_offset: bool,
+) -> Response {
+    match read_session_projection(state, owner_id, session_id, query, require_zero_offset).await {
+        Ok(body) => Json(body).into_response(),
+        Err(response) => response,
+    }
 }
 
 pub async fn timeline_session_projection_handler(
@@ -1916,7 +1909,6 @@ pub async fn agents_session_state_diagnostics_handler(
         .into_response()
 }
 
-
 // ---------------------------------------------------------------------------
 // 12. Preview & File Sandbox Routes
 // ---------------------------------------------------------------------------
@@ -2042,7 +2034,6 @@ pub async fn timeline_file_sandbox_handler(
         BrowserAuthResult::Http(resp) => resp,
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // 14. Session Metadata Mutations: Config, Preferences, Resume-Intent

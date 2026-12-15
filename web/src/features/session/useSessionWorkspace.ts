@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { listedTranscriptRevision, sessionFollower } from "./rail/sessionFollower";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   applyPushedProjectionDelta,
@@ -741,6 +742,16 @@ export function useSessionWorkspace(
       runTranscript();
     };
     observeTranscriptRevisionRef.current = observeTranscriptRevision;
+
+    // The rail can already know this cached transcript is behind. Start the
+    // delta alongside stream setup, without waiting for the connected frame.
+    // A cold workspace brings its own tail in the initial read.
+    if (workspaceReady && heldTranscriptRevision(queryClient, sessionId) !== null) {
+      const listed = listedTranscriptRevision(queryClient, sessionId);
+      if (listed !== null && behind(listed) && !sessionFollower(queryClient).readingThrough(sessionId, listed)) {
+        observeTranscriptRevision(listed);
+      }
+    }
 
     const cleanup = connectSessionWorkspaceStream(
       sessionId,

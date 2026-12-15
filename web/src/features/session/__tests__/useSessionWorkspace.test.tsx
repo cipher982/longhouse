@@ -23,6 +23,7 @@ const streamMocks = vi.hoisted(() => ({
   connectSessionWorkspaceStream: vi.fn(() => vi.fn()),
 }));
 const queryClientMocks = vi.hoisted(() => ({
+  getQueriesData: vi.fn<() => unknown[]>(() => []),
   invalidateQueries: vi.fn(),
   setQueriesData: vi.fn(),
   getQueryData: vi.fn(() => undefined),
@@ -748,6 +749,24 @@ describe("useSessionWorkspace", () => {
       // A read brings the held tail up to the newest revision the test reported.
       agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementation(() => Promise.resolve(true));
     });
+    it("starts a known missing delta before the stream connects and coalesces its confirmation", async () => {
+      const head = { id: baseSession.id, session_state: { transcript: { transcript_revision: 12 } } };
+      queryClientMocks.getQueriesData.mockReturnValueOnce([[["agent-sessions"], { sessions: [{ head }] }]]);
+      let finish!: (ok: boolean) => void;
+      agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementationOnce(
+        () => new Promise<boolean>((resolve) => { finish = resolve; }),
+      );
+      agentSessionMocks.refreshAgentSessionProjectionTail.mockClear();
+      renderHook(() => useSessionWorkspace(baseSession.id));
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+      const handlers = streamMocks.connectSessionWorkspaceStream.mock.lastCall?.[1] as Handlers;
+      act(() => handlers.onConnected?.({ transcript_revision: 12 }));
+      held = 12;
+      finish(true);
+      await flush();
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+    });
+
     const ingest = (revision: number, extra: Record<string, unknown> = {}) => ({
       session_id: baseSession.id,
       change_kind: "ingest",

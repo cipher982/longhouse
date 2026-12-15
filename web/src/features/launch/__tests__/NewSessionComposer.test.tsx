@@ -1279,7 +1279,8 @@ describe("NewSessionComposer", () => {
   it("sends a pasted screenshot with the first message", async () => {
     apiMocks.listMachines.mockResolvedValue({ machines: [machine()] });
     apiMocks.createConsoleSession.mockResolvedValue({ session_id: "s-img", thread_id: "t-img", created: true });
-    apiMocks.postSessionInputMultipart.mockResolvedValue({ disposition: "accepted", outcome: "sent", intent: "auto", queued: [] });
+    let deliver!: () => void;
+    apiMocks.postSessionInputMultipart.mockReturnValue(new Promise<void>((resolve) => { deliver = resolve; }));
     const onLaunched = vi.fn();
     const user = userEvent.setup();
     renderModal({ onLaunched });
@@ -1294,6 +1295,11 @@ describe("NewSessionComposer", () => {
     expect(await screen.findByRole("img", { name: "shot.png" })).toBeInTheDocument();
 
     await user.click(screen.getByTestId("launch-submit"));
+    expect(await screen.findByText("Uploading…")).toBeInTheDocument();
+    const key = ["agent-session-workspace", "s-img", { limit: 200, branch_mode: "head" }];
+    expect(lastQueryClient.getQueryState(key)).toBeDefined();
+    expect(onLaunched).not.toHaveBeenCalled();
+    deliver();
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith("s-img"));
     expect(apiMocks.postSessionInput).not.toHaveBeenCalled();
     expect(apiMocks.postSessionInputMultipart).toHaveBeenCalledWith(

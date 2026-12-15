@@ -91,7 +91,7 @@ fn active_loops_test_config() -> ProjectorsConfig {
     }
 }
 
-async fn seed_storage_v2_session_with_render(
+pub(crate) async fn seed_storage_v2_session_with_render(
     state: &AppState,
     session_id: Uuid,
     first_user_text: &str,

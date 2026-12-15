@@ -6,6 +6,7 @@
 //! Mounted via `routes_workspace::router()` (or individual `pub async fn` handlers).
 
 mod detail;
+pub(crate) use detail::read_session_projection;
 mod import;
 mod machines;
 mod projection;
@@ -47,12 +48,12 @@ pub use machines::{
     timeline_machine_models_handler, timeline_machines_handler, timeline_machines_summary_handler,
     DerivedMachineHealth, MachineModelsQuery, MachinesHealthQuery, MachinesSummaryQuery,
 };
+pub(crate) use render_cache::load_cached_render_objects;
 #[allow(unused_imports)]
 pub use render_cache::{
     estimate_decoded_render_object_bytes, resolve_objects_root, RenderObjectCache,
     DEFAULT_RENDER_OBJECT_CACHE_MAX_BYTES, DEFAULT_RENDER_OBJECT_CACHE_MAX_ENTRIES,
 };
-pub(crate) use render_cache::load_cached_render_objects;
 #[allow(unused_imports)]
 pub use timeline::{
     agents_sessions_startup_context_handler, agents_sessions_wall_handler, render_startup_context,
@@ -247,7 +248,6 @@ pub fn router() -> Router<AppState> {
         )
 }
 
-
 // ---------------------------------------------------------------------------
 // Auth & Objects Root Helpers
 // ---------------------------------------------------------------------------
@@ -281,7 +281,6 @@ pub(super) async fn authorize_browser(headers: &HeaderMap, state: &AppState) -> 
         ),
     }
 }
-
 
 pub(super) fn parse_uuid_or_422(raw: &str, label: &str) -> Result<Uuid, Response> {
     Uuid::parse_str(raw.trim()).map_err(|_| {

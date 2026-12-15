@@ -12,7 +12,8 @@
  * never on a default the reader cannot see.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { agentSessionWorkspaceQueryOptions } from "@/shared/api/useAgentSessions";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   ApiError,
@@ -157,7 +158,9 @@ export function useLaunchForm({
   const [prompt, setPrompt] = useState<string>("");
   const [workspaceSearch, setWorkspaceSearch] = useState<string>("");
   const [displayName, setDisplayName] = useState<string>("");
-  const [submitting, setSubmitting] = useState(false);
+  const queryClient = useQueryClient();
+  const [submitLabel, setSubmitLabel] = useState<string | null>(null);
+  const submitting = submitLabel !== null;
   const [error, setError] = useState<string | null>(null);
   const [firstInputFailure, setFirstInputFailure] = useState<FirstInputFailure | null>(null);
   const autoSelectedDeviceRef = useRef<string | null>(null);
@@ -344,7 +347,7 @@ export function useLaunchForm({
 
   const submit = useCallback(async () => {
     if (!canSubmit) return;
-    setSubmitting(true);
+    setSubmitLabel("Starting…");
     setError(null);
     let sessionId: string;
     try {
@@ -378,7 +381,7 @@ export function useLaunchForm({
       if (sendEffort) rememberConsoleEffort(provider, sendEffort);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Launch failed");
-      setSubmitting(false);
+      setSubmitLabel(null);
       return;
     }
 
@@ -392,25 +395,33 @@ export function useLaunchForm({
           client_request_id: newClientRequestId(),
           model: model.trim() || null,
         };
-        if (images.length) {
-          await postSessionInputMultipart(sessionId, { ...input, attachments: images });
-        } else {
-          await postSessionInput(sessionId, input);
-        }
+        setSubmitLabel(images.length ? "Uploading…" : "Sending…");
+        const delivery = images.length
+          ? postSessionInputMultipart(sessionId, { ...input, attachments: images })
+          : postSessionInput(sessionId, input);
+        // Overlap the first workspace read with delivery. It can see the
+        // empty session, so revalidate once both finish, even if the page
+        // has already mounted. Never hold navigation up for this read.
+        const workspace = agentSessionWorkspaceQueryOptions(sessionId);
+        const warm = queryClient.prefetchQuery(workspace);
+        void Promise.allSettled([warm, delivery]).then(() =>
+          queryClient.invalidateQueries({ queryKey: workspace.queryKey }),
+        );
+        await delivery;
       } catch (err) {
         setFirstInputFailure({
           sessionId,
           error: err instanceof ApiError ? err.message : "The message did not send",
         });
-        setSubmitting(false);
+        setSubmitLabel(null);
         return;
       }
     }
     writeLastLaunch({ deviceId, cwd: cwd.trim(), selection: { provider, model: model.trim(), effort } });
     attachments.clear();
-    setSubmitting(false);
+    setSubmitLabel(null);
     onLaunched(sessionId);
-  }, [canSubmit, deviceId, provider, model, effort, cwd, displayName, prompt, attachments, modelsQuery.data, onLaunched]);
+  }, [queryClient, canSubmit, deviceId, provider, model, effort, cwd, displayName, prompt, attachments, modelsQuery.data, onLaunched]);
 
   return {
     machinesQuery,
@@ -438,6 +449,7 @@ export function useLaunchForm({
     displayName,
     setDisplayName,
     submitting,
+    submitLabel,
     error,
     firstInputFailure,
     canSubmit,

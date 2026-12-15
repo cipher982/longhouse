@@ -522,7 +522,7 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
                 disabled={!form.canSubmit}
                 data-testid="launch-submit"
               >
-                {form.submitting ? "Starting…" : "Start"}
+                {form.submitLabel ?? "Start"}
               </button>
             </div>
           </form>

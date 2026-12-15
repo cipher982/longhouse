@@ -216,6 +216,21 @@ describe("session follower", () => {
     expect(heldRows(queryClient, "a")).toBe(33);
   });
 
+  it("serves the third session even when both slow reads are due again", async () => {
+    const client = new QueryClient();
+    setListed(client, { a: 1, b: 1, c: 1 });
+    api.fetchAgentSessionWorkspace.mockImplementation(async (id: string) => {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      return { projection: page(id, 3, 1) };
+    });
+    follow(client, ["a", "b", "c"]);
+    await settle(1100);
+    act(() => setListed(client, { a: 2, b: 2, c: 1 }));
+    await settle(1000);
+    expect(api.fetchAgentSessionWorkspace.mock.calls[2]?.[0]).toBe("c");
+    await settle(4000);
+  });
+
   it("warms unheld sessions in list order, two at a time, up to the follow count", async () => {
     const queryClient = new QueryClient();
     const ids = Array.from({ length: FOLLOW_COUNT + 5 }, (_, i) => `s${i}`);

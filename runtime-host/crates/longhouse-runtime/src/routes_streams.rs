@@ -2598,11 +2598,70 @@ pub struct WorkspaceStreamQuery {
     pub stream_epoch: Option<String>,
     #[allow(dead_code)]
     pub preview_kinds: Option<String>,
-    #[allow(dead_code)]
     pub projection_delta: Option<bool>,
     pub include_state: Option<bool>,
     #[allow(dead_code)]
     pub wake_rows: Option<bool>,
+}
+
+// Use the same owner-scoped, hydrated lite page as the HTTP reader. Send a
+// short overlapping suffix. The browser verifies the anchor against its own
+// cache and falls back to HTTP for gaps and older running tools.
+async fn workspace_delta(
+    state: &AppState,
+    owner_id: i64,
+    session_id: &str,
+    revision: i64,
+    seq: i64,
+) -> Option<String> {
+    use crate::routes_workspace::{read_session_projection, ProjectionQuery};
+    let query = ProjectionQuery {
+        limit: Some(21), // anchor plus the web reader’s 20-event overlap
+        offset: None,
+        branch_mode: Some("head".into()),
+        anchor: Some("tail".into()),
+        cursor: None,
+        detail: Some("lite".into()),
+    };
+    let page = read_session_projection(state.clone(), owner_id, session_id.to_owned(), query, true)
+        .await
+        .ok()?;
+    let delta = delta_from_tail(page, session_id, revision)?;
+    let body = json!({
+        "session_id": session_id,
+        "pubsub_seq": seq,
+        "server_now_ms": now_ms(),
+        "delta": delta,
+    })
+    .to_string();
+    (body.len() <= 64 * 1024).then_some(body)
+}
+
+fn delta_from_tail(mut page: Value, session_id: &str, revision: i64) -> Option<Value> {
+    if page["head_session_id"].as_str()? != session_id
+        || page["transcript_revision"].as_i64()? != revision
+        || page["generation_id"].as_str()?.is_empty()
+    {
+        return None;
+    }
+    let items = page["items"].as_array_mut()?;
+    let at = items.iter().position(|item| {
+        item.pointer("/event/cursor")
+            .and_then(Value::as_str)
+            .is_some_and(|c| !c.is_empty())
+    })?;
+    let anchor = items[at]["event"]["cursor"].take();
+    items.drain(..=at);
+    if items.is_empty() {
+        return None;
+    }
+    // The tail's pagination metadata points backwards. This suffix ends at
+    // the newest row and has no further page in the forward direction.
+    page["anchor_cursor"] = anchor;
+    page["has_more"] = json!(false);
+    page["next_cursor"] = Value::Null;
+    page["page_offset"] = json!(0);
+    Some(page)
 }
 
 fn workspace_event_matches(ev: &CatalogChangeEvent, owner_id: i64, session_id: &str) -> bool {
@@ -2908,6 +2967,7 @@ fn build_workspace_sse_stream(
                         continue;
                     }
                     last_state_sig = next_state_sig;
+                    let advanced = snap.transcript_revision > transcript_revision;
                     transcript_revision = snap.transcript_revision;
                     pubsub_seq += 1;
 
@@ -2932,6 +2992,21 @@ fn build_workspace_sse_stream(
                         }
                     }
 
+                    // Advertise a follow-up only once it is ready. Keep the
+                    // normal revision wake on slow, missing or oversized reads.
+                    let push_delta = query.projection_delta == Some(true)
+                        && advanced
+                        && !is_lag_resync
+                        && matched_kind == Some("ingest");
+                    let pushed = match transcript_revision {
+                        Some(rev) if push_delta => tokio::time::timeout(
+                            Duration::from_millis(100),
+                            workspace_delta(&state, owner_id, &session_id, rev, pubsub_seq),
+                        )
+                        .await
+                        .unwrap_or(None),
+                        _ => None,
+                    };
                     let fanout_ms = now_ms();
                     let change_kind = matched_kind.unwrap_or("session");
                     let mut payload = json!({
@@ -2951,6 +3026,9 @@ fn build_workspace_sse_stream(
                     if let Some(rev) = transcript_revision {
                         payload["transcript_revision"] = json!(rev);
                     }
+                    if pushed.is_some() {
+                        payload["projection_delta"] = json!("follows");
+                    }
                     let ev = Event::default()
                         .event("workspace_changed")
                         .id(pubsub_seq.to_string())
@@ -2959,6 +3037,12 @@ fn build_workspace_sse_stream(
                         return;
                     }
 
+                    if let Some(body) = pushed {
+                        let frame = Event::default().event("projection_delta").data(body);
+                        if tx.send(Ok(frame)).await.is_err() {
+                            return;
+                        }
+                    }
                     if include_state {
                         let delta_ev = Event::default().event("state_delta").data(
                             json!({
@@ -4303,6 +4387,27 @@ mod tests {
     use crate::normalizer_pool::NormalizerPoolConfig;
     use crate::routes_health::BuildInfo;
 
+    #[test]
+    fn projection_delta_requires_a_matching_revision_and_overlapping_event() {
+        let page = crate::transcript_render::lite_projection(&json!({
+            "generation_id": "g", "head_session_id": "s", "transcript_revision": 8,
+            "has_more": true, "next_cursor": "older", "page_offset": 10,
+            "items": [
+                {"kind": "event", "event": {"id": 10, "cursor": "c10"}},
+                {"kind": "event", "event": {"id": 11, "cursor": "c11", "content_text": "fresh"}}
+            ]
+        }));
+        assert!(delta_from_tail(page.clone(), "other", 8).is_none());
+        assert!(delta_from_tail(page.clone(), "s", 9).is_none());
+        let delta = delta_from_tail(page, "s", 8).unwrap();
+        assert_eq!(delta["anchor_cursor"], "c10");
+        assert_eq!(delta["items"].as_array().unwrap().len(), 1);
+        assert_eq!(delta["items"][0]["event"]["content_text"], "fresh");
+        assert_eq!(delta["has_more"], false);
+        assert!(delta["next_cursor"].is_null());
+        assert!(delta_from_tail(delta, "s", 8).is_none());
+    }
+
     fn test_host() -> Arc<HostContext> {
         Arc::new(
             HostContext::new(HostContextConfig {
@@ -5465,6 +5570,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn workspace_sse_pushes_rendered_rows_after_ingest() {
+        let tmp = std::env::temp_dir().join(format!("longhouse-stream-delta-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let (_tenant, state, db_path) = make_tenant(
+            &tmp,
+            "default",
+            AuthConfig {
+                auth_disabled: true,
+                jwt_secret: None,
+                default_owner_id: 1,
+                control_plane_auth: false,
+            },
+            None,
+        );
+        let id = Uuid::new_v4();
+        let sid = id.to_string();
+        seed_session(&db_path, 1, &sid, "codex", "test");
+        let before = lookup_owned_session(&state, &sid, 1)
+            .await
+            .unwrap()
+            .unwrap();
+        let seq = before.commit_seq + 1;
+        crate::projectors::tests::seed_storage_v2_session_with_render(
+            &state,
+            id,
+            "question",
+            "fresh answer",
+        )
+        .await;
+        let bus = CatalogEventBus::new(8);
+        let wake = CatalogWakeSource::from_event_stream(bus.subscribe());
+        let guard = state.sse_limiter.try_acquire(1).unwrap();
+        let query = WorkspaceStreamQuery {
+            skip_initial: Some(true),
+            projection_delta: Some(true),
+            ..Default::default()
+        };
+        let mut stream = Box::pin(build_workspace_sse_stream(
+            state.clone(),
+            1,
+            before,
+            query,
+            None,
+            wake,
+            guard,
+        ));
+        bus.publish(CatalogChangeEvent {
+            commit_seq: seq,
+            kind: CatalogEventKind::TranscriptAppended,
+            owner_id: Some(1),
+            session_id: Some(sid),
+            device_id: None,
+        });
+        let mut frames = Vec::new();
+        for _ in 0..4 {
+            let frame = tokio::time::timeout(Duration::from_secs(2), stream.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            frames.push(format!("{frame:?}"));
+        }
+        state.lifecycle.cancel.cancel();
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(frames[2].contains("follows"), "{frames:?}");
+        assert!(
+            frames[3].contains("projection_delta")
+                && frames[3].contains("anchor_cursor")
+                && frames[3].contains("fresh answer"),
+            "{frames:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn workspace_sse_ignores_spurious_generic_mutation_and_honors_skip_initial() {
         let tmp = std::env::temp_dir().join(format!(
             "longhouse-streams-ws-noop-{}",
@@ -5495,6 +5674,7 @@ mod tests {
         let guard = state.sse_limiter.try_acquire(1).unwrap();
         let query = WorkspaceStreamQuery {
             skip_initial: Some(true),
+            projection_delta: Some(true),
             include_state: Some(true),
             ..WorkspaceStreamQuery::default()
         };
@@ -5573,6 +5753,8 @@ mod tests {
             .unwrap();
         let changed_str = format!("{changed:?}").replace("\\\"", "\"");
         let delta_str = format!("{delta:?}").replace("\\\"", "\"");
+        // No render objects in this fixture. Don't make the browser wait for a missing delta.
+        assert!(!changed_str.contains("projection_delta"));
         assert!(
             changed_str.contains("\"transcript_revision\":105"),
             "changed_str={changed_str}"

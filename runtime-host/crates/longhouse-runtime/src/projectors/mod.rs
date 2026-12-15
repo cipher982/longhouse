@@ -36,7 +36,7 @@ mod telemetry;
 mod titles;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[allow(unused_imports)]
 pub use apns::*;

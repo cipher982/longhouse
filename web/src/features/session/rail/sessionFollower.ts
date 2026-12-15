@@ -112,7 +112,7 @@ export class SessionFollower {
   private running = false;
   /** The listed revision when a session's last read started (null: none listed then). */
   private readonly readAt = new Map<string, number | null>();
-  private readonly inFlight = new Set<string>();
+  private readonly inFlight = new Map<string, number | null>();
   private readonly lastStart = new Map<string, number>();
   private readonly failures = new Map<string, number>();
   private readonly pins = new Map<string, () => void>();
@@ -269,11 +269,22 @@ export class SessionFollower {
     }, ms);
   }
 
+  /** The page can let a read covering its listed revision finish on switch. */
+  readingThrough(id: string, revision: number): boolean {
+    return (this.inFlight.get(id) ?? -1) >= revision;
+  }
+
   private pump(): void {
     if (!this.running || this.releaseTimer !== null) return;
     const now = Date.now();
     let soonest: number | null = null;
-    for (const sessionId of this.followed) {
+    // On a slow link the first two sessions can change again before either
+    // read finishes. Give the least recently served session the next slot.
+    // Stable ties preserve rail order for the initial warm-up.
+    const ordered = [...this.followed].sort(
+      (a, b) => (this.lastStart.get(a) ?? 0) - (this.lastStart.get(b) ?? 0),
+    );
+    for (const sessionId of ordered) {
       if (this.inFlight.size >= FOLLOW_CONCURRENCY) return;
       if (!this.due(sessionId)) continue;
       const wait = (this.lastStart.get(sessionId) ?? -Infinity) + this.gapFor(sessionId) - now;
@@ -287,10 +298,10 @@ export class SessionFollower {
   }
 
   private start(sessionId: string): void {
-    this.inFlight.add(sessionId);
     this.lastStart.set(sessionId, Date.now());
     // Read at start: anything listed later is newer than what this read can miss.
     const listed = listedTranscriptRevision(this.queryClient, sessionId);
+    this.inFlight.set(sessionId, listed);
     this.readAt.set(sessionId, listed);
     const read = this.holdsPages(sessionId) ? this.catchUp(sessionId) : this.warm(sessionId);
     void read
