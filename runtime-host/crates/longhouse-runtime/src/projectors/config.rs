@@ -127,13 +127,24 @@ impl Default for ProjectorsConfig {
     }
 }
 
+// The hosted provisioner sets this switch even when general LLM calls are off.
+// An explicit opt-out wins over older aliases and general transcript egress.
+fn titles_enabled(mut lookup: impl FnMut(&str) -> Option<String>) -> bool {
+    use crate::env_config::{lookup_is_truthy, lookup_nonempty, str_is_truthy};
+
+    if let Some(setting) = lookup_nonempty(&mut lookup, "AI_TITLES_AND_SUMMARIES_ENABLED") {
+        return str_is_truthy(&setting);
+    }
+    lookup_is_truthy(&mut lookup, "LONGHOUSE_AI_TITLES_ENABLED")
+        || lookup_is_truthy(&mut lookup, "AI_TITLES_ENABLED")
+        || lookup_is_truthy(&mut lookup, "LONGHOUSE_TRANSCRIPT_EGRESS_ENABLED")
+}
+
 impl ProjectorsConfig {
     /// Resolve all projector, title, APNs, telemetry, and ledger configuration
     /// ONCE at process startup. Never called from background loops or handlers.
     pub fn from_env() -> Self {
-        use crate::env_config::{
-            env_is_falsey, env_is_truthy, env_nonempty, env_parse_or,
-        };
+        use crate::env_config::{env_is_falsey, env_is_truthy, env_nonempty, env_parse_or};
         let env_str = env_nonempty;
         let env_bool = |key: &str, default: bool| -> bool {
             if env_nonempty(key).is_none() {
@@ -179,9 +190,7 @@ impl ProjectorsConfig {
         let llm_disabled = env_truthy("LLM_DISABLED");
         let titles_reconciler_enabled =
             env_bool("LONGHOUSE_TITLES_RECONCILER_ENABLED", prod_or_e2e);
-        let ai_titles_enabled = env_truthy("LONGHOUSE_AI_TITLES_ENABLED")
-            || env_truthy("AI_TITLES_ENABLED")
-            || env_truthy("LONGHOUSE_TRANSCRIPT_EGRESS_ENABLED");
+        let ai_titles_enabled = titles_enabled(env_str);
         let openrouter_api_key =
             env_str("OPENROUTER_API_KEY").or_else(|| env_str("OPENAI_API_KEY"));
         let openrouter_base_url = env_str("OPENROUTER_BASE_URL")
@@ -319,5 +328,42 @@ impl ProjectorsConfig {
         !self.testing
             && self.apns_enabled
             && (self.apns_direct_configured() || self.apns_relay_configured())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosted_titles_use_the_configured_relay_even_with_general_llm_calls_disabled() {
+        let cfg = ProjectorsConfig {
+            llm_disabled: true,
+            ai_titles_enabled: titles_enabled(|key| {
+                (key == "AI_TITLES_AND_SUMMARIES_ENABLED").then(|| "1".to_string())
+            }),
+            control_plane_url: Some("https://control.example".into()),
+            control_plane_internal_secret: Some("test".into()),
+            ..Default::default()
+        };
+        assert!(cfg.title_relay_enabled());
+        assert_eq!(cfg.title_generation_off_reason(false), None);
+        assert_eq!(
+            cfg.title_generation_off_reason(true),
+            Some("relay_unconfigured")
+        );
+    }
+
+    #[test]
+    fn title_generation_requires_opt_in_and_respects_an_explicit_off_switch() {
+        assert!(!titles_enabled(|_| None));
+        assert!(titles_enabled(
+            |key| (key == "AI_TITLES_ENABLED").then(|| "yes".into())
+        ));
+        assert!(!titles_enabled(|key| match key {
+            "AI_TITLES_AND_SUMMARIES_ENABLED" => Some("0".into()),
+            "LONGHOUSE_TRANSCRIPT_EGRESS_ENABLED" => Some("1".into()),
+            _ => None,
+        }));
     }
 }

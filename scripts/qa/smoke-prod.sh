@@ -543,7 +543,7 @@ run_health_checks() {
     # auth state from the public /api/system/info (auth_disabled) instead of
     # .checks.environment.auth_enabled, and verify DB readiness via /api/readyz
     # (the purpose-built probe that 503s when the DB is unavailable).
-    INSTANCE_AUTH_DISABLED=$(curl -s --connect-timeout 5 --max-time "$SMOKE_CURL_MAX_TIME" "$API_URL/api/system/info" 2>/dev/null | jq -r '.auth_disabled // "unknown"' 2>/dev/null)
+    INSTANCE_AUTH_DISABLED=$(curl -s --connect-timeout 5 --max-time "$SMOKE_CURL_MAX_TIME" "$API_URL/api/system/info" 2>/dev/null | jq -r 'if (.auth_disabled | type) == "boolean" then .auth_disabled else "unknown" end' 2>/dev/null)
     if [[ "$INSTANCE_AUTH_DISABLED" == "false" ]]; then
         pass "Auth enabled (true)"
         INSTANCE_AUTH_ENABLED="true"
@@ -730,7 +730,7 @@ if [[ "$MODE" == "fast" ]]; then
         exit $FAILED
     fi
     run_test test_health_contract "Health contract" "$API_URL/api/health" "$API_URL/api/readyz"
-    INSTANCE_AUTH_DISABLED=$(curl -s --connect-timeout 5 --max-time "$SMOKE_CURL_MAX_TIME" "$API_URL/api/system/info" 2>/dev/null | jq -r '.auth_disabled // "unknown"' 2>/dev/null)
+    INSTANCE_AUTH_DISABLED=$(curl -s --connect-timeout 5 --max-time "$SMOKE_CURL_MAX_TIME" "$API_URL/api/system/info" 2>/dev/null | jq -r 'if (.auth_disabled | type) == "boolean" then .auth_disabled else "unknown" end' 2>/dev/null)
     if [[ "$INSTANCE_AUTH_DISABLED" == "false" ]]; then
         pass "Auth enabled (true)"
         INSTANCE_AUTH_ENABLED="true"
