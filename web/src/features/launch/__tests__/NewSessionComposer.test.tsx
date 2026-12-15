@@ -1268,7 +1268,12 @@ describe("NewSessionComposer", () => {
     fireEvent.click(screen.getByRole("option", { name: /other/i }));
     await screen.findByText(/unrelated/);
     expect(screen.getByTestId("launch-cwd-input")).toHaveValue(match ? "/home/user/project" : "");
-    if (!match) expect(screen.getByTestId("launch-submit")).toBeDisabled();
+    if (!match) {
+      const summary = screen.getByTestId("launch-workspace-select").querySelector("summary");
+      expect(summary).toHaveTextContent(/^Choose folder$/);
+      expect(summary).toHaveAttribute("title", "Previous folder: /Users/user/project");
+      expect(screen.getByTestId("launch-submit")).toBeDisabled();
+    }
   });
 
   it("sends a pasted screenshot with the first message", async () => {

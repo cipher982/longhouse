@@ -345,9 +345,9 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
               </details>
 
               <details ref={workspacePickerRef} className="launch-chip" data-testid="launch-workspace-select">
-                <summary aria-label={`Workspace: ${form.cwd || "choose"}`} title={form.cwd || undefined}>
-                  <span className="launch-chip__key">in</span>
-                  <span className="launch-chip__value">{form.pendingPath && !form.cwd ? "Choose folder for " + workspaceTitle(form.pendingPath) : workspaceTitle(form.cwd)}</span>
+                <summary aria-label={`Workspace: ${form.cwd || "choose"}`} title={form.cwd || (form.pendingPath ? `Previous folder: ${form.pendingPath}` : undefined)}>
+                  {form.cwd && <span className="launch-chip__key">in</span>}
+                  <span className="launch-chip__value">{form.cwd ? workspaceTitle(form.cwd) : "Choose folder"}</span>
                   <Caret />
                 </summary>
                 <div className="launch-chip__panel launch-workspace-panel" data-popover-panel>
