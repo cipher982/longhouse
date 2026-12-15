@@ -289,6 +289,19 @@ def test_longhouse_runtime_single_binary_inprocess(tmp_path: Path):
             assert detail_json["session_state"]["activity"]["state"] == "executing"
             assert "Bash" in str(detail_json["session_state"]["activity"])
 
+            # State diagnostics serve the state facts flat under `shadow`: Terminal Truth
+            # and the QA producers read `shadow.control.actions.send_input` and `shadow.activity`.
+            diag = client.get(f"/api/agents/sessions/{sid}/state-diagnostics")
+            assert diag.status_code == 200
+            diag_json = diag.json()
+            assert diag_json["served_path"] == "canonical_session_detail"
+            shadow = diag_json["shadow"]
+            assert "session_state" not in shadow
+            assert shadow["activity"] == detail_json["session_state"]["activity"]
+            assert shadow["control"] == detail_json["session_state"]["control"]
+            assert shadow["mode"] == detail_json["session_state"]["mode"]
+            assert isinstance(shadow["fact_sources"], dict)
+
             # 5. Metrics reports inprocess modes
             m = client.get("/_rust/metrics")
             assert m.status_code == 200

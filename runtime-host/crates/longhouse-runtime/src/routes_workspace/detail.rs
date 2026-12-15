@@ -1873,6 +1873,23 @@ pub async fn agents_session_state_diagnostics_handler(
         "signal": &ss.presentation.signal.state,
     });
 
+    // The state facts sit directly under `shadow` (`shadow.control.actions`,
+    // `shadow.run`, `shadow.activity`): the QA producers and Terminal Truth read
+    // that shape to decide when a Helm session takes input.
+    let mut shadow = match serde_json::to_value(ss) {
+        Ok(Value::Object(map)) => map,
+        _ => Map::new(),
+    };
+    shadow.insert(
+        "heads_truncated".into(),
+        resolved
+            .snapshot
+            .get("heads_truncated")
+            .cloned()
+            .unwrap_or(json!(false)),
+    );
+    shadow.insert("fact_sources".into(), Value::Object(fact_sources.clone()));
+
     (
         StatusCode::OK,
         Json(json!({
@@ -1884,11 +1901,7 @@ pub async fn agents_session_state_diagnostics_handler(
             "served_path": "canonical_session_detail",
             "authorization_path": "provider_scoped_canonical_control",
             "canonical_authorization_providers": ["antigravity", "claude", "codex", "cursor", "omp", "opencode", "pi"],
-            "shadow": {
-                "session_state": ss,
-                "heads_truncated": resolved.snapshot.get("heads_truncated").cloned().unwrap_or(json!(false)),
-                "fact_sources": &fact_sources,
-            },
+            "shadow": shadow,
             "explain": {
                 "commit_seq": resolved.commit_seq,
                 "state_contract_version": STATE_CONTRACT_VERSION,
