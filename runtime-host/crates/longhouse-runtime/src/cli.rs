@@ -735,6 +735,57 @@ fn remove_sqlite_family(path: &Path) {
     }
 }
 
+/// File in the data dir holding the signing secret of a host started without
+/// `JWT_SECRET`. Created once with owner-only permissions and reused on every
+/// later start, so managed-session tokens survive a restart.
+const LOCAL_JWT_SECRET_FILE: &str = "jwt-secret";
+
+fn load_or_create_local_jwt_secret(data_dir: &Path) -> Result<String> {
+    use std::io::Write;
+
+    let path = data_dir.join(LOCAL_JWT_SECRET_FILE);
+    let read_existing = |path: &Path| -> Result<String> {
+        let secret = fs::read_to_string(path)
+            .with_context(|| format!("read {}", path.display()))?
+            .trim()
+            .to_string();
+        if secret.len() < 32 {
+            anyhow::bail!(
+                "{} holds a secret shorter than 32 characters; delete it to generate a new one or set JWT_SECRET",
+                path.display()
+            );
+        }
+        Ok(secret)
+    };
+    if path.exists() {
+        return read_existing(&path);
+    }
+
+    let mut bytes = [0u8; 32];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
+        .map_err(|_| anyhow!("OS CSPRNG unavailable"))?;
+    let secret: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    match options.open(&path) {
+        Ok(mut file) => {
+            file.write_all(secret.as_bytes())
+                .and_then(|()| file.sync_all())
+                .with_context(|| format!("write {}", path.display()))?;
+            Ok(secret)
+        }
+        // Another process created it first; use theirs.
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => read_existing(&path),
+        Err(err) => Err(err).with_context(|| format!("create {}", path.display())),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // (a) `serve`
 // ---------------------------------------------------------------------------
@@ -826,6 +877,20 @@ async fn cmd_serve(args: ServeArgs) -> Result<()> {
     let single_tenant_cfg = SingleTenantStartupConfig::from_env();
     let host = Arc::new(HostContext::from_env()?);
 
+    let control_plane_auth = args
+        .control_plane_url
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    // Managed-session hook and coordination tokens are signed with this
+    // secret, so a host without one cannot launch a single Helm session. A
+    // hosted tenant always receives JWT_SECRET from the control plane, and a
+    // missing one there is a misconfiguration to surface, not paper over.
+    let jwt_secret = match args.jwt_secret.filter(|s| !s.trim().is_empty()) {
+        Some(secret) => Some(secret),
+        None if control_plane_auth => None,
+        None => Some(load_or_create_local_jwt_secret(&data_dir)?),
+    };
+
     let mut tenant_cfg = TenantConfig::from_cli_and_env(
         resolved_database,
         args.catalog_socket,
@@ -836,12 +901,9 @@ async fn cmd_serve(args: ServeArgs) -> Result<()> {
         args.runtime_boot_id,
         AuthConfig {
             auth_disabled: effective_auth_disabled,
-            jwt_secret: args.jwt_secret,
+            jwt_secret,
             default_owner_id: args.owner_id,
-            control_plane_auth: args
-                .control_plane_url
-                .as_deref()
-                .is_some_and(|s| !s.trim().is_empty()),
+            control_plane_auth,
         },
     )?;
 
@@ -2696,6 +2758,30 @@ mod tests {
         assert_eq!(payload["installed_version"], "0.1.88+abcdef12");
         assert_eq!(payload["build"]["commit"], info.commit);
         assert_eq!(payload["build"]["version"], info.version);
+    }
+
+    #[test]
+    fn local_jwt_secret_is_created_once_owner_only_and_reused() {
+        let dir = std::env::temp_dir().join(format!(
+            "longhouse-cli-jwt-secret-{}",
+            Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let first = load_or_create_local_jwt_secret(&dir).unwrap();
+        assert_eq!(first.len(), 64);
+        assert_eq!(load_or_create_local_jwt_secret(&dir).unwrap(), first);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.join(LOCAL_JWT_SECRET_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        fs::write(dir.join(LOCAL_JWT_SECRET_FILE), "short").unwrap();
+        assert!(load_or_create_local_jwt_secret(&dir).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

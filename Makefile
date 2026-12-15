@@ -67,7 +67,7 @@ PERF_PROOF_OUTPUT ?= artifacts/perf-proof/perf-proof.json
 .PHONY: provider-fidelity-coverage test-provider-fidelity-coverage fidelity-coverage-gate fidelity-matrix
 .PHONY: validate-dogfood-runtime validate-actions-storage validate-workflow-fork-guard validate-release-signing-key validate-terminal-truth-ci test-storage-v2-b2 test-shipper-synthetic-live-bench
 .PHONY: phone-shot phone-deploy phone-logs sim-deploy sim-shot sim-logs simlab-run ios-ui-shot ios-previews
-.PHONY: validate-playwright-install
+.PHONY: validate-playwright-install validate-public-docs-cli validate-release-install-contract
 .PHONY: validate-deploy-window-probe
 .PHONY: test-engine-single test-engine-omp-helm build-health build-clean
 .PHONY: test-engine-projection-failure test-engine-focused

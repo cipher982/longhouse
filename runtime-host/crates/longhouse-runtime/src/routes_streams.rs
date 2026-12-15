@@ -5678,6 +5678,7 @@ mod tests {
             query,
             None,
             wake,
+            state.control_registry.subscribe_connect_events(),
             guard,
         ));
         bus.publish(CatalogChangeEvent {

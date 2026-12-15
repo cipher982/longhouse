@@ -151,21 +151,21 @@ struct SessionModelsTests {
     func timelineStaleAnnotationFollowsServerStatusTone() {
         let ready = timelineSummary(
             activityRecency: "stale",
-            status: TimelineStatusPresentation(label: "Activity unknown", tone: "quiet", seenAt: nil, seenAtPrefix: "Checked")
+            status: TimelineStatusPresentation(label: "Activity unknown", seenAt: nil, seenAtPrefix: "Checked", tone: "quiet")
         )
         let noSignal = timelineSummary(
             activityRecency: "stale",
             status: TimelineStatusPresentation(
                 label: "No live signal",
-                tone: "inactive",
                 seenAt: "2026-07-10T00:47:16Z",
-                seenAtPrefix: "Last signal"
+                seenAtPrefix: "Last signal",
+                tone: "inactive"
             )
         )
         let closed = timelineSummary(
             activityRecency: "stale",
             lifecycle: "closed",
-            status: TimelineStatusPresentation(label: "Closed", tone: "closed", seenAt: nil, seenAtPrefix: "Closed")
+            status: TimelineStatusPresentation(label: "Closed", seenAt: nil, seenAtPrefix: "Closed", tone: "closed")
         )
         let legacy = timelineSummary(activityRecency: "stale")
 

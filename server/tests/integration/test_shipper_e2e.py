@@ -5,7 +5,7 @@ Verifies the full pipeline:
 
 Strategy
 --------
-- Spin up a real uvicorn server against a temp SQLite DB (AUTH_DISABLED=1).
+- Spin up the real Rust Runtime Host against a temp SQLite DB (AUTH_DISABLED=1).
 - Mint a real device token from the dev browser surface before shipping.
 - Run ``longhouse-engine ship --file <fixture>`` using the REPO-LOCAL binary
   (not the one on PATH) so the tests always use the binary built from the
@@ -48,6 +48,8 @@ from uuid import uuid5
 
 import pytest
 import requests
+
+from zerg.qa.runtime_host import find_longhouse_server_binary
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -790,7 +792,7 @@ def _terminate_process(proc: subprocess.Popen[str]) -> str:
 
 @pytest.fixture(scope="module")
 def server(tmp_path_factory):
-    """Start a real uvicorn server backed by a temp SQLite DB."""
+    """Start the real Rust Runtime Host backed by a temp SQLite DB."""
     if not ENGINE_BIN.exists():
         if _engine_bin_override:
             pytest.skip(f"LONGHOUSE_ENGINE_BIN engine binary not found at {ENGINE_BIN}.")
@@ -819,20 +821,16 @@ def server(tmp_path_factory):
 
     proc = _popen_captured(
         [
-            "uv",
-            "run",
-            "--extra",
-            "dev",
-            "uvicorn",
-            "zerg.main:app",
+            str(find_longhouse_server_binary(REPO_ROOT)),
+            "serve",
             "--host",
             "127.0.0.1",
             "--port",
             str(port),
-            "--log-level",
-            "warning",
+            "--database",
+            str(db_path),
         ],
-        cwd=BACKEND_DIR,
+        cwd=REPO_ROOT,
         env=env,
         capture_dir=db_path.parent / "process-output",
         name="runtime-host",
@@ -942,7 +940,7 @@ def test_lost_file_event_is_repaired_by_the_hot_recheck(server, tmp_path, hot_re
     startup scan has run and asserts nothing arrives in 20s.
     """
     if hot_recheck == "off" and "lost_event_control" not in (request.config.option.keyword or ""):
-        pytest.skip('negative control; select it with -k lost_event_control')
+        pytest.skip("negative control; select it with -k lost_event_control")
     faults = "watcher_drop_repeat_events" + (",hot_recheck_off" if hot_recheck == "off" else "")
     session_id = str(uuid4())
     home = tmp_path / "home"
@@ -2044,7 +2042,11 @@ GOLDEN_DIR = REPO_ROOT / "engine" / "tests" / "fixtures" / "golden"
 SHIPPED_ABOVE = {"claude", "codex", "opencode", "antigravity"}
 # Launch-tier providers shipped from the engine's golden transcripts: the fixture, and the
 # text its assistant reply must be served with.
-GOLDEN_SHIPPED = {"cursor": ("items.jsonl", "Listing them."), "pi": ("native.jsonl", "I will inspect it"), "omp": ("basic.jsonl", "OMP_GOLDEN")}
+GOLDEN_SHIPPED = {
+    "cursor": ("items.jsonl", "Listing them."),
+    "pi": ("native.jsonl", "I will inspect it"),
+    "omp": ("basic.jsonl", "OMP_GOLDEN"),
+}
 # Where each provider keeps its transcripts under HOME; the engine ships only files it recognizes as sessions.
 GOLDEN_HOME_PATH = {
     "cursor": ".cursor/projects/workspace/agent-transcripts/{id}/{id}.jsonl",
@@ -2076,11 +2078,26 @@ def test_golden_transcript_ships_and_is_served(server, tmp_path, provider: str):
     for attempt in range(5):
         result = subprocess.run(
             [
-                str(ENGINE_BIN), "ship", "--file", str(transcript), "--url", _server_url(server),
-                "--token", _server_token(server), "--provider", provider, "--db", str(tmp_path / "engine.db"),
-                "--machine-name", "shipper-e2e", "--json",
+                str(ENGINE_BIN),
+                "ship",
+                "--file",
+                str(transcript),
+                "--url",
+                _server_url(server),
+                "--token",
+                _server_token(server),
+                "--provider",
+                provider,
+                "--db",
+                str(tmp_path / "engine.db"),
+                "--machine-name",
+                "shipper-e2e",
+                "--json",
             ],
-            capture_output=True, text=True, timeout=30, env={**os.environ, "HOME": str(home), "LONGHOUSE_HOME": str(home / ".longhouse")},
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={**os.environ, "HOME": str(home), "LONGHOUSE_HOME": str(home / ".longhouse")},
         )
         if result.returncode == 0 or "503 Service Unavailable" not in result.stderr:
             break

@@ -134,9 +134,9 @@ private struct TimelineOpenFixtureSession: Identifiable {
             ownership: TimelineBadgePresentation(label: "Managed", tone: "neutral"),
             status: TimelineStatusPresentation(
                 label: statusLabel,
-                tone: statusTone,
                 seenAt: "2026-07-17T12:00:00Z",
-                seenAtPrefix: "Updated"
+                seenAtPrefix: "Updated",
+                tone: statusTone
             ),
             borderTone: statusTone
         )

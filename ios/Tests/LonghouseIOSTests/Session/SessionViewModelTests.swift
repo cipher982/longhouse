@@ -1449,12 +1449,12 @@ struct SessionViewModelTests {
                     liveInputId: "live-turn-1",
                     clientRequestId: clientRequestId,
                     turn: ConsoleTurnReceipt(
-                        turnId: "turn-1",
+                        isFresh: true,
+                        origin: "user",
                         receiptId: "live-turn-1",
                         runId: "run-1",
                         state: "active",
-                        origin: "user",
-                        isFresh: true
+                        turnId: "turn-1"
                     ),
                     intent: .auto,
                     queued: []
@@ -1778,12 +1778,12 @@ struct SessionViewModelTests {
                 inputId: nil,
                 clientRequestId: nil,
                 turn: ConsoleTurnReceipt(
-                    turnId: "turn-1",
+                    isFresh: true,
+                    origin: "user",
                     receiptId: nil,
                     runId: "run-1",
                     state: "active",
-                    origin: "user",
-                    isFresh: true
+                    turnId: "turn-1"
                 ),
                 intent: .auto,
                 queued: []
@@ -1842,12 +1842,12 @@ struct SessionViewModelTests {
                 liveInputId: "live-turn-1",
                 clientRequestId: nil,
                 turn: ConsoleTurnReceipt(
-                    turnId: "turn-1",
+                    isFresh: true,
+                    origin: "user",
                     receiptId: "live-turn-1",
                     runId: "run-1",
                     state: "starting",
-                    origin: "user",
-                    isFresh: true
+                    turnId: "turn-1"
                 ),
                 intent: .auto,
                 queued: []
@@ -1906,12 +1906,12 @@ struct SessionViewModelTests {
                 deliveryStatus: "queued",
                 liveInputId: "live-turn-2",
                 turn: ConsoleTurnReceipt(
-                    turnId: "turn-2",
+                    isFresh: true,
+                    origin: "user",
                     receiptId: "live-turn-2",
                     runId: "run-2",
                     state: "starting",
-                    origin: "user",
-                    isFresh: true
+                    turnId: "turn-2"
                 )
             )
         )
@@ -1970,12 +1970,12 @@ struct SessionViewModelTests {
                 deliveryStatus: "delivered",
                 liveInputId: "stale-live-input",
                 turn: ConsoleTurnReceipt(
-                    turnId: "stale-turn",
+                    isFresh: false,
+                    origin: "user",
                     receiptId: "stale-live-input",
                     runId: "stale-run",
                     state: "active",
-                    origin: "user",
-                    isFresh: false
+                    turnId: "stale-turn"
                 )
             )
         )
@@ -2051,12 +2051,12 @@ struct SessionViewModelTests {
                 deliveryStatus: "delivered",
                 liveInputId: "live-input-offpage",
                 turn: ConsoleTurnReceipt(
-                    turnId: "stale-turn",
+                    isFresh: false,
+                    origin: "user",
                     receiptId: "live-input-offpage",
                     runId: "stale-run",
                     state: "active",
-                    origin: "user",
-                    isFresh: false
+                    turnId: "stale-turn"
                 ),
                 eventId: "antigravity-step-1505-user",
                 createdAt: "2026-11-25T22:40:53Z"
@@ -2131,12 +2131,12 @@ struct SessionViewModelTests {
                 deliveryStatus: "delivered",
                 liveInputId: "live-input-unloaded",
                 turn: ConsoleTurnReceipt(
-                    turnId: "stale-turn",
+                    isFresh: false,
+                    origin: "user",
                     receiptId: "live-input-unloaded",
                     runId: "stale-run",
                     state: "active",
-                    origin: "user",
-                    isFresh: false
+                    turnId: "stale-turn"
                 ),
                 eventId: "antigravity-step-1505-user",
                 createdAt: "2026-11-25T22:40:53Z"
@@ -2554,12 +2554,12 @@ struct SessionViewModelTests {
                 inputId: nil,
                 clientRequestId: nil,
                 turn: ConsoleTurnReceipt(
-                    turnId: "turn-1",
+                    isFresh: true,
+                    origin: "user",
                     receiptId: nil,
                     runId: "run-1",
                     state: "active",
-                    origin: "user",
-                    isFresh: true
+                    turnId: "turn-1"
                 ),
                 intent: .auto,
                 queued: []
@@ -2599,12 +2599,12 @@ struct SessionViewModelTests {
                 inputId: nil,
                 clientRequestId: nil,
                 turn: ConsoleTurnReceipt(
-                    turnId: "turn-1",
+                    isFresh: true,
+                    origin: "user",
                     receiptId: nil,
                     runId: "run-1",
                     state: "completed",
-                    origin: "user",
-                    isFresh: true
+                    turnId: "turn-1"
                 ),
                 intent: .auto,
                 queued: []

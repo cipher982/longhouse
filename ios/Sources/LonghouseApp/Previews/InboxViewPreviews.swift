@@ -124,9 +124,9 @@ private func mockSession(
 ) -> SessionSummary {
     let cardStatus = TimelineStatusPresentation(
         label: statusLabel,
-        tone: statusTone,
         seenAt: seenAtSecondsAgo.map(iso),
-        seenAtPrefix: seenAtPrefix
+        seenAtPrefix: seenAtPrefix,
+        tone: statusTone
     )
     let stateFacts = previewStateFacts(
         statusLabel: statusLabel,

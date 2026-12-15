@@ -1203,8 +1203,19 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
                 toolName: nil, toolInputJSON: nil, toolOutputText: nil, toolCallId: nil, toolCallState: nil,
                 timestamp: claudeFidelityTimestamp(secondsAgo: 12), inActiveContext: true, isHeadBranch: true, inputOrigin: nil,
                 compaction: APICompactionResponse(
-                    key: "mc-9", part: "marker", kind: "micro", trigger: "auto", preTokens: 180_000, postTokens: nil,
-                    summaryTokens: nil, tokensSaved: 42_000, durationMs: nil, summary: nil, derived: [], covers: [], legacy: nil
+                    covers: [],
+                    derived: [],
+                    durationMs: nil,
+                    key: "mc-9",
+                    kind: "micro",
+                    legacy: nil,
+                    part: "marker",
+                    postTokens: nil,
+                    preTokens: 180_000,
+                    summary: nil,
+                    summaryTokens: nil,
+                    tokensSaved: 42_000,
+                    trigger: "auto"
                 )
             ),
             SessionEvent(

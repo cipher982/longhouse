@@ -55,8 +55,8 @@ private struct PauseRequestPreviewChrome<Content: View>: View {
                         question: "Which storage backend should I implement?",
                         multiSelect: false,
                         options: [
-                            SessionPauseQuestionOption(label: "SQLite", description: "Keep it local and simple.", value: "sqlite"),
-                            SessionPauseQuestionOption(label: "Postgres", description: "Use managed database features.", value: "postgres"),
+                            SessionPauseQuestionOption(description: "Keep it local and simple.", label: "SQLite", value: "sqlite"),
+                            SessionPauseQuestionOption(description: "Use managed database features.", label: "Postgres", value: "postgres"),
                         ]
                     )
                 ],
@@ -93,9 +93,9 @@ private struct PauseRequestPreviewChrome<Content: View>: View {
                         question: "Your phone's in your pocket — replies can lag 30-60 min, well past a sane block window. How should the agent behave when it asks for approval?",
                         multiSelect: false,
                         options: [
-                            SessionPauseQuestionOption(label: "Async grant: request, don't block, resume on reply", description: "Agent sends the SMS and returns 'pending' immediately (no long block). Your YES — whenever it lands — creates a standing time-boxed grant. The agent checks back and proceeds the moment the grant exists.", value: "async"),
-                            SessionPauseQuestionOption(label: "Long block with grace, then convert to async", description: "Block for a modest window (e.g. 10 min) for the common quick-reply case; if it times out, DON'T discard — leave the request standing so a later reply still grants access.", value: "grace"),
-                            SessionPauseQuestionOption(label: "Approve-ahead / batch", description: "Agent lists everything it'll need up front, sends ONE approval, you reply once, and it proceeds through all of them. Fewer texts, front-loads the wait.", value: "batch"),
+                            SessionPauseQuestionOption(description: "Agent sends the SMS and returns 'pending' immediately (no long block). Your YES — whenever it lands — creates a standing time-boxed grant. The agent checks back and proceeds the moment the grant exists.", label: "Async grant: request, don't block, resume on reply", value: "async"),
+                            SessionPauseQuestionOption(description: "Block for a modest window (e.g. 10 min) for the common quick-reply case; if it times out, DON'T discard — leave the request standing so a later reply still grants access.", label: "Long block with grace, then convert to async", value: "grace"),
+                            SessionPauseQuestionOption(description: "Agent lists everything it'll need up front, sends ONE approval, you reply once, and it proceeds through all of them. Fewer texts, front-loads the wait.", label: "Approve-ahead / batch", value: "batch"),
                         ]
                     ),
                     SessionPauseQuestion(
@@ -104,9 +104,9 @@ private struct PauseRequestPreviewChrome<Content: View>: View {
                         question: "When a YES finally lands after the agent moved on, what should happen?",
                         multiSelect: false,
                         options: [
-                            SessionPauseQuestionOption(label: "Stand as a grant for a window", description: "A late YES creates a time-boxed grant (e.g. valid 1h). Next time anything needs that cred within the window, it proceeds with NO new SMS. (Recommended)", value: "grant"),
-                            SessionPauseQuestionOption(label: "Notify + resume the paused task", description: "A late YES actively pings the waiting agent/task to wake up and continue right then. More 'live' but needs a running listener + task-resume plumbing.", value: "resume"),
-                            SessionPauseQuestionOption(label: "Just record it, require fresh request", description: "Late YES is logged but does nothing on its own; the agent must re-request next time. Simplest, but wastes your reply.", value: "record"),
+                            SessionPauseQuestionOption(description: "A late YES creates a time-boxed grant (e.g. valid 1h). Next time anything needs that cred within the window, it proceeds with NO new SMS. (Recommended)", label: "Stand as a grant for a window", value: "grant"),
+                            SessionPauseQuestionOption(description: "A late YES actively pings the waiting agent/task to wake up and continue right then. More 'live' but needs a running listener + task-resume plumbing.", label: "Notify + resume the paused task", value: "resume"),
+                            SessionPauseQuestionOption(description: "Late YES is logged but does nothing on its own; the agent must re-request next time. Simplest, but wastes your reply.", label: "Just record it, require fresh request", value: "record"),
                         ]
                     ),
                 ],
