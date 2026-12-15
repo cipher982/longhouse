@@ -45,6 +45,6 @@ python3 "$ROOT_DIR/scripts/qa/check-wheel.py" "$SERVER_DIR"/dist/longhouse-*.whl
 if [[ "${UV_OFFLINE:-}" == "1" || "${UV_OFFLINE:-}" == "true" ]]; then
   echo "⏭️  Skipping the fresh-install smoke: uv is offline here; run scripts/qa/wheel-fresh-install-smoke.sh where PyPI is reachable"
 else
-  echo "🧪 Installing the wheel with fresh resolution and walking the local trial..."
+  echo "🧪 Installing the wheel with fresh resolution and checking the installed resources..."
   "$ROOT_DIR/scripts/qa/wheel-fresh-install-smoke.sh" "$SERVER_DIR"/dist/longhouse-*.whl
 fi

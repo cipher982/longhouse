@@ -16,6 +16,14 @@ def main() -> int:
     quickstart = (ROOT / "web/src/features/marketing/docs/QuickStartPage.tsx").read_text(encoding="utf-8")
     pyproject = (ROOT / "server/pyproject.toml").read_text(encoding="utf-8")
     problems: list[str] = []
+    upgrade = (ROOT / "scripts/ci/machine_upgrade_test.py").read_text(encoding="utf-8")
+    wheel = (ROOT / "scripts/qa/wheel-fresh-install-smoke.sh").read_text(encoding="utf-8")
+    if "zerg.main:app" in upgrade or ".local/bin/longhouse-server" not in upgrade:
+        problems.append("machine upgrade test must use the installed Runtime Host")
+    if "uv tool install" in wheel or "onboard --topology" in wheel:
+        problems.append("wheel smoke still depends on the deleted Python CLI")
+    if "serve --demo" not in verify or "assert sessions" not in verify:
+        problems.append("release install must start the native demo and check for sessions")
 
     for target in ("linux-x64", "linux-arm64", "darwin-arm64"):
         asset = f"longhouse-runtime-{target}.tar.gz"
@@ -25,7 +33,7 @@ def main() -> int:
             problems.append(f"local-runtime-release.yml does not attach {asset}")
     if "package-runtime-host.sh" not in release_workflow:
         problems.append("local-runtime-release.yml does not use package-runtime-host.sh")
-    if 'longhouse-runtime-${target}.tar.gz' not in install:
+    if "longhouse-runtime-${target}.tar.gz" not in install:
         problems.append("install.sh does not fetch the per-target Runtime Host archive")
     if "uv tool install" in install:
         problems.append("install.sh still points at the removed Python wheel")

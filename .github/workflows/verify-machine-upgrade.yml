@@ -2,7 +2,7 @@ name: Verify Machine Upgrade
 
 # The Machine Agent's real self-update, on a fresh GitHub-hosted macOS and Linux machine. David's own machines run dev
 # builds, which never self-apply, so nothing else exercises it. Per platform this installs the previous stable release
-# with scripts/install.sh, enrolls the machine against a real Runtime Host built from this checkout, starts the engine
+# with scripts/install.sh, enrolls the machine against the candidate release’s installed Runtime Host, starts the engine
 # under its real supervisor (launchd, systemd --user), sets update-control.json to the candidate channel, and lets the
 # daemon's own first update tick download, checksum-verify and swap the target release and exit. It then asserts that
 # the supervisor restarted the service, the running process is the new binary, the on-disk bytes equal the published

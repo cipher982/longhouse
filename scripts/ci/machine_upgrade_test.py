@@ -21,7 +21,6 @@ Exit 0 and receipt result "passed" only when every assertion held.
 from __future__ import annotations
 
 import argparse
-import base64
 import hashlib
 import json
 import os
@@ -158,32 +157,30 @@ class RuntimeHost:
         self.proc: subprocess.Popen[bytes] | None = None
         self.token = ""
 
-    def start(self) -> None:
+    def start(self, tag: str) -> None:
+        # Install the candidate in a different home from the machine being upgraded.
+        home = self.dir.resolve()
         env = {
             **os.environ,
-            "AUTH_DISABLED": "1",
-            "DATABASE_URL": f"sqlite:///{self.dir / 'runtime.db'}",
-            "LLM_DISABLED": "1",
-            "FERNET_SECRET": base64.urlsafe_b64encode(os.urandom(32)).decode(),
+            "HOME": str(home),
+            "PATH": f"{home}/.local/bin:{os.environ['PATH']}",
+            "LONGHOUSE_DATA_DIR": str(home / "data"),
+            "LONGHOUSE_INSTALL_VERSION": tag,
+            "LONGHOUSE_INSTALL_MENUBAR": "0",
+            "LONGHOUSE_TELEMETRY": "0",
         }
-        env.pop("TESTING", None)
-        out = (self.dir / "output.log").open("wb")
+        run(["bash", str(ROOT / "scripts/install.sh")], env=env, timeout=600)
+        out = (home / "output.log").open("wb")
         self.proc = subprocess.Popen(
             [
-                "uv",
-                "run",
-                "--extra",
-                "dev",
-                "uvicorn",
-                "zerg.main:app",
+                str(home / ".local/bin/longhouse-server"),
+                "serve",
                 "--host",
                 "127.0.0.1",
                 "--port",
                 str(self.port),
-                "--log-level",
-                "warning",
             ],
-            cwd=ROOT / "server",
+            cwd=home,
             env=env,
             stdout=out,
             stderr=subprocess.STDOUT,
@@ -468,13 +465,27 @@ def run_test(args: argparse.Namespace, evidence: dict[str, Any]) -> None:
     host = RuntimeHost(evidence_dir)
     machine = Machine(facts, host, evidence_dir)
     try:
-        log("starting a Runtime Host from this checkout")
-        host.start()
+        log(f"starting the published Runtime Host from {to_tag}")
+        host.start(to_tag)
 
         (machine.home / ".claude/projects").mkdir(parents=True, exist_ok=True)
         log(f"installing {from_tag} with scripts/install.sh")
+        # Use the previous release's installer, which knows its asset layout.
+        previous_sha = gh_json("api", f"repos/{REPO}/commits/{from_tag}")["sha"]
+        installer = evidence_dir / "previous-install.sh"
+        run(
+            [
+                "curl",
+                "-fsSL",
+                "--retry",
+                "3",
+                f"https://raw.githubusercontent.com/{REPO}/{previous_sha}/scripts/install.sh",
+                "-o",
+                str(installer),
+            ]
+        )
         install = run(
-            ["bash", str(ROOT / "scripts/install.sh")],
+            ["bash", str(installer)],
             env={
                 **machine.env,
                 "LONGHOUSE_INSTALL_VERSION": from_tag,

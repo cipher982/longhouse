@@ -213,15 +213,22 @@ GITHUB_EOF
 }
 
 install_pair() {
-  local tag="${1:-}" stage="$2"
+  local tag="${1:-}" stage="$2" installer="$ROOT_DIR/scripts/install.sh"
   # Native installer smoke must not install a menu-bar app from its disposable HOME.
   local -a env_args=("LONGHOUSE_MACOS_APP_INSTALL_DIR=$HOME_DIR/Applications" "LONGHOUSE_INSTALL_MENUBAR=0")
   if [[ "$REMOTE_RELEASE" == "1" ]]; then
     env_args+=("LONGHOUSE_INSTALL_VERSION=$tag")
+    # Older releases predate Runtime Host archives. Exercise their own installer.
+    if [[ "$tag" == "$PREVIOUS_TAG" ]]; then
+      installer="$TEST_ROOT/previous-install.sh"
+      if [[ ! -s "$installer" ]]; then
+        curl -fsSL --retry 3 "https://raw.githubusercontent.com/cipher982/longhouse/$previous_commit/scripts/install.sh" -o "$installer"
+      fi
+    fi
   else
     env_args+=("LONGHOUSE_NATIVE_BIN_DIR=$PAIR_DIR")
   fi
-  smoke_command 600 env "${env_args[@]}" bash "$ROOT_DIR/scripts/install.sh" \
+  smoke_command 600 env "${env_args[@]}" bash "$installer" \
     > "$EVIDENCE_DIR/$stage-install.log" 2>&1
 }
 

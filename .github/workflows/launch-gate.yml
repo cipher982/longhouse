@@ -149,7 +149,7 @@ jobs:
             macos-26)
               required_assets+=(
                 "longhouse-engine-darwin-arm64"
-                "longhouse-catalogd-darwin-arm64"
+                "longhouse-runtime-darwin-arm64.tar.gz"
                 "longhouse-searchd-darwin-arm64"
                 "Longhouse-macos-arm64.zip"
               )
@@ -157,7 +157,7 @@ jobs:
             ci-fast)
               required_assets+=(
                 "longhouse-engine-linux-x64"
-                "longhouse-catalogd-linux-x64"
+                "longhouse-runtime-linux-x64.tar.gz"
                 "longhouse-searchd-linux-x64"
               )
               ;;
@@ -187,7 +187,7 @@ jobs:
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' >&2
           exit 1
 
-      - name: Wait for released CLI wheel on PyPI
+      - name: Wait for released companion wheel on PyPI
         if: ${{ inputs.release_tag != '' }}
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
@@ -238,26 +238,18 @@ jobs:
           fi
           scripts/ci/with-bench-lock.sh ./scripts/ci/native-installer-smoke.sh
 
-      - name: Fresh-resolution install of the CLI wheel, then the README's local trial
-        # uv.lock pinned typer 0.27.2 while every fresh `uv tool install longhouse` took
-        # 0.29.3 and onboard crashed at its first prompt; the locked suites never saw it.
-        # Needs the network, so it runs here and not in CI's isolated wheel lane.
+      - name: Check the companion wheel with fresh dependencies
         if: ${{ matrix.os == 'ci-fast' }}
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           if [[ -n "$RELEASE_TAG" ]]; then
-            # The released wheel fetches catalogd and searchd from the release itself.
             ./scripts/qa/wheel-fresh-install-smoke.sh "longhouse==${RELEASE_TAG#v}"
           else
             python3 scripts/build/generate_build_identity.py
             bun install --frozen-lockfile --silent
             (cd web && bunx vite build >/dev/null)
             (cd server && uv build --wheel --out-dir "$RUNNER_TEMP/fresh-wheel" >/dev/null)
-            # An unreleased wheel has no release to fetch its daemons from; build this commit's.
-            daemons="$RUNNER_TEMP/runtime-host-target"
-            (cd runtime-host && CARGO_TARGET_DIR="$daemons" cargo build --locked --profile ci --bin longhouse-catalogd --bin longhouse-searchd)
-            export LONGHOUSE_CATALOGD_BIN="$daemons/ci/longhouse-catalogd" LONGHOUSE_SEARCHD_BIN="$daemons/ci/longhouse-searchd"
             ./scripts/qa/wheel-fresh-install-smoke.sh "$RUNNER_TEMP"/fresh-wheel/longhouse-*.whl
           fi
 
