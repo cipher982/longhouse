@@ -20,6 +20,9 @@ export interface Frame {
   dock: number;
   live: string;
   composerHead?: string;
+  usage?: string;
+  headerHeight?: number;
+  syncWarning?: boolean;
   turnEnds?: TurnEndSample[];
   /** Row ids of calls drawn as still running on rows of their own. */
   pending?: string[];
@@ -85,6 +88,9 @@ const INIT = `
     }));
     return { t: performance.now() - t0, rows, dock: dock ? dock.getBoundingClientRect().height - planHeight : 0, live: flat(live),
       composerHead: flat(head), turnEnds, pending, running,
+      headerHeight: document.querySelector("[data-testid=session-timeline-header]")?.getBoundingClientRect().height,
+      syncWarning: Boolean(document.querySelector("[data-testid=session-sync-warning-banner]")),
+      usage: flat(document.querySelector("[data-testid=session-usage]")),
       gap: list ? list.scrollHeight - list.clientHeight - list.scrollTop : 0, scrollTop: list ? list.scrollTop : 0 };
   }
   function tick() { if (!on) return; frames.push(read()); requestAnimationFrame(tick); }
@@ -272,6 +278,30 @@ export class Player {
   }
 
   async apply(step: Step) {
+    if (step.kind === "draft") {
+      await this.page.locator(".session-chat-composer textarea").fill(step.text);
+      return;
+    }
+    if (step.kind === "header") {
+      this.workspace.session.sync_warning = step.usage ? { status: "stalled", headline: "Waiting for sync" } : null;
+      this.workspace.session.permission_mode = "bypassPermissions";
+      this.workspace.session.usage_latest = step.usage ? {
+        label: "example-long-model-name · xhigh · 80k ctx", effort: "xhigh",
+        context_tokens: 80000, context_window: 1000000, cost_usd: 45.44,
+        rate_limits: [{ kind: "weekly", percent_used: 86 }],
+      } : null;
+      await this.emit("workspace_changed", { change_kind: "runtime", latest_event_id: this.seq++ });
+      return;
+    }
+    if (step.kind === "state_delta") {
+      const session = { ...this.workspace.session, usage_latest: null, sync_warning: null, permission_mode: "bypass" };
+      await this.emit("state_delta", { state: { session } });
+      // Screenshot capture can consume the interval before the next step.
+      // Give the film two real frames before the full read clears usage.
+      await this.page.evaluate(() => new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      return;
+    }
     if (step.kind === "activity") {
       this.setActivity(step);
       await this.emit("workspace_changed", { change_kind: "runtime", latest_event_id: this.seq++ });

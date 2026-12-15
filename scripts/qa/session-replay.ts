@@ -61,7 +61,7 @@ try {
   const next = async (): Promise<void> => {
     const job = runs.shift();
     if (!job) return;
-    const player = new Player(job.tape, undefined, { fast: process.argv.includes("--fast") });
+    const player = new Player(job.tape, job.tape.viewport, { fast: process.argv.includes("--fast") });
     try {
       await player.open(chrome, BASE_URL);
       const played = await player.play(async (label) => {

@@ -93,6 +93,18 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
   add("frames missing seen text", gaps.length, 0, "frames", first(gaps));
   add("frames with doubled text", doubles.length, 0, "frames", first(doubles));
 
+  // The runtime sends a null usage placeholder between complete reads.
+  for (const [i, event] of truth.entries()) {
+    if (event.step.kind !== "state_delta") continue;
+    const during = frames.filter((f) => f.t >= event.t && f.t < truth[i + 1]?.t);
+    const heights = frames.map((f) => f.headerHeight ?? 0);
+    add("header height change", Math.max(...heights) - Math.min(...heights), 0, "px");
+    add("sync warning missing during update", during.some((f) => !f.syncWarning) ? 1 : 0, 0, "updates");
+    const held = during.length > 0 && during.every((f) => f.usage === "8% of 1.0M");
+    add("usage lost during state update", held ? 0 : 1, 0, "updates");
+    add("usage retained after full clear", frames.at(-1)?.usage ? 1 : 0, 0, "updates");
+  }
+
   // 3. The reader's place. Away: the row under their eyes holds still. Pinned:
   // following may lift the text, and nothing ever pushes it back down.
   let moved = 0;

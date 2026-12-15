@@ -33,11 +33,9 @@ const RETURN_TOP_GAP = 12;
 const ANCHOR_FALLBACK_ROWS = 4;
 
 /**
- * A row the reader is looking at and where it sits in the scroll content (its
- * offset from the content's top). The reader scrolling does not change that
- * offset; only content above it changing height does, which is exactly the
- * movement to cancel. Comparing viewport positions instead would undo a
- * scroll whose event has not fired yet.
+ * Screen position with the reader's own scrolling factored out. A banner
+ * above the list can move the whole viewport just as a decoded image can
+ * move a row. Include both, without undoing a pending wheel event.
  */
 interface ReadingAnchor {
   node: HTMLElement;
@@ -49,8 +47,8 @@ interface ReadingAnchor {
 const EYE_LINE = 1 / 3;
 const ROW_SELECTOR = "[data-row-kind][id], [data-testid='session-timeline-row'][id]";
 
-const contentOffset = (container: HTMLElement, node: HTMLElement) =>
-  node.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
+const layoutOffset = (container: HTMLElement, node: HTMLElement) =>
+  node.getBoundingClientRect().top + container.scrollTop;
 
 /**
  * The rows under the reader's eye, nearest first: the innermost row crossing
@@ -72,7 +70,7 @@ function readingAnchors(container: HTMLElement, rows: HTMLElement): ReadingAncho
   const out: ReadingAnchor[] = [];
   const take = (node: HTMLElement) => {
     if (node.getBoundingClientRect().height <= 0) return;
-    out.push({ node, id: node.id, offset: contentOffset(container, node) });
+    out.push({ node, id: node.id, offset: layoutOffset(container, node) });
   };
   const at = children[lo] as HTMLElement | undefined;
   if (at) {
@@ -104,7 +102,7 @@ function holdReadingAnchor(container: HTMLElement, rows: HTMLElement, anchors: R
         ? anchor.node
         : null;
     if (!node || !rows.contains(node) || node.getBoundingClientRect().height <= 0) continue;
-    const shift = contentOffset(container, node) - anchor.offset;
+    const shift = layoutOffset(container, node) - anchor.offset;
     if (Math.abs(shift) >= 0.5) container.scrollTop += shift;
     return true;
   }
@@ -224,6 +222,18 @@ export function useTimelineScroll({
     return !wasAtBottomRef.current && rows !== null && holdReadingAnchor(container, rows, anchorsRef.current);
   }, []);
 
+  // React can insert a banner without changing any rows. Restore the
+  // reading position in that commit, before the next animation frame.
+  // ResizeObserver still handles changes outside React (e.g. image load).
+  useLayoutEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container || wasAtBottomRef.current || container.clientHeight === lastClientHeightRef.current) return;
+    if (holdReaderPlace(container)) {
+      recordScrollGeometry(container);
+      captureReadingAnchor(container);
+    }
+  });
+
   /** Writes where the reader is now, for the next visit. */
   const rememberPlace = useCallback(
     (container: HTMLDivElement) => {
@@ -239,7 +249,7 @@ export function useTimelineScroll({
         atBottom: wasAtBottomRef.current,
         seenThrough: seenThroughRef.current,
         rowId: anchor?.id || null,
-        rowOffset: anchor ? anchor.offset - container.scrollTop : 0,
+        rowOffset: anchor ? anchor.offset - container.scrollTop - container.getBoundingClientRect().top : 0,
       });
     },
     [readingKey],

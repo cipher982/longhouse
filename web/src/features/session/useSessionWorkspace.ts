@@ -943,9 +943,19 @@ export function useSessionWorkspace(
               if (currentSeq > 0 && incomingSeq > 0 && incomingSeq < currentSeq) {
                 return current;
               }
+              // The lightweight stream sends null placeholders for workspace-only fields.
+              // Only a full workspace read can clear these values.
+              const updated = {
+                ...incoming,
+                usage_latest: incoming.usage_latest ?? current.session.usage_latest,
+                sync_warning: incoming.sync_warning ?? current.session.sync_warning,
+                goal: incoming.goal ?? current.session.goal,
+                checklist: incoming.checklist ?? current.session.checklist,
+                recap: incoming.recap ?? current.session.recap,
+              };
               const mergedSession = heldPreview
-                ? applyTranscriptPreviewToSession(incoming, heldPreview)
-                : incoming;
+                ? applyTranscriptPreviewToSession(updated, heldPreview)
+                : updated;
               return {
                 ...current,
                 session: mergedSession,

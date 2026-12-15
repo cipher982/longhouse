@@ -15,6 +15,8 @@ import type { AgentEvent, AgentSessionProjectionItem } from "../../../web/src/sh
 export type Item = AgentSessionProjectionItem;
 
 export type Step =
+  | { kind: "header"; usage: boolean }
+  | { kind: "state_delta" }
   /** The server's work claim: what the dock may say. `null` lead: thinking. */
   | { kind: "activity"; state: "thinking" | "executing" | "quiescent"; headline?: string; waiting?: "question" | "approval"; agents?: string[]; planDone?: number; planTotal?: number; /** Present this state key as is. */ present?: string }
   /** A provisional frame (tool, thinking or reply text) ahead of its saved row. */
@@ -34,6 +36,7 @@ export type Step =
       items?: Item[];
       subagents?: Array<Record<string, unknown>>;
     }
+  | { kind: "draft"; text: string }
   | { kind: "send"; text: string }
   | { kind: "drop-stream" }
   | { kind: "reconnect" }
@@ -74,6 +77,7 @@ export interface Tape {
   steps: Array<{ at: number; step: Step }>;
   /** Where the reader is: following the bottom, or scrolled up into the history. */
   reader?: "pinned" | "away";
+  viewport?: { width: number; height: number };
   /** A card (question, approval) is allowed to change the dock's height. */
   dockMayGrow?: boolean;
   /** The sent text, when the tape sends one. */

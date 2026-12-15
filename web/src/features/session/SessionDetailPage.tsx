@@ -712,7 +712,8 @@ function SessionDetailWorkspaceRoute({
   ]
     .filter(Boolean)
     .join(" ");
-  const permissionModeRaw = displaySession.permission_mode?.trim() || null;
+  const permissionMode = displaySession.permission_mode?.trim();
+  const permissionModeRaw = permissionMode === "bypass" ? "bypassPermissions" : permissionMode;
   const permissionModeLabel = formatPermissionMode(permissionModeRaw);
   const sessionCronCount = displaySession.session_crons?.length ?? 0;
   const ctxUsageSegment = usageSegments.find((segment) => /\bctx\b/i.test(segment)) ?? null;
@@ -729,7 +730,8 @@ function SessionDetailWorkspaceRoute({
       highRateLimits.length > 0,
   );
   const hasPopoverDetails = Boolean(
-    totalMessages > 0 ||
+    costLabel ||
+      totalMessages > 0 ||
       totalToolCalls > 0 ||
       editedFilesSummary.fileCount > 0 ||
       secondaryUsageLabel ||
@@ -895,7 +897,7 @@ function SessionDetailWorkspaceRoute({
           <div
             className="session-workspace-header__identity"
             data-testid="session-identity"
-            title={identityLabel ?? undefined}
+            title={[identityLabel, gitContextLabel, permissionModeLabel].filter(Boolean).join(" · ")}
           >
             <div className="session-workspace-header__meta-line">
               {coreMetaItems.length > 0 ? (
@@ -946,7 +948,9 @@ function SessionDetailWorkspaceRoute({
                     }`}
                     data-testid="session-permission-mode"
                   >
-                    {permissionModeLabel}
+                    {permissionModeRaw === "bypassPermissions" ? (
+                      <>bypass<span className="session-permission-detail"> permissions</span></>
+                    ) : permissionModeLabel}
                   </span>
                 </>
               ) : null}
@@ -975,7 +979,7 @@ function SessionDetailWorkspaceRoute({
                             aria-hidden="true"
                           />
                         ) : null}
-                        {usageTriggerLabel}
+                        <span>{usageTriggerLabel}</span>
                       </span>
                       {costLabel ? (
                         <span className="session-workspace-header__cost" data-testid="session-cost">
@@ -993,6 +997,14 @@ function SessionDetailWorkspaceRoute({
                     </summary>
                   {hasPopoverDetails ? (
                     <div className="session-hud-usage-panel" data-testid="session-hud-usage-panel">
+                      {costLabel ? (
+                        <div className="session-hud-usage-row"><span>Cost</span><span>{costLabel}</span></div>
+                      ) : null}
+                      {highRateLimits.map((limit) => (
+                        <div className="session-hud-usage-row" key={limit.kind}>
+                          <span>{limit.kind}</span><span>{Math.round(limit.percent_used ?? 0)}%</span>
+                        </div>
+                      ))}
                       {totalMessages > 0 || totalToolCalls > 0 ? (
                         <div className="session-hud-usage-row">
                           <span>Activity</span>

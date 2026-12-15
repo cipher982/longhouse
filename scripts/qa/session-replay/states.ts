@@ -247,6 +247,15 @@ export function stateTapes(): Tape[] {
       b.push({ kind: "ingest", items: [row("assistant", started, { content_text: saved })] }, 300);
       b.end();
     }, { provider: "antigravity" }),
+    ...Object.entries({ reader_header: 1100, reader_header_phone: 390, reader_header_sidebar: 1440 }).map(([name, width]) =>
+      tape(name, "Usage and a sync warning arrive while typing, survive a state update, then clear.", (b) => {
+        b.push({ kind: "draft", text: "First line\nSecond line\nThird line" }, 300);
+        b.push({ kind: "header", usage: true }, 850);
+        b.push({ kind: "state_delta" }, 450);
+        b.push({ kind: "header", usage: false }, 850);
+        b.push({ kind: "draft", text: "" }, 300);
+        b.say(FINAL).end();
+      }, { reader: "away", dockMayGrow: true, viewport: { width, height: 900 } })),
     tape("reader_away", "The reader is up in the history while the agent works.", (b) => {
       for (let i = 0; i < 8; i++) b.think(`Thought ${i} about the layout.`).call(i % 2 ? edit(i) : bash(i));
       b.say(FINAL).end();
