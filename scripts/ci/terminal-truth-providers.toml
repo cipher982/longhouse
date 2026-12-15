@@ -29,9 +29,9 @@ reports = "codex-cli 0.177.4"
 [claude]
 kind = "npm"
 package = "@anthropic-ai/claude-code"
-version = "2.1.346"
+version = "2.1.348"
 binary = "claude"
-reports = "2.1.346 (Claude Code)"
+reports = "2.1.348 (Claude Code)"
 
 [opencode]
 kind = "npm"
