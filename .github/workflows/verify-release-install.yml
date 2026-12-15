@@ -1,4 +1,5 @@
 name: Verify Release Install
+run-name: "Verify Release Install ${{ inputs.tag_name }}"
 
 # Installs a published release the way a user would: the release's own
 # install.sh, which fetches the signed native pair, Runtime Host archive and
@@ -104,12 +105,13 @@ jobs:
             sleep 0.5
           done
           curl -fsS http://127.0.0.1:18080/api/readyz >/dev/null
-          curl -fsS http://127.0.0.1:18080/ | grep -q "<div id=\"root\""
+          curl -fsS http://127.0.0.1:18080/ -o "$RUNNER_TEMP/demo-index.html"
+          grep -Fq '<div id="react-root"' "$RUNNER_TEMP/demo-index.html"
           sessions="$(curl -fsS 'http://127.0.0.1:18080/api/timeline/sessions?limit=5')"
           python3 - "$sessions" <<'PY'
           import json, sys
           payload = json.loads(sys.argv[1])
-          sessions = payload.get("sessions", payload if isinstance(payload, list) else [])
+          sessions = payload if isinstance(payload, list) else payload.get("sessions", [])
           assert sessions, payload
           print(f"demo sessions: {len(sessions)}")
           PY

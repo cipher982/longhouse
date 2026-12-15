@@ -86,8 +86,7 @@ PYPI_UPLOAD = ("publish.yml", 30 * 60, ("tag_name={v}",))
 # Its other lanes already ran for the candidate commit before the tag.
 RELEASE_CHECK = ("launch-gate.yml", 90 * 60,
                  ("release_tag={v}", "run_extended_hosted_matrix=false", "run_ci_self_hosted=false"))
-# Installs the published wheel and fetches the engine through it (Linux and wisp). It used to run inside
-# local-runtime-release.yml, which now finishes while the release is still a draft that nobody can install.
+# Verify the published native installer and demo on Linux and macOS.
 INSTALL_CHECK = ("verify-release-install.yml", 30 * 60, ("tag_name={v}",))
 # The Machine Agent's own self-update from the previous stable release to this candidate, on fresh macOS and Linux
 # runners (verify-machine-upgrade.yml). Its receipts are what Promote Machine Release requires.
@@ -344,9 +343,20 @@ def candidate_ci(sha: str, ref: str) -> None:
 # --- publish -------------------------------------------------------------------------------------------------------
 
 
+# Repairs to the smoke tests must also apply when resuming an immutable release.
+# The verifier runs on main, installs the exact tag and checks its build identity.
+# Publishing and Launch Gate still run on the tag.
+VERIFIERS = {INSTALL_CHECK[0]: "Verify Release Install", UPGRADE_CHECK[0]: "Verify Machine Upgrade"}
+
+
 def tag_runs(workflow: str, version: str) -> list[dict[str, Any]]:
-    """Runs of `workflow` for the tag, newest first: release-event and dispatched runs both carry the tag as their
-    head branch."""
+    """Runs for this exact release, newest first."""
+    if workflow in VERIFIERS:
+        title = f"{VERIFIERS[workflow]} {version}"
+        runs = json.loads(gh_retry("run", "list", "-R", REPO, "--workflow", workflow, "--branch", "main",
+                                   "--event", "workflow_dispatch", "--limit", "50",
+                                   "--json", "displayTitle,databaseId,status,conclusion,url,attempt"))
+        return [run for run in runs if run["displayTitle"] == title]
     return json.loads(gh_retry("run", "list", "-R", REPO, "--workflow", workflow, "--branch", version, "--limit", "10",
                                "--json", "databaseId,status,conclusion,event,url,attempt,createdAt"))
 
@@ -399,7 +409,8 @@ def wait_for_run(
         newest = runs[0] if runs else None
         if newest is None and not dispatched:
             inputs = [arg for field in fields for arg in ("-f", field.format(v=version))]
-            gh_retry("workflow", "run", workflow, "-R", REPO, "--ref", version, *inputs)
+            ref = "main" if workflow in VERIFIERS else version
+            gh_retry("workflow", "run", workflow, "-R", REPO, "--ref", ref, *inputs)
             dispatched = True
             print(f"{workflow}: dispatched for {version}")
         elif newest is not None and newest["status"] == "completed":

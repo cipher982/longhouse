@@ -20,6 +20,10 @@ def main() -> int:
     wheel = (ROOT / "scripts/qa/wheel-fresh-install-smoke.sh").read_text(encoding="utf-8")
     if "zerg.main:app" in upgrade or ".local/bin/longhouse-server" not in upgrade:
         problems.append("machine upgrade test must use the installed Runtime Host")
+    if "/api/auth/password" not in upgrade or "LONGHOUSE_PASSWORD" not in upgrade:
+        problems.append("machine upgrade test must authenticate to the self-hosted Runtime Host")
+    if 'id="react-root"' not in verify or 'id="react-root"' not in (ROOT / "web/index.html").read_text():
+        problems.append("release install must check the actual frontend root")
     if "uv tool install" in wheel or "onboard --topology" in wheel:
         problems.append("wheel smoke still depends on the deleted Python CLI")
     if "serve --demo" not in verify or "assert sessions" not in verify:

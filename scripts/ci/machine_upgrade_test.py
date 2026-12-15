@@ -26,6 +26,7 @@ import json
 import os
 import platform
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -169,7 +170,11 @@ class RuntimeHost:
             "LONGHOUSE_INSTALL_MENUBAR": "0",
             "LONGHOUSE_TELEMETRY": "0",
         }
-        run(["bash", str(ROOT / "scripts/install.sh")], env=env, timeout=600)
+        installer = home / "install.sh"
+        sha = gh_json("api", f"repos/{REPO}/commits/{tag}")["sha"]
+        run(["curl", "-fsSL", "--retry", "3", f"https://raw.githubusercontent.com/{REPO}/{sha}/scripts/install.sh", "-o", str(installer)])
+        run(["bash", str(installer)], env=env, timeout=600)
+        env["LONGHOUSE_PASSWORD"] = secrets.token_urlsafe(32)
         out = (home / "output.log").open("wb")
         self.proc = subprocess.Popen(
             [
@@ -198,14 +203,17 @@ class RuntimeHost:
                 time.sleep(0.5)
         else:
             raise Failed("the Runtime Host was not ready in time\n" + self.output_tail())
-        request = urllib.request.Request(
-            f"{self.url}/api/devices/tokens",
-            data=json.dumps({"device_id": "upgrade-test"}).encode(),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310
-            self.token = json.load(response)["token"]
+
+        def post(path: str, body: dict[str, str], bearer: str = "") -> dict[str, Any]:
+            headers = {"Content-Type": "application/json"}
+            if bearer:
+                headers["Authorization"] = f"Bearer {bearer}"
+            request = urllib.request.Request(self.url + path, data=json.dumps(body).encode(), headers=headers)
+            with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310
+                return json.load(response)
+
+        login = post("/api/auth/password", {"password": env["LONGHOUSE_PASSWORD"]})
+        self.token = post("/api/devices/tokens", {"device_id": "upgrade-test"}, login["access_token"])["token"]
         if not self.token.startswith("zdt_"):
             raise Failed("the Runtime Host did not mint a device token")
 

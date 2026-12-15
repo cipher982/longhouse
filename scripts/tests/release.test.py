@@ -279,6 +279,28 @@ def test_a_rerun_of_cut_release_reruns_a_failed_publish_run_once() -> None:
     assert len(fake.calls) == 1
 
 
+def test_verifier_uses_current_harness_for_one_exact_release() -> None:
+    original = cr.gh_retry
+    try:
+        for workflow, _, fields in (cr.INSTALL_CHECK, cr.UPGRADE_CHECK):
+            title = cr.VERIFIERS[workflow]
+            yml = (ROOT / ".github/workflows" / workflow).read_text()
+            assert f'run-name: "{title} ${{{{ inputs.{fields[0].split("=")[0]} }}}}"' in yml
+            good = {"displayTitle": title + " v0.1.2", **run_info("completed", "success")}
+            wrong = {**good, "displayTitle": title + " v0.1.20"}
+            fake = FakeGitHub([])
+            answers = iter([[wrong], [wrong, good]])
+            def gh(*args):
+                fake.gh(*args)
+                return json.dumps(next(answers)) if args[:2] == ("run", "list") else ""
+            cr.gh_retry = gh
+            result = cr.wait_for_run(workflow, "v0.1.2", 60, fields, rerun_failed=False, sleep=lambda _: None)
+            assert result == good
+            assert fake.calls[1][-4:] == ["--ref", "main", "-f", fields[0].format(v="v0.1.2")]
+    finally:
+        cr.gh_retry = original
+
+
 def test_the_launch_gate_release_check_runs_only_after_the_artifacts_exist() -> None:
     # On the `release` event it gave up waiting while notarization ran (v0.1.87).
     workflow, _, fields = cr.RELEASE_CHECK
