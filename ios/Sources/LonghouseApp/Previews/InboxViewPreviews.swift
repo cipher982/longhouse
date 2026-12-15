@@ -998,7 +998,9 @@ struct InboxGalleryUITestFixtureView: View {
             TimelineSessionList(
                 sessions: UITestHooks.shouldRunHearthPitch
                     ? HearthPitchFixture.sessions(tick: tick) : InboxGalleryFixture.sessions(tick: tick),
-                connectivityBanner: .none
+                connectivityBanner: .none,
+                onMarkDone: { _ in },
+                onReopen: { _ in }
             )
                 .background { EmberHearthBackground() }
                 .navigationTitle("Timeline")

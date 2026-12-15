@@ -76,9 +76,6 @@ struct TimelineSessionCardRow: View {
                             .layoutPriority(-1)
                     }
                     Spacer(minLength: 6)
-                    if isUnread {
-                        UnreadBadge(color: newResultStatusColor(for: session))
-                    }
                     if let duration = stateDurationLabel(for: session) {
                         Text(duration)
                             .font(.caption2.weight(.medium))
@@ -103,7 +100,10 @@ struct TimelineSessionCardRow: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel(rowAccessibilityLabel(session: session, role: role))
 
-                Group {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    if isUnread {
+                        UnreadBadge(color: newResultStatusColor(for: session))
+                    }
                     if showUnreadOutcome {
                         NewResultLine(session: session)
                     } else {
@@ -172,7 +172,7 @@ private struct NewResultLine: View {
     }
 }
 
-/// Explicit unread marker beside the row's age. The leading dot stays on the
+/// Explicit unread marker on the status line. The leading dot stays on the
 /// lifecycle signal axis; unread is a word, not a font-weight difference.
 private struct UnreadBadge: View {
     let color: Color
