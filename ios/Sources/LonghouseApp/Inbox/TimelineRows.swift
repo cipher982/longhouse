@@ -8,7 +8,9 @@ import WidgetKit
 enum TimelineRowMetrics {
     static let cardHorizontalPadding: CGFloat = 12
     static let columnSpacing: CGFloat = 11
-    static let lampRailWidth: CGFloat = TimelineHearthLamp.cell.width
+    /// Matches `TimelineHearthLamp.cell.width`; kept literal so this nonisolated
+    /// layout table does not read a main-actor-isolated view property.
+    static let lampRailWidth: CGFloat = 34
     static let doneActionWidth: CGFloat = 56
     static let doneActionReserve: CGFloat = 60
 
