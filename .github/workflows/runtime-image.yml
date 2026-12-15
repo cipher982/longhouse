@@ -55,9 +55,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?status=in_progress&branch=main&per_page=5" > "$RUNNER_TEMP/active.json"
-          if jq -e --arg tip "$GITHUB_SHA" 'any(.workflow_runs[]; .head_sha != $tip)' "$RUNNER_TEMP/active.json" >/dev/null; then
+          # A running release also reports queued between jobs. A pending
+          # push is itself evidence that the deployment lock is occupied.
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?branch=main&per_page=20" > "$RUNNER_TEMP/active.json"
+          if jq -e --arg tip "$GITHUB_SHA" 'any(.workflow_runs[]; .status == "pending" or (.head_sha != $tip and .status != "completed"))' "$RUNNER_TEMP/active.json" >/dev/null; then
             python3 scripts/ops/release_plan.py prepare --sha "$GITHUB_SHA"
+          else
+            echo "No deployment ahead of this push. Release owns the build."
           fi
 
   image:
