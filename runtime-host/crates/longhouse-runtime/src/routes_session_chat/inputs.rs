@@ -350,10 +350,27 @@ pub(super) async fn enqueue_console_turn_input(
                     .await;
             });
         } else {
-            let _ = state
+            let dispatched = state
                 .console_dispatcher
                 .dispatch_console_turn(state, owner_id, &session.id, Some(turn_id.as_str()))
                 .await;
+            // A turn the Machine Agent refused ends failed at once and is no
+            // longer the session's current turn: only the outcome says why.
+            if let Some(refused) = dispatched.ok().filter(|outcome| {
+                str_field(outcome, "turn_id") == Some(turn_id.as_str())
+                    && str_field(outcome, "error_code").is_some()
+            }) {
+                if let Some(turn) = turn_val.as_object_mut() {
+                    for key in ["state", "error_code", "error"] {
+                        if let Some(value) = refused.get(key) {
+                            turn.insert(key.to_string(), value.clone());
+                        }
+                    }
+                }
+                turn_state = str_field(&turn_val, "state")
+                    .unwrap_or(&turn_state)
+                    .to_string();
+            }
             // Re-read current turn state after inline dispatch so the response reflects active/failed.
             if let Ok(cur) = state
                 .catalog

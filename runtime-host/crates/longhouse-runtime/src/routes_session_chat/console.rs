@@ -745,7 +745,6 @@ pub async fn launch_managed_local_this_device_handler(
         .into_response()
 }
 
-
 // ---------------------------------------------------------------------------
 // 13 & 14. Console turns (`POST /api/agents/sessions/{id}/turns`, `.../turns/current/interrupt`)
 // ---------------------------------------------------------------------------
@@ -758,6 +757,25 @@ pub struct ConsoleTurnCreateRequest {
     model: Option<String>,
     #[serde(default)]
     effort: Option<String>,
+}
+
+/// The response for a Console turn whose start failed: an unknown outcome
+/// (the caller may retry the same request) or the Machine Agent's reason.
+fn console_turn_dispatch_error(turn: &Value) -> Response {
+    let err_code = str_field(turn, "error_code").unwrap_or("provider_launch_failed");
+    let err_msg = str_field(turn, "error").unwrap_or("Console turn dispatch failed");
+    let unknown = matches!(
+        err_code,
+        "turn_start_ambiguous" | "turn_start_outcome_unknown" | "attachment_stage_outcome_unknown"
+    );
+    json_err(
+        if unknown {
+            INPUT_OUTCOME_UNKNOWN_STATUS
+        } else {
+            INPUT_FAILED_STATUS
+        },
+        json!({"code": err_code, "message": err_msg}),
+    )
 }
 
 /// `POST /api/agents/sessions/{session_id}/turns`
@@ -881,10 +899,19 @@ pub async fn create_console_turn_agents_handler(
 
     // Trigger inline Console turn dispatch via Workstream 4A's ConsoleTurnDispatcher!
     if turn_state == "starting" && !turn_id.is_empty() {
-        let _ = state
+        let dispatched = state
             .console_dispatcher
             .dispatch_console_turn(&state, principal.owner_id, &sid, Some(turn_id.as_str()))
             .await;
+        // A turn the Machine Agent refused (a bare picker, a command its
+        // headless mode cannot run) ends failed at once and is no longer the
+        // session's current turn, so only the dispatch outcome carries why.
+        if let Some(refused) = dispatched.ok().filter(|outcome| {
+            str_field(outcome, "turn_id") == Some(turn_id.as_str())
+                && str_field(outcome, "error_code").is_some()
+        }) {
+            return console_turn_dispatch_error(&refused);
+        }
         if let Ok(cur) = state
             .catalog
             .call(
@@ -904,22 +931,8 @@ pub async fn create_console_turn_agents_handler(
         }
     }
 
-    if let Some(err_code) = str_field(&turn_val, "error_code") {
-        let err_msg = str_field(&turn_val, "error").unwrap_or("Console turn dispatch failed");
-        let unknown = matches!(
-            err_code,
-            "turn_start_ambiguous"
-                | "turn_start_outcome_unknown"
-                | "attachment_stage_outcome_unknown"
-        );
-        return json_err(
-            if unknown {
-                INPUT_OUTCOME_UNKNOWN_STATUS
-            } else {
-                INPUT_FAILED_STATUS
-            },
-            json!({"code": err_code, "message": err_msg}),
-        );
+    if str_field(&turn_val, "error_code").is_some() {
+        return console_turn_dispatch_error(&turn_val);
     }
 
     (
