@@ -196,11 +196,11 @@ longhouse omp`}
         <code>longhouse machine repair --repair-service</code> after{" "}
         <code>longhouse auth</code>. It imports only what the machine&apos;s
         import scope allows (the installer chooses everything, newest first,
-        unless you say otherwise; connecting by hand starts from now on; see <code>longhouse machine scope</code>). To backfill
-        history that predates it, widen the scope, or have the Runtime Host run
-        a one-shot import of what the scope allows:
+        unless you say otherwise; connecting by hand starts from now on; see{" "}
+        <code>longhouse machine scope</code>). To backfill history that
+        predates it, widen the scope; the Machine Agent imports what became
+        eligible.
       </p>
-      <CodeBlock title="terminal">{`longhouse-server ship`}</CodeBlock>
     </>
   );
 }

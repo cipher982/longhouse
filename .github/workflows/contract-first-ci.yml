@@ -803,14 +803,13 @@ jobs:
         run: cd runtime-host && cargo test --workspace --locked
       - name: Build runtime-host binaries for integration tests
         timeout-minutes: 15
-        run: cd runtime-host && cargo build --locked --bin longhouse-server --bin longhouse-catalogd --bin longhouse-searchd --bin longhouse-runtime
+        run: cd runtime-host && cargo build --locked --bin longhouse-server --bin longhouse-catalogd --bin longhouse-searchd
       - name: Run Rust runtime-host integration tests
         timeout-minutes: 10
         run: |
           cd server
           TESTING=1 \
             LONGHOUSE_SERVER_BIN="$PWD/../runtime-host/target/debug/longhouse-server" \
-            LONGHOUSE_RUNTIME_BIN="$PWD/../runtime-host/target/debug/longhouse-runtime" \
             LONGHOUSE_CATALOGD_BIN="$PWD/../runtime-host/target/debug/longhouse-catalogd" \
             LONGHOUSE_SEARCHD_BIN="$PWD/../runtime-host/target/debug/longhouse-searchd" \
             uv run --extra dev pytest tests_lite/test_rust_runtime_inprocess.py -q

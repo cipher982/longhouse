@@ -210,7 +210,7 @@ fail() {
   done
   ls -la --time-style=full-iso "$HOME_DIR/.longhouse/agent/runtime-events-outbox/dead-letter" >&2 2>/dev/null || true
   echo "--- live runs and connections ---" >&2
-  sqlite3 "$TEST_ROOT/longhouse-live.db" \
+  sqlite3 "$TEST_ROOT/longhouse.db" \
     "SELECT 'run', id, provider, started_at, ended_at, exit_status FROM live_session_runs ORDER BY started_at;" \
     "SELECT 'conn', run_id, state, released_at FROM live_session_connections ORDER BY run_id;" >&2 2>/dev/null || true
   retain_failure_diagnostics "$*"
@@ -392,7 +392,7 @@ json_field() {
 
 canonical_owned_run_state() {
   local session_id="$1"
-  sqlite3 "$TEST_ROOT/longhouse-live.db" "
+  sqlite3 "$TEST_ROOT/longhouse.db" "
     SELECT COALESCE((
       SELECT CASE
         WHEN run.ended_at IS NULL THEN 'run_open'
@@ -419,14 +419,14 @@ canonical_owned_run_state() {
 }
 
 launch_attempt_state() {
-  sqlite3 "$TEST_ROOT/longhouse-live.db" \
+  sqlite3 "$TEST_ROOT/longhouse.db" \
     "SELECT state FROM live_session_launch_attempts WHERE session_id = '$1' ORDER BY id DESC LIMIT 1;"
 }
 
 # Only meaningful while launches run one at a time; the concurrent fault matrix
 # below reads each launch's own session identity from its output instead.
 latest_launch_session_id() {
-  sqlite3 "$TEST_ROOT/longhouse-live.db" \
+  sqlite3 "$TEST_ROOT/longhouse.db" \
     "SELECT session_id FROM live_session_launch_attempts ORDER BY id DESC LIMIT 1;"
 }
 

@@ -220,9 +220,13 @@ test.describe("Model, route, and reasoning controls", () => {
         (res) =>
           res.url().includes(`/sessions/${agy.session_id}/config`) &&
           res.request().method() === "PATCH" &&
-          res.status() === 200,
+          res.status() === 200 &&
+          (res.request().postData() ?? "").includes('"effort":"medium"'),
       );
-      await reasoning.getByRole("button", { name: "medium" }).click();
+      const effortSlider = reasoning.getByRole("slider", { name: /Reasoning effort for/ });
+      await effortSlider.press("Home");
+      await effortSlider.press("ArrowRight");
+      await effortSlider.press("ArrowRight");
       await effortPatch;
       await expect(modelChip.locator("summary")).toContainText("medium");
       await expect(tab2.getByTestId("session-model-select").locator("summary")).toContainText(

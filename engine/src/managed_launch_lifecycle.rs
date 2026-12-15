@@ -1189,15 +1189,15 @@ mod tests {
     fn registration_deadline_tracks_the_catalogd_launch_budget() {
         let source = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../server/zerg/catalogd/client.py"),
+                .join("../runtime-host/crates/longhouse-runtime/src/catalog_backend.rs"),
         )
-        .expect("read the catalogd client budgets");
+        .expect("read the catalog backend launch budget");
         let declared = source
             .lines()
             .find_map(|line| {
                 let (name, value) = line.split_once('=')?;
-                (name.trim() == "MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS")
-                    .then(|| value.trim().parse::<f64>().ok())
+                (name.trim() == "pub const MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS: u64")
+                    .then(|| value.trim_end_matches(';').trim().parse::<f64>().ok())
                     .flatten()
             })
             .expect("find MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS");

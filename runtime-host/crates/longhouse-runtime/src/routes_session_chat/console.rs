@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use crate::catalog_backend::MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS;
 use crate::http_util::{json_err, peer_from_extensions, str_field};
 use crate::routes_auth::authenticate_user;
 use crate::AppState;
@@ -614,7 +615,7 @@ pub async fn launch_managed_local_this_device_handler(
         let p_tid = body.provider_thread_id.as_deref().unwrap_or("").trim();
         state
             .catalog
-            .call(
+            .call_with_timeout(
                 "session.launch.local.resume.v2",
                 json!({
                     "resume": {
@@ -634,12 +635,13 @@ pub async fn launch_managed_local_this_device_handler(
                         "expires_at": expires_at.to_rfc3339(),
                     }
                 }),
+                Some(Duration::from_secs(MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS)),
             )
             .await
     } else {
         state
             .catalog
-            .call(
+            .call_with_timeout(
                 "session.launch.local.create.v2",
                 json!({
                     "launch": {
@@ -669,6 +671,7 @@ pub async fn launch_managed_local_this_device_handler(
                         }
                     }
                 }),
+                Some(Duration::from_secs(MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS)),
             )
             .await
     };

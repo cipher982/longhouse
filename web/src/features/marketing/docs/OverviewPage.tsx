@@ -68,9 +68,10 @@ export default function OverviewPage() {
       <p>
         The Runtime Host is a pure-Rust server backed by SQLite, and a Rust
         Machine Agent runs on each machine where you work. Your data stays on
-        your machines. The first start downloads the pinned embedding model
-        and runtime assets; no accounts with external services are required for
-        the self-hosted path.
+        your machines. The installer puts the server binary, web UI, and config
+        in place; lexical search works immediately, and dense recall uses the
+        pinned ONNX embedding model and runtime when you configure them. No
+        accounts with external services are required for the self-hosted path.
       </p>
       <p>
         It works on your laptop for quick lookups. It shines on a machine that

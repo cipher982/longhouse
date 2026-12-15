@@ -32,6 +32,10 @@ use std::time::Duration;
 
 use crate::env_config::env_parse_or;
 
+/// Budget for managed-local launch writes. The Machine Agent's recovery
+/// deadline is sized around this value, so keep the two in step.
+pub const MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS: u64 = 10;
+
 #[derive(Debug, Clone)]
 pub struct CatalogBackendError {
     pub code: String,
@@ -236,11 +240,21 @@ impl CatalogBackend {
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, CatalogBackendError> {
+        self.call_with_timeout(method, params, None).await
+    }
+
+    pub async fn call_with_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Option<Duration>,
+    ) -> Result<Value, CatalogBackendError> {
         match self {
             Self::InProcess(handle) => {
                 let seq = handle.req_seq.fetch_add(1, Ordering::Relaxed);
+                let budget = timeout.unwrap_or(handle.default_timeout);
                 let deadline: u128 = u128::from(monotonic_ns_now())
-                    .saturating_add(handle.default_timeout.as_nanos());
+                    .saturating_add(budget.as_nanos());
                 let req = CatalogRpcRequest {
                     v: PROTOCOL_VERSION,
                     id: format!("inproc-{seq}"),

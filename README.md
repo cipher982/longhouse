@@ -35,18 +35,16 @@ Longhouse runs on macOS (Apple silicon), Linux (x64 and arm64, glibc 2.28 or new
 curl -fsSL https://get.longhouse.ai/install.sh | LONGHOUSE_URL='<your Longhouse address>' bash
 ```
 
-Replace `<your Longhouse address>` with your Runtime Host's address. It installs the native pair (`longhouse` and `longhouse-engine`), asks what existing history to import, stores the Runtime Host address, opens a browser to approve this machine, and starts the Machine Agent. On macOS it also installs `Longhouse.app` into `/Applications` when the account can write there.
+Replace `<your Longhouse address>` with your Runtime Host's address. It installs the native device pair (`longhouse` and `longhouse-engine`) and the Rust Runtime Host (`longhouse-server`), asks what existing history to import, stores the Runtime Host address, opens a browser to approve this machine, and starts the Machine Agent. On macOS it also installs `Longhouse.app` into `/Applications` when the account can write there.
 
-**No Runtime Host yet?** Get a free hosted one during the alpha: sign up at https://longhouse.ai/signup, verify your email, and launch your free Longhouse from the dashboard. When it is ready, its address is `https://yourname.longhouse.ai`; run the installer above with it. Or run one on this machine as a trial. It serves `http://127.0.0.1:8080` with sign-in off and stops when the machine does.
+**No Runtime Host yet?** Get a free hosted one during the alpha: sign up at https://longhouse.ai/signup, verify your email, and launch your free Longhouse from the dashboard. When it is ready, its address is `https://yourname.longhouse.ai`; run the installer above with it. Or run one on this machine as a trial:
 
 ```bash
-curl -fsSL https://get.longhouse.ai/install.sh | bash   # the native Machine Agent: longhouse, longhouse-engine
-curl -LsSf https://astral.sh/uv/install.sh | sh         # skip if you already have uv
-uv tool install --python 3.12 longhouse                 # installs longhouse-server
-longhouse-server onboard                                # starts it, connects this machine, asks what to import
+curl -fsSL https://get.longhouse.ai/install.sh | bash   # installs longhouse, longhouse-engine, longhouse-server
+longhouse-server serve --demo                            # sample timeline at http://127.0.0.1:8080
 ```
 
-Skip the first line if `longhouse` is already installed. Without the native pair, `onboard` still downloads `longhouse-engine` to import your sessions, but the `longhouse` commands below (`machine scope`, `local-health`, managed launches) are missing. Keep `--python 3.12`: on a machine without Python, uv otherwise picks the newest Python, which some dependencies do not ship for yet. `onboard` leaves `longhouse-server recall`, `tail` and `sessions` pointed at the trial, and `http://127.0.0.1:8080` opens on the timeline. Without systemd (WSL by default, a container) `onboard` imports once and nothing syncs after that until you keep `longhouse-engine connect` running; the Machines page and `longhouse local-health` say so.
+`serve --demo` opens a loopback server with sample sessions and no sign-in, and stops when you press Ctrl-C. For a persistent local Runtime Host with your own data, set `LONGHOUSE_PASSWORD` and run `longhouse-server serve` (see Configuration in the docs).
 
 ### What gets imported
 
@@ -86,13 +84,12 @@ Managed sessions keep the provider's native client and identity and add a sessio
 
 What each provider supports is declared in [`schemas/managed_providers.yml`](schemas/managed_providers.yml) and shown in the product's provider view. This README does not repeat it.
 
-The web UI is at `http://localhost:8080` for a local Runtime Host. Server-side commands use `longhouse-server`:
+The web UI is at `http://localhost:8080` for a local Runtime Host. Server-side inspection commands use `longhouse-server`:
 
 ```bash
 longhouse-server status --json
-longhouse-server recall "that auth refresh bug from last week"
-longhouse-server sessions list
-longhouse-server tail <session-id>
+longhouse-server db doctor --json
+longhouse-server config show --json
 ```
 
 ## Self-host on an always-on box
@@ -102,12 +99,14 @@ A laptop Runtime Host stops when the laptop sleeps. For durability, run it on a 
 On the always-on box:
 
 ```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh   # skip if you already have uv
-uv tool install --python 3.12 longhouse
-longhouse-server init --host 0.0.0.0 --domain longhouse.example.com   # asks for a password once
+curl -fsSL https://get.longhouse.ai/install.sh | bash
+export LONGHOUSE_PASSWORD_HASH="$(longhouse-server hash-password)"
+export JWT_SECRET="$(openssl rand -hex 32)"
+export INTERNAL_API_SECRET="$(openssl rand -hex 32)"
+longhouse-server serve --host 0.0.0.0
 ```
 
-`init` saves the password hash and two generated secrets to `~/.longhouse/server.env` (readable only by you), which `longhouse-server serve` reads on every start, and installs a service that starts Longhouse at boot: a systemd system service when run as root, a systemd user service otherwise, launchd on macOS. A user service starts at boot only with lingering on (`sudo loginctl enable-linger $USER`; `init` says so). Run `init` again any time: it keeps what it saved (`--reset-password` picks a new password). Without a service: `longhouse-server init --no-service`, then `longhouse-server serve --host 0.0.0.0` whenever you start it. Non-interactive: set `LONGHOUSE_PASSWORD`.
+Put those variables in the environment file of whatever service manager runs the process (systemd, launchd, or a container). The Rust CLI does not install a boot service itself. The installed wrapper serves the bundled web UI and defaults `LONGHOUSE_DATA_DIR` to `~/.longhouse/data`; pass `--data-dir` or `--database` to choose another path.
 
 On each dev machine:
 
@@ -129,14 +128,14 @@ longhouse machine repair --repair-service
 
 The Machine Agent service needs a systemd user session on Linux (log in over SSH, not `su`; `sudo loginctl enable-linger $USER` keeps it running after you log out). Where there is no systemd, such as a container, run `longhouse-engine connect` yourself.
 
-Binding beyond localhost without auth is refused: `longhouse-server serve` exits and points at `longhouse-server init`. If a trusted reverse proxy already authenticates requests, pass `--allow-public-no-auth`. For TLS, put Caddy in front (`reverse_proxy 127.0.0.1:8080` is the whole config).
+Binding beyond localhost without auth is refused: `longhouse-server serve` exits and prints what password setting is missing. Set `LONGHOUSE_PASSWORD` or `LONGHOUSE_PASSWORD_HASH` before binding. If a trusted reverse proxy already authenticates requests, pass `--allow-public-no-auth`. For TLS, put Caddy in front (`reverse_proxy 127.0.0.1:8080` is the whole config).
 
 ### Over Tailscale (no https)
 
 If the box and your machines share a tailnet, skip the domain and proxy. Native clients, the macOS app, and the iPhone app accept plain `http://` to a Tailscale address (`100.x.y.z`, an `fd7a:115c:a1e0::` address, or a `*.ts.net` name).
 
 ```bash
-longhouse-server init --host 0.0.0.0                   # on the box (once); it prints its Tailscale address
+LONGHOUSE_PASSWORD='choose-a-strong-password' longhouse-server serve --host 0.0.0.0   # on the box
 longhouse auth --url http://100.x.y.z:8080             # on each dev machine (or http://my-box.your-tailnet.ts.net:8080)
 longhouse machine repair --repair-service
 ```
@@ -148,8 +147,8 @@ Other plain `http://` is refused. A LAN address (`192.168.x`, `10.x`, `172.16-31
 Upgrade both halves; they are installed separately and should stay on the same release.
 
 ```bash
-curl -fsSL https://get.longhouse.ai/install.sh | bash   # each machine: install or upgrade the native pair
-longhouse-server upgrade                                # the Runtime Host: uv tool upgrade longhouse, then restarts its service
+curl -fsSL https://get.longhouse.ai/install.sh | bash   # each machine: install or upgrade the pair and Runtime Host
+# restart the Runtime Host under your service manager
 longhouse local-health --json                           # diagnose
 longhouse machine repair                                # restart a configured machine
 longhouse machine repair --repair-service               # install or repair its native service
@@ -159,7 +158,7 @@ longhouse machine repair --repair-service               # install or repair its 
 
 ## Telemetry
 
-The shell installer and the first `longhouse-server serve` (which `onboard` runs) send anonymous install events to `control.longhouse.ai`: the installer reports that it started, how far it got and whether it worked; `serve` reports its first start once. Each event carries the event name, Longhouse version, OS, CPU type and a random install id; installer events add the shell and libc names. They never carry prompts, paths, secrets or session contents, and each prints a line saying so before it sends. Turn it off with `LONGHOUSE_TELEMETRY=0` or `DO_NOT_TRACK=1`; CI runs send nothing.
+The shell installer and the first `longhouse-server serve` send anonymous install events to `control.longhouse.ai`: the installer reports that it started, how far it got and whether it worked; `serve` reports its first start once. Each event carries the event name, Longhouse version, OS, CPU type and a random install id; installer events add the shell and libc names. They never carry prompts, paths, secrets or session contents, and each prints a line saying so before it sends. Turn it off with `LONGHOUSE_TELEMETRY=0` or `DO_NOT_TRACK=1`; CI runs send nothing.
 
 ## Status
 

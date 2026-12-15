@@ -408,105 +408,114 @@ def check_latest_release(repo: str, sha: str, tag: str | None = None) -> tuple[C
 
 
 def check_public_package(tag: str, sha: str) -> Check:
+    """The PyPI package is an archive/metadata companion now; verify the version exists."""
+    del sha
     version = tag.removeprefix("v")
-    proc = run(
-        [
-            "uv",
-            "run",
-            "--no-project",
-            "--isolated",
-            "--with",
-            f"longhouse=={version}",
-            "longhouse-server",
-            "version",
-            "--json",
-        ],
-        check=False,
-    )
-    if proc.returncode != 0:
-        return Check("package:pypi", "pending", (proc.stderr or proc.stdout).strip())
+    url = f"https://pypi.org/pypi/longhouse/{version}/json"
     try:
-        payload = json.loads(proc.stdout)
-    except json.JSONDecodeError as exc:
-        return Check("package:pypi", "pending", f"version command did not emit JSON: {exc}")
-    build = payload.get("build") if isinstance(payload, dict) else None
-    if not isinstance(build, dict):
-        return Check("package:pypi", "pending", "version payload missing build object")
-    commit = str(build.get("commit") or "")
-    actual_version = str(build.get("version") or "")
-    ok = commit_matches(commit, sha) and actual_version == version
+        with urllib.request.urlopen(url, timeout=30) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001 - report the network/API reason as pending
+        return Check("package:pypi", "pending", f"{url}: {exc}")
+    actual_version = str((payload.get("info") or {}).get("version") or "")
+    ok = actual_version == version
     return Check(
         "package:pypi",
         "succeeded" if ok else "pending",
-        f"version={actual_version} commit={commit}",
+        f"version={actual_version}",
     )
 
 
 def runtime_artifact_components() -> tuple[str, ...]:
-    components = ["engine"]
+    components = ["engine", "runtime-host"]
     if platform.system() == "Darwin":
         components.append("desktop-app")
     return tuple(components)
 
 
-def check_runtime_artifact(root: Path, tag: str, sha: str, component: str) -> Check:
+def _download_release_asset(tag: str, name: str, directory: Path) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    proc = run(
+        ["gh", "release", "download", tag, "--pattern", name, "--dir", str(directory), "--clobber"],
+        cwd=directory,
+        check=False,
+    )
+    target = directory / name
+    if proc.returncode != 0 or not target.is_file():
+        raise RuntimeError(f"could not download {name} from release {tag}: {(proc.stderr or proc.stdout).strip()}")
+    return target
+
+
+def _verify_release_asset_identity(root: Path, tag: str, sha: str, component: str) -> dict:
     version = tag.removeprefix("v")
-    script = root / "scripts" / "ci" / "runtime-artifact-smoke.py"
-    with tempfile.TemporaryDirectory(prefix=f"longhouse-{component}-readiness-") as home:
-        env = os.environ.copy()
-        env["HOME"] = home
-        env["LONGHOUSE_SKIP_UPDATE_NOTIFIER"] = "1"
-        for key in (
-            "LONGHOUSE_ENGINE_SOURCE",
-            "LONGHOUSE_DESKTOP_APP_SOURCE",
-            "LONGHOUSE_LOCAL_HEALTH_APP_SOURCE",
-            "LONGHOUSE_DESKTOP_WINDOW_SOURCE",
-            "LONGHOUSE_LOCAL_HEALTH_WINDOW_SOURCE",
-        ):
-            env.pop(key, None)
-        proc = run(
-            [
-                "uv",
-                "run",
-                "--python",
-                "3.12",
-                "--no-project",
-                "--isolated",
-                "--with",
-                f"longhouse=={version}",
-                "python",
-                str(script),
-                "--component",
-                component,
-                "--overwrite",
-                "--expected-build-commit",
-                sha,
-                "--expected-build-version",
-                version,
-                "--json",
-            ],
-            cwd=root,
-            check=False,
-            env=env,
-        )
+    if component not in ("engine", "runtime-host", "desktop-app"):
+        raise RuntimeError(f"unknown runtime artifact component {component}")
+    system = platform.system()
+    target = "darwin-arm64" if system == "Darwin" else "linux-x64"
+    if component == "engine":
+        asset_name = f"longhouse-engine-{target}"
+    elif component == "runtime-host":
+        asset_name = f"longhouse-runtime-{target}.tar.gz"
+    else:
+        asset_name = "Longhouse-macos-arm64.zip"
+    with tempfile.TemporaryDirectory(prefix=f"longhouse-{component}-readiness-") as scratch:
+        scratch_path = Path(scratch)
+        asset = _download_release_asset(tag, asset_name, scratch_path)
+        if component == "engine":
+            asset.chmod(0o755)
+            identity = _engine_identity_from_binary(asset)
+        elif component == "runtime-host":
+            unpack = scratch_path / "runtime"
+            unpack.mkdir()
+            proc = run(["tar", "-xzf", str(asset), "-C", str(unpack)], cwd=scratch_path, check=False)
+            if proc.returncode != 0:
+                raise RuntimeError(f"could not unpack {asset_name}: {(proc.stderr or proc.stdout).strip()}")
+            server = unpack / "longhouse-server"
+            if not server.is_file():
+                raise RuntimeError(f"{asset_name} contains no longhouse-server")
+            server.chmod(0o755)
+            identity = _engine_identity_from_binary(server)
+        else:
+            unpack = scratch_path / "app"
+            unpack.mkdir()
+            proc = run(["ditto", "-x", "-k", str(asset), str(unpack)], cwd=scratch_path, check=False)
+            if proc.returncode != 0:
+                raise RuntimeError(f"could not unpack {asset_name}: {(proc.stderr or proc.stdout).strip()}")
+            apps = list(unpack.glob("*.app"))
+            if not apps:
+                raise RuntimeError(f"{asset_name} contains no app bundle")
+            identity_path = apps[0] / "Contents" / "Resources" / "build-identity.json"
+            identity = json.loads(identity_path.read_text(encoding="utf-8"))
+        actual_commit = str(identity.get("commit") or "")
+        actual_version = str(identity.get("version") or "")
+        if actual_commit != sha or actual_version != version:
+            raise RuntimeError(
+                f"{component} identity mismatch: expected {sha} / {version}, "
+                f"got {actual_commit} / {actual_version}"
+            )
+        return identity
+
+
+def _engine_identity_from_binary(path: Path) -> dict:
+    command = [str(path), "build-identity", "--json"]
+    if path.name == "longhouse-server":
+        command = [str(path), "version", "--json"]
+    proc = run(command, cwd=path.parent, check=False)
     if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout).strip()
-        return Check(f"runtime-artifact:{component}", "pending", detail)
+        raise RuntimeError(f"{path.name} identity command failed: {(proc.stderr or proc.stdout).strip()}")
+    payload = json.loads(proc.stdout)
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"{path.name} identity command emitted a non-object")
+    build = payload.get("build")
+    return build if isinstance(build, dict) else payload
+
+
+def check_runtime_artifact(root: Path, tag: str, sha: str, component: str) -> Check:
     try:
-        payload = json.loads(proc.stdout)
-    except json.JSONDecodeError as exc:
-        return Check(
-            f"runtime-artifact:{component}",
-            "pending",
-            f"smoke did not emit JSON: {exc}",
-        )
-    build = payload.get("build_identity") if isinstance(payload, dict) else None
-    if not isinstance(build, dict):
-        return Check(
-            f"runtime-artifact:{component}",
-            "pending",
-            "smoke payload missing build_identity object",
-        )
+        build = _verify_release_asset_identity(root, tag, sha, component)
+    except RuntimeError as exc:
+        return Check(f"runtime-artifact:{component}", "pending", str(exc))
+    version = tag.removeprefix("v")
     commit = str(build.get("commit") or "")
     actual_version = str(build.get("version") or "")
     ok = commit_matches(commit, sha) and actual_version == version

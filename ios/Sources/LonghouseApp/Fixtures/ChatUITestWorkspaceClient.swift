@@ -246,12 +246,12 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
                 liveInputId: nil,
                 clientRequestId: clientRequestId,
                 turn: ConsoleTurnReceipt(
-                    turnId: "fixture-turn",
+                    isFresh: true,
+                    origin: "user",
                     receiptId: nil,
                     runId: "fixture-run",
                     state: "active",
-                    origin: "user",
-                    isFresh: true
+                    turnId: "fixture-turn"
                 ),
                 intent: .auto,
                 queued: []
@@ -265,12 +265,12 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
                 liveInputId: nil,
                 clientRequestId: clientRequestId,
                 turn: ConsoleTurnReceipt(
-                    turnId: "fixture-completed-turn",
+                    isFresh: true,
+                    origin: "user",
                     receiptId: nil,
                     runId: "fixture-completed-run",
                     state: "completed",
-                    origin: "user",
-                    isFresh: true
+                    turnId: "fixture-completed-turn"
                 ),
                 intent: .auto,
                 queued: []

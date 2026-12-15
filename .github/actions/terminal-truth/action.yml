@@ -186,11 +186,11 @@ runs:
         set -euo pipefail
         target="$TT_CACHE/runtime-host-target"
         (cd runtime-host && CARGO_TARGET_DIR="$target" cargo build --locked --profile ci \
-          --bin longhouse-catalogd --bin longhouse-searchd --bin longhouse-runtime)
+          --bin longhouse-catalogd --bin longhouse-searchd --bin longhouse-server)
         # Copied out, so a later build into the shared cache never swaps a binary under this run's hosts.
         bin_dir="$RUNNER_TEMP/runtime-host-bin"
         mkdir -p "$bin_dir"
-        for bin in catalogd searchd runtime; do install -m 0755 "$target/ci/longhouse-$bin" "$bin_dir/"; done
+        for bin in catalogd searchd server; do install -m 0755 "$target/ci/longhouse-$bin" "$bin_dir/"; done
         echo "$bin_dir" >> "$GITHUB_PATH"
 
     # Exactly the versions in scripts/ci/terminal-truth-providers.toml, in job-owned paths, installed with an

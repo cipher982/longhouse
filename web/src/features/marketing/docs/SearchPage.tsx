@@ -62,8 +62,8 @@ export default function SearchPage() {
         were never used.
       </p>
       <CodeBlock title="terminal">
-        {`longhouse-server recall "how did I handle auth token refresh"
-longhouse-server recall "the session where I fixed the CI pipeline"`}
+        {`curl "http://localhost:8080/api/agents/recall?query=how+did+I+handle+auth+token+refresh"
+curl "http://localhost:8080/api/agents/recall?query=fixed+the+CI+pipeline"`}
       </CodeBlock>
       <div className="docs-callout">
         <p>

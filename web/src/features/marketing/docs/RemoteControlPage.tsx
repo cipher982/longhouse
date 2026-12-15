@@ -79,13 +79,16 @@ longhouse codex     # starts Codex CLI with control channel`}
 
       <h3>Watch recent events</h3>
       <CodeBlock title="terminal">
-        {`longhouse-server tail SESSION_ID --roles user,assistant`}
+        {`curl -H "X-Agents-Token: $LONGHOUSE_DEVICE_TOKEN" \
+  "http://localhost:8080/api/agents/sessions/SESSION_ID/events?limit=50"`}
       </CodeBlock>
 
       <h3>Send a message</h3>
-      <CodeBlock title="terminal">
-        {`longhouse-server send SESSION_ID "Check the failing test in auth.py"`}
-      </CodeBlock>
+      <p>
+        Use the session page in the browser or{" "}
+        <code>POST /api/agents/sessions/SESSION_ID/send-live</code> with a
+        device token.
+      </p>
       <p>
         The message lands in the session&apos;s directed inbox and is persisted
         before any delivery attempt. A running session picks it up and acts on
@@ -94,15 +97,9 @@ longhouse codex     # starts Codex CLI with control channel`}
 
       <h3>Continue later</h3>
       <p>
-        When you come back to a session that has stopped, continue it with the
-        follow-up you want it to pick up:
-      </p>
-      <CodeBlock title="terminal">
-        {`longhouse-server continue SESSION_ID "Now run the integration tests"`}
-      </CodeBlock>
-      <p>
-        This works from the browser too: open the session detail page and use
-        the continue action.
+        When you come back to a session that has stopped, open the session
+        detail page and use the continue action. The Machine API exposes the
+        same action under <code>/api/sessions/SESSION_ID/input</code>.
       </p>
 
       <h2>Browser and CLI stay in sync</h2>
@@ -137,7 +134,7 @@ longhouse codex     # starts Codex CLI with control channel`}
           </tr>
           <tr>
             <td>Coordinating multiple sessions on the same project</td>
-            <td><code>longhouse claude</code> + <code>longhouse-server peers</code></td>
+            <td><code>longhouse claude</code> + timeline search in the browser</td>
           </tr>
         </tbody>
       </table>

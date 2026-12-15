@@ -19,10 +19,11 @@ export default function CLIReferencePage() {
     <>
       <h1>CLI Reference</h1>
       <p className="docs-subtitle">
-        Longhouse installs two binaries. <code>longhouse</code> is the native
-        device CLI: it pairs the machine, launches managed provider sessions,
-        and reports local health. <code>longhouse-server</code> runs and
-        inspects the Runtime Host. Commands do not cross between them.
+        The installer puts three commands on your machine. <code>longhouse</code>{" "}
+        is the native device CLI: it pairs the machine, launches managed provider
+        sessions, and reports local health. <code>longhouse-server</code> runs
+        and inspects the Runtime Host. <code>longhouse-engine</code> is the
+        agent process behind the device CLI.
       </p>
       <div className="docs-callout">
         <p>
@@ -168,8 +169,6 @@ longhouse machine scope --prompt             # ask (needs a terminal)`}
         modification where the file system keeps none), or the session&apos;s
         own first timestamp when that is earlier. Narrowing the scope stops
         further imports; sessions already uploaded stay on your Runtime Host.
-        Naming a file yourself with <code>longhouse-server ship --file</code> is
-        not filtered.
       </p>
 
       <h3>longhouse uninstall</h3>
@@ -226,114 +225,85 @@ longhouse verify-pair`}
       </CodeBlock>
 
       <h2>Runtime Host (<code>longhouse-server</code>)</h2>
+      <p>
+        The installer wraps this binary with the archive&apos;s web UI, config,
+        and normalizer paths, and defaults its data directory to{" "}
+        <code>~/.longhouse/data</code>.
+      </p>
 
       <h3>longhouse-server serve</h3>
-      <p>Start the Runtime Host from its server environment.</p>
+      <p>Start the Runtime Host.</p>
       <CodeBlock title="terminal">
         {`longhouse-server serve                       # localhost:8080
 longhouse-server serve --port 9090          # custom port
-longhouse-server serve --daemon             # run in background
-longhouse-server serve --stop               # stop the background server`}
+longhouse-server serve --host 0.0.0.0       # public bind; needs a password
+longhouse-server serve --demo               # seeded demo, no auth on loopback
+longhouse-server serve --demo-fresh         # rebuild the sample database first`}
       </CodeBlock>
       <p>
-        On a loopback bind auth is off for frictionless local use. On a public
-        bind it is required; see{" "}
+        A normal <code>serve</code> needs <code>LONGHOUSE_PASSWORD</code> or{" "}
+        <code>LONGHOUSE_PASSWORD_HASH</code>. A public bind with auth off is
+        refused unless you also pass <code>--allow-public-no-auth</code>. See{" "}
         <Link to="/docs/configuration">Configuration</Link>.
       </p>
 
       <h3>longhouse-server onboard</h3>
       <p>
-        The guided path: start a local Runtime Host, install the Machine Agent,
-        ask what history to import, and open the timeline.{" "}
-        <code>--remote-url</code> points it at a Runtime Host you already run
-        instead.
+        Initialize the data directory, <code>server.json</code>, and catalog
+        database. It does not start a server or import history; start it next
+        with <code>longhouse-server serve</code>.
       </p>
       <CodeBlock title="terminal">
         {`longhouse-server onboard
-longhouse-server onboard --remote-url https://you.longhouse.ai`}
+longhouse-server onboard --data-dir /srv/longhouse --non-interactive`}
       </CodeBlock>
 
-      <h3>longhouse-server ship</h3>
+      <h3>longhouse-server embedd</h3>
       <p>
-        One-shot import of the sessions already on disk that this machine&apos;s
-        import scope allows (see <code>longhouse machine scope</code>). Useful
-        for backfilling a machine before the Machine Agent takes over.
+        Run the standalone local embedding daemon, for deployments that serve
+        one embedder over a Unix socket or HTTP instead of loading ONNX inside
+        each server process.
       </p>
       <CodeBlock title="terminal">
-        {`longhouse-server ship
-longhouse-server ship --file path/to/session.jsonl`}
+        {`longhouse-server embedd --socket-path /run/longhouse-embedd/embedd.sock --socket-mode 0666
+longhouse-server embedd --port 8090`}
       </CodeBlock>
 
-      <h3>longhouse-server recall</h3>
-      <p>Search past sessions from the terminal.</p>
+      <h3>longhouse-server status / config / version</h3>
       <CodeBlock title="terminal">
-        {`longhouse-server recall "how did I handle rate limiting"
-longhouse-server recall "deploy fix" --project longhouse --days-back 30
-longhouse-server recall-context REF   # REF comes back with each recall result`}
+        {`longhouse-server status --json
+longhouse-server config show --json
+longhouse-server version --json`}
       </CodeBlock>
 
-      <h3>longhouse-server sessions</h3>
-      <p>Inspect a session, read its events, or interrupt its active turn.</p>
-      <CodeBlock title="terminal">
-        {`longhouse-server sessions get SESSION_ID --json
-longhouse-server sessions events SESSION_ID --roles user,assistant
-longhouse-server sessions interrupt SESSION_ID`}
-      </CodeBlock>
-
-      <h3>longhouse-server tail</h3>
+      <h3>longhouse-server hash-password</h3>
       <p>
-        Read the recent tail of a session. Tool output dominates most
-        transcripts, so <code>--roles user,assistant</code> is usually what you
-        want.
+        Hash a password for <code>LONGHOUSE_PASSWORD_HASH</code>. The output is
+        <code>pbkdf2_sha256$...</code>.
       </p>
       <CodeBlock title="terminal">
-        {`longhouse-server tail SESSION_ID
-longhouse-server tail SESSION_ID --roles user,assistant -n 50`}
+        {`longhouse-server hash-password
+longhouse-server hash-password --iterations 600000`}
       </CodeBlock>
 
-      <h3>longhouse-server send / inbox / reply</h3>
+      <h3>longhouse-server migrate / db / archive</h3>
       <p>
-        Directed input between managed sessions. A send persists before any
-        delivery attempt, so the target picks it up whenever it next reads its
-        inbox.
+        Schema migration, SQLite diagnostics and backups, and Storage-v2 archive
+        inspection. <code>db doctor</code> checks SQLite, schema state, file
+        sizes, and table counts.
       </p>
       <CodeBlock title="terminal">
-        {`longhouse-server send SESSION_ID "Check the failing test in auth.py"
-longhouse-server inbox
-longhouse-server reply INPUT_ID "Fixed: it was the token clock skew"`}
+        {`longhouse-server migrate --json
+longhouse-server db sqlite-check
+longhouse-server db doctor --json
+longhouse-server db backup /backups/longhouse.db
+longhouse-server db verify /backups/longhouse.db
+longhouse-server archive status --json
+longhouse-server storage-migrate status --json`}
       </CodeBlock>
 
-      <h3>longhouse-server continue</h3>
-      <p>Continue a session with a follow-up message. Both arguments are required.</p>
-      <CodeBlock title="terminal">
-        {`longhouse-server continue SESSION_ID "Now run the integration tests"`}
-      </CodeBlock>
-
-      <h3>longhouse-server peers</h3>
-      <p>List other sessions working around the same repo.</p>
-      <CodeBlock title="terminal">
-        {`longhouse-server peers
-longhouse-server peers --all --days 14`}
-      </CodeBlock>
-
-      <h3>longhouse-server status / config / db</h3>
       <p>
-        Local health in one line, effective configuration with the source of
-        each value, and SQLite diagnostics.
-      </p>
-      <CodeBlock title="terminal">
-        {`longhouse-server status --verbose
-longhouse-server config show
-longhouse-server db doctor`}
-      </CodeBlock>
-
-      <h3>longhouse-server version / upgrade</h3>
-      <CodeBlock title="terminal">
-        {`longhouse-server version --check
-longhouse-server upgrade`}
-      </CodeBlock>
-      <p>
-        The device binaries upgrade separately, by re-running the installer:{" "}
+        The Runtime Host upgrades with the native pair: re-run{" "}
         <code>curl -fsSL https://get.longhouse.ai/install.sh | bash</code>, then{" "}
         <code>longhouse verify-pair</code>.
       </p>
@@ -359,29 +329,34 @@ longhouse-server upgrade`}
         </thead>
         <tbody>
           <tr>
-            <td><code>--json</code> / <code>-j</code></td>
-            <td>Most read commands on both binaries</td>
-            <td>Machine-readable JSON instead of the formatted output</td>
+            <td><code>--json</code></td>
+            <td>Runtime Host inspection commands</td>
+            <td>Machine-readable JSON instead of formatted output</td>
           </tr>
           <tr>
-            <td><code>--url</code> / <code>--token</code></td>
-            <td><code>longhouse-server</code> API commands</td>
-            <td>Override the stored Runtime Host URL and device token</td>
+            <td><code>--data-dir</code></td>
+            <td><code>serve</code>, <code>onboard</code>, <code>status</code>, <code>config show</code>, <code>db</code></td>
+            <td>Persistent data directory override</td>
           </tr>
           <tr>
-            <td><code>--limit</code> / <code>-n</code></td>
-            <td><code>recall</code>, <code>tail</code>, <code>peers</code>, <code>sessions events</code>, <code>inbox</code></td>
-            <td>Cap the number of results</td>
+            <td><code>--database</code></td>
+            <td><code>serve</code>, <code>status</code>, <code>config show</code>, <code>db</code></td>
+            <td>SQLite catalog path override</td>
           </tr>
           <tr>
-            <td><code>--project</code> / <code>-p</code></td>
-            <td><code>recall</code></td>
-            <td>Scope the search to one project</td>
+            <td><code>--objects-root</code></td>
+            <td><code>serve</code>, <code>archive</code>, <code>db</code></td>
+            <td>Storage-v2 object root override</td>
           </tr>
           <tr>
-            <td><code>--port</code> / <code>-p</code></td>
-            <td><code>serve</code>, <code>onboard</code></td>
-            <td>Override the Runtime Host port</td>
+            <td><code>--host</code> / <code>--port</code> / <code>--bind</code></td>
+            <td><code>serve</code></td>
+            <td>Bind address and port; <code>--bind</code> wins</td>
+          </tr>
+          <tr>
+            <td><code>--socket-path</code> / <code>--socket-mode</code></td>
+            <td><code>embedd</code></td>
+            <td>Unix socket path and permissions for the embedder daemon</td>
           </tr>
         </tbody>
       </table>

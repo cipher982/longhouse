@@ -162,7 +162,7 @@ pub struct EmbeddArgs {
     #[arg(long, env = "LONGHOUSE_EMBEDD_PORT", default_value_t = 8090)]
     pub port: u16,
     /// Serve on a Unix domain socket instead of TCP
-    #[arg(long, env = "LONGHOUSE_EMBEDD_SOCKET")]
+    #[arg(long, alias = "socket", env = "LONGHOUSE_EMBEDD_SOCKET")]
     pub socket_path: Option<PathBuf>,
     /// Octal permissions applied to --socket-path (default 0660)
     #[arg(long, env = "LONGHOUSE_EMBEDD_SOCKET_MODE", default_value = "0660")]

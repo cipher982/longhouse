@@ -811,6 +811,8 @@ VALIDATE_MEMBERS := \
 	validate-build-identity \
 	validate-playwright-install \
 	validate-public-surface \
+	validate-public-docs-cli \
+	validate-release-install-contract \
 	validate-format \
 	validate-engine-format \
 	validate-session-mode-definitions \
@@ -881,6 +883,12 @@ validate-playwright-install: ## @internal Playwright installer wrapper and priva
 
 validate-public-surface: ## @internal Guard public docs against private/local leakage
 	@python3 scripts/tests/public-surface-scan.test.py
+
+validate-public-docs-cli: ## @internal Public docs only advertise longhouse-server commands the Rust CLI implements
+	@python3 scripts/tests/public-docs-cli.test.py
+
+validate-release-install-contract: ## @internal Release assets, installer, and Quick Start agree on the Runtime Host archive
+	@python3 scripts/tests/release-install-contract.test.py
 
 validate-format: ## @internal Backend formatting and lint are uniform tree-wide
 	@# Tree-wide on purpose. The pre-commit hook only checks files you staged,

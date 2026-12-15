@@ -1,8 +1,10 @@
 name: Verify Release Install
 
-# Installs a published release the way a user would and checks its identity. Cut Release
-# dispatches it after publishing the release (scripts/ops/cut_release.py, INSTALL_CHECK);
-# dispatch it by hand to re-verify an existing tag without rebuilding or re-notarizing anything.
+# Installs a published release the way a user would: the release's own
+# install.sh, which fetches the signed native pair, Runtime Host archive and
+# desktop app. Cut Release dispatches it after publishing the release
+# (scripts/ops/cut_release.py, INSTALL_CHECK); dispatch it by hand to re-verify
+# an existing tag without rebuilding.
 on:
   workflow_call:
     inputs:
@@ -29,58 +31,42 @@ jobs:
           - os: ci-fast
           - os: macos-26
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       RELEASE_TAG: ${{ inputs.tag_name }}
       GH_TOKEN: ${{ github.token }}
 
     steps:
-      - name: Use a scratch HOME on a self-hosted runner
-        # `uv tool install` and the release verification write into HOME; on a persistent
-        # machine they land in a directory that goes away with the job.
-        if: ${{ runner.environment == 'self-hosted' }}
-        run: |
-          scratch="$(mktemp -d "$RUNNER_TEMP/verify-home.XXXXXX")"
-          echo "HOME=$scratch" >> "$GITHUB_ENV"
-          echo "$scratch/.local/bin" >> "$GITHUB_PATH"
-
       - name: Checkout release source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ env.RELEASE_TAG }}
 
       - name: Set up Python
-        # Skipped on macOS: uv fetches the 3.12 the uv steps below ask for.
         if: ${{ runner.os != 'macOS' }}
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
 
-      - name: Setup uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
-        with:
-          version: "0.13.13"  # explicit: no "latest" lookup on the network (see the terminal-truth action)
-
-      - name: Install longhouse wheel from the published release
+      - name: Use a scratch HOME and install the published release
         run: |
           set -euo pipefail
-          work="$(mktemp -d)"
-          gh release download "$RELEASE_TAG" \
-            --pattern 'longhouse-*-py3-none-any.whl' \
-            --dir "$work" \
-            --repo "${{ github.repository }}"
-          wheel="$(ls "$work"/longhouse-*-py3-none-any.whl | head -1)"
-          echo "Installing $wheel"
-          # The documented install pins 3.12 (README, install.sh). Without it uv takes the
-          # runner's newest Python (3.15 on macos-26), which onnxruntime has no wheel for.
-          uv tool install --python 3.12 --force --no-cache "$wheel"
-          echo "LONGHOUSE_VERIFY_WHEEL=$wheel" >> "$GITHUB_ENV"
+          scratch="$(mktemp -d "$RUNNER_TEMP/verify-home.XXXXXX")"
+          echo "HOME=$scratch" >> "$GITHUB_ENV"
+          echo "$scratch/.local/bin" >> "$GITHUB_PATH"
+          mkdir -p "$scratch/Applications"
+          HOME="$scratch" \
+            PATH="$scratch/.local/bin:$PATH" \
+            LONGHOUSE_INSTALL_VERSION="${RELEASE_TAG#v}" \
+            LONGHOUSE_TELEMETRY=0 \
+            LONGHOUSE_MACOS_APP_INSTALL_DIR="$scratch/Applications" \
+            bash scripts/install.sh
 
       - name: Verify installed CLI version matches release tag
         run: |
           set -euo pipefail
           expected="${RELEASE_TAG#v}"
-          version_line="$(longhouse-server --version 2>&1 | tail -1)"
+          version_line="$(longhouse-server version 2>&1 | tail -1)"
           actual="$(awk '{print $2}' <<< "$version_line")"
           echo "expected=$expected actual=$actual line=$version_line"
           if [[ "$actual" != "$expected" ]]; then
@@ -88,7 +74,7 @@ jobs:
             exit 1
           fi
 
-      - name: Verify installed CLI build identity matches release commit
+      - name: Verify installed build identity matches release commit
         run: |
           set -euo pipefail
           expected_commit="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${RELEASE_TAG}" --jq .sha)"
@@ -96,112 +82,34 @@ jobs:
             --expected-commit "$expected_commit" \
             --expected-version "${RELEASE_TAG#v}" \
             --longhouse-bin longhouse-server
+          longhouse verify-pair
 
-      - name: Fetch engine binary from the same release via the installed wheel
-        env:
-          LONGHOUSE_SKIP_UPDATE_NOTIFIER: '1'
+      - name: Serve the installed Runtime Host demo and read its web UI
         run: |
           set -euo pipefail
-          LONGHOUSE_VERIFY_HOME="$RUNNER_TEMP/longhouse-verify-home"
-          rm -rf "$LONGHOUSE_VERIFY_HOME"
-          mkdir -p "$LONGHOUSE_VERIFY_HOME"
-          export HOME="$LONGHOUSE_VERIFY_HOME"
-          expected_commit="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${RELEASE_TAG}" --jq .sha)"
-          # Drive the wheel's own runtime-artifact fetcher. This proves the
-          # engine URL derived from the wheel's version resolves to the exact
-          # build identity expected for this release.
-          #
-          # The repository is private on purpose, and a private repository answers
-          # unauthenticated github.com release downloads with 404. The wrapper below
-          # rewrites only that repo's release-download URLs to the authenticated API
-          # asset endpoint, so the wheel's own URL derivation is still what is tested.
-          # It lives here (not in scripts/ci) because the checkout and the wheel are the
-          # release tag's, which may predate any fix.
-          cat > "$RUNNER_TEMP/authed-runtime-artifact-smoke.py" <<'PY'
-          import os
-          import re
-          import runpy
-          import sys
-
-          import httpx
-
-          token = os.environ["GH_TOKEN"]
-          repo = os.environ["GITHUB_REPOSITORY"]
-          download = re.compile(rf"^https://github\.com/{re.escape(repo)}/releases/download/([^/]+)/([^/?]+)$")
-          api = f"https://api.github.com/repos/{repo}"
-          auth = {"Authorization": f"Bearer {token}"}
-          real_get, real_stream = httpx.get, httpx.stream
-
-
-          def rewrite(url, kwargs):
-              match = download.match(str(url))
-              if not match:
-                  return url, kwargs
-              tag, name = match.groups()
-              release = real_get(
-                  f"{api}/releases/tags/{tag}",
-                  headers={**auth, "Accept": "application/vnd.github+json"},
-                  timeout=60,
-              )
-              release.raise_for_status()
-              asset = next((a for a in release.json()["assets"] if a["name"] == name), None)
-              if asset is None:
-                  raise RuntimeError(f"release {tag} has no asset {name}")
-              headers = {**kwargs.get("headers", {}), **auth, "Accept": "application/octet-stream"}
-              return f"{api}/releases/assets/{asset['id']}", {**kwargs, "headers": headers}
-
-
-          def get(url, **kwargs):
-              url, kwargs = rewrite(url, kwargs)
-              return real_get(url, **kwargs)
-
-
-          def stream(method, url, **kwargs):
-              url, kwargs = rewrite(url, kwargs)
-              return real_stream(method, url, **kwargs)
-
-
-          httpx.get, httpx.stream = get, stream
-          script = "scripts/ci/runtime-artifact-smoke.py"
-          sys.argv = [script, *sys.argv[1:]]
-          runpy.run_path(script, run_name="__main__")
+          export LONGHOUSE_DATA_DIR="$(mktemp -d "$RUNNER_TEMP/demo-data.XXXXXX")"
+          longhouse-server serve --demo --host 127.0.0.1 --port 18080 >"$RUNNER_TEMP/demo-server.log" 2>&1 &
+          server_pid=$!
+          cleanup() {
+            kill "$server_pid" 2>/dev/null || true
+            wait "$server_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          for _ in $(seq 1 120); do
+            if curl -fsS http://127.0.0.1:18080/api/readyz >/dev/null 2>&1; then break; fi
+            if ! kill -0 "$server_pid" 2>/dev/null; then
+              cat "$RUNNER_TEMP/demo-server.log" >&2
+              exit 1
+            fi
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:18080/api/readyz >/dev/null
+          curl -fsS http://127.0.0.1:18080/ | grep -q "<div id=\"root\""
+          sessions="$(curl -fsS 'http://127.0.0.1:18080/api/timeline/sessions?limit=5')"
+          python3 - "$sessions" <<'PY'
+          import json, sys
+          payload = json.loads(sys.argv[1])
+          sessions = payload.get("sessions", payload if isinstance(payload, list) else [])
+          assert sessions, payload
+          print(f"demo sessions: {len(sessions)}")
           PY
-          uv tool run --python 3.12 --from "$LONGHOUSE_VERIFY_WHEEL" python "$RUNNER_TEMP/authed-runtime-artifact-smoke.py" \
-            --component engine \
-            --overwrite \
-            --expected-build-commit "$expected_commit" \
-            --expected-build-version "${RELEASE_TAG#v}"
-
-      - name: Assert engine binary is executable
-        run: |
-          set -euo pipefail
-          LONGHOUSE_VERIFY_HOME="$RUNNER_TEMP/longhouse-verify-home"
-          engine="$LONGHOUSE_VERIFY_HOME/.local/bin/longhouse-engine"
-          if [[ ! -x "$engine" ]]; then
-            echo "engine binary missing or not executable at $engine" >&2
-            ls -la "$(dirname "$engine")" || true
-            exit 1
-          fi
-          "$engine" --version
-
-      - name: Fetch catalogd and searchd from the same release via the installed wheel
-        # What the wheel's first `longhouse-server serve` does: this version's daemons from this
-        # release, checked against its signed checksums (server/zerg/services/runtime_artifacts.py).
-        run: |
-          set -euo pipefail
-          HOME="$(mktemp -d "$RUNNER_TEMP/daemon-home.XXXXXX")"
-          export HOME
-          cat > "$RUNNER_TEMP/fetch-runtime-daemons.py" <<'PY'
-          import subprocess
-
-          from zerg.services.runtime_artifacts import RUNTIME_DAEMONS
-          from zerg.services.runtime_artifacts import ensure_runtime_daemon
-          from zerg.services.runtime_artifacts import locate_runtime_daemon
-
-          for component in RUNTIME_DAEMONS:
-              assert locate_runtime_daemon(component) is None, f"{component.value} is already on this runner"
-              path = ensure_runtime_daemon(component)
-              subprocess.run([str(path), "--help"], check=True, capture_output=True)
-              print(f"{component.value}: {path}")
-          PY
-          uv tool run --python 3.12 --from "$LONGHOUSE_VERIFY_WHEEL" python "$RUNNER_TEMP/fetch-runtime-daemons.py"

@@ -84,10 +84,10 @@ export function toolPerLabel(): string[] {
 
 /** Every state the server can present, read from its contract. */
 export function presentationKeys(): string[] {
-  const contract = readFileSync(path.join(REPO, "server/zerg/services/session_state_contract.py"), "utf8");
-  const block = /^PRIMARY_PRESENTATION_KEYS[^(]*\(([^)]*)\)/m.exec(contract)?.[1];
-  const keys = [...(block ?? "").matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
-  if (keys.length === 0) throw new Error("PRIMARY_PRESENTATION_KEYS not found in session_state_contract.py");
+  const contract = readFileSync(path.join(REPO, "schemas/session_state_contract.yml"), "utf8");
+  const block = /^\s*primary_keys:\s*\n((?:\s*-\s*[a-z_]+\s*\n)+)/m.exec(contract)?.[1];
+  const keys = [...(block ?? "").matchAll(/-\s*([a-z_]+)/g)].map((m) => m[1]);
+  if (keys.length === 0) throw new Error("primary_keys not found in schemas/session_state_contract.yml");
   return keys;
 }
 

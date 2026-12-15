@@ -12,76 +12,84 @@ export default function ConfigurationPage() {
     <>
       <h1>Configuration</h1>
       <p className="docs-subtitle">
-        Longhouse works with zero configuration for local use. These options
-        matter when you bind beyond localhost or run on a shared machine.
+        The installer puts the Runtime Host and the native device commands in
+        place. These options matter when you bind beyond localhost, protect a
+        server with a password, or run on a shared machine.
       </p>
 
       <h2>Authentication</h2>
       <p>
-        Auth is disabled by default for local-only quickstarts. To add password
-        protection:
+        For a local sample timeline with no account, run{" "}
+        <code>longhouse-server serve --demo</code>. Demo mode disables auth on
+        loopback only. A normal <code>serve</code> needs a password:
       </p>
       <CodeBlock title="terminal">
         {`LONGHOUSE_PASSWORD=your-password longhouse-server serve`}
       </CodeBlock>
       <p>
-        For production, use a pre-hashed password so the raw value never sits in
-        the environment. <code>hash-password</code> prompts for the password on
-        stderr and prints only the hash, so it is safe to capture:
+        Use a pre-hashed password so the raw value never sits in the
+        environment. <code>hash-password</code> reads the password and prints a
+        <code>pbkdf2_sha256</code> hash:
       </p>
       <CodeBlock title="terminal">
         {`export LONGHOUSE_PASSWORD_HASH="$(longhouse-server hash-password)"
-longhouse-server serve --host 0.0.0.0 --domain longhouse.example.com`}
+longhouse-server serve --host 0.0.0.0`}
       </CodeBlock>
       <p>
         What it prints is{" "}
-        <code>pbkdf2_sha256$&lt;iterations&gt;$&lt;salt&gt;$&lt;derived&gt;</code>. An
-        argon2 or bcrypt hash you produced elsewhere also verifies, provided
-        that library is installed in the server environment.
+        <code>pbkdf2_sha256$&lt;iterations&gt;$&lt;salt&gt;$&lt;derived&gt;</code>.
+        The Rust Runtime Host accepts that format. Argon2 and bcrypt hashes are
+        rejected.
       </p>
       <div className="docs-callout">
         <p>
           <strong>A public bind without auth is refused, not warned about.</strong>{" "}
-          If you pass <code>--host 0.0.0.0</code>, <code>--host ::</code>, or{" "}
-          <code>--domain</code> with no password configured,{" "}
-          <code>longhouse-server serve</code> prints what to set and exits
-          non-zero. Pass <code>--allow-public-no-auth</code> only when something
-          in front of it (a reverse proxy that authenticates) already does the
-          job.
+          If you pass <code>--host 0.0.0.0</code> or <code>--host ::</code> with
+          no password configured, <code>longhouse-server serve</code> prints
+          what to set and exits non-zero. Pass{" "}
+          <code>--allow-public-no-auth</code> only when something in front of
+          it, such as a reverse proxy that authenticates, already does the job.
         </p>
       </div>
 
       <h2>Host and port</h2>
       <p>
-        The Runtime Host binds to <code>127.0.0.1:8080</code> unless you say
-        otherwise, and the flags are the only thing that changes the bind:
+        The Runtime Host binds to <code>127.0.0.1:8080</code> by default. The
+        flags and their matching environment variables change the bind:
       </p>
       <CodeBlock title="terminal">
         {`longhouse-server serve --port 9090
-longhouse-server serve --host 0.0.0.0 --port 80`}
+longhouse-server serve --host 0.0.0.0 --port 80
+longhouse-server serve --bind 127.0.0.1:9090   # overrides --host and --port`}
       </CodeBlock>
-      <div className="docs-callout">
-        <p>
-          <strong>The environment does not move the bind.</strong>{" "}
-          <code>LONGHOUSE_HOST</code> and <code>LONGHOUSE_PORT</code> feed the
-          resolved configuration that <code>longhouse-server config show</code>{" "}
-          and local-health report. They do not change where{" "}
-          <code>serve</code> listens. Exporting{" "}
-          <code>LONGHOUSE_HOST=0.0.0.0</code> and starting the server leaves it
-          on loopback. Use <code>--host</code>.
-        </p>
-      </div>
+      <p>
+        <code>LONGHOUSE_SERVER_HOST</code> and{" "}
+        <code>LONGHOUSE_RUNTIME_PORT</code> are the environment equivalents of{" "}
+        <code>--host</code> and <code>--port</code>.
+      </p>
 
       <h2>Data location</h2>
       <p>
-        The SQLite database is stored at{" "}
-        <code>~/.longhouse/longhouse.db</code> by default. Override it with{" "}
-        <code>DATABASE_URL</code> or with <code>--db</code>:
+        The installed wrapper sets <code>LONGHOUSE_DATA_DIR</code> to{" "}
+        <code>~/.longhouse/data</code>. The SQLite catalog is{" "}
+        <code>longhouse.db</code> inside that directory. Override the directory,
+        the database, or the object store directly:
       </p>
       <CodeBlock title="terminal">
-        {`DATABASE_URL=sqlite:///path/to/your.db longhouse-server serve
-longhouse-server serve --db sqlite:///path/to/your.db`}
+        {`LONGHOUSE_DATA_DIR=/srv/longhouse longhouse-server serve
+longhouse-server serve --data-dir /srv/longhouse
+longhouse-server serve --database /srv/longhouse/longhouse.db
+DATABASE_URL=sqlite:////srv/longhouse/longhouse.db longhouse-server serve`}
       </CodeBlock>
+
+      <h2>Local embeddings</h2>
+      <p>
+        Lexical search works as soon as the server starts. Dense recall is
+        optional and needs the pinned ONNX embedding model and the ONNX Runtime
+        shared library, which the installer archive does not bundle. Point the
+        server at them with <code>LONGHOUSE_EMBED_MODEL_DIR</code> and{" "}
+        <code>ORT_DYLIB_PATH</code>.
+      </p>
 
       <h2>Environment variables</h2>
       <table>
@@ -103,34 +111,57 @@ longhouse-server serve --db sqlite:///path/to/your.db`}
             <td>(none)</td>
             <td>
               Pre-hashed password. <code>hash-password</code> emits
-              pbkdf2_sha256; argon2 and bcrypt hashes also verify
+              pbkdf2_sha256
             </td>
           </tr>
           <tr>
+            <td><code>LONGHOUSE_DATA_DIR</code></td>
+            <td>wrapper: <code>~/.longhouse/data</code></td>
+            <td>Persistent data directory</td>
+          </tr>
+          <tr>
+            <td><code>LONGHOUSE_CATALOG_DATABASE</code></td>
+            <td><code>&lt;data-dir&gt;/longhouse.db</code></td>
+            <td>SQLite catalog path</td>
+          </tr>
+          <tr>
             <td><code>DATABASE_URL</code></td>
-            <td><code>sqlite:///~/.longhouse/longhouse.db</code></td>
-            <td>SQLite database URL</td>
+            <td>(none)</td>
+            <td>SQLite database URL, <code>sqlite:///...</code></td>
           </tr>
           <tr>
             <td><code>AUTH_DISABLED</code></td>
             <td>(unset)</td>
             <td>
-              Turns auth off. <code>serve</code> sets it to <code>1</code> for
-              you on a loopback bind, and never on a public one.
+              Turns auth off. <code>serve --demo</code> sets it only for a
+              loopback demo; a public bind is refused without
+              <code>--allow-public-no-auth</code>
             </td>
           </tr>
           <tr>
-            <td><code>LONGHOUSE_HOST</code> / <code>LONGHOUSE_PORT</code></td>
+            <td><code>LONGHOUSE_SERVER_HOST</code> / <code>LONGHOUSE_RUNTIME_PORT</code></td>
             <td><code>127.0.0.1</code> / <code>8080</code></td>
-            <td>
-              Resolved config reported by diagnostics. Does not change the{" "}
-              <code>serve</code> bind; use <code>--host</code> / <code>--port</code>.
-            </td>
+            <td>Bind address and port; <code>--bind</code> overrides both</td>
           </tr>
           <tr>
-            <td><code>LONGHOUSE_PUBLIC_URL</code></td>
+            <td><code>MODELS_CONFIG_PATH</code></td>
+            <td><code>&lt;archive&gt;/config/models.json</code></td>
+            <td>Model catalog read by the Runtime Host</td>
+          </tr>
+          <tr>
+            <td><code>LONGHOUSE_EMBED_MODEL_DIR</code></td>
             <td>(none)</td>
-            <td>Public URL shown to clients when no <code>--domain</code> is stored</td>
+            <td>Directory holding <code>model_fp16.onnx</code> and <code>tokenizer.json</code></td>
+          </tr>
+          <tr>
+            <td><code>ORT_DYLIB_PATH</code></td>
+            <td>(system loader)</td>
+            <td>ONNX Runtime shared library for dense recall</td>
+          </tr>
+          <tr>
+            <td><code>FRONTEND_DIST_DIR</code></td>
+            <td><code>&lt;archive&gt;/web/dist</code></td>
+            <td>Built web UI served by the Runtime Host</td>
           </tr>
           <tr>
             <td><code>LONGHOUSE_URL</code></td>
@@ -164,16 +195,7 @@ longhouse-server serve --db sqlite:///path/to/your.db`}
             <td>(unset)</td>
             <td>
               Set to <code>1</code> to force <code>Secure</code> auth cookies
-              when a TLS proxy the server does not trust reports every request
-              as https
-            </td>
-          </tr>
-          <tr>
-            <td><code>FORWARDED_ALLOW_IPS</code></td>
-            <td>loopback</td>
-            <td>
-              Proxy addresses trusted to report https through{" "}
-              <code>X-Forwarded-Proto</code> (uvicorn setting)
+              when a TLS proxy reports every request as https
             </td>
           </tr>
         </tbody>
@@ -197,14 +219,15 @@ longhouse-server serve --db sqlite:///path/to/your.db`}
 
       <h2>Running on a server</h2>
       <p>
-        For an always-on machine (VPS, Mac mini, homelab), the typical setup:
+        For an always-on machine (VPS, Mac mini, homelab), put the secrets in
+        the environment file your service manager reads, then start the server:
       </p>
       <CodeBlock title="terminal">
         {`export LONGHOUSE_PASSWORD_HASH="$(longhouse-server hash-password)"
 export JWT_SECRET=$(openssl rand -hex 32)
 export INTERNAL_API_SECRET=$(openssl rand -hex 32)
 
-longhouse-server serve --host 0.0.0.0 --domain longhouse.example.com`}
+longhouse-server serve --host 0.0.0.0`}
       </CodeBlock>
       <p>
         Put a reverse proxy (nginx, Caddy) in front for TLS:{" "}
@@ -217,9 +240,7 @@ longhouse-server serve --host 0.0.0.0 --domain longhouse.example.com`}
         loopback and Tailscale addresses, and to a LAN address only after an
         opt-in (see <Link to="/docs/quickstart">Quick Start</Link>). Browser
         login also works over plain http: auth cookies are marked{" "}
-        <code>Secure</code> only for requests that arrive over https. A TLS
-        proxy on another machine or container must be listed in{" "}
-        <code>FORWARDED_ALLOW_IPS</code> for its requests to count as https.
+        <code>Secure</code> only for requests that arrive over https.
       </p>
     </>
   );

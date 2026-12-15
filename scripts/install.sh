@@ -587,6 +587,93 @@ install_native_pair() {
     success "Longhouse installed: $($native_bin_dir/longhouse build-identity)"
 }
 
+# Install the Rust Runtime Host from the same signed release as the native pair.
+# The wrapper in ~/.local/bin points at the stable `current` symlink so upgrades
+# replace the whole immutable release directory without editing the entrypoint.
+install_runtime_host() {
+    CURRENT_INSTALL_STAGE="runtime_host_install"
+    [[ -n "${LONGHOUSE_NATIVE_BIN_DIR:-}" || -z "$INSTALL_RELEASE_VERSION" ]] && return 0
+
+    step "Installing Runtime Host"
+    local target version base_url runtime_root releases_root native_bin_dir tmp_dir archive checksums
+    local release_id release_dir current_link wrapper wrapper_tmp
+    target="$(native_target)"
+    version="$INSTALL_RELEASE_VERSION"
+    base_url="https://github.com/cipher982/longhouse/releases/download/v${version}"
+    runtime_root="$HOME/.local/share/longhouse/runtime"
+    releases_root="$runtime_root/releases"
+    native_bin_dir="$HOME/.local/bin"
+    mkdir -p "$releases_root" "$native_bin_dir" || { error "Cannot create Runtime Host install directories"; return 1; }
+    tmp_dir="$(mktemp -d "$runtime_root/stage.XXXXXX")" || { error "Cannot create a Runtime Host staging directory"; return 1; }
+    archive="$tmp_dir/longhouse-runtime-${target}.tar.gz"
+    checksums="$tmp_dir/local-runtime-checksums.txt"
+    if ! fetch_release_asset "$base_url" local-runtime-checksums.txt "$checksums" "$version" \
+        || ! fetch_release_asset "$base_url" local-runtime-checksums.txt.sig "$checksums.sig" "$version" \
+        || ! verify_release_signature "v$version" "$checksums" "$checksums.sig" \
+        || ! fetch_release_asset "$base_url" "longhouse-runtime-${target}.tar.gz" "$archive" "$version" \
+        || ! verify_release_checksum "$checksums" "longhouse-runtime-${target}.tar.gz" "$archive"; then
+        rm -rf "$tmp_dir"
+        return 1
+    fi
+    if ! mkdir -p "$tmp_dir/tree" || ! tar -xzf "$archive" -C "$tmp_dir/tree"; then
+        error "Could not extract the Runtime Host archive"
+        rm -rf "$tmp_dir"
+        return 1
+    fi
+    if [[ ! -x "$tmp_dir/tree/longhouse-server" || ! -x "$tmp_dir/tree/longhouse-normalizer" \
+        || ! -f "$tmp_dir/tree/web/dist/index.html" || ! -f "$tmp_dir/tree/config/models.json" ]]; then
+        error "The Runtime Host archive is missing its server, normalizer, web UI, or config"
+        rm -rf "$tmp_dir"
+        return 1
+    fi
+    if ! "$tmp_dir/tree/longhouse-server" --help >/dev/null 2>&1; then
+        error "The downloaded Runtime Host binary does not run on this machine"
+        rm -rf "$tmp_dir"
+        return 1
+    fi
+
+    release_id="${version}-${tmp_dir##*/}"
+    release_dir="$releases_root/$release_id"
+    if ! mv "$tmp_dir/tree" "$release_dir"; then
+        error "Could not publish the Runtime Host release directory"
+        rm -rf "$tmp_dir"
+        return 1
+    fi
+    current_link="$runtime_root/current"
+    if [[ -d "$current_link" && ! -L "$current_link" ]]; then
+        error "Refusing to replace non-link Runtime Host current path: $current_link"
+        rm -rf "$tmp_dir" "$release_dir"
+        return 1
+    fi
+    ln -s "releases/$release_id" "$runtime_root/.current-${tmp_dir##*/}"
+    replace_native_link "$runtime_root/.current-${tmp_dir##*/}" "$current_link"
+
+    wrapper="$native_bin_dir/longhouse-server"
+    if [[ -d "$wrapper" && ! -L "$wrapper" ]]; then
+        error "Refusing to replace directory with longhouse-server wrapper: $wrapper"
+        rm -rf "$tmp_dir" "$release_dir"
+        return 1
+    fi
+    wrapper_tmp="$native_bin_dir/.longhouse-server-${tmp_dir##*/}"
+    cat > "$wrapper_tmp" <<'WRAPPER'
+#!/usr/bin/env bash
+# Longhouse Runtime Host wrapper (managed by scripts/install.sh).
+set -euo pipefail
+root="${HOME}/.local/share/longhouse/runtime/current"
+export FRONTEND_DIST_DIR="${FRONTEND_DIST_DIR:-$root/web/dist}"
+export LONGHOUSE_NORMALIZER_BIN="${LONGHOUSE_NORMALIZER_BIN:-$root/longhouse-normalizer}"
+export MODELS_CONFIG_PATH="${MODELS_CONFIG_PATH:-$root/config/models.json}"
+export LONGHOUSE_DATA_DIR="${LONGHOUSE_DATA_DIR:-$HOME/.longhouse/data}"
+exec "$root/longhouse-server" "$@"
+WRAPPER
+    chmod 755 "$wrapper_tmp"
+    mv -f "$wrapper_tmp" "$wrapper"
+    rm -rf "$tmp_dir"
+    export PATH="$native_bin_dir:$PATH"
+    emit_installer_telemetry "runtime_host_install" "$CURRENT_INSTALL_STAGE" "$INSTALL_TELEMETRY_SOURCE" "$INSTALL_TELEMETRY_PACKAGE_REF" "0"
+    success "Runtime Host installed: longhouse-server $("$native_bin_dir/longhouse-server" version 2>/dev/null | head -1 || echo "$version")"
+}
+
 download_and_install_macos_app_release_asset() {
     local cli_version="$1"
     local asset_name=""
@@ -853,6 +940,15 @@ verify_installation() {
         all_ok=false
     fi
 
+    if [[ -n "$INSTALL_RELEASE_VERSION" ]]; then
+        if has_command longhouse-server && longhouse-server --help >/dev/null 2>&1; then
+            success "longhouse-server: Runtime Host verified"
+        else
+            error "longhouse-server not found or not runnable"
+            all_ok=false
+        fi
+    fi
+
     # Check claude (optional)
     if has_command claude; then
         success "claude: $(which claude)"
@@ -1030,14 +1126,14 @@ print_success() {
         echo "  1. Open ${LONGHOUSE_MACOS_APP_INSTALL_DIR:-/Applications}/Longhouse.app"
         echo "  2. Choose 'Sign in to connect this Mac'"
         echo "  3. Start a session in any coding agent; it appears in the timeline (existing sessions import newest first up to your workspace's import limit; change with: longhouse machine scope)"
-        echo "  (No Longhouse address yet? Run a local one on this Mac:"
-        echo "   curl -LsSf https://astral.sh/uv/install.sh | sh && uv tool install --python 3.12 longhouse && longhouse-server onboard)"
+        echo "  (No Longhouse address yet? Try the local Runtime Host with sample sessions:"
+        echo "   longhouse-server serve --demo)"
     else
         echo "Next:"
         echo "  1. Run longhouse auth --url <your Longhouse address>"
         echo "  2. Run longhouse machine repair --repair-service"
-        echo "  (No Longhouse address yet? Run a local one on this machine:"
-        echo "   curl -LsSf https://astral.sh/uv/install.sh | sh && uv tool install --python 3.12 longhouse && longhouse-server onboard)"
+        echo "  (No Longhouse address yet? Try the local Runtime Host with sample sessions:"
+        echo "   longhouse-server serve --demo)"
         if has_command claude; then
             # Claude Console turns stay unavailable until the native lifecycle
             # hook is installed; nothing else tells a Linux user that.
@@ -1272,6 +1368,7 @@ BANNER
     check_macos_app_destination
 
     install_native_pair
+    install_runtime_host
     install_macos_app
 
     # Update PATH in shell profile

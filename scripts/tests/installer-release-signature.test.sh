@@ -88,8 +88,20 @@ esac
 EOF
     printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/longhouse-engine-$TARGET"
     printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/longhouse-sqlite3-$TARGET"
-    (cd "$dir" && sha256sum "longhouse-$TARGET" "longhouse-engine-$TARGET" "longhouse-sqlite3-$TARGET" 2>/dev/null \
-        || shasum -a 256 "longhouse-$TARGET" "longhouse-engine-$TARGET" "longhouse-sqlite3-$TARGET") > "$dir/local-runtime-checksums.txt"
+    local runtime_stage="$dir/runtime-stage"
+    mkdir -p "$runtime_stage/web/dist" "$runtime_stage/config" "$runtime_stage/schemas/transcript_shapes"
+    cat > "$runtime_stage/longhouse-server" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+    cp "$runtime_stage/longhouse-server" "$runtime_stage/longhouse-normalizer"
+    chmod 755 "$runtime_stage/longhouse-server" "$runtime_stage/longhouse-normalizer"
+    printf '<html></html>\n' > "$runtime_stage/web/dist/index.html"
+    printf '{}\n' > "$runtime_stage/config/models.json"
+    printf '{}\n' > "$runtime_stage/build_identity.json"
+    tar -czf "$dir/longhouse-runtime-$TARGET.tar.gz" -C "$runtime_stage" .
+    (cd "$dir" && sha256sum "longhouse-$TARGET" "longhouse-engine-$TARGET" "longhouse-sqlite3-$TARGET" "longhouse-runtime-$TARGET.tar.gz" 2>/dev/null \
+        || shasum -a 256 "longhouse-$TARGET" "longhouse-engine-$TARGET" "longhouse-sqlite3-$TARGET" "longhouse-runtime-$TARGET.tar.gz") > "$dir/local-runtime-checksums.txt"
     sign_release "$dir" "v$VERSION"
     echo "$dir"
 }
@@ -116,6 +128,8 @@ good="$(make_release good)"
 run_installer good "$good"
 [[ "$STATUS" == 0 ]] || fail "a correctly signed release did not install" good
 installed good || fail "no native pair after a successful install" good
+[[ -L "$TEST_ROOT/home-good/.local/share/longhouse/runtime/current" ]] || fail "no Runtime Host release link" good
+HOME="$TEST_ROOT/home-good" "$TEST_ROOT/home-good/.local/bin/longhouse-server" --help || fail "installed Runtime Host wrapper does not run" good
 
 # 2. a checksums file changed after signing is refused before anything is installed
 tampered="$(make_release tampered-checksums)"

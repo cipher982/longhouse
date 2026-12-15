@@ -323,7 +323,9 @@ def _raises(call):
 def test_verification_names_missing_assets_and_unnotarized_builds() -> None:
     assets = ["longhouse-0.1.2-py3-none-any.whl", "longhouse-engine-darwin-arm64", "longhouse-engine-linux-x64",
               "longhouse-catalogd-darwin-arm64", "longhouse-catalogd-linux-x64", "longhouse-searchd-darwin-arm64",
-              "longhouse-searchd-linux-x64", "Longhouse-macos-arm64.dmg", "local-runtime-macos-packaging.json",
+              "longhouse-searchd-linux-x64", "longhouse-runtime-darwin-arm64.tar.gz",
+              "longhouse-runtime-linux-x64.tar.gz", "longhouse-runtime-linux-arm64.tar.gz",
+              "Longhouse-macos-arm64.dmg", "local-runtime-macos-packaging.json",
               "local-runtime-checksums.txt", "local-runtime-checksums.txt.sig"]
     assert cr.missing_assets("v0.1.2", assets) == []
     assert cr.missing_assets("v0.1.2", [a for a in assets if "catalogd" not in a]) == [

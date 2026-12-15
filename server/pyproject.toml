@@ -89,9 +89,6 @@ dev = [
     "requests>=2.33.0",
 ]
 
-[project.scripts]
-longhouse-server = "zerg.cli.main:main"
-
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

@@ -420,74 +420,67 @@ def test_check_states_cover_machine_readable_contract():
     assert [check.state for check in checks] == ["missing", "pending", "succeeded", "failed"]
 
 
-def test_public_package_requires_version_and_commit(monkeypatch):
+def test_public_package_requires_the_released_version(monkeypatch):
     mod = _load_module()
-    sha = "3b40315871558fe77984c90423851d0194337923"
-    payload = {"build": {"version": "0.1.17", "commit": sha}}
-    commands = []
 
-    def fake_run(command, **_kwargs):
-        commands.append(command)
-        return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
+    class Response:
+        def __init__(self, payload):
+            self.payload = payload
 
-    monkeypatch.setattr(mod, "run", fake_run)
+        def __enter__(self):
+            return self
 
-    check = mod.check_public_package("v0.1.17", sha)
+        def __exit__(self, *_):
+            return False
 
+        def read(self):
+            return json.dumps(self.payload).encode()
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", lambda *a, **k: Response({"info": {"version": "0.1.17"}}))
+    check = mod.check_public_package("v0.1.17", "3b403158")
     assert check.ok is True
     assert "version=0.1.17" in check.detail
-    assert "longhouse-server" in commands[0]
-    assert "longhouse" not in commands[0]
 
 
-def test_public_package_fails_on_stale_commit(monkeypatch):
+def test_public_package_fails_on_stale_version(monkeypatch):
     mod = _load_module()
-    payload = {
-        "build": {
-            "version": "0.1.16",
-            "commit": "a1160df0704b72763ed8e5cf252d2fc2819b5e5b",
-        }
-    }
 
-    monkeypatch.setattr(
-        mod,
-        "run",
-        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr=""),
-    )
+    class Response:
+        def __enter__(self):
+            return self
 
+        def __exit__(self, *_):
+            return False
+
+        def read(self):
+            return json.dumps({"info": {"version": "0.1.16"}}).encode()
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", lambda *a, **k: Response())
     check = mod.check_public_package("v0.1.17", "3b403158")
-
     assert check.ok is False
-    assert "a1160df0" in check.detail
+    assert "0.1.16" in check.detail
 
 
 def test_runtime_artifact_check_requires_exact_identity(monkeypatch, tmp_path):
     mod = _load_module()
     sha = "3b40315871558fe77984c90423851d0194337923"
+    asset = tmp_path / "longhouse-engine-linux-x64"
+    asset.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    asset.chmod(0o755)
     calls = []
 
-    def fake_run(cmd, **kwargs):
-        calls.append((cmd, kwargs))
-        return SimpleNamespace(
-            returncode=0,
-            stdout=json.dumps({"build_identity": {"version": "0.1.17", "commit": sha}}),
-            stderr="",
-        )
+    def fake_download(tag, name, directory):
+        calls.append((tag, name))
+        return asset
 
-    monkeypatch.setattr(mod, "run", fake_run)
+    monkeypatch.setattr(mod, "_download_release_asset", fake_download)
+    monkeypatch.setattr(mod, "_engine_identity_from_binary", lambda path: {"version": "0.1.17", "commit": sha})
 
     check = mod.check_runtime_artifact(tmp_path, "v0.1.17", sha, "engine")
 
     assert check.ok is True
     assert "version=0.1.17" in check.detail
-    cmd, kwargs = calls[0]
-    assert "--python" in cmd
-    assert "3.12" in cmd
-    assert "longhouse==0.1.17" in cmd
-    assert "--expected-build-commit" in cmd
-    assert sha in cmd
-    assert kwargs["env"]["HOME"]
-    assert "LONGHOUSE_ENGINE_SOURCE" not in kwargs["env"]
+    assert calls == [("v0.1.17", "longhouse-engine-linux-x64")]
 
 
 def test_runtime_artifact_check_fails_on_missing_identity(monkeypatch, tmp_path):
@@ -495,8 +488,8 @@ def test_runtime_artifact_check_fails_on_missing_identity(monkeypatch, tmp_path)
 
     monkeypatch.setattr(
         mod,
-        "run",
-        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=json.dumps({}), stderr=""),
+        "_verify_release_asset_identity",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("missing build_identity")),
     )
 
     check = mod.check_runtime_artifact(tmp_path, "v0.1.17", "3b403158", "engine")

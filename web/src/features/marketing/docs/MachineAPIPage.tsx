@@ -35,8 +35,7 @@ export default function MachineAPIPage() {
       <CodeBlock title="POST /api/agents/storage/v2/envelopes">
         {`# The Machine Agent ships transcripts as storage-v2 envelopes
 # (X-Longhouse-Storage-Lane: live|repair). That is the engine's wire format,
-# not a scripting contract. To import a file by hand:
-longhouse-server ship --file path/to/session.jsonl
+# not a scripting contract.
 
 # GET /api/agents/storage/v2/capabilities returns the protocol version,
 # ingest path, and size limits for the calling machine

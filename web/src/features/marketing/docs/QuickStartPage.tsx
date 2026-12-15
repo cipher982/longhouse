@@ -27,17 +27,15 @@ export default function QuickStartPage() {
       </p>
       <p>Or run your own on this machine (Linux or macOS):</p>
       <CodeBlock title="terminal">
-        {`curl -fsSL https://get.longhouse.ai/install.sh | bash   # installs longhouse and longhouse-engine
-curl -LsSf https://astral.sh/uv/install.sh | sh          # skip if you have uv
-uv tool install --python 3.12 longhouse
-longhouse-server onboard`}
+        {`curl -fsSL https://get.longhouse.ai/install.sh | bash   # installs longhouse, longhouse-engine, longhouse-server
+longhouse-server serve --demo                            # sample timeline at http://127.0.0.1:8080`}
       </CodeBlock>
       <p>
-        The first line installs the native <code>longhouse</code> commands used
-        in steps 3, 5, and 6. <code>onboard</code> starts a Runtime Host at{" "}
-        <code>http://127.0.0.1:8080</code> and asks what history to import, so
-        you can skip to step 4. It stops when the machine does; to keep one
-        running, see <Link to="/docs/configuration">Configuration</Link>.
+        The installer installs the native <code>longhouse</code> commands used
+        in steps 3, 5, and 6 and the Runtime Host, <code>longhouse-server</code>.
+        <code>serve --demo</code> opens a loopback server with sample sessions
+        and no sign-in; stop it with Ctrl-C. For an always-on Runtime Host with
+        your own data, see <Link to="/docs/configuration">Configuration</Link>.
       </p>
 
       <h3>Your own always-on box, over Tailscale</h3>
