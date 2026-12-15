@@ -852,7 +852,10 @@ impl CatalogWriteStore {
                 let er = epoch_row.as_ref().unwrap();
                 existing_epoch_obj_count = er.9;
                 let opened_matches =
-                    parse_sqlite_utc(&er.7).map(|dt| dt == input.epoch_opened_at).unwrap_or(false);
+                    parse_sqlite_utc(&er.7)
+                        // Stored at microsecond precision; a Machine Agent sends nanoseconds.
+                        .map(|dt| dt.timestamp_micros() == input.epoch_opened_at.timestamp_micros())
+                        .unwrap_or(false);
                 if er.0 != input.tenant_id
                     || er.1 != input.machine_id
                     || er.2 != input.provider

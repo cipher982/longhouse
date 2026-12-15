@@ -2764,9 +2764,16 @@ pub async fn claim_storage_v2_media_handler(
         Ok(p) => p,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
-    let lane = match parse_storage_lane(req.headers()) {
-        Ok(l) => l,
-        Err(resp) => return resp,
+    // A claim only reads which hashes exist, and no Machine Agent release
+    // sends a lane on it (the media PUTs that follow carry one). Missing means
+    // live; a value that is present must still be a real lane.
+    let lane = if req.headers().contains_key("x-longhouse-storage-lane") {
+        match parse_storage_lane(req.headers()) {
+            Ok(l) => l,
+            Err(resp) => return resp,
+        }
+    } else {
+        "live"
     };
     let _lane_permit = match state.ingest.acquire_lane_permit(lane).await {
         Ok(p) => p,

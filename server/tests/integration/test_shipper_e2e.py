@@ -911,10 +911,10 @@ def test_connect_daemon_ships_claude_transcript_from_filesystem_watch(server, tm
         events = _wait_for_session_events(server, session_id, min_events=2)
         assert len(events) >= 2
         _wait_for_logs_contain(log_dir, 'lane="live"')
-    except Exception:
+    except Exception as exc:
         daemon_output = _terminate_process(proc)
         raise AssertionError(
-            f"daemon watcher integration failed\n{daemon_output}\n{_read_engine_logs(log_dir)}{_server_output_detail(server)}"
+            f"daemon watcher integration failed: {type(exc).__name__}: {exc}\n{daemon_output}\n{_read_engine_logs(log_dir)}{_server_output_detail(server)}"
         ) from None
     finally:
         if proc.poll() is None:
@@ -1002,10 +1002,10 @@ def test_lost_file_event_is_repaired_by_the_hot_recheck(server, tmp_path, hot_re
             with pytest.raises(AssertionError, match="Timed out"):
                 _wait_for_session_events(server, session_id, min_events=2, timeout=20)
             print("lost-event control: append not shipped within 20s with the hot re-check off")
-    except Exception:
+    except Exception as exc:
         daemon_output = _terminate_process(proc)
         raise AssertionError(
-            f"lost-event integration failed ({hot_recheck})\n{daemon_output}\n{_read_engine_logs(log_dir)}{_server_output_detail(server)}"
+            f"lost-event integration failed ({hot_recheck}): {type(exc).__name__}: {exc}\n{daemon_output}\n{_read_engine_logs(log_dir)}{_server_output_detail(server)}"
         ) from None
     finally:
         if proc.poll() is None:
@@ -1125,10 +1125,10 @@ def test_connected_machine_imports_only_new_sessions_until_the_scope_is_widened(
         _choose_scope(longhouse_home, "--since", "all")
         assert len(_wait_for_session_events(server, old_id, min_events=2)) >= 2
         assert json.loads((longhouse_home / "machine" / "import-scope.json").read_text())["since"] is None
-    except Exception:
+    except Exception as exc:
         daemon_output = _terminate_process(proc)
         raise AssertionError(
-            f"scope integration failed\n{daemon_output}\n{_read_engine_logs(log_dir)}{_server_output_detail(server)}"
+            f"scope integration failed: {type(exc).__name__}: {exc}\n{daemon_output}\n{_read_engine_logs(log_dir)}{_server_output_detail(server)}"
         ) from None
     finally:
         if proc.poll() is None:
@@ -1197,10 +1197,10 @@ def test_project_opt_in_backfills_only_that_projects_old_sessions(server, tmp_pa
         _choose_scope(longhouse_home, "--project", str(project_dir))
         assert len(_wait_for_session_events(server, opted_in_id, min_events=2)) >= 2
         assert _get_session(server, other_id) is None
-    except Exception:
+    except Exception as exc:
         daemon_output = _terminate_process(proc)
         raise AssertionError(
-            f"project scope integration failed\n{daemon_output}\n{_read_engine_logs(log_dir)}{_server_output_detail(server)}"
+            f"project scope integration failed: {type(exc).__name__}: {exc}\n{daemon_output}\n{_read_engine_logs(log_dir)}{_server_output_detail(server)}"
         ) from None
     finally:
         if proc.poll() is None:
@@ -1376,10 +1376,10 @@ def test_connect_daemon_ships_ask_user_answer_append_from_filesystem_watch(serve
         assert ask_result is not None, events
 
         _wait_for_logs_contain(log_dir, 'lane="live"', f"bytes_shipped={final_bytes - initial_bytes}")
-    except Exception:
+    except Exception as exc:
         daemon_output = _terminate_process(proc)
         raise AssertionError(
-            f"daemon AskUserQuestion watcher integration failed\n{daemon_output}\n{_read_engine_logs(log_dir)}{_server_output_detail(server)}"
+            f"daemon AskUserQuestion watcher integration failed: {type(exc).__name__}: {exc}\n{daemon_output}\n{_read_engine_logs(log_dir)}{_server_output_detail(server)}"
         ) from None
     finally:
         if proc.poll() is None:
@@ -1432,10 +1432,10 @@ def test_connect_daemon_phase_signals_do_not_gate_filesystem_hot_lane(server, tm
             assert any(f"hot lane append while phase is {phase}" in (e.get("content_text") or "") for e in events), events
 
             _wait_for_logs_contain(log_dir, 'lane="live"', f"bytes_shipped={new_offset - offset}")
-    except Exception:
+    except Exception as exc:
         daemon_output = _terminate_process(proc)
         raise AssertionError(
-            f"daemon phase matrix watcher integration failed\n{daemon_output}\n{_read_engine_logs(log_dir)}{_server_output_detail(server)}"
+            f"daemon phase matrix watcher integration failed: {type(exc).__name__}: {exc}\n{daemon_output}\n{_read_engine_logs(log_dir)}{_server_output_detail(server)}"
         ) from None
     finally:
         if proc.poll() is None:
@@ -1498,10 +1498,10 @@ def test_connect_daemon_waits_for_complete_ask_user_answer_line(server, tmp_path
         assert len(ask_results) == 1, events
 
         _wait_for_logs_contain(log_dir, 'lane="live"', f"bytes_shipped={final_bytes - initial_bytes}")
-    except Exception:
+    except Exception as exc:
         daemon_output = _terminate_process(proc)
         raise AssertionError(
-            f"daemon partial AskUserQuestion watcher integration failed\n{daemon_output}\n{_read_engine_logs(log_dir)}{_server_output_detail(server)}"
+            f"daemon partial AskUserQuestion watcher integration failed: {type(exc).__name__}: {exc}\n{daemon_output}\n{_read_engine_logs(log_dir)}{_server_output_detail(server)}"
         ) from None
     finally:
         if proc.poll() is None:
@@ -1543,10 +1543,10 @@ def test_connect_daemon_ships_codex_transcript_from_filesystem_watch(server, tmp
         assert [event["role"] for event in events[:2]] == ["user", "assistant"]
 
         _wait_for_logs_contain(log_dir, 'provider="codex"', 'lane="live"', f"bytes_shipped={final_bytes}")
-    except Exception:
+    except Exception as exc:
         daemon_output = _terminate_process(proc)
         raise AssertionError(
-            f"daemon Codex watcher integration failed\n{daemon_output}\n{_read_engine_logs(log_dir)}{_server_output_detail(server)}"
+            f"daemon Codex watcher integration failed: {type(exc).__name__}: {exc}\n{daemon_output}\n{_read_engine_logs(log_dir)}{_server_output_detail(server)}"
         ) from None
     finally:
         if proc.poll() is None:
@@ -1555,12 +1555,11 @@ def test_connect_daemon_ships_codex_transcript_from_filesystem_watch(server, tmp
 
 
 def _live_rows(server: dict[str, str], query: str, params: tuple[object, ...] = ()) -> list[sqlite3.Row]:
-    """Rows from the split Live Store the file-backed test server writes beside its DB."""
+    """Rows from the live tables, which the Runtime Host keeps in its catalog database."""
     db_path = Path(server["db_path"])
-    live_path = db_path.with_name(f"{db_path.stem}-live.db")
-    if not live_path.exists():
+    if not db_path.exists():
         return []
-    with sqlite3.connect(f"file:{live_path}?mode=ro", uri=True, timeout=5) as conn:
+    with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5) as conn:
         conn.row_factory = sqlite3.Row
         return conn.execute(query, params).fetchall()
 
@@ -1669,10 +1668,10 @@ def test_connect_daemon_timers_reach_runtime_host_and_status_file(server, tmp_pa
             if not presence:
                 time.sleep(1)
         assert presence, f"no machine presence from {machine_name} reached the Runtime Host within 100 s"
-    except Exception:
+    except Exception as exc:
         daemon_output = _terminate_process(proc)
         raise AssertionError(
-            f"daemon timer integration failed\n{daemon_output}\n{_read_engine_logs(log_dir)}{_server_output_detail(server)}"
+            f"daemon timer integration failed: {type(exc).__name__}: {exc}\n{daemon_output}\n{_read_engine_logs(log_dir)}{_server_output_detail(server)}"
         ) from None
     finally:
         if proc.poll() is None:

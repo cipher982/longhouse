@@ -597,12 +597,16 @@ impl TenantContext {
             search,
             objects_root: config.objects_root,
             data_dir: config.data_dir,
+            // Auth-disabled hosts are loopback dev and test hosts with one
+            // caller; the old Python server never rate limited them either.
+            rate_limiter: TokenRateLimiter::with_max_requests(if config.auth.auth_disabled {
+                0
+            } else {
+                config.agents_rate_limit_max_requests
+            }),
             auth: config.auth,
             auth_runtime,
             device_token_cache: DeviceTokenCache::default(),
-            rate_limiter: TokenRateLimiter::with_max_requests(
-                config.agents_rate_limit_max_requests,
-            ),
             admission,
             control_registry: Arc::new(ControlRegistry::default()),
             console_dispatcher: Arc::new(ConsoleTurnDispatcher::new()),
