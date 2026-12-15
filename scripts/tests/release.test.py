@@ -286,6 +286,60 @@ def test_a_rerun_of_cut_release_reruns_a_failed_publish_run_once() -> None:
     assert len(fake.calls) == 1
 
 
+def test_retry_only_unassigned_hosted_jobs_and_ignore_a_stale_attempt() -> None:
+    original = cr.gh_retry
+    message = "The job was not acquired by Runner of type hosted even after multiple attempts"
+    failed = run_info("completed", "cancelled", attempt=3)
+    fake = FakeGitHub([[failed], [failed], [run_info("completed", "success", attempt=4)]])
+    jobs = [{"id": 8, "conclusion": "cancelled", "steps": [], "runner_name": ""}, {"conclusion": "success"}]
+    def gh(*args):
+        fake.gh(*args)
+        if args[0] == "api":
+            if "annotations" in args[1]:
+                assert args[1].endswith("/check-runs/8/annotations")
+                return json.dumps([{"message": message}])
+            assert "/runs/7/attempts/3/jobs" in args[1]
+            return json.dumps({"jobs": jobs, "total_count": len(jobs)})
+        return ""
+    try:
+        cr.gh_retry = gh
+        def check():
+            return cr.wait_for_run(cr.UPGRADE_CHECK[0], "v0.1.2", 60, (), rerun_failed=False,
+                                   runs_for=fake.runs_for, sleep=lambda _: None)
+        assert check()["attempt"] == 4
+        assert [c for c in fake.calls if c[0] == "run"] == [["run", "rerun", "7", "-R", cr.REPO, "--failed"]]
+        fake.calls.clear()
+        fake.answers = [[failed]]
+        jobs.append({"conclusion": "failure", "steps": [{"name": "test"}]})
+        _raises(check)
+        jobs.pop()
+        message = "The run was cancelled by a user"
+        _raises(check)
+        fake.answers = [[run_info("completed", "failure", attempt=6)]]
+        _raises(check)
+        assert not any(c[0] == "run" for c in fake.calls)
+    finally:
+        cr.gh_retry = original
+
+
+def test_published_checks_overlap_and_install_failures_are_fatal() -> None:
+    from threading import Barrier
+    original = cr.wait_for_run
+    started = Barrier(3, timeout=5)
+    def verify(workflow, *args, **kwargs):
+        started.wait()
+        if workflow == failing:
+            raise cr.Refused("fixture error")
+    try:
+        cr.wait_for_run = verify
+        failing = cr.UPGRADE_CHECK[0]
+        cr.release_check("v0.1.2", rerun_failed=False)
+        for failing in (cr.INSTALL_CHECK[0], cr.RELEASE_CHECK[0]):
+            _raises(lambda: cr.release_check("v0.1.2", rerun_failed=False))
+    finally:
+        cr.wait_for_run = original
+
+
 def test_verifier_uses_current_harness_for_one_exact_release() -> None:
     original = cr.gh_retry
     try:
@@ -333,7 +387,7 @@ def test_the_candidate_is_upgraded_to_on_both_platforms_before_launch_readiness(
     wait(fake, fields=fields)
     assert fake.calls[0][-2:] == ["-f", "to_tag=v0.1.2"]
     order = [WORKFLOW.index(step) for step in ("Install the published release (Launch Gate)",
-                                               "Upgrade check (previous stable to this candidate, macOS and Linux)",
+                                               "args=(release-check --version",
                                                "Launch readiness of the published release")]
     assert order == sorted(order)
     upgrade = (ROOT / ".github" / "workflows" / "verify-machine-upgrade.yml").read_text()
@@ -503,7 +557,7 @@ def test_a_release_is_a_draft_until_every_asset_is_signed_and_verified() -> None
         cr.release_check("v0.1.2", rerun_failed=False)
     finally:
         cr.wait_for_run = original
-    assert calls == ["launch-gate.yml", "verify-release-install.yml"]
+    assert sorted(calls) == ["launch-gate.yml", "verify-machine-upgrade.yml", "verify-release-install.yml"]
 
 
 def test_the_release_workflows_never_upload_to_a_published_release() -> None:

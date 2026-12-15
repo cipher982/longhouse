@@ -45,6 +45,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
@@ -81,16 +82,16 @@ PUBLISH_WORKFLOWS = (
 # 2026-12-08, so a failed verify left PyPI ahead of GitHub: v0.1.96 reached PyPI while its release stayed a draft.
 # In this order a failure leaves GitHub ahead of PyPI, which a rerun of this one step completes.
 PYPI_UPLOAD = ("publish.yml", 30 * 60, ("tag_name={v}",))
-# Installs the published release (and upgrades to it from the previous one) on Linux and wisp. It runs only after
+# Installs the published release on Linux and macOS. It runs only after
 # the artifacts exist: started by the `release` event it gave up waiting while notarization ran (v0.1.87).
 # Its other lanes already ran for the candidate commit before the tag.
 RELEASE_CHECK = ("launch-gate.yml", 90 * 60,
                  ("release_tag={v}", "run_extended_hosted_matrix=false", "run_ci_self_hosted=false"))
 # Verify the published native installer and demo on Linux and macOS.
-INSTALL_CHECK = ("verify-release-install.yml", 30 * 60, ("tag_name={v}",))
+INSTALL_CHECK = ("verify-release-install.yml", 90 * 60, ("tag_name={v}",))
 # The Machine Agent's own self-update from the previous stable release to this candidate, on fresh macOS and Linux
 # runners (verify-machine-upgrade.yml). Its receipts are what Promote Machine Release requires.
-UPGRADE_CHECK = ("verify-machine-upgrade.yml", 60 * 60, ("to_tag={v}",))
+UPGRADE_CHECK = ("verify-machine-upgrade.yml", 90 * 60, ("to_tag={v}",))
 REQUIRED_ASSETS = (
     "longhouse-{v}-py3-none-any.whl",
     "longhouse-engine-darwin-arm64",
@@ -386,6 +387,22 @@ def ensure_release(version: str, sha: str, prev_tag: str, run_url: str) -> None:
     print(f"Created draft prerelease {version}")
 
 
+def runner_shortage(run_id: int, attempt: int) -> bool:
+    """Retry only when every unsuccessful job was explicitly refused a hosted runner."""
+    repo = f"repos/{REPO}"
+    jobs = json.loads(gh_retry("api", f"{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"))
+    if len(jobs["jobs"]) != jobs["total_count"]:
+        return False
+    failed = [j for j in jobs["jobs"] if j["conclusion"] not in ("success", "skipped", "neutral")]
+    for job in failed:
+        if job["conclusion"] not in ("cancelled", "failure") or job.get("runner_name") or job.get("steps"):
+            return False
+        notes = json.loads(gh_retry("api", f"{repo}/check-runs/{job['id']}/annotations"))
+        if not any("job was not acquired by Runner of type hosted" in n["message"] for n in notes):
+            return False
+    return bool(failed)
+
+
 def wait_for_run(
     workflow: str,
     version: str,
@@ -402,7 +419,8 @@ def wait_for_run(
     workflow's own token fires no `release` event, so the dispatch is the normal path, not a fallback. With
     `rerun_failed` (a rerun of Cut Release) a failed run is rerun once instead of failing again."""
     deadline = clock() + timeout
-    dispatched = rerun = False
+    dispatched = False
+    retried: tuple[int, int] | None = None
     last = ""
     while True:
         runs = runs_for(workflow, version)
@@ -417,11 +435,18 @@ def wait_for_run(
             if newest.get("conclusion") == "success":
                 print(f"{workflow}: run {newest['databaseId']} succeeded {newest['url']}")
                 return newest
-            if rerun_failed and not rerun:
-                gh_retry("run", "rerun", str(newest["databaseId"]), "-R", REPO, "--failed")
-                rerun = True
-                print(f"{workflow}: run {newest['databaseId']} was {newest.get('conclusion')}; reran its failed jobs")
-            elif not rerun or newest.get("attempt", 1) > 1:
+            run_id, attempt = newest["databaseId"], newest.get("attempt", 1)
+            # The API can still show the previous completed attempt just after a rerun.
+            if (run_id, attempt) == retried:
+                pass
+            elif (rerun_failed and retried is None) or (
+                workflow in (RELEASE_CHECK[0], INSTALL_CHECK[0], UPGRADE_CHECK[0], "local-runtime-release.yml")
+                and attempt < 6 and clock() < deadline and runner_shortage(run_id, attempt)
+            ):
+                gh_retry("run", "rerun", str(run_id), "-R", REPO, "--failed")
+                retried = (run_id, attempt)
+                print(f"{workflow}: reran failed jobs of {newest['url']} after attempt {attempt}")
+            else:
                 raise Refused(f"{workflow} run {newest['databaseId']} for {version} concluded {newest.get('conclusion')}: "
                               f"{newest['url']} (read it with gh run view {newest['databaseId']} --log-failed)")
         elif newest is not None:
@@ -450,8 +475,17 @@ def pypi(version: str, *, rerun_failed: bool) -> None:
 
 
 def release_check(version: str, *, rerun_failed: bool) -> None:
-    for workflow, timeout, fields in (RELEASE_CHECK, INSTALL_CHECK):
-        wait_for_run(workflow, version, timeout, fields, rerun_failed=rerun_failed)
+    # All three read immutable assets. Upgrade receipts gate stable promotion separately.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        installs = [pool.submit(wait_for_run, workflow, version, timeout, fields, rerun_failed=rerun_failed)
+                    for workflow, timeout, fields in (RELEASE_CHECK, INSTALL_CHECK)]
+        upgrade = pool.submit(upgrade_check, version, rerun_failed=rerun_failed)
+        for check in installs:
+            check.result()
+        try:
+            upgrade.result()
+        except (Refused, RuntimeError) as error:
+            print(f"::warning::Upgrade verification failed. Check receipts before promotion. {error}", file=sys.stderr)
 
 
 def upgrade_check(version: str, *, rerun_failed: bool) -> None:

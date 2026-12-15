@@ -8,7 +8,7 @@ name: Cut Release
 #                     ─> tag + draft GitHub release ─> release-wheel.yml and local-runtime-release.yml (dispatched: a
 #                        release made with this run's token fires no `release` event) ─> assets and notarization
 #                     ─> publish the GitHub release ─> publish.yml (PyPI), only now
-#                     ─> Launch Gate install check of the published release ─> Machine Agent upgrade check
+#                     ─> Launch Gate, native install and Machine Agent upgrade checks in parallel
 #                        (previous stable -> candidate on macOS and Linux runners) ─> launch readiness
 #                     ─> "Record released version X" on main
 #
@@ -67,6 +67,7 @@ on:
     - cron: "17 8 * * *"
 
 permissions:
+  checks: read # diagnose hosted jobs that never received a runner
   actions: write # dispatch Launch Gate and the publish workflows; rerun a superseded gate
   contents: write # the tag, the GitHub release, the candidate branch and the version commit on main
 
@@ -216,24 +217,11 @@ jobs:
 
       # Launch Gate's install and upgrade check against the published release, started only now that every
       # artifact exists (on the `release` event it gave up while notarization ran, v0.1.87).
-      - name: Install the published release (Launch Gate)
+      - name: Install the published release (Launch Gate) and verify upgrades
         if: env.DRY_RUN != 'true'
         run: |
           set -euo pipefail
           args=(release-check --version "$VERSION")
-          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || args+=(--rerun-failed)
-          python3 scripts/ops/cut_release.py "${args[@]}"
-
-      # The Machine Agent's self-update from the previous stable release to this candidate, on fresh macOS and Linux
-      # runners. Its receipts are what Promote Machine Release requires, so a failure keeps the candidate from ever
-      # reaching the latest release; it does not fail the release itself (the candidate is already published and
-      # nothing after it depends on this).
-      - name: Upgrade check (previous stable to this candidate, macOS and Linux)
-        if: env.DRY_RUN != 'true'
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          args=(upgrade-check --version "$VERSION")
           [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || args+=(--rerun-failed)
           python3 scripts/ops/cut_release.py "${args[@]}"
 
