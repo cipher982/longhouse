@@ -2720,6 +2720,8 @@ async fn start_app_server_thread(
     {
         thread_params["threadId"] = Value::String(thread_id.to_string());
     }
+    let thread_open_started = Instant::now();
+    let mut thread_open_attempts = 1u32;
     let mut response_result = rpc
         .request(method, thread_params.clone(), sink, projection)
         .await;
@@ -2737,6 +2739,7 @@ async fn start_app_server_thread(
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
             set_writer_wait(&config.run_id, Startup::WaitingForWriter)?;
+            thread_open_attempts += 1;
             response_result = rpc
                 .request(method, thread_params.clone(), sink, projection)
                 .await;
@@ -2745,6 +2748,15 @@ async fn start_app_server_thread(
             set_writer_wait(&config.run_id, Startup::Starting)?;
         }
     }
+    // The app-server reads the rollout from disk here, so on a stalled disk
+    // this is where a warm lease's `lease_to_write_ms` goes. Name it.
+    eprintln!(
+        "[codex-exec] latency stage=thread_open session={} run={} method={method} attempts={thread_open_attempts} ok={} elapsed_ms={}",
+        config.session_id,
+        config.run_id,
+        response_result.is_ok(),
+        thread_open_started.elapsed().as_millis()
+    );
     if let Some(staged) = config.fork_staged_rollout.as_ref() {
         staged.cleanup_now();
     }

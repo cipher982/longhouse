@@ -148,9 +148,56 @@ pub unsafe fn adopt_fifo_as_stdin(path: &std::ffi::CStr) -> std::io::Result<()> 
 pub const COMMAND_WRITE_STALL: Duration = Duration::from_secs(10);
 
 /// How long a provider gets to print its `ready` frame after spawn. Measured on
-/// an idle Mac: 2.6-3.4 s, one cold start at 6.4 s; 20 s is over three times the
-/// worst of those and leaves headroom for a loaded laptop.
-pub const RPC_READY_DEADLINE: Duration = Duration::from_secs(20);
+/// an idle Mac: 2.6-3.4 s, one cold start at 6.4 s; on cube-ws at load 38-74:
+/// 1.0-1.5 s. The bound is set by the host, not the provider: on 2026-12-15 a
+/// failing SATA link on cube stalled host IO for ~30 s at a time (the kernel's
+/// command timeout), OMP sat in one startup step past the old 20 s, and the
+/// same start took 1.1 s minutes later. 45 s rides out one such stall and,
+/// with the 8 s identity wait, still fits the hosted turn-start budget
+/// (`CONSOLE_OMP_TURN_START_TIMEOUT_SECS`).
+pub const RPC_READY_DEADLINE: Duration = Duration::from_secs(45);
+
+/// A provider still starting when its ready deadline passed. The control
+/// channel reports it as `launch_timeout`, not `provider_launch_failed`: the
+/// machine was slow, the provider is neither missing nor signed out, and
+/// sending again is the fix.
+#[derive(Debug)]
+pub struct LaunchTimeout {
+    pub provider: &'static str,
+    pub waited: Duration,
+    /// The startup step the provider last reported, from its stderr.
+    pub phase: Option<String>,
+}
+
+impl std::fmt::Display for LaunchTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} was still starting after {}s",
+            self.provider,
+            self.waited.as_secs()
+        )?;
+        if let Some(phase) = &self.phase {
+            write!(f, " (startup step: {phase})")?;
+        }
+        write!(
+            f,
+            ", so the message was not sent. The machine may be overloaded; send it again."
+        )
+    }
+}
+
+impl std::error::Error for LaunchTimeout {}
+
+/// The startup step a provider last named on stderr: OMP and Pi print
+/// `Still starting after 15s — phase: <step>` while they start.
+pub fn startup_phase(stderr: &str) -> Option<String> {
+    stderr.lines().rev().find_map(|line| {
+        let (_, phase) = line.rsplit_once("phase:")?;
+        let phase = phase.trim();
+        (!phase.is_empty()).then(|| phase.chars().take(120).collect())
+    })
+}
 
 /// How long a provider gets to acknowledge a `prompt` once the command is
 /// written. The acknowledgement is immediate ("`prompt` is acknowledged after

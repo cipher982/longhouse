@@ -408,3 +408,15 @@ fn session_lock_manager_is_isolated_per_instance() {
     assert!(mgr_a.release(sid, Some("holder-1")));
     assert!(mgr_a.get_lock_info(sid).is_none());
 }
+
+#[test]
+fn a_launch_timeout_reads_as_a_slow_machine_and_offers_retry() {
+    let sentence = input_failure_sentence(
+        Some("launch_timeout"),
+        Some("omp"),
+        Some("OMP was still starting after 45s, so the message was not sent."),
+    );
+    assert!(sentence.contains("still starting"), "{sentence}");
+    assert!(!sentence.contains("signed in"), "{sentence}");
+    assert!(input_failure_retryable(Some("launch_timeout")));
+}

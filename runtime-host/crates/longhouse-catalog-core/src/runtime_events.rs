@@ -461,6 +461,7 @@ fn is_failed_run_end_reason(reason: &str) -> bool {
             | "provider_crashed"
             | "provider_error"
             | "provider_launch_failed"
+            | "launch_timeout"
     )
 }
 

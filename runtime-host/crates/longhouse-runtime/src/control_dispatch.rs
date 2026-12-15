@@ -59,7 +59,10 @@ use crate::AppState;
 
 pub const CONSOLE_TURN_START_COMMAND: &str = "session.turn.start";
 pub const CONSOLE_CONTROL_REPLY_TIMEOUT_SECS: u64 = 10;
-pub const CONSOLE_OMP_TURN_START_TIMEOUT_SECS: u64 = 45;
+/// OMP answers a turn start only once it is ready and has named its session:
+/// up to the engine's 45 s ready deadline (`console_rpc::RPC_READY_DEADLINE`)
+/// plus its 8 s identity wait and the spawn before it.
+pub const CONSOLE_OMP_TURN_START_TIMEOUT_SECS: u64 = 75;
 pub const CONSOLE_FORK_STAGE_REPLY_TIMEOUT_SECS: u64 = 75;
 pub const CONSOLE_STARTING_TTL_SECS: i64 = 5 * 60;
 pub const CONSOLE_RECOVERY_INTERVAL_SECS: u64 = 30;

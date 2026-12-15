@@ -25,6 +25,7 @@ pub const WORKING_RAW_PHASES_SORTED: &[&str] = &["running", "streaming", "thinki
 pub const FAILED_RUN_END_REASONS: &[&str] = &[
     "adapter_unavailable",
     "failed",
+    "launch_timeout",
     "machine_slept",
     "provider_auth_helper_failed",
     "provider_auth_invalid",

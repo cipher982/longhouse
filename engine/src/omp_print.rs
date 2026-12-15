@@ -463,10 +463,22 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         binding_emitted: false,
     };
     // Nothing is written until OMP says `ready`: see `stdout_has_ready`.
-    if let Err(error) = wait_for_rpc_ready(&mut child, &stdout_path, &stderr_path).await {
+    if let Err(error) = wait_for_rpc_ready(
+        &mut child,
+        &stdout_path,
+        &stderr_path,
+        crate::console_rpc::RPC_READY_DEADLINE,
+    )
+    .await
+    {
         let _ = cleanup_owned_child(&mut child, &config.run_id).await;
         let _ =
             crate::turn_claims::default_registry()?.mark_failed(&config.run_id, &error.to_string());
+        // A timeout is its own error: it names how long and where OMP was
+        // stuck, and the control channel reports it as `launch_timeout`.
+        if error.is::<crate::console_rpc::LaunchTimeout>() {
+            return Err(error);
+        }
         // The control channel reports only this outermost message, so it must
         // carry OMP's own reason: a bare "waiting for OMP to become ready" hid
         // 18.7's empty-resume refusal on 2026-10-07.
@@ -704,6 +716,8 @@ fn provider_error_line(tail: &str) -> Option<String> {
             || lower.starts_with("try `")
             || lower.starts_with("usage:")
             || lower.starts_with("hint:")
+            // OMP's startup notice: `logs: <path> · re-run with PI_DEBUG_STARTUP=1`.
+            || lower.starts_with("logs:")
     };
     let lines: Vec<&str> = tail
         .lines()
@@ -731,8 +745,9 @@ async fn wait_for_rpc_ready(
     child: &mut Child,
     stdout_path: &Path,
     stderr_path: &Path,
+    ready_deadline: Duration,
 ) -> Result<()> {
-    let deadline = Instant::now() + crate::console_rpc::RPC_READY_DEADLINE;
+    let deadline = Instant::now() + ready_deadline;
     loop {
         if crate::console_rpc::stdout_has_ready(stdout_path) {
             return Ok(());
@@ -745,10 +760,15 @@ async fn wait_for_rpc_ready(
             );
         }
         if Instant::now() >= deadline {
-            anyhow::bail!(
-                "OMP did not report ready within {}s",
-                crate::console_rpc::RPC_READY_DEADLINE.as_secs()
-            );
+            return Err(crate::console_rpc::LaunchTimeout {
+                provider: "OMP",
+                waited: ready_deadline,
+                phase: std::fs::read_to_string(stderr_path)
+                    .ok()
+                    .as_deref()
+                    .and_then(crate::console_rpc::startup_phase),
+            }
+            .into());
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
@@ -4630,6 +4650,73 @@ mod tests {
             Some(value) => unsafe { std::env::set_var("LONGHOUSE_HOME", value) },
             None => unsafe { std::env::remove_var("LONGHOUSE_HOME") },
         }
+    }
+
+    // 2026-12-15 cube-ws: a host IO stall held OMP in one startup step past
+    // the ready deadline. The stderr it left is this, verbatim.
+    const STALLED_START_STDERR: &str = "Still starting after 15s \u{2014} phase: capability:extension-modules:native\n  logs: /home/u/.omp/logs/omp.2026-12-15.3131936.log \u{b7} re-run with PI_DEBUG_STARTUP=1 for streaming phase markers\n";
+
+    #[test]
+    fn provider_error_line_skips_the_startup_log_hint() {
+        assert_eq!(
+            provider_error_line(STALLED_START_STDERR).as_deref(),
+            Some("Still starting after 15s \u{2014} phase: capability:extension-modules:native")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_start_that_outlives_its_deadline_is_a_typed_launch_timeout() {
+        let temp = tempfile::tempdir().unwrap();
+        let stdout_path = temp.path().join("stdout.log");
+        let stderr_path = temp.path().join("stderr.log");
+        std::fs::write(&stdout_path, "").unwrap();
+        std::fs::write(&stderr_path, STALLED_START_STDERR).unwrap();
+        let mut child = tokio::process::Command::new("sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let error = wait_for_rpc_ready(
+            &mut child,
+            &stdout_path,
+            &stderr_path,
+            Duration::from_millis(200),
+        )
+        .await
+        .unwrap_err();
+        let timeout = error
+            .downcast_ref::<crate::console_rpc::LaunchTimeout>()
+            .expect("a deadline miss is a LaunchTimeout");
+        assert_eq!(
+            timeout.phase.as_deref(),
+            Some("capability:extension-modules:native")
+        );
+        assert_eq!(
+            error.to_string(),
+            "OMP was still starting after 0s (startup step: capability:extension-modules:native), \
+             so the message was not sent. The machine may be overloaded; send it again."
+        );
+        let _ = child.kill().await;
+    }
+
+    #[tokio::test]
+    async fn a_start_that_exits_first_is_not_a_launch_timeout() {
+        let temp = tempfile::tempdir().unwrap();
+        let stdout_path = temp.path().join("stdout.log");
+        let stderr_path = temp.path().join("stderr.log");
+        std::fs::write(&stdout_path, "").unwrap();
+        std::fs::write(&stderr_path, "error: Cannot resume session\n").unwrap();
+        let mut child = tokio::process::Command::new("true").spawn().unwrap();
+        let error = wait_for_rpc_ready(
+            &mut child,
+            &stdout_path,
+            &stderr_path,
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap_err();
+        assert!(!error.is::<crate::console_rpc::LaunchTimeout>());
+        assert!(error.to_string().contains("Cannot resume session"));
     }
 
     #[test]
