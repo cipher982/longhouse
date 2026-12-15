@@ -49,7 +49,7 @@ def make_repo(tmp: Path) -> tuple[Path, Path]:
 
 
 def run_ship(work: Path, *args: str, session: str | None = "11111111-2222-3333-4444-555555555555", env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    env = {k: v for k, v in os.environ.items() if k not in ("LONGHOUSE_MANAGED_SESSION_ID", "LONGHOUSE_PREPUSH_GATE")}
+    env = {k: v for k, v in os.environ.items() if k not in ("LONGHOUSE_MANAGED_SESSION_ID", "LONGHOUSE_PREPUSH_GATE", "LIVE")}
     env.update(env_extra or {})
     if session:
         env["LONGHOUSE_MANAGED_SESSION_ID"] = session
@@ -190,6 +190,22 @@ def test_a_failing_precheck_refuses_the_push_and_the_override_is_logged() -> Non
         assert git(bare, "rev-parse", "main") == sha
         log = (work / ".git" / "ship-overrides.log").read_text()
         assert sha in log and "scratch proof" in log
+
+
+def test_track_requested_surface_only_on_background_main() -> None:
+    with tempfile.TemporaryDirectory() as raw:
+        bare, work = make_repo(Path(raw))
+        before = git(bare, "rev-parse", "main")
+        assert run_ship(work, env_extra={"LIVE": "unknown"}).returncode == 2
+        assert run_ship(work, "--wait", env_extra={"LIVE": "canary"}).returncode == 2
+        assert git(bare, "rev-parse", "main") == before
+        result = run_ship(work, env_extra={"LIVE": "dogfood"})
+        assert result.returncode == 0, result.stderr
+        landed = git(bare, "rev-parse", "main")
+        live = git(bare, "for-each-ref", "--format=%(refname)", "refs/ship-live/")
+        assert live.startswith(f"refs/ship-live/dogfood/{landed}/11111111-2222-3333-4444-555555555555/")
+        assert git(bare, "rev-parse", live) == landed
+        assert "Deployment is unverified" in result.stderr
 
 
 if __name__ == "__main__":

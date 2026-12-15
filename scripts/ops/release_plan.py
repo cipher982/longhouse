@@ -342,6 +342,14 @@ def plan(sha: str, dogfood: bool, rollback: bool, wait_ci: int = 0, settle: int 
                                 + f". {paths.schema_pause_note(DOGFOOD)}"}
 
 
+def prepare_image(sha: str) -> bool:
+    """Warm only the newest waiting tip. Release still plans again under its lock."""
+    if sha != main_head():
+        return False
+    served = served_commit()
+    return bool(served and served != sha and is_ancestor(served, sha) and runtime_changed(served, sha))
+
+
 def main_head() -> str:
     subprocess.run(["git", "-C", str(ROOT), "fetch", "--quiet", "origin", "main"], capture_output=True)
     return paths.git(ROOT, "rev-parse", "origin/main").strip()
@@ -430,6 +438,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--schema-now-confirm", default="", help="today's UTC date, YYYY-MM-DD, required with --schema-now")
     p.add_argument("--wait-ci", type=int, default=0, help="seconds a gated range waits for green CI on SHA")
     p.add_argument("--settle", type=int, default=0, help="seconds a push-triggered release waits for a newer push")
+    sub.add_parser("prepare").add_argument("--sha", required=True)
     sub.add_parser("window-dispatch")
     t = sub.add_parser("terminal-truth")
     t.add_argument("--commit", required=True)
@@ -438,6 +447,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "plan":
             emit(plan(args.sha, args.dogfood, args.rollback, args.wait_ci, args.settle, args.schema_now, args.schema_now_confirm))
+            return 0
+        if args.command == "prepare":
+            emit({"build": str(prepare_image(args.sha)).lower()})
             return 0
         if args.command == "window-dispatch":
             outcome = window_dispatch()

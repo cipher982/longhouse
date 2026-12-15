@@ -76,6 +76,17 @@ class RepoFixture(unittest.TestCase):
 
 
 class PlanTests(RepoFixture):
+    def test_prepare_only_warms_the_newest_unserved_runtime_image(self):
+        with mock.patch.object(rp, "main_head", return_value=self.shas["docs"]):
+            self.assertFalse(rp.prepare_image(self.shas["docs"]))
+        with mock.patch.object(rp, "main_head", return_value=self.shas["schema"]):
+            self.assertFalse(rp.prepare_image(self.shas["web"]))
+            self.assertTrue(rp.prepare_image(self.shas["schema"]))
+            self.served = self.shas["schema"]
+            self.assertFalse(rp.prepare_image(self.shas["schema"]))
+            self.served = None
+            self.assertFalse(rp.prepare_image(self.shas["schema"]))
+
     def test_a_fast_range_deploys_at_once_whatever_ci_says(self):
         self.served = self.shas["docs"]
         with mock.patch.object(rp, "ci_green", lambda sha: False), \

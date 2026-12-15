@@ -12,6 +12,17 @@
 | iOS | `make phone-deploy` installs a revision on a connected phone. `make testflight` starts a separate distribution build. | Run `make testflight-status` for distribution status. |
 | Public site | `make public-site` publishes the static pages separately. | Check the published pages. |
 
+## Tracking a hosted change
+
+Use `make ship SHA=<commit> LIVE=dogfood` or `LIVE=canary` for a requested
+deployment. From a worktree add `ARGS="--branch main"`. The background watcher
+checks the served commit for ancestry and verifies session reads. It reports
+a schema hold and the final result to the managed session that requested it.
+Outside a managed session, check `make deploy-status` and the target's
+`/api/health/served` response. The normal CI fixer still owns failures.
+Publishing the website, installing on a phone and releasing packages each
+require the separate action in the table above.
+
 ## Tags
 
 | Tag | Workflow | Ships |

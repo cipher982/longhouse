@@ -143,9 +143,20 @@ def newest_live_preview_commit(repo: str | Path, base: str, head: str, policy: s
 
 
 # A one-shot catalog pass is gated on a `*_GENERATION` marker in catalog_meta; adding or changing one rewrites
-# data at startup even when no schema path changed (store.py holds several).
+# data at startup even when no schema path changed (catalogd stores these in catalog_meta).
 GENERATION_MARKER = r"[A-Z0-9_]+_GENERATION\b"
 GENERATION_SCOPE = "runtime-host/crates/longhouse-catalogd/"
+CORE_LIB = "runtime-host/crates/longhouse-catalog-core/src/lib.rs"
+READER = GENERATION_SCOPE + "src/dispatch_writer.rs"
+
+
+def _only_module_exports(repo: str | Path, span: str) -> bool:
+    # Inspect every patch. A version bump followed by a revert must still gate.
+    patch = git(repo, "log", "--full-history", "--diff-merges=first-parent", "-p", "--no-renames",
+                "--format=", "--unified=0", span, "--", CORE_LIB)
+    edits = [line for line in patch.splitlines() if line.startswith(("+", "-"))
+             and not line.startswith(("+++ ", "--- "))]
+    return bool(edits) and all(re.fullmatch(r"[+-]pub mod [a-zA-Z_0-9]+;", line) for line in edits)
 
 
 def load_schema_patterns(policy: str | Path = POLICY) -> list[re.Pattern[str]]:
@@ -159,15 +170,24 @@ def schema_changes(repo: str | Path, base: str, head: str, policy: str | Path = 
     patterns = load_schema_patterns(policy)
     found = [path for path in changed_paths(repo, base, head) if any(p.fullmatch(path) for p in patterns)]
     base_sha, head_sha = resolve(repo, base), resolve(repo, head)
-    diff = git(repo, "diff", "--no-renames", "--unified=0", f"{base_sha}..{head_sha}", "--", GENERATION_SCOPE)
+    span = f"{base_sha}..{head_sha}"
+    if CORE_LIB in found and _only_module_exports(repo, span):
+        found.remove(CORE_LIB)
+    diff = git(repo, "log", "--full-history", "--diff-merges=first-parent", "-p", "--format=",
+               "--no-renames", "--unified=0", span, "--", GENERATION_SCOPE)
     current = ""
     marker = re.compile(GENERATION_MARKER)
     for line in diff.splitlines():
-        if line.startswith("+++ b/"):
-            current = line[6:]
-        elif line[:1] in "+-" and not line.startswith(("+++", "---")) and marker.search(line):
-            label = f"{current} (*_GENERATION marker)"
-            if current and label not in found:
+        if line.startswith("diff --git a/"):
+            current = line.removeprefix("diff --git a/").partition(" b/")[0]
+        elif current and line[:1] in "+-" and not line.startswith(("+++ ", "--- ")):
+            if marker.search(line):
+                label = f"{current} (*_GENERATION marker)"
+            elif current == READER and re.search(r"reader_schema_version|CATALOG_SCHEMA_VERSION", line):
+                label = f"{current} (reader bounds)"
+            else:
+                continue
+            if label not in found:
                 found.append(label)
     return found
 

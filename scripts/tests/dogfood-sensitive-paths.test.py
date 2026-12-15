@@ -63,6 +63,29 @@ class DogfoodSensitivePathsTests(unittest.TestCase):
         migration = self.repo.commit({"runtime-host/crates/longhouse-catalogd/src/schema.rs": "migration logic\n"}, "schema change")
         self.assertTrue(classifier.has_sensitive_paths(self.repo.path, reverted, migration))
 
+    def test_module_export_and_metadata_reader_do_not_stop_writes(self) -> None:
+        path = classifier.CORE_LIB
+        version = "pub const CATALOG_SCHEMA_VERSION: i64 = 5;\n"
+        old = self.repo.commit({path: version}, "base")
+        new = self.repo.commit({path: "pub mod transcript;\n" + version,
+                                "scripts/ops/runtime-schema.py": "# metadata\n"}, "export")
+        self.assertEqual(classifier.schema_changes(self.repo.path, old, new), [])
+        self.assertTrue(classifier.has_sensitive_paths(self.repo.path, old, new))
+        bump = self.repo.commit({path: version.replace("5", "6")}, "version")
+        revert = self.repo.commit({path: version}, "restore")
+        for head in (bump, revert):
+            self.assertIn(path, classifier.schema_changes(self.repo.path, old, head))
+
+    def test_reader_change_and_marker_deletion_gate(self) -> None:
+        path = classifier.READER
+        bounds = self.repo.commit({path: '    "minimum_reader_schema_version": 6,\n'}, "reader")
+        self.assertIn(path + " (reader bounds)", classifier.schema_changes(self.repo.path, self.base, bounds))
+        other = classifier.GENERATION_SCOPE + "src/old.rs"
+        gen = self.repo.commit({other: "const IMPORT_GENERATION: i64 = 1;\n"}, "generation")
+        gone = self.repo.commit({other: None}, "delete")
+        for base in (bounds, gen):
+            self.assertIn(other + " (*_GENERATION marker)", classifier.schema_changes(self.repo.path, base, gone))
+
     def test_every_sensitive_glob_still_matches_a_tracked_path(self) -> None:
         paths, patterns = classifier.load_patterns()
         tracked = classifier.git(ROOT, "ls-files").splitlines()

@@ -24,12 +24,15 @@ actionlint, rustfmt, the quick unit tests for the changed paths) and pushes noth
 
 --wait (make ship WAIT=1) keeps the old behavior: stay in the foreground and
 follow the push-triggered runs with ship-monitor.py until a verdict.
+LIVE=dogfood or LIVE=canary asks the background watcher to check the served
+commit and session reads and report to the requesting managed session.
 
 Always reports shipped-path files present in the working tree but absent from
 the shipped commit. --require-clean turns that report into a hard failure.
 EOF
 }
 
+LIVE="${LIVE:-}"
 SHA=""
 BRANCH=""
 REQUIRE_CLEAN=0
@@ -128,6 +131,12 @@ if [[ -z "$SHA" ]]; then
 fi
 SHA="$(git -C "$ROOT" rev-parse --verify "${SHA}^{commit}")"
 BRANCH_FOR_GATE="${BRANCH:-$(git -C "$ROOT" symbolic-ref --quiet --short HEAD || true)}"
+if [[ -n "$LIVE" ]]; then
+  if [[ "$BRANCH_FOR_GATE" != main || "$WAIT" == 1 || ! "$LIVE" =~ ^(dogfood|canary)$ ]]; then
+    echo "ship: LIVE requires dogfood or canary, branch main, and background mode" >&2
+    exit 2
+  fi
+fi
 precheck_first
 gate_first
 
@@ -277,7 +286,17 @@ register_watch() {
 
 if [[ "$BRANCH" == "main" && "$WAIT" != "1" ]]; then
   register_watch || true
-  echo "Pushed ${SHA:0:10} to ${BRANCH}. Your task is done: report the SHA and stop. Do not wait for CI." >&2
+  echo "Pushed ${SHA:0:10} to ${BRANCH}. Deployment is unverified." >&2
+  if [[ -n "$LIVE" ]]; then
+    session="${LONGHOUSE_MANAGED_SESSION_ID:-none}"
+    [[ "$session" =~ ^[0-9a-f-]{36}$ ]] || session=none
+    ref="refs/ship-live/$LIVE/$SHA/$session/$(date +%s)"
+    git -C "$ROOT" push --quiet origin "$SHA:$ref" || {
+      echo "ship: push landed but live tracking failed for $LIVE" >&2
+      exit 6
+    }
+    echo "Tracking $LIVE for ${SHA:0:10} including later revisions and session reads. Notification session: $session." >&2
+  fi
   exit 0
 fi
 

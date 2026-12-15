@@ -1400,7 +1400,7 @@ prepush-gate: ## Opt-in pre-flight: the CI lanes for your committed diff vs orig
 ship-watch: ## Wait for exact-SHA push workflows + live deploy verification (SHA defaults to HEAD)
 	@./scripts/ops/ship-monitor.py $(if $(SHA),--sha $(SHA),) $(ARGS)
 
-ship: ## Push the SHA and return; a watcher messages this session only on failure or a missed deadline (WAIT=1 blocks on the verdict, DEADLINE_MIN=N)
+ship: ## Push the SHA and return. LIVE=dogfood or LIVE=canary tracks serving and session reads (WAIT=1 blocks on the verdict, DEADLINE_MIN=N)
 	@./scripts/ops/ship.sh $(if $(SHA),--sha $(SHA),) $(if $(filter 1 true yes,$(WAIT)),--wait,) $(if $(DEADLINE_MIN),--deadline-min $(DEADLINE_MIN),) $(ARGS)
 
 ci-sha: ## Run full CI on an exact main SHA whose own run was dropped for a newer push, so a release or proof has a green run for it (SHA=<full sha>)

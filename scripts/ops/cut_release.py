@@ -70,8 +70,8 @@ RELEASE_INPUTS = (
     "config/speed-slos.toml", "config/native_device_entrypoints.json", "config/longhouse-antigravity-hook.sh",
     "config/release-signing-public-key.pem", "schemas/transcript_shapes/", "scripts/qa/transcript_census.py", "scripts/install.sh",
 )
-# The hosted proxy is not one of the catalog/search binaries attached to a release.
-NOT_RELEASE_INPUTS = ("engine/tests/", "engine/README.md", "server/zerg/qa/", "runtime-host/crates/longhouse-runtime/")
+# The native server now ships in each runtime archive.
+NOT_RELEASE_INPUTS = ("engine/tests/", "engine/README.md", "server/zerg/qa/")
 # (workflow, timeout, dispatch inputs) for the runs that build a tag's assets onto the draft release.
 PUBLISH_WORKFLOWS = (
     ("release-wheel.yml", 90 * 60, ("tag_name={v}",)),

@@ -187,6 +187,11 @@ def test_an_index_without_a_unique_amd64_image_is_refused() -> None:
 
 def test_release_labels_the_image_and_every_deploy_checkout_carries_the_reader() -> None:
     release = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert "uses: ./.github/workflows/runtime-image.yml" in release
+    release = (ROOT / ".github" / "workflows" / "runtime-image.yml").read_text(encoding="utf-8")
+    assert "group: runtime-image-sha-" in release
+    assert "cancel-in-progress: true" not in release
+    assert "deploy-dogfood" not in release and "runtime-deploy.sh" not in release
     assert f"{reader.LABEL}=${{{{ steps.identity.outputs.label }}}}" in release
     assert re.search(r"base64 -w0 server/zerg/build_identity\.json", release)
     # Hosted Live QA runs the deploy helper from a sparse `.qa-tools` checkout; without the reader and the
