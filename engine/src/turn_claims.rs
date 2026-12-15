@@ -270,6 +270,11 @@ pub struct TurnClaim {
     pub pending_items: Vec<crate::console_lifecycle::PendingItem>,
     #[serde(default)]
     pub origin: Option<String>,
+    /// Every byte of this turn's prompt was taken by the provider's stdin.
+    /// Recorded after the write, so a turn without it never had its prompt
+    /// handed over unless the provider's own acknowledgement says otherwise.
+    #[serde(default)]
+    pub prompt_written: bool,
     #[serde(default)]
     pub adopted_parked_invocation: bool,
     #[serde(default)]
@@ -432,6 +437,7 @@ impl TurnClaimRegistry {
             pending_count: 0,
             pending_items: Vec::new(),
             origin: None,
+            prompt_written: false,
             adopted_parked_invocation: false,
             stdout_path: None,
             stderr_path: None,
@@ -578,6 +584,18 @@ impl TurnClaimRegistry {
         claim.origin = Some(origin.to_string());
         claim.adopted_parked_invocation = adopted_parked_invocation;
         claim.invocation_state = Some("responding".to_string());
+        claim.updated_at = Utc::now().to_rfc3339();
+        self.write(&claim)?;
+        Ok(claim)
+    }
+
+    /// Record that the provider took every byte of this turn's prompt.
+    pub fn record_prompt_written(&self, run_id: &str) -> Result<TurnClaim> {
+        let (_lock, mut claim) = self.read_for_update(run_id)?;
+        if claim.prompt_written || claim.state != "spawned" {
+            return Ok(claim);
+        }
+        claim.prompt_written = true;
         claim.updated_at = Utc::now().to_rfc3339();
         self.write(&claim)?;
         Ok(claim)

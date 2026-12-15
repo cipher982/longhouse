@@ -705,6 +705,7 @@ pub(super) async fn execute_turn_start(
                 "session_dir": summary.session_dir,
                 "session_file": summary.session_file,
                 "argv": summary.argv,
+                "prompt_delivered": summary.prompt_delivered,
             })
         })
     } else if provider == "antigravity" {

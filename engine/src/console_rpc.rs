@@ -147,19 +147,6 @@ pub unsafe fn adopt_fifo_as_stdin(path: &std::ffi::CStr) -> std::io::Result<()> 
 /// stopped reading its stdin held a Console launch for 28 minutes (2026-10-01).
 pub const COMMAND_WRITE_STALL: Duration = Duration::from_secs(10);
 
-/// How old an unacknowledged prompt must be before a *recovered* turn treats
-/// it as never delivered. Only recovery asks: a Machine Agent that restarted
-/// between writing a prompt and reading OMP's acknowledgement cannot tell
-/// "still in flight" from "never written". A live turn needs no clock: OMP
-/// acknowledges, rejects, or exits. The acknowledgement is immediate ("`prompt`
-/// is acknowledged after the command is accepted, not after a model turn
-/// finishes").
-pub const PROMPT_ACK_DEADLINE: Duration = if cfg!(test) {
-    Duration::from_secs(2)
-} else {
-    Duration::from_secs(30)
-};
-
 /// Write one RPC command. The open fails at once when no provider process
 /// holds the FIFO (it has exited); the write then waits for the provider to
 /// drain a large prompt, off the async runtime, and fails when the provider
@@ -169,13 +156,26 @@ pub async fn write_command(fifo: &Path, command: &Value) -> Result<()> {
 }
 
 pub async fn write_command_within(fifo: &Path, command: &Value, stall: Duration) -> Result<()> {
+    write_command_line(fifo, command, Some(stall)).await
+}
+
+/// Write one RPC command and wait, with no clock, until the provider has
+/// taken every byte or is gone. For a write that holds nobody's reply (a
+/// prompt delivered after its turn was acknowledged): a provider that exits,
+/// or that Stop ends, closes the FIFO's last reader and fails the write, and
+/// those are the only ways it ends.
+pub async fn write_command_until_taken(fifo: &Path, command: &Value) -> Result<()> {
+    write_command_line(fifo, command, None).await
+}
+
+async fn write_command_line(fifo: &Path, command: &Value, stall: Option<Duration>) -> Result<()> {
     let fifo = fifo.to_path_buf();
     let mut line = serde_json::to_vec(command)?;
     line.push(b'\n');
     tokio::task::spawn_blocking(move || write_line_within(&fifo, &line, stall)).await?
 }
 
-fn write_line_within(fifo: &Path, line: &[u8], stall: Duration) -> Result<()> {
+fn write_line_within(fifo: &Path, line: &[u8], stall: Option<Duration>) -> Result<()> {
     let mut file = OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -193,11 +193,11 @@ fn write_line_within(fifo: &Path, line: &[u8], stall: Duration) -> Result<()> {
             }
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
                 let idle = last_progress.elapsed();
-                if idle >= stall {
+                if let Some(stall) = stall.filter(|stall| idle >= *stall) {
                     anyhow::bail!(
                         "the provider stopped reading its RPC stdin: {written} of {} bytes written, none accepted for {}s",
                         line.len(),
-                        idle.as_secs()
+                        stall.as_secs()
                     );
                 }
                 let mut pollfd = libc::pollfd {
@@ -205,7 +205,9 @@ fn write_line_within(fifo: &Path, line: &[u8], stall: Duration) -> Result<()> {
                     events: libc::POLLOUT,
                     revents: 0,
                 };
-                let wait = (stall - idle).min(Duration::from_millis(250));
+                let wait = stall
+                    .map_or(Duration::MAX, |stall| stall - idle)
+                    .min(Duration::from_millis(250));
                 unsafe {
                     libc::poll(&mut pollfd, 1, wait.as_millis() as libc::c_int);
                 }
@@ -243,20 +245,6 @@ pub fn stdout_has_ready(stdout_path: &Path) -> bool {
                 .ok()
                 .is_some_and(|frame| frame.get("type").and_then(Value::as_str) == Some("ready"))
         })
-}
-
-/// Whether a prompt that was written and never acknowledged has outlived the
-/// time a provider gets to acknowledge it. `age` is how long ago the prompt
-/// was handed over, and an `acknowledged` or `rejected` prompt is settled.
-pub fn prompt_ack_overdue(acknowledged: bool, rejected: bool, age: Duration) -> bool {
-    !acknowledged && !rejected && age >= PROMPT_ACK_DEADLINE
-}
-
-pub fn prompt_ack_overdue_reason(age: Duration) -> String {
-    format!(
-        "the provider did not acknowledge the prompt within {}s; the message was not delivered",
-        age.as_secs().max(PROMPT_ACK_DEADLINE.as_secs())
-    )
 }
 
 /// How long ago an RFC 3339 instant was, or `None` when it cannot be read.
@@ -762,6 +750,34 @@ mod tests {
             "{error:#}"
         );
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn a_write_with_no_clock_outlasts_a_stall_and_ends_when_the_provider_is_gone() {
+        // A prompt delivered after its turn was acknowledged holds no reply,
+        // so a provider slowed by its host is waited for, and its exit (or
+        // Stop, which ends it) is what fails the write.
+        let temp = tempfile::tempdir().unwrap();
+        let (fifo, reader_that_never_reads) = fifo_with_reader(temp.path());
+        let command = json!({"type": "prompt", "message": "x".repeat(2 * 1024 * 1024)});
+        let write = tokio::spawn({
+            let fifo = fifo.clone();
+            async move { write_command_until_taken(&fifo, &command).await }
+        });
+
+        tokio::time::sleep(COMMAND_WRITE_STALL.min(Duration::from_millis(1500))).await;
+        assert!(
+            !write.is_finished(),
+            "no clock gave up on a living provider"
+        );
+
+        drop(reader_that_never_reads);
+        let error = tokio::time::timeout(Duration::from_secs(5), write)
+            .await
+            .expect("the provider's exit ends the write")
+            .unwrap()
+            .unwrap_err();
+        assert!(fifo_provider_is_gone(&error), "{error:#}");
     }
 
     #[tokio::test]

@@ -182,6 +182,41 @@ fn console_turn_dispatch_dto(
     ))
 }
 
+/// The provider took this run's prompt: its receipt, if still sending, now
+/// reads as delivered. A receipt already settled (delivered, failed,
+/// cancelled) is left as it is, so a repeated signal changes nothing.
+pub(crate) fn mark_console_prompt_delivered(
+    conn: &Connection,
+    run_id: &str,
+    session_id: &str,
+    thread_id: &str,
+    provider: &str,
+    device_id: &str,
+    now: DateTime<Utc>,
+) -> Result<bool, StoreError> {
+    let changed = conn
+        .execute(
+            "UPDATE live_session_input_receipts \
+             SET status = 'delivered', updated_at = ?6 \
+             WHERE status = 'delivering' AND id = ( \
+                 SELECT receipt_id FROM live_console_turns \
+                 WHERE run_id = ?1 AND session_id = ?2 AND thread_id = ?3 \
+                   AND provider = ?4 AND device_id = ?5 \
+                   AND state IN ('starting', 'active') \
+                 LIMIT 1)",
+            params![
+                run_id,
+                session_id,
+                thread_id,
+                provider,
+                device_id,
+                format_sqlite_naive_utc(now)
+            ],
+        )
+        .map_err(StoreError::from)?;
+    Ok(changed > 0)
+}
+
 pub(crate) fn starting_console_turn_dto(
     conn: &Connection,
     thread_id: &str,
@@ -203,11 +238,17 @@ pub(crate) fn starting_console_turn_dto(
 }
 
 /// Mirrors `zerg.catalogd.store_mixins._console_turns._settle_console_turn`.
+///
+/// `prompt_delivered` is false when the turn became active before its
+/// provider held the prompt; its receipt then stays sending until
+/// [`mark_console_prompt_delivered`] or the turn's end.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn settle_console_turn(
     conn: &Connection,
     turn: &ConsoleTurnRow,
     receipt_status: Option<&str>,
     next_state: &str,
+    prompt_delivered: bool,
     error: Option<&str>,
     error_code: Option<&str>,
     now: DateTime<Utc>,
@@ -236,15 +277,16 @@ pub(crate) fn settle_console_turn(
     if let Some(ref rid) = turn.receipt_id {
         let stopped_after_delivery =
             next_state == "cancelled" && receipt_status == Some("delivered");
-        let new_rec_status: Option<&str> = if matches!(next_state, "active" | "completed") {
-            Some("delivered")
-        } else if next_state == "failed" {
-            Some("failed")
-        } else if next_state == "cancelled" && !stopped_after_delivery {
-            Some("cancelled")
-        } else {
-            None
-        };
+        let new_rec_status: Option<&str> =
+            if next_state == "completed" || (next_state == "active" && prompt_delivered) {
+                Some("delivered")
+            } else if next_state == "failed" {
+                Some("failed")
+            } else if next_state == "cancelled" && !stopped_after_delivery {
+                Some("cancelled")
+            } else {
+                None
+            };
         let err_json: Option<String> = match error {
             Some(e) if !e.is_empty() && !stopped_after_delivery => {
                 serde_json::to_string(&json!({ "code": error_code, "message": e })).ok()
@@ -1040,6 +1082,10 @@ impl CatalogWriteStore {
         let turn_id_filter = data.get("turn_id").and_then(|v| v.as_str());
         let expected_state = data.get("expected_state").and_then(|v| v.as_str());
         let next_state = data["state"].as_str().unwrap_or("");
+        let prompt_delivered = data
+            .get("prompt_delivered")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         let error = data.get("error").and_then(|v| v.as_str());
         let error_code = data.get("error_code").and_then(|v| v.as_str());
         let observed_now = Utc::now();
@@ -1163,6 +1209,7 @@ impl CatalogWriteStore {
                 &turn,
                 Some(rec_status.as_str()),
                 next_state,
+                prompt_delivered,
                 error,
                 error_code,
                 updated_at,
@@ -1607,6 +1654,172 @@ mod tests {
         );
 
         drop(writer);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The fixture turn as an OMP turn whose message is on its way.
+    fn omp_turn_sending(name: &str) -> (PathBuf, PathBuf) {
+        let (dir, db) = setup_console_turn_db(name);
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "UPDATE live_console_turns SET provider = 'omp';
+             UPDATE live_session_input_receipts SET status = 'delivering';",
+        )
+        .unwrap();
+        (dir, db)
+    }
+
+    fn receipt(db: &PathBuf) -> (String, Option<String>) {
+        Connection::open(db)
+            .unwrap()
+            .query_row(
+                "SELECT status, error_json FROM live_session_input_receipts WHERE id = 'rec-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    }
+
+    fn acknowledge_at_spawn(db: &PathBuf) {
+        let mut writer = CatalogWriteStore::open(db, None).unwrap();
+        let updated = writer
+            .update_console_turn(
+                json!({
+                    "run_id": "run-1",
+                    "session_id": "sess-1",
+                    "thread_id": "thread-1",
+                    "provider": "omp",
+                    "device_id": "cube-ws",
+                    "owner_id": 1,
+                    "expected_state": "starting",
+                    "state": "active",
+                    "prompt_delivered": false,
+                })
+                .as_object()
+                .unwrap(),
+                Utc::now(),
+            )
+            .unwrap();
+        assert_eq!(updated["turn"]["state"], "active");
+    }
+
+    fn run_event(
+        kind: &str,
+        payload: Value,
+    ) -> longhouse_catalog_core::runtime_events::RuntimeEventInput {
+        longhouse_catalog_core::runtime_events::RuntimeEventInput {
+            runtime_key: "omp:sess-1".to_string(),
+            session_id: Some("sess-1".to_string()),
+            thread_id: Some("thread-1".to_string()),
+            run_id: Some("run-1".to_string()),
+            provider: "omp".to_string(),
+            device_id: Some("cube-ws".to_string()),
+            source: "omp_print".to_string(),
+            kind: kind.to_string(),
+            phase: None,
+            tool_name: None,
+            occurred_at: Utc::now(),
+            freshness_ms: None,
+            dedupe_key: format!("run-1:{kind}"),
+            payload: payload.as_object().unwrap().clone(),
+        }
+    }
+
+    fn apply(db: &PathBuf, event: longhouse_catalog_core::runtime_events::RuntimeEventInput) {
+        let conn = Connection::open(db).unwrap();
+        crate::store_runtime::settle_console_turns_from_runtime(&conn, &[event], Utc::now())
+            .unwrap();
+    }
+
+    #[test]
+    fn an_omp_message_reads_sending_until_omp_takes_it_then_delivered() {
+        let (dir, db) = omp_turn_sending("omp-delivery");
+        acknowledge_at_spawn(&db);
+        assert_eq!(
+            receipt(&db).0,
+            "delivering",
+            "acknowledged at spawn, OMP does not hold the prompt yet"
+        );
+
+        let delivered = run_event(
+            "progress_signal",
+            json!({"progress_kind": longhouse_catalog_core::runtime_events::PROMPT_DELIVERED_PROGRESS_KIND}),
+        );
+        apply(&db, delivered.clone());
+        assert_eq!(receipt(&db).0, "delivered");
+        apply(&db, delivered);
+        assert_eq!(
+            receipt(&db).0,
+            "delivered",
+            "a repeated signal changes nothing"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn stop_before_omp_took_the_message_leaves_it_cancelled_not_delivered() {
+        let (dir, db) = omp_turn_sending("omp-stopped-starting");
+        acknowledge_at_spawn(&db);
+        apply(
+            &db,
+            run_event(
+                "terminal_signal",
+                json!({"terminal_state": "run_cancelled", "stderr_tail": "Stopped before OMP took the message"}),
+            ),
+        );
+        assert_eq!(receipt(&db).0, "cancelled");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_omp_launch_failure_is_not_delivered_with_omps_reason_and_retry() {
+        let (dir, db) = omp_turn_sending("omp-launch-failed");
+        acknowledge_at_spawn(&db);
+        apply(
+            &db,
+            run_event(
+                "terminal_signal",
+                json!({
+                    "terminal_state": "run_failed",
+                    "terminal_reason": "provider_launch_failed",
+                    "stderr_tail": "OMP exited (exit status: 3) before it was ready: error: model x is not configured",
+                }),
+            ),
+        );
+        let (status, error_json) = receipt(&db);
+        assert_eq!(status, "failed", "never shown as delivered");
+        let error: Value = serde_json::from_str(error_json.as_deref().unwrap()).unwrap();
+        assert_eq!(error["code"], "provider_launch_failed");
+        assert!(error["message"]
+            .as_str()
+            .unwrap()
+            .contains("model x is not configured"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_turn_whose_reply_means_delivery_reads_delivered_at_once() {
+        let (dir, db) = omp_turn_sending("reply-delivers");
+        let mut writer = CatalogWriteStore::open(&db, None).unwrap();
+        writer
+            .update_console_turn(
+                json!({
+                    "run_id": "run-1",
+                    "session_id": "sess-1",
+                    "thread_id": "thread-1",
+                    "provider": "omp",
+                    "device_id": "cube-ws",
+                    "owner_id": 1,
+                    "expected_state": "starting",
+                    "state": "active",
+                })
+                .as_object()
+                .unwrap(),
+                Utc::now(),
+            )
+            .unwrap();
+        drop(writer);
+        assert_eq!(receipt(&db).0, "delivered");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

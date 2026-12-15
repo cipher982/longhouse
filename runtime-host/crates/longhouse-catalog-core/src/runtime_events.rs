@@ -50,6 +50,11 @@ pub struct RuntimeEventInput {
     pub payload: Map<String, Value>,
 }
 
+/// `progress_kind` of the event a Machine Agent posts when the provider took
+/// a run's prompt. A turn acknowledged before that (OMP is acknowledged at
+/// spawn, while it is still starting) keeps its message sending until it.
+pub const PROMPT_DELIVERED_PROGRESS_KIND: &str = "prompt_delivered";
+
 pub fn is_known_runtime_event_kind(kind: &str) -> bool {
     matches!(
         kind,

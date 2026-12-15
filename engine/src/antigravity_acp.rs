@@ -81,8 +81,7 @@ const CLOSE_ID: i64 = 5;
 
 /// How long the provider gets to answer one handshake request. Measured on agy
 /// 1.5.9: `initialize` 0.05 s, `session/new` 0.04 s, `session/set_model`
-/// instant (acp1a trace). 30 s is over two orders of magnitude of headroom and
-/// matches `PROMPT_ACK_DEADLINE`'s order for a loaded machine.
+/// instant (acp1a trace). 30 s is over two orders of magnitude of headroom.
 const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(30);
 
 /// How long a `session/cancel` may take to resolve the running prompt before

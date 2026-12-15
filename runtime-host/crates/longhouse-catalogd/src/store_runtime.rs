@@ -23,7 +23,8 @@ use longhouse_catalog_core::runtime_events::{
     sanitize_runtime_crons, sanitize_runtime_failure, sanitize_runtime_usage,
     stale_managed_lease_observed_at, terminal_delegation_record, wake_trigger_summary,
     RuntimeEventInput, DELEGATION_COUNT_LIMIT, DELEGATION_DEFAULT_FRESHNESS_MS,
-    DELEGATION_KIND_LIMIT, DELEGATION_TERMINAL_CLOCK_SKEW_SECS, RUNTIME_FAILURES_KEPT,
+    DELEGATION_KIND_LIMIT, DELEGATION_TERMINAL_CLOCK_SKEW_SECS, PROMPT_DELIVERED_PROGRESS_KIND,
+    RUNTIME_FAILURES_KEPT,
 };
 use longhouse_catalog_core::state_reducer::{
     ReducerFact, MAX_DELEGATION_VALUE_JSON_BYTES, MAX_VALUE_JSON_BYTES,
@@ -40,7 +41,8 @@ use uuid::Uuid;
 
 use crate::store::StoreError;
 use crate::store_console_turns::{
-    settle_console_turn, starting_console_turn_dto, thread_has_active_helm_ownership,
+    mark_console_prompt_delivered, settle_console_turn, starting_console_turn_dto,
+    thread_has_active_helm_ownership,
 };
 use crate::store_directed_prefs::{resolve_session_owner_id, session_explicitly_belongs_to_owner};
 use crate::store_runtime_interactions::{
@@ -1331,7 +1333,7 @@ fn enqueue_console_wake_turn(
     Ok(None)
 }
 
-fn settle_console_turns_from_runtime(
+pub(crate) fn settle_console_turns_from_runtime(
     conn: &Connection,
     events: &[RuntimeEventInput],
     observed_at: DateTime<Utc>,
@@ -1346,6 +1348,28 @@ fn settle_console_turns_from_runtime(
         }
         if event.kind == "invocation_closed" {
             record_console_invocation_closed_notice(conn, event)?;
+            continue;
+        }
+        if event.kind == "progress_signal"
+            && event.payload.get("progress_kind").and_then(Value::as_str)
+                == Some(PROMPT_DELIVERED_PROGRESS_KIND)
+        {
+            if let (Some(rid), Some(sid), Some(tid), Some(dev)) = (
+                &event.run_id,
+                &event.session_id,
+                &event.thread_id,
+                &event.device_id,
+            ) {
+                mark_console_prompt_delivered(
+                    conn,
+                    rid,
+                    sid,
+                    tid,
+                    &event.provider,
+                    dev,
+                    observed_at,
+                )?;
+            }
             continue;
         }
         let tstate = event
@@ -1429,6 +1453,7 @@ fn settle_console_turns_from_runtime(
                 &turn,
                 rec_status,
                 outcome,
+                true,
                 err_msg.as_deref(),
                 err_code.as_deref(),
                 event.occurred_at,

@@ -745,6 +745,33 @@ async fn update_console_turn_state(
     error: Option<&str>,
     preserve_updated_at: Option<&str>,
 ) -> Result<Value, String> {
+    update_console_turn_delivery(
+        state,
+        owner_id,
+        turn,
+        next_state,
+        true,
+        error_code,
+        error,
+        preserve_updated_at,
+    )
+    .await
+}
+
+/// [`update_console_turn_state`] for a turn whose provider may not hold the
+/// prompt yet: with `prompt_delivered` false an active turn's message keeps
+/// sending until the run's `prompt_delivered` signal.
+#[allow(clippy::too_many_arguments)]
+async fn update_console_turn_delivery(
+    state: &AppState,
+    owner_id: i64,
+    turn: &Value,
+    next_state: &str,
+    prompt_delivered: bool,
+    error_code: Option<&str>,
+    error: Option<&str>,
+    preserve_updated_at: Option<&str>,
+) -> Result<Value, String> {
     let updated_at = preserve_updated_at
         .filter(|s| !s.trim().is_empty())
         .map(String::from)
@@ -763,6 +790,7 @@ async fn update_console_turn_state(
                     "provider": turn.get("provider").and_then(Value::as_str),
                     "device_id": turn.get("device_id").and_then(Value::as_str),
                     "state": next_state,
+                    "prompt_delivered": prompt_delivered,
                     "expected_state": "starting",
                     "error_code": error_code,
                     "error": error,
@@ -820,6 +848,9 @@ async fn dispatch_claimed_turn_locked(
         let mut error_code: Option<String> = None;
         let mut error_msg: Option<String> = None;
         let mut replayed_terminal_state: Option<&'static str> = None;
+        // A Machine Agent may acknowledge a turn before its provider holds the
+        // prompt (OMP: at spawn). Absent means it does.
+        let mut prompt_delivered = true;
 
         if !capable {
             error_code = Some("adapter_unavailable".to_string());
@@ -969,6 +1000,10 @@ async fn dispatch_claimed_turn_locked(
                             error_code = ec;
                             error_msg = em;
                         } else {
+                            prompt_delivered = result_obj
+                                .and_then(|r| r.get("prompt_delivered"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(true);
                             persist_native_binding_result(state, &current_turn, &response_message)
                                 .await;
                         }
@@ -982,11 +1017,12 @@ async fn dispatch_claimed_turn_locked(
         } else {
             "active"
         });
-        let upd = update_console_turn_state(
+        let upd = update_console_turn_delivery(
             state,
             owner_id,
             &current_turn,
             target_state,
+            prompt_delivered,
             error_code.as_deref(),
             error_msg.as_deref(),
             None,
