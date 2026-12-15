@@ -14,16 +14,20 @@
 //!   maintenance loops, shuts down in-process SQLite writer threads, and releases
 //!   database file locks so the tenant can be reopened cleanly in the same process.
 
+use std::future::Future;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use longhouse_catalog_core::writer_policy::{
     CATALOG_WRITER_DERIVED_MAX_DEPTH_DEFAULT, CATALOG_WRITER_MAX_DEPTH_DEFAULT,
 };
 use longhouse_catalogd::dispatch_writer::env_e2e_reset_enabled;
+use parking_lot::Mutex;
 use tokio::sync::watch;
+use tokio::task::JoinSet;
 
 use crate::agent_auth::{DeviceTokenCache, TokenRateLimiter};
 use crate::auth::AuthConfig;
@@ -136,6 +140,8 @@ pub struct HostContext {
     pub google_jwks: Arc<GoogleJwksVerifier>,
     pub normalizer: Arc<NormalizerPool>,
     pub embedder: Arc<HostEmbedder>,
+    pub metrics: Arc<RuntimeMetrics>,
+    pub started_at: Instant,
 }
 
 impl HostContext {
@@ -155,6 +161,8 @@ impl HostContext {
             google_jwks: Arc::new(GoogleJwksVerifier::default()),
             normalizer: Arc::new(NormalizerPool::new(config.normalizer)),
             embedder,
+            metrics: Arc::new(RuntimeMetrics::default()),
+            started_at: Instant::now(),
         })
     }
 
@@ -335,25 +343,174 @@ impl TenantConfig {
 }
 
 // ---------------------------------------------------------------------------
-// Droppable TenantLifecycle & TenantContext
+// Droppable TenantTasks, InFlightGuard, TenantLifecycle & TenantContext
 // ---------------------------------------------------------------------------
+
+/// Owned set of Tokio background tasks scoped to a single [`TenantContext`].
+///
+/// Dropping or shutting down the tenant closes this set so no new tasks can spawn
+/// and aborts/joins every tracked task deterministically.
+pub struct TenantTasks {
+    inner: Mutex<Option<JoinSet<()>>>,
+}
+
+impl Default for TenantTasks {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TenantTasks {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(Some(JoinSet::new())),
+        }
+    }
+
+    /// Spawn a background task into this tenant's [`JoinSet`].
+    ///
+    /// Safe no-op if the tenant has already shut down or if called outside a Tokio runtime.
+    pub fn spawn<F>(&self, fut: F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let mut guard = self.inner.lock();
+        if let Some(set) = guard.as_mut() {
+            // Reap any already-completed short-lived tasks so the JoinSet stays bounded.
+            while set.try_join_next().is_some() {}
+            set.spawn(fut);
+        }
+    }
+
+    /// Abort all tracked tasks and close the set so future `spawn` calls are no-ops.
+    pub fn abort_all(&self) {
+        if let Some(mut set) = self.inner.lock().take() {
+            set.abort_all();
+        }
+    }
+
+    /// Close the set, wait cooperatively for cancelled tasks to exit up to half of
+    /// `timeout`, abort any stragglers, and await completion within `timeout`.
+    pub async fn shutdown_and_join(&self, timeout: Duration) {
+        let Some(mut set) = self.inner.lock().take() else {
+            return;
+        };
+        let deadline = tokio::time::Instant::now() + timeout;
+        let grace = timeout / 2;
+        let cooperative = async {
+            while set.join_next().await.is_some() {}
+        };
+        if tokio::time::timeout(grace, cooperative).await.is_err() {
+            set.abort_all();
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let _ = tokio::time::timeout(remaining, async {
+                while set.join_next().await.is_some() {}
+            })
+            .await;
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn len(&self) -> usize {
+        self.inner.lock().as_ref().map_or(0, JoinSet::len)
+    }
+}
+
+#[inline]
+fn monotonic_offset_ms(origin: Instant) -> u64 {
+    origin.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
+}
+
+/// RAII guard tracking an active HTTP request or operation against a tenant.
+///
+/// Increments `in_flight` on creation and decrements `in_flight` while bumping
+/// `last_activity_ms` on drop, ensuring idle eviction never races with active work.
+pub struct InFlightGuard {
+    in_flight: Arc<AtomicUsize>,
+    last_activity_ms: Arc<AtomicU64>,
+    origin: Instant,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        // Bump activity timestamp BEFORE releasing in_flight so any concurrent idle check
+        // that observes in_flight == 0 is guaranteed to see the fresh timestamp.
+        self.last_activity_ms
+            .store(monotonic_offset_ms(self.origin), Ordering::Release);
+        self.in_flight.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// Lifecycle guard held by [`TenantContext`] and cloned into its [`AppState`].
 ///
 /// Dropping the last reference cancels background tasks, begins admission drain,
-/// and shuts down in-process SQLite catalog and search backends cleanly.
+/// aborts tracked tasks, and shuts down in-process SQLite catalog and search backends cleanly.
 pub struct TenantLifecycle {
     pub tenant_id: String,
     pub cancel: TenantCancel,
+    pub tasks: TenantTasks,
+    in_flight: Arc<AtomicUsize>,
+    last_activity_ms: Arc<AtomicU64>,
+    origin: Instant,
     admission: Arc<RuntimeAdmission>,
     catalog: CatalogBackend,
     search: SearchBackend,
 }
 
 impl TenantLifecycle {
+    pub fn spawn_task<F>(&self, fut: F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        self.tasks.spawn(fut);
+    }
+
+    pub fn abort_all_tasks(&self) {
+        self.tasks.abort_all();
+    }
+
+    pub fn acquire_in_flight(&self) -> InFlightGuard {
+        self.in_flight.fetch_add(1, Ordering::AcqRel);
+        self.touch_activity();
+        InFlightGuard {
+            in_flight: Arc::clone(&self.in_flight),
+            last_activity_ms: Arc::clone(&self.last_activity_ms),
+            origin: self.origin,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn in_flight_count(&self) -> usize {
+        self.in_flight.load(Ordering::Acquire)
+    }
+
+    pub fn touch_activity(&self) {
+        self.last_activity_ms
+            .store(monotonic_offset_ms(self.origin), Ordering::Release);
+    }
+
+    #[allow(dead_code)]
+    pub fn idle_duration(&self) -> Duration {
+        let now_ms = monotonic_offset_ms(self.origin);
+        let last_ms = self.last_activity_ms.load(Ordering::Acquire);
+        Duration::from_millis(now_ms.saturating_sub(last_ms))
+    }
+
     pub fn shutdown(&self) {
         self.cancel.cancel();
         self.admission.begin_drain();
+        self.abort_all_tasks();
+        self.catalog.shutdown();
+        self.search.shutdown();
+    }
+
+    pub async fn shutdown_and_join(&self, timeout: Duration) {
+        self.cancel.cancel();
+        self.admission.begin_drain();
+        self.tasks.shutdown_and_join(timeout).await;
         self.catalog.shutdown();
         self.search.shutdown();
     }
@@ -414,9 +571,15 @@ impl TenantContext {
 
         let admission = Arc::new(RuntimeAdmission::new());
         let cancel = TenantCancel::new();
+        let origin = host.started_at;
+        let initial_activity_ms = monotonic_offset_ms(origin);
         let lifecycle = Arc::new(TenantLifecycle {
             tenant_id: config.tenant_id,
             cancel,
+            tasks: TenantTasks::new(),
+            in_flight: Arc::new(AtomicUsize::new(0)),
+            last_activity_ms: Arc::new(AtomicU64::new(initial_activity_ms)),
+            origin,
             admission: Arc::clone(&admission),
             catalog: catalog.clone(),
             search: search.clone(),
@@ -453,7 +616,6 @@ impl TenantContext {
             ingest: Arc::new(IngestRuntimeState::default()),
             projectors: Arc::new(ProjectorsRuntimeState::new(config.projectors)),
             utility: Arc::new(UtilityRuntimeState::new(config.utility)),
-            metrics: Arc::new(RuntimeMetrics::default()),
             lifecycle,
             internal_api_secret: config.internal_api_secret,
             public_origin_configured: config.public_origin_configured,
@@ -469,8 +631,18 @@ impl TenantContext {
         self.state.clone()
     }
 
+    #[allow(dead_code)]
+    pub fn lifecycle(&self) -> &Arc<TenantLifecycle> {
+        &self.state.lifecycle
+    }
+
+    #[allow(dead_code)]
     pub fn shutdown(&self) {
         self.state.lifecycle.shutdown();
+    }
+
+    pub async fn shutdown_and_join(&self, timeout: Duration) {
+        self.state.lifecycle.shutdown_and_join(timeout).await;
     }
 }
 
@@ -698,6 +870,20 @@ mod tests {
         assert_eq!(st_ub, StatusCode::OK);
         assert_eq!(user_a["email"], "alpha@test.local");
         assert_eq!(user_b["email"], "beta@test.local");
+
+        // Verify host-wide metrics aggregate requests across both tenants.
+        assert_eq!(
+            host.metrics.rust_requests_total.load(Ordering::Relaxed),
+            6,
+            "host-wide RuntimeMetrics must aggregate requests across all tenants"
+        );
+        assert_eq!(
+            host.metrics.rust_timeline_calls.load(Ordering::Relaxed),
+            2,
+            "host-wide timeline counter must aggregate across both tenants"
+        );
+        assert_eq!(tenant_a.lifecycle().in_flight_count(), 0);
+        assert_eq!(tenant_b.lifecycle().in_flight_count(), 0);
 
         // Verify TenantCancel fires when tenant A is dropped.
         let cancel_a = tenant_a.app_state().lifecycle.cancel.clone();

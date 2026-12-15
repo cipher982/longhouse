@@ -210,6 +210,31 @@ impl CatalogBackend {
         }
     }
 
+    /// Release unused SQLite page-cache memory across in-process catalog connections.
+    #[allow(dead_code)]
+    pub async fn shrink_memory(&self) {
+        if let Self::InProcess(handle) = self {
+            let ctx = Arc::clone(&handle.ctx);
+            let _ = tokio::task::spawn_blocking(move || {
+                ctx.read_store.shrink_memory();
+            })
+            .await;
+            let _ = handle
+                .ctx
+                .writer
+                .submit(
+                    "maintenance.shrink_memory",
+                    longhouse_catalog_core::writer_policy::WriterLane::Derived,
+                    None,
+                    |store| {
+                        store.shrink_memory();
+                        Ok(())
+                    },
+                )
+                .await;
+        }
+    }
+
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, CatalogBackendError> {
         match self {
             Self::InProcess(handle) => {

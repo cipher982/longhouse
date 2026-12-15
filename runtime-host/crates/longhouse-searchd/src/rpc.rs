@@ -14,6 +14,7 @@ use longhouse_search_core::episodes::{
 use longhouse_search_core::visibility::SessionScopeFilter;
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, Mutex};
 use uuid::Uuid;
 
@@ -117,11 +118,77 @@ impl SearchDaemonState {
         .map_err(|e| StoreError::InvalidRequest(format!("worklog task failed: {e}")))?
     }
 
+    /// Ensure the resident dense index is loaded, lazily rebuilding it from SQLite
+    /// on a reader connection if it was previously evicted for idle memory reclamation.
+    pub async fn ensure_dense_loaded(&self) -> Result<(), RpcDispatchError> {
+        if self.dense.ready() {
+            return Ok(());
+        }
+        let dense = Arc::clone(&self.dense);
+        self.run_read(move |store| {
+            if !dense.ready() {
+                dense.refresh_from_db(&store.conn).map_err(|e| {
+                    StoreError::InvalidRequest(format!("dense index reload failed: {e}"))
+                })?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(RpcDispatchError::from)
+    }
+
+    /// Evict the resident dense index if it has not been accessed for at least `idle_ttl`.
+    /// Returns reclaimed resident bytes (`0` if still active or already unloaded).
+    pub fn evict_idle_dense_indexes(&self, idle_ttl: Duration) -> usize {
+        if !self.dense.ready() {
+            return 0;
+        }
+        let is_idle = match self.dense.last_accessed() {
+            Some(ts) => ts.elapsed() >= idle_ttl,
+            None => true,
+        };
+        if is_idle {
+            self.dense.evict()
+        } else {
+            0
+        }
+    }
+
+    /// Unconditionally evict the resident dense index, returning reclaimed bytes.
+    pub fn evict_all_dense_indexes(&self) -> usize {
+        self.dense.evict()
+    }
+
+    /// Trim SQLite page-cache memory across writer, reader pool, and worklog connections.
+    pub async fn shrink_memory(&self) {
+        let _ = self
+            .run_write(|store| {
+                store.shrink_memory();
+                Ok(())
+            })
+            .await;
+        for reader in &self.readers {
+            let reader = Arc::clone(reader);
+            let _ = tokio::task::spawn_blocking(move || {
+                let mut guard = reader.blocking_lock();
+                guard.shrink_memory();
+            })
+            .await;
+        }
+        let _ = self
+            .run_worklog(|store| {
+                store.shrink_memory();
+                Ok(())
+            })
+            .await;
+    }
+
     /// Direct in-process dense vector search operating on `&[f32]` with zero base64
     /// encoding/decoding or RPC request serialization overhead.
     ///
+    /// Lazily reloads the resident dense index from SQLite if it was evicted while idle.
     /// Returns the exact JSON payload shape of `search.embedding.query.v2`.
-    pub fn dense_search_direct(
+    pub async fn dense_search_direct(
         &self,
         model: &str,
         dims: usize,
@@ -151,6 +218,10 @@ impl SearchDaemonState {
         }
         let inv = (1.0 / norm) as f32;
         let query: Vec<f32> = query_vec.iter().map(|&x| x * inv).collect();
+
+        if !self.dense.ready() {
+            self.ensure_dense_loaded().await?;
+        }
 
         let hits = self.dense.search(&query, filter, limit).map_err(|code| {
             if code == "embedding_coverage_incomplete" {
@@ -633,6 +704,7 @@ impl SearchDaemonState {
                         .unwrap_or(false),
                 };
                 self.dense_search_direct(model, dims, &query, &filter, limit)
+                    .await
             }
             "search.query.v2" => {
                 let owner_id = req_str(&params, "owner_id")?.to_string();
@@ -991,4 +1063,106 @@ fn validate_index_object(val: &Value) -> Result<(), RpcDispatchError> {
     let _ = req_revision(val, "desired_revision")?;
     let _ = req_str(val, "provider")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{open_reader_database, open_writer_database};
+
+    #[tokio::test]
+    async fn dense_search_direct_lazily_reloads_after_eviction_and_shrink_memory_succeeds() {
+        let dir = std::env::temp_dir().join(format!("searchd-rpc-lazy-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("search.db");
+        let objects_root = dir.join("objects");
+        std::fs::create_dir_all(&objects_root).unwrap();
+
+        let writer_conn = open_writer_database(&db_path).unwrap();
+        let sid = "00000000-0000-4000-8000-0000000000aa";
+        writer_conn
+            .execute(
+                "INSERT INTO sessions (session_id, generation_id, owner_id, desired_revision,
+                     indexed_through, object_count, object_set_hash, event_count, user_messages,
+                     assistant_messages, tool_calls, is_sidechain, provider, environment,
+                     started_at, published_at)
+                 VALUES (?1, 'gen', '1', 1, 1, 1, 'h', 10, 1, 1, 0, 0, 'codex', 'dev',
+                     '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')",
+                [sid],
+            )
+            .unwrap();
+        let blob: Vec<u8> = [1.0f32, 0.0f32]
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect();
+        writer_conn
+            .execute(
+                "INSERT INTO episode_embeddings (session_id, owner_id, generation_id, revision,
+                     episode_ordinal, event_index_start, event_index_end, start_order_time_us,
+                     model, dims, content_hash, embedding, updated_at)
+                 VALUES (?1, '1', 'gen', 1, 0, 0, 1, 100, 'test-model', 2, 'hash-0', ?2, 'now')",
+                rusqlite::params![sid, blob],
+            )
+            .unwrap();
+        writer_conn
+            .execute(
+                "INSERT INTO embedding_publications (session_id, model, dims, generation_id,
+                     revision, expected_episode_count, completed_at)
+                 VALUES (?1, 'test-model', 2, 'gen', 1, 1, 'now')",
+                [sid],
+            )
+            .unwrap();
+
+        let dense = Arc::new(ResidentDenseIndex::new("test-model", 2));
+        dense.refresh_from_db(&writer_conn).unwrap();
+        assert!(dense.ready());
+
+        let (writer_tx, mut writer_rx) = mpsc::channel::<WriterJob>(16);
+        let mut writer_store = SearchStore::new(writer_conn, objects_root.clone());
+        let writer_handle = std::thread::spawn(move || {
+            while let Some(job) = writer_rx.blocking_recv() {
+                job(&mut writer_store);
+            }
+        });
+
+        let reader = SearchStore::new(open_reader_database(&db_path).unwrap(), objects_root.clone());
+        let worklog = SearchStore::new(open_reader_database(&db_path).unwrap(), objects_root);
+        let state = SearchDaemonState::new(
+            writer_tx,
+            vec![reader],
+            worklog,
+            Arc::clone(&dense),
+            "store-1".into(),
+            "gen-1".into(),
+            false,
+        );
+
+        let filter = SessionScopeFilter {
+            owner_id: "1",
+            ..Default::default()
+        };
+        let before = state
+            .dense_search_direct("test-model", 2, &[1.0, 0.0], &filter, 5)
+            .await
+            .unwrap();
+        assert_eq!(before["results"].as_array().unwrap().len(), 1);
+
+        // Evict resident dense index and trim SQLite memory.
+        let reclaimed = state.evict_all_dense_indexes();
+        assert!(reclaimed > 0);
+        assert!(!dense.ready());
+        state.shrink_memory().await;
+
+        // Next dense_search_direct must lazily reload from SQLite and return identical results.
+        let after = state
+            .dense_search_direct("test-model", 2, &[1.0, 0.0], &filter, 5)
+            .await
+            .unwrap();
+        assert!(dense.ready());
+        assert_eq!(after["results"], before["results"]);
+
+        drop(state);
+        let _ = writer_handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

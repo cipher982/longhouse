@@ -582,11 +582,11 @@ pub(super) async fn prometheus_metrics_handler(
     out.push_str("# TYPE longhouse_runtime_requests_total counter\n");
     out.push_str(&format!(
         "longhouse_runtime_requests_total{{lane=\"rust\"}} {}\n",
-        state.metrics.rust_requests_total.load(Ordering::Relaxed)
+        state.host.metrics.rust_requests_total.load(Ordering::Relaxed)
     ));
 
-    let tl_calls = state.metrics.rust_timeline_calls.load(Ordering::Relaxed);
-    let tl_us = state.metrics.rust_timeline_total_us.load(Ordering::Relaxed);
+    let tl_calls = state.host.metrics.rust_timeline_calls.load(Ordering::Relaxed);
+    let tl_us = state.host.metrics.rust_timeline_total_us.load(Ordering::Relaxed);
     out.push_str("# HELP longhouse_timeline_calls_total Native Rust timeline page reads.\n");
     out.push_str("# TYPE longhouse_timeline_calls_total counter\n");
     out.push_str(&format!("longhouse_timeline_calls_total {tl_calls}\n"));

@@ -39,6 +39,7 @@ mod routes_streams;
 mod routes_utility;
 mod routes_workspace;
 mod search_backend;
+mod tenant_manager;
 mod transcript_render;
 
 use agent_auth::{DeviceTokenCache, TokenRateLimiter};
@@ -89,7 +90,6 @@ pub struct AppState {
     pub ingest: Arc<routes_ingest::IngestRuntimeState>,
     pub projectors: Arc<projectors::ProjectorsRuntimeState>,
     pub utility: Arc<routes_utility::UtilityRuntimeState>,
-    pub metrics: Arc<RuntimeMetrics>,
     pub lifecycle: Arc<context::TenantLifecycle>,
     pub internal_api_secret: Option<String>,
     pub public_origin_configured: bool,
@@ -107,12 +107,20 @@ async fn metrics_handler(
     if !routes_utility::metrics_access_allowed(&headers, peer, &state) {
         return axum::http::StatusCode::NOT_FOUND.into_response();
     }
-    let calls = state.metrics.rust_timeline_calls.load(Ordering::Relaxed);
-    let rust_us = state.metrics.rust_timeline_total_us.load(Ordering::Relaxed);
+    let calls = state
+        .host
+        .metrics
+        .rust_timeline_calls
+        .load(Ordering::Relaxed);
+    let rust_us = state
+        .host
+        .metrics
+        .rust_timeline_total_us
+        .load(Ordering::Relaxed);
     Json(json!({
         "catalog_mode": state.catalog.mode_label(),
         "search_mode": state.search.mode_label(),
-        "rust_requests_total": state.metrics.rust_requests_total.load(Ordering::Relaxed),
+        "rust_requests_total": state.host.metrics.rust_requests_total.load(Ordering::Relaxed),
         "rust_timeline_calls": calls,
         "rust_timeline_mean_ms": if calls > 0 { (rust_us as f64) / (calls as f64) / 1000.0 } else { 0.0 },
     }))
@@ -165,13 +173,15 @@ impl RouteGroupBuf {
 }
 
 async fn request_metrics_middleware(
-    State((metrics, projectors)): State<(
+    State((metrics, projectors, lifecycle)): State<(
         Arc<RuntimeMetrics>,
         Arc<projectors::ProjectorsRuntimeState>,
+        Arc<context::TenantLifecycle>,
     )>,
     req: Request,
     next: Next,
 ) -> Response {
+    let _in_flight = lifecycle.acquire_in_flight();
     let route_group = extract_api_route_group(req.uri().path()).map(RouteGroupBuf::from_slice);
     let started = route_group.as_ref().map(|_| Instant::now());
     let resp = next.run(req).await;
@@ -204,8 +214,9 @@ pub(crate) async fn shutdown_signal() {
 }
 
 pub(crate) fn build_router(state: AppState, enforce_local_host: bool) -> Router {
-    let metrics = state.metrics.clone();
+    let metrics = state.host.metrics.clone();
     let projectors_state = state.projectors.clone();
+    let lifecycle = state.lifecycle.clone();
 
     Router::new()
         .route(
@@ -315,7 +326,7 @@ pub(crate) fn build_router(state: AppState, enforce_local_host: bool) -> Router 
         .fallback(routes_frontend::spa_fallback_handler)
         .with_state(state)
         .layer(axum::middleware::from_fn_with_state(
-            (metrics, projectors_state),
+            (metrics, projectors_state, lifecycle),
             request_metrics_middleware,
         ))
         .layer(axum::middleware::from_fn_with_state(

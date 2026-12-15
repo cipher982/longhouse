@@ -6,8 +6,10 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use longhouse_catalogd::events::{CatalogEventStream, CatalogTryRecv};
 use serde_json::{json, Value};
 
+use crate::context::TenantCancel;
 use crate::AppState;
 
 use super::apns::deliver_apns_push_once;
@@ -25,11 +27,85 @@ use super::{cancel_sleep, race_cancel, StoreBindingCache, RENDER_RECLAIM_MARKER_
 // 9. Tenant Background Task Spawner (`spawn_tenant_projectors`)
 // ---------------------------------------------------------------------------
 
+const PROJECTOR_IDLE_BACKOFF_MAX: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitOutcome {
+    Cancelled,
+    CatalogEvent,
+    Timeout,
+}
+
+/// Wait for `duration` while racing against tenant cancellation and in-process
+/// catalog commit notifications.
+///
+/// Wakes immediately (<1ms) when a catalog mutation commits or lags, draining any
+/// queued events so the caller runs one fresh projection pass without busy-looping.
+async fn cancel_or_catalog_wait(
+    cancel: &TenantCancel,
+    bus_rx: Option<&mut CatalogEventStream>,
+    duration: Duration,
+) -> WaitOutcome {
+    if cancel.is_cancelled() {
+        return WaitOutcome::Cancelled;
+    }
+    if duration.is_zero() {
+        tokio::task::yield_now().await;
+        return if cancel.is_cancelled() {
+            WaitOutcome::Cancelled
+        } else {
+            WaitOutcome::Timeout
+        };
+    }
+    match bus_rx {
+        Some(rx) => {
+            let mut saw_event = false;
+            loop {
+                match rx.try_recv() {
+                    CatalogTryRecv::Item(_) => saw_event = true,
+                    CatalogTryRecv::Empty | CatalogTryRecv::Closed => break,
+                }
+            }
+            if saw_event {
+                return WaitOutcome::CatalogEvent;
+            }
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => WaitOutcome::Cancelled,
+                maybe_item = rx.recv() => {
+                    match maybe_item {
+                        Some(_) => {
+                            while matches!(rx.try_recv(), CatalogTryRecv::Item(_)) {}
+                            WaitOutcome::CatalogEvent
+                        }
+                        None => {
+                            if cancel_sleep(cancel, duration).await {
+                                WaitOutcome::Cancelled
+                            } else {
+                                WaitOutcome::Timeout
+                            }
+                        }
+                    }
+                }
+                _ = tokio::time::sleep(duration) => WaitOutcome::Timeout,
+            }
+        }
+        None => {
+            if cancel_sleep(cancel, duration).await {
+                WaitOutcome::Cancelled
+            } else {
+                WaitOutcome::Timeout
+            }
+        }
+    }
+}
+
 /// Start all applicable background projector, reconciler, push, telemetry, and
 /// speed-ledger loops owned by this tenant.
 ///
-/// Every spawned task holds an RAII [`TaskCountGuard`] constructed synchronously
-/// before `tokio::spawn` and exits promptly when `state.lifecycle.cancel` fires.
+/// Every spawned task is owned by `state.lifecycle.tasks` (`TenantTasks`), holds an
+/// RAII [`TaskCountGuard`] constructed synchronously before spawn, and exits promptly
+/// when `state.lifecycle.cancel` fires.
 pub fn spawn_tenant_projectors(state: AppState) {
     let cfg = state.projectors.config().clone();
     spawn_tenant_projectors_with_config(state, cfg);
@@ -39,25 +115,42 @@ pub fn spawn_tenant_projectors(state: AppState) {
 /// (useful for deterministic multi-tenant lifecycle tests).
 pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfig) {
     let idle_poll = Duration::from_millis(cfg.idle_poll_ms.max(10));
+    let max_idle_wait = idle_poll.max(PROJECTOR_IDLE_BACKOFF_MAX);
 
-    // 1. Search v2 projector loop
+    // 1. Search v2 projector loop (event-driven + exponential idle backoff)
     if cfg.search_projector_enabled && state.search.is_enabled() {
         let guard = state.projectors.acquire_task_guard();
         let st = state.clone();
-        tokio::spawn(async move {
+        state.lifecycle.spawn_task(async move {
             let _guard = guard;
             let cancel = st.lifecycle.cancel.clone();
             let mut binding = StoreBindingCache::default();
+            let mut bus_rx = st.catalog.subscribe_events();
+            let mut current_wait = idle_poll;
             while !cancel.is_cancelled() {
+                if let Some(rx) = bus_rx.as_mut() {
+                    while matches!(rx.try_recv(), CatalogTryRecv::Item(_)) {}
+                }
                 match step_search_v2_once(&st, &mut binding, 4).await {
                     Ok(claimed) => {
-                        let wait = if claimed > 0 {
-                            Duration::ZERO
+                        if claimed > 0 {
+                            current_wait = idle_poll;
+                            if cancel_sleep(&cancel, Duration::ZERO).await {
+                                break;
+                            }
                         } else {
-                            idle_poll
-                        };
-                        if cancel_sleep(&cancel, wait).await {
-                            break;
+                            match cancel_or_catalog_wait(&cancel, bus_rx.as_mut(), current_wait)
+                                .await
+                            {
+                                WaitOutcome::Cancelled => break,
+                                WaitOutcome::CatalogEvent => {
+                                    current_wait = idle_poll;
+                                }
+                                WaitOutcome::Timeout => {
+                                    current_wait =
+                                        current_wait.saturating_mul(2).min(max_idle_wait);
+                                }
+                            }
                         }
                     }
                     Err(err) => {
@@ -75,23 +168,39 @@ pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfi
         });
     }
 
-    // 2. Semantic v2 projector loop
+    // 2. Semantic v2 projector loop (event-driven + exponential idle backoff)
     if cfg.semantic_projector_enabled {
         let guard = state.projectors.acquire_task_guard();
         let st = state.clone();
-        tokio::spawn(async move {
+        state.lifecycle.spawn_task(async move {
             let _guard = guard;
             let cancel = st.lifecycle.cancel.clone();
+            let mut bus_rx = st.catalog.subscribe_events();
+            let mut current_wait = idle_poll;
             while !cancel.is_cancelled() {
+                if let Some(rx) = bus_rx.as_mut() {
+                    while matches!(rx.try_recv(), CatalogTryRecv::Item(_)) {}
+                }
                 match step_semantic_v2_once(&st, 4).await {
                     Ok(claimed) => {
-                        let wait = if claimed > 0 {
-                            Duration::ZERO
+                        if claimed > 0 {
+                            current_wait = idle_poll;
+                            if cancel_sleep(&cancel, Duration::ZERO).await {
+                                break;
+                            }
                         } else {
-                            idle_poll
-                        };
-                        if cancel_sleep(&cancel, wait).await {
-                            break;
+                            match cancel_or_catalog_wait(&cancel, bus_rx.as_mut(), current_wait)
+                                .await
+                            {
+                                WaitOutcome::Cancelled => break,
+                                WaitOutcome::CatalogEvent => {
+                                    current_wait = idle_poll;
+                                }
+                                WaitOutcome::Timeout => {
+                                    current_wait =
+                                        current_wait.saturating_mul(2).min(max_idle_wait);
+                                }
+                            }
                         }
                     }
                     Err(err) => {
@@ -109,7 +218,7 @@ pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfi
         });
     }
 
-    // 3. Embeddings v2 projector loop
+    // 3. Embeddings v2 projector loop (event-driven + exponential idle backoff)
     if !cfg.embeddings_projector_disabled
         && state.search.is_enabled()
         && state.host.embedder.is_configured()
@@ -117,20 +226,36 @@ pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfi
         let guard = state.projectors.acquire_task_guard();
         let st = state.clone();
         let batch = cfg.embedding_claim_batch;
-        tokio::spawn(async move {
+        state.lifecycle.spawn_task(async move {
             let _guard = guard;
             let cancel = st.lifecycle.cancel.clone();
             let mut binding = StoreBindingCache::default();
+            let mut bus_rx = st.catalog.subscribe_events();
+            let mut current_wait = idle_poll;
             while !cancel.is_cancelled() {
+                if let Some(rx) = bus_rx.as_mut() {
+                    while matches!(rx.try_recv(), CatalogTryRecv::Item(_)) {}
+                }
                 match step_embeddings_v2_once(&st, &mut binding, batch).await {
                     Ok(claimed) => {
-                        let wait = if claimed > 0 {
-                            Duration::ZERO
+                        if claimed > 0 {
+                            current_wait = idle_poll;
+                            if cancel_sleep(&cancel, Duration::ZERO).await {
+                                break;
+                            }
                         } else {
-                            idle_poll
-                        };
-                        if cancel_sleep(&cancel, wait).await {
-                            break;
+                            match cancel_or_catalog_wait(&cancel, bus_rx.as_mut(), current_wait)
+                                .await
+                            {
+                                WaitOutcome::Cancelled => break,
+                                WaitOutcome::CatalogEvent => {
+                                    current_wait = idle_poll;
+                                }
+                                WaitOutcome::Timeout => {
+                                    current_wait =
+                                        current_wait.saturating_mul(2).min(max_idle_wait);
+                                }
+                            }
                         }
                     }
                     Err(err) => {
@@ -154,7 +279,7 @@ pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfi
         let st = state.clone();
         let boot_quiet = Duration::from_secs(cfg.render_shadow_boot_quiet_secs);
         let idle_wait = Duration::from_secs(cfg.render_shadow_idle_secs.max(1));
-        tokio::spawn(async move {
+        state.lifecycle.spawn_task(async move {
             let _guard = guard;
             let cancel = st.lifecycle.cancel.clone();
             if cancel_sleep(&cancel, boot_quiet).await {
@@ -195,7 +320,7 @@ pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfi
         let start_delay = Duration::from_secs(cfg.render_reclaim_start_delay_secs);
         let check_interval = Duration::from_secs(cfg.render_reclaim_check_secs.max(1));
         let reclaim_interval = ChronoDuration::seconds(cfg.render_reclaim_interval_secs as i64);
-        tokio::spawn(async move {
+        state.lifecycle.spawn_task(async move {
             let _guard = guard;
             let cancel = st.lifecycle.cancel.clone();
             if cancel_sleep(&cancel, start_delay).await {
@@ -234,7 +359,7 @@ pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfi
         let guard = state.projectors.acquire_task_guard();
         let st = state.clone();
         let idle_secs = Duration::from_secs(cfg.title_reconcile_idle_secs.max(1));
-        tokio::spawn(async move {
+        state.lifecycle.spawn_task(async move {
             let _guard = guard;
             let cancel = st.lifecycle.cancel.clone();
             while !cancel.is_cancelled() {
@@ -269,7 +394,7 @@ pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfi
     if let Some(mut rx) = maybe_rx {
         let guard = state.projectors.acquire_task_guard();
         let st = state.clone();
-        tokio::spawn(async move {
+        state.lifecycle.spawn_task(async move {
             let _guard = guard;
             let cancel = st.lifecycle.cancel.clone();
             loop {
@@ -294,7 +419,7 @@ pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfi
         let guard = state.projectors.acquire_task_guard();
         let st = state.clone();
         let interval = Duration::from_secs(cfg.storage_telemetry_interval_secs.max(1));
-        tokio::spawn(async move {
+        state.lifecycle.spawn_task(async move {
             let _guard = guard;
             let cancel = st.lifecycle.cancel.clone();
             while !cancel.is_cancelled() {
@@ -312,7 +437,7 @@ pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfi
         let st = state.clone();
         let boot_quiet = Duration::from_secs(cfg.io_ledger_boot_quiet_secs);
         let interval = Duration::from_secs(cfg.io_ledger_interval_secs.max(10));
-        tokio::spawn(async move {
+        state.lifecycle.spawn_task(async move {
             let _guard = guard;
             let cancel = st.lifecycle.cancel.clone();
             if cancel_sleep(&cancel, boot_quiet).await {
@@ -332,7 +457,7 @@ pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfi
         let guard = state.projectors.acquire_task_guard();
         let st = state.clone();
         let lag_interval = Duration::from_millis(cfg.event_loop_lag_interval_ms.max(10));
-        tokio::spawn(async move {
+        state.lifecycle.spawn_task(async move {
             let _guard = guard;
             let cancel = st.lifecycle.cancel.clone();
             let mut last_stats_refresh = Instant::now() - Duration::from_secs(60);

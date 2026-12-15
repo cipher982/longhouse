@@ -8,9 +8,9 @@
 //!   owner+device fencing, and attachment manifest handoff.
 //! - [`trigger_console_next_turns`]: non-blocking inline wake for `console_next_turns`
 //!   returned by `session.runtime.apply.v2` or Console turn enqueue.
-//! - [`spawn_background_loops`]: per-tenant background loop driven by
-//!   `ControlRegistry::subscribe_connect_events()` + periodic recovery ticker, exiting
-//!   promptly on `TenantCancel::cancelled()`.
+//! - [`spawn_console_background_tasks`]: per-tenant background loop driven by
+//!   `ControlRegistry::subscribe_connect_events()` + periodic recovery ticker, owned by
+//!   `state.lifecycle.tasks` and exiting promptly on `TenantCancel::cancelled()`.
 //! - [`router`]: Axum router registering the 12 HTTP endpoints with wire parity against
 //!   FastAPI (`schemas/routes.json`).
 //! - Managed-session (`zst_`) token minting & verification matching
@@ -1249,7 +1249,7 @@ pub async fn trigger_console_next_turns(state: &AppState, owner_id: i64, next_tu
             continue;
         }
         let state_c = state.clone();
-        tokio::spawn(async move {
+        state.lifecycle.spawn_task(async move {
             let cancel = state_c.lifecycle.cancel.clone();
             tokio::select! {
                 _ = cancel.cancelled() => {}
@@ -1285,21 +1285,26 @@ pub async fn trigger_console_next_turns(state: &AppState, owner_id: i64, next_tu
     }
 }
 
-/// Spawn the per-tenant Machine Agent reconnect + periodic Console turn recovery loop.
+/// Spawn the per-tenant Machine Agent reconnect + periodic Console turn recovery loop
+/// inside `state.lifecycle.tasks` (`TenantTasks`).
 ///
 /// Subscribes to both `state.control_registry.subscribe_connect_events()` and
-/// `state.lifecycle.cancel.cancelled()`. The moment `TenantContext` drops (calling
-/// `cancel.cancel()`), this task breaks out of `tokio::select!` and drops its `AppState`
-/// clone cleanly — preventing any drop cycle with `TenantLifecycle`.
-pub fn spawn_background_loops(state: AppState) -> tokio::task::JoinHandle<()> {
-    spawn_background_loops_with_interval(state, Duration::from_secs(CONSOLE_RECOVERY_INTERVAL_SECS))
+/// `state.lifecycle.cancel.cancelled()`. The moment `TenantContext` shuts down or drops
+/// (calling `cancel.cancel()` and aborting `TenantTasks`), this task exits and drops its
+/// `AppState` clone cleanly — preventing any drop cycle with `TenantLifecycle`.
+pub fn spawn_console_background_tasks(state: AppState) {
+    spawn_console_background_tasks_with_interval(
+        state,
+        Duration::from_secs(CONSOLE_RECOVERY_INTERVAL_SECS),
+    );
 }
 
-pub fn spawn_background_loops_with_interval(
+pub fn spawn_console_background_tasks_with_interval(
     state: AppState,
     recovery_interval: Duration,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+) {
+    let lifecycle = Arc::clone(&state.lifecycle);
+    lifecycle.spawn_task(async move {
         let cancel = state.lifecycle.cancel.clone();
         let mut connect_rx = state.control_registry.subscribe_connect_events();
         let mut tracked_machines: HashSet<(i64, String)> = HashSet::new();
@@ -4223,21 +4228,23 @@ mod tests {
         ));
         let tenant = make_test_tenant(&tmp_root, "cancel-test");
         let state = tenant.app_state();
-        let handle = spawn_background_loops(state);
+        let lifecycle = Arc::clone(&state.lifecycle);
+        spawn_console_background_tasks(state);
 
         // Let the task enter its select! loop.
         tokio::task::yield_now().await;
-        assert!(!handle.is_finished());
+        assert_eq!(lifecycle.tasks.len(), 1);
 
-        // Dropping the TenantContext triggers TenantCancel::cancel() — the loop must exit
-        // promptly without waiting for the 30s recovery interval.
-        drop(tenant);
-        let finished = tokio::time::timeout(Duration::from_secs(2), handle).await;
+        // Shutting down triggers TenantCancel + joins the JoinSet promptly without
+        // waiting for the 30s recovery interval.
+        let started = Instant::now();
+        tenant.shutdown_and_join(Duration::from_secs(2)).await;
         assert!(
-            finished.is_ok(),
-            "background connect/recovery loop did not exit promptly on TenantCancel"
+            started.elapsed() < Duration::from_secs(1),
+            "background connect/recovery loop did not exit promptly on shutdown_and_join"
         );
-        finished.unwrap().unwrap();
+        assert_eq!(lifecycle.tasks.len(), 0);
+        drop(tenant);
         let _ = std::fs::remove_dir_all(&tmp_root);
     }
 

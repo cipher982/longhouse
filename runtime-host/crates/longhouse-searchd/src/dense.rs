@@ -12,6 +12,7 @@ use parking_lot::RwLock;
 use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Instant;
 
 struct DenseInner {
     loaded: bool,
@@ -19,6 +20,33 @@ struct DenseInner {
     coverage: EmbeddingCoverage,
     /// Episodes marked dead by in-place session updates and not yet compacted away.
     dead_episodes: usize,
+    last_accessed: Option<Instant>,
+}
+
+fn snapshot_resident_bytes(snap: &DenseSnapshot) -> usize {
+    let vectors_bytes = snap.vectors.capacity() * std::mem::size_of::<f32>();
+    let episodes_bytes = snap.episodes.capacity() * std::mem::size_of::<DenseEpisodeRow>()
+        + snap
+            .episodes
+            .iter()
+            .map(|e| e.content_hash.capacity())
+            .sum::<usize>();
+    let sessions_bytes = snap.sessions.capacity() * std::mem::size_of::<DenseSessionMeta>()
+        + snap
+            .sessions
+            .iter()
+            .map(|s| {
+                s.session_id.capacity()
+                    + s.generation_id.capacity()
+                    + s.owner_id.capacity()
+                    + s.device_id.as_ref().map_or(0, String::capacity)
+                    + s.project.as_ref().map_or(0, String::capacity)
+                    + s.provider.capacity()
+                    + s.environment.capacity()
+                    + s.started_at.capacity()
+            })
+            .sum::<usize>();
+    vectors_bytes + episodes_bytes + sessions_bytes
 }
 
 /// Compact once dead episodes reach this many and at least 1/DIVISOR of the snapshot.
@@ -41,6 +69,7 @@ impl ResidentDenseIndex {
                 snapshot: Arc::new(DenseSnapshot::empty(dims)),
                 coverage: EmbeddingCoverage::empty(),
                 dead_episodes: 0,
+                last_accessed: None,
             }),
         }
     }
@@ -53,6 +82,34 @@ impl ResidentDenseIndex {
         self.inner.read().coverage.clone()
     }
 
+    /// Approximate resident heap bytes held by the current dense snapshot (`0` when unloaded).
+    pub fn resident_bytes(&self) -> usize {
+        let g = self.inner.read();
+        if !g.loaded {
+            return 0;
+        }
+        snapshot_resident_bytes(&g.snapshot)
+    }
+
+    pub fn last_accessed(&self) -> Option<Instant> {
+        self.inner.read().last_accessed
+    }
+
+    /// Drop the resident vector snapshot to reclaim memory when idle, returning
+    /// the previously resident byte estimate (`0` if already unloaded).
+    pub fn evict(&self) -> usize {
+        let mut g = self.inner.write();
+        if !g.loaded {
+            return 0;
+        }
+        let prev_bytes = snapshot_resident_bytes(&g.snapshot);
+        g.snapshot = Arc::new(DenseSnapshot::empty(self.dims));
+        g.loaded = false;
+        g.dead_episodes = 0;
+        g.last_accessed = None;
+        prev_bytes
+    }
+
     pub fn search(
         &self,
         query: &[f32],
@@ -60,7 +117,10 @@ impl ResidentDenseIndex {
         limit: usize,
     ) -> Result<Vec<DenseHit>, &'static str> {
         let (loaded, integrity_ready, snap) = {
-            let g = self.inner.read();
+            let mut g = self.inner.write();
+            if g.loaded {
+                g.last_accessed = Some(Instant::now());
+            }
             (
                 g.loaded,
                 g.coverage.integrity_ready,
@@ -312,6 +372,7 @@ impl ResidentDenseIndex {
         cov.complete = cov.integrity_ready && cov.missing_session_ids.is_empty();
 
         inner.coverage = cov.clone();
+        inner.last_accessed = Some(Instant::now());
         Ok(cov)
     }
 
@@ -560,6 +621,7 @@ impl ResidentDenseIndex {
             g.snapshot = snapshot;
             g.coverage = coverage.clone();
             g.dead_episodes = 0;
+            g.last_accessed = Some(Instant::now());
         }
         Ok(coverage)
     }
@@ -677,6 +739,57 @@ mod tests {
             serde_json::to_value(&rebuilt_coverage).unwrap()
         );
         assert_eq!(live.inner.read().dead_episodes, 2 + 1 + 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn evict_reclaims_resident_bytes_and_lazy_reload_restores_identical_hits() {
+        let dir = std::env::temp_dir().join(format!("searchd-dense-evict-{}", uuid::Uuid::new_v4()));
+        let conn = open_writer_database(&dir.join("search.db")).expect("open");
+        let a = "00000000-0000-4000-8000-00000000000a";
+        let b = "00000000-0000-4000-8000-00000000000b";
+        put_session(&conn, a, 1, &[[1.0, 0.0], [0.6, 0.8]]);
+        put_session(&conn, b, 1, &[[0.0, 1.0]]);
+
+        let index = ResidentDenseIndex::new(MODEL, 2);
+        assert!(!index.ready());
+        assert_eq!(index.resident_bytes(), 0);
+        assert!(index.last_accessed().is_none());
+
+        index.refresh_from_db(&conn).expect("initial load");
+        assert!(index.ready());
+        assert!(index.last_accessed().is_some());
+        let loaded_bytes = index.resident_bytes();
+        assert!(loaded_bytes > 0, "loaded dense index must report > 0 resident bytes");
+
+        let before_q1 = hits(&index, [1.0, 0.0]);
+        let before_q2 = hits(&index, [0.0, 1.0]);
+        assert!(!before_q1.is_empty());
+
+        let reclaimed = index.evict();
+        assert_eq!(reclaimed, loaded_bytes);
+        assert!(!index.ready());
+        assert_eq!(index.resident_bytes(), 0);
+        assert!(index.last_accessed().is_none());
+        assert_eq!(index.evict(), 0, "second evict on unloaded index must return 0");
+
+        let filter = SessionScopeFilter {
+            owner_id: "1",
+            ..Default::default()
+        };
+        assert_eq!(
+            index.search(&[1.0, 0.0], &filter, 10).unwrap_err(),
+            "dense_index_unavailable"
+        );
+
+        // Reload from SQLite and verify search results are identical.
+        index.refresh_from_db(&conn).expect("reload");
+        assert!(index.ready());
+        assert!(index.resident_bytes() > 0);
+        assert!(index.last_accessed().is_some());
+        assert_eq!(hits(&index, [1.0, 0.0]), before_q1);
+        assert_eq!(hits(&index, [0.0, 1.0]), before_q2);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -509,10 +509,12 @@ pub async fn timeline_sessions_handler(
                 .await;
         let elapsed_us = started.elapsed().as_micros() as u64;
         state
+            .host
             .metrics
             .rust_timeline_calls
             .fetch_add(1, Ordering::Relaxed);
         state
+            .host
             .metrics
             .rust_timeline_total_us
             .fetch_add(elapsed_us, Ordering::Relaxed);
@@ -586,10 +588,12 @@ pub async fn timeline_sessions_handler(
 
     let elapsed_us = started.elapsed().as_micros() as u64;
     state
+        .host
         .metrics
         .rust_timeline_calls
         .fetch_add(1, Ordering::Relaxed);
     state
+        .host
         .metrics
         .rust_timeline_total_us
         .fetch_add(elapsed_us, Ordering::Relaxed);

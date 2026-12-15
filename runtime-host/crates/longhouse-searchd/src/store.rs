@@ -111,6 +111,11 @@ impl SearchStore {
         Ok(())
     }
 
+    /// Release unused SQLite page cache memory when idle.
+    pub fn shrink_memory(&mut self) {
+        let _ = self.conn.execute_batch("PRAGMA shrink_memory;");
+    }
+
     pub fn prune_inactive_embedding_spaces(
         &mut self,
         active_model: &str,

@@ -53,8 +53,9 @@ COPY package.json bun.lock ./
 COPY web/package.json ./web/package.json
 COPY e2e/package.json ./e2e/package.json
 
-# Every workspace manifest is staged above, so the root lockfile resolves as-is.
-RUN bun install --frozen-lockfile
+# Every workspace manifest is staged above so the root lockfile resolves as-is,
+# while --filter zerg-frontend-web skips installing e2e/ Playwright packages.
+RUN bun install --frozen-lockfile --filter zerg-frontend-web
 
 # Copy frontend source. The landing demo's data comes from video/src/demo (a
 # path alias, not a workspace) and its terminal fixtures under video/scripts.

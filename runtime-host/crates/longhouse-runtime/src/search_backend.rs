@@ -284,6 +284,43 @@ impl SearchBackend {
         }
     }
 
+    /// Evict the resident dense index if idle for at least `idle_ttl`, returning reclaimed bytes.
+    #[allow(dead_code)]
+    pub fn evict_idle_dense_indexes(&self, idle_ttl: Duration) -> usize {
+        match self {
+            Self::InProcess(handle) => handle
+                .state
+                .lock()
+                .as_ref()
+                .map_or(0, |st| st.evict_idle_dense_indexes(idle_ttl)),
+            Self::Uds { .. } | Self::Disabled => 0,
+        }
+    }
+
+    /// Unconditionally evict the resident dense index, returning reclaimed bytes.
+    #[allow(dead_code)]
+    pub fn evict_all_dense_indexes(&self) -> usize {
+        match self {
+            Self::InProcess(handle) => handle
+                .state
+                .lock()
+                .as_ref()
+                .map_or(0, |st| st.evict_all_dense_indexes()),
+            Self::Uds { .. } | Self::Disabled => 0,
+        }
+    }
+
+    /// Release unused SQLite page-cache memory across in-process searchd connections.
+    #[allow(dead_code)]
+    pub async fn shrink_memory(&self) {
+        if let Self::InProcess(handle) = self {
+            let state = handle.state.lock().clone();
+            if let Some(st) = state {
+                st.shrink_memory().await;
+            }
+        }
+    }
+
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, SearchBackendError> {
         match self {
             Self::InProcess(handle) => {
@@ -352,6 +389,7 @@ impl SearchBackend {
                         &filter,
                         params.limit,
                     )
+                    .await
                     .map_err(|err| SearchBackendError::Rpc {
                         code: err.code,
                         message: err.message,

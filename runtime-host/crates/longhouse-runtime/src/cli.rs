@@ -940,7 +940,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<()> {
         });
     }
     projectors::spawn_tenant_projectors(state.clone());
-    let console_bg = control_dispatch::spawn_background_loops(state.clone());
+    control_dispatch::spawn_console_background_tasks(state.clone());
 
     let shutdown_state = state.clone();
     let app = build_router(state, enforce_local_host);
@@ -968,10 +968,8 @@ async fn cmd_serve(args: ServeArgs) -> Result<()> {
     })
     .await?;
 
-    // Ensure background loops observe cancellation before shutting down SQLite backends.
-    tenant.app_state().lifecycle.cancel.cancel();
-    let _ = tokio::time::timeout(Duration::from_secs(2), console_bg).await;
-    tenant.shutdown();
+    // Ensure background loops observe cancellation and exit cleanly before shutting down SQLite backends.
+    tenant.shutdown_and_join(Duration::from_secs(2)).await;
     host.embedder.shutdown();
     host.normalizer.shutdown();
     Ok(())
