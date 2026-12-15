@@ -961,7 +961,6 @@ pub(super) fn input_failure_retryable(code: Option<&str>) -> bool {
         normalize_failure_code(c).as_str(),
         "provider_auth_required"
             | "provider_launch_failed"
-            | "launch_timeout"
             | "provider_model_unavailable"
             | "provider_not_found"
             | "model_not_found"
@@ -999,7 +998,6 @@ pub(super) fn input_failure_sentence(
         "input_conflict" => "A different message was already sent with this one's ID. Send it again as a new message.".to_string(),
         "input_already_rejected" => "This message was already refused. Send it again as a new message.".to_string(),
         "input_not_claimed" => format!("{agent} did not pick up this message in its terminal. Check that the session is still open on its machine, then send again."),
-        "launch_timeout" => format!("{agent} was still starting on its machine when Longhouse stopped waiting, so the message was not sent. The machine may be overloaded; send it again."),
         "turn_active" => format!("{agent} was busy with another turn and did not take this message. Send it again when the turn ends."),
         _ => detail
             .map(str::trim)

@@ -410,13 +410,14 @@ fn session_lock_manager_is_isolated_per_instance() {
 }
 
 #[test]
-fn a_launch_timeout_reads_as_a_slow_machine_and_offers_retry() {
-    let sentence = input_failure_sentence(
-        Some("launch_timeout"),
-        Some("omp"),
-        Some("OMP was still starting after 45s, so the message was not sent."),
+fn a_launch_failure_is_not_delivered_offers_retry_and_says_why() {
+    // OMP exited before it was ready: the run's terminal event carries
+    // `provider_launch_failed` and OMP's words, and the message never reached
+    // the transcript, so it reads as not delivered with Retry.
+    let detail = "OMP exited (exit status: 3) before it was ready: error: model x is not configured";
+    assert!(input_failure_retryable(Some("provider_launch_failed")));
+    assert_eq!(
+        input_failure_sentence(Some("provider_launch_failed"), Some("omp"), Some(detail)),
+        detail
     );
-    assert!(sentence.contains("still starting"), "{sentence}");
-    assert!(!sentence.contains("signed in"), "{sentence}");
-    assert!(input_failure_retryable(Some("launch_timeout")));
 }

@@ -233,7 +233,7 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         }
         (path, _) => path.clone(),
     };
-    let (mut session_dir, mut session_file) = if let Some(path) = exact_file {
+    let (session_dir, session_file) = if let Some(path) = exact_file {
         let expected = expected_provider_thread_id
             .as_deref()
             .context("OMP exact resume requires a native session id")?;
@@ -261,7 +261,7 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         set_private_dir(&session_root)?;
         (session_root, None)
     };
-    let mut source_anchor_id = session_file.as_deref().and_then(last_assistant_record_id);
+    let source_anchor_id = session_file.as_deref().and_then(last_assistant_record_id);
     let local_db_path = config
         .local_db_path
         .clone()
@@ -441,7 +441,7 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
     }
     refresh_owned_processes(&config.run_id);
 
-    let mut sink = OmpPrintSink {
+    let sink = OmpPrintSink {
         run: ConsoleRun {
             provider: &OMP_CONSOLE,
             session_id: config.session_id.clone(),
@@ -462,32 +462,177 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         source_anchor_id: source_anchor_id.clone(),
         binding_emitted: false,
     };
-    // Nothing is written until OMP says `ready`: see `stdout_has_ready`.
-    if let Err(error) = wait_for_rpc_ready(
-        &mut child,
-        &stdout_path,
-        &stderr_path,
-        crate::console_rpc::RPC_READY_DEADLINE,
-    )
-    .await
-    {
-        let _ = cleanup_owned_child(&mut child, &config.run_id).await;
-        let _ =
-            crate::turn_claims::default_registry()?.mark_failed(&config.run_id, &error.to_string());
-        // A timeout is its own error: it names how long and where OMP was
-        // stuck, and the control channel reports it as `launch_timeout`.
-        if error.is::<crate::console_rpc::LaunchTimeout>() {
-            return Err(error);
+    // The turn is acknowledged here, at spawn. The claim already names the
+    // process, so Stop reaches it from this moment. Delivery continues in the
+    // background and waits only on signals: OMP's `ready` frame, its replies,
+    // its exit, or Stop (which ends the process). No clock decides that OMP
+    // is broken; a start slowed by a sick host is slow, not failed, and the
+    // user can see it running and stop it. A failure before the prompt is in
+    // reaches hosted as this run's terminal event with OMP's own reason.
+    let acknowledged = OmpPrintRunSummary {
+        session_id: config.session_id.clone(),
+        thread_id: config.thread_id.clone(),
+        run_id: config.run_id.clone(),
+        provider_thread_id: expected_provider_thread_id.clone(),
+        launch_id: launch_id.clone(),
+        pid: Some(pid),
+        process_group_id: Some(process_group_id),
+        stdout_path: stdout_path.to_string_lossy().to_string(),
+        stderr_path: stderr_path.to_string_lossy().to_string(),
+        session_dir: session_dir.to_string_lossy().to_string(),
+        session_file: session_file
+            .as_deref()
+            .map(|path| path.to_string_lossy().to_string())
+            .unwrap_or_default(),
+        argv: argv.clone(),
+    };
+    let delivery = tokio::spawn(deliver_omp_turn(OmpDelivery {
+        config,
+        child,
+        sink,
+        conversation_lock,
+        rpc_stdin,
+        stdout_path,
+        stderr_path,
+        session_dir,
+        session_file,
+        source_anchor_id,
+        expected_provider_thread_id,
+        launch_id,
+        pid,
+        process_group_id,
+        argv,
+    }));
+    #[cfg(test)]
+    track_test_delivery(acknowledged.run_id.clone(), delivery);
+    #[cfg(not(test))]
+    drop(delivery);
+    Ok(acknowledged)
+}
+
+/// What an acknowledged OMP turn needs to finish delivering its prompt.
+struct OmpDelivery {
+    config: OmpPrintRunConfig,
+    child: Child,
+    sink: OmpPrintSink,
+    conversation_lock: crate::conversation_lock::ConversationLock,
+    rpc_stdin: PathBuf,
+    stdout_path: PathBuf,
+    stderr_path: PathBuf,
+    session_dir: PathBuf,
+    session_file: Option<PathBuf>,
+    source_anchor_id: Option<String>,
+    expected_provider_thread_id: Option<String>,
+    launch_id: String,
+    pid: u32,
+    process_group_id: i32,
+    argv: Vec<String>,
+}
+
+/// End a delivery that stopped before OMP had the prompt. A Stop the user
+/// pressed (the interrupt marks the claim first) ends it as cancelled.
+/// Anything else is a launch failure: the message never reached the
+/// transcript, so hosted shows it as not delivered, with Retry.
+async fn launch_failed(sink: &OmpPrintSink, error: anyhow::Error) -> Result<OmpPrintRunSummary> {
+    let stopped = crate::turn_claims::default_registry()
+        .and_then(|registry| registry.read(&sink.run_id))
+        .is_ok_and(|claim| claim.cancel_requested_at.is_some());
+    if stopped {
+        sink.post_terminal_with_lifecycle(
+            "run_cancelled",
+            None,
+            Some("Stopped before OMP was ready".to_string()),
+            None,
+            None,
+            None,
+        )
+        .await;
+    } else {
+        sink.post_terminal_with_lifecycle(
+            "run_failed",
+            None,
+            Some(format!("{error:#}")),
+            None,
+            None,
+            Some(LAUNCH_FAILED_REASON),
+        )
+        .await;
+    }
+    Err(error)
+}
+
+#[cfg(test)]
+static TEST_DELIVERIES: std::sync::LazyLock<
+    std::sync::Mutex<
+        std::collections::HashMap<String, tokio::task::JoinHandle<Result<OmpPrintRunSummary>>>,
+    >,
+> = std::sync::LazyLock::new(Default::default);
+
+#[cfg(test)]
+fn track_test_delivery(
+    run_id: String,
+    delivery: tokio::task::JoinHandle<Result<OmpPrintRunSummary>>,
+) {
+    TEST_DELIVERIES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(run_id, delivery);
+}
+
+/// Await the delivery an acknowledged turn started, for tests that need the
+/// prompt in OMP's hands. A turn that joined a live invocation has none.
+#[cfg(test)]
+pub(crate) async fn delivered(acknowledged: OmpPrintRunSummary) -> Result<OmpPrintRunSummary> {
+    let delivery = TEST_DELIVERIES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .remove(&acknowledged.run_id);
+    match delivery {
+        Some(delivery) => delivery.await.expect("OMP delivery task panicked"),
+        None => Ok(acknowledged),
+    }
+}
+
+/// `terminal_reason` for a run whose provider never took its prompt.
+const LAUNCH_FAILED_REASON: &str = "provider_launch_failed";
+
+async fn deliver_omp_turn(delivery: OmpDelivery) -> Result<OmpPrintRunSummary> {
+    let OmpDelivery {
+        config,
+        mut child,
+        mut sink,
+        conversation_lock,
+        rpc_stdin,
+        stdout_path,
+        stderr_path,
+        mut session_dir,
+        mut session_file,
+        mut source_anchor_id,
+        expected_provider_thread_id,
+        launch_id,
+        pid,
+        process_group_id,
+        argv,
+    } = delivery;
+    let registry = match crate::turn_claims::default_registry() {
+        Ok(registry) => registry,
+        Err(error) => {
+            let _ = cleanup_owned_child(&mut child, &config.run_id).await;
+            return launch_failed(&sink, error.context("opening the turn claim registry")).await;
         }
-        // The control channel reports only this outermost message, so it must
-        // carry OMP's own reason: a bare "waiting for OMP to become ready" hid
-        // 18.7's empty-resume refusal on 2026-10-07.
+    };
+    // Nothing is written until OMP says `ready`: see `stdout_has_ready`.
+    if let Err(error) = wait_for_rpc_ready(&mut child, &stdout_path).await {
+        let _ = cleanup_owned_child(&mut child, &config.run_id).await;
+        let _ = registry.mark_failed(&config.run_id, &error.to_string());
+        // The user reads only this message, so it carries OMP's own reason: a
+        // bare "OMP exited" hid 18.7's empty-resume refusal on 2026-10-07.
         let reason = stderr_tail(&stderr_path)
             .as_deref()
             .and_then(provider_error_line)
             .map(|line| format!(": {line}"))
             .unwrap_or_default();
-        return Err(error).context(format!("waiting for OMP to become ready{reason}"));
+        return launch_failed(&sink, anyhow::anyhow!("{error}{reason}")).await;
     }
     let identity_start = std::fs::metadata(&stdout_path)
         .map(|metadata| metadata.len())
@@ -499,9 +644,8 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
     .await
     {
         let _ = cleanup_owned_child(&mut child, &config.run_id).await;
-        let _ =
-            crate::turn_claims::default_registry()?.mark_failed(&config.run_id, &error.to_string());
-        return Err(error).context("requesting OMP Console identity");
+        let _ = registry.mark_failed(&config.run_id, &error.to_string());
+        return launch_failed(&sink, error.context("requesting OMP Console identity")).await;
     }
     let state = match wait_for_rpc_response(
         &mut child,
@@ -515,9 +659,8 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         Ok(state) => state,
         Err(error) => {
             let _ = cleanup_owned_child(&mut child, &config.run_id).await;
-            let _ = crate::turn_claims::default_registry()?
-                .mark_failed(&config.run_id, &error.to_string());
-            return Err(error).context("waiting for OMP Console identity");
+            let _ = registry.mark_failed(&config.run_id, &error.to_string());
+            return launch_failed(&sink, error.context("waiting for OMP Console identity")).await;
         }
     };
     let provider_thread_id = state
@@ -527,9 +670,8 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
     let Some(provider_thread_id) = provider_thread_id else {
         let error = anyhow::anyhow!("OMP get_state reported no sessionId");
         let _ = cleanup_owned_child(&mut child, &config.run_id).await;
-        let _ =
-            crate::turn_claims::default_registry()?.mark_failed(&config.run_id, &error.to_string());
-        return Err(error);
+        let _ = registry.mark_failed(&config.run_id, &error.to_string());
+        return launch_failed(&sink, error).await;
     };
     if expected_provider_thread_id
         .as_deref()
@@ -539,9 +681,8 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
             "OMP RPC session id {provider_thread_id} does not match the exact resume identity"
         );
         let _ = cleanup_owned_child(&mut child, &config.run_id).await;
-        let _ =
-            crate::turn_claims::default_registry()?.mark_failed(&config.run_id, &error.to_string());
-        return Err(error);
+        let _ = registry.mark_failed(&config.run_id, &error.to_string());
+        return launch_failed(&sink, error).await;
     }
     let exact_session_file = match (|| -> Result<PathBuf> {
         let reported = state
@@ -568,7 +709,11 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         Err(error) => {
             let _ = cleanup_owned_child(&mut child, &config.run_id).await;
             let _ = registry.mark_failed(&config.run_id, &error.to_string());
-            return Err(error).context("reserving the reported OMP native source");
+            return launch_failed(
+                &sink,
+                error.context("reserving the reported OMP native source"),
+            )
+            .await;
         }
     };
     if expected_provider_thread_id.is_none() {
@@ -582,7 +727,8 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         ) {
             let _ = cleanup_owned_child(&mut child, &config.run_id).await;
             let _ = registry.mark_failed(&config.run_id, &error.to_string());
-            return Err(error).context("claiming the fresh OMP native source");
+            return launch_failed(&sink, error.context("claiming the fresh OMP native source"))
+                .await;
         }
         source_anchor_id = last_assistant_record_id(&exact_session_file);
     }
@@ -603,19 +749,32 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         let _ = cleanup_owned_child(&mut child, &config.run_id).await;
         let _ = crate::managed_source_claim::release(&config.session_id);
         let _ = registry.mark_failed(&config.run_id, &error.to_string());
-        return Err(error).context("recording OMP Console pending source identity");
+        return launch_failed(
+            &sink,
+            error.context("recording OMP Console pending source identity"),
+        )
+        .await;
     }
     if let Err(error) = sink.ensure_transcript_binding().await {
         let _ = cleanup_owned_child(&mut child, &config.run_id).await;
         let _ = crate::managed_source_claim::release(&config.session_id);
         let _ = registry.mark_failed(&config.run_id, &error.to_string());
-        return Err(error).context("validating the OMP native source before prompt delivery");
+        return launch_failed(
+            &sink,
+            error.context("validating the OMP native source before prompt delivery"),
+        )
+        .await;
     }
-    let session_file = session_file.context("OMP Console has no bound native source")?;
+    let Some(session_file) = session_file else {
+        let _ = cleanup_owned_child(&mut child, &config.run_id).await;
+        let error = anyhow::anyhow!("OMP Console has no bound native source");
+        let _ = registry.mark_failed(&config.run_id, &error.to_string());
+        return launch_failed(&sink, error).await;
+    };
     if let Err(error) = registry.record_invocation_turn(&config.run_id, "user", false) {
         let _ = cleanup_owned_child(&mut child, &config.run_id).await;
         let _ = registry.mark_failed(&config.run_id, &error.to_string());
-        return Err(error).context("recording OMP Console turn origin");
+        return launch_failed(&sink, error.context("recording OMP Console turn origin")).await;
     }
     let input = Arc::new(crate::console_rpc::ConsoleRpcInput::new(rpc_stdin.clone()));
     let binding = turn_binding(&config, TurnOrigin::User);
@@ -640,10 +799,10 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
     if let Err(error) = crate::console_lifecycle::register(invocation.clone()) {
         let _ = cleanup_owned_child(&mut child, &config.run_id).await;
         let _ = registry.mark_failed(&config.run_id, &error.to_string());
-        return Err(error);
+        return launch_failed(&sink, error).await;
     }
     sink.provider_thread_id = Some(provider_thread_id.clone());
-    sink.post_phase("thinking", None, 0).await;
+    // Not "thinking" yet: the monitor says so when OMP acknowledges the prompt.
     if let Err(error) = invocation
         .write_input(&config.prompt, &config.image_paths)
         .await
@@ -739,36 +898,17 @@ fn provider_error_line(tail: &str) -> Option<String> {
         .map(|line| line.chars().take(500).collect())
 }
 
-/// Wait for OMP's `ready` frame (see `console_rpc::stdout_has_ready`), failing
-/// early when the process exits first so the stderr tail names the cause.
-async fn wait_for_rpc_ready(
-    child: &mut Child,
-    stdout_path: &Path,
-    stderr_path: &Path,
-    ready_deadline: Duration,
-) -> Result<()> {
-    let deadline = Instant::now() + ready_deadline;
+/// Wait for OMP's `ready` frame (see `console_rpc::stdout_has_ready`). Only
+/// two things end the wait: the frame, or the process exiting (on its own, or
+/// because the user pressed Stop). There is no deadline: a start slowed by a
+/// stalled host is still a start, and the turn shows as running meanwhile.
+async fn wait_for_rpc_ready(child: &mut Child, stdout_path: &Path) -> Result<()> {
     loop {
         if crate::console_rpc::stdout_has_ready(stdout_path) {
             return Ok(());
         }
         if let Some(status) = child.try_wait()? {
-            let cause = stderr_tail(stderr_path).map(|tail| format!("; omp stderr: {tail}"));
-            anyhow::bail!(
-                "OMP exited ({status}) before reporting ready{}",
-                cause.unwrap_or_default()
-            );
-        }
-        if Instant::now() >= deadline {
-            return Err(crate::console_rpc::LaunchTimeout {
-                provider: "OMP",
-                waited: ready_deadline,
-                phase: std::fs::read_to_string(stderr_path)
-                    .ok()
-                    .as_deref()
-                    .and_then(crate::console_rpc::startup_phase),
-            }
-            .into());
+            anyhow::bail!("OMP exited ({status}) before it was ready");
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
@@ -804,6 +944,8 @@ fn should_replace_async_placeholder(
         && !(state == InvocationState::Parked && updates.iter().all(|(_, pending)| !pending))
 }
 
+/// Wait for OMP's reply to RPC command `id`, or for the process to exit. OMP
+/// answers a command as soon as it reads it, so no deadline is needed.
 async fn wait_for_rpc_response(
     child: &mut Child,
     stdout_path: &Path,
@@ -811,7 +953,6 @@ async fn wait_for_rpc_response(
     start: u64,
     id: &str,
 ) -> Result<Value> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
     loop {
         if let Some(response) = crate::console_rpc::find_response(stdout_path, start, id) {
             anyhow::ensure!(
@@ -831,9 +972,6 @@ async fn wait_for_rpc_response(
                     .map(|tail| format!("; omp stderr: {tail}"))
                     .unwrap_or_default()
             );
-        }
-        if tokio::time::Instant::now() >= deadline {
-            anyhow::bail!("OMP did not answer RPC command {id} within 8s");
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
@@ -1815,7 +1953,10 @@ async fn monitor_omp_print(
     let mut pending_bytes = Vec::new();
     let mut seq = 0_u64;
     let mut observed_run = invocation.latest_turn().run_id;
-    let mut prompt_written_at = Instant::now();
+    // "thinking" is posted on a signal from OMP (it acknowledged the prompt,
+    // or started a run), never on the engine's own write: a prompt OMP never
+    // takes must not read as Thinking (2026-10-01: 1h47m of it).
+    let mut thinking_posted = false;
     let mut last_trigger = json!({"kind": "unknown", "task_ids": [], "summary": ""});
     let mut deferred_updates = Vec::<(PendingItem, bool)>::new();
     let mut closing_idle = None;
@@ -1866,10 +2007,10 @@ async fn monitor_omp_print(
             sink.binding_emitted = true;
             observed_run = current_binding.run_id.clone();
             projection.begin_turn();
+            thinking_posted = false;
             if current_binding.origin == TurnOrigin::Wake {
                 projection.prompt_acknowledged = true;
             }
-            prompt_written_at = Instant::now();
         }
 
         // Observe exit before reading stdout, so the read sees everything an
@@ -2028,8 +2169,8 @@ async fn monitor_omp_print(
                     sink = sink.for_binding(&current_binding);
                     sink.binding_emitted = true;
                     observed_run = current_binding.run_id.clone();
-                    prompt_written_at = Instant::now();
                     sink.post_phase("thinking", None, seq).await;
+                    thinking_posted = true;
                 }
             }
 
@@ -2172,18 +2313,12 @@ async fn monitor_omp_print(
         if invocation.state() == InvocationState::Closed {
             continue;
         }
-        if invocation.latest_turn().origin == TurnOrigin::User
-            && crate::console_rpc::prompt_ack_overdue(
-                projection.prompt_acknowledged,
-                projection.rpc_rejected,
-                prompt_written_at.elapsed(),
-            )
-        {
-            let reason = crate::console_rpc::prompt_ack_overdue_reason(prompt_written_at.elapsed());
-            fail_omp_invocation(child, stderr_path, &invocation, &sink, reason, None).await;
-            return;
+        // A written prompt ends in OMP's acknowledgement, its rejection, or
+        // its exit (below); none of them needs a clock.
+        if !thinking_posted && projection.prompt_acknowledged {
+            sink.post_phase("thinking", None, seq).await;
+            thinking_posted = true;
         }
-
         refresh_owned_processes(&sink.run_id);
         match exit_status {
             Ok(Some(status)) => {
@@ -4296,6 +4431,12 @@ mod tests {
     use super::*;
     use tokio::process::Command;
 
+    /// Start a turn and wait until OMP has its prompt (or delivery failed),
+    /// the moment the old synchronous start returned.
+    async fn start_delivered(config: OmpPrintRunConfig) -> Result<OmpPrintRunSummary> {
+        delivered(start_omp_print_turn(config).await?).await
+    }
+
     fn golden_omp_sink(home: &crate::console_sink_golden::GoldenHome) -> OmpPrintSink {
         use crate::console_sink_golden::*;
         OmpPrintSink {
@@ -4501,7 +4642,7 @@ mod tests {
                 Some((native_id, path)) => (Some(native_id), Some(path)),
                 None => (None, None),
             };
-            let summary = start_omp_print_turn(OmpPrintRunConfig {
+            let summary = start_delivered(OmpPrintRunConfig {
                 session_id: session_id.to_string(),
                 thread_id: thread_id.to_string(),
                 turn_id: Some(turn_id),
@@ -4665,58 +4806,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_start_that_outlives_its_deadline_is_a_typed_launch_timeout() {
+    async fn the_ready_wait_has_no_deadline_and_ends_on_ready() {
         let temp = tempfile::tempdir().unwrap();
         let stdout_path = temp.path().join("stdout.log");
-        let stderr_path = temp.path().join("stderr.log");
         std::fs::write(&stdout_path, "").unwrap();
-        std::fs::write(&stderr_path, STALLED_START_STDERR).unwrap();
-        let mut child = tokio::process::Command::new("sleep")
-            .arg("30")
+        // Ready arrives late, as it did behind cube's stalled disk.
+        let started = Instant::now();
+        let mut child = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(r#"sleep 0.4; printf '{"type":"ready"}\n' > "$0"; sleep 30"#)
+            .arg(&stdout_path)
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        let error = wait_for_rpc_ready(
-            &mut child,
-            &stdout_path,
-            &stderr_path,
-            Duration::from_millis(200),
-        )
-        .await
-        .unwrap_err();
-        let timeout = error
-            .downcast_ref::<crate::console_rpc::LaunchTimeout>()
-            .expect("a deadline miss is a LaunchTimeout");
-        assert_eq!(
-            timeout.phase.as_deref(),
-            Some("capability:extension-modules:native")
-        );
-        assert_eq!(
-            error.to_string(),
-            "OMP was still starting after 0s (startup step: capability:extension-modules:native), \
-             so the message was not sent. The machine may be overloaded; send it again."
+        wait_for_rpc_ready(&mut child, &stdout_path).await.unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(400));
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "ready, not exit, ended the wait"
         );
         let _ = child.kill().await;
     }
 
     #[tokio::test]
-    async fn a_start_that_exits_first_is_not_a_launch_timeout() {
+    async fn the_ready_wait_ends_when_the_process_exits() {
         let temp = tempfile::tempdir().unwrap();
         let stdout_path = temp.path().join("stdout.log");
-        let stderr_path = temp.path().join("stderr.log");
         std::fs::write(&stdout_path, "").unwrap();
-        std::fs::write(&stderr_path, "error: Cannot resume session\n").unwrap();
-        let mut child = tokio::process::Command::new("true").spawn().unwrap();
-        let error = wait_for_rpc_ready(
-            &mut child,
-            &stdout_path,
-            &stderr_path,
-            Duration::from_secs(10),
-        )
-        .await
-        .unwrap_err();
-        assert!(!error.is::<crate::console_rpc::LaunchTimeout>());
-        assert!(error.to_string().contains("Cannot resume session"));
+        let mut child = tokio::process::Command::new("false").spawn().unwrap();
+        let error = wait_for_rpc_ready(&mut child, &stdout_path)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("OMP exited (exit status: 1) before it was ready"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -5166,6 +5292,15 @@ if "--help" in args:
     sys.exit(0)
 if "--version" in args:
     print("18.7.0")
+    sys.exit(0)
+# Pre-ready behaviours, chosen by model name: exit naming a reason, or start
+# and never become ready (a stalled host, a wedged provider).
+model = args[args.index("--model") + 1] if "--model" in args else ""
+if model == "fail-before-ready":
+    print("error: model fail-before-ready is not configured", file=sys.stderr)
+    sys.exit(3)
+if model == "hang-before-ready":
+    time.sleep(3600)
     sys.exit(0)
 
 if "--resume" in args:
@@ -5715,7 +5850,7 @@ for line in sys.stdin:
             .unwrap()
             .claim(&run_id, &session_id, &thread_id, None, None, "omp")
             .unwrap();
-        let started = start_omp_print_turn(lifecycle_config(
+        let started = start_delivered(lifecycle_config(
             temp,
             &fake_omp,
             &session_id,
@@ -5891,7 +6026,7 @@ for line in sys.stdin:
         claims
             .claim(&first_run_id, &session_id, &thread_id, None, None, "omp")
             .unwrap();
-        let first = start_omp_print_turn(lifecycle_config(
+        let first = start_delivered(lifecycle_config(
             temp.path(),
             &fake_omp,
             &session_id,
@@ -5943,7 +6078,7 @@ for line in sys.stdin:
                 claims
                     .claim(&second_run_id, &session_id, &thread_id, None, None, "omp")
                     .unwrap();
-                let second = start_omp_print_turn(lifecycle_config(
+                let second = start_delivered(lifecycle_config(
                     temp.path(),
                     &fake_omp,
                     &session_id,
@@ -6020,7 +6155,7 @@ for line in sys.stdin:
                 claims
                     .claim(&resumed_run_id, &session_id, &thread_id, None, None, "omp")
                     .unwrap();
-                let resumed = start_omp_print_turn(lifecycle_config(
+                let resumed = start_delivered(lifecycle_config(
                     temp.path(),
                     &fake_omp,
                     &session_id,
@@ -6083,7 +6218,7 @@ for line in sys.stdin:
                 claims
                     .claim(&wake_run_id, &session_id, &thread_id, None, None, "omp")
                     .unwrap();
-                let wake_turn = start_omp_print_turn(lifecycle_config(
+                let wake_turn = start_delivered(lifecycle_config(
                     temp.path(),
                     &fake_omp,
                     &session_id,
@@ -6111,7 +6246,7 @@ for line in sys.stdin:
                     claims
                         .claim(&cleanup_run_id, &session_id, &thread_id, None, None, "omp")
                         .unwrap();
-                    let cleanup = start_omp_print_turn(lifecycle_config(
+                    let cleanup = start_delivered(lifecycle_config(
                         temp.path(),
                         &fake_omp,
                         &session_id,
@@ -6144,7 +6279,7 @@ for line in sys.stdin:
                     claims
                         .claim(&resumed_run_id, &session_id, &thread_id, None, None, "omp")
                         .unwrap();
-                    let resumed = start_omp_print_turn(lifecycle_config(
+                    let resumed = start_delivered(lifecycle_config(
                         temp.path(),
                         &fake_omp,
                         &session_id,
@@ -6200,6 +6335,101 @@ for line in sys.stdin:
             }
             _ => unreachable!(),
         }
+        restore_test_longhouse_home(previous_home);
+    }
+
+    /// Claim a fresh turn whose fake OMP runs as `model`, and start it.
+    async fn start_fake_model_turn(
+        temp: &Path,
+        model: &str,
+    ) -> (OmpPrintRunSummary, String, String, String, String) {
+        let fake_omp = temp.join("omp");
+        write_fake_omp(&fake_omp);
+        let new_id = || Uuid::new_v4().to_string();
+        let (session_id, thread_id, run_id, turn_id) = (new_id(), new_id(), new_id(), new_id());
+        crate::turn_claims::default_registry()
+            .unwrap()
+            .claim(
+                &run_id,
+                &session_id,
+                &thread_id,
+                Some(&turn_id),
+                None,
+                "omp",
+            )
+            .unwrap();
+        let mut config = lifecycle_config(
+            temp,
+            &fake_omp,
+            &session_id,
+            &thread_id,
+            &run_id,
+            "hello",
+            None,
+            None,
+            "user",
+            None,
+            None,
+        );
+        config.turn_id = Some(turn_id.clone());
+        config.model = Some(model.to_string());
+        let acknowledged = start_omp_print_turn(config)
+            .await
+            .expect("an OMP turn is acknowledged once its process is spawned");
+        (acknowledged, session_id, thread_id, run_id, turn_id)
+    }
+
+    /// OMP refusing to start is a launch failure, never a timeout. The turn
+    /// was acknowledged at spawn, so the failure reaches hosted as the run's
+    /// terminal event, `provider_launch_failed`, in OMP's own words.
+    #[tokio::test]
+    async fn a_provider_that_exits_before_ready_ends_the_run_as_a_launch_failure() {
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let previous_home = set_test_longhouse_home(temp.path().join("longhouse"));
+        let (acknowledged, session_id, _, run_id, _) =
+            start_fake_model_turn(temp.path(), "fail-before-ready").await;
+        assert!(acknowledged.pid.is_some());
+        let error = delivered(acknowledged).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("model fail-before-ready is not configured"),
+            "{error}"
+        );
+        let terminal = wait_for_runtime_event(&session_id, "terminal_signal").await;
+        assert_eq!(terminal["payload"]["terminal_state"], "run_failed");
+        assert_eq!(
+            terminal["payload"]["terminal_reason"],
+            "provider_launch_failed"
+        );
+        let claim = crate::turn_claims::default_registry()
+            .unwrap()
+            .read(&run_id)
+            .unwrap();
+        assert_eq!(claim.state, "terminal");
+        restore_test_longhouse_home(previous_home);
+    }
+
+    /// A start that never becomes ready is not killed by a clock. It stays a
+    /// running turn the user can see, and Stop ends it as cancelled.
+    #[tokio::test]
+    async fn stop_ends_a_start_that_never_becomes_ready_as_cancelled() {
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let previous_home = set_test_longhouse_home(temp.path().join("longhouse"));
+        let (acknowledged, session_id, thread_id, run_id, turn_id) =
+            start_fake_model_turn(temp.path(), "hang-before-ready").await;
+        let process_group_id = acknowledged.process_group_id.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(crate::process_group::group_is_alive(process_group_id));
+        interrupt_omp_print_turn(&run_id, &session_id, &thread_id, &turn_id)
+            .await
+            .unwrap();
+        delivered(acknowledged).await.unwrap_err();
+        let terminal = wait_for_runtime_event(&session_id, "terminal_signal").await;
+        assert_eq!(terminal["payload"]["terminal_state"], "run_cancelled");
+        wait_for_process_group_exit(process_group_id).await;
         restore_test_longhouse_home(previous_home);
     }
 
@@ -6286,7 +6516,7 @@ for line in sys.stdin:
             .claim(&run_id, &session_id, &thread_id, None, None, "omp")
             .unwrap();
         let began = Instant::now();
-        let started = start_omp_print_turn(lifecycle_config(
+        let started = start_delivered(lifecycle_config(
             temp.path(),
             &fake_omp,
             &session_id,
@@ -6331,7 +6561,7 @@ for line in sys.stdin:
         claims
             .claim(&run_id, &session_id, &thread_id, None, None, "omp")
             .unwrap();
-        let started = start_omp_print_turn(lifecycle_config(
+        let started = start_delivered(lifecycle_config(
             temp.path(),
             &fake_omp,
             &session_id,
@@ -6403,7 +6633,7 @@ for line in sys.stdin:
                 "omp",
             )
             .unwrap();
-        let mismatch = start_omp_print_turn(lifecycle_config(
+        let mismatch = start_delivered(lifecycle_config(
             temp.path(),
             &fake_omp,
             &mismatch_session,
@@ -6669,7 +6899,7 @@ for line in sys.stdin:
         registry
             .claim(&first_run, &session_id, &thread_id, None, None, "omp")
             .unwrap();
-        let first = start_omp_print_turn(OmpPrintRunConfig {
+        let first = start_delivered(OmpPrintRunConfig {
             session_id: session_id.clone(),
             thread_id: thread_id.clone(),
             turn_id: None,
@@ -6771,7 +7001,7 @@ for line in sys.stdin:
         registry
             .claim(&second_run, &session_id, &thread_id, None, None, "omp")
             .unwrap();
-        let second = start_omp_print_turn(OmpPrintRunConfig {
+        let second = start_delivered(OmpPrintRunConfig {
             session_id,
             thread_id,
             turn_id: None,
@@ -6932,15 +7162,23 @@ for line in sys.stdin:
         let run_id = Uuid::new_v4().to_string();
         let session_id = Uuid::new_v4().to_string();
         let thread_id = Uuid::new_v4().to_string();
+        let turn_id = Uuid::new_v4().to_string();
         crate::turn_claims::default_registry()
             .unwrap()
-            .claim(&run_id, &session_id, &thread_id, None, None, "omp")
+            .claim(
+                &run_id,
+                &session_id,
+                &thread_id,
+                Some(&turn_id),
+                None,
+                "omp",
+            )
             .unwrap();
         (
             OmpPrintRunConfig {
                 session_id,
                 thread_id,
-                turn_id: None,
+                turn_id: Some(turn_id),
                 run_id: run_id.clone(),
                 client_request_id: Some("omp-stall".into()),
                 cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -6993,7 +7231,7 @@ for line in sys.stdin:
         let (config, run_id) =
             stalling_fake_config(temp.path(), "wedge_if_early", "x".repeat(300_000));
 
-        let started = start_omp_print_turn(config).await.unwrap();
+        let started = start_delivered(config).await.unwrap();
         let claim = wait_for_terminal(&run_id).await;
         wait_for_process_group_exit(started.process_group_id.unwrap()).await;
 
@@ -7008,36 +7246,42 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
-    async fn a_prompt_omp_never_acknowledges_fails_the_turn_instead_of_thinking_forever() {
-        // The same incident, other half: the provider stayed alive and idle, no
-        // response to the prompt ever came, and the run read Thinking for 1h47m.
+    async fn a_prompt_omp_never_acknowledges_never_reads_as_thinking() {
+        // The 2026-10-01 incident, other half: the provider stayed alive and
+        // idle, never answered the prompt, and the run read Thinking for
+        // 1h47m. No clock decides OMP is wedged; instead "thinking" waits for
+        // OMP's acknowledgement, so the turn shows as running with nothing
+        // claimed, and Stop ends it.
         let _home_guard = crate::console_adapter::longhouse_home_test_guard();
         let temp = tempfile::tempdir().unwrap();
         let previous = set_test_longhouse_home(temp.path().join("longhouse"));
         let (config, run_id) =
             stalling_fake_config(temp.path(), "never_acknowledge", "hello".into());
+        let (session_id, thread_id) = (config.session_id.clone(), config.thread_id.clone());
+        let turn_id = config.turn_id.clone().unwrap();
 
-        let started = start_omp_print_turn(config).await.unwrap();
-        let claim = wait_for_terminal(&run_id).await;
-        wait_for_process_group_exit(started.process_group_id.unwrap()).await;
-
-        assert_eq!(
-            claim.result.as_ref().unwrap()["terminal_state"],
-            "run_failed"
+        let started = start_delivered(config).await.unwrap();
+        let process_group_id = started.process_group_id.unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let slot_path = crate::status_slot::slot_path(
+            &crate::status_slot::status_slot_dir(&crate::config::get_agent_dir().unwrap()),
+            &session_id,
         );
-        assert!(
-            claim
-                .error
-                .as_deref()
-                .unwrap_or_default()
-                .contains("did not acknowledge the prompt"),
-            "{claim:?}"
-        );
-        // The idle provider is not left running behind a failed turn.
+        let phase = std::fs::read(&slot_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|slot| slot.get("phase").cloned());
         assert_ne!(
-            unsafe { libc::killpg(started.process_group_id.unwrap(), 0) },
-            0
+            phase,
+            Some(json!("thinking")),
+            "an unacknowledged prompt read as thinking"
         );
+        assert!(crate::process_group::group_is_alive(process_group_id));
+
+        interrupt_omp_print_turn(&run_id, &session_id, &thread_id, &turn_id)
+            .await
+            .unwrap();
+        wait_for_process_group_exit(process_group_id).await;
         restore_test_longhouse_home(previous);
     }
 

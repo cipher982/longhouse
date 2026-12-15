@@ -461,7 +461,6 @@ fn is_failed_run_end_reason(reason: &str) -> bool {
             | "provider_crashed"
             | "provider_error"
             | "provider_launch_failed"
-            | "launch_timeout"
     )
 }
 
@@ -568,6 +567,21 @@ pub fn console_terminal_failure(
         } else {
             format!("{label} requires authentication; sign in to {label} on the selected machine.")
         };
+        return (Some(reason.to_string()), Some(message));
+    }
+    // The provider never took the prompt (it exited, or refused, before it
+    // was ready): the message was not delivered, and OMP's own words say why.
+    if reason == "provider_launch_failed" {
+        let message = detail
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| {
+                format!(
+                    "{} could not start on the selected machine.",
+                    provider_display_name(&provider_id)
+                )
+            });
         return (Some(reason.to_string()), Some(message));
     }
     let rendered = detail.unwrap_or("").trim();
@@ -3092,6 +3106,28 @@ pub fn delegation_freshness_window(raw_ms: Option<i64>) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_launch_failure_keeps_its_code_and_the_providers_words() {
+        let detail = "OMP exited (exit status: 3) before it was ready: error: model x is not configured";
+        assert_eq!(
+            console_terminal_failure(
+                Some("run_failed"),
+                Some("provider_launch_failed"),
+                Some(detail),
+                Some("omp"),
+            ),
+            (Some("provider_launch_failed".to_string()), Some(detail.to_string()))
+        );
+        let (code, message) = console_terminal_failure(
+            Some("run_failed"),
+            Some("provider_launch_failed"),
+            None,
+            Some("omp"),
+        );
+        assert_eq!(code.as_deref(), Some("provider_launch_failed"));
+        assert_eq!(message.as_deref(), Some("OMP could not start on the selected machine."));
+    }
 
     #[test]
     fn test_classify_provider_failure_order() {

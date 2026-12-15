@@ -59,10 +59,6 @@ use crate::AppState;
 
 pub const CONSOLE_TURN_START_COMMAND: &str = "session.turn.start";
 pub const CONSOLE_CONTROL_REPLY_TIMEOUT_SECS: u64 = 10;
-/// OMP answers a turn start only once it is ready and has named its session:
-/// up to the engine's 45 s ready deadline (`console_rpc::RPC_READY_DEADLINE`)
-/// plus its 8 s identity wait and the spawn before it.
-pub const CONSOLE_OMP_TURN_START_TIMEOUT_SECS: u64 = 75;
 pub const CONSOLE_FORK_STAGE_REPLY_TIMEOUT_SECS: u64 = 75;
 pub const CONSOLE_STARTING_TTL_SECS: i64 = 5 * 60;
 pub const CONSOLE_RECOVERY_INTERVAL_SECS: u64 = 30;
@@ -439,17 +435,16 @@ impl ConsoleTurnDispatcher {
 // Console Turn Dispatch Internals
 // ---------------------------------------------------------------------------
 
-pub fn console_turn_start_timeout(provider: &str, has_fork_stage: bool) -> Duration {
-    let base = match provider.trim().to_ascii_lowercase().as_str() {
-        "omp" => CONSOLE_OMP_TURN_START_TIMEOUT_SECS,
-        _ => CONSOLE_CONTROL_REPLY_TIMEOUT_SECS,
-    };
-    let secs = if has_fork_stage {
-        base.max(CONSOLE_FORK_STAGE_REPLY_TIMEOUT_SECS)
+/// How long a turn start waits for the Machine Agent's reply. Every adapter
+/// replies once its provider process is spawned and claimed (a provider's own
+/// start runs after the reply, ended by its signals or by Stop), so this
+/// bounds only the reply itself; a dropped connection fails it at once.
+pub fn console_turn_start_timeout(has_fork_stage: bool) -> Duration {
+    Duration::from_secs(if has_fork_stage {
+        CONSOLE_FORK_STAGE_REPLY_TIMEOUT_SECS
     } else {
-        base
-    };
-    Duration::from_secs(secs)
+        CONSOLE_CONTROL_REPLY_TIMEOUT_SECS
+    })
 }
 
 fn console_turn_is_expired(turn: &Value, now: DateTime<Utc>) -> bool {
@@ -741,93 +736,6 @@ fn classify_launch_failure(detail: &str) -> Option<&'static str> {
     }
 }
 
-fn console_terminal_failure(
-    terminal_state: &str,
-    terminal_reason: Option<&str>,
-    detail: Option<&str>,
-    provider: &str,
-) -> (Option<String>, Option<String>) {
-    if terminal_state == "run_completed" {
-        return (None, None);
-    }
-    if terminal_state != "run_failed" {
-        return (None, Some(terminal_state.to_string()));
-    }
-    let reason = terminal_reason.unwrap_or("").trim();
-    let provider_id = provider.trim().to_ascii_lowercase();
-    if matches!(
-        reason,
-        "provider_auth_required"
-            | "provider_auth_missing"
-            | "provider_auth_invalid"
-            | "provider_auth_helper_failed"
-    ) {
-        let msg = match (reason, provider_id.as_str()) {
-            ("provider_auth_missing", "omp") => {
-                "OMP has no OpenAI credential; run `omp /login` on the selected machine.".to_string()
-            }
-            ("provider_auth_invalid", "codex") => {
-                "Codex rejected its OpenAI credential; run `codex login` on the selected machine."
-                    .to_string()
-            }
-            ("provider_auth_helper_failed", _) => {
-                let mut m = "OMP's OpenAI credential helper failed on the selected machine; inspect its error there.".to_string();
-                let cleaned: String = detail
-                    .unwrap_or("")
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if !cleaned.is_empty() {
-                    let truncated: String = cleaned.chars().take(300).collect();
-                    m.push_str(&format!(" Helper reported: {truncated}"));
-                }
-                m
-            }
-            ("provider_auth_required", "opencode") => {
-                "OpenCode could not authenticate its configured model provider; run `opencode auth login` on the selected machine.".to_string()
-            }
-            _ => {
-                let label = match provider_id.as_str() {
-                    "claude" => "Claude",
-                    "codex" => "Codex",
-                    "omp" => "OMP",
-                    "opencode" => "OpenCode",
-                    "pi" => "Pi",
-                    "cursor" => "Cursor",
-                    "antigravity" => "Antigravity",
-                    _ => "Provider",
-                };
-                format!("{label} requires authentication; sign in to {label} on the selected machine.")
-            }
-        };
-        return (Some(reason.to_string()), Some(msg));
-    }
-    let rendered_detail = detail.unwrap_or("").trim();
-    let cls = match reason {
-        "machine_slept" => "machine_slept",
-        "provider_auth_invalid" => "auth",
-        "provider_quota_exceeded" => "quota",
-        "provider_rate_limited" => "rate_limit",
-        "provider_model_unavailable" => "model",
-        "provider_unavailable" => "server",
-        "provider_unreachable" => "network",
-        "provider_crashed" => "crash",
-        _ => classify_provider_failure_class(rendered_detail),
-    };
-    let code = if cls != "other" {
-        Some(failure_code_for_class(cls).to_string())
-    } else {
-        None
-    };
-    if !rendered_detail.is_empty() {
-        let tail_start = rendered_detail.len().saturating_sub(1000);
-        let tail = &rendered_detail[tail_start..];
-        (code, Some(format!("{terminal_state}: {tail}")))
-    } else {
-        (None, Some(terminal_state.to_string()))
-    }
-}
-
 async fn update_console_turn_state(
     state: &AppState,
     owner_id: i64,
@@ -922,7 +830,7 @@ async fn dispatch_claimed_turn_locked(
                 .get("fork_from_session_id")
                 .and_then(Value::as_str)
                 .is_some_and(|s| !s.is_empty());
-            let timeout = console_turn_start_timeout(&provider, has_fork);
+            let timeout = console_turn_start_timeout(has_fork);
             let mut drain_rx = state.admission.subscribe_drain();
             let cancel = state.lifecycle.cancel.clone();
 
@@ -1045,16 +953,19 @@ async fn dispatch_claimed_turn_locked(
                                 "run_failed" => "failed",
                                 _ => "cancelled",
                             });
-                            let (ec, em) = console_terminal_failure(
-                                ts,
-                                result_obj
-                                    .and_then(|r| r.get("terminal_reason"))
-                                    .and_then(Value::as_str),
-                                result_obj
-                                    .and_then(|r| r.get("stderr_tail"))
-                                    .and_then(Value::as_str),
-                                &provider,
-                            );
+                            // The same mapping catalogd applies to the live
+                            // terminal event, so a replayed claim reads alike.
+                            let (ec, em) =
+                                longhouse_catalog_core::runtime_events::console_terminal_failure(
+                                    Some(ts),
+                                    result_obj
+                                        .and_then(|r| r.get("terminal_reason"))
+                                        .and_then(Value::as_str),
+                                    result_obj
+                                        .and_then(|r| r.get("stderr_tail"))
+                                        .and_then(Value::as_str),
+                                    Some(provider.as_str()),
+                                );
                             error_code = ec;
                             error_msg = em;
                         } else {

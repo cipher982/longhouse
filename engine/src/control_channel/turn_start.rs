@@ -865,21 +865,10 @@ pub(super) async fn execute_turn_start(
             let message = err.to_string();
             let _ = registry.mark_failed(&run_id, &message);
             Err(CommandError {
-                code: launch_error_code(&err).to_string(),
+                code: "provider_launch_failed".to_string(),
                 message,
             })
         }
-    }
-}
-
-/// The control-channel code for a failed Console launch. A provider that was
-/// still starting when its deadline passed is `launch_timeout` (the machine
-/// was slow; send again), never the generic `provider_launch_failed`.
-fn launch_error_code(error: &anyhow::Error) -> &'static str {
-    if error.is::<crate::console_rpc::LaunchTimeout>() {
-        "launch_timeout"
-    } else {
-        "provider_launch_failed"
     }
 }
 
@@ -937,20 +926,6 @@ pub(super) async fn stage_console_attachments(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_launch_timeout_is_reported_as_launch_timeout() {
-        let timeout = anyhow::Error::from(crate::console_rpc::LaunchTimeout {
-            provider: "OMP",
-            waited: std::time::Duration::from_secs(45),
-            phase: None,
-        });
-        assert_eq!(launch_error_code(&timeout), "launch_timeout");
-        assert_eq!(
-            launch_error_code(&anyhow!("OMP exited before reporting ready")),
-            "provider_launch_failed"
-        );
-    }
 
     #[test]
     fn terminal_claim_replay_preserves_typed_auth_failure_fields() {
