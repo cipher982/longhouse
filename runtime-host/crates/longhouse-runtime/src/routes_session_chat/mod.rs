@@ -99,6 +99,9 @@ use uuid::Uuid;
 use crate::agent_auth::{verify_agents_caller, AgentAuthError, AgentPrincipal};
 use crate::http_util::{json_err, str_field};
 use crate::routes_auth::AuthenticatedCaller;
+use crate::routes_workspace::projection::{
+    connected_machines_map_for_facts, inject_console_control_facts,
+};
 use crate::AppState;
 
 use attachments::input_attachment_url;
@@ -739,7 +742,7 @@ pub(super) async fn load_owned_session(
         ));
     }
 
-    let legacy_facts = snapshot
+    let mut legacy_facts = snapshot
         .get("legacy_facts")
         .cloned()
         .unwrap_or_else(|| json!({}));
@@ -767,9 +770,12 @@ pub(super) async fn load_owned_session(
     let observed_at = str_field(&snapshot, "observed_at")
         .map(String::from)
         .unwrap_or_else(|| Utc::now().to_rfc3339());
+    let connected_by_id = connected_machines_map_for_facts(state, owner_id, &legacy_facts).await;
+    inject_console_control_facts(&mut legacy_facts, &connected_by_id);
     let row = json!({
         "facts": &legacy_facts,
         "heads_truncated": snapshot.get("heads_truncated").cloned().unwrap_or(json!(false)),
+        "heads": snapshot.get("heads").cloned().unwrap_or(json!([])),
     });
     let proj = project_catalog_session_facts(&row, commit_seq, &observed_at);
 
@@ -1177,8 +1183,8 @@ pub(super) async fn machine_supports_capability(
 pub(super) fn machine_control_capability_for_command(provider: &str, command_type: &str) -> Option<String> {
     let p = provider.trim().to_ascii_lowercase();
     let op = match command_type {
-        MANAGED_CONTROL_COMMAND_SEND_TEXT => "send_text",
-        MANAGED_CONTROL_COMMAND_STEER_TEXT => "steer_text",
+        MANAGED_CONTROL_COMMAND_SEND_TEXT => "send",
+        MANAGED_CONTROL_COMMAND_STEER_TEXT => "steer",
         MANAGED_CONTROL_COMMAND_INTERRUPT => "interrupt",
         MANAGED_CONTROL_COMMAND_TERMINATE => "terminate",
         MANAGED_CONTROL_COMMAND_ANSWER_PAUSE => "answer_pause",

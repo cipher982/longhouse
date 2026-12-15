@@ -4,13 +4,16 @@
 //! - `GET  /api/agents/search/coverage` (in-process `longhouse-searchd`)
 
 use axum::extract::{Path, Query, Request, State};
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::agent_auth::{verify_agents_caller, AgentAuthError};
+use crate::agent_auth::{
+    enforce_agents_lane, verify_agents_caller, verify_agents_caller_without_rate_limit,
+    AgentAuthError,
+};
 use crate::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -30,11 +33,135 @@ fn is_lifecycle_kind(kind: &str) -> bool {
     )
 }
 
+const MAX_RUNTIME_BATCH_DECODED_BYTES: usize = 16 * 1024 * 1024;
+
+async fn decode_runtime_batch_body(
+    content_encoding: &str,
+    raw_body: Vec<u8>,
+) -> Result<Vec<u8>, Response> {
+    decode_runtime_batch_body_with_limit(
+        content_encoding,
+        raw_body,
+        MAX_RUNTIME_BATCH_DECODED_BYTES,
+    )
+    .await
+}
+
+async fn decode_runtime_batch_body_with_limit(
+    content_encoding: &str,
+    raw_body: Vec<u8>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, Response> {
+    match content_encoding {
+        "identity" => {
+            if raw_body.len() > max_bytes {
+                return Err((
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    Json(json!({"detail": {"code": "runtime_batch_too_large", "message": "Runtime event batch exceeds 16 MiB limit"}})),
+                )
+                    .into_response());
+            }
+            Ok(raw_body)
+        }
+        "zstd" => match tokio::task::spawn_blocking(move || {
+            crate::transcript_render::decompress_zstd_bounded(&raw_body, max_bytes)
+        })
+        .await
+        {
+            Ok(Ok(bytes)) => Ok(bytes),
+            Ok(Err(crate::transcript_render::ObjectReadError::SizeExceeded(_))) => Err((
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({"detail": {"code": "runtime_batch_too_large", "message": "Runtime event batch exceeds 16 MiB limit"}})),
+            )
+                .into_response()),
+            Ok(Err(err)) => Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"detail": {"code": "invalid_runtime_batch", "message": format!("invalid zstd runtime batch: {err}")}})),
+            )
+                .into_response()),
+            Err(_) => Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"detail": {"code": "runtime_batch_decompression_failed", "message": "Runtime event batch decompression worker failed"}})),
+            )
+                .into_response()),
+        },
+        _ => Err((
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Json(json!({"detail": {"code": "unsupported_content_encoding", "message": "Runtime event batch accepts zstd or identity content encoding."}})),
+        )
+            .into_response()),
+    }
+}
+
+#[cfg(test)]
+mod runtime_batch_decode_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn decodes_identity_and_zstd_and_rejects_bad_zstd_and_unknown_encoding() {
+        let payload = br#"{"events":[]}"#;
+        assert_eq!(
+            decode_runtime_batch_body("identity", payload.to_vec())
+                .await
+                .unwrap(),
+            payload
+        );
+        let compressed = zstd::stream::encode_all(payload.as_slice(), 1).unwrap();
+        assert_eq!(
+            decode_runtime_batch_body("zstd", compressed).await.unwrap(),
+            payload
+        );
+        assert_eq!(
+            decode_runtime_batch_body("zstd", b"not-zstd".to_vec())
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            decode_runtime_batch_body("br", b"x".to_vec())
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+    }
+
+    #[tokio::test]
+    async fn oversized_identity_and_zstd_bodies_both_return_413() {
+        let payload = vec![b' '; 128];
+        assert_eq!(
+            decode_runtime_batch_body_with_limit("identity", payload.clone(), 64)
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        let compressed = zstd::stream::encode_all(payload.as_slice(), 1).unwrap();
+        assert_eq!(
+            decode_runtime_batch_body_with_limit("zstd", compressed, 64)
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+    }
+}
+
 pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Request) -> Response {
-    let principal = match verify_agents_caller(req.headers(), &state).await {
+    let principal = match verify_agents_caller_without_rate_limit(req.headers(), &state).await {
         Ok(p) => p,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
+    if let Err(retry_after) = enforce_agents_lane(&state, &principal, "runtime_events_admission").await
+    {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [("Retry-After", retry_after.to_string())],
+            Json(json!({"detail": "Rate limit exceeded for agents API token."})),
+        )
+            .into_response();
+    }
     if !state.admission.is_open() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -43,7 +170,14 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
         )
             .into_response();
     }
-    let body_bytes = match axum::body::to_bytes(req.into_body(), 16 * 1024 * 1024).await {
+    let content_encoding = req
+        .headers()
+        .get(header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "identity".to_string());
+    let raw_body = match axum::body::to_bytes(req.into_body(), 16 * 1024 * 1024).await {
         Ok(b) => b,
         Err(_) => {
             return (
@@ -52,6 +186,11 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
             )
                 .into_response();
         }
+    };
+    let body_bytes =
+        match decode_runtime_batch_body(content_encoding.as_str(), raw_body.to_vec()).await {
+        Ok(bytes) => bytes,
+        Err(resp) => return resp,
     };
     let mut payload: Value = match serde_json::from_slice(&body_bytes) {
         Ok(v) => v,
@@ -115,22 +254,19 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
             }
         }
     }
-    if let Some(ref th) = principal.token_hash {
-        let lifecycle = events_arr.iter().any(|ev| {
-            ev.get("kind")
-                .and_then(Value::as_str)
-                .is_some_and(is_lifecycle_kind)
-        });
-        let lane = if lifecycle { "lifecycle" } else { "ingest" };
-        let rate_key = format!("tok:{th}:{lane}");
-        if let Err(retry_after) = state.rate_limiter.check(&rate_key).await {
-            return (
-                StatusCode::TOO_MANY_REQUESTS,
-                [("Retry-After", retry_after.to_string())],
-                Json(json!({"detail": "Rate limit exceeded for agents API token."})),
-            )
-                .into_response();
-        }
+    let lifecycle = events_arr.iter().any(|ev| {
+        ev.get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(is_lifecycle_kind)
+    });
+    let lane = if lifecycle { "lifecycle" } else { "ingest" };
+    if let Err(retry_after) = enforce_agents_lane(&state, &principal, lane).await {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [("Retry-After", retry_after.to_string())],
+            Json(json!({"detail": "Rate limit exceeded for agents API token."})),
+        )
+            .into_response();
     }
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("owner_id".to_string(), json!(principal.owner_id));

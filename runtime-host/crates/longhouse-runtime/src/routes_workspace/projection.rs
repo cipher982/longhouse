@@ -138,18 +138,29 @@ pub(super) async fn resolve_live_session(
     })
 }
 
-pub(super) async fn connected_machines_map_for_facts(
+pub(crate) async fn connected_machines_map_for_facts(
     state: &AppState,
     owner_id: i64,
     facts: &Value,
 ) -> HashMap<String, ConnectedMachine> {
     let mut out = HashMap::new();
-    let candidate_device = facts
+    let shadow_import = facts
+        .pointer("/resume/shadow_import")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let catalog_device = facts
+        .pointer("/catalog/device_id")
+        .and_then(Value::as_str);
+    let primary_thread_device = facts
         .pointer("/primary_thread/device_id")
-        .and_then(Value::as_str)
-        .or_else(|| facts.pointer("/catalog/device_id").and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .and_then(Value::as_str);
+    let candidate_device = if shadow_import || !facts.get("primary_thread").is_some_and(Value::is_object) {
+        catalog_device.or(primary_thread_device)
+    } else {
+        primary_thread_device.or(catalog_device)
+    }
+    .map(str::trim)
+    .filter(|s| !s.is_empty());
     if let Some(dev) = candidate_device {
         if let Some(conn) = state.control_registry.get_machine(owner_id, dev).await {
             out.insert(conn.device_id.clone(), conn);
@@ -158,7 +169,7 @@ pub(super) async fn connected_machines_map_for_facts(
     out
 }
 
-pub(super) fn inject_console_control_facts(
+pub(crate) fn inject_console_control_facts(
     facts: &mut Value,
     connected_by_id: &HashMap<String, ConnectedMachine>,
 ) {

@@ -1279,6 +1279,13 @@
       ]
     },
     {
+      "path": "runtime-host/crates/longhouse-runtime/src/routes_session_chat/tests.rs",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "runtime-host/crates/longhouse-runtime/src/routes_streams.rs",
       "providers": [
         "antigravity",

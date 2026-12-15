@@ -679,6 +679,13 @@ pub async fn agents_sessions_wall_handler(
         .as_deref()
         .map(|r| r.trim().to_ascii_lowercase())
         .filter(|r| !r.is_empty());
+    let connected_by_id: HashMap<String, ConnectedMachine> = state
+        .control_registry
+        .list_for_owner(principal.owner_id)
+        .await
+        .into_iter()
+        .map(|conn| (conn.device_id.clone(), conn))
+        .collect();
 
     let mut sessions = Vec::new();
     for row in snapshot
@@ -701,7 +708,18 @@ pub async fn agents_sessions_wall_handler(
                 continue;
             }
         }
-        let proj = project_catalog_session_facts(row, commit_seq, &observed_at);
+        let mut live_facts = row
+            .get("facts")
+            .or_else(|| row.get("legacy_facts"))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        inject_console_control_facts(&mut live_facts, &connected_by_id);
+        let proj_row = json!({
+            "facts": &live_facts,
+            "heads_truncated": row.get("heads_truncated").cloned().unwrap_or(json!(false)),
+            "heads": row.get("heads").cloned().unwrap_or(json!([])),
+        });
+        let proj = project_catalog_session_facts(&proj_row, commit_seq, &observed_at);
         let ss = &proj.session_state;
         let presence_state = match ss.activity.state.as_str() {
             "thinking" => Some("thinking"),

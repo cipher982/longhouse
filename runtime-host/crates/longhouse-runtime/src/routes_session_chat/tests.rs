@@ -7,6 +7,25 @@ use uuid::Uuid;
 use super::managed_token::{MANAGED_SESSION_SCOPE_HOOK, MANAGED_SESSION_TOKEN_LIFETIME_SECS};
 use super::*;
 
+#[test]
+fn machine_control_capability_names_match_engine_manifest() {
+    assert_eq!(
+        machine_control_capability_for_command("codex", MANAGED_CONTROL_COMMAND_SEND_TEXT)
+            .as_deref(),
+        Some("codex.send")
+    );
+    assert_eq!(
+        machine_control_capability_for_command("codex", MANAGED_CONTROL_COMMAND_STEER_TEXT)
+            .as_deref(),
+        Some("codex.steer")
+    );
+    assert_eq!(
+        machine_control_capability_for_command("claude", MANAGED_CONTROL_COMMAND_INTERRUPT)
+            .as_deref(),
+        Some("claude.interrupt")
+    );
+}
+
 fn build_multipart_body(
     boundary: &str,
     fields: &[(&str, &str)],

@@ -9,7 +9,7 @@ mod detail;
 pub(crate) use detail::read_session_projection;
 mod import;
 mod machines;
-mod projection;
+pub(crate) mod projection;
 mod render_cache;
 mod timeline;
 

@@ -217,6 +217,37 @@ pub async fn verify_agents_caller(
     headers: &HeaderMap,
     state: &AppState,
 ) -> Result<AgentPrincipal, AgentAuthError> {
+    verify_agents_caller_inner(headers, state, true).await
+}
+
+/// Verify an agent caller without spending the generic API bucket. Routes that
+/// own a dedicated lane (runtime events, heartbeat) enforce that lane themselves.
+pub async fn verify_agents_caller_without_rate_limit(
+    headers: &HeaderMap,
+    state: &AppState,
+) -> Result<AgentPrincipal, AgentAuthError> {
+    verify_agents_caller_inner(headers, state, false).await
+}
+
+pub async fn enforce_agents_lane(
+    state: &AppState,
+    principal: &AgentPrincipal,
+    lane: &str,
+) -> Result<(), u64> {
+    let Some(ref token_hash) = principal.token_hash else {
+        return Ok(());
+    };
+    state
+        .rate_limiter
+        .check(&format!("tok:{token_hash}:{lane}"))
+        .await
+}
+
+async fn verify_agents_caller_inner(
+    headers: &HeaderMap,
+    state: &AppState,
+    check_rate: bool,
+) -> Result<AgentPrincipal, AgentAuthError> {
     require_single_tenant(
         state.auth_runtime.config.single_tenant,
         state.auth_runtime.config.testing,
@@ -231,13 +262,15 @@ pub async fn verify_agents_caller(
         }
         match resolve_device_token_raw(raw_token, state).await {
             Ok(principal) => {
-                if let Some(ref token_hash) = principal.token_hash {
-                    let rate_key = format!("tok:{token_hash}:api");
-                    if let Err(retry_after) = state.rate_limiter.check(&rate_key).await {
-                        return Err(AgentAuthError::Http(
-                            StatusCode::TOO_MANY_REQUESTS,
-                            json!({"detail": format!("Rate limit exceeded for agents API token (retry after {retry_after}s).")}),
-                        ));
+                if check_rate {
+                    if let Some(ref token_hash) = principal.token_hash {
+                        let rate_key = format!("tok:{token_hash}:api");
+                        if let Err(retry_after) = state.rate_limiter.check(&rate_key).await {
+                            return Err(AgentAuthError::Http(
+                                StatusCode::TOO_MANY_REQUESTS,
+                                json!({"detail": format!("Rate limit exceeded for agents API token (retry after {retry_after}s).")}),
+                            ));
+                        }
                     }
                 }
                 return Ok(principal);

@@ -64,6 +64,9 @@ use crate::control_channel::{ConnectedMachine, SseStreamGuard};
 use crate::env_config::env_nonempty;
 use crate::http_util::{bool_field, json_err, str_field};
 use crate::routes_auth::authenticate_user;
+use crate::routes_workspace::projection::{
+    connected_machines_map_for_facts, inject_console_control_facts,
+};
 use crate::transcript_render::strip_noise;
 use crate::AppState;
 
@@ -928,6 +931,16 @@ async fn lookup_owned_session(
 
     if !found {
         return Ok(None);
+    }
+
+    // Console control facts (machine online, adapter support, turn actions) are
+    // derived from the live control registry, not persisted by catalogd. Apply
+    // them before snapshotting so streamed state deltas match the initial
+    // workspace GET instead of regressing a connected session to disconnected.
+    if let Some(facts) = snap.get_mut("legacy_facts") {
+        let connected_by_id =
+            connected_machines_map_for_facts(state, owner_id, facts).await;
+        inject_console_control_facts(facts, &connected_by_id);
     }
 
     let commit_seq = snap
@@ -1863,9 +1876,19 @@ async fn fetch_timeline_snapshot(
         .and_then(Value::as_bool)
         .unwrap_or(!rows.is_empty());
 
+    let connected_by_id: HashMap<String, ConnectedMachine> = state
+        .control_registry
+        .list_for_owner(owner_id)
+        .await
+        .into_iter()
+        .map(|conn| (conn.device_id.clone(), conn))
+        .collect();
     let mut cards = Vec::with_capacity(rows.len());
-    for row in &rows {
-        if let Some(projected) = project_timeline_card(row, commit_seq, &observed_at) {
+    for mut row in rows {
+        if let Some(facts) = row.get_mut("facts") {
+            inject_console_control_facts(facts, &connected_by_id);
+        }
+        if let Some(projected) = project_timeline_card(&row, commit_seq, &observed_at) {
             cards.push(projected);
         }
     }
@@ -1878,10 +1901,7 @@ async fn fetch_timeline_snapshot(
 }
 
 fn timeline_event_relevant(ev: &CatalogChangeEvent, owner_id: i64) -> bool {
-    if ev.owner_id.is_some_and(|id| id != owner_id) {
-        return false;
-    }
-    !matches!(ev.kind, CatalogEventKind::MachineUpdated)
+    !ev.owner_id.is_some_and(|id| id != owner_id)
 }
 
 pub async fn timeline_sessions_stream_handler(
@@ -1932,6 +1952,7 @@ pub async fn timeline_sessions_stream_handler(
         .map(String::from);
 
     let wake = CatalogWakeSource::from_state(&state);
+    let connect_rx = state.control_registry.subscribe_connect_events();
     let stream = build_timeline_sessions_sse_stream(
         state,
         owner_id,
@@ -1941,6 +1962,7 @@ pub async fn timeline_sessions_stream_handler(
         offset,
         last_event_id,
         wake,
+        connect_rx,
         sse_guard,
     );
 
@@ -1967,6 +1989,7 @@ fn build_timeline_sessions_sse_stream(
     offset: i64,
     last_event_id: Option<String>,
     mut wake: CatalogWakeSource,
+    mut connect_rx: broadcast::Receiver<(i64, String, bool)>,
     sse_guard: SseStreamGuard,
 ) -> impl Stream<Item = Result<Event, Infallible>> {
     let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(SSE_CHANNEL_CAPACITY);
@@ -2079,6 +2102,25 @@ fn build_timeline_sessions_sse_stream(
                         break;
                     }
                     continue;
+                }
+                conn_ev = connect_rx.recv() => {
+                    match conn_ev {
+                        Ok((ev_owner, _, _)) => {
+                            let mut owner_changed = ev_owner == owner_id;
+                            while let Ok((o, _, _)) = connect_rx.try_recv() {
+                                if o == owner_id {
+                                    owner_changed = true;
+                                }
+                            }
+                            if owner_changed {
+                                should_refresh = true;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            should_refresh = true;
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
                 }
                 sig = wake.next() => {
                     match sig {
@@ -2668,9 +2710,6 @@ fn workspace_event_matches(ev: &CatalogChangeEvent, owner_id: i64, session_id: &
     if ev.owner_id.is_some_and(|id| id != owner_id) {
         return false;
     }
-    if matches!(ev.kind, CatalogEventKind::MachineUpdated) {
-        return false;
-    }
     match ev.session_id.as_deref() {
         Some(ev_sid) => ev_sid == session_id,
         None => matches!(
@@ -2678,6 +2717,7 @@ fn workspace_event_matches(ev: &CatalogChangeEvent, owner_id: i64, session_id: &
             CatalogEventKind::GenericMutation
                 | CatalogEventKind::RuntimeStateUpdated
                 | CatalogEventKind::SessionUpdated
+                | CatalogEventKind::MachineUpdated
         ),
     }
 }
@@ -2716,6 +2756,7 @@ pub async fn timeline_session_workspace_stream_handler(
     // Subscribe BEFORE taking the authoritative ownership + initial snapshot read so
     // no commit between check and stream attach can ever be missed.
     let wake = CatalogWakeSource::from_state(&state);
+    let connect_rx = state.control_registry.subscribe_connect_events();
 
     let initial_snap = match lookup_owned_session(&state, &canonical_sid, owner_id).await {
         Ok(Some(snap)) => snap,
@@ -2751,6 +2792,7 @@ pub async fn timeline_session_workspace_stream_handler(
         query,
         last_event_id,
         wake,
+        connect_rx,
         sse_guard,
     );
 
@@ -2770,6 +2812,7 @@ fn build_workspace_sse_stream(
     query: WorkspaceStreamQuery,
     last_event_id: Option<i64>,
     mut wake: CatalogWakeSource,
+    mut connect_rx: broadcast::Receiver<(i64, String, bool)>,
     sse_guard: SseStreamGuard,
 ) -> impl Stream<Item = Result<Event, Infallible>> {
     let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(SSE_CHANNEL_CAPACITY);
@@ -2901,6 +2944,25 @@ fn build_workspace_sse_stream(
                         break;
                     }
                     continue;
+                }
+                conn_ev = connect_rx.recv() => {
+                    match conn_ev {
+                        Ok((ev_owner, _, _)) => {
+                            let mut owner_changed = ev_owner == owner_id;
+                            while let Ok((o, _, _)) = connect_rx.try_recv() {
+                                if o == owner_id {
+                                    owner_changed = true;
+                                }
+                            }
+                            if owner_changed {
+                                matched_kind = Some("session");
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            matched_kind = Some("session");
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
                 }
                 sig = wake.next() => {
                     match sig {
@@ -4702,6 +4764,7 @@ mod tests {
             0,
             None,
             wake,
+            state.control_registry.subscribe_connect_events(),
             sse_guard,
         ));
 
@@ -5306,6 +5369,7 @@ mod tests {
             query,
             None,
             wake,
+            state.control_registry.subscribe_connect_events(),
             guard,
         ));
 
@@ -5685,6 +5749,7 @@ mod tests {
             query,
             None,
             wake,
+            state.control_registry.subscribe_connect_events(),
             guard,
         ));
 

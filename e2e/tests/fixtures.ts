@@ -160,42 +160,50 @@ export const test = base.extend<TestFixtures>({
     // Monkey-patch *browser.newContext* so ad-hoc contexts created **inside**
     // a spec inherit the worker header automatically.
     // -------------------------------------------------------------------
+    const installWorkerPageRuntime = async (target: BrowserContext): Promise<void> => {
+      await installWorkerHeaderRouting(target, workerId);
+      await target.addInitScript((wid: string) => {
+        (window as any).__TEST_WORKER_ID__ = wid;
+      }, workerId);
+      await target.addInitScript((wid: string) => {
+        const OriginalWebSocket = window.WebSocket;
+        // @ts-ignore – internal helper wrapper
+        // Wrap constructor in a type-asserted function expression so TS parser
+        // accepts the cast.
+        window.WebSocket = (function (url: string, protocols?: string | string[]) {
+          try {
+            const hasQuery = url.includes('?');
+            const sep = hasQuery ? '&' : '?';
+            url = `${url}${sep}worker=${wid}`;
+          } catch {
+            /* ignore – defensive */
+          }
+          // @ts-ignore – invoke original ctor
+          return new OriginalWebSocket(url, protocols as any);
+        }) as any;
+
+        // Copy static properties (CONNECTING, OPEN, …)
+        for (const key of Object.keys(OriginalWebSocket)) {
+          // @ts-ignore – dynamic assignment
+          (window.WebSocket as any)[key] = (OriginalWebSocket as any)[key];
+        }
+        (window.WebSocket as any).prototype = OriginalWebSocket.prototype;
+      }, workerId);
+    };
+
+    await installWorkerPageRuntime(context);
+
+    // -------------------------------------------------------------------
+    // Monkey-patch *browser.newContext* so ad-hoc contexts created **inside**
+    // a spec inherit the worker header and page runtime automatically.
+    // -------------------------------------------------------------------
     const originalNewContext = browser.newContext.bind(browser);
     // Type-cast via immediate IIFE to keep TypeScript happy.
     browser.newContext = (async (options: any = {}) => {
       const childContext = await originalNewContext(options);
-      await installWorkerHeaderRouting(childContext, workerId);
+      await installWorkerPageRuntime(childContext);
       return childContext;
     }) as any;
-
-    // ---------------------------------------------------------------------
-    // runtime patch – prepend `worker=<id>` to every WebSocket URL so the
-    // backend can correlate the upgrade request to the correct database.
-    // ---------------------------------------------------------------------
-    await context.addInitScript((wid: string) => {
-      const OriginalWebSocket = window.WebSocket;
-      // @ts-ignore – internal helper wrapper
-      // Wrap constructor in a type-asserted function expression so TS parser
-      // accepts the cast.
-      window.WebSocket = (function (url: string, protocols?: string | string[]) {
-        try {
-          const hasQuery = url.includes('?');
-          const sep = hasQuery ? '&' : '?';
-          url = `${url}${sep}worker=${wid}`;
-        } catch {
-          /* ignore – defensive */
-        }
-        // @ts-ignore – invoke original ctor
-        return new OriginalWebSocket(url, protocols as any);
-      }) as any;
-
-      // Copy static properties (CONNECTING, OPEN, …)
-      for (const key of Object.keys(OriginalWebSocket)) {
-        // @ts-ignore – dynamic assignment
-        (window.WebSocket as any)[key] = (OriginalWebSocket as any)[key];
-      }
-      (window.WebSocket as any).prototype = OriginalWebSocket.prototype;
-    }, workerId);
 
     await use(context);
 

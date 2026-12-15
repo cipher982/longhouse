@@ -14,7 +14,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::agent_auth::{verify_agents_caller, AgentAuthError, AgentPrincipal};
+use crate::agent_auth::{
+    verify_agents_caller, verify_agents_caller_without_rate_limit, AgentAuthError, AgentPrincipal,
+};
 use crate::env_config::{env_is_truthy_or, env_nonempty};
 use crate::AppState;
 
@@ -163,7 +165,7 @@ pub async fn storage_v2_capabilities_handler(
     Query(query): Query<CapabilitiesQuery>,
     req: Request,
 ) -> Response {
-    let principal = match verify_agents_caller(req.headers(), &state).await {
+    let principal = match verify_agents_caller_without_rate_limit(req.headers(), &state).await {
         Ok(p) => p,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
@@ -543,7 +545,7 @@ pub async fn machine_presence_update_handler(
     State(state): State<AppState>,
     req: Request,
 ) -> Response {
-    let principal = match verify_agents_caller(req.headers(), &state).await {
+    let principal = match verify_agents_caller_without_rate_limit(req.headers(), &state).await {
         Ok(p) => p,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
@@ -722,7 +724,7 @@ struct MachineSleepsIn {
 }
 
 pub async fn machine_sleeps_handler(State(state): State<AppState>, req: Request) -> Response {
-    let principal = match verify_agents_caller(req.headers(), &state).await {
+    let principal = match verify_agents_caller_without_rate_limit(req.headers(), &state).await {
         Ok(p) => p,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };

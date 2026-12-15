@@ -141,8 +141,8 @@ test.describe("Model, route, and reasoning controls", () => {
   });
 
   test("combined capsule, recency order, reasoning control, live SSE sync, effort reset, and reload persistence", async ({
+    browser,
     page,
-    context,
     request,
     backendUrl,
     workerId,
@@ -155,7 +155,12 @@ test.describe("Model, route, and reasoning controls", () => {
       deviceId,
       token,
     );
-    const tab2 = await context.newPage();
+    // Each app tab holds three SSE streams (sessions, machines, workspace).
+    // Two pages in one browser saturate HTTP/1.1's six-connection-per-origin
+    // pool against the Vite preview proxy, so the second tab gets its own
+    // connection pool. SSE fan-out still crosses both browser clients.
+    const tab2Context = await browser.newContext();
+    const tab2 = await tab2Context.newPage();
 
     try {
       await expect
@@ -216,18 +221,14 @@ test.describe("Model, route, and reasoning controls", () => {
       await modelPatch;
       await expect(modelChip).toHaveAttribute("open", "");
       await expect(modelChip.locator("summary")).toContainText("gemini-4-neon");
-      const effortPatch = page.waitForResponse(
-        (res) =>
-          res.url().includes(`/sessions/${agy.session_id}/config`) &&
-          res.request().method() === "PATCH" &&
-          res.status() === 200 &&
-          (res.request().postData() ?? "").includes('"effort":"medium"'),
-      );
       const effortSlider = reasoning.getByRole("slider", { name: /Reasoning effort for/ });
+      await effortSlider.focus();
       await effortSlider.press("Home");
-      await effortSlider.press("ArrowRight");
-      await effortSlider.press("ArrowRight");
-      await effortPatch;
+      for (let step = 0; step < 8; step += 1) {
+        if ((await effortSlider.getAttribute("aria-valuetext")) === "medium") break;
+        await effortSlider.press("ArrowRight");
+      }
+      await expect(effortSlider).toHaveAttribute("aria-valuetext", "medium");
       await expect(modelChip.locator("summary")).toContainText("medium");
       await expect(tab2.getByTestId("session-model-select").locator("summary")).toContainText(
         "gemini-4-neon",
@@ -268,7 +269,7 @@ test.describe("Model, route, and reasoning controls", () => {
       // No route tabs: both upstream routes are visible in the same list.
       await ompModel.locator("summary").click();
       await expect(
-        ompModel.getByRole("option", { name: /gemini-4-neon/ }),
+        ompModel.getByRole("option", { name: /^gemini-4-neon\b/ }),
       ).toBeVisible();
       await expect(
         ompModel.getByRole("option", { name: /global\.openai\.gpt-6\.2-sol/ }),
@@ -336,7 +337,7 @@ test.describe("Model, route, and reasoning controls", () => {
         page.getByTestId("session-model-select").locator("summary"),
       ).toContainText("default");
     } finally {
-      await tab2.close();
+      await tab2Context.close();
       await machine.close();
     }
   });

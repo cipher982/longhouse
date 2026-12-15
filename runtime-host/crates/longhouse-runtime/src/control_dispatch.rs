@@ -45,7 +45,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, mpsc, Mutex as AsyncMutex};
 use uuid::Uuid;
 
-use crate::agent_auth::{verify_agents_caller, AgentAuthError};
+use crate::agent_auth::{enforce_agents_lane, verify_agents_caller, verify_agents_caller_without_rate_limit, AgentAuthError};
 use crate::http_util::json_err;
 use crate::routes_auth::authenticate_user;
 use crate::AppState;
@@ -920,11 +920,12 @@ async fn dispatch_claimed_turn_locked(
             let mut drain_rx = state.admission.subscribe_drain();
             let cancel = state.lifecycle.cancel.clone();
 
-            let cmd_fut = state.control_registry.send_command_with_id(
+            let cmd_fut = state.control_registry.send_command_for_session(
                 owner_id,
                 &device_id,
                 run_id.clone(),
                 CONSOLE_TURN_START_COMMAND,
+                Some(session_id.as_str()),
                 payload,
                 timeout,
             );
@@ -1479,7 +1480,6 @@ async fn resolve_managed_session_token_for_state(
             json!({
                 "session_id": expired.session_id,
                 "owner_id": expired.owner_id,
-                "include_hidden": true,
             }),
         )
         .await
@@ -1921,10 +1921,18 @@ pub async fn heartbeat_handler(State(state): State<AppState>, req: Request) -> R
 }
 
 async fn heartbeat_handler_inner(state: AppState, req: Request) -> Response {
-    let principal = match verify_agents_caller(req.headers(), &state).await {
+    let principal = match verify_agents_caller_without_rate_limit(req.headers(), &state).await {
         Ok(p) => p,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
+    if let Err(retry_after) = enforce_agents_lane(&state, &principal, "liveness").await {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [("Retry-After", retry_after.to_string())],
+            Json(json!({"detail": "Rate limit exceeded for agents API token."})),
+        )
+            .into_response();
+    }
 
     let content_encoding = req
         .headers()
@@ -2837,7 +2845,6 @@ pub async fn preview_session_file_handler(
             json!({
                 "session_id": parsed_sid,
                 "owner_id": caller.owner_id,
-                "include_hidden": false,
             }),
         )
         .await
@@ -3189,7 +3196,6 @@ pub async fn coordination_token_handler(
             json!({
                 "session_id": parsed_sid,
                 "owner_id": principal.owner_id,
-                "include_hidden": true,
             }),
         )
         .await

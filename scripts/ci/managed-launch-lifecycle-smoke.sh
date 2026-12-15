@@ -85,7 +85,7 @@ retain_failure_diagnostics() {
     name="$(basename "$file")"
     tail -c 20000000 "$file" >"$FAILURE_ARTIFACT_DIR/$name" 2>/dev/null || true
   done
-  for file in "$HOME_DIR/.longhouse/logs"/* "$HOME_DIR/.longhouse"/*.log; do
+  for file in "$HOME_DIR/.longhouse/logs"/* "$HOME_DIR/.longhouse/agent/logs"/* "$HOME_DIR/.longhouse"/*.log; do
     [[ -f "$file" ]] || continue
     tail -c 5000000 "$file" >"$FAILURE_ARTIFACT_DIR/engine-home-$(basename "$file")" 2>/dev/null || true
   done
@@ -197,7 +197,7 @@ fail() {
   tail -60 "$ENGINE_LOG" >&2 2>/dev/null || true
   # `connect` writes its tracing to the daily file, not stdout: that file is
   # where a stuck outbox POST or a control-channel reconnect shows up.
-  for file in "$HOME_DIR/.longhouse/logs"/engine.log.*; do
+  for file in "$HOME_DIR/.longhouse/logs"/engine.log.* "$HOME_DIR/.longhouse/agent/logs"/engine.log.*; do
     [[ -f "$file" ]] || continue
     echo "--- $(basename "$file") (last 80 lines) ---" >&2
     tail -80 "$file" >&2 || true
@@ -212,7 +212,7 @@ fail() {
   echo "--- live runs and connections ---" >&2
   sqlite3 "$TEST_ROOT/longhouse.db" \
     "SELECT 'run', id, provider, started_at, ended_at, exit_status FROM live_session_runs ORDER BY started_at;" \
-    "SELECT 'conn', run_id, state, released_at FROM live_session_connections ORDER BY run_id;" >&2 2>/dev/null || true
+    "SELECT 'conn', run_id, state, released_at, control_state, control_observed_at, control_valid_until, control_granted_ops_json FROM live_session_connections ORDER BY run_id;" >&2 2>/dev/null || true
   retain_failure_diagnostics "$*"
   exit 1
 }
@@ -1362,15 +1362,21 @@ RUST_LOG=info "$BIN_DIR/longhouse-engine" connect \
   --spool-replay-secs 1 \
   >"$ENGINE_LOG" 2>&1 &
 ENGINE_PID=$!
+control_connected() {
+  curl -fsS -H "X-Agents-Token: $DEVICE_TOKEN" "$BASE_URL/api/agents/machines" 2>/dev/null \
+    | python3 -c 'import json, sys
+payload = json.load(sys.stdin)
+machines = payload.get("machines", [])
+raise SystemExit(0 if any(m.get("control_channel_status") == "connected" for m in machines) else 1)'
+}
 for _ in $(seq 1 100); do
-  if grep -q 'WebSocket /api/agents/control/ws.*accepted' "$SERVER_LOG" 2>/dev/null; then
+  if control_connected; then
     break
   fi
   kill -0 "$ENGINE_PID" 2>/dev/null || fail "Machine Agent exited before its control channel connected"
   sleep 0.2
 done
-grep -q 'WebSocket /api/agents/control/ws.*accepted' "$SERVER_LOG" \
-  || fail "Machine Agent control channel never connected"
+control_connected || fail "Machine Agent control channel never connected"
 
 codex_send="$(send_live "$codex_control_session_id" 'CODEX_LIFECYCLE_CONTROL')" \
   || fail "Runtime Host failed to send through the Codex bridge"
