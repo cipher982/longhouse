@@ -215,6 +215,16 @@ impl IngestRuntimeState {
         )
     }
 
+    pub fn with_tenant_id(archive_tenant_id: String) -> Self {
+        Self::with_config(
+            archive_tenant_id,
+            DEFAULT_LIVE_INGEST_CONCURRENCY,
+            DEFAULT_REPAIR_INGEST_CONCURRENCY,
+            DEFAULT_INGEST_STALE_THRESHOLD_HOURS,
+            DEFAULT_DEVICE_ONLINE_THRESHOLD_MINUTES,
+        )
+    }
+
     pub fn with_config(
         archive_tenant_id: String,
         live_concurrency: usize,

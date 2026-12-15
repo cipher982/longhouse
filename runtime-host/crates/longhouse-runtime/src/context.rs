@@ -618,7 +618,9 @@ impl TenantContext {
             health_caches: Arc::new(HealthCaches::default()),
             import_rate_tracker: Arc::new(crate::routes_workspace::ImportRateTracker::default()),
             render_object_cache: Arc::new(crate::routes_workspace::RenderObjectCache::default()),
-            ingest: Arc::new(IngestRuntimeState::default()),
+            ingest: Arc::new(IngestRuntimeState::with_tenant_id(
+                config.storage.archive_tenant_id.clone(),
+            )),
             projectors: Arc::new(ProjectorsRuntimeState::new(config.projectors)),
             utility: Arc::new(UtilityRuntimeState::new(config.utility)),
             lifecycle,
@@ -793,6 +795,42 @@ mod tests {
         let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap_or(json!({}));
         (status, body)
+    }
+
+    #[test]
+    fn tenant_context_seeds_ingest_tenant_identity_from_storage_config() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "longhouse-ingest-tenant-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp_root).unwrap();
+        let host = Arc::new(
+            HostContext::new(HostContextConfig {
+                build_info: BuildInfo {
+                    version: "0.2.0-test".to_string(),
+                    commit: "12345678".to_string(),
+                    commit_short: "12345678".to_string(),
+                    dirty: false,
+                    built_at: "2026-12-14T12:00:00Z".to_string(),
+                    channel: "dev".to_string(),
+                },
+                frontend_dist_dir: None,
+                static_dir: None,
+                normalizer: NormalizerPoolConfig::default(),
+                embedder: EmbedderConfig::default(),
+            })
+            .unwrap(),
+        );
+        let mut cfg = make_tenant_config(&tmp_root, "release-canary-a");
+        cfg.search = SearchConfig::Disabled;
+        cfg.storage.archive_tenant_id = "release-canary-a".to_string();
+        let tenant = TenantContext::open(host, cfg).unwrap();
+        assert_eq!(
+            tenant.app_state().ingest.archive_tenant_id,
+            "release-canary-a"
+        );
+        tenant.shutdown();
+        let _ = std::fs::remove_dir_all(&tmp_root);
     }
 
     #[tokio::test]
