@@ -433,10 +433,10 @@ def runtime_artifact_components() -> tuple[str, ...]:
     return tuple(components)
 
 
-def _download_release_asset(tag: str, name: str, directory: Path) -> Path:
+def _download_release_asset(repo: str, tag: str, name: str, directory: Path) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     proc = run(
-        ["gh", "release", "download", tag, "--pattern", name, "--dir", str(directory), "--clobber"],
+        ["gh", "release", "download", tag, "-R", repo, "--pattern", name, "--dir", str(directory), "--clobber"],
         cwd=directory,
         check=False,
     )
@@ -446,7 +446,7 @@ def _download_release_asset(tag: str, name: str, directory: Path) -> Path:
     return target
 
 
-def _verify_release_asset_identity(root: Path, tag: str, sha: str, component: str) -> dict:
+def _verify_release_asset_identity(repo: str, tag: str, sha: str, component: str) -> dict:
     version = tag.removeprefix("v")
     if component not in ("engine", "runtime-host", "desktop-app"):
         raise RuntimeError(f"unknown runtime artifact component {component}")
@@ -460,7 +460,7 @@ def _verify_release_asset_identity(root: Path, tag: str, sha: str, component: st
         asset_name = "Longhouse-macos-arm64.zip"
     with tempfile.TemporaryDirectory(prefix=f"longhouse-{component}-readiness-") as scratch:
         scratch_path = Path(scratch)
-        asset = _download_release_asset(tag, asset_name, scratch_path)
+        asset = _download_release_asset(repo, tag, asset_name, scratch_path)
         if component == "engine":
             asset.chmod(0o755)
             identity = _engine_identity_from_binary(asset)
@@ -510,9 +510,9 @@ def _engine_identity_from_binary(path: Path) -> dict:
     return build if isinstance(build, dict) else payload
 
 
-def check_runtime_artifact(root: Path, tag: str, sha: str, component: str) -> Check:
+def check_runtime_artifact(repo: str, tag: str, sha: str, component: str) -> Check:
     try:
-        build = _verify_release_asset_identity(root, tag, sha, component)
+        build = _verify_release_asset_identity(repo, tag, sha, component)
     except RuntimeError as exc:
         return Check(f"runtime-artifact:{component}", "pending", str(exc))
     version = tag.removeprefix("v")
@@ -583,7 +583,7 @@ def run_checks(
                 _cached_immutable_check(
                     cache,
                     ("runtime-artifact", release_tag, sha, component),
-                    lambda component=component: check_runtime_artifact(repo_root(), release_tag, sha, component),
+                    lambda component=component: check_runtime_artifact(args.repo, release_tag, sha, component),
                 )
             )
     return checks

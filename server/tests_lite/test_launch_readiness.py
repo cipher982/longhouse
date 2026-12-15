@@ -461,6 +461,19 @@ def test_public_package_fails_on_stale_version(monkeypatch):
     assert "0.1.16" in check.detail
 
 
+def test_asset_download_in_tempdir_uses_explicit_repository(monkeypatch, tmp_path):
+    mod = _load_module()
+
+    def download(args, *, cwd, check):
+        assert cwd == tmp_path
+        assert args[args.index("-R") + 1] == "owner/project"
+        (cwd / "archive").write_bytes(b"fixture")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(mod, "run", download)
+    assert mod._download_release_asset("owner/project", "v0.1.17", "archive", tmp_path) == tmp_path / "archive"
+
+
 def test_runtime_artifact_check_requires_exact_identity(monkeypatch, tmp_path):
     mod = _load_module()
     sha = "3b40315871558fe77984c90423851d0194337923"
@@ -469,21 +482,22 @@ def test_runtime_artifact_check_requires_exact_identity(monkeypatch, tmp_path):
     asset.chmod(0o755)
     calls = []
 
-    def fake_download(tag, name, directory):
+    def fake_download(repo, tag, name, directory):
+        assert repo == "owner/project"
         calls.append((tag, name))
         return asset
 
     monkeypatch.setattr(mod, "_download_release_asset", fake_download)
     monkeypatch.setattr(mod, "_engine_identity_from_binary", lambda path: {"version": "0.1.17", "commit": sha})
 
-    check = mod.check_runtime_artifact(tmp_path, "v0.1.17", sha, "engine")
+    check = mod.check_runtime_artifact("owner/project", "v0.1.17", sha, "engine")
 
     assert check.ok is True
     assert "version=0.1.17" in check.detail
     assert calls == [("v0.1.17", "longhouse-engine-linux-x64")]
 
 
-def test_runtime_artifact_check_fails_on_missing_identity(monkeypatch, tmp_path):
+def test_runtime_artifact_check_fails_on_missing_identity(monkeypatch):
     mod = _load_module()
 
     monkeypatch.setattr(
@@ -492,7 +506,7 @@ def test_runtime_artifact_check_fails_on_missing_identity(monkeypatch, tmp_path)
         lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("missing build_identity")),
     )
 
-    check = mod.check_runtime_artifact(tmp_path, "v0.1.17", "3b403158", "engine")
+    check = mod.check_runtime_artifact("owner/project", "v0.1.17", "3b403158", "engine")
 
     assert check.ok is False
     assert "missing build_identity" in check.detail
