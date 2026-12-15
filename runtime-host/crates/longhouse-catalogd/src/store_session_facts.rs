@@ -1477,9 +1477,11 @@ pub(crate) fn assemble_session_facts(
             }
 
             let lp_sql = format!(
-                "SELECT session_id, thread_id, turn_key, seq, preview_text, provisional_cursor, \
-                        provisional_complete, event_origin, preview_observed_at, \
-                        preview_updated_at, source, last_observation_id, superseded_at \
+                "SELECT session_id, thread_id, turn_key, seq, preview_text, preview_role, \
+                        tool_name, tool_input_json, tool_output_text, tool_call_id, \
+                        tool_call_state, provisional_cursor, provisional_complete, event_origin, \
+                        preview_observed_at, preview_updated_at, source, last_observation_id, \
+                        superseded_at \
                  FROM live_session_live_previews \
                  WHERE session_id IN ({ph}) AND superseded_at IS NULL"
             );
@@ -1495,14 +1497,20 @@ pub(crate) fn assemble_session_facts(
                             "turn_key": opt_trunc(row_opt_str(r, 2)?.as_deref(), 512),
                             "seq": row_i64_or(r, 3, 0)?,
                             "preview_text": opt_trunc(row_opt_str(r, 4)?.as_deref(), 8_192),
-                            "provisional_cursor": opt_trunc(row_opt_str(r, 5)?.as_deref(), 512),
-                            "provisional_complete": row_bool_int(r, 6)?,
-                            "event_origin": opt_trunc(row_opt_str(r, 7)?.as_deref(), 32),
-                            "preview_observed_at": encode_opt_dt(row_opt_str(r, 8)?.as_deref()),
-                            "preview_updated_at": encode_opt_dt(row_opt_str(r, 9)?.as_deref()),
-                            "source": opt_trunc(row_opt_str(r, 10)?.as_deref(), 128),
-                            "last_observation_id": opt_trunc(row_opt_str(r, 11)?.as_deref(), 512),
-                            "superseded_at": encode_opt_dt(row_opt_str(r, 12)?.as_deref()),
+                            "preview_role": opt_trunc(row_opt_str(r, 5)?.as_deref(), 32),
+                            "tool_name": opt_trunc(row_opt_str(r, 6)?.as_deref(), 255),
+                            "tool_input_json": opt_trunc(row_opt_str(r, 7)?.as_deref(), 8_192),
+                            "tool_output_text": opt_trunc(row_opt_str(r, 8)?.as_deref(), 8_192),
+                            "tool_call_id": opt_trunc(row_opt_str(r, 9)?.as_deref(), 255),
+                            "tool_call_state": opt_trunc(row_opt_str(r, 10)?.as_deref(), 32),
+                            "provisional_cursor": opt_trunc(row_opt_str(r, 11)?.as_deref(), 512),
+                            "provisional_complete": row_bool_int(r, 12)?,
+                            "event_origin": opt_trunc(row_opt_str(r, 13)?.as_deref(), 32),
+                            "preview_observed_at": encode_opt_dt(row_opt_str(r, 14)?.as_deref()),
+                            "preview_updated_at": encode_opt_dt(row_opt_str(r, 15)?.as_deref()),
+                            "source": opt_trunc(row_opt_str(r, 16)?.as_deref(), 128),
+                            "last_observation_id": opt_trunc(row_opt_str(r, 17)?.as_deref(), 512),
+                            "superseded_at": encode_opt_dt(row_opt_str(r, 18)?.as_deref()),
                         }),
                     ))
                 })

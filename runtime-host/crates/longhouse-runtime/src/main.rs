@@ -19,6 +19,7 @@ mod embedder;
 mod env_config;
 mod host_guard;
 mod http_util;
+mod live_preview;
 mod normalizer_pool;
 mod object_store;
 mod projectors;
@@ -81,6 +82,7 @@ pub struct AppState {
     pub control_registry: Arc<control_channel::ControlRegistry>,
     pub console_dispatcher: Arc<control_dispatch::ConsoleTurnDispatcher>,
     pub session_chat: Arc<routes_session_chat::SessionChatRuntimeState>,
+    pub preview_hub: Arc<live_preview::LivePreviewHub>,
     pub client_ws_hub: Arc<routes_streams::ClientWsHub>,
     pub sse_limiter: Arc<control_channel::SseStreamLimiter>,
     pub http: reqwest::Client,

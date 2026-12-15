@@ -2757,6 +2757,7 @@ pub async fn timeline_session_workspace_stream_handler(
     // no commit between check and stream attach can ever be missed.
     let wake = CatalogWakeSource::from_state(&state);
     let connect_rx = state.control_registry.subscribe_connect_events();
+    let preview_rx = state.preview_hub.subscribe();
 
     let initial_snap = match lookup_owned_session(&state, &canonical_sid, owner_id).await {
         Ok(Some(snap)) => snap,
@@ -2793,6 +2794,7 @@ pub async fn timeline_session_workspace_stream_handler(
         last_event_id,
         wake,
         connect_rx,
+        preview_rx,
         sse_guard,
     );
 
@@ -2813,6 +2815,7 @@ fn build_workspace_sse_stream(
     last_event_id: Option<i64>,
     mut wake: CatalogWakeSource,
     mut connect_rx: broadcast::Receiver<(i64, String, bool)>,
+    mut preview_rx: broadcast::Receiver<crate::live_preview::PreviewEvent>,
     sse_guard: SseStreamGuard,
 ) -> impl Stream<Item = Result<Event, Infallible>> {
     let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(SSE_CHANNEL_CAPACITY);
@@ -2823,6 +2826,18 @@ fn build_workspace_sse_stream(
         let cancel = state.lifecycle.cancel.clone();
         let mut drain_rx = state.admission.subscribe_drain();
         let include_state = query.include_state.unwrap_or(false);
+        let preview_filter =
+            crate::live_preview::PreviewKindFilter::parse(query.preview_kinds.as_deref());
+        let initial_preview = crate::live_preview::transcript_preview_from_facts(
+            initial_snap
+                .raw_snapshot
+                .get("legacy_facts")
+                .unwrap_or(&Value::Null),
+            None,
+            chrono::Utc::now(),
+        );
+        let mut last_preview_sig =
+            initial_preview.as_ref().and_then(crate::live_preview::preview_signature);
         let mut last_commit_seq = initial_snap.commit_seq;
         let mut transcript_revision = initial_snap.transcript_revision;
         let (mut last_state_sig, _) = project_owned_session_state_delta_with_sig(&initial_snap);
@@ -2964,6 +2979,48 @@ fn build_workspace_sse_stream(
                         Err(broadcast::error::RecvError::Closed) => break,
                     }
                 }
+                preview_ev = preview_rx.recv() => {
+                    match preview_ev {
+                        Ok(ev) if ev.owner_id == owner_id && ev.session_id == session_id => {
+                            if preview_filter.allows_payload(&ev.transcript_preview) {
+                                let sig = crate::live_preview::preview_signature(
+                                    &ev.transcript_preview,
+                                );
+                                if sig.is_some() && sig == last_preview_sig {
+                                    continue;
+                                }
+                                pubsub_seq += 1;
+                                last_preview_sig = sig;
+                                let frame = Event::default()
+                                    .event("workspace_changed")
+                                    .id(pubsub_seq.to_string())
+                                    .data(
+                                        json!({
+                                            "session_id": session_id,
+                                            "stream_epoch": stream_epoch,
+                                            "change_kind": "transcript_preview",
+                                            "latest_event_id": 0,
+                                            "server_now_ms": now_ms(),
+                                            "catalog_commit_seq": Value::Null,
+                                            "server_fanout_at_ms": ev.published_at_ms,
+                                            "pubsub_seq": pubsub_seq,
+                                            "transcript_preview": ev.transcript_preview,
+                                        })
+                                        .to_string(),
+                                    );
+                                if tx.send(Ok(frame)).await.is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(broadcast::error::RecvError::Lagged(missed)) => {
+                            tracing::debug!(session_id, missed, "workspace preview stream lagged; forcing catalog resync");
+                            matched_kind = Some("session");
+                        }
+                        Err(broadcast::error::RecvError::Closed) => {}
+                    }
+                }
                 sig = wake.next() => {
                     match sig {
                         WakeSignal::Event(ev) => {
@@ -3023,12 +3080,27 @@ fn build_workspace_sse_stream(
                     }
                     let (next_state_sig, state_delta) =
                         project_owned_session_state_delta_with_sig(&snap);
+                    let next_preview = crate::live_preview::transcript_preview_from_facts(
+                        snap.raw_snapshot
+                            .get("legacy_facts")
+                            .unwrap_or(&Value::Null),
+                        None,
+                        chrono::Utc::now(),
+                    );
+                    let next_preview_sig = next_preview
+                        .as_ref()
+                        .and_then(crate::live_preview::preview_signature);
+                    let preview_changed = next_preview_sig != last_preview_sig;
                     last_commit_seq = last_commit_seq.max(snap.commit_seq).max(woke_seq);
-                    if !explicit_session_match && !is_lag_resync && next_state_sig == last_state_sig
+                    if !explicit_session_match
+                        && !is_lag_resync
+                        && next_state_sig == last_state_sig
+                        && !preview_changed
                     {
                         continue;
                     }
                     last_state_sig = next_state_sig;
+                    last_preview_sig = next_preview_sig;
                     let advanced = snap.transcript_revision > transcript_revision;
                     transcript_revision = snap.transcript_revision;
                     pubsub_seq += 1;
@@ -3070,7 +3142,16 @@ fn build_workspace_sse_stream(
                         _ => None,
                     };
                     let fanout_ms = now_ms();
-                    let change_kind = matched_kind.unwrap_or("session");
+                    let change_kind = if preview_changed && matched_kind.is_none() {
+                        "transcript_preview"
+                    } else {
+                        matched_kind.unwrap_or("session")
+                    };
+                    let transcript_preview = if preview_changed {
+                        next_preview.unwrap_or(Value::Null)
+                    } else {
+                        Value::Null
+                    };
                     let mut payload = json!({
                         "session_id": session_id,
                         "stream_epoch": stream_epoch,
@@ -3080,7 +3161,7 @@ fn build_workspace_sse_stream(
                         "catalog_commit_seq": last_commit_seq,
                         "server_fanout_at_ms": fanout_ms,
                         "pubsub_seq": pubsub_seq,
-                        "transcript_preview": Value::Null,
+                        "transcript_preview": transcript_preview,
                     });
                     if include_state {
                         payload["state_delta"] = json!("follows");
@@ -5370,6 +5451,7 @@ mod tests {
             None,
             wake,
             state.control_registry.subscribe_connect_events(),
+            state.preview_hub.subscribe(),
             guard,
         ));
 
@@ -5679,6 +5761,7 @@ mod tests {
             None,
             wake,
             state.control_registry.subscribe_connect_events(),
+            state.preview_hub.subscribe(),
             guard,
         ));
         bus.publish(CatalogChangeEvent {
@@ -5751,6 +5834,7 @@ mod tests {
             None,
             wake,
             state.control_registry.subscribe_connect_events(),
+            state.preview_hub.subscribe(),
             guard,
         ));
 

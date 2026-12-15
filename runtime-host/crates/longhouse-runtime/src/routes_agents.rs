@@ -302,6 +302,35 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
                     .await;
                 }
             }
+            if let Some(previews) = val.get("live_previews").and_then(Value::as_array) {
+                let admitted =
+                    state
+                        .preview_hub
+                        .publish_batch(principal.owner_id, previews.clone());
+                for preview in admitted {
+                    let Some(session_id) = preview.get("session_id").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let seq = preview.get("seq").and_then(Value::as_i64).unwrap_or(0);
+                    let age_ms = preview.get("age_ms").and_then(Value::as_f64).unwrap_or(0.0);
+                    let text_len = preview
+                        .get("text_len")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let complete = preview
+                        .get("complete")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    tracing::info!(
+                        "live_transcript publish session={} seq={} age_ms={:.1} text_len={} complete={}",
+                        session_id,
+                        seq,
+                        age_ms,
+                        text_len,
+                        complete
+                    );
+                }
+            }
             let (Some(accepted), Some(duplicates), Some(updated_keys), Some(ignored)) = (
                 val.get("accepted"),
                 val.get("duplicates"),
@@ -718,4 +747,167 @@ mod tests {
         tenant.shutdown();
         let _ = fs::remove_dir_all(&tmp);
     }
+
+    #[tokio::test]
+    async fn runtime_events_publish_live_preview_and_persist_workspace_projection() {
+        use crate::routes_auth::sha256_hex;
+        use std::time::Duration;
+
+        let (tenant, tmp) = setup_hardening_tenant(false).await;
+        let state = tenant.app_state();
+        let u1 = state
+            .catalog
+            .call(
+                "auth.single_tenant.ensure.v2",
+                json!({
+                    "email": "preview1@example.com",
+                    "provider": "local",
+                    "provider_user_id": "preview-1",
+                }),
+            )
+            .await
+            .unwrap();
+        let owner1_id = u1["user"]["id"].as_i64().unwrap();
+        let raw_token = "zdt_preview_test_token_owner1_maca_0123456789";
+        state
+            .catalog
+            .call(
+                "auth.device.create.v2",
+                json!({
+                    "owner_id": owner1_id,
+                    "token_id": Uuid::new_v4().hyphenated().to_string(),
+                    "device_id": "mac-a",
+                    "token_hash": sha256_hex(raw_token),
+                }),
+            )
+            .await
+            .unwrap();
+
+        let session_id = Uuid::new_v4().hyphenated().to_string();
+        {
+            let conn = rusqlite::Connection::open(tmp.join("longhouse.db")).unwrap();
+            let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S.000000").to_string();
+            let thread_id = Uuid::new_v4().hyphenated().to_string();
+            let run_id = Uuid::new_v4().hyphenated().to_string();
+            conn.execute(
+                "INSERT INTO sessions \
+                 (session_id, tenant_id, owner_id, provider, machine_id, environment, project, cwd, \
+                  render_state, user_messages, started_at, last_activity_at, commit_seq, created_at, updated_at) \
+                 VALUES (?1, 'default', ?2, 'codex', 'mac-a', 'production', 'preview', '/work/repo', 'ready', 1, ?3, ?3, 1, ?3, ?3)",
+                rusqlite::params![session_id, owner1_id.to_string(), now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO live_session_catalog \
+                 (session_id, provider, environment, device_id, project, cwd, primary_thread_id, origin_kind, \
+                  user_messages, started_at, updated_at, last_activity_at, user_hidden_from_timeline) \
+                 VALUES (?1, 'codex', 'production', 'mac-a', 'preview', '/work/repo', ?2, 'managed', 1, ?3, ?3, ?3, 0)",
+                rusqlite::params![session_id, thread_id, now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO live_timeline_cards \
+                 (session_id, provider, environment, device_id, project, cwd, parser_revision, \
+                  user_messages, started_at, last_activity_at, updated_at) \
+                 VALUES (?1, 'codex', 'production', 'mac-a', 'preview', '/work/repo', 'v1', 1, ?2, ?2, ?2)",
+                rusqlite::params![session_id, now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO live_sessions \
+                 (session_id, owner_id, provider, device_id, state, started_at, last_seen_at, updated_at) \
+                 VALUES (?1, ?2, 'codex', 'mac-a', 'running', ?3, ?3, ?3)",
+                rusqlite::params![session_id, owner1_id.to_string(), now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO live_session_threads \
+                 (id, session_id, provider, device_id, cwd, is_primary, created_at, updated_at) \
+                 VALUES (?1, ?2, 'codex', 'mac-a', '/work/repo', 1, ?3, ?3)",
+                rusqlite::params![thread_id, session_id, now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO live_session_runs \
+                 (id, thread_id, provider, host_id, cwd, launch_origin, started_at) \
+                 VALUES (?1, ?2, 'codex', 'mac-a', '/work/repo', 'managed', ?3)",
+                rusqlite::params![run_id, thread_id, now],
+            )
+            .unwrap();
+        }
+
+        let mut preview_rx = state.preview_hub.subscribe();
+        let app = build_router(state.clone(), false);
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/api/agents/runtime/events/batch")
+                    .header("x-agents-token", raw_token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "events": [{
+                                "runtime_key": format!("codex:{session_id}"),
+                                "session_id": session_id,
+                                "kind": "progress_signal",
+                                "provider": "codex",
+                                "device_id": "mac-a",
+                                "source": "codex_bridge_live",
+                                "payload": {
+                                    "progress_kind": "bridge_live_transcript_delta",
+                                    "live_text": "Hello from Rust preview",
+                                    "seq": 1,
+                                },
+                                "dedupe_key": "preview-test-1",
+                                "occurred_at": chrono::Utc::now().to_rfc3339(),
+                            }]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let ev = tokio::time::timeout(Duration::from_secs(2), preview_rx.recv())
+            .await
+            .expect("preview broadcast timed out")
+            .expect("preview broadcast channel closed");
+        assert_eq!(ev.session_id, session_id);
+        assert_eq!(ev.owner_id, owner1_id);
+        assert_eq!(ev.transcript_preview["text"], json!("Hello from Rust preview"));
+        assert_eq!(ev.transcript_preview["kind"], json!("reply"));
+
+        let workspace_resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method("GET")
+                    .uri(format!("/api/agents/sessions/{session_id}/workspace"))
+                    .header("x-agents-token", raw_token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(workspace_resp.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(workspace_resp.into_body(), 256 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            body["session"]["transcript_preview"]["text"],
+            json!("Hello from Rust preview")
+        );
+        assert_eq!(body["session"]["transcript_preview"]["kind"], json!("reply"));
+
+        tenant.shutdown();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
 }

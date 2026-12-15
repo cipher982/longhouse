@@ -16,7 +16,7 @@ use longhouse_catalog_core::runtime_events::{
     is_explicit_closed_terminal, is_known_runtime_event_kind, is_managed_codex_runtime_source,
     is_omp_print_stream_event, is_pi_print_stream_event, is_run_end_terminal, is_run_terminal,
     is_stateless_runtime_event_kind, is_working_raw_phase,
-    live_preview_candidate_from_runtime_event, managed_lease_refresh_at,
+    live_preview_publication_from_runtime_event, managed_lease_refresh_at,
     merge_recent_delegation_items, normalize_delegation_item,
     normalize_task_notification_terminal_status, payload_timestamp, phase_freshness_ms,
     phase_reanchors, phase_signal_freshness_ms, sanitize_delegation_progress,
@@ -3093,6 +3093,7 @@ impl CatalogWriteStore {
 
         let mut updated_runtime_keys: Vec<String> = Vec::new();
         let mut ignored: usize = 0;
+        let mut published_previews: Vec<Value> = Vec::new();
 
         for event in events {
             if !is_known_runtime_event_kind(&event.kind) {
@@ -3103,11 +3104,29 @@ impl CatalogWriteStore {
                 || is_omp_print_stream_event(event)
                 || is_claude_print_live_text_event(event);
             let obs_id = format!("live:{}:{}", event.source, event.dedupe_key);
-            let preview_cand = live_preview_candidate_from_runtime_event(event, &obs_id);
-            let preview_rejected = match preview_cand.as_ref() {
+            let publication = live_preview_publication_from_runtime_event(event, &obs_id);
+            let preview_cand = publication.as_ref().map(|(cand, _)| cand);
+            let preview_rejected = match preview_cand {
                 Some(cand) => !upsert_live_session_live_preview(conn, cand, &now_ts)?,
                 None => false,
             };
+            if let Some((cand, preview_payload)) = publication.as_ref() {
+                let age_ms = (observed_at - cand.preview_observed_at)
+                    .num_milliseconds()
+                    .max(0) as f64;
+                published_previews.push(json!({
+                    "session_id": cand.session_id,
+                    "provider": event.provider,
+                    "source": cand.source,
+                    "turn_key": cand.turn_key,
+                    "last_observation_id": cand.last_observation_id,
+                    "seq": cand.seq,
+                    "age_ms": age_ms,
+                    "text_len": cand.preview_text.chars().count(),
+                    "complete": cand.provisional_complete,
+                    "transcript_preview": preview_payload,
+                }));
+            }
             let mut outcome = if overlay_stream {
                 if preview_rejected {
                     "ignored"
@@ -3220,6 +3239,7 @@ impl CatalogWriteStore {
             "ignored": ignored,
             "commit_seq": commit_seq.to_string(),
             "console_next_turns": console_next_turns,
+            "live_previews": published_previews,
             "activity_facts": {
                 "changed_heads": written.changed_heads(),
                 "duplicates": written.duplicates,

@@ -7,6 +7,7 @@
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{LazyLock, Mutex};
 use uuid::Uuid;
 
 use crate::time::{format_python_utc_iso as format_iso_utc, parse_sqlite_utc as parse_iso_utc};
@@ -965,6 +966,97 @@ pub struct LivePreviewCandidate {
     pub tool_call_id: Option<String>,
     pub tool_call_state: Option<String>,
     pub kind: String,
+    pub text_is_delta: bool,
+}
+
+impl LivePreviewCandidate {
+    fn base(
+        session_id: &str,
+        preview_text: String,
+        preview_observed_at: DateTime<Utc>,
+        source: &str,
+        observation_id: &str,
+    ) -> Self {
+        Self {
+            session_id: session_id.to_string(),
+            thread_id: None,
+            turn_key: String::new(),
+            seq: None,
+            preview_text,
+            provisional_cursor: String::new(),
+            provisional_complete: false,
+            preview_observed_at,
+            source: source.to_string(),
+            last_observation_id: observation_id.to_string(),
+            preview_role: "assistant".to_string(),
+            tool_name: None,
+            tool_input_json: None,
+            tool_output_text: None,
+            tool_call_id: None,
+            tool_call_state: None,
+            kind: PREVIEW_KIND_REPLY.to_string(),
+            text_is_delta: false,
+        }
+    }
+
+    pub fn effective_kind(&self) -> String {
+        if self.kind == PREVIEW_KIND_REPLY {
+            preview_kind(self.tool_name.as_deref())
+        } else {
+            self.kind.clone()
+        }
+    }
+}
+
+const PREVIEW_KIND_REPLY: &str = "reply";
+const PREVIEW_KIND_THINKING: &str = "thinking";
+const PREVIEW_KIND_TOOL: &str = "tool";
+const PREVIEW_KIND_SUBAGENT: &str = "subagent";
+const THINKING_MAX_CHARS: usize = 8000;
+const LIVE_PREVIEW_SOURCES: &[&str] = &[
+    "codex_bridge_live",
+    "codex_console_live",
+    "antigravity_acp",
+    "antigravity_print",
+    "claude_print",
+    "cursor_print",
+    "opencode_run",
+    "opencode_server_bridge",
+    "pi_print",
+    "omp_print",
+    "omp_helm_channel",
+    "pi_helm_channel",
+    "antigravity_helm_db",
+    "claude_helm_channel",
+    "codex_app_server",
+];
+const SUBAGENT_TOOL_NAMES: &[&str] = &["agent", "task", "spawn_agent", "invoke_subagent", "swarm"];
+
+pub fn preview_kind(tool_name: Option<&str>) -> String {
+    let name = tool_name.unwrap_or("").trim();
+    if name.is_empty() {
+        return PREVIEW_KIND_REPLY.to_string();
+    }
+    if SUBAGENT_TOOL_NAMES
+        .iter()
+        .any(|n| name.eq_ignore_ascii_case(n))
+    {
+        PREVIEW_KIND_SUBAGENT.to_string()
+    } else {
+        PREVIEW_KIND_TOOL.to_string()
+    }
+}
+
+fn take_chars_tail(text: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max_chars {
+        return text.to_string();
+    }
+    chars[chars.len() - max_chars..].iter().collect()
+}
+
+fn take_chars_head(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
 }
 
 pub fn bounded_tail(text: Option<&str>) -> Option<String> {
@@ -1110,13 +1202,1119 @@ pub fn candidate_should_replace(
     }
 }
 
+fn opt_payload_str(payload: &Map<String, Value>, key: &str) -> Option<String> {
+    payload.get(key).and_then(|v| clean_opt_str(Some(v)))
+}
+
+fn native_value<'a>(raw: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a Value> {
+    for key in keys {
+        if let Some(value) = raw.get(*key) {
+            if !value.is_null() {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+fn loose_text(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+    }
+}
+
+fn native_tool_text(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+fn pi_tool_phase(raw_type: &str) -> Option<&'static str> {
+    let normalized = raw_type.trim().to_ascii_lowercase().replace('-', "_");
+    match normalized.as_str() {
+        "tool_execution_start" | "tool_call" | "toolcall" | "tool_start" => Some("running"),
+        "tool_execution_update" | "tool_update" => Some("running"),
+        "tool_execution_end" | "tool_result" | "toolresult" | "tool_end" => Some("completed"),
+        _ => None,
+    }
+}
+
+fn tool_call_text(args: Option<&Value>) -> Option<String> {
+    let map = args?.as_object()?;
+    for key in ["command", "cmd", "file_path", "path", "pattern", "url", "query"] {
+        if let Some(value) = map.get(key).and_then(|v| clean_opt_str(Some(v))) {
+            if !value.is_empty() {
+                return Some(take_chars_head(&value, 400));
+            }
+        }
+    }
+    serde_json::to_string(args?)
+        .ok()
+        .map(|s| take_chars_head(&s, 400))
+}
+
+fn subagent_label(args: Option<&Value>) -> Option<String> {
+    let map = args?.as_object()?;
+    for key in ["description", "name"] {
+        if let Some(value) = map.get(key).and_then(|v| clean_opt_str(Some(v))) {
+            if !value.is_empty() {
+                return Some(take_chars_head(&value, 120));
+            }
+        }
+    }
+    if let Some(tasks) = map.get("tasks").and_then(Value::as_array) {
+        if let Some(first) = tasks.first().and_then(Value::as_object) {
+            for key in ["name", "description", "task"] {
+                if let Some(value) = first.get(key).and_then(|v| clean_opt_str(Some(v))) {
+                    if !value.is_empty() {
+                        return Some(take_chars_head(&value, 120));
+                    }
+                }
+            }
+        }
+    }
+    for key in ["prompt", "message", "task"] {
+        if let Some(value) = map.get(key).and_then(|v| clean_opt_str(Some(v))) {
+            if !value.is_empty() {
+                return Some(take_chars_head(&value, 120));
+            }
+        }
+    }
+    None
+}
+
+fn console_live_tool_input(tool_name: Option<&str>, text: &str) -> Value {
+    if is_shell_command_tool(tool_name) {
+        json!({"command": text})
+    } else {
+        json!({"summary": text})
+    }
+}
+
+fn set_turn(
+    cand: &mut LivePreviewCandidate,
+    thread_id: Option<String>,
+    turn_key: String,
+    seq: Option<i64>,
+) {
+    cand.thread_id = thread_id;
+    cand.turn_key = turn_key;
+    cand.seq = seq;
+    cand.provisional_cursor = build_provisional_cursor(&cand.turn_key, seq);
+}
+
+fn payload_thread_id(payload: &Map<String, Value>, event: &RuntimeEventInput) -> Option<String> {
+    opt_payload_str(payload, "thread_id").or_else(|| event.thread_id.clone())
+}
+
+fn payload_observed_at(event: &RuntimeEventInput) -> DateTime<Utc> {
+    event.occurred_at
+}
+
+#[derive(Debug, Clone)]
+struct ReasoningStep {
+    delta: String,
+    item: Option<String>,
+    reset: bool,
+    seq: Option<i64>,
+}
+
+fn reasoning_step(event: &RuntimeEventInput) -> Option<ReasoningStep> {
+    let payload = &event.payload;
+    let raw = payload.get("event").and_then(Value::as_object)?;
+    if event.kind != "progress_signal" {
+        return None;
+    }
+    let provider = event.provider.trim().to_ascii_lowercase();
+    let source = event.source.trim().to_ascii_lowercase();
+    let progress_kind = payload.get("progress_kind").and_then(Value::as_str);
+    let seq = coerce_seq(payload.get("seq"));
+    if provider == "claude"
+        && source == "claude_print"
+        && progress_kind == Some("claude_print_stream")
+        && raw.get("type").and_then(Value::as_str) == Some("stream_event")
+    {
+        if raw
+            .get("parent_tool_use_id")
+            .is_some_and(|v| !v.is_null())
+        {
+            return None;
+        }
+        let inner = raw.get("event").and_then(Value::as_object)?;
+        let kind = inner.get("type").and_then(Value::as_str);
+        if kind == Some("message_start") {
+            return Some(ReasoningStep {
+                delta: String::new(),
+                item: None,
+                reset: true,
+                seq,
+            });
+        }
+        if kind == Some("content_block_start") {
+            let block = inner.get("content_block").and_then(Value::as_object);
+            if block
+                .and_then(|b| b.get("type"))
+                .and_then(Value::as_str)
+                .is_some_and(|t| t == "thinking" || t == "redacted_thinking")
+            {
+                return Some(ReasoningStep {
+                    delta: String::new(),
+                    item: None,
+                    reset: true,
+                    seq,
+                });
+            }
+        }
+        if kind == Some("content_block_delta") {
+            let delta = inner.get("delta").and_then(Value::as_object);
+            if delta
+                .and_then(|d| d.get("type"))
+                .and_then(Value::as_str)
+                == Some("thinking_delta")
+            {
+                return Some(ReasoningStep {
+                    delta: delta
+                        .and_then(|d| d.get("thinking"))
+                        .map(|v| loose_text(Some(v)))
+                        .unwrap_or_default(),
+                    item: None,
+                    reset: false,
+                    seq,
+                });
+            }
+        }
+        return None;
+    }
+    if provider == "codex"
+        && source == "codex_app_server"
+        && progress_kind == Some("codex_app_server_jsonrpc")
+    {
+        let method = raw.get("method").and_then(Value::as_str).unwrap_or("");
+        let params = raw.get("params").and_then(Value::as_object);
+        let item = params.and_then(|p| p.get("itemId")).and_then(|v| clean_opt_str(Some(v)));
+        if method == "item/reasoning/summaryTextDelta" || method == "item/reasoning/textDelta" {
+            return Some(ReasoningStep {
+                delta: params
+                    .and_then(|p| p.get("delta"))
+                    .map(|v| loose_text(Some(v)))
+                    .unwrap_or_default(),
+                item,
+                reset: false,
+                seq,
+            });
+        }
+        if method == "item/reasoning/summaryPartAdded" {
+            return Some(ReasoningStep {
+                delta: "\n\n".to_string(),
+                item,
+                reset: false,
+                seq,
+            });
+        }
+    }
+    None
+}
+
+#[derive(Default)]
+struct ThinkingEntry {
+    text: String,
+    item: Option<String>,
+    seq: i64,
+}
+
+#[derive(Default)]
+struct LiveItemMemory {
+    thinking: HashMap<String, ThinkingEntry>,
+    tools: HashMap<(String, String), (String, Option<Value>)>,
+}
+
+impl LiveItemMemory {
+    fn remember_tool(&mut self, session_id: &str, tool_id: &str, name: &str, args: Option<Value>) {
+        self.tools
+            .insert((session_id.to_string(), tool_id.to_string()), (name.to_string(), args));
+        if self.tools.len() > 512 {
+            if let Some(key) = self.tools.keys().next().cloned() {
+                self.tools.remove(&key);
+            }
+        }
+    }
+
+    fn tool(&self, session_id: &str, tool_id: &str) -> Option<(String, Option<Value>)> {
+        self.tools
+            .get(&(session_id.to_string(), tool_id.to_string()))
+            .cloned()
+    }
+
+    fn thinking_text(&mut self, event: &RuntimeEventInput) -> Option<String> {
+        let step = reasoning_step(event)?;
+        let sid = event.session_id.clone()?;
+        let result = {
+            let state = self.thinking.entry(sid).or_default();
+            if let Some(seq) = step.seq {
+                if seq <= state.seq {
+                    return (!state.text.is_empty()).then_some(state.text.clone());
+                }
+                state.seq = seq;
+            }
+            if step.reset || (step.item.is_some() && step.item != state.item) {
+                state.text.clear();
+            }
+            if let Some(item) = step.item {
+                state.item = Some(item);
+            }
+            if !step.delta.is_empty() {
+                state.text.push_str(&step.delta);
+                state.text = take_chars_tail(&state.text, THINKING_MAX_CHARS);
+            }
+            (!state.text.is_empty()).then_some(state.text.clone())
+        };
+        if result.is_some() && self.thinking.len() > 256 {
+            if let Some(key) = self.thinking.keys().next().cloned() {
+                self.thinking.remove(&key);
+            }
+        }
+        result
+    }
+}
+
+static LIVE_ITEM_MEMORY: LazyLock<Mutex<LiveItemMemory>> =
+    LazyLock::new(|| Mutex::new(LiveItemMemory::default()));
+
+fn live_item_memory() -> &'static Mutex<LiveItemMemory> {
+    &LIVE_ITEM_MEMORY
+}
+
+fn claude_print_item_candidate(
+    event: &RuntimeEventInput,
+    payload: &Map<String, Value>,
+    observation_id: &str,
+) -> Option<LivePreviewCandidate> {
+    let raw = payload.get("event").and_then(Value::as_object)?;
+    let session_id = event.session_id.as_deref()?;
+    if raw
+        .get("parent_tool_use_id")
+        .is_some_and(|v| !v.is_null())
+    {
+        return None;
+    }
+    let raw_type = raw.get("type").and_then(Value::as_str).unwrap_or("");
+    let seq = coerce_seq(payload.get("seq"));
+    let thread_id = payload_thread_id(payload, event);
+    let turn_id = opt_payload_str(payload, "turn_id");
+    let observed_at = payload_observed_at(event);
+    let make = |item: &str, text: String| {
+        let turn_key = build_provisional_key(
+            "claude_print",
+            session_id,
+            thread_id.as_deref(),
+            item_scoped_turn_id(turn_id.as_deref(), Some(item)).as_deref(),
+        );
+        let mut cand = LivePreviewCandidate::base(
+            session_id,
+            text,
+            observed_at,
+            "claude_print",
+            observation_id,
+        );
+        set_turn(&mut cand, thread_id.clone(), turn_key, seq);
+        cand
+    };
+    if let Some(step) = reasoning_step(event) {
+        if step.delta.is_empty() {
+            return None;
+        }
+        let mut cand = make("thinking", step.delta);
+        cand.kind = PREVIEW_KIND_THINKING.to_string();
+        cand.text_is_delta = true;
+        return Some(cand);
+    }
+    let message = raw.get("message").and_then(Value::as_object);
+    let content = message
+        .and_then(|m| m.get("content"))
+        .and_then(Value::as_array)?;
+    if raw_type == "assistant" {
+        let calls: Vec<&Map<String, Value>> = content
+            .iter()
+            .filter_map(|b| b.as_object())
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"))
+            .filter(|b| b.get("id").and_then(Value::as_str).is_some())
+            .collect();
+        let call = calls.last()?;
+        let tool_id = call.get("id").and_then(Value::as_str).unwrap_or("");
+        let name = call
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("tool");
+        let args = call
+            .get("input")
+            .and_then(Value::as_object)
+            .map(|m| Value::Object(m.clone()));
+        {
+            let mut memory = live_item_memory().lock().unwrap_or_else(|e| e.into_inner());
+            memory.remember_tool(session_id, tool_id, name, args.clone());
+        }
+        let kind = preview_kind(Some(name));
+        let text = (kind == PREVIEW_KIND_SUBAGENT)
+            .then(|| subagent_label(args.as_ref()))
+            .flatten()
+            .or_else(|| tool_call_text(args.as_ref()))
+            .unwrap_or_else(|| name.to_string());
+        let mut cand = make(tool_id, text);
+        cand.kind = kind;
+        cand.tool_name = Some(name.to_string());
+        cand.tool_input_json = args;
+        cand.tool_call_id = Some(tool_id.to_string());
+        cand.tool_call_state = Some("running".to_string());
+        return Some(cand);
+    }
+    if raw_type == "user" {
+        let results: Vec<&Map<String, Value>> = content
+            .iter()
+            .filter_map(|b| b.as_object())
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+            .filter(|b| b.get("tool_use_id").and_then(Value::as_str).is_some())
+            .collect();
+        let result = results.last()?;
+        let tool_id = result.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
+        let remembered = {
+            let memory = live_item_memory().lock().unwrap_or_else(|e| e.into_inner());
+            memory.tool(session_id, tool_id)
+        };
+        let (name, args) = match remembered {
+            Some((name, args)) => (name, args),
+            None => ("tool".to_string(), None),
+        };
+        let output = match result.get("content") {
+            Some(Value::Array(parts)) => parts
+                .iter()
+                .filter_map(|part| part.as_object())
+                .map(|part| loose_text(part.get("text")))
+                .collect::<String>(),
+            other => native_tool_text(other),
+        };
+        let kind = preview_kind(Some(&name));
+        let text = (kind == PREVIEW_KIND_SUBAGENT)
+            .then(|| subagent_label(args.as_ref()))
+            .flatten()
+            .or_else(|| (!output.trim().is_empty()).then(|| output.trim().to_string()))
+            .unwrap_or_else(|| name.clone());
+        let mut cand = make(tool_id, text);
+        cand.kind = kind;
+        cand.tool_name = Some(name);
+        cand.tool_input_json = args;
+        cand.tool_output_text = bounded_tail(Some(output.as_str()));
+        cand.tool_call_id = Some(tool_id.to_string());
+        cand.tool_call_state = Some(
+            if parse_bool_loose(result.get("is_error")) {
+                "failed"
+            } else {
+                "completed"
+            }
+            .to_string(),
+        );
+        cand.provisional_complete = true;
+        return Some(cand);
+    }
+    None
+}
+
+fn codex_reasoning_candidate(
+    event: &RuntimeEventInput,
+    payload: &Map<String, Value>,
+    observation_id: &str,
+) -> Option<LivePreviewCandidate> {
+    let step = reasoning_step(event)?;
+    if step.delta.trim().is_empty() {
+        return None;
+    }
+    let session_id = event.session_id.as_deref()?;
+    let seq = coerce_seq(payload.get("seq"));
+    let thread_id = payload_thread_id(payload, event);
+    let turn_key = build_provisional_key(
+        "codex_app_server",
+        session_id,
+        thread_id.as_deref(),
+        item_scoped_turn_id(opt_payload_str(payload, "turn_id").as_deref(), Some("thinking"))
+            .as_deref(),
+    );
+    let mut cand = LivePreviewCandidate::base(
+        session_id,
+        step.delta,
+        payload_observed_at(event),
+        "codex_app_server",
+        observation_id,
+    );
+    set_turn(&mut cand, thread_id, turn_key, seq);
+    cand.kind = PREVIEW_KIND_THINKING.to_string();
+    cand.text_is_delta = true;
+    Some(cand)
+}
+
+fn helm_preview_candidate(
+    event: &RuntimeEventInput,
+    payload: &Map<String, Value>,
+    observation_id: &str,
+    source: &str,
+) -> Option<LivePreviewCandidate> {
+    let session_id = event.session_id.as_deref()?;
+    let text = payload
+        .get("live_text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let thread_id = payload_thread_id(payload, event);
+    let turn_id = opt_payload_str(payload, "turn_id").or_else(|| opt_payload_str(payload, "run_id"));
+    let mut turn_key = build_provisional_key(
+        source,
+        session_id,
+        thread_id.as_deref(),
+        turn_id.as_deref(),
+    );
+    let labelled = opt_payload_str(payload, "preview_kind");
+    let kind = match labelled.as_deref() {
+        Some(PREVIEW_KIND_THINKING) | Some(PREVIEW_KIND_TOOL) | Some(PREVIEW_KIND_SUBAGENT) => {
+            labelled.unwrap()
+        }
+        _ => PREVIEW_KIND_REPLY.to_string(),
+    };
+    let tool_name = if kind == PREVIEW_KIND_TOOL || kind == PREVIEW_KIND_SUBAGENT {
+        opt_payload_str(payload, "tool_name")
+    } else {
+        None
+    };
+    if kind != PREVIEW_KIND_REPLY {
+        let tool_call_id = opt_payload_str(payload, "tool_call_id").unwrap_or_else(|| kind.clone());
+        turn_key = build_provisional_key(
+            source,
+            session_id,
+            thread_id.as_deref(),
+            item_scoped_turn_id(turn_id.as_deref(), Some(&tool_call_id)).as_deref(),
+        );
+    }
+    let tool_input = payload
+        .get("tool_input")
+        .filter(|v| v.is_object())
+        .cloned();
+    let state = opt_payload_str(payload, "tool_state");
+    let seq = coerce_seq(payload.get("seq"));
+    let mut cand = LivePreviewCandidate::base(
+        session_id,
+        text,
+        payload_observed_at(event),
+        source,
+        observation_id,
+    );
+    set_turn(&mut cand, thread_id, turn_key, seq);
+    cand.kind = kind;
+    cand.tool_name = tool_name.clone();
+    cand.tool_input_json = if tool_name.is_some() {
+        tool_input
+    } else {
+        None
+    };
+    cand.tool_output_text = tool_name
+        .as_ref()
+        .and_then(|_| opt_payload_str(payload, "tool_output"))
+        .and_then(|s| bounded_tail(Some(s.as_str())));
+    cand.tool_call_id = tool_name
+        .as_ref()
+        .and_then(|_| opt_payload_str(payload, "tool_call_id"));
+    cand.tool_call_state = tool_name.as_ref().map(|_| {
+        state
+            .filter(|s| matches!(s.as_str(), "running" | "completed" | "failed"))
+            .unwrap_or_else(|| "running".to_string())
+    });
+    cand.provisional_complete =
+        parse_bool_loose(payload.get("turn_completed")) || parse_bool_loose(payload.get("completed"));
+    Some(cand)
+}
+
+fn labelled_console_preview_candidate(
+    event: &RuntimeEventInput,
+    payload: &Map<String, Value>,
+    observation_id: &str,
+    source: &str,
+) -> Option<LivePreviewCandidate> {
+    if payload.get("event").is_some_and(Value::is_object) {
+        return None;
+    }
+    if opt_payload_str(payload, "preview_kind").as_deref() != Some(PREVIEW_KIND_THINKING) {
+        return None;
+    }
+    helm_preview_candidate(event, payload, observation_id, source)
+}
+
+fn native_tool_candidate(
+    event: &RuntimeEventInput,
+    _payload: &Map<String, Value>,
+    raw: &Map<String, Value>,
+    raw_type: &str,
+    source: &str,
+    observation_id: &str,
+    thread_id: Option<String>,
+    turn_id: Option<String>,
+    seq: Option<i64>,
+    observed_at: DateTime<Utc>,
+) -> Option<LivePreviewCandidate> {
+    let tool_phase = pi_tool_phase(raw_type)?;
+    let session_id = event.session_id.as_deref()?;
+    let tool_call_id = native_value(raw, &["toolCallId", "tool_call_id"])
+        .and_then(|v| clean_opt_str(Some(v)))?;
+    let tool_name = native_value(raw, &["toolName", "tool_name"])
+        .and_then(|v| clean_opt_str(Some(v)));
+    let args = native_value(raw, &["args", "arguments"]).cloned();
+    let is_error = native_value(raw, &["isError", "is_error"]).is_some_and(|v| parse_bool_loose(Some(v)));
+    let result = native_value(raw, &["result", "partialResult", "partial_result"]);
+    let mut output = native_tool_text(result);
+    if output.is_empty() && is_error {
+        output = "Tool failed".to_string();
+    }
+    let args_text = args
+        .as_ref()
+        .filter(|v| !v.is_null() && v.as_object().is_some_and(|m| !m.is_empty()))
+        .and_then(|v| serde_json::to_string(v).ok())
+        .unwrap_or_default();
+    let kind = preview_kind(tool_name.as_deref());
+    let label = (kind == PREVIEW_KIND_SUBAGENT)
+        .then(|| subagent_label(args.as_ref()))
+        .flatten();
+    let preview_text = label
+        .or_else(|| (!output.trim().is_empty()).then(|| output.trim().to_string()))
+        .or_else(|| (!args_text.is_empty()).then_some(args_text))
+        .or_else(|| tool_name.clone())
+        .unwrap_or_else(|| "Tool".to_string());
+    let turn_key = build_provisional_key(
+        source,
+        session_id,
+        thread_id.as_deref(),
+        item_scoped_turn_id(turn_id.as_deref(), Some(&tool_call_id)).as_deref(),
+    );
+    let mut cand = LivePreviewCandidate::base(
+        session_id,
+        preview_text,
+        observed_at,
+        source,
+        observation_id,
+    );
+    set_turn(&mut cand, thread_id, turn_key, seq);
+    cand.kind = kind;
+    cand.tool_name = tool_name;
+    cand.tool_input_json = args.filter(|v| v.is_object());
+    cand.tool_output_text = bounded_tail(Some(output.as_str()));
+    cand.tool_call_id = Some(tool_call_id);
+    cand.tool_call_state = Some(if is_error {
+        "failed".to_string()
+    } else {
+        tool_phase.to_string()
+    });
+    cand.provisional_complete = tool_phase == "completed";
+    Some(cand)
+}
+
+fn omp_print_preview_candidate(
+    event: &RuntimeEventInput,
+    payload: &Map<String, Value>,
+    observation_id: &str,
+) -> Option<LivePreviewCandidate> {
+    let session_id = event.session_id.as_deref()?;
+    if let Some(labelled) =
+        labelled_console_preview_candidate(event, payload, observation_id, "omp_print")
+    {
+        return Some(labelled);
+    }
+    let raw = payload.get("event").and_then(Value::as_object)?;
+    let raw_type = raw.get("type").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let message = raw.get("message").and_then(Value::as_object);
+    let role = message.and_then(|m| m.get("role")).and_then(Value::as_str);
+    let mut text = payload
+        .get("live_text")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if text.is_empty() && role == Some("assistant") {
+        if let Some(message) = message {
+            if let Some(content) = message.get("content") {
+                if let Some(s) = content.as_str() {
+                    text = s.trim().to_string();
+                } else if let Some(blocks) = content.as_array() {
+                    text = blocks
+                        .iter()
+                        .filter_map(|b| b.as_object())
+                        .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+                        .map(|b| loose_text(b.get("text")))
+                        .collect::<String>()
+                        .trim()
+                        .to_string();
+                }
+            }
+        }
+    }
+    let thread_id = payload_thread_id(payload, event);
+    let turn_id = opt_payload_str(payload, "turn_id");
+    let seq = coerce_seq(payload.get("seq"));
+    let observed_at = payload_observed_at(event);
+    if text.is_empty() || pi_tool_phase(&raw_type).is_some() {
+        return native_tool_candidate(
+            event,
+            payload,
+            raw,
+            &raw_type,
+            "omp_print",
+            observation_id,
+            thread_id,
+            turn_id,
+            seq,
+            observed_at,
+        );
+    }
+    let message_index = opt_payload_str(payload, "assistant_message_index");
+    let turn_key = build_provisional_key(
+        "omp_print",
+        session_id,
+        thread_id.as_deref(),
+        item_scoped_turn_id(turn_id.as_deref(), message_index.as_deref()).as_deref(),
+    );
+    let stop_reason = message
+        .and_then(|m| m.get("stopReason"))
+        .and_then(Value::as_str);
+    let terminal = matches!(stop_reason, Some("stop" | "length")) || raw_type == "agent_end";
+    let mut cand = LivePreviewCandidate::base(
+        session_id,
+        text,
+        observed_at,
+        "omp_print",
+        observation_id,
+    );
+    set_turn(&mut cand, thread_id, turn_key, seq);
+    cand.provisional_complete = terminal;
+    Some(cand)
+}
+
+fn cursor_tool_detail(call: &Map<String, Value>) -> (String, Option<&Map<String, Value>>) {
+    for (key, label) in [
+        ("shellToolCall", "Shell"),
+        ("mcpToolCall", "MCP"),
+        ("readToolCall", "Read"),
+        ("writeToolCall", "Write"),
+    ] {
+        if let Some(value) = call.get(key).and_then(Value::as_object) {
+            return (label.to_string(), Some(value));
+        }
+    }
+    ("Tool".to_string(), None)
+}
+
+fn cursor_tool_output(
+    success: Option<&Map<String, Value>>,
+    rejected: Option<&Map<String, Value>>,
+) -> String {
+    if let Some(success) = success {
+        for key in ["stdout", "interleavedOutput", "content", "output", "text"] {
+            if let Some(s) = success.get(key).and_then(Value::as_str) {
+                if !s.is_empty() {
+                    return s.to_string();
+                }
+            }
+        }
+        if !success.is_empty() {
+            return serde_json::to_string(&Value::Object(success.clone())).unwrap_or_default();
+        }
+    }
+    rejected
+        .and_then(|r| r.get("reason"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_default()
+}
+
+fn cursor_print_preview_candidate(
+    event: &RuntimeEventInput,
+    payload: &Map<String, Value>,
+    observation_id: &str,
+) -> Option<LivePreviewCandidate> {
+    let raw = payload.get("event").and_then(Value::as_object)?;
+    let session_id = event.session_id.as_deref()?;
+    let raw_type = raw.get("type").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let seq = coerce_seq(payload.get("seq"));
+    let thread_id = payload_thread_id(payload, event);
+    let turn_id = opt_payload_str(payload, "turn_id");
+    let observed_at = payload_observed_at(event);
+    if raw_type == "assistant" {
+        let (text, item_id) = if let Some(live) = payload.get("live_text").and_then(Value::as_str) {
+            (
+                live.trim().to_string(),
+                opt_payload_str(payload, "item_id"),
+            )
+        } else {
+            let message = raw.get("message").and_then(Value::as_object);
+            let text = message
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_array)
+                .map(|blocks| {
+                    blocks
+                        .iter()
+                        .filter_map(|b| b.as_object())
+                        .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+                        .map(|b| loose_text(b.get("text")))
+                        .collect::<String>()
+                })
+                .unwrap_or_default();
+            (text, None)
+        };
+        if text.is_empty() {
+            return None;
+        }
+        let turn_key = build_provisional_key(
+            "cursor_print",
+            session_id,
+            thread_id.as_deref(),
+            item_scoped_turn_id(turn_id.as_deref(), item_id.as_deref()).as_deref(),
+        );
+        let mut cand = LivePreviewCandidate::base(
+            session_id,
+            text,
+            observed_at,
+            "cursor_print",
+            observation_id,
+        );
+        set_turn(&mut cand, thread_id, turn_key, seq);
+        cand.provisional_complete = parse_bool_loose(payload.get("completed"));
+        return Some(cand);
+    }
+    if raw_type != "tool_call" {
+        return None;
+    }
+    let call_id = opt_payload_str(payload, "call_id").or_else(|| opt_payload_str(raw, "call_id"));
+    let call = raw.get("tool_call").and_then(Value::as_object)?;
+    let (tool_name, detail) = cursor_tool_detail(call);
+    let detail = detail?;
+    let args = detail.get("args").and_then(Value::as_object);
+    let result = detail.get("result").and_then(Value::as_object);
+    let success = result.and_then(|r| r.get("success")).and_then(Value::as_object);
+    let rejected = result.and_then(|r| r.get("rejected")).and_then(Value::as_object);
+    let command = args
+        .and_then(|a| a.get("command"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let output = cursor_tool_output(success, rejected);
+    let subtype = raw.get("subtype").and_then(Value::as_str).unwrap_or("").trim();
+    let turn_key = build_provisional_key(
+        "cursor_print",
+        session_id,
+        thread_id.as_deref(),
+        item_scoped_turn_id(turn_id.as_deref(), call_id.as_deref()).as_deref(),
+    );
+    let description = detail.get("description").and_then(Value::as_str).unwrap_or("");
+    let preview_text = if !output.trim().is_empty() {
+        output.trim().to_string()
+    } else if !command.is_empty() {
+        command
+    } else if !description.is_empty() {
+        description.to_string()
+    } else {
+        tool_name.clone()
+    };
+    let mut cand = LivePreviewCandidate::base(
+        session_id,
+        preview_text,
+        observed_at,
+        "cursor_print",
+        observation_id,
+    );
+    set_turn(&mut cand, thread_id, turn_key, seq);
+    cand.provisional_complete = subtype == "completed";
+    cand.tool_name = Some(tool_name);
+    cand.tool_input_json = args.cloned().map(Value::Object);
+    cand.tool_output_text = (!output.is_empty()).then_some(output);
+    cand.tool_call_id = call_id;
+    cand.tool_call_state = Some(if subtype == "completed" {
+        "completed".to_string()
+    } else {
+        "running".to_string()
+    });
+    Some(cand)
+}
+
+fn opencode_run_preview_candidate(
+    event: &RuntimeEventInput,
+    payload: &Map<String, Value>,
+    observation_id: &str,
+) -> Option<LivePreviewCandidate> {
+    let raw = payload.get("event").and_then(Value::as_object)?;
+    let session_id = event.session_id.as_deref()?;
+    let part = raw.get("part").and_then(Value::as_object);
+    let raw_type = raw.get("type").and_then(Value::as_str).unwrap_or("").trim();
+    let seq = coerce_seq(payload.get("seq"));
+    let thread_id = payload_thread_id(payload, event);
+    let turn_id = opt_payload_str(payload, "turn_id");
+    let observed_at = payload_observed_at(event);
+    if raw_type == "text"
+        && part.and_then(|p| p.get("type")).and_then(Value::as_str) == Some("text")
+    {
+        let text = part
+            .and_then(|p| p.get("text"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if text.is_empty() {
+            return None;
+        }
+        let turn_key = build_provisional_key(
+            "opencode_run",
+            session_id,
+            thread_id.as_deref(),
+            turn_id.as_deref(),
+        );
+        let mut cand = LivePreviewCandidate::base(
+            session_id,
+            text,
+            observed_at,
+            "opencode_run",
+            observation_id,
+        );
+        set_turn(&mut cand, thread_id, turn_key, seq);
+        return Some(cand);
+    }
+    if raw_type == "reasoning"
+        && part.and_then(|p| p.get("type")).and_then(Value::as_str) == Some("reasoning")
+    {
+        let text = part
+            .and_then(|p| p.get("text"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if text.is_empty() {
+            return None;
+        }
+        let turn_key = build_provisional_key(
+            "opencode_run",
+            session_id,
+            thread_id.as_deref(),
+            item_scoped_turn_id(turn_id.as_deref(), Some("thinking")).as_deref(),
+        );
+        let mut cand = LivePreviewCandidate::base(
+            session_id,
+            take_chars_tail(&text, THINKING_MAX_CHARS),
+            observed_at,
+            "opencode_run",
+            observation_id,
+        );
+        set_turn(&mut cand, thread_id, turn_key, seq);
+        cand.kind = PREVIEW_KIND_THINKING.to_string();
+        return Some(cand);
+    }
+    if raw_type != "tool_use"
+        || part.and_then(|p| p.get("type")).and_then(Value::as_str) != Some("tool")
+    {
+        return None;
+    }
+    let part = part?;
+    let state = part.get("state").and_then(Value::as_object);
+    let tool_name = part
+        .get("tool")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("Tool")
+        .to_string();
+    let call_id = part
+        .get("callID")
+        .and_then(|v| clean_opt_str(Some(v)));
+    let status = state
+        .and_then(|s| s.get("status"))
+        .and_then(Value::as_str)
+        .unwrap_or("pending");
+    let tool_input = state
+        .and_then(|s| s.get("input"))
+        .filter(|v| v.is_object())
+        .cloned();
+    let metadata = state
+        .and_then(|s| s.get("metadata"))
+        .and_then(Value::as_object);
+    let output = state
+        .and_then(|s| s.get("output"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| {
+            metadata
+                .and_then(|m| m.get("output"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    let preview_text = if !output.trim().is_empty() {
+        output.trim().to_string()
+    } else if let Some(input) = &tool_input {
+        serde_json::to_string(input).unwrap_or_default()
+    } else {
+        tool_name.clone()
+    };
+    let turn_key = build_provisional_key(
+        "opencode_run",
+        session_id,
+        thread_id.as_deref(),
+        item_scoped_turn_id(turn_id.as_deref(), call_id.as_deref()).as_deref(),
+    );
+    let mut cand = LivePreviewCandidate::base(
+        session_id,
+        preview_text,
+        observed_at,
+        "opencode_run",
+        observation_id,
+    );
+    set_turn(&mut cand, thread_id, turn_key, seq);
+    cand.provisional_complete = matches!(status, "completed" | "error");
+    cand.tool_name = Some(tool_name);
+    cand.tool_input_json = tool_input;
+    cand.tool_output_text = (!output.is_empty()).then_some(output);
+    cand.tool_call_id = call_id;
+    cand.tool_call_state = Some(if status == "error" {
+        "failed".to_string()
+    } else if status == "completed" {
+        "completed".to_string()
+    } else {
+        "running".to_string()
+    });
+    Some(cand)
+}
+
+fn pi_print_preview_candidate(
+    event: &RuntimeEventInput,
+    payload: &Map<String, Value>,
+    observation_id: &str,
+) -> Option<LivePreviewCandidate> {
+    if let Some(labelled) =
+        labelled_console_preview_candidate(event, payload, observation_id, "pi_print")
+    {
+        return Some(labelled);
+    }
+    let raw = payload.get("event").and_then(Value::as_object)?;
+    let session_id = event.session_id.as_deref()?;
+    let raw_type = raw.get("type").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let seq = coerce_seq(payload.get("seq"));
+    let thread_id = payload_thread_id(payload, event);
+    let turn_id = opt_payload_str(payload, "turn_id");
+    let observed_at = payload_observed_at(event);
+    if raw_type == "message_update" || raw_type == "message_end" {
+        let item_id = opt_payload_str(payload, "item_id").or_else(|| {
+            raw.get("message")
+                .and_then(Value::as_object)
+                .and_then(|m| m.get("id"))
+                .and_then(|v| clean_opt_str(Some(v)))
+                .or_else(|| {
+                    native_value(raw, &["messageId", "message_id"])
+                        .and_then(|v| clean_opt_str(Some(v)))
+                })
+        });
+        let message_text = raw
+            .get("message")
+            .and_then(Value::as_object)
+            .and_then(|m| m.get("content"))
+            .and_then(Value::as_array)
+            .map(|blocks| {
+                blocks
+                    .iter()
+                    .filter_map(|b| b.as_object())
+                    .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+                    .map(|b| loose_text(b.get("text")))
+                    .collect::<String>()
+            })
+            .unwrap_or_default();
+        let text = payload
+            .get("live_text")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or(message_text)
+            .trim()
+            .to_string();
+        if text.is_empty() {
+            return None;
+        }
+        let turn_key = build_provisional_key(
+            "pi_print",
+            session_id,
+            thread_id.as_deref(),
+            item_scoped_turn_id(turn_id.as_deref(), item_id.as_deref()).as_deref(),
+        );
+        let mut cand = LivePreviewCandidate::base(
+            session_id,
+            text,
+            observed_at,
+            "pi_print",
+            observation_id,
+        );
+        set_turn(&mut cand, thread_id, turn_key, seq);
+        cand.provisional_complete =
+            raw_type == "message_end" || parse_bool_loose(payload.get("completed"));
+        return Some(cand);
+    }
+    native_tool_candidate(
+        event,
+        payload,
+        raw,
+        &raw_type,
+        "pi_print",
+        observation_id,
+        thread_id,
+        turn_id,
+        seq,
+        observed_at,
+    )
+}
+
+fn claude_print_live_text_candidate(
+    event: &RuntimeEventInput,
+    payload: &Map<String, Value>,
+    observation_id: &str,
+) -> Option<LivePreviewCandidate> {
+    let session_id = event.session_id.as_deref()?;
+    let text = payload
+        .get("live_text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let source = event.source.trim().to_ascii_lowercase();
+    let thread_id = payload_thread_id(payload, event);
+    let turn_key = build_provisional_key(
+        &source,
+        session_id,
+        thread_id.as_deref(),
+        item_scoped_turn_id(
+            opt_payload_str(payload, "turn_id").as_deref(),
+            opt_payload_str(payload, "item_id").as_deref(),
+        )
+        .as_deref(),
+    );
+    let seq = coerce_seq(payload.get("seq"));
+    let mut cand = LivePreviewCandidate::base(
+        session_id,
+        text,
+        payload_observed_at(event),
+        &source,
+        observation_id,
+    );
+    set_turn(&mut cand, thread_id, turn_key, seq);
+    cand.provisional_complete = parse_bool_loose(payload.get("completed"));
+    Some(cand)
+}
+
 /// Pure extraction of a live preview candidate from a runtime event.
-/// Handles the primary live preview lanes (bridge_live_transcript_delta,
-/// console_live_tool_item, claude_print live_text, helm channel streams).
 pub fn live_preview_candidate_from_runtime_event(
     event: &RuntimeEventInput,
     observation_id: &str,
 ) -> Option<LivePreviewCandidate> {
+    let payload = &event.payload;
     let session_id = event.session_id.as_deref()?;
     let provider = event.provider.trim().to_ascii_lowercase();
     if !matches!(
@@ -1127,217 +2325,211 @@ pub fn live_preview_candidate_from_runtime_event(
     }
     let source = event.source.trim();
     let source_lc = source.to_ascii_lowercase();
-    if !matches!(
-        source_lc.as_str(),
-        "codex_bridge_live"
-            | "codex_console_live"
-            | "antigravity_acp"
-            | "antigravity_print"
-            | "claude_print"
-            | "cursor_print"
-            | "opencode_run"
-            | "opencode_server_bridge"
-            | "pi_print"
-            | "omp_print"
-            | "omp_helm_channel"
-            | "pi_helm_channel"
-            | "antigravity_helm_db"
-            | "claude_helm_channel"
-            | "codex_app_server"
-    ) {
+    if !LIVE_PREVIEW_SOURCES.contains(&source_lc.as_str()) {
         return None;
     }
     if event.kind != "progress_signal" {
         return None;
     }
-    let progress_kind = event.payload.get("progress_kind").and_then(|v| v.as_str());
-
-    // Claude print live_text
+    let progress_kind = payload.get("progress_kind").and_then(Value::as_str);
+    if provider == "cursor"
+        && source_lc == "cursor_print"
+        && progress_kind == Some("cursor_print_stream")
+    {
+        return cursor_print_preview_candidate(event, payload, observation_id);
+    }
+    if provider == "opencode"
+        && source_lc == "opencode_run"
+        && progress_kind == Some("opencode_run_stream")
+    {
+        return opencode_run_preview_candidate(event, payload, observation_id);
+    }
+    if provider == "pi" && source_lc == "pi_print" && progress_kind == Some("pi_print_stream") {
+        return pi_print_preview_candidate(event, payload, observation_id);
+    }
     if is_claude_print_live_text_event(event) {
-        let text = event
-            .payload
-            .get("live_text")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())?;
-        let thread_id =
-            clean_opt_str(event.payload.get("thread_id")).or_else(|| event.thread_id.clone());
-        let turn_id = item_scoped_turn_id(
-            clean_opt_str(event.payload.get("turn_id")).as_deref(),
-            clean_opt_str(event.payload.get("item_id")).as_deref(),
-        );
-        let turn_key = build_provisional_key(
-            &source_lc,
-            session_id,
-            thread_id.as_deref(),
-            turn_id.as_deref(),
-        );
-        let seq = coerce_seq(event.payload.get("seq"));
-        return Some(LivePreviewCandidate {
-            session_id: session_id.to_string(),
-            thread_id,
-            provisional_cursor: build_provisional_cursor(&turn_key, seq),
-            turn_key,
-            seq,
-            preview_text: text.to_string(),
-            provisional_complete: parse_bool_loose(event.payload.get("completed")),
-            preview_observed_at: event.occurred_at,
-            source: source_lc,
-            last_observation_id: observation_id.to_string(),
-            preview_role: "assistant".to_string(),
-            tool_name: None,
-            tool_input_json: None,
-            tool_output_text: None,
-            tool_call_id: None,
-            tool_call_state: None,
-            kind: "reply".to_string(),
-        });
+        return claude_print_live_text_candidate(event, payload, observation_id);
     }
-
-    // Helm channel streams (omp/claude/pi/antigravity/opencode)
-    if matches!(
-        progress_kind,
-        Some("omp_helm_stream")
-            | Some("claude_helm_stream")
-            | Some("pi_helm_stream")
-            | Some("antigravity_helm_stream")
-            | Some("opencode_helm_stream")
-    ) {
-        let text = event
-            .payload
-            .get("live_text")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())?;
-        let thread_id =
-            clean_opt_str(event.payload.get("thread_id")).or_else(|| event.thread_id.clone());
-        let turn_id = item_scoped_turn_id(
-            clean_opt_str(event.payload.get("turn_id")).as_deref(),
-            clean_opt_str(event.payload.get("item_id")).as_deref(),
-        );
-        let turn_key = build_provisional_key(
-            &source_lc,
-            session_id,
-            thread_id.as_deref(),
-            turn_id.as_deref(),
-        );
-        let seq = coerce_seq(event.payload.get("seq"));
-        return Some(LivePreviewCandidate {
-            session_id: session_id.to_string(),
-            thread_id,
-            provisional_cursor: build_provisional_cursor(&turn_key, seq),
-            turn_key,
-            seq,
-            preview_text: text.to_string(),
-            provisional_complete: parse_bool_loose(event.payload.get("completed")),
-            preview_observed_at: event.occurred_at,
-            source: source_lc,
-            last_observation_id: observation_id.to_string(),
-            preview_role: "assistant".to_string(),
-            tool_name: clean_opt_str(event.payload.get("tool_name")),
-            tool_input_json: event.payload.get("tool_input").cloned(),
-            tool_output_text: bounded_tail(event.payload.get("output").and_then(|v| v.as_str())),
-            tool_call_id: clean_opt_str(event.payload.get("tool_call_id")),
-            tool_call_state: clean_opt_str(event.payload.get("tool_call_state")),
-            kind: clean_opt_str(event.payload.get("kind")).unwrap_or_else(|| "reply".to_string()),
-        });
+    if provider == "claude"
+        && source_lc == "claude_print"
+        && progress_kind == Some("claude_print_stream")
+    {
+        return claude_print_item_candidate(event, payload, observation_id);
     }
-
+    if provider == "omp" && source_lc == "omp_print" && progress_kind == Some("omp_print_stream") {
+        return omp_print_preview_candidate(event, payload, observation_id);
+    }
+    if provider == "opencode"
+        && source_lc == "opencode_server_bridge"
+        && progress_kind == Some("opencode_helm_stream")
+    {
+        return helm_preview_candidate(event, payload, observation_id, "opencode_server_bridge");
+    }
+    if provider == "omp"
+        && source_lc == "omp_helm_channel"
+        && progress_kind == Some("omp_helm_stream")
+    {
+        return helm_preview_candidate(event, payload, observation_id, "omp_helm_channel");
+    }
+    if provider == "claude"
+        && source_lc == "claude_helm_channel"
+        && progress_kind == Some("claude_helm_stream")
+    {
+        return helm_preview_candidate(event, payload, observation_id, "claude_helm_channel");
+    }
+    if provider == "pi"
+        && source_lc == "pi_helm_channel"
+        && progress_kind == Some("pi_helm_stream")
+    {
+        return helm_preview_candidate(event, payload, observation_id, "pi_helm_channel");
+    }
+    if provider == "antigravity"
+        && source_lc == "antigravity_helm_db"
+        && progress_kind == Some("antigravity_helm_stream")
+    {
+        return helm_preview_candidate(event, payload, observation_id, "antigravity_helm_db");
+    }
+    if provider == "codex"
+        && source_lc == "codex_app_server"
+        && progress_kind == Some("codex_app_server_jsonrpc")
+    {
+        return codex_reasoning_candidate(event, payload, observation_id);
+    }
     if !matches!(
         progress_kind,
         Some("bridge_live_transcript_delta") | Some("console_live_tool_item")
     ) {
         return None;
     }
-
     let is_tool = progress_kind == Some("console_live_tool_item");
-    let command = event
-        .payload
+    let command = payload
         .get("command")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .unwrap_or("");
-    let output = event
-        .payload
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let output = payload
         .get("output")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let preview_text = if is_tool {
-        let trimmed_out = output.trim();
-        if !trimmed_out.is_empty() {
-            trimmed_out.to_string()
+        let trimmed = output.trim();
+        if !trimmed.is_empty() {
+            trimmed.to_string()
         } else {
-            command.to_string()
+            command.clone()
         }
     } else {
-        event
-            .payload
+        payload
             .get("live_text")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
+            .and_then(Value::as_str)
             .unwrap_or("")
+            .trim()
             .to_string()
     };
     if preview_text.is_empty() {
         return None;
     }
-    let thread_id =
-        clean_opt_str(event.payload.get("thread_id")).or_else(|| event.thread_id.clone());
-    let turn_id_raw = clean_opt_str(event.payload.get("turn_id"));
-    let item_id_raw = clean_opt_str(event.payload.get("item_id"));
-    let scoped = item_scoped_turn_id(turn_id_raw.as_deref(), item_id_raw.as_deref());
-    let turn_key =
-        build_provisional_key(source, session_id, thread_id.as_deref(), scoped.as_deref());
-    let seq = coerce_seq(event.payload.get("seq"));
+    let thread_id = payload_thread_id(payload, event);
+    let turn_id = opt_payload_str(payload, "turn_id");
+    let item_id = opt_payload_str(payload, "item_id");
+    let turn_key = build_provisional_key(
+        source,
+        session_id,
+        thread_id.as_deref(),
+        item_scoped_turn_id(turn_id.as_deref(), item_id.as_deref()).as_deref(),
+    );
+    let seq = coerce_seq(payload.get("seq"));
     let tool_name = if is_tool {
-        Some(clean_opt_str(event.payload.get("tool_name")).unwrap_or_else(|| "exec".to_string()))
+        Some(
+            opt_payload_str(payload, "tool_name")
+                .unwrap_or_else(|| "exec".to_string()),
+        )
     } else {
         None
     };
-    let tool_input_json = if is_tool {
-        if is_shell_command_tool(tool_name.as_deref()) {
-            Some(json!({ "command": command }))
-        } else {
-            Some(json!({ "summary": command }))
-        }
-    } else {
-        None
-    };
-    let completed = parse_bool_loose(event.payload.get("turn_completed"))
-        || parse_bool_loose(event.payload.get("completed"));
-    Some(LivePreviewCandidate {
-        session_id: session_id.to_string(),
-        thread_id,
-        provisional_cursor: build_provisional_cursor(&turn_key, seq),
-        turn_key,
-        seq,
+    let mut cand = LivePreviewCandidate::base(
+        session_id,
         preview_text,
-        provisional_complete: completed,
-        preview_observed_at: event.occurred_at,
-        source: source.to_string(),
-        last_observation_id: observation_id.to_string(),
-        preview_role: "assistant".to_string(),
-        tool_name,
-        tool_input_json,
-        tool_output_text: if is_tool && !output.is_empty() {
-            bounded_tail(Some(output))
-        } else {
-            None
-        },
-        tool_call_id: if is_tool { item_id_raw } else { None },
-        tool_call_state: if is_tool {
-            Some(tool_call_state(
-                event.payload.get("status"),
-                parse_bool_loose(event.payload.get("completed")),
-            ))
-        } else {
-            None
-        },
-        kind: "reply".to_string(),
+        payload_observed_at(event),
+        source,
+        observation_id,
+    );
+    set_turn(&mut cand, thread_id, turn_key, seq);
+    cand.provisional_complete = parse_bool_loose(payload.get("turn_completed"))
+        || parse_bool_loose(payload.get("completed"));
+    cand.tool_name = tool_name.clone();
+    cand.tool_input_json = if is_tool {
+        Some(console_live_tool_input(tool_name.as_deref(), &command))
+    } else {
+        None
+    };
+    cand.tool_output_text = if is_tool && !output.is_empty() {
+        bounded_tail(Some(output.as_str()))
+    } else {
+        None
+    };
+    cand.tool_call_id = if is_tool { item_id } else { None };
+    cand.tool_call_state = if is_tool {
+        Some(tool_call_state(
+            payload.get("status"),
+            parse_bool_loose(payload.get("completed")),
+        ))
+    } else {
+        None
+    };
+    Some(cand)
+}
+
+/// Build the wire `transcript_preview` shape from one candidate.
+pub fn preview_payload_from_candidate(candidate: &LivePreviewCandidate) -> Value {
+    json!({
+        "event_id": candidate.seq.unwrap_or(0),
+        "text": candidate.preview_text,
+        "role": candidate.preview_role,
+        "tool_name": candidate.tool_name,
+        "tool_input_json": candidate.tool_input_json.clone().unwrap_or(Value::Null),
+        "tool_output_text": candidate.tool_output_text,
+        "tool_call_id": candidate.tool_call_id,
+        "tool_call_state": candidate.tool_call_state,
+        "kind": candidate.effective_kind(),
+        "event_origin": EVENT_ORIGIN_LIVE_PROVISIONAL,
+        "timestamp": format_iso_utc(candidate.preview_observed_at).replace("+00:00", "Z"),
+        "is_provisional": true,
+        "is_complete": candidate.provisional_complete,
+        "content_cursor": candidate.provisional_cursor,
+        "is_stale": false,
+        "stale_reason": Value::Null,
     })
 }
 
-// ---------------------------------------------------------------------------
+/// Observe one runtime event for the live stream: update bounded live-item memory,
+/// build the publication candidate and immediate SSE payload. Idempotent per sequence.
+pub fn live_preview_publication_from_runtime_event(
+    event: &RuntimeEventInput,
+    observation_id: &str,
+) -> Option<(LivePreviewCandidate, Value)> {
+    let thinking_text = if event.session_id.is_some() {
+        live_item_memory()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .thinking_text(event)
+    } else {
+        None
+    };
+    let mut candidate = live_preview_candidate_from_runtime_event(event, observation_id)?;
+    if candidate.text_is_delta {
+        if candidate.kind != PREVIEW_KIND_THINKING {
+            return None;
+        }
+        let text = thinking_text?;
+        candidate.preview_text = text;
+    }
+    let payload = preview_payload_from_candidate(&candidate);
+    Some((candidate, payload))
+}
+
 // Runtime metadata & delegation pure helpers
 // ---------------------------------------------------------------------------
 

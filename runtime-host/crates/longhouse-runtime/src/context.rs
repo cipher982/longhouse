@@ -611,6 +611,7 @@ impl TenantContext {
             control_registry: Arc::new(ControlRegistry::default()),
             console_dispatcher: Arc::new(ConsoleTurnDispatcher::new()),
             session_chat: Arc::new(SessionChatRuntimeState::default()),
+            preview_hub: Arc::new(crate::live_preview::LivePreviewHub::new()),
             client_ws_hub: Arc::new(ClientWsHub::with_config(config.client_ws_hub)),
             sse_limiter: Arc::new(SseStreamLimiter::default()),
             http,

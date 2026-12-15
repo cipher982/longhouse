@@ -1343,7 +1343,13 @@ pub(super) fn build_session_response_json(
     out.insert("capabilities".to_string(), capabilities);
     out.insert("session_state".to_string(), json!(state));
     out.insert("runtime_display".to_string(), runtime_display);
-    out.insert("transcript_preview".to_string(), Value::Null);
+    let transcript_preview = crate::live_preview::transcript_preview_from_facts(
+        &resolved.legacy_facts,
+        None,
+        chrono::Utc::now(),
+    )
+    .unwrap_or(Value::Null);
+    out.insert("transcript_preview".to_string(), transcript_preview);
     out.insert("input_receipts".to_string(), json!(input_receipts));
     out.insert("last_turn".to_string(), json!(last_turn));
     out.insert("recap".to_string(), json!(recap));
