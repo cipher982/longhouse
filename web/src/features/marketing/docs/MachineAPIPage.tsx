@@ -17,8 +17,8 @@ export default function MachineAPIPage() {
 
       <h2>Authentication</h2>
       <p>
-        Local dev defaults to no auth. For production, machine clients
-        authenticate with a device token:
+        Demo mode disables auth on loopback only. Normal Runtime Hosts and
+        machine clients authenticate with a device token:
       </p>
       <CodeBlock title="terminal">
         {`curl -H "X-Agents-Token: YOUR_DEVICE_TOKEN" \\
