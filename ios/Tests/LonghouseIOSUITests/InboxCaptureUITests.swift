@@ -33,6 +33,14 @@ final class InboxCaptureUITests: XCTestCase {
         capture(appearance: "dark")
     }
 
+    func testCaptureTimelinePolishLight() {
+        capture(appearance: "light")
+    }
+
+    func testCaptureTimelinePolishDark() {
+        capture(appearance: "dark")
+    }
+
     /// The timeline fires scrolling with their rows (live counters, so the
     /// working rows flare and spark). Record the simulator while it runs:
     /// the fires must stay on their rows through drags and momentum.
