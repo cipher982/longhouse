@@ -76,6 +76,12 @@ class DogfoodSensitivePathsTests(unittest.TestCase):
         for head in (bump, revert):
             self.assertIn(path, classifier.schema_changes(self.repo.path, old, head))
 
+    def test_replacing_the_runtime_host_requires_a_recovery_point(self) -> None:
+        path = "server/zerg/main.py"
+        python_host = self.repo.commit({path: "app = build_app()\n"}, "python")
+        rust_host = self.repo.commit({path: None}, "native")
+        self.assertEqual(classifier.schema_changes(self.repo.path, python_host, rust_host), [path])
+
     def test_reader_change_and_marker_deletion_gate(self) -> None:
         path = classifier.READER
         bounds = self.repo.commit({path: '    "minimum_reader_schema_version": 6,\n'}, "reader")

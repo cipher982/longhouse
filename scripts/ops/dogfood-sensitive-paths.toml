@@ -95,6 +95,9 @@ paths = [
 # runtime-schema.py reads build metadata only. The Rust catalog constants and
 # reader bounds are checked in dogfood_sensitive_paths.py, alongside this list.
 schema_paths = [
+  # Removing the Python Runtime Host switches the catalog writer. Keep a
+  # recovery point for every tenant that crosses this boundary, even at v5.
+  "server/zerg/main.py",
   "runtime-host/crates/longhouse-catalogd/src/schema.rs",
   "runtime-host/crates/longhouse-catalog-core/src/lib.rs",
   "schemas/storage-v2-contract-vectors.json",
