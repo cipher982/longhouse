@@ -22,6 +22,7 @@ use super::attachments::{
     delete_uploads_for_receipt, parse_multipart_input, store_uploads_for_receipt,
     validate_uploaded_attachments, InputUploads,
 };
+use super::input_drain::schedule_release_after_send;
 use super::{
     assert_live_session_action_available, attachments_supported, console_provider_supports_steer,
     console_steer_command_id, console_turn_outcome, console_turn_receipt_json,
@@ -1276,6 +1277,7 @@ pub(super) async fn handle_unified_session_input(
         CONTROL_COMMAND_TIMEOUT_SECS
     };
 
+    let dispatched_at = Utc::now();
     let result = dispatch_managed_control_command(
         state,
         owner_id,
@@ -1316,15 +1318,16 @@ pub(super) async fn handle_unified_session_input(
                 .await;
         }
         if send_lock_held {
-            // Release lock promptly if a slash command reported turn_started=false, else schedule bounded release.
-            let no_turn = result.data.get("command").is_some()
-                && result.data.get("turn_started").and_then(Value::as_bool) == Some(false);
-            if no_turn {
-                state
-                    .session_chat
-                    .locks
-                    .release(&session.id, Some(&delivery_request_id));
-            }
+            // Hold the lock until the turn this send opened ends, then deliver
+            // whatever queued behind it.
+            schedule_release_after_send(
+                state,
+                owner_id,
+                &session.id,
+                &delivery_request_id,
+                dispatched_at,
+                &result.data,
+            );
         }
         let queued_rows = list_recent_input_summaries(state, &session.id, owner_id)
             .await
@@ -1491,7 +1494,9 @@ pub(super) async fn handle_unified_session_input(
     )
 }
 
-pub(super) fn normalize_json_input_request(raw: &Value) -> Result<NormalizedInputRequest, Response> {
+pub(super) fn normalize_json_input_request(
+    raw: &Value,
+) -> Result<NormalizedInputRequest, Response> {
     let body: SessionInputRequest = serde_json::from_value(raw.clone()).map_err(|err| {
         json_err(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -2019,7 +2024,6 @@ pub async fn cancel_session_input_handler(
         .into_response()
 }
 
-
 // ---------------------------------------------------------------------------
 // 10, 11, 12. Explicit live send / interrupt / terminate (browser + agents)
 // ---------------------------------------------------------------------------
@@ -2094,6 +2098,7 @@ pub(super) async fn send_live_impl(
             .into_response();
     }
 
+    let dispatched_at = Utc::now();
     let res = dispatch_managed_control_command(
         state,
         owner_id,
@@ -2160,15 +2165,16 @@ pub(super) async fn send_live_impl(
             .into_response();
     }
 
-    // Release lock for no-turn slash commands right away.
-    if res.data.get("command").is_some()
-        && res.data.get("turn_started").and_then(Value::as_bool) == Some(false)
-    {
-        state
-            .session_chat
-            .locks
-            .release(&session.id, Some(&request_id));
-    }
+    // Hold the lock until the turn this send opened ends, then deliver
+    // whatever queued behind it.
+    schedule_release_after_send(
+        state,
+        owner_id,
+        &session.id,
+        &request_id,
+        dispatched_at,
+        &res.data,
+    );
 
     let mut content = json!({
         "accepted": true,
@@ -2234,7 +2240,11 @@ pub async fn send_to_live_session_agents_handler(
     send_live_impl(&state, principal.owner_id, &session_id, body).await
 }
 
-pub(super) async fn interrupt_live_impl(state: &AppState, owner_id: i64, session_id: &str) -> Response {
+pub(super) async fn interrupt_live_impl(
+    state: &AppState,
+    owner_id: i64,
+    session_id: &str,
+) -> Response {
     let session = match load_owned_session(state, session_id, owner_id).await {
         Ok(s) => s,
         Err(resp) => return resp,
@@ -2336,7 +2346,11 @@ pub async fn interrupt_live_session_agents_handler(
     interrupt_live_impl(&state, principal.owner_id, &session_id).await
 }
 
-pub(super) async fn terminate_live_impl(state: &AppState, owner_id: i64, session_id: &str) -> Response {
+pub(super) async fn terminate_live_impl(
+    state: &AppState,
+    owner_id: i64,
+    session_id: &str,
+) -> Response {
     let session = match load_owned_session(state, session_id, owner_id).await {
         Ok(s) => s,
         Err(resp) => return resp,

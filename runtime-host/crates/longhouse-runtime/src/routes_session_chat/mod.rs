@@ -23,6 +23,7 @@
 mod attachments;
 mod branches;
 mod console;
+mod input_drain;
 mod inputs;
 mod interactions;
 mod locks;
@@ -52,6 +53,7 @@ pub use console::{
     launch_managed_local_this_device_handler, ConsoleSessionCreateRequest,
     ConsoleTurnCreateRequest, ManagedLocalThisDeviceLaunchRequest,
 };
+pub use input_drain::spawn_queued_input_recovery;
 #[allow(unused_imports)]
 pub use inputs::{
     cancel_live_session_input_handler, cancel_session_input_handler,
