@@ -829,6 +829,8 @@ def server(tmp_path_factory):
             str(port),
             "--database",
             str(db_path),
+            "--data-dir",
+            str(db_path.parent),
         ],
         cwd=REPO_ROOT,
         env=env,
