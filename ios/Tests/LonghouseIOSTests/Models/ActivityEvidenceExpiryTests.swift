@@ -158,7 +158,7 @@ struct ActivityEvidenceExpiryTests {
     func startingUsesItsServedWorkClaimRatherThanTheQuietParentClock() {
         let primary = SessionStateLabel(key: "starting", label: "Starting", tone: "active", observedAt: nil)
         let facts = makeSessionStateFacts(
-            activity: "quiescent", workingSet: "open", launchState: "dispatched", runLifecycle: "starting",
+            activity: "quiescent", launchState: "dispatched", runLifecycle: "starting", workingSet: "open",
             activityValidUntil: "2026-08-23T12:01:00Z", primaryOverride: primary
         )
         #expect(facts.ledgerEvidence(asOf: at("2026-08-23T12:05:00Z")) == .working)
