@@ -1616,10 +1616,18 @@ test.describe("SSE Fallback", () => {
     // Close the exact connected EventSource and deliver its error callback.
     // Request routing only affects future requests and leaves an established
     // streaming response alive, which made the old test timing-dependent.
+    // The page also opens the session-list and machine streams, in no fixed
+    // order, so pick the live workspace stream by URL, not by creation order.
     await page.evaluate(() => {
       const streams = (window as any)
         .__TEST_WORKSPACE_STREAMS__ as EventSource[];
-      const stream = streams.at(-1);
+      const stream = streams
+        .filter(
+          (s) =>
+            s.url.includes("/workspace/stream") &&
+            s.readyState !== EventSource.CLOSED,
+        )
+        .at(-1);
       if (!stream) throw new Error("workspace EventSource was not captured");
       stream.close();
       stream.onerror?.(new Event("error"));

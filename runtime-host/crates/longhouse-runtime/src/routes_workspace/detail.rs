@@ -359,10 +359,14 @@ async fn session_workspace_impl(
     });
     let workspace_revision = build_workspace_revision(&resolved, latest_event_id.as_deref(), 1);
 
+    // Top-level transcript_revision is the contract for include_projection=false:
+    // a header-only poll keeps the client's held tail as its projection, so the
+    // revision inside this response's projection never reaches the page.
     let full_workspace = json!({
         "session": session_json,
         "thread": thread_json,
         "projection": projection_json,
+        "transcript_revision": transcript_rev,
         "workspace_revision": workspace_revision,
         "control_only": control_only,
     });
