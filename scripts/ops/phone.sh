@@ -67,6 +67,7 @@ phones = [
     dev for dev in devices
     if dev.get("hardwareProperties", {}).get("reality") == "physical"
     and dev.get("hardwareProperties", {}).get("platform") == "iOS"
+    and dev.get("hardwareProperties", {}).get("deviceType") == "iPhone"
 ]
 # A paired phone whose tunnel is idle still answers devicectl; it reconnects
 # on demand. Prefer a live tunnel, fall back to any paired phone.
@@ -185,11 +186,13 @@ cmd_build() {
     fi
     # The build's exit status is the verdict; a filtered pipeline would hide
     # a failure behind yesterday's still-present .app.
+    # CoreDevice identifiers are for devicectl. Build for physical iOS even
+    # when the paired phone is asleep or Xcode only knows its hardware UDID.
     if ! xcodebuild \
       -project "$PROJECT" \
       -scheme Longhouse \
       -configuration Debug \
-      -destination "id=$DEVICE" \
+      -destination "generic/platform=iOS" \
       -derivedDataPath "$DERIVED" \
       -allowProvisioningUpdates \
       DEVELOPMENT_TEAM="$team" \
@@ -339,7 +342,7 @@ set -euo pipefail
 repo=~/git/zerg/longhouse
 git -C "$repo" fetch -q origin
 sha="$(git -C "$repo" rev-parse --verify "$1^{commit}")"
-wt=~/git/_wt/longhouse-phone-${sha[1,12]}
+wt=~/git/_wt/longhouse-phone-${sha[1,12]}-$$
 trap 'git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 || true' EXIT
 git -C "$repo" worktree add -q --detach "$wt" "$sha"
 echo "phone: deploying $sha from $(hostname -s)" >&2
