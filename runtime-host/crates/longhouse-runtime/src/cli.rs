@@ -469,19 +469,28 @@ pub struct StorageMigrateStatusArgs {
 // Entry point
 // ---------------------------------------------------------------------------
 
+fn init_tracing() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+}
+
 pub async fn run() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         None => {
-            tracing_subscriber::fmt::init();
+            init_tracing();
             cmd_serve(cli.serve).await
         }
         Some(Command::Serve(args)) => {
-            tracing_subscriber::fmt::init();
+            init_tracing();
             cmd_serve(args).await
         }
         Some(Command::Embedd(args)) => {
-            tracing_subscriber::fmt::init();
+            init_tracing();
             cmd_embedd(args).await
         }
         Some(Command::Version(args)) => cmd_version(args),
@@ -498,11 +507,11 @@ pub async fn run() -> Result<()> {
             DbCommand::Verify(ver_args) => cmd_db_verify(ver_args),
             DbCommand::Optimize(opt_args) => cmd_db_optimize(opt_args),
             DbCommand::ReclaimRetiredRender(rec_args) => {
-                tracing_subscriber::fmt::init();
+                init_tracing();
                 cmd_db_reclaim_retired_render(rec_args).await
             }
             DbCommand::HostRebuild(reb_args) => {
-                tracing_subscriber::fmt::init();
+                init_tracing();
                 cmd_db_host_rebuild(reb_args).await
             }
         },
@@ -510,7 +519,7 @@ pub async fn run() -> Result<()> {
         Some(Command::Archive(args)) => match args.command {
             ArchiveCommand::Status(st_args) => cmd_archive_status(st_args),
             ArchiveCommand::Reclaim(rec_args) => {
-                tracing_subscriber::fmt::init();
+                init_tracing();
                 cmd_archive_reclaim(rec_args).await
             }
         },

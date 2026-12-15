@@ -5921,4 +5921,105 @@ mod tests {
         state.lifecycle.cancel.cancel();
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[tokio::test]
+    async fn control_ws_runtime_events_publish_live_preview() {
+        let tmp = std::env::temp_dir().join(format!(
+            "longhouse-control-preview-{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let (_tenant, state, db_path) = make_tenant(
+            &tmp,
+            "control-preview",
+            AuthConfig {
+                auth_disabled: true,
+                jwt_secret: None,
+                default_owner_id: 1,
+                control_plane_auth: false,
+            },
+            None,
+        );
+        let sid = Uuid::new_v4().to_string();
+        seed_session(&db_path, 1, &sid, "claude", "control-preview");
+
+        let mut preview_rx = state.preview_hub.subscribe();
+        let app = crate::build_router(state.clone(), false);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!(
+            "ws://{addr}/api/agents/control/ws"
+        ))
+        .await
+        .unwrap();
+        ws.send(TungMessage::Text(
+            json!({"type": "hello", "device_id": "control-preview"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        let mut saw_hello_ack = false;
+        for _ in 0..2 {
+            let msg = tokio::time::timeout(Duration::from_secs(2), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            if let TungMessage::Text(text) = msg {
+                if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                    if value["type"] == "hello_ack" {
+                        saw_hello_ack = true;
+                    }
+                }
+            }
+        }
+        assert!(saw_hello_ack, "control websocket must acknowledge hello");
+
+        ws.send(TungMessage::Text(
+            json!({
+                "type": "runtime_events",
+                "events": [{
+                    "runtime_key": format!("claude:{sid}"),
+                    "session_id": sid,
+                    "provider": "claude",
+                    "device_id": "control-preview",
+                    "source": "claude_print",
+                    "kind": "progress_signal",
+                    "occurred_at": Utc::now().to_rfc3339(),
+                    "dedupe_key": "control-ws-preview-1",
+                    "payload": {
+                        "progress_kind": "claude_print_stream",
+                        "seq": 1,
+                        "live_text": "Hello over the control socket",
+                        "event": {"type": "assistant", "message": {"content": []}},
+                    },
+                }],
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+        let ev = tokio::time::timeout(Duration::from_secs(2), preview_rx.recv())
+            .await
+            .expect("control web socket preview timed out")
+            .expect("preview channel closed");
+        assert_eq!(ev.session_id, sid);
+        assert_eq!(ev.owner_id, 1);
+        assert_eq!(
+            ev.transcript_preview["text"],
+            json!("Hello over the control socket")
+        );
+        assert_eq!(ev.transcript_preview["kind"], json!("reply"));
+
+        state.lifecycle.cancel.cancel();
+        let _ = ws.close(None).await;
+        server.abort();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

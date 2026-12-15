@@ -35,6 +35,8 @@ const CONTROL_HELLO_TIMEOUT_SECS: u64 = 10;
 const CONTROL_HEARTBEAT_TIMEOUT_SECS: u64 = 35;
 const CONTROL_WS_SEND_TIMEOUT_SECS: u64 = 5;
 const CONTROL_OUTBOUND_QUEUE_CAP: usize = 256;
+const CONTROL_LIVE_PREVIEW_QUEUE_MAX: usize = 64;
+const CONTROL_LIVE_PREVIEW_MAX_EVENTS_PER_FRAME: usize = 64;
 const SESSION_SSE_FALLBACK_TICK_SECS: u64 = 30;
 const SESSION_SSE_UDS_FALLBACK_TICK_SECS: u64 = 1;
 const CLOSE_DEVICE_TAKEN: u16 = 4409;
@@ -577,6 +579,15 @@ async fn handle_control_socket(
         return;
     }
 
+    let (preview_tx, preview_rx) =
+        mpsc::channel::<Vec<Value>>(CONTROL_LIVE_PREVIEW_QUEUE_MAX);
+    let preview_task = tokio::spawn(run_control_preview_worker(
+        state.clone(),
+        owner_id,
+        device_id.clone(),
+        preview_rx,
+    ));
+
     let mut drain_rx = state.admission.subscribe_drain();
     let cancel = state.lifecycle.cancel.clone();
     let heartbeat_timeout = Duration::from_secs(CONTROL_HEARTBEAT_TIMEOUT_SECS);
@@ -635,8 +646,10 @@ async fn handle_control_socket(
             inbound = tokio::time::timeout(heartbeat_timeout, socket.recv()) => {
                 match inbound {
                     Ok(Some(Ok(Message::Text(txt)))) => {
-                        if let Ok(val) = serde_json::from_str::<Value>(&txt) {
-                            match val.get("type").and_then(Value::as_str) {
+                        if let Ok(mut val) = serde_json::from_str::<Value>(&txt) {
+                            let message_type =
+                                val.get("type").and_then(Value::as_str).map(String::from);
+                            match message_type.as_deref() {
                                 Some("heartbeat") => {
                                     let ack = json!({
                                         "type": "heartbeat_ack",
@@ -671,6 +684,41 @@ async fn handle_control_socket(
                                             .control_registry
                                             .resolve_command_result(owner_id, &device_id, &cid, val)
                                             .await;
+                                    }
+                                }
+                                Some("runtime_events") => {
+                                    let events = val.get_mut("events").and_then(|value| {
+                                        if value.is_array() {
+                                            Some(std::mem::take(value))
+                                        } else {
+                                            None
+                                        }
+                                    });
+                                    if let Some(Value::Array(events)) = events {
+                                        let valid = (1..=CONTROL_LIVE_PREVIEW_MAX_EVENTS_PER_FRAME)
+                                            .contains(&events.len())
+                                            && events.iter().all(|event| {
+                                                event.as_object().is_some_and(|object| {
+                                                    object
+                                                        .get("kind")
+                                                        .and_then(Value::as_str)
+                                                        == Some("progress_signal")
+                                                })
+                                            });
+                                        if valid {
+                                            if let Err(err) = preview_tx.try_send(events) {
+                                                tracing::debug!(
+                                                    device_id = %device_id,
+                                                    error = ?err,
+                                                    "dropped control live preview frame"
+                                                );
+                                            }
+                                        } else {
+                                            tracing::debug!(
+                                                device_id = %device_id,
+                                                "ignored invalid control live preview frame"
+                                            );
+                                        }
                                     }
                                 }
                                 _ => {}
@@ -712,10 +760,60 @@ async fn handle_control_socket(
         }
     }
 
+    drop(preview_tx);
+    preview_task.abort();
+    let _ = preview_task.await;
     state
         .control_registry
         .unregister(owner_id, &device_id, &conn_id)
         .await;
+}
+
+async fn run_control_preview_worker(
+    state: AppState,
+    owner_id: i64,
+    device_id: String,
+    mut rx: mpsc::Receiver<Vec<Value>>,
+) {
+    while let Some(events) = rx.recv().await {
+        let payload = json!({"events": events, "owner_id": owner_id});
+        match state
+            .catalog
+            .call("session.runtime.apply.v2", payload)
+            .await
+        {
+            Ok(val) => {
+                if val.get("forbidden").and_then(Value::as_bool) == Some(true) {
+                    tracing::debug!(
+                        device_id = %device_id,
+                        "control live preview batch rejected: session owner mismatch"
+                    );
+                    continue;
+                }
+                if let Some(next_turns) = val.get("console_next_turns").and_then(Value::as_array)
+                {
+                    if !next_turns.is_empty() {
+                        crate::control_dispatch::trigger_console_next_turns(
+                            &state,
+                            owner_id,
+                            next_turns,
+                        )
+                        .await;
+                    }
+                }
+                if let Some(previews) = val.get("live_previews").and_then(Value::as_array) {
+                    crate::routes_agents::publish_live_previews(&state, owner_id, previews);
+                }
+            }
+            Err(err) => {
+                tracing::debug!(
+                    device_id = %device_id,
+                    error = ?err,
+                    "control live preview apply failed"
+                );
+            }
+        }
+    }
 }
 
 /// Machine-safe projection matching `project_machine_session_delta` and Desktop

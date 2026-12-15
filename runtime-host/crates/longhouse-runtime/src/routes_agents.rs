@@ -35,6 +35,35 @@ fn is_lifecycle_kind(kind: &str) -> bool {
 
 const MAX_RUNTIME_BATCH_DECODED_BYTES: usize = 16 * 1024 * 1024;
 
+pub(crate) fn publish_live_previews(state: &AppState, owner_id: i64, previews: &[Value]) {
+    let admitted = state
+        .preview_hub
+        .publish_batch(owner_id, previews.to_vec());
+    for preview in admitted {
+        let Some(session_id) = preview.get("session_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let seq = preview.get("seq").and_then(Value::as_i64).unwrap_or(0);
+        let age_ms = preview.get("age_ms").and_then(Value::as_f64).unwrap_or(0.0);
+        let text_len = preview
+            .get("text_len")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let complete = preview
+            .get("complete")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        tracing::info!(
+            "live_transcript publish session={} seq={} age_ms={:.1} text_len={} complete={}",
+            session_id,
+            seq,
+            age_ms,
+            text_len,
+            complete
+        );
+    }
+}
+
 async fn decode_runtime_batch_body(
     content_encoding: &str,
     raw_body: Vec<u8>,
@@ -303,33 +332,7 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
                 }
             }
             if let Some(previews) = val.get("live_previews").and_then(Value::as_array) {
-                let admitted =
-                    state
-                        .preview_hub
-                        .publish_batch(principal.owner_id, previews.clone());
-                for preview in admitted {
-                    let Some(session_id) = preview.get("session_id").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    let seq = preview.get("seq").and_then(Value::as_i64).unwrap_or(0);
-                    let age_ms = preview.get("age_ms").and_then(Value::as_f64).unwrap_or(0.0);
-                    let text_len = preview
-                        .get("text_len")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    let complete = preview
-                        .get("complete")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    tracing::info!(
-                        "live_transcript publish session={} seq={} age_ms={:.1} text_len={} complete={}",
-                        session_id,
-                        seq,
-                        age_ms,
-                        text_len,
-                        complete
-                    );
-                }
+                publish_live_previews(&state, principal.owner_id, previews);
             }
             let (Some(accepted), Some(duplicates), Some(updated_keys), Some(ignored)) = (
                 val.get("accepted"),

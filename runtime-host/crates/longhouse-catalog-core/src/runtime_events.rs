@@ -1419,11 +1419,20 @@ fn reasoning_step(event: &RuntimeEventInput) -> Option<ReasoningStep> {
     None
 }
 
-#[derive(Default)]
 struct ThinkingEntry {
     text: String,
     item: Option<String>,
     seq: i64,
+}
+
+impl Default for ThinkingEntry {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            item: None,
+            seq: -1,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -3149,6 +3158,44 @@ mod tests {
         let proj = build_pause_runtime_projection(&ev);
         assert_eq!(proj["id"].as_str().unwrap(), pause_interaction_id(&key));
         assert_eq!(proj["questions"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn thinking_preview_accumulates_from_sequence_zero() {
+        let session_id = Uuid::new_v4().hyphenated().to_string();
+        let event = RuntimeEventInput {
+            runtime_key: format!("claude:{session_id}"),
+            session_id: Some(session_id),
+            thread_id: None,
+            run_id: None,
+            provider: "claude".to_string(),
+            device_id: Some("dev-1".to_string()),
+            source: "claude_print".to_string(),
+            kind: "progress_signal".to_string(),
+            phase: None,
+            tool_name: None,
+            occurred_at: Utc::now(),
+            freshness_ms: None,
+            dedupe_key: "thinking-0".to_string(),
+            payload: json!({
+                "progress_kind": "claude_print_stream",
+                "seq": 0,
+                "event": {
+                    "type": "stream_event",
+                    "event": {
+                        "type": "content_block_delta",
+                        "delta": {"type": "thinking_delta", "thinking": "first thought"}
+                    }
+                }
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        };
+        let (_, preview) = live_preview_publication_from_runtime_event(&event, "obs-0")
+            .expect("first thinking delta must publish a preview");
+        assert_eq!(preview["kind"], json!("thinking"));
+        assert_eq!(preview["text"], json!("first thought"));
     }
 
     #[test]
