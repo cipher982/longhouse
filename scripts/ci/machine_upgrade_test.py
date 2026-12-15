@@ -167,7 +167,7 @@ class RuntimeHost:
             "PATH": f"{home}/.local/bin:{os.environ['PATH']}",
             "LONGHOUSE_DATA_DIR": str(home / "data"),
             "LONGHOUSE_INSTALL_VERSION": tag,
-            "LONGHOUSE_INSTALL_MENUBAR": "0",
+            "LONGHOUSE_MACOS_APP_INSTALL_DIR": str(home / "Applications"),
             "LONGHOUSE_TELEMETRY": "0",
         }
         installer = home / "install.sh"
