@@ -19,7 +19,7 @@ export default function CLIReferencePage() {
     <>
       <h1>CLI Reference</h1>
       <p className="docs-subtitle">
-        The installer puts three commands on your machine. <code>longhouse</code>{" "}
+        The <Link to="/docs/quickstart#self-host">self-host installer</Link> provides three commands. <code>longhouse</code>{" "}
         is the native device CLI: it pairs the machine, launches managed provider
         sessions, and reports local health. <code>longhouse-server</code> runs
         and inspects the Runtime Host. <code>longhouse-engine</code> is the
@@ -303,9 +303,10 @@ longhouse-server storage-migrate status --json`}
       </CodeBlock>
 
       <p>
-        The Runtime Host upgrades with the native pair: re-run{" "}
-        <code>curl -fsSL https://get.longhouse.ai/install.sh | bash</code>, then{" "}
-        <code>longhouse verify-pair</code>.
+        To upgrade a self-hosted server, use the installer for the{" "}
+        <a href="https://github.com/cipher982/longhouse/releases">release</a>{" "}
+        you want. Run <code>longhouse verify-pair</code> and restart the server.
+        Check <code>longhouse-server version</code> for the installed version.
       </p>
 
       <h2>Listing what is running</h2>

@@ -6,7 +6,7 @@ import { SIGNUP_URL } from "../landing/links";
 export default function QuickStartPage() {
   usePageMeta({
     title: "Quick Start - Longhouse Docs",
-    description: "Install Longhouse and find your first session in under two minutes.",
+    description: "Connect a machine to Longhouse, import your history and find your first session.",
   });
 
   return (
@@ -25,17 +25,22 @@ export default function QuickStartPage() {
         It lives at <code>yourname.longhouse.ai</code>; when it is ready,
         continue to step 1. Already have a Longhouse? Skip to step 1.
       </p>
-      <p>Or run your own on this machine (Linux or macOS):</p>
+      <h3 id="self-host">Try the Runtime Host on Linux or macOS</h3>
+      <p>
+        This example uses the signed 0.1.105 release candidate. It includes
+        the Rust server, the web app and both device commands. If you already
+        have a hosted workspace, skip to step 1.
+      </p>
       <CodeBlock title="terminal">
-        {`curl -fsSL https://get.longhouse.ai/install.sh | bash   # installs longhouse, longhouse-engine, longhouse-server
-longhouse-server serve --demo                            # sample timeline at http://127.0.0.1:8080`}
+        {`curl -fsSL 'https://control.longhouse.ai/install.sh?ref=v0.1.105' | LONGHOUSE_INSTALL_VERSION=0.1.105 bash
+export PATH="$HOME/.local/bin:$PATH"
+longhouse-server serve --demo`}
       </CodeBlock>
       <p>
-        The installer installs the native <code>longhouse</code> commands used
-        in steps 3, 5, and 6 and the Runtime Host, <code>longhouse-server</code>.
-        <code>serve --demo</code> opens a loopback server with sample sessions
-        and no sign-in; stop it with Ctrl-C. For an always-on Runtime Host with
-        your own data, see <Link to="/docs/configuration">Configuration</Link>.
+        Open <code>http://127.0.0.1:8080</code> to browse sample sessions.
+        The demo accepts connections only on this machine and needs no sign-in.
+        Press Ctrl-C to stop it. To use your own history, set a password and
+        start the server as described in <Link to="/docs/configuration">Configuration</Link>.
       </p>
 
       <h3>Your own always-on box, over Tailscale</h3>

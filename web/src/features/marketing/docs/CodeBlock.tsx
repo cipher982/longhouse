@@ -39,10 +39,11 @@ export function CodeBlock({ children, title }: CodeBlockProps) {
     if (!copiedCommand) {
       return;
     }
-    if (command.includes("get.longhouse.ai/install.sh") || command.includes("longhouse machine repair --repair-service")) {
+    const installer = command.includes("get.longhouse.ai/install.sh") || command.includes("control.longhouse.ai/install.sh");
+    if (installer || command.includes("longhouse machine repair --repair-service")) {
       trackAcquisitionEvent("docs_command_copy", {
         surface: "docs",
-        command: command.includes("get.longhouse.ai/install.sh") ? "install_sh" : "connect_install",
+        command: installer ? "install_sh" : "connect_install",
         title: title ?? null,
       });
     }

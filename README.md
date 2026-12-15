@@ -35,13 +35,14 @@ Longhouse runs on macOS (Apple silicon), Linux (x64 and arm64, glibc 2.28 or new
 curl -fsSL https://get.longhouse.ai/install.sh | LONGHOUSE_URL='<your Longhouse address>' bash
 ```
 
-Replace `<your Longhouse address>` with your Runtime Host's address. It installs the native device pair (`longhouse` and `longhouse-engine`) and the Rust Runtime Host (`longhouse-server`), asks what existing history to import, stores the Runtime Host address, opens a browser to approve this machine, and starts the Machine Agent. On macOS it also installs `Longhouse.app` into `/Applications` when the account can write there.
+Replace `<your Longhouse address>` with your Runtime Host's address. It installs the native device pair (`longhouse` and `longhouse-engine`), asks what existing history to import, stores the Runtime Host address, opens a browser to approve this machine, and starts the Machine Agent. On macOS it also installs `Longhouse.app` into `/Applications` when the account can write there.
 
-**No Runtime Host yet?** Get a free hosted one during the alpha: sign up at https://longhouse.ai/signup, verify your email, and launch your free Longhouse from the dashboard. When it is ready, its address is `https://yourname.longhouse.ai`; run the installer above with it. Or run one on this machine as a trial:
+**No Runtime Host yet?** Get a free hosted one during the alpha: sign up at https://longhouse.ai/signup, verify your email, and launch your free Longhouse from the dashboard. When it is ready, its address is `https://yourname.longhouse.ai`; run the installer above with it. To try the Rust server and web app locally, install the signed 0.1.105 release candidate. It includes both device commands.
 
 ```bash
-curl -fsSL https://get.longhouse.ai/install.sh | bash   # installs longhouse, longhouse-engine, longhouse-server
-longhouse-server serve --demo                            # sample timeline at http://127.0.0.1:8080
+curl -fsSL 'https://control.longhouse.ai/install.sh?ref=v0.1.105' | LONGHOUSE_INSTALL_VERSION=0.1.105 bash
+export PATH="$HOME/.local/bin:$PATH"
+longhouse-server serve --demo   # open http://127.0.0.1:8080
 ```
 
 `serve --demo` opens a loopback server with sample sessions and no sign-in, and stops when you press Ctrl-C. For a persistent local Runtime Host with your own data, set `LONGHOUSE_PASSWORD` and run `longhouse-server serve` (see Configuration in the docs).
@@ -99,7 +100,8 @@ A laptop Runtime Host stops when the laptop sleeps. For durability, run it on a 
 On the always-on box:
 
 ```bash
-curl -fsSL https://get.longhouse.ai/install.sh | bash
+curl -fsSL 'https://control.longhouse.ai/install.sh?ref=v0.1.105' | LONGHOUSE_INSTALL_VERSION=0.1.105 bash
+export PATH="$HOME/.local/bin:$PATH"
 export LONGHOUSE_PASSWORD_HASH="$(longhouse-server hash-password)"
 export JWT_SECRET="$(openssl rand -hex 32)"
 export INTERNAL_API_SECRET="$(openssl rand -hex 32)"
@@ -144,11 +146,10 @@ Other plain `http://` is refused. A LAN address (`192.168.x`, `10.x`, `172.16-31
 
 ## Upgrade and repair
 
-Upgrade both halves; they are installed separately and should stay on the same release.
+To upgrade the Runtime Host, use the installer and version from the same [release](https://github.com/cipher982/longhouse/releases) as in the self-host example. Restart the server under your service manager and check `longhouse-server version`. On machines connected to a hosted workspace, run the stable installer again.
 
 ```bash
-curl -fsSL https://get.longhouse.ai/install.sh | bash   # each machine: install or upgrade the pair and Runtime Host
-# restart the Runtime Host under your service manager
+curl -fsSL https://get.longhouse.ai/install.sh | bash
 longhouse local-health --json                           # diagnose
 longhouse machine repair                                # restart a configured machine
 longhouse machine repair --repair-service               # install or repair its native service
