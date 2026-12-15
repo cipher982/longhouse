@@ -126,7 +126,9 @@ jobs:
       SHA: ${{ needs.plan.outputs.sha }}
       PREV_TAG: ${{ needs.plan.outputs.prev_tag }}
       DRY_RUN: ${{ inputs.dry_run == true }}
-      CANDIDATE_REF: cut-release/${{ needs.plan.outputs.version }}
+      # An existing immutable tag already pins the commit. Recreating a branch at
+      # an older workflow revision would also require workflow write permission.
+      CANDIDATE_REF: ${{ needs.plan.outputs.resume == 'true' && needs.plan.outputs.version || format('cut-release/{0}', needs.plan.outputs.version) }}
       CANARY_HEALTH_URL: https://${{ vars.HOSTED_CANARY_SUBDOMAIN || 'release-canary-a' }}.longhouse.ai/api/health
       CONTROL_PLANE_URL: ${{ vars.HOSTED_CANARY_CONTROL_PLANE_URL }}
       CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.HOSTED_CANARY_CONTROL_PLANE_ADMIN_TOKEN }}
@@ -152,6 +154,7 @@ jobs:
       # A branch at exactly the candidate: Launch Gate is dispatched on it when the candidate has no run of its own
       # (its push trigger is path-filtered). Pushed with this run's token, so it starts nothing by itself.
       - name: Pin the candidate
+        if: needs.plan.outputs.resume != 'true'
         run: |
           set -euo pipefail
           git fetch --quiet --force --tags origin main
@@ -253,8 +256,8 @@ jobs:
           python3 scripts/ops/cut_release.py "${args[@]}"
 
       - name: Unpin the candidate
-        if: always()
-        run: git push --quiet origin --delete "$CANDIDATE_REF" || true
+        if: always() && needs.plan.outputs.resume != 'true'
+        run: git push --quiet origin --delete "refs/heads/$CANDIDATE_REF" || true
 
       - name: Summary
         if: always()

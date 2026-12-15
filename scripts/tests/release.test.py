@@ -253,6 +253,13 @@ def wait(fake: FakeGitHub, *, rerun_failed: bool = False, fields: tuple[str, ...
         cr.gh_retry = original
 
 
+def test_resuming_an_existing_tag_never_pushes_or_deletes_it() -> None:
+    assert "needs.plan.outputs.resume == 'true' && needs.plan.outputs.version" in WORKFLOW
+    assert "Pin the candidate\n        if: needs.plan.outputs.resume != 'true'" in WORKFLOW
+    assert "Unpin the candidate\n        if: always() && needs.plan.outputs.resume != 'true'" in WORKFLOW
+    assert '--delete "refs/heads/$CANDIDATE_REF"' in WORKFLOW
+
+
 def test_a_missing_publish_run_is_dispatched_once_on_the_tag() -> None:
     # A release made with the workflow's own token fires no `release` event: the dispatch is the normal path.
     fake = FakeGitHub([[], [], [run_info("in_progress")], [run_info("completed", "success")]])
