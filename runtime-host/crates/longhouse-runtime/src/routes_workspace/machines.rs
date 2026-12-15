@@ -91,6 +91,29 @@ pub struct DerivedMachineHealth {
     pub update_status: Value,
 }
 
+fn machine_update_summary(report: Option<&Value>, version: Option<&str>) -> Value {
+    let Some(r) = report.filter(|v| v.as_object().is_some_and(|m| !m.is_empty())) else {
+        return Value::Null;
+    };
+    let state = match (r["restart_required"].as_bool(), r["update_available"].as_bool()) {
+        (Some(true), _) => "restart_pending",
+        (_, Some(true)) => "available",
+        (_, Some(false)) => "current",
+        _ => str_field(r, "state").unwrap_or("unknown"),
+    };
+    json!({
+        "state": state,
+        "installed_version": str_field(r, "installed_version").or(version),
+        "latest_version": str_field(r, "latest_version"),
+        "staged_version": str_field(r, "staged_version"),
+        "policy": str_field(r, "policy"),
+        "pinned_version": str_field(r, "pinned_version"),
+        "blocked_reason": str_field(r, "apply_blocked_reason").or_else(|| str_field(r, "blocked_reason")),
+        "last_error": str_field(r, "last_error"),
+        "checked_at": normalize_iso_dt(r.get("checked_at")),
+    })
+}
+
 pub fn derive_machine_health(
     row: &Value,
     stale_after_seconds: i64,
@@ -111,6 +134,14 @@ pub fn derive_machine_health(
     let is_offline = bool_field(row, "is_offline") || is_stale;
 
     let metrics = row.get("metrics").unwrap_or(row);
+    // Catalog heartbeats carry a bounded JSON projection, separate from scalar metrics.
+    let projected = row.get("raw_json").and_then(Value::as_str)
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+    let update = projected.as_ref().and_then(|p| p.get("update"))
+        .or_else(|| metrics.get("update"))
+        .or_else(|| metrics.get("update_status"))
+        .or_else(|| row.get("update_status"));
+    let update_status = machine_update_summary(update, version.as_deref());
     let spool_pending = i64_field(metrics, "spool_pending").unwrap_or(0);
     let spool_dead = i64_field(metrics, "spool_dead").unwrap_or(0);
     let ship_attempts_1h = i64_field(metrics, "ship_attempts_1h").unwrap_or(0);
@@ -225,11 +256,7 @@ pub fn derive_machine_health(
             .unwrap_or_else(|| json!({})),
         parse_errors_1h,
         disk_free_bytes: i64_field(metrics, "disk_free_bytes"),
-        update_status: metrics
-            .get("update_status")
-            .or_else(|| row.get("update_status"))
-            .cloned()
-            .unwrap_or(Value::Null),
+        update_status,
     }
 }
 
@@ -1037,6 +1064,19 @@ pub async fn agents_machines_summary_handler(
     Query(query): Query<MachinesSummaryQuery>,
     req: Request,
 ) -> Response {
+    if let Some(token) = req.headers().get("x-agents-token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| s.starts_with("zms_"))
+    {
+        if req.method() != axum::http::Method::GET {
+            return json_err(StatusCode::FORBIDDEN, "summary token requires GET");
+        }
+        let Some(owner_id) = crate::routes_utility::machine_summary_owner(&state, token) else {
+            return json_err(StatusCode::UNAUTHORIZED, "invalid machine summary token");
+        };
+        return machines_summary_impl(state, owner_id, query).await;
+    }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),

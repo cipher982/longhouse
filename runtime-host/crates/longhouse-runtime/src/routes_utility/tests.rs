@@ -867,6 +867,23 @@ async fn internal_endpoints_require_secret_and_mint_valid_zms_token() {
     let minted: Value = serde_json::from_slice(&b_t).unwrap();
     assert!(minted["token"].as_str().unwrap().starts_with("zms_"));
     assert_eq!(minted["scope"], MACHINE_SUMMARY_SCOPE);
+    let token = minted["token"].as_str().unwrap();
+    let router = crate::routes_workspace::router().with_state(tenant.state.clone());
+    let summary = "/api/agents/machines/summary";
+    let wrong = super::internal::issue_machine_summary_token(&secret, 1, "tenant-y", 60).0;
+    let expired = super::internal::issue_machine_summary_token(&secret, 1, "tenant-x", -1).0;
+    let invalid = format!("{token}x");
+    for (path, value, expected) in [
+        (summary, token, StatusCode::OK),
+        (summary, wrong.as_str(), StatusCode::UNAUTHORIZED),
+        (summary, expired.as_str(), StatusCode::UNAUTHORIZED),
+        (summary, invalid.as_str(), StatusCode::UNAUTHORIZED),
+        ("/api/agents/machines/health", token, StatusCode::FORBIDDEN),
+    ] {
+        let req = Request::builder().uri(path).header("x-agents-token", value).body(Body::empty()).unwrap();
+        let (status, _, _) = send_req(&router, req).await;
+        assert_eq!(status, expected, "{path}");
+    }
 }
 
 #[tokio::test]

@@ -586,3 +586,16 @@ fn render_object_cache_hits_evicts_lru_by_entries_and_bytes_and_isolates_tenants
     assert!(tenant_a.get("shared-hash").is_some());
     assert!(tenant_b.get("shared-hash").is_none());
 }
+
+#[test]
+fn summary_projects_the_update_report_from_catalog_heartbeat_json() {
+    let raw = json!({"update":{"apply_blocked_reason":"non_release_build","restart_required":true,
+        "update_available":true,"private_field":"omitted","policy":"apply"}});
+    let row = json!({"device_id":"sample", "version":"0.1.105", "raw_json":raw.to_string()});
+    let h = derive_machine_health(&row, 180, Utc::now());
+    assert_eq!(h.update_status["blocked_reason"], "non_release_build");
+    assert_eq!(h.update_status["state"], "restart_pending");
+    assert_eq!(h.update_status["installed_version"], "0.1.105");
+    assert!(h.update_status.get("private_field").is_none());
+    assert!(derive_machine_health(&json!({}), 180, Utc::now()).update_status.is_null());
+}

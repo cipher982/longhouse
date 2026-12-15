@@ -131,15 +131,49 @@ pub(super) struct MachineSummaryTokenQuery {
     days: Option<i64>,
 }
 
+fn summary_audience(state: &AppState) -> Option<&str> {
+    match state.utility.config.instance_id.as_deref() {
+        Some(id) if !id.is_empty() => Some(id),
+        _ if state.auth.control_plane_auth => None,
+        _ => Some("self-host"),
+    }
+}
+
+fn summary_token_key(secret: &str) -> hmac::Key {
+    let key_mac = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
+    let derived = hmac::sign(&key_mac, MACHINE_SUMMARY_KEY_PURPOSE);
+    hmac::Key::new(hmac::HMAC_SHA256, derived.as_ref())
+}
+
+#[derive(Deserialize)]
+struct SummaryClaims {
+    sub: i64,
+    aud: String,
+    scp: String,
+    exp: i64,
+}
+
+// Called only on GET /api/agents/machines/summary. This is never a device credential.
+pub(crate) fn machine_summary_owner(state: &AppState, token: &str) -> Option<i64> {
+    let secret = state.internal_api_secret.as_deref().filter(|s| !s.is_empty())?;
+    let (payload, tag) = token.strip_prefix(MACHINE_SUMMARY_TOKEN_PREFIX)?.split_once('.')?;
+    let mac = URL_SAFE_NO_PAD.decode(tag).ok()?;
+    hmac::verify(&summary_token_key(secret), payload.as_bytes(), &mac).ok()?;
+    let claims: SummaryClaims = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()?;
+    (claims.scp == MACHINE_SUMMARY_SCOPE
+        && claims.aud == summary_audience(state)?
+        && claims.sub > 0
+        && claims.exp > Utc::now().timestamp())
+        .then_some(claims.sub)
+}
+
 pub(super) fn issue_machine_summary_token(
     secret: &str,
     owner_id: i64,
     audience: &str,
     lifetime_seconds: i64,
 ) -> (String, i64) {
-    let key_mac = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
-    let derived = hmac::sign(&key_mac, MACHINE_SUMMARY_KEY_PURPOSE);
-    let token_key = hmac::Key::new(hmac::HMAC_SHA256, derived.as_ref());
+    let token_key = summary_token_key(secret);
 
     let expires_at = Utc::now().timestamp() + lifetime_seconds;
     let payload_json = format!(
@@ -184,26 +218,14 @@ pub(super) async fn internal_machine_summary_token_handler(
     let Some(secret) = state.internal_api_secret.as_deref() else {
         return json_err(StatusCode::UNAUTHORIZED, "internal authentication required");
     };
-    let audience = if state.auth.control_plane_auth {
-        match state.utility.config.instance_id.as_deref() {
-            Some(id) if !id.is_empty() => id.to_string(),
-            _ => {
-                return json_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "INSTANCE_ID is required in hosted mode",
-                );
-            }
-        }
-    } else {
-        state
-            .utility
-            .config
-            .instance_id
-            .clone()
-            .unwrap_or_else(|| "self-host".to_string())
+    let Some(audience) = summary_audience(&state) else {
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INSTANCE_ID is required in hosted mode",
+        );
     };
     let (token, expires_at) =
-        issue_machine_summary_token(secret, owner_id, &audience, days * 86_400);
+        issue_machine_summary_token(secret, owner_id, audience, days * 86_400);
     (
         StatusCode::OK,
         Json(json!({

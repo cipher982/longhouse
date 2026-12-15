@@ -26,6 +26,7 @@ mod bug_reports;
 mod config;
 mod exports;
 mod internal;
+pub(crate) use internal::machine_summary_owner;
 mod observability;
 mod telemetry;
 
