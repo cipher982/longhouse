@@ -11,7 +11,7 @@ GitHub Actions from start to finish; nobody keeps a laptop open for it. RELEASE.
   cut_release.py verify --version vX.Y.Z
   cut_release.py finalize --version vX.Y.Z
   cut_release.py pypi --version vX.Y.Z [--rerun-failed]
-  cut_release.py release-check --version vX.Y.Z [--rerun-failed]
+  cut_release.py release-check --version vX.Y.Z [--rerun-failed] [--resume-only]
   cut_release.py upgrade-check --version vX.Y.Z [--rerun-failed]
   cut_release.py record-version --version vX.Y.Z [--dry-run]
   cut_release.py dispatch [--version vX.Y.Z] [--sha SHA] [--dry-run] [--watch]     (make release)
@@ -421,6 +421,7 @@ def wait_for_run(
     deadline = clock() + timeout
     dispatched = False
     retried: tuple[int, int] | None = None
+    retries_left = 3
     last = ""
     while True:
         runs = runs_for(workflow, version)
@@ -441,10 +442,11 @@ def wait_for_run(
                 pass
             elif (rerun_failed and retried is None) or (
                 workflow in (RELEASE_CHECK[0], INSTALL_CHECK[0], UPGRADE_CHECK[0], "local-runtime-release.yml")
-                and attempt < 6 and clock() < deadline and runner_shortage(run_id, attempt)
+                and retries_left > 0 and clock() < deadline and runner_shortage(run_id, attempt)
             ):
                 gh_retry("run", "rerun", str(run_id), "-R", REPO, "--failed")
                 retried = (run_id, attempt)
+                retries_left -= 1
                 print(f"{workflow}: reran failed jobs of {newest['url']} after attempt {attempt}")
             else:
                 raise Refused(f"{workflow} run {newest['databaseId']} for {version} concluded {newest.get('conclusion')}: "
@@ -474,7 +476,15 @@ def pypi(version: str, *, rerun_failed: bool) -> None:
     wait_for_run(workflow, version, timeout, fields, rerun_failed=rerun_failed)
 
 
-def release_check(version: str, *, rerun_failed: bool) -> None:
+def release_check(version: str, *, rerun_failed: bool, resume_only: bool = False) -> None:
+    # A tag's install run can be the newest Launch Gate at this SHA. Recover it before
+    # readiness sees a failed attempt. A tag alone does not mean any assets are public.
+    if resume_only:
+        if not tag_runs(RELEASE_CHECK[0], version):
+            return
+        release = json.loads(gh_retry("release", "view", version, "-R", REPO, "--json", "isDraft"))
+        if release["isDraft"]:
+            return
     # All three read immutable assets. Upgrade receipts gate stable promotion separately.
     with ThreadPoolExecutor(max_workers=3) as pool:
         installs = [pool.submit(wait_for_run, workflow, version, timeout, fields, rerun_failed=rerun_failed)
@@ -705,6 +715,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--version", required=True)
     p.add_argument("--rerun-failed", action="store_true")
     p = sub.add_parser("release-check")
+    p.add_argument("--resume-only", action="store_true")
     p.add_argument("--version", required=True)
     p.add_argument("--rerun-failed", action="store_true")
     p = sub.add_parser("upgrade-check")
@@ -738,7 +749,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "pypi":
             pypi(args.version, rerun_failed=args.rerun_failed)
         elif args.command == "release-check":
-            release_check(args.version, rerun_failed=args.rerun_failed)
+            release_check(args.version, rerun_failed=args.rerun_failed, resume_only=args.resume_only)
         elif args.command == "upgrade-check":
             upgrade_check(args.version, rerun_failed=args.rerun_failed)
         elif args.command == "verify":

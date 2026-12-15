@@ -298,7 +298,7 @@ def test_retry_only_unassigned_hosted_jobs_and_ignore_a_stale_attempt() -> None:
             if "annotations" in args[1]:
                 assert args[1].endswith("/check-runs/8/annotations")
                 return json.dumps([{"message": message}])
-            assert "/runs/7/attempts/3/jobs" in args[1]
+            assert re.search(r"/runs/7/attempts/[0-9]+/jobs", args[1])
             return json.dumps({"jobs": jobs, "total_count": len(jobs)})
         return ""
     try:
@@ -315,11 +315,35 @@ def test_retry_only_unassigned_hosted_jobs_and_ignore_a_stale_attempt() -> None:
         jobs.pop()
         message = "The run was cancelled by a user"
         _raises(check)
-        fake.answers = [[run_info("completed", "failure", attempt=6)]]
-        _raises(check)
         assert not any(c[0] == "run" for c in fake.calls)
+        message = "The job was not acquired by Runner of type hosted"
+        fake.answers = [[run_info("completed", "failure", attempt=n)] for n in range(6, 10)]
+        _raises(check)
+        assert len([c for c in fake.calls if c[0] == "run"]) == 3
     finally:
         cr.gh_retry = original
+
+
+def test_resume_recovers_existing_install_runs_before_readiness_only_on_public_tags() -> None:
+    step = WORKFLOW.index("- name: Recover checks already started")
+    assert step < WORKFLOW.index("- name: Wait for CI, Release, Launch Gate and the canary")
+    block = WORKFLOW[step:].split("- name:")[1]
+    assert "env.DRY_RUN != 'true' && needs.plan.outputs.resume == 'true'" in block and "--resume-only" in block
+    original = cr.tag_runs, cr.gh_retry, cr.wait_for_run
+    calls = []
+    try:
+        cr.wait_for_run = lambda workflow, *args, **kwargs: calls.append(workflow)
+        cr.tag_runs = lambda workflow, version: []
+        cr.release_check("v0.1.2", rerun_failed=False, resume_only=True)
+        cr.tag_runs = lambda workflow, version: [run_info("completed", "failure")]
+        cr.gh_retry = lambda *args: '{"isDraft": true}'
+        cr.release_check("v0.1.2", rerun_failed=False, resume_only=True)
+        assert not calls
+        cr.gh_retry = lambda *args: '{"isDraft": false}'
+        cr.release_check("v0.1.2", rerun_failed=False, resume_only=True)
+        assert sorted(calls) == ["launch-gate.yml", "verify-machine-upgrade.yml", "verify-release-install.yml"]
+    finally:
+        cr.tag_runs, cr.gh_retry, cr.wait_for_run = original
 
 
 def test_published_checks_overlap_and_install_failures_are_fatal() -> None:
