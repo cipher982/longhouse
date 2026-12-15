@@ -191,24 +191,34 @@ struct TimelineSessionList: View {
                         role: role,
                         connectivityBanner: connectivityBanner,
                         revalidating: revalidating,
-                        reserveTrailingDoneSpace: showDone
+                        reservesDoneAction: showDone
                     )
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("timeline-session-row")
-                .overlay(alignment: .trailing) {
+                .overlay(alignment: .bottomTrailing) {
                     if showDone, let onMarkDone {
                         Button {
                             onMarkDone(session)
                         } label: {
-                            Image(systemName: "checkmark.circle")
-                                .font(.system(size: 18, weight: .medium))
-                                .foregroundStyle(Ember.textSecondary)
-                                .frame(width: 34, height: 34)
+                            Text("Done")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Ember.text)
+                                .frame(width: 52, height: 28)
+                                .background(Ember.raised, in: Capsule())
+                                .overlay {
+                                    Capsule()
+                                        .stroke(Ember.hairline, lineWidth: 0.8)
+                                }
+                                .frame(
+                                    width: TimelineRowMetrics.doneActionWidth,
+                                    height: 44
+                                )
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .padding(.trailing, 8)
+                        .padding(.trailing, TimelineRowMetrics.contentTrailingInset)
+                        .padding(.bottom, -2)
                         .accessibilityLabel("Mark done")
                         .accessibilityHint("Move this session to History")
                         .accessibilityIdentifier("timeline-row-done-button")
