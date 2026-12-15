@@ -31,7 +31,10 @@ set -euo pipefail
 } >> "$FIXTURE_ROOT/inner"
 [[ "${FIXTURE_INNER_FAIL:-0}" != 1 ]]
 sha="$(git -C "$here" rev-parse HEAD)"
-printf '#!/usr/bin/env bash\necho longhouse 0.1.0-dev+%s\n' "${FIXTURE_SERVER_SHA:-${sha:0:8}}" > "$HOME/.local/bin/longhouse-server"
+cat > "$HOME/.local/bin/longhouse-server" <<EOF
+#!/usr/bin/env bash
+echo '{"build":{"commit":"${FIXTURE_SERVER_SHA:-$sha}"}}'
+EOF
 chmod +x "$HOME/.local/bin/longhouse-server"
 """
 
@@ -72,6 +75,17 @@ class DogfoodRefreshExactTests(unittest.TestCase):
         lib.mkdir(parents=True)
         for name in ("exact-checkout.sh", "heavy-build-lock.sh"):
             shutil.copyfile(ROOT / "scripts" / "lib" / name, lib / name)
+        # Keep the real outer launcher. At the expensive build boundary, run
+        # the fixture from the selected checkout and assert which tools called it.
+        with (lib / "heavy-build-lock.sh").open("a") as stream:
+            stream.write("""
+lh_run_heavy() {
+  [[ "$2" == "$FIXTURE_ROOT/primary/scripts/dev/dogfood-runtime.sh" ]] || return 1
+  [[ "$LONGHOUSE_DOGFOOD_SOURCE_ROOT" == "$PWD" ]] || return 1
+  shift 2
+  bash "$LONGHOUSE_DOGFOOD_SOURCE_ROOT/scripts/dev/dogfood-runtime.sh" "$@"
+}
+""")
         self.home = self.root / "home"
         (self.home / ".local" / "bin").mkdir(parents=True)
         self.write_server_cli("00000000")  # nothing installed yet
@@ -83,7 +97,9 @@ class DogfoodRefreshExactTests(unittest.TestCase):
 
     def write_server_cli(self, sha: str) -> None:
         cli = self.home / ".local" / "bin" / "longhouse-server"
-        cli.write_text(f"#!/usr/bin/env bash\necho longhouse 0.1.0-dev+{sha[:8]}\n")
+        cli.write_text(f"""#!/usr/bin/env bash
+echo '{{"build":{{"commit":"{sha}"}}}}'
+""")
         cli.chmod(0o755)
 
     def write_engine_cli(self, sha: str) -> None:

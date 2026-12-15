@@ -202,10 +202,11 @@ def test_moving_a_shipped_file_out_of_the_package_counts_as_a_deletion() -> None
 
 
 def test_release_and_local_refresh_inputs() -> None:
-    for path in ("runtime-host/Cargo.lock", "runtime-host/.cargo/config.toml", "scripts/install.sh",
+    for path in ("runtime-host/Cargo.lock", "runtime-host/.cargo/config.toml",
                  "runtime-host/crates/longhouse-runtime/src/main.rs",
                  "runtime-host/crates/longhouse-searchd/src/main.rs", "runtime-host/crates/longhouse-catalog-core/src/lib.rs"):
-        assert cr.is_release_input(path) and not cr.is_refresh_input(path), path
+        assert cr.is_release_input(path) and cr.is_refresh_input(path), path
+    assert cr.is_release_input("scripts/install.sh") and not cr.is_refresh_input("scripts/install.sh")
     for path in ("web/vite.config.ts", "web/scripts/prerender-page.mjs", "video/src/demo/index.ts",
                  "web/public/a.test.ts", "engine/src/daemon/mod.rs", "server/zerg/runtime.py"):
         assert cr.is_refresh_input(path), path

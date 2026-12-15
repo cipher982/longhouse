@@ -596,7 +596,6 @@ install_runtime_host() {
 
     step "Installing Runtime Host"
     local target version base_url runtime_root releases_root native_bin_dir tmp_dir archive checksums
-    local release_id release_dir current_link wrapper wrapper_tmp
     target="$(native_target)"
     version="$INSTALL_RELEASE_VERSION"
     base_url="https://github.com/cipher982/longhouse/releases/download/v${version}"
@@ -615,6 +614,17 @@ install_runtime_host() {
         rm -rf "$tmp_dir"
         return 1
     fi
+    publish_runtime_archive "$archive" "$version" "$tmp_dir"
+    emit_installer_telemetry "runtime_host_install" "$CURRENT_INSTALL_STAGE" "$INSTALL_TELEMETRY_SOURCE" "$INSTALL_TELEMETRY_PACKAGE_REF" "0"
+}
+
+# Call only after verifying a release signature and checksum, or from a local
+# source build. Keep the archive on the same filesystem as the current link.
+publish_runtime_archive() {
+    local archive="$1" version="$2" tmp_dir="$3"
+    local runtime_root="$HOME/.local/share/longhouse/runtime" native_bin_dir="$HOME/.local/bin"
+    local releases_root="$runtime_root/releases" release_id release_dir current_link wrapper wrapper_tmp
+    mkdir -p "$releases_root" "$native_bin_dir" || return 1
     if ! mkdir -p "$tmp_dir/tree" || ! tar -xzf "$archive" -C "$tmp_dir/tree"; then
         error "Could not extract the Runtime Host archive"
         rm -rf "$tmp_dir"
@@ -670,7 +680,6 @@ WRAPPER
     mv -f "$wrapper_tmp" "$wrapper"
     rm -rf "$tmp_dir"
     export PATH="$native_bin_dir:$PATH"
-    emit_installer_telemetry "runtime_host_install" "$CURRENT_INSTALL_STAGE" "$INSTALL_TELEMETRY_SOURCE" "$INSTALL_TELEMETRY_PACKAGE_REF" "0"
     success "Runtime Host installed: longhouse-server $("$native_bin_dir/longhouse-server" version 2>/dev/null | head -1 || echo "$version")"
 }
 
@@ -1398,5 +1407,8 @@ BANNER
     fi
 }
 
-# Run main
-main "$@"
+# Support direct invocation and curl | bash. The source refresh imports
+# publish_runtime_archive in a subshell.
+if [[ "${BASH_SOURCE[0]:-$0}" == "$0" ]]; then
+    main "$@"
+fi

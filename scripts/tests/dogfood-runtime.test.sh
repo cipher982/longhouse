@@ -104,6 +104,23 @@ grep -Fxq "ExecStart=/bin/bash $AUTO_DIR/bootstrap.sh" "$AUTO_UNIT_DIR/$AUTO_UNI
 grep -Fxq "OnUnitInactiveSec=60" "$AUTO_UNIT_DIR/$AUTO_UNIT.timer" || { echo "the timer ticks every minute" >&2; exit 1; }
 bash -n "$AUTO_DIR/bootstrap.sh" || { echo "the bootstrap file is valid bash" >&2; exit 1; }
 [[ "$(cat "$AUTO_DIR/bootstrap.sh")" == "$(auto_bootstrap "/Users/x/git/zerg/longhouse")" ]] || { echo "both platforms run one bootstrap" >&2; exit 1; }
+# The desktop LaunchAgent must use the native CLI even after its Python
+# service module is gone. Record launchctl invocations without running it.
+(
+  HOME="$unit_root" LH="$unit_root/.local/bin/longhouse"
+  launchctl() { echo "$*" >> "$unit_root/launches"; }
+  install_desktop_agent "https://example.invalid" "$HOME/.claude"
+  python3 - "$HOME" <<'PYTHON'
+import plistlib, sys
+from pathlib import Path
+home = Path(sys.argv[1])
+plist = plistlib.loads((home / "Library/LaunchAgents/ai.longhouse.app.plist").read_bytes())
+argv = plist["ProgramArguments"]
+assert argv[argv.index("--health-exec") + 1] == str(home / ".local/bin/longhouse")
+assert "local-health" in argv and "--json" in argv and "https://example.invalid" in argv
+assert (home / "launches").read_text().splitlines()[-1].startswith("bootstrap ")
+PYTHON
+)
 # The timer can handle a release without installing anything.
 echo 1234567890abcdef >"$AUTO_DIR/handled"
 echo "1710000000 ok abcdef123456" >"$AUTO_DIR/status"

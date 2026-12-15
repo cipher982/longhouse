@@ -176,8 +176,8 @@ def is_release_input(path: str) -> bool:
 
 
 def is_refresh_input(path: str) -> bool:
-    """Source refresh builds neither the release-only daemon assets nor the installer."""
-    return is_release_input(path) and not path.startswith(("runtime-host/", "scripts/install.sh"))
+    """Refresh builds the native server and pair. Only a release runs the public installer."""
+    return is_release_input(path) and path != "scripts/install.sh"
 
 
 def candidate_head(commit: str, cwd: Path = ROOT) -> str:
