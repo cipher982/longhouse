@@ -131,6 +131,7 @@ curl() {
         wrong-receipt) deployment_id="d-wrong-receipt" ;;
         wrong-digest) deployment_id="d-wrong-digest" ;;
         wrong-target) deployment_id="d-wrong-target" ;;
+        agent-mismatch) deployment_id="d-mismatch" ;;
         failed-target) deployment_id="d-failed-target" ;;
         *) echo "Unknown deployment scenario: $DEPLOYMENT_SCENARIO" >&2; return 1 ;;
       esac
@@ -156,6 +157,10 @@ curl() {
         wrong-target)
           printf '{"id":"%s","status":"success","image":"%s","image_digest":"%s","targets":[{"id":8,"deploy_state":"success"}]}' \
             "$deployment_id" "$image" "$image" >"$output_file"
+          ;;
+        agent-mismatch)
+          printf '{"id":"%s","status":"failure","failed_instances":[{"id":7,"skip_reason":"host agent refused command: status=404 unknown verb private-details"}]}' \
+            "$deployment_id" >"$output_file"
           ;;
         failed-target)
           printf '{"id":"%s","status":"success","image":"%s","image_digest":"%s","targets":[{"id":7,"deploy_state":"failure"}]}' \
@@ -209,6 +214,13 @@ expect_reprovision_failure wrong-receipt
 expect_reprovision_failure wrong-digest
 expect_reprovision_failure wrong-target
 expect_reprovision_failure failed-target
+
+DEPLOYMENT_SCENARIO="agent-mismatch"
+if mismatch_output="$(lh_hosted_reprovision "7" "$image" 2>&1)" ||
+    [[ "$mismatch_output" != *"worker and host agent image revisions"* || "$mismatch_output" == *"private-details"* ]]; then
+  echo "Expected a safe mismatch diagnosis without raw control-plane details"
+  exit 1
+fi
 
 DEPLOYMENT_SCENARIO="success"
 if lh_hosted_reprovision "7" "ghcr.io/cipher982/longhouse-runtime:mutable-tag" >/dev/null 2>&1; then

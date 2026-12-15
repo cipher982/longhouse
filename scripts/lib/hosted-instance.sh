@@ -183,6 +183,16 @@ if expected_target:
             target_found = "yes"
             target_state = str(target.get("deploy_state") or "")
             break
+# These receipts can contain private paths and tenant data. Publish only
+# fixed diagnostic text, never the worker's raw error or a request body.
+for failure in payload.get("failed_instances") or []:
+    if not isinstance(failure, dict) or (expected_target and str(failure.get("id")) != expected_target):
+        continue
+    reason = str(failure.get("skip_reason") or "")
+    if "host agent refused" in reason and "unknown verb" in reason:
+        print("The host agent does not support a command sent by the control plane. "
+              "Check the worker and host agent image revisions before retrying.", file=sys.stderr)
+        break
 # Tab-delimited, with a placeholder for an absent value: `read` with a tab IFS
 # collapses adjacent empty fields, which silently shifted every later field by
 # one and made a successful deployment look like a digest mismatch.
