@@ -354,13 +354,13 @@ class StreamWatcher(threading.Thread):
                     self.event_counts[text[6:].strip()] = self.event_counts.get(text[6:].strip(), 0) + 1
                 elif text.startswith("data:") and "workspace_changed" not in text and '"session_id"' in text and len(self.sample) < 12:
                     self.sample.append(text[:400])
-                if text.startswith("data:") and '"transcript_preview": {' in text:
+                if text.startswith("data:") and ('"transcript_preview": {' in text or '"transcript_preview":{' in text):
                     self._record_preview(text[5:])
                 for marker in [m for m in pending if m in line]:
                     self.first_seen[marker] = now
                     self.marker_stages[marker] = _frame_stage_times(text, getattr(line, "received_wall", None) or time.time())
                     pending.discard(marker)
-                if text.startswith("data:") and '"transcript_preview": {' in text:
+                if text.startswith("data:") and ('"transcript_preview": {' in text or '"transcript_preview":{' in text):
                     with contextlib.suppress(ValueError):
                         frame = json.loads(text[5:])
                         preview = frame.get("transcript_preview")

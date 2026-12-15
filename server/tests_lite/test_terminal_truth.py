@@ -128,7 +128,10 @@ def test_stream_watcher_keeps_the_last_preview_per_session_after_the_last_marker
     import threading
 
     def frame(session: str, text: str) -> str:
-        return "data: " + json.dumps({"session_id": session, "change_kind": "runtime", "transcript_preview": {"text": text}})
+        return "data: " + json.dumps(
+            {"session_id": session, "change_kind": "runtime", "transcript_preview": {"text": text}},
+            separators=(",", ":"),
+        )
 
     lines = [
         frame("s1", "alpha"),
