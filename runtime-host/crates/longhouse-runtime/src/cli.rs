@@ -587,8 +587,23 @@ pub(crate) fn resolve_cli_database_path(
     Ok(data_dir.join("longhouse.db"))
 }
 
+fn live_catalog_sibling(path: &Path) -> Option<PathBuf> {
+    let file_name = path.file_name()?.to_str()?;
+    if file_name.ends_with("-live.db") {
+        return Some(path.to_path_buf());
+    }
+    let stem = path.file_stem()?.to_str()?;
+    let parent = path.parent().unwrap_or_else(|| Path::new(""));
+    Some(parent.join(format!("{stem}-live.db")))
+}
+
 /// Resolve the SQLite catalog DB path for `serve`, honoring `--catalog-socket` UDS mode,
 /// `--demo` / `--demo-fresh`, `DATABASE_URL`, and `<data_dir>/longhouse.db` fallback.
+///
+/// Hosted deployments set `DATABASE_URL` to the archive `longhouse.db`; the live catalog
+/// is its `longhouse-live.db` sibling. An existing sibling wins so upgrades from the
+/// split-store layout keep serving the same catalog. Fresh self-host installs with only
+/// `longhouse.db` keep using it directly.
 pub(crate) fn resolve_serve_database_path(
     explicit_database: Option<PathBuf>,
     catalog_socket: Option<&Path>,
@@ -606,7 +621,17 @@ pub(crate) fn resolve_serve_database_path(
         return Ok(None);
     }
     if let Some(env_url) = database_url_env.map(str::trim).filter(|s| !s.is_empty()) {
-        return Ok(Some(parse_sqlite_database_url(env_url)?));
+        let archive_path = parse_sqlite_database_url(env_url)?;
+        if let Some(live_path) = live_catalog_sibling(&archive_path) {
+            if live_path.exists() {
+                return Ok(Some(live_path));
+            }
+        }
+        return Ok(Some(archive_path));
+    }
+    let live_path = data_dir.join("longhouse-live.db");
+    if live_path.exists() {
+        return Ok(Some(live_path));
     }
     Ok(Some(data_dir.join("longhouse.db")))
 }
@@ -2691,6 +2716,47 @@ mod tests {
             resolve_serve_database_path(None, None, None, data_dir, true).unwrap(),
             Some(PathBuf::from("/tmp/lh-data/demo.db"))
         );
+    }
+
+    #[test]
+    fn resolve_serve_database_path_prefers_existing_live_catalog_sibling() {
+        let dir = std::env::temp_dir().join(format!(
+            "longhouse-cli-live-catalog-{}",
+            Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let archive = dir.join("longhouse.db");
+        let live = dir.join("longhouse-live.db");
+        fs::write(&archive, b"archive").unwrap();
+
+        assert_eq!(
+            resolve_serve_database_path(
+                None,
+                None,
+                Some("sqlite:////tmp/missing/longhouse.db"),
+                &dir,
+                false,
+            )
+            .unwrap(),
+            Some(PathBuf::from("/tmp/missing/longhouse.db"))
+        );
+        fs::write(&live, b"live").unwrap();
+        assert_eq!(
+            resolve_serve_database_path(
+                None,
+                None,
+                Some(&format!("sqlite:///{}", archive.display())),
+                &dir,
+                false,
+            )
+            .unwrap(),
+            Some(live.clone())
+        );
+        assert_eq!(
+            resolve_serve_database_path(None, None, None, &dir, false).unwrap(),
+            Some(live)
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
