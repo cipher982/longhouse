@@ -12,10 +12,9 @@ which surface and how to read the result. The CLI release procedure is
 
 ## Rings
 
-A push to `main` waits in Plan up to 5 minutes for a newer push (a burst becomes one
-release and one restart), then is live on dogfood in about 5 more, and on the machines
-that run agents a minute or two after that. Qualification runs beside it and gates nothing,
-except for a schema range.
+Release starts planning as soon as it owns the deployment queue. Newer pushes
+can replace a waiting run. A waiting runtime image can build while the current
+release uses the canary. Read the served commit to see which changes arrived.
 
 | Ring | Surface | Moves when |
 |---|---|---|
@@ -96,12 +95,16 @@ A commit that spans lanes needs each lane run and verified on its own.
    `make prepush-gate`, `make ship ARGS=--gate` or
    `LONGHOUSE_PREPUSH_GATE=run git push`. Real-provider cells: `make prove`
    (`zerg-testing`).
-4. `make ship SHA=<full-sha>` pushes that exact SHA to main and returns. Your task
-   is done: report the SHA and stop. Do not wait for CI or the deploy. The Sauron
-   job `longhouse-ship-watch` reruns a failed run once and hands a second failure
-   to a background CI fixer session, which fixes main forward.
-5. `make ship WAIT=1 SHA=<full-sha>` blocks until a verdict; use it only when your
-   next step needs the deployed result (a release candidate, a live proof).
+4. For a request to land on main, run `make ship SHA=<full-sha>` and report
+   the landed SHA. Sauron reruns a failed run once and hands a second failure
+   to a background CI fixer. Check who owns a failure before opening another fix.
+5. For a request to go live, add `LIVE=dogfood` or `LIVE=canary` to register
+   the destination. The watcher follows superseding runs and checks ancestry
+   and served reads. Keep ownership through the feature smoke test and report
+   any hold. A green workflow can skip a deployment. Verify the actual feature
+   on the requested surface, including any separate phone, package or public
+   site publish. Use `make ui-capture` with a fixture for an early web preview
+   and identify it as a preview. `WAIT=1` waits for a workflow verdict only.
 6. From a topic worktree, rebase onto `origin/main` first and pass
    `ARGS="--branch main"`; otherwise `ship` pushes the topic branch and nothing
    deploys.
