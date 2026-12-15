@@ -1095,13 +1095,10 @@ fn progress_sequence(event: &Value) -> u64 {
 }
 
 fn is_critical_runtime_event(event: &Value) -> bool {
-    let kind = event.get("kind").and_then(Value::as_str);
-    kind.is_some_and(|kind| CRITICAL_RUNTIME_EVENT_KINDS.contains(&kind))
-        // The edge that turns a sending message into a delivered one: durable,
-        // and sent in order with the run's terminal event.
-        || (kind == Some("progress_signal")
-            && event.pointer("/payload/progress_kind").and_then(Value::as_str)
-                == Some(crate::omp_print::PROMPT_DELIVERED_PROGRESS))
+    event
+        .get("kind")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| CRITICAL_RUNTIME_EVENT_KINDS.contains(&kind))
 }
 
 /// Remove the durable file behind a post, if it has one. Status sent from a
@@ -2369,19 +2366,6 @@ mod tests {
 
     fn make_outbox() -> TempDir {
         tempfile::tempdir().expect("tempdir")
-    }
-
-    #[test]
-    fn a_delivered_prompt_is_a_critical_edge_and_stream_progress_is_not() {
-        let delivered =
-            json!({"kind": "progress_signal", "payload": {"progress_kind": "prompt_delivered"}});
-        let stream =
-            json!({"kind": "progress_signal", "payload": {"progress_kind": "omp_print_stream"}});
-        assert!(is_critical_runtime_event(&delivered));
-        assert!(!is_critical_runtime_event(&stream));
-        assert!(is_critical_runtime_event(
-            &json!({"kind": "terminal_signal"})
-        ));
     }
 
     #[test]

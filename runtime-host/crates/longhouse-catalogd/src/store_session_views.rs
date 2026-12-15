@@ -318,7 +318,8 @@ fn sweep_stale_delivering_for_session(
                  WHERE session_id = ?1 AND status = 'delivering' AND updated_at < ?2 \
                    AND id NOT IN ( \
                        SELECT receipt_id FROM live_console_turns \
-                       WHERE state IN ('starting', 'active') AND receipt_id IS NOT NULL \
+                       WHERE state IN ('starting', 'active', 'draining') \
+                         AND receipt_id IS NOT NULL \
                    ) \
                  ORDER BY updated_at ASC, id ASC",
             )

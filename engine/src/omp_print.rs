@@ -2018,7 +2018,8 @@ pub async fn interrupt_omp_print_turn(
     if actual_pgid != pgid || crate::process_group::leader_group_for(pid) != Some(pgid) {
         anyhow::bail!("OMP Console provider process-group identity changed");
     }
-    registry.mark_cancel_requested(run_id)?;
+    // Decide on the claim as Stop marked it, not as first read.
+    let claim = registry.mark_cancel_requested(run_id)?;
     let stdout_path = claim
         .stdout_path
         .as_deref()
@@ -2095,8 +2096,6 @@ async fn monitor_omp_print(
     // or started a run), never on the engine's own write: a prompt OMP never
     // takes must not read as Thinking (2026-10-01: 1h47m of it).
     let mut thinking_posted = false;
-    // Whether this binding's `prompt_delivered` went out; reset with it.
-    let mut prompt_delivered_posted = false;
     let mut last_trigger = json!({"kind": "unknown", "task_ids": [], "summary": ""});
     let mut deferred_updates = Vec::<(PendingItem, bool)>::new();
     let mut closing_idle = None;
@@ -2147,8 +2146,8 @@ async fn monitor_omp_print(
             sink.binding_emitted = true;
             observed_run = current_binding.run_id.clone();
             projection.begin_turn();
+            projection.prompt_delivery_reported = false;
             thinking_posted = false;
-            prompt_delivered_posted = false;
             if current_binding.origin == TurnOrigin::Wake {
                 projection.prompt_acknowledged = true;
             }
@@ -2205,11 +2204,7 @@ async fn monitor_omp_print(
             }
             // Said the moment OMP takes the prompt, even when the turn ends in
             // the same read: the message was delivered either way.
-            if projection.prompt_acknowledged && !prompt_delivered_posted {
-                sink.for_binding(&invocation.latest_turn())
-                    .post_prompt_delivered();
-                prompt_delivered_posted = true;
-            }
+            report_prompt_delivery(&sink, &mut projection, Some(&invocation));
             if !crate::qa_fault::mutant("omp-console-thinking-forward") {
                 projection.thinking.observe(seq, &event);
             }
@@ -2967,6 +2962,7 @@ async fn monitor_recovered_omp_claim(
             sink = sink.for_binding(&binding);
             sink.binding_emitted = false;
             observed_run = binding.run_id;
+            projection.prompt_delivery_reported = false;
             thinking_posted = false;
         }
         if let Err(error) = publish_stdout_growth(
@@ -2992,10 +2988,10 @@ async fn monitor_recovered_omp_claim(
             tracing::warn!(%error, run_id = %invocation.latest_turn().run_id, "Recovered OMP stream monitor failed");
         }
         if !thinking_posted && projection.prompt_acknowledged {
-            let current = sink.for_binding(&invocation.latest_turn());
-            current.post_prompt_delivered();
             if invocation.state() != InvocationState::Closed {
-                current.post_phase("thinking", None, seq).await;
+                sink.for_binding(&invocation.latest_turn())
+                    .post_phase("thinking", None, seq)
+                    .await;
             }
             thinking_posted = true;
         }
@@ -3244,6 +3240,9 @@ struct OmpStreamProjection {
     /// prompt that is written and never acknowledged is not a turn: nothing
     /// will follow, whatever the provider process is doing.
     prompt_acknowledged: bool,
+    /// The current binding's acknowledgement was reported (claim marker and
+    /// `prompt_delivered` event). Reset only when the binding changes.
+    prompt_delivery_reported: bool,
     /// The thinking of the message in flight, posted on its own, labelled.
     thinking: crate::console_rpc::ThinkingTracker,
 }
@@ -3673,6 +3672,27 @@ fn terminal_state_for_projection(
     ("run_completed", None)
 }
 
+/// Report OMP's acknowledgement of the current binding's prompt once: the
+/// claim marker the run's terminal event reads, and the `prompt_delivered`
+/// event. Called the moment the projection shows it, before any terminal the
+/// same read may post.
+fn report_prompt_delivery(
+    sink: &OmpPrintSink,
+    projection: &mut OmpStreamProjection,
+    invocation: Option<&Arc<ConsoleInvocation>>,
+) {
+    if !projection.prompt_acknowledged || projection.prompt_delivery_reported {
+        return;
+    }
+    match invocation {
+        Some(invocation) => sink
+            .for_binding(&invocation.latest_turn())
+            .post_prompt_delivered(),
+        None => sink.post_prompt_delivered(),
+    }
+    projection.prompt_delivery_reported = true;
+}
+
 async fn publish_stdout_growth(
     sink: &mut OmpPrintSink,
     stderr_path: &Path,
@@ -3682,6 +3702,9 @@ async fn publish_stdout_growth(
     seq: &mut u64,
     invocation: Option<&Arc<ConsoleInvocation>>,
 ) -> Result<()> {
+    // An acknowledgement already in the replayed stdout is reported before
+    // anything this read may settle: the terminal event carries it.
+    report_prompt_delivery(sink, projection, invocation);
     let lines = crate::console_adapter::read_growth(&sink.stdout_path, offset, pending)?;
     let had_lines = !lines.is_empty();
     let mut async_work_placeholder = invocation.is_some_and(|invocation| {
@@ -3702,6 +3725,7 @@ async fn publish_stdout_growth(
             }
         };
         projection.apply(sink.provider_thread_id.as_deref(), &event)?;
+        report_prompt_delivery(sink, projection, invocation);
         projection.thinking.observe(*seq, &event);
         if sink.provider_thread_id.is_none() {
             sink.provider_thread_id = projection.provider_thread_id.clone();
@@ -7641,6 +7665,44 @@ for line in sys.stdin:
         // its group is left.
         let _ = provider.wait().await;
         wait_for_process_group_exit(claim.process_group_id.unwrap()).await;
+        restore_test_longhouse_home(previous);
+    }
+
+    #[tokio::test]
+    async fn a_recovered_turn_reports_omps_acknowledgement_before_its_terminal() {
+        // OMP took the prompt, then the Machine Agent restarted and found OMP
+        // gone. The terminal recovery posts must say the message was
+        // delivered, because hosted may read it before `prompt_delivered`.
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let previous = set_test_longhouse_home(temp.path().join("longhouse"));
+        let acknowledged = "{\"type\":\"ready\"}\n{\"id\":\"longhouse-prompt\",\"type\":\"response\",\"command\":\"prompt\",\"success\":true}\n";
+        let (claim, mut provider) = acknowledged_start_claim(temp.path(), acknowledged);
+        let registry = crate::turn_claims::default_registry().unwrap();
+        let session_dir = temp.path().join("sessions");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        registry
+            .set_pending_omp_source(&claim.run_id, "native-thread", &session_dir.join("s.jsonl"))
+            .unwrap();
+        registry
+            .record_invocation_turn(&claim.run_id, "user", false)
+            .unwrap();
+        registry.record_prompt_written(&claim.run_id).unwrap();
+        let _ = provider.kill().await;
+        let _ = provider.wait().await;
+
+        recover_omp_print_turns("omp-recovery-test", None)
+            .await
+            .unwrap();
+
+        let settled = registry.read(&claim.run_id).unwrap();
+        assert_eq!(settled.state, "terminal");
+        assert!(settled.prompt_acknowledged);
+        assert_eq!(
+            settled.terminal_event.as_ref().unwrap()["payload"]["prompt_delivered"],
+            true
+        );
+        assert_eq!(prompt_delivered_events(&claim.run_id), 1);
         restore_test_longhouse_home(previous);
     }
 

@@ -298,7 +298,7 @@ impl CatalogReadStore {
                    AND r.id NOT IN ( \
                        SELECT ct.receipt_id \
                        FROM live_console_turns ct \
-                       WHERE ct.state IN ('starting', 'active') \
+                       WHERE ct.state IN ('starting', 'active', 'draining') \
                          AND ct.receipt_id IS NOT NULL \
                    )",
                 [&cutoff],

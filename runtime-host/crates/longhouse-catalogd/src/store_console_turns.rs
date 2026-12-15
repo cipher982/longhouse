@@ -202,7 +202,7 @@ pub(crate) fn mark_console_prompt_delivered(
                  SELECT receipt_id FROM live_console_turns \
                  WHERE run_id = ?1 AND session_id = ?2 AND thread_id = ?3 \
                    AND provider = ?4 AND device_id = ?5 \
-                   AND state IN ('starting', 'active') \
+                   AND state IN ('starting', 'active', 'draining') \
                  LIMIT 1)",
             params![
                 run_id,
@@ -1839,6 +1839,15 @@ mod tests {
         let mut writer = CatalogWriteStore::open(&db, None).unwrap();
         assert_eq!(writer.sweep_stale_delivering_inputs(10).unwrap()["swept"], 0);
         assert_eq!(receipt(&db).0, "delivering");
+        Connection::open(&db)
+            .unwrap()
+            .execute("UPDATE live_console_turns SET state = 'draining'", [])
+            .unwrap();
+        assert_eq!(
+            writer.sweep_stale_delivering_inputs(10).unwrap()["swept"],
+            0,
+            "a draining turn still owns it"
+        );
 
         Connection::open(&db)
             .unwrap()
