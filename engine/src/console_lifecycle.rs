@@ -1363,10 +1363,13 @@ pub fn conversation_lock_ending_probe(
     launch_id: String,
 ) -> impl Fn() -> bool + Send + Sync + 'static {
     move || {
-        let terminal = crate::turn_claims::default_registry()
+        // A run whose Stop was requested is ending too: a start stopped before
+        // its invocation exists still holds the lock until its terminal is
+        // posted, and a turn sent meanwhile waits for that release.
+        let ending = crate::turn_claims::default_registry()
             .and_then(|registry| registry.read(&run_id))
-            .is_ok_and(|claim| claim.state == "terminal");
-        terminal
+            .is_ok_and(|claim| claim.state == "terminal" || claim.cancel_requested_at.is_some());
+        ending
             && lookup_launch(&launch_id)
                 .is_none_or(|invocation| invocation.state() == InvocationState::Closed)
     }

@@ -342,6 +342,13 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         &run_dir,
         crate::omp_session::CONSOLE_LAUNCH_CONFIG_OVERLAY,
     )?;
+    // `omp --help` runs off the async workers: a slow host must not stall them.
+    let no_ui = {
+        let omp_bin = config.omp_bin.clone();
+        tokio::task::spawn_blocking(move || omp_supports_no_ui(&omp_bin))
+            .await
+            .unwrap_or(true)
+    };
     let args = build_omp_args(
         config.model.as_deref(),
         config.effort.as_deref(),
@@ -349,7 +356,7 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         explicit_session_dir.then_some(session_dir.as_path()),
         session_file.as_deref(),
         Some(config_overlay.as_path()),
-        omp_supports_no_ui(&config.omp_bin),
+        no_ui,
     );
     // RPC stdin: see `console_rpc`. The prompt and a later steer are written
     // there; stdout still goes to the file the monitors tail.
@@ -1123,20 +1130,23 @@ fn sink_for_existing_run(
         binding_emitted: true,
     })
 }
+/// A fresh launch acknowledged at spawn that OMP has not yet acknowledged.
+fn start_unacknowledged(claim: &crate::turn_claims::TurnClaim) -> bool {
+    !claim.prompt_acknowledged
+        && claim
+            .result
+            .as_ref()
+            .and_then(|result| result.get("prompt_delivered"))
+            .and_then(Value::as_bool)
+            == Some(false)
+}
+
 /// A fresh launch acknowledged at spawn whose prompt never reached OMP: the
 /// Machine Agent stopped before writing it (no `prompt_written`), and OMP's
 /// stdout holds no acknowledgement either. Hosted already counts the turn as
 /// started, so only its terminal event can end it.
 fn start_never_delivered(claim: &crate::turn_claims::TurnClaim) -> bool {
-    if claim.state != "spawned"
-        || claim.prompt_written
-        || claim
-            .result
-            .as_ref()
-            .and_then(|result| result.get("prompt_delivered"))
-            .and_then(Value::as_bool)
-            != Some(false)
-    {
+    if claim.state != "spawned" || claim.prompt_written || !start_unacknowledged(claim) {
         return false;
     }
     let Some(stdout_path) = claim.stdout_path.as_deref() else {
@@ -2014,15 +2024,23 @@ pub async fn interrupt_omp_print_turn(
         .as_deref()
         .context("OMP Console turn has no stdout path")?;
     let fifo = Path::new(stdout_path).with_file_name(crate::console_rpc::RPC_STDIN);
-    let abort_result = crate::console_rpc::abort(&fifo).await;
-    let result = unsafe { libc::killpg(pgid, libc::SIGINT) };
-    let signal_error = if result != 0 {
-        let error = std::io::Error::last_os_error();
-        (error.raw_os_error() != Some(libc::ESRCH)).then_some(error)
+    // A start OMP has not acknowledged has no response to abort, and a command
+    // written before `ready` is what wedges OMP's stdin: stop the group at
+    // once, without an abort write or a grace for SIGINT.
+    let (abort_result, signal_error) = if start_unacknowledged(&claim) {
+        (Ok(()), None)
     } else {
-        None
+        let abort_result = crate::console_rpc::abort(&fifo).await;
+        let result = unsafe { libc::killpg(pgid, libc::SIGINT) };
+        let signal_error = if result != 0 {
+            let error = std::io::Error::last_os_error();
+            (error.raw_os_error() != Some(libc::ESRCH)).then_some(error)
+        } else {
+            None
+        };
+        tokio::time::sleep(Duration::from_millis(750)).await;
+        (abort_result, signal_error)
     };
-    tokio::time::sleep(Duration::from_millis(750)).await;
     let cleanup_verified = cleanup_live_claim(run_id).await;
     if let (Some(launch_id), Some(invocation)) = (
         claim.launch_id.as_deref(),
@@ -4176,8 +4194,14 @@ impl OmpPrintSink {
     }
     /// Tell hosted that OMP took this run's prompt, so the message reads as
     /// delivered. Durable and keyed per run: a recovered monitor that posts it
-    /// again changes nothing.
+    /// again changes nothing. The claim keeps the fact for the run's terminal
+    /// event, which hosted may read first.
     fn post_prompt_delivered(&self) {
+        if let Err(error) = crate::turn_claims::default_registry()
+            .and_then(|registry| registry.record_prompt_acknowledged(&self.run_id))
+        {
+            tracing::warn!(%error, run_id = %self.run_id, "Could not record the OMP prompt as acknowledged");
+        }
         self.post_event(&self.run_event(
             "progress_signal",
             "prompt-delivered",
@@ -4252,6 +4276,12 @@ impl OmpPrintSink {
         );
         payload["provider_thread_id"] = json!(self.provider_thread_id);
         payload["source_path"] = json!(self.session_file.to_string_lossy());
+        if crate::turn_claims::default_registry()
+            .and_then(|registry| registry.read(&self.run_id))
+            .is_ok_and(|claim| claim.prompt_acknowledged)
+        {
+            payload["prompt_delivered"] = json!(true);
+        }
         let payload = self.with_invocation(payload, invocation_state, pending_count);
         self.hand_off_terminal(terminal_state, payload);
     }
@@ -7386,10 +7416,16 @@ for line in sys.stdin:
             claim.prompt_written,
             "the claim records the prompt as written"
         );
+        assert!(claim.prompt_acknowledged);
         assert_eq!(
             prompt_delivered_events(&run_id),
             1,
             "OMP's acknowledgement is reported once, so the message reads delivered"
+        );
+        assert_eq!(
+            claim.terminal_event.as_ref().unwrap()["payload"]["prompt_delivered"],
+            true,
+            "the terminal says so too, whichever event hosted reads first"
         );
         restore_test_longhouse_home(previous);
     }
@@ -7437,11 +7473,29 @@ for line in sys.stdin:
             "an unacknowledged prompt read as thinking"
         );
         assert!(crate::process_group::group_is_alive(process_group_id));
+        let claim = crate::turn_claims::default_registry()
+            .unwrap()
+            .read(&run_id)
+            .unwrap();
+        assert!(claim.prompt_written, "the prompt is in OMP's stdin");
+        assert!(!claim.prompt_acknowledged);
+        assert_eq!(
+            prompt_delivered_events(&run_id),
+            0,
+            "never read as delivered"
+        );
 
         interrupt_omp_print_turn(&run_id, &session_id, &thread_id, &turn_id)
             .await
             .unwrap();
         wait_for_process_group_exit(process_group_id).await;
+        let terminal = wait_for_terminal(&run_id).await;
+        let event = terminal.terminal_event.unwrap();
+        assert_eq!(event["payload"]["terminal_state"], "run_cancelled");
+        assert!(
+            event["payload"].get("prompt_delivered").is_none(),
+            "a Stop before OMP took the message leaves it not delivered"
+        );
         restore_test_longhouse_home(previous);
     }
 

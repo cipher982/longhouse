@@ -1798,6 +1798,62 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_after_omp_took_the_message_reads_delivered_even_if_the_terminal_lands_first() {
+        // The outbox sends terminal events ahead of status, so hosted can read
+        // the terminal before `prompt_delivered`. The terminal carries the fact.
+        let (dir, db) = omp_turn_sending("omp-stopped-after-delivery");
+        acknowledge_at_spawn(&db);
+        apply(
+            &db,
+            run_event(
+                "terminal_signal",
+                json!({"terminal_state": "run_cancelled", "prompt_delivered": true}),
+            ),
+        );
+        assert_eq!(receipt(&db).0, "delivered");
+        apply(
+            &db,
+            run_event(
+                "progress_signal",
+                json!({"progress_kind": longhouse_catalog_core::runtime_events::PROMPT_DELIVERED_PROGRESS_KIND}),
+            ),
+        );
+        assert_eq!(receipt(&db).0, "delivered", "the late signal changes nothing");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_live_console_turn_keeps_its_sending_message_past_the_stale_sweep() {
+        // A slow OMP start leaves an active turn's message sending for as long
+        // as OMP takes; only the turn's own end settles it.
+        let (dir, db) = omp_turn_sending("omp-slow-start-sweep");
+        acknowledge_at_spawn(&db);
+        let long_ago = format_sqlite_naive_utc(Utc::now() - Duration::hours(1));
+        let conn = Connection::open(&db).unwrap();
+        conn.execute(
+            "UPDATE live_session_input_receipts SET updated_at = ?1 WHERE id = 'rec-1'",
+            [&long_ago],
+        )
+        .unwrap();
+        drop(conn);
+        let mut writer = CatalogWriteStore::open(&db, None).unwrap();
+        assert_eq!(writer.sweep_stale_delivering_inputs(10).unwrap()["swept"], 0);
+        assert_eq!(receipt(&db).0, "delivering");
+
+        Connection::open(&db)
+            .unwrap()
+            .execute("UPDATE live_console_turns SET state = 'completed'", [])
+            .unwrap();
+        assert_eq!(
+            writer.sweep_stale_delivering_inputs(10).unwrap()["swept"],
+            1,
+            "a sending message no live turn owns is still swept"
+        );
+        drop(writer);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_turn_whose_reply_means_delivery_reads_delivered_at_once() {
         let (dir, db) = omp_turn_sending("reply-delivers");
         let mut writer = CatalogWriteStore::open(&db, None).unwrap();

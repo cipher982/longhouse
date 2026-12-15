@@ -765,7 +765,8 @@ mod tests {
             async move { write_command_until_taken(&fifo, &command).await }
         });
 
-        tokio::time::sleep(COMMAND_WRITE_STALL.min(Duration::from_millis(1500))).await;
+        // Past the stall clock the other writes keep: none applies here.
+        tokio::time::sleep(COMMAND_WRITE_STALL + Duration::from_millis(500)).await;
         assert!(
             !write.is_finished(),
             "no clock gave up on a living provider"

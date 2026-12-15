@@ -275,6 +275,11 @@ pub struct TurnClaim {
     /// handed over unless the provider's own acknowledgement says otherwise.
     #[serde(default)]
     pub prompt_written: bool,
+    /// The provider acknowledged this turn's prompt: the message was
+    /// delivered. Its terminal event says so, whatever order hosted reads the
+    /// run's events in.
+    #[serde(default)]
+    pub prompt_acknowledged: bool,
     #[serde(default)]
     pub adopted_parked_invocation: bool,
     #[serde(default)]
@@ -438,6 +443,7 @@ impl TurnClaimRegistry {
             pending_items: Vec::new(),
             origin: None,
             prompt_written: false,
+            prompt_acknowledged: false,
             adopted_parked_invocation: false,
             stdout_path: None,
             stderr_path: None,
@@ -596,6 +602,18 @@ impl TurnClaimRegistry {
             return Ok(claim);
         }
         claim.prompt_written = true;
+        claim.updated_at = Utc::now().to_rfc3339();
+        self.write(&claim)?;
+        Ok(claim)
+    }
+
+    /// Record that the provider acknowledged this turn's prompt.
+    pub fn record_prompt_acknowledged(&self, run_id: &str) -> Result<TurnClaim> {
+        let (_lock, mut claim) = self.read_for_update(run_id)?;
+        if claim.prompt_acknowledged || claim.state != "spawned" {
+            return Ok(claim);
+        }
+        claim.prompt_acknowledged = true;
         claim.updated_at = Utc::now().to_rfc3339();
         self.write(&claim)?;
         Ok(claim)

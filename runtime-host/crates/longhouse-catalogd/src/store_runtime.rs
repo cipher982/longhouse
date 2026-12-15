@@ -1419,7 +1419,24 @@ pub(crate) fn settle_console_turns_from_runtime(
             None => None,
         };
         let owner_id = rec_info.as_ref().map(|(oid, _)| *oid);
-        let rec_status = rec_info.as_ref().map(|(_, st)| st.as_str());
+        let mut rec_status = rec_info.as_ref().map(|(_, st)| st.as_str());
+        // The terminal event says whether the provider took the prompt, so the
+        // receipt is right however this event and `prompt_delivered` are
+        // ordered: a Stop after delivery leaves the message delivered.
+        if rec_status == Some("delivering")
+            && event.payload.get("prompt_delivered").and_then(Value::as_bool) == Some(true)
+            && mark_console_prompt_delivered(
+                conn,
+                rid,
+                sid,
+                tid,
+                &event.provider,
+                dev,
+                observed_at,
+            )?
+        {
+            rec_status = Some("delivered");
+        }
         let next_turn = if matches!(turn.state.as_str(), "completed" | "failed" | "cancelled") {
             if turn.state == outcome {
                 starting_console_turn_dto(conn, &turn.thread_id, observed_at)?

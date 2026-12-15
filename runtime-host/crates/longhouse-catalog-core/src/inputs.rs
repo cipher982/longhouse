@@ -6,6 +6,8 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
+/// A receipt still delivering after this is failed, unless a live Console
+/// turn (starting or active) owns it: that turn's own end settles it.
 pub const DELIVERING_STALE_AFTER_SECS: i64 = 90;
 /// A failed send is the only record of a message no provider read, so it stays
 /// discoverable while its images live (24 h), not for a quarter of an hour.

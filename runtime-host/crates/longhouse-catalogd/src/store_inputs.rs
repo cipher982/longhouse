@@ -864,7 +864,8 @@ impl CatalogWriteStore {
                          WHERE status = 'delivering' AND updated_at < ?1 \
                            AND id NOT IN ( \
                                SELECT receipt_id FROM live_console_turns \
-                               WHERE state = 'starting' AND receipt_id IS NOT NULL \
+                               WHERE state IN ('starting', 'active') \
+                                 AND receipt_id IS NOT NULL \
                            ) \
                          ORDER BY updated_at ASC, id ASC \
                          LIMIT ?2",
