@@ -288,21 +288,28 @@ impl ControlRegistry {
         self.connect_events.subscribe()
     }
 
+    /// Hands a result to the command waiting on it. False when nothing waits:
+    /// the command timed out, or this is a follow-up the Machine Agent sent
+    /// after the first result (a Claude Helm send naming its transcript row).
     pub async fn resolve_command_result(
         &self,
         owner_id: i64,
         device_id: &str,
         command_id: &str,
         payload: Value,
-    ) {
+    ) -> bool {
         let key = (owner_id, device_id.to_string(), command_id.to_string());
         let tx = self
             .pending_commands
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&key);
-        if let Some(tx) = tx {
-            let _ = tx.send(Ok(payload));
+        match tx {
+            Some(tx) => {
+                let _ = tx.send(Ok(payload));
+                true
+            }
+            None => false,
         }
     }
 
@@ -579,8 +586,7 @@ async fn handle_control_socket(
         return;
     }
 
-    let (preview_tx, preview_rx) =
-        mpsc::channel::<Vec<Value>>(CONTROL_LIVE_PREVIEW_QUEUE_MAX);
+    let (preview_tx, preview_rx) = mpsc::channel::<Vec<Value>>(CONTROL_LIVE_PREVIEW_QUEUE_MAX);
     let preview_task = tokio::spawn(run_control_preview_worker(
         state.clone(),
         owner_id,
@@ -680,10 +686,19 @@ async fn handle_control_socket(
                                         .and_then(Value::as_str)
                                         .map(String::from)
                                     {
-                                        state
+                                        let late = late_command_result_message(&val);
+                                        let waited = state
                                             .control_registry
                                             .resolve_command_result(owner_id, &device_id, &cid, val)
                                             .await;
+                                        if let (false, Some(message)) = (waited, late) {
+                                            tokio::spawn(apply_late_command_result(
+                                                state.clone(),
+                                                owner_id,
+                                                device_id.clone(),
+                                                message,
+                                            ));
+                                        }
                                     }
                                 }
                                 Some("runtime_events") => {
@@ -769,6 +784,93 @@ async fn handle_control_socket(
         .await;
 }
 
+/// The catalog's view of a command result nothing waited for, or `None` when
+/// it must not be applied: a managed-control result whose outcome is
+/// indeterminate leaves its operation open rather than settling it.
+fn late_command_result_message(frame: &Value) -> Option<Value> {
+    let command_id = frame.get("command_id").and_then(Value::as_str)?;
+    if command_id.starts_with("managed-control:") {
+        let indeterminate = match frame.get("ok").and_then(Value::as_bool) {
+            Some(false) => {
+                frame
+                    .pointer("/error/code")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    == Some("command_indeterminate")
+            }
+            Some(true) => frame
+                .get("result")
+                .and_then(Value::as_object)
+                .is_none_or(|result| !result.contains_key("exit_code")),
+            None => false,
+        };
+        if indeterminate {
+            return None;
+        }
+    }
+    let fields = frame.as_object()?;
+    Some(Value::Object(
+        fields
+            .iter()
+            .filter(|(key, _)| {
+                matches!(
+                    key.as_str(),
+                    "type" | "command_id" | "ok" | "result" | "error" | "session_id"
+                )
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+    ))
+}
+
+/// A result that arrived after its command stopped waiting settles what the
+/// command left behind: its machine control operation, or the input receipt of
+/// a send (a Claude Helm send's follow-up names the transcript row it became).
+async fn apply_late_command_result(
+    state: AppState,
+    owner_id: i64,
+    device_id: String,
+    message: Value,
+) {
+    let command_id = message
+        .get("command_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let payload = json!({"owner_id": owner_id, "device_id": device_id, "message": message});
+    match state
+        .catalog
+        .call("control.command_result.apply.v2", payload)
+        .await
+    {
+        Ok(applied) => {
+            // Read outside the macro: inside it `Value` names tracing's trait.
+            let matched = applied
+                .get("matched")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let match_kind = applied
+                .get("match_kind")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            tracing::debug!(
+                device_id = %device_id,
+                command_id = %command_id,
+                matched,
+                match_kind = %match_kind,
+                "applied late control command result"
+            );
+        }
+        Err(error) => tracing::warn!(
+            device_id = %device_id,
+            command_id = %command_id,
+            error = ?error,
+            "failed to apply late control command result"
+        ),
+    }
+}
+
 async fn run_control_preview_worker(
     state: AppState,
     owner_id: i64,
@@ -790,13 +892,10 @@ async fn run_control_preview_worker(
                     );
                     continue;
                 }
-                if let Some(next_turns) = val.get("console_next_turns").and_then(Value::as_array)
-                {
+                if let Some(next_turns) = val.get("console_next_turns").and_then(Value::as_array) {
                     if !next_turns.is_empty() {
                         crate::control_dispatch::trigger_console_next_turns(
-                            &state,
-                            owner_id,
-                            next_turns,
+                            &state, owner_id, next_turns,
                         )
                         .await;
                     }
@@ -1018,13 +1117,12 @@ fn build_session_sse_stream(
         // Subscribe BEFORE taking the initial snapshot so no commit is missed between
         // initial read and first wait; fall back to 1s polling only in UDS mode.
         let mut catalog_events = state.catalog.subscribe_events();
-        let mut fallback_tick = tokio::time::interval(Duration::from_secs(
-            if catalog_events.is_some() {
+        let mut fallback_tick =
+            tokio::time::interval(Duration::from_secs(if catalog_events.is_some() {
                 SESSION_SSE_FALLBACK_TICK_SECS
             } else {
                 SESSION_SSE_UDS_FALLBACK_TICK_SECS
-            },
-        ));
+            }));
         fallback_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         fallback_tick.tick().await;
 
@@ -1184,4 +1282,39 @@ fn tokio_stream_from_mpsc<T>(rx: mpsc::Receiver<T>) -> impl Stream<Item = T> {
     futures_util::stream::unfold(rx, |mut rx| async move {
         rx.recv().await.map(|item| (item, rx))
     })
+}
+
+#[cfg(test)]
+mod late_command_result_tests {
+    use super::late_command_result_message;
+    use serde_json::json;
+
+    #[test]
+    fn a_follow_up_naming_its_row_is_applied_with_only_the_catalog_fields() {
+        let frame = json!({
+            "type": "command_result",
+            "command_id": "managed-control:6b0c0d3e-0000-4000-8000-000000000000:send_text:abc",
+            "ok": true,
+            "result": {"exit_code": 0, "transcript_event_id": "row-7"},
+            "session_id": "6b0c0d3e-0000-4000-8000-000000000000",
+            "device_id": "laptop",
+        });
+        let message = late_command_result_message(&frame).expect("applied");
+        assert_eq!(message["result"]["transcript_event_id"], "row-7");
+        assert!(message.get("device_id").is_none());
+    }
+
+    #[test]
+    fn an_indeterminate_managed_control_result_is_not_applied() {
+        let no_exit = json!({"command_id": "managed-control:x", "ok": true, "result": {}});
+        let indeterminate = json!({
+            "command_id": "managed-control:x",
+            "ok": false,
+            "error": {"code": "command_indeterminate"},
+        });
+        assert!(late_command_result_message(&no_exit).is_none());
+        assert!(late_command_result_message(&indeterminate).is_none());
+        let other = json!({"command_id": "op-1", "ok": true, "result": {}});
+        assert!(late_command_result_message(&other).is_some());
+    }
 }
