@@ -45,7 +45,10 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, mpsc, Mutex as AsyncMutex};
 use uuid::Uuid;
 
-use crate::agent_auth::{enforce_agents_lane, verify_agents_caller, verify_agents_caller_without_rate_limit, AgentAuthError};
+use crate::agent_auth::{
+    enforce_agents_lane, verify_agents_caller, verify_agents_caller_without_rate_limit,
+    AgentAuthError,
+};
 use crate::http_util::json_err;
 use crate::routes_auth::authenticate_user;
 use crate::AppState;
@@ -1300,10 +1303,7 @@ pub fn spawn_console_background_tasks(state: AppState) {
     );
 }
 
-pub fn spawn_console_background_tasks_with_interval(
-    state: AppState,
-    recovery_interval: Duration,
-) {
+pub fn spawn_console_background_tasks_with_interval(state: AppState, recovery_interval: Duration) {
     let lifecycle = Arc::clone(&state.lifecycle);
     lifecycle.spawn_task(async move {
         let cancel = state.lifecycle.cancel.clone();
@@ -3532,85 +3532,116 @@ pub async fn list_agent_sessions_handler(
             .await
             .ok();
 
-        let empty = Vec::new();
-        let hits = search_res
-            .get("hits")
+        // searchd answers one row per matching event, best match first. The
+        // list shows each session once, with its best match.
+        let results = search_res
+            .get("results")
             .and_then(Value::as_array)
-            .unwrap_or(&empty);
-        let session_ids: Vec<String> = hits
-            .iter()
-            .filter_map(|h| {
-                h.get("session_id")
-                    .and_then(Value::as_str)
-                    .map(String::from)
-            })
-            .collect();
+            .cloned()
+            .unwrap_or_default();
+        let mut session_ids: Vec<String> = Vec::new();
+        let mut match_by_sid: HashMap<String, (Value, Option<f64>)> = HashMap::new();
+        for result in &results {
+            let Some(sid) = result.get("session_id").and_then(Value::as_str) else {
+                continue;
+            };
+            if Uuid::parse_str(sid).is_err() || match_by_sid.contains_key(sid) {
+                continue;
+            }
+            let matched = json!({
+                "event_id": result
+                    .get("event_id")
+                    .cloned()
+                    .or_else(|| result.get("search_event_id").cloned())
+                    .unwrap_or(Value::Null),
+                "snippet": result
+                    .get("content_snippet")
+                    .filter(|v| !v.is_null())
+                    .or_else(|| result.get("tool_output_snippet"))
+                    .cloned()
+                    .unwrap_or(Value::Null),
+                "role": result.get("role").cloned().unwrap_or(Value::Null),
+            });
+            let score = result
+                .get("rank")
+                .and_then(Value::as_f64)
+                .map(|rank| (-rank).max(0.0));
+            session_ids.push(sid.to_string());
+            match_by_sid.insert(sid.to_string(), (matched, score));
+        }
         let mut sessions_out = Vec::new();
-        if !session_ids.is_empty() {
-            if let Ok(batch) = state
-                .catalog
-                .call(
-                    "session.read.batch.v2",
-                    json!({
-                        "session_ids": session_ids,
-                        "owner_id": owner_id,
-                        "include_hidden": false,
-                    }),
-                )
-                .await
+        // The catalog reads at most 20 sessions per call.
+        for chunk in session_ids.chunks(20) {
+            // A failed read answers an error, never an empty list: the list
+            // cannot tell "no session matched" from "the catalog refused".
+            let batch = match state.catalog.read_shadow_state_batch(owner_id, chunk).await {
+                Ok(batch) => batch,
+                Err(err) => {
+                    return json_err(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        json!({"code": "catalog_unavailable", "message": err.message}),
+                    );
+                }
+            };
+            let commit_seq = batch
+                .get("commit_seq")
+                .and_then(|v| {
+                    v.as_i64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                })
+                .unwrap_or(0);
+            let observed_at = batch
+                .get("observed_at")
+                .and_then(Value::as_str)
+                .map(String::from)
+                .unwrap_or_else(|| Utc::now().to_rfc3339());
+            // Each owned session comes back as its facts and heads: the row
+            // shape the timeline list serves, which the projection reads.
+            let mut rows_by_sid: HashMap<String, Value> = HashMap::new();
+            for item in batch
+                .get("sessions")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
             {
-                let commit_seq = batch
-                    .get("commit_seq")
-                    .and_then(|v| {
-                        v.as_i64()
-                            .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
-                    })
-                    .unwrap_or(0);
-                let observed_at = batch
-                    .get("observed_at")
-                    .and_then(Value::as_str)
-                    .map(String::from)
-                    .unwrap_or_else(|| Utc::now().to_rfc3339());
-                let mut rows_by_sid: HashMap<String, &Value> = HashMap::new();
-                if let Some(arr) = batch.get("sessions").and_then(Value::as_array) {
-                    for row in arr {
-                        if let Some(sid) = row
-                            .pointer("/facts/catalog/session_id")
-                            .and_then(Value::as_str)
-                        {
-                            rows_by_sid.insert(sid.to_string(), row);
-                        }
+                if item.get("found").and_then(Value::as_bool) != Some(true) {
+                    continue;
+                }
+                if let Some(sid) = item.get("session_id").and_then(Value::as_str) {
+                    rows_by_sid.insert(
+                        sid.to_string(),
+                        json!({
+                            "facts": item.get("legacy_facts").cloned().unwrap_or(Value::Null),
+                            "heads": item.get("heads").cloned().unwrap_or_else(|| json!([])),
+                        }),
+                    );
+                }
+            }
+            for sid in chunk {
+                let Some(row) = rows_by_sid.get(sid) else {
+                    continue;
+                };
+                if hide_autonomous {
+                    let user_msgs = row
+                        .pointer("/facts/card/user_messages")
+                        .or_else(|| row.pointer("/facts/catalog/user_messages"))
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    let is_sidechain = row
+                        .pointer("/facts/catalog/is_sidechain")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if user_msgs == 0 || is_sidechain {
+                        continue;
                     }
                 }
-                for hit in hits {
-                    let Some(sid) = hit.get("session_id").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    let Some(row) = rows_by_sid.get(sid) else {
-                        continue;
-                    };
-                    if hide_autonomous {
-                        let user_msgs = row
-                            .pointer("/facts/card/user_messages")
-                            .or_else(|| row.pointer("/facts/catalog/user_messages"))
-                            .and_then(Value::as_i64)
-                            .unwrap_or(0);
-                        let is_sidechain = row
-                            .pointer("/facts/catalog/is_sidechain")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        if user_msgs == 0 || is_sidechain {
-                            continue;
-                        }
-                    }
-                    let score = hit.get("score").and_then(Value::as_f64);
-                    sessions_out.push(project_machine_session_from_timeline_row(
-                        row,
-                        commit_seq,
-                        &observed_at,
-                        Some((hit, score)),
-                    ));
-                }
+                let (matched, score) = &match_by_sid[sid];
+                sessions_out.push(project_machine_session_from_timeline_row(
+                    row,
+                    commit_seq,
+                    &observed_at,
+                    Some((matched, *score)),
+                ));
             }
         }
         let total = sessions_out.len();
@@ -4437,7 +4468,10 @@ mod tests {
         ));
 
         // Exact boundary succeeds; one byte under returns TooLarge.
-        assert_eq!(gunzip_bounded(&stored_gz, sample.len()), Ok(sample.to_vec()));
+        assert_eq!(
+            gunzip_bounded(&stored_gz, sample.len()),
+            Ok(sample.to_vec())
+        );
         assert_eq!(
             gunzip_bounded(&stored_gz, sample.len() - 1),
             Err(GunzipError::TooLarge)
@@ -4451,7 +4485,10 @@ mod tests {
         assert_eq!(gunzip_bounded(&multi, 1024), Ok(expected_multi));
 
         // Empty and truncated streams rejected as Corrupt.
-        assert!(matches!(gunzip_bounded(&[], 1024), Err(GunzipError::Corrupt(_))));
+        assert!(matches!(
+            gunzip_bounded(&[], 1024),
+            Err(GunzipError::Corrupt(_))
+        ));
         assert!(matches!(
             gunzip_bounded(&stored_gz[..10], 1024),
             Err(GunzipError::Corrupt(_))

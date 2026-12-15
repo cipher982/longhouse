@@ -355,6 +355,56 @@ test.describe("Sessions Page", () => {
     }
   });
 
+  test("Agents sessions search returns the session its words came from", async ({
+    request,
+  }) => {
+    // The machine-facing list (GET /api/agents/sessions?query=), which Hosted
+    // Live QA and `longhouse-server recall` read: search hits are read back
+    // from the catalog, and a failed read used to answer an empty list.
+    const suffix = randomUUID().slice(0, 8);
+    const words = `agents-search-${suffix}`;
+    const now = new Date().toISOString();
+    const sessionId = await ingestSession(request, {
+      project: `agents-search-${suffix}`,
+      started_at: now,
+      ended_at: now,
+      events: [
+        {
+          role: "user",
+          content_text: `please look into ${words}`,
+          timestamp: now,
+          source_path: "/tmp/agents-search.jsonl",
+          source_offset: 0,
+        },
+        {
+          role: "assistant",
+          content_text: `looked into ${words}`,
+          timestamp: now,
+          source_path: "/tmp/agents-search.jsonl",
+          source_offset: 1,
+        },
+      ],
+    });
+
+    const params = new URLSearchParams({
+      query: words,
+      include_test: "true",
+      include_automation: "true",
+      limit: "10",
+    });
+    await expect
+      .poll(
+        async () => {
+          const response = await request.get(`/api/agents/sessions?${params}`);
+          expect(response.status(), await response.text()).toBe(200);
+          const body = await response.json();
+          return (body.sessions ?? []).map((s: { id?: string }) => s.id);
+        },
+        { timeout: 20_000, intervals: [500, 1_000, 2_000] },
+      )
+      .toContain(sessionId);
+  });
+
   test("Lexical timeline search preserves a project filter and opens the matched session", async ({
     page,
     request,
