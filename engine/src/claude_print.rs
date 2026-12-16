@@ -2782,7 +2782,20 @@ fn pending_item(task: &Value, fallback_status: Option<&str>) -> Option<PendingIt
         parent_agent_id,
         spawn_depth,
         native_progress: None,
+        started_at: task_started_at(task),
     })
+}
+
+/// Claude's `background_tasks_changed` carries `start_time` in epoch
+/// milliseconds; the dock times running work from it.
+fn task_started_at(task: &Value) -> Option<String> {
+    if let Some(text) = task.get("started_at").and_then(Value::as_str) {
+        return chrono::DateTime::parse_from_rfc3339(text)
+            .ok()
+            .map(|at| at.with_timezone(&Utc).to_rfc3339());
+    }
+    let millis = task.get("start_time").and_then(Value::as_i64)?;
+    chrono::DateTime::<Utc>::from_timestamp_millis(millis).map(|at| at.to_rfc3339())
 }
 
 fn is_pending_status(status: &str) -> bool {
@@ -2858,6 +2871,9 @@ fn unknown_trigger() -> Value {
 }
 
 fn task_trigger(event: &Value) -> Option<Value> {
+    if event.get("type").and_then(Value::as_str) == Some("command_lifecycle") {
+        return scheduled_trigger(event);
+    }
     let subtype = event
         .get("subtype")
         .and_then(Value::as_str)
@@ -2902,6 +2918,20 @@ fn task_trigger(event: &Value) -> Option<Value> {
         "task_ids": task_ids,
         "summary": summary
     }))
+}
+
+/// A turn Claude scheduled for itself (ScheduleWakeup, a loop or cron tick)
+/// starts with a `command_lifecycle` "started" that names its
+/// `wakeup_source`. The prompt it runs is not on the stream.
+fn scheduled_trigger(event: &Value) -> Option<Value> {
+    if event.get("state").and_then(Value::as_str) != Some("started") {
+        return None;
+    }
+    event
+        .get("wakeup_source")
+        .and_then(Value::as_str)
+        .filter(|source| !source.trim().is_empty())?;
+    Some(json!({"kind": "scheduled", "task_ids": [], "summary": ""}))
 }
 
 fn claude_managed_root() -> Result<PathBuf> {
@@ -5230,6 +5260,43 @@ for _ in sys.stdin:
             trigger.take(),
             unknown_trigger(),
             "a user turn ran in between"
+        );
+    }
+
+    /// Captured from a Claude 2.1.348 Console run: a ScheduleWakeup firing
+    /// starts its turn with this line, before `system/init`. It used to wake
+    /// as "unknown"; a user's own send has no `wakeup_source`.
+    #[test]
+    fn a_scheduled_wakeup_labels_its_wake() {
+        let fired = json!({"type":"command_lifecycle","command_uuid":"b317eb2c-f790-4635-b20a-672a620dd96c","state":"started","wakeup_source":"loop_wakeup","scheduled_for":1797455040000u64,"uuid":"77879fd3-8a26-4b1d-99d6-fdd71a0f1bba","session_id":"97ff1245-4959-46b4-b05b-7bc41b47e5c8"});
+        let mut trigger = WakeTrigger::new("run-1");
+        trigger.note(&fired, true);
+        assert_eq!(trigger.take()["kind"], "scheduled");
+
+        let user_send = json!({"type":"command_lifecycle","command_uuid":"e49d25d0","state":"started","session_id":"s"});
+        trigger.note(&user_send, true);
+        assert_eq!(trigger.take(), unknown_trigger());
+        let mut done = fired.clone();
+        done["state"] = json!("completed");
+        trigger.note(&done, true);
+        assert_eq!(trigger.take(), unknown_trigger());
+    }
+
+    /// Captured `background_tasks_changed`: the dock times a running command
+    /// from `start_time`, not from when Longhouse first saw it.
+    #[test]
+    fn a_background_task_keeps_its_start_time() {
+        let changed = json!({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"bjvmhm6u2","run_id":"0mxqlr46b-1c9a0437","task_type":"local_bash","description":"make ship-watch","start_time":1797454084835u64}]});
+        let Some(RegistryUpdate::Snapshot(pending, _)) = registry_update(&changed) else {
+            panic!("snapshot");
+        };
+        assert_eq!(
+            pending[0].started_at.as_deref(),
+            Some("2026-12-16T20:48:04.835+00:00")
+        );
+        assert_eq!(
+            serde_json::to_value(&pending[0]).unwrap()["started_at"],
+            "2026-12-16T20:48:04.835+00:00"
         );
     }
 

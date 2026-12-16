@@ -194,6 +194,10 @@ pub struct PendingItem {
     pub spawn_depth: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_progress: Option<Value>,
+    /// When the provider says the work started (ISO 8601). Without it the
+    /// server can only time the work from when Longhouse first saw it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
 }
 
 impl PendingItem {
@@ -221,6 +225,9 @@ impl PendingItem {
         if let Some(native_progress) = &self.native_progress {
             value["native_progress"] = native_progress.clone();
         }
+        if let Some(started_at) = &self.started_at {
+            value["started_at"] = Value::String(started_at.clone());
+        }
         value
     }
 
@@ -245,6 +252,9 @@ impl PendingItem {
         }
         if self.native_progress.is_none() {
             self.native_progress = previous.native_progress.clone();
+        }
+        if self.started_at.is_none() {
+            self.started_at = previous.started_at.clone();
         }
     }
 }

@@ -207,7 +207,10 @@ export function buildOutboxEntries({
     }));
     const origin = row.origin === "wake" || row.origin === "longhouse" ? row.origin : "user";
     if (origin !== "user") {
-      inFlight.push({
+      // A wake is what started its turn, so it stands where that turn began.
+      // A scheduled wake-up has no transcript row to hand off to; left at the
+      // tail it sat under the turn's own reply after the turn ended.
+      const entry: OutboxEntry = {
         key,
         clientRequestId,
         sentAt: row.created_at ?? null,
@@ -215,7 +218,14 @@ export function buildOutboxEntries({
         attachments,
         state: "delivered",
         origin,
-      });
+      };
+      const placement = placementTime(
+        row.created_at,
+        row.turn?.started_at,
+        row.turn?.transcript_started_at,
+      );
+      if (placement) placed.push({ ...entry, at: placement.at, transcriptAnchor: placement.transcriptAnchor });
+      else inFlight.push(entry);
       continue;
     }
     if (inTranscript(row)) {

@@ -667,30 +667,52 @@ pub fn invocation_close_notice(
     notice
 }
 
+/// The text of a wake's receipt, from the trigger the engine reports
+/// (`{kind, task_ids, summary}`, see `WakeTrigger` in the engine's
+/// `claude_print.rs` and `omp_print.rs`). Clients key on the label prefixes:
+/// iOS drops a "Background task finished: " receipt whose body matches the
+/// provider's own notification row.
 pub fn wake_trigger_summary(trigger: &Map<String, Value>) -> String {
-    let kind = trigger
+    let label = match trigger
         .get("kind")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .map(str::trim)
-        .unwrap_or("background");
-    let description = trigger
-        .get("description")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .unwrap_or("");
-    let status = trigger
-        .get("status")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .unwrap_or("completed");
-    let label = if !description.is_empty() {
-        description.chars().take(200).collect::<String>()
-    } else if !kind.is_empty() {
-        kind.to_string()
-    } else {
-        "background work".to_string()
+        .unwrap_or("")
+    {
+        "monitor_event" => "Monitor event",
+        "task_completed" => "Background task finished",
+        "subagent_result" => "Background agent finished",
+        "scheduled" => "Scheduled wake-up",
+        _ => "Background work update",
     };
-    format!("Background {kind} {status}: {label}")
+    let mut summary = trigger
+        .get("summary")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if summary.is_empty() {
+        summary = trigger
+            .get("task_ids")
+            .and_then(Value::as_array)
+            .map(|ids| {
+                ids.iter()
+                    .take(8)
+                    .filter_map(|id| match id {
+                        Value::String(s) => Some(s.trim().to_string()),
+                        Value::Number(n) => Some(n.to_string()),
+                        _ => None,
+                    })
+                    .filter(|id| !id.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+    }
+    if summary.is_empty() {
+        return label.to_string();
+    }
+    format!("{label}: {}", summary.chars().take(512).collect::<String>())
 }
 
 // ---------------------------------------------------------------------------
@@ -3111,6 +3133,53 @@ pub fn delegation_freshness_window(raw_ms: Option<i64>) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn trigger(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().expect("trigger object")
+    }
+
+    /// The shapes the engine sends (claude_print.rs `task_trigger` and
+    /// `unknown_trigger`, `scheduled_trigger`). The Rust port read
+    /// `description`/`status`, which no producer sends, and every Claude wake
+    /// read "Background task_completed completed: task_completed".
+    #[test]
+    fn a_wake_reads_as_what_woke_it() {
+        let cases = [
+            (
+                json!({"kind": "task_completed", "task_ids": ["b1"], "summary": "Run the checks"}),
+                "Background task finished: Run the checks",
+            ),
+            (
+                json!({"kind": "task_completed", "task_ids": ["b1", "b2"], "summary": ""}),
+                "Background task finished: b1, b2",
+            ),
+            (
+                json!({"kind": "subagent_result", "task_ids": [], "summary": "Review the diff"}),
+                "Background agent finished: Review the diff",
+            ),
+            (
+                json!({"kind": "monitor_event", "task_ids": ["m1"], "summary": "CI went green"}),
+                "Monitor event: CI went green",
+            ),
+            (
+                json!({"kind": "scheduled", "task_ids": [], "summary": "Check the deploy"}),
+                "Scheduled wake-up: Check the deploy",
+            ),
+            (
+                json!({"kind": "unknown", "task_ids": [], "summary": ""}),
+                "Background work update",
+            ),
+            (json!({}), "Background work update"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(wake_trigger_summary(&trigger(input)), expected);
+        }
+        let long = "x".repeat(600);
+        let text = wake_trigger_summary(&trigger(
+            json!({"kind": "task_completed", "summary": long}),
+        ));
+        assert_eq!(text.chars().count(), "Background task finished: ".len() + 512);
+    }
 
     #[test]
     fn a_launch_failure_keeps_its_code_and_the_providers_words() {

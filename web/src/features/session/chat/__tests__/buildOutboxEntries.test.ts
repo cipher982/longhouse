@@ -221,6 +221,42 @@ describe("buildOutboxEntries receipt marks", () => {
     });
   });
 
+  it("stands a wake where its turn began, not under that turn's reply", () => {
+    // The 2026-12-16 case: a scheduled wake-up at 21:04 whose turn ended at
+    // 21:06 drew under the turn's final answer.
+    const [wake] = build([
+      receipt({
+        client_request_id: "wake:fd42ba2a:1",
+        origin: "wake",
+        text: "Scheduled wake-up",
+        status: "delivered",
+        created_at: "2026-12-16T21:04:00.385Z",
+        turn: { turn_id: "turn-w", state: "completed", origin: "wake", is_fresh: false },
+      }),
+    ]);
+    expect(wake).toMatchObject({
+      origin: "wake",
+      state: "delivered",
+      at: "2026-12-16T21:04:00.385Z",
+    });
+    const [anchored] = build([
+      receipt({
+        client_request_id: "wake:fd42ba2a:2",
+        origin: "wake",
+        status: "delivered",
+        created_at: "2026-12-16T21:04:00.385Z",
+        turn: {
+          turn_id: "turn-w",
+          state: "active",
+          origin: "wake",
+          transcript_started_at: "2026-12-16T21:04:00.251Z",
+          is_fresh: true,
+        },
+      }),
+    ]);
+    expect(anchored).toMatchObject({ at: "2026-12-16T21:04:00.251Z", transcriptAnchor: true });
+  });
+
   it("anchors a stale delivered Console send instead of dropping it to the tail", () => {
     const [stale] = build([
       receipt({
