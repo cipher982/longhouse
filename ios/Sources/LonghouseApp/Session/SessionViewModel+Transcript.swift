@@ -512,6 +512,8 @@ extension SessionViewModel {
                     )
                 }
                 transcriptRowsReconciled = true
+                receivedTail = true
+                if isTranscriptFrameReady || tail.projection.total == 0 { readJourney?.finish(.ok) }
                 self.setHasLoadedTranscript(true)
                 if clearingBlockingLoadError, errorMessage != nil {
                     // A successful tail replaces a blocking cold-load error.
@@ -539,6 +541,7 @@ extension SessionViewModel {
             return read.joinIncomplete
         } catch {
             if isCurrentRoute(sessionId: sessionId, generation: generation) {
+                readJourney?.fail(error)
                 openWaterfall?.mark("request_failed", "error=\(error)")
             }
             throw error

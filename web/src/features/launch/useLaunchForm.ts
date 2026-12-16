@@ -1,3 +1,4 @@
+import { beginJourney, failureReason } from "../../shared/api/clientJourney";
 /**
  * Starting a session: the one launch implementation. The new-session pane
  * (`NewSessionComposer`) renders it; the Timeline, the rail and the Machines
@@ -350,6 +351,7 @@ export function useLaunchForm({
     setSubmitLabel("Starting…");
     setError(null);
     let sessionId: string;
+    const journey = beginJourney("launch");
     try {
       const matchedModelRow = modelsQuery.data?.models.find((row) => {
         const value = model.trim().toLowerCase();
@@ -378,8 +380,10 @@ export function useLaunchForm({
         launch_surface: "web",
       });
       sessionId = result.session_id;
+      journey(sessionId ? "ok" : "decode");
       if (sendEffort) rememberConsoleEffort(provider, sendEffort);
     } catch (err) {
+      journey(failureReason(err));
       setError(err instanceof ApiError ? err.message : "Launch failed");
       setSubmitLabel(null);
       return;

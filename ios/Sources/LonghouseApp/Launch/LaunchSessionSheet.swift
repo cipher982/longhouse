@@ -601,6 +601,7 @@ struct LaunchSessionSheet: View {
             launchIdentityKey = identityKey
         }
         let trimmedDisplayName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let journey = ClientJourney(.launch, host: appState.serverURL)
         do {
             let response = try await api.createConsoleSession(
                 deviceId: selectedDeviceId,
@@ -621,9 +622,12 @@ struct LaunchSessionSheet: View {
                 )
             )
             onLaunched(response.sessionId)
+            journey?.finish(.ok)
         } catch let LonghouseAPIError.structured(_, _, message) {
+            journey?.finish(.failed)
             submitError = message.isEmpty ? "Launch failed." : message
         } catch {
+            journey?.fail(error)
             submitError = (error as? LocalizedError)?.errorDescription ?? "Launch failed."
         }
     }

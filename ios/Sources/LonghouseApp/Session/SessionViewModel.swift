@@ -229,6 +229,8 @@ final class SessionViewModel: ObservableObject {
     /// WebKit can measure a short document in the same callback that reports
     /// its first frame. Remember that request until MainActor records the frame.
     var historyFillPendingFirstFrame = false
+    var readJourney: ClientJourney?
+    var receivedTail = false
     var openWaterfall: SessionOpenWaterfall?
     /// Preview updates can arrive faster than the projection can be assembled
     /// native rows. Keep one detached build in flight and replace only its
@@ -342,6 +344,9 @@ final class SessionViewModel: ObservableObject {
         var shouldRefreshCachedTail = false
         var initialTailTask: Task<Void, Never>?
         if sessionChanged {
+            readJourney?.finish(.cancel)
+            readJourney = ClientJourney(.read, host: appState.serverURL)
+            receivedTail = false
             openWaterfall = SessionOpenWaterfall(sessionId: sessionId)
             if let api = apiFactory(appState.serverURL) {
                 ClientDiagnosticsReporter.shared.sink = { payload in await api.postClientDiagnostics(payload) }
@@ -688,6 +693,7 @@ final class SessionViewModel: ObservableObject {
     /// Full teardown for genuine nav-away or session switch: stops realtime AND
     func stop() {
         openWaterfall?.mark("stop")
+        readJourney?.finish(.cancel)
         openWaterfall = nil
         primaryDetailTask?.cancel()
         primaryDetailTask = nil

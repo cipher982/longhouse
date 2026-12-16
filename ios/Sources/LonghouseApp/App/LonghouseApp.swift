@@ -30,6 +30,7 @@ struct LonghouseApp: App {
                     }
                 }
                 .onChange(of: scenePhase) { _, phase in
+                    if phase == .background { ClientJourney.background() }
                     RunBreadcrumb.shared.updateScene(Self.sceneName(phase))
                 }
                 .task {

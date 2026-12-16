@@ -1,3 +1,4 @@
+import { useReadJourney } from "../../shared/api/clientJourney";
 /**
  * TimelinePage - Browse agent sessions shipped via the shipper
  *
@@ -238,6 +239,8 @@ export default function SessionsPage() {
         },
   });
   const data = timelineResult.data;
+  useReadJourney("timeline", debouncedQuery ? null : timelineStreamBootstrapKey,
+    timelineResult.isFetching, Array.isArray(data?.sessions) && !timelineResult.isPlaceholderData, timelineResult.error);
   const isLoading = timelineResult.isLoading;
   const error = timelineResult.error;
   // A catalog that is still starting is a wait, not a failure: React Query keeps

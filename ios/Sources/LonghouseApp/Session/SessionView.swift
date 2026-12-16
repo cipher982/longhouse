@@ -699,7 +699,7 @@ struct SessionView: View {
     }
 
     private func recapKey(for recap: SessionRecap) -> String {
-        "\(recap.at ?? "")|\(recap.text)"
+        "\(recap.at)|\(recap.text)"
     }
 
     private var activeRecap: SessionRecap? {

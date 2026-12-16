@@ -1,3 +1,4 @@
+import { beginJourney, failureReason } from "./clientJourney";
 import { request } from "./base";
 import type { SessionLockInfo } from "./types";
 
@@ -98,6 +99,18 @@ export interface SessionInterruptResponse {
   released_lock: boolean;
 }
 
+async function observeSend(send: () => Promise<SessionInputResponse>) {
+  const finish = beginJourney("send");
+  try {
+    const result = await send();
+    finish(result.disposition === "accepted" ? "ok" : "failed");
+    return result;
+  } catch (error) {
+    finish(failureReason(error));
+    throw error;
+  }
+}
+
 export async function postSessionInput(
   sessionId: string,
   body: {
@@ -122,11 +135,11 @@ export async function postSessionInput(
     const trimmed = body.effort.trim().toLowerCase();
     payload.effort = trimmed || null;
   }
-  return request<SessionInputResponse>(`/sessions/${sessionId}/input`, {
+  return observeSend(() => request<SessionInputResponse>(`/sessions/${sessionId}/input`, {
     method: "POST",
     body: JSON.stringify(payload),
     ...(options.signal ? { signal: options.signal } : {}),
-  });
+  }));
 }
 
 export interface MultipartAttachment {
@@ -157,11 +170,11 @@ export async function postSessionInputMultipart(
   const totalBytes = body.attachments.reduce((sum, a) => sum + a.blob.size, 0);
   const started = performance.now();
   try {
-    const result = await request<SessionInputResponse>(`/sessions/${sessionId}/inputs-multipart`, {
+    const result = await observeSend(() => request<SessionInputResponse>(`/sessions/${sessionId}/inputs-multipart`, {
       method: "POST",
       body: form,
       ...(options.signal ? { signal: options.signal } : {}),
-    });
+    }));
     const elapsedMs = Math.round(performance.now() - started);
     console.info(
       `[image-attach] web upload count=${body.attachments.length} ` +

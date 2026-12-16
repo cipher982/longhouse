@@ -262,6 +262,8 @@ final class TimelineViewModel: ObservableObject {
             return
         }
         let startedAt = Date()
+        let journey = ClientJourney(.timeline, host: appState.serverURL)
+        defer { journey?.finish(.cancel) }
         isRefreshInFlight = true
         defer { isRefreshInFlight = false }
 
@@ -287,6 +289,7 @@ final class TimelineViewModel: ObservableObject {
                 let sessions = TimelineRowRevision.merge(snapshot: fetched, keeping: currentSessions())
                 let attentionIds = Set(sessions.filter(\.needsAttention).map(\.id))
                 applySessions(sessions, source: "network")
+                journey?.finish(.ok)
                 applyConnectivity(.snapshotSucceeded(hasLoadedData: !sessions.isEmpty))
                 // Machine-scoped timelines must not overwrite the all-machine
                 // cache or widget snapshot with a narrowed projection.
@@ -304,6 +307,7 @@ final class TimelineViewModel: ObservableObject {
                     logger.info("timeline refresh auth failure dropped stale generation=\(generation, privacy: .public) current=\(self.streamGeneration, privacy: .public)")
                     return
                 }
+                journey?.finish(.auth)
                 applyConnectivity(.authFailed)
                 appState.handleExpiredSession()
                 logger.error("timeline refresh unauthenticated elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public)")
@@ -313,6 +317,7 @@ final class TimelineViewModel: ObservableObject {
                     logger.info("timeline refresh failure dropped stale generation=\(generation, privacy: .public) current=\(self.streamGeneration, privacy: .public)")
                     return
                 }
+                journey?.fail(error)
                 applyConnectivity(.snapshotFailed)
                 // While we have data on screen, refresh failures are silent —
                 // the connection strip is the signal. Only surface an error

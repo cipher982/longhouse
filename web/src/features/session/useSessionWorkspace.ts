@@ -1,3 +1,4 @@
+import { useReadJourney } from "../../shared/api/clientJourney";
 import {
   useCallback,
   useEffect,
@@ -265,6 +266,7 @@ export function useSessionWorkspace(
   const branchMode = showAbandonedBranches ? "all" : "head";
   const {
     data: workspaceData,
+    isFetching: fetchingWorkspace,
     isLoading: sessionLoading,
     error: sessionError,
   } = useAgentSessionWorkspace(sessionId, {
@@ -323,6 +325,8 @@ export function useSessionWorkspace(
       return WORKSPACE_FALLBACK_REFRESH_MS;
     },
   });
+  useReadJourney("read", sessionId, fetchingWorkspace,
+    workspaceData?.session?.id === sessionId && Array.isArray(workspaceData?.projection?.items), sessionError);
   const knownWorkspaceFingerprint =
     workspaceData?.workspace_revision?.fingerprint ?? null;
   const knownWorkspaceFingerprintRef = useRef(knownWorkspaceFingerprint);

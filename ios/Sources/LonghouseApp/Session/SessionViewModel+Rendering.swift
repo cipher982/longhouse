@@ -246,6 +246,7 @@ extension SessionViewModel {
     func transcriptFrameDidBecomeReady(sessionId: String, appState: AppState) {
         guard isTranscriptFrameReady,
               let api = apiFactory(appState.serverURL) else { return }
+        if receivedTail { readJourney?.finish(.ok) }
         loadSubagents(api: api, sessionId: sessionId)
     }
 

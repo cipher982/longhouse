@@ -474,6 +474,7 @@ extension SessionViewModel {
         }
         isSending = true
         markSendInFlight(pending.clientRequestId)
+        let journey = ClientJourney(.send, host: appState.serverURL)
         // A scheduled resend keeps the send in flight until it wakes.
         var resendScheduled = false
         defer {
@@ -618,6 +619,7 @@ extension SessionViewModel {
                 try? await self.refreshTail(api: api, sessionId: sessionId, allowFailure: true)
             }
             observeHostServingEvidence(sessionId: sessionId)
+            journey?.finish(response.disposition == .accepted ? .ok : .failed)
             switch response.disposition {
             case .accepted:
                 if let turnState {
@@ -630,6 +632,7 @@ extension SessionViewModel {
                 return .unknown
             }
         } catch let inputError as SessionInputOperationError {
+            journey?.fail(inputError)
             if pending.intent == "steer", inputError.errorCode == "turn_ended" {
                 let reason = inputError.message.isEmpty
                     ? "Active turn ended before your update arrived."
@@ -698,6 +701,7 @@ extension SessionViewModel {
             errorMessage = "Could not send: \(inputError.message)"
             return .rejected
         } catch {
+            journey?.fail(error)
             let runtimeRetryAfter: Int?
             if let runtimeError = error as? LonghouseAPIError,
                case .runtimeRestarting(let claim, let retryAfter) = runtimeError {
