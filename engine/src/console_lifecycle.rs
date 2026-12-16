@@ -123,7 +123,7 @@ pub trait ConsoleInput: Send + Sync {
 }
 
 /// How a provider starts runs by itself, which decides when its process may
-/// end. A provider that never does (Codex, Pi) closes as soon as it is idle
+/// end. A provider that never does (Pi) closes as soon as it is idle
 /// with nothing pending.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SelfStart {

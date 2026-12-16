@@ -38,7 +38,7 @@
     },
     {
       "outcome": {
-        "err": "unsupported Codex app-server request: bogus/request"
+        "ok": null
       },
       "step": "request unsupported"
     },
@@ -77,7 +77,9 @@
     },
     {
       "outcome": {
-        "err": "invalid Codex app-server JSON: {not json: key must be a string at line 1 column 2"
+        "ok": {
+          "ok": "recovered"
+        }
       },
       "step": "bad json"
     },
@@ -112,6 +114,7 @@
     "{\"id\":5,\"method\":\"golden/error\",\"params\":{}}",
     "{\"id\":6,\"method\":\"golden/noResult\",\"params\":{}}",
     "{\"id\":7,\"method\":\"golden/unsupported\",\"params\":{}}",
+    "{\"error\":{\"code\":-32601,\"message\":\"Unsupported client method\"},\"id\":\"srv-bad\"}",
     "{\"method\":\"golden/notify\",\"params\":{\"n\":1}}",
     "{\"id\":8,\"method\":\"thread/start\",\"params\":{\"approvalPolicy\":\"never\",\"cwd\":\"<scratch>\",\"sandbox\":\"read-only\"}}",
     "{\"id\":9,\"method\":\"turn/start\",\"params\":{\"input\":[{\"text\":\"prompt for steer\",\"type\":\"text\"}],\"model\":\"gpt-golden\",\"threadId\":\"thr-golden\"}}",

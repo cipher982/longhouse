@@ -82,50 +82,11 @@ enum CodexConsoleInputControl {
 struct CodexConsoleInput {
     sender: mpsc::UnboundedSender<CodexConsoleInputControl>,
     next_turn: AsyncMutex<Option<CodexExecRunConfig>>,
-    wake_inputs: AsyncMutex<HashMap<String, CodexWakeInput>>,
-}
-
-struct CodexWakeInput {
-    completions: Vec<(String, CompletedCommandExecution)>,
-    expires_at: Instant,
 }
 
 impl CodexConsoleInput {
     async fn set_next_turn(&self, config: CodexExecRunConfig) {
         *self.next_turn.lock().await = Some(config);
-    }
-
-    async fn add_wake_completions(
-        &self,
-        wake_id: String,
-        completions: Vec<(String, CompletedCommandExecution)>,
-    ) {
-        let mut wake_inputs = self.wake_inputs.lock().await;
-        let pending = wake_inputs
-            .entry(wake_id)
-            .or_insert_with(|| CodexWakeInput {
-                completions: Vec::new(),
-                expires_at: Instant::now() + crate::console_lifecycle::RETAINED_WAKE_TTL,
-            });
-        pending.completions.extend(completions);
-    }
-
-    async fn wake_input_prompt(&self, wake_id: &str, now: Instant) -> Option<String> {
-        let wake_inputs = self.wake_inputs.lock().await;
-        let pending = wake_inputs.get(wake_id)?;
-        (pending.expires_at > now).then(|| command_completion_input(&pending.completions))
-    }
-
-    async fn discard_wake_input(&self, wake_id: &str) {
-        self.wake_inputs.lock().await.remove(wake_id);
-    }
-
-    async fn wake_input_expired(&self, wake_id: &str, now: Instant) -> bool {
-        self.wake_inputs
-            .lock()
-            .await
-            .get(wake_id)
-            .is_some_and(|pending| pending.expires_at <= now)
     }
 }
 
@@ -453,6 +414,9 @@ struct AppServerRpc {
     read_offset: u64,
     last_message_start_offset: u64,
     pending_bytes: Vec<u8>,
+    // A wake binding can win while the parked reader is receiving a frame.
+    // Give that frame to the bound turn without advancing its checkpoint.
+    held_frame: Option<Value>,
     checkpoint_run_id: Option<String>,
     checkpoint_barrier: Option<(u64, u64)>,
     ids: RequestIds,
@@ -540,14 +504,6 @@ fn console_worker_pool() -> &'static tokio::sync::Mutex<CodexConsoleWorkerPool> 
     CODEX_CONSOLE_WORKER_POOL.get_or_init(Default::default)
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct CompletedCommandExecution {
-    command: String,
-    status: String,
-    exit_code: Option<i32>,
-    output: String,
-}
-
 #[derive(Default)]
 struct AppServerProjection {
     item_text: BTreeMap<String, String>,
@@ -556,7 +512,11 @@ struct AppServerProjection {
     tool_output: BTreeMap<String, String>,
     tool_seq: BTreeMap<String, u64>,
     active_commands: BTreeMap<String, String>,
-    completed_commands: BTreeMap<String, CompletedCommandExecution>,
+    // These are independent: a thread can be momentarily idle between goal turns.
+    goal_active: bool,
+    thread_active: bool,
+    active_turn: Option<String>,
+    last_completed: Option<String>,
     transcript_seq: u64,
 }
 
@@ -609,6 +569,45 @@ impl AppServerProjection {
         let method = event.get("method").and_then(Value::as_str).unwrap_or("");
         let params = event.get("params").unwrap_or(&Value::Null);
         match method {
+            "thread/goal/updated" => {
+                self.goal_active = !matches!(
+                    params["goal"]["status"].as_str(),
+                    Some(
+                        "complete"
+                            | "paused"
+                            | "blocked"
+                            | "budgetLimited"
+                            | "budget_limited"
+                            | "usageLimited"
+                            | "usage_limited"
+                    )
+                );
+            }
+            "thread/goal/cleared" => self.goal_active = false,
+            "thread/status/changed" => {
+                self.thread_active = !matches!(
+                    params["status"]["type"].as_str(),
+                    Some("idle" | "notLoaded" | "systemError")
+                )
+            }
+            "turn/started" => {
+                if let Some(id) = json_string(params, &["turn", "id"]) {
+                    if self.last_completed.as_ref() != Some(&id) {
+                        self.active_turn = Some(id);
+                    }
+                }
+            }
+            "turn/completed" => {
+                if let Some(id) = json_string(params, &["turn", "id"]) {
+                    if self.active_turn.as_ref() == Some(&id) {
+                        self.active_turn = None;
+                    }
+                    self.last_completed = Some(id);
+                }
+            }
+            _ => {}
+        }
+        match method {
             "item/agentMessage/delta" => {
                 let Some(item_id) = params.get("itemId").and_then(Value::as_str) else {
                     return Vec::new();
@@ -642,7 +641,6 @@ impl AppServerProjection {
                 self.tool_seq.insert(item_id.clone(), 1);
                 self.active_commands
                     .insert(item_id.clone(), command.clone());
-                self.completed_commands.remove(&item_id);
                 vec![
                     // `running` is the managed phase contract's name for tool
                     // execution (see config/managed_phase_contract.json), and the
@@ -708,21 +706,7 @@ impl AppServerProjection {
                     .unwrap_or_default();
                 let status = json_string(params, &["item", "status"])
                     .unwrap_or_else(|| "completed".to_string());
-                let exit_code = params
-                    .get("item")
-                    .and_then(|item| item.get("exitCode"))
-                    .and_then(Value::as_i64)
-                    .and_then(|value| i32::try_from(value).ok());
                 self.active_commands.remove(&item_id);
-                self.completed_commands.insert(
-                    item_id.clone(),
-                    CompletedCommandExecution {
-                        command: command.clone(),
-                        status: status.clone(),
-                        exit_code,
-                        output: bounded_output_tail(&output),
-                    },
-                );
                 let seq = self.tool_seq.entry(item_id.clone()).or_default();
                 *seq += 1;
                 let seq = *seq;
@@ -929,50 +913,6 @@ fn pending_command_items(projection: &AppServerProjection, response: &Value) -> 
     items.into_values().collect()
 }
 
-fn command_completion_summary(item: &CompletedCommandExecution) -> String {
-    format!(
-        "{} (exit code {})",
-        item.command,
-        item.exit_code
-            .map(|code| code.to_string())
-            .unwrap_or_else(|| "unknown".to_string())
-    )
-}
-
-fn command_completion_input(items: &[(String, CompletedCommandExecution)]) -> String {
-    let mut input = String::from(
-        "Longhouse background-task completion (not typed by the user):\nLast output is bounded to 40 lines / 4 KB total.\n",
-    );
-    let mut output_bytes = 4 * 1024;
-    let mut output_lines = 40;
-    for (_, item) in items {
-        let exit_code = item
-            .exit_code
-            .map(|code| code.to_string())
-            .unwrap_or_else(|| "unknown".to_string());
-        input.push_str(&format!(
-            "Command: {}\nExit code: {}\nStatus: {}\nOutput:\n",
-            item.command, exit_code, item.status
-        ));
-        if item.output.is_empty() {
-            input.push_str("(no output)\n");
-            continue;
-        }
-        let output = bounded_output_tail_with_limits(&item.output, output_bytes, output_lines);
-        if output.is_empty() {
-            input.push_str("(omitted: shared output bound reached)\n");
-            continue;
-        }
-        output_bytes = output_bytes.saturating_sub(output.len());
-        output_lines = output_lines.saturating_sub(output.lines().count());
-        input.push_str(&output);
-        if !output.ends_with('\n') {
-            input.push('\n');
-        }
-    }
-    input
-}
-
 #[derive(Clone, Debug)]
 pub struct CodexExecRunConfig {
     pub session_id: String,
@@ -1071,6 +1011,87 @@ fn warm_pool_compatible(config: &CodexExecRunConfig) -> bool {
         && normalized_optional(&config.approval_policy).as_deref()
             == Some(DEFAULT_CONSOLE_APPROVAL_POLICY)
         && normalized_optional(&config.sandbox).as_deref() == Some(DEFAULT_CONSOLE_SANDBOX)
+}
+
+// The stock app-server's read/write FIFO survives its parent by design.
+// A SIGKILL also strands the one anonymous spare. Its directory is atomically
+// moved OUT of workers/ before any thread can be opened. Never look for, or
+// signal, a session worker through this path.
+#[derive(serde::Deserialize, Serialize)]
+struct IdleWorker {
+    owner: u32,
+    pid: u32,
+    boot: String,
+    start: String,
+}
+
+fn record_idle_worker(dir: &Path, pid: u32) -> Result<()> {
+    let worker = IdleWorker {
+        owner: std::process::id(),
+        pid,
+        boot: crate::heartbeat::machine_boot_id().context("missing boot id")?,
+        start: crate::turn_claims::process_start_time_for_pid(Some(pid))
+            .context("missing worker start time")?,
+    };
+    serde_json::to_writer(private_codex_output_file(&dir.join("idle.json"))?, &worker)?;
+    Ok(())
+}
+
+async fn reap_abandoned_spares(
+    dir: &Path,
+    facts: &HashMap<u32, crate::process_identity::ProcessFact>,
+    claimed: &HashSet<u32>,
+) {
+    let (Ok(dirs), Some(boot)) = (std::fs::read_dir(dir), crate::heartbeat::machine_boot_id())
+    else {
+        return;
+    };
+    for entry in dirs.flatten() {
+        if !entry.file_type().is_ok_and(|ty| ty.is_dir())
+            || uuid::Uuid::parse_str(&entry.file_name().to_string_lossy()).is_err()
+        {
+            continue;
+        }
+        let path = entry.path().join("idle.json");
+        let Some(idle) = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<IdleWorker>(&b).ok())
+        else {
+            continue;
+        };
+        if idle.owner == std::process::id()
+            || facts.contains_key(&idle.owner)
+            || idle.boot != boot
+            || idle.pid <= 1
+            || claimed.contains(&idle.pid)
+        {
+            continue;
+        }
+        let Some(fact) = facts.get(&idle.pid) else {
+            continue;
+        };
+        let Some(pgid) = crate::process_group::leader_group_for(idle.pid) else {
+            continue;
+        };
+        if fact.lstart.trim() != idle.start.trim()
+            || !crate::process_identity::command_contains_basename(&fact.command, "codex")
+            || !fact.command.contains("app-server")
+            || !path.is_file()
+        {
+            continue;
+        }
+        // Recheck the live identity after reading the startup inventory.
+        if crate::turn_claims::process_start_time_for_pid(Some(idle.pid)).as_deref()
+            == Some(&idle.start)
+        {
+            let outcome =
+                crate::process_group::shutdown_group(pgid, crate::process_group::DEFAULT_GRACE)
+                    .await;
+            if outcome.is_gone() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
 }
 
 pub async fn prewarm_codex_console_workers() {
@@ -1388,12 +1409,18 @@ async fn spawn_initialized_codex_worker(
         read_offset: 0,
         last_message_start_offset: 0,
         pending_bytes: Vec::new(),
+        held_frame: None,
         checkpoint_run_id: None,
         checkpoint_barrier: None,
         ids: RequestIds::starting_at(1),
         seq: 0,
         process_group: pgid,
     };
+    if let (None, Some(pid)) = (session_id, pid) {
+        if let Err(error) = record_idle_worker(&run_dir, pid) {
+            tracing::warn!(%error, "Could not record idle Codex worker for crash cleanup");
+        }
+    }
     let initialize_result = tokio::time::timeout(initialize_budget, async {
         let initialize_id = rpc.ids.allocate();
         rpc.write(&jsonrpc::request(
@@ -1817,7 +1844,6 @@ async fn start_new_codex_exec(config: CodexExecRunConfig) -> Result<CodexExecRun
         let mut worker = worker;
         if let Err(error) = run_codex_invocation(
             &mut worker.rpc,
-            Some(&mut worker.child),
             worker.pid,
             worker.pgid,
             &worker.stdout_path,
@@ -1907,7 +1933,7 @@ async fn adopt_parked_codex_turn(
 }
 
 async fn bind_codex_wake_turn(
-    mut config: CodexExecRunConfig,
+    config: CodexExecRunConfig,
     invocation: Arc<ConsoleInvocation>,
 ) -> Result<CodexExecRunSummary> {
     let wake_id = config
@@ -1924,14 +1950,6 @@ async fn bind_codex_wake_turn(
             cancel_missing_codex_wake(config).await
         };
     }
-    let wake_prompt = if is_user_turn {
-        None
-    } else {
-        let Some(prompt) = input.wake_input_prompt(wake_id, Instant::now()).await else {
-            return cancel_missing_codex_wake(config).await;
-        };
-        Some(prompt)
-    };
     let previous =
         crate::turn_claims::default_registry()?.read(&invocation.latest_turn().run_id)?;
     let (stdout_path, stderr_path, fifo_path, thread_path) = codex_claim_io_paths(&previous)?;
@@ -1971,15 +1989,18 @@ async fn bind_codex_wake_turn(
         }
         Err(error) => return Err(error),
     }
-    if let Some(prompt) = wake_prompt {
-        config.prompt = prompt;
-    }
-    input.discard_wake_input(wake_id).await;
     input.set_next_turn(config.clone()).await;
     invocation
         .write_input(&config.prompt, &config.image_paths)
         .await?;
     drop(starting);
+    if is_user_turn {
+        // The host may bind a waiting user message to a native wake. Codex
+        // already started that turn, so deliver the message as a steer.
+        steer_codex_console_turn(&config.run_id, &config.prompt, &config.image_paths)
+            .await
+            .map_err(anyhow::Error::msg)?;
+    }
     Ok(CodexExecRunSummary {
         session_id: config.session_id,
         run_id: config.run_id,
@@ -2080,6 +2101,7 @@ fn replay_codex_output(
     let mut reader = std::io::BufReader::new(std::fs::File::open(stdout_path)?);
     let mut projection = AppServerProjection::default();
     let mut provider_turn_id = None;
+    let mut first_unread_turn = None;
     let mut offset = 0_u64;
     let mut line = Vec::new();
     loop {
@@ -2101,9 +2123,13 @@ fn replay_codex_output(
             offset = next_offset;
             continue;
         }
-        let value: Value = serde_json::from_slice(json_line).with_context(|| {
-            format!("invalid Codex app-server JSON in {}", stdout_path.display())
-        })?;
+        // Skip the same malformed complete records as the live reader. A
+        // partial last line is left for that reader, above.
+        let Ok(value) = serde_json::from_slice::<Value>(json_line) else {
+            tracing::warn!(offset, "Skipping unreadable Codex record during adoption");
+            offset = next_offset;
+            continue;
+        };
         if foreign_notification(&value, claim.provider_thread_id.as_deref()) {
             offset = next_offset;
             continue;
@@ -2114,7 +2140,13 @@ fn replay_codex_output(
                 .then(|| json_string(&value, &["params", "turn", "id"]))
                 .flatten()
         }) {
-            provider_turn_id = Some(turn_id);
+            // The live reader starts AT the checkpoint. A later turn in the
+            // unread suffix cannot be used to validate an earlier completion.
+            if next_offset <= checkpoint {
+                provider_turn_id = Some(turn_id);
+            } else {
+                first_unread_turn.get_or_insert(turn_id);
+            }
         }
         if next_offset <= checkpoint && method.is_some() && !jsonrpc::is_server_request(&value) {
             projection.apply(&value);
@@ -2124,7 +2156,7 @@ fn replay_codex_output(
     if offset < checkpoint {
         anyhow::bail!("Codex output file is shorter than its persisted checkpoint");
     }
-    Ok((projection, provider_turn_id))
+    Ok((projection, provider_turn_id.or(first_unread_turn)))
 }
 
 fn recovered_codex_request_id_base() -> u64 {
@@ -2163,7 +2195,6 @@ async fn recover_codex_exec_turns_with_credentials(
     };
     let adopted = recover_live_codex_exec_claims(
         &registry,
-        &outbox_dir,
         machine_name,
         &process_facts,
         local_db_path.clone(),
@@ -2171,6 +2202,15 @@ async fn recover_codex_exec_turns_with_credentials(
         &api_token,
     )
     .await?;
+    if let Ok(claims) = registry.list_all_shared() {
+        let claimed = claims.iter().filter_map(|claim| claim.pid).collect();
+        reap_abandoned_spares(
+            &crate::config::get_agent_dir()?.join("codex-console/workers"),
+            &process_facts,
+            &claimed,
+        )
+        .await;
+    }
     let reconciled = reconcile_codex_exec_claims(
         &registry,
         &outbox_dir,
@@ -2266,7 +2306,6 @@ fn recovered_codex_config(
 
 async fn recover_live_codex_exec_claims(
     registry: &crate::turn_claims::TurnClaimRegistry,
-    outbox_dir: &Path,
     machine_name: &str,
     process_facts: &std::collections::HashMap<u32, crate::process_identity::ProcessFact>,
     local_db_path: Option<PathBuf>,
@@ -2275,9 +2314,6 @@ async fn recover_live_codex_exec_claims(
 ) -> Result<usize> {
     let mut adopted = 0;
     for claim in codex_recovery_claims(registry)? {
-        if claim.state != "spawned" || claim.invocation_state.as_deref() == Some("parked") {
-            continue;
-        }
         let CodexExecProcessIdentity::Alive = codex_exec_process_identity(&claim, process_facts)
         else {
             tracing::warn!(
@@ -2322,18 +2358,7 @@ async fn recover_live_codex_exec_claims(
             .filter(|id| !id.is_empty())
             .map(str::to_string)
         else {
-            tracing::warn!(run_id = %claim.run_id, "Stopping live Codex claim without a launch id");
-            let detail = "Codex Console worker stopped during Machine Agent restart: the claim has no launch id";
-            let _ = stop_and_settle_unadoptable_codex_claim(
-                registry,
-                outbox_dir,
-                machine_name,
-                &claim,
-                "run_failed",
-                "provider_launch_failed",
-                detail,
-            )
-            .await;
+            tracing::warn!(run_id = %claim.run_id, "Leaving live Codex claim without a launch id");
             continue;
         };
         if crate::console_lifecycle::lookup_launch(&launch_id).is_some() {
@@ -2344,18 +2369,6 @@ async fn recover_live_codex_exec_claims(
             Ok(paths) => paths,
             Err(error) => {
                 tracing::warn!(%error, run_id = %claim.run_id, "Cannot read Codex recovery paths");
-                let detail =
-                    format!("Codex Console worker stopped during Machine Agent restart: {error}");
-                let _ = stop_and_settle_unadoptable_codex_claim(
-                    registry,
-                    outbox_dir,
-                    machine_name,
-                    &claim,
-                    "run_cancelled",
-                    "machine_agent_restart",
-                    &detail,
-                )
-                .await;
                 continue;
             }
         };
@@ -2365,56 +2378,21 @@ async fn recover_live_codex_exec_claims(
             || !std::fs::symlink_metadata(&fifo_path)
                 .is_ok_and(|metadata| metadata.file_type().is_fifo())
         {
-            tracing::warn!(run_id = %claim.run_id, "Stopping Codex claim with invalid output or input path");
-            let detail = "Codex Console worker stopped during Machine Agent restart: invalid output or input path";
-            let _ = stop_and_settle_unadoptable_codex_claim(
-                registry,
-                outbox_dir,
-                machine_name,
-                &claim,
-                "run_cancelled",
-                "machine_agent_restart",
-                detail,
-            )
-            .await;
+            tracing::warn!(run_id = %claim.run_id, "Leaving Codex claim with invalid output or input path");
             continue;
         }
         let (projection, provider_turn_id) = match replay_codex_output(&claim, &stdout_path) {
             Ok(state) => state,
             Err(error) => {
                 tracing::warn!(%error, run_id = %claim.run_id, "Cannot replay Codex app-server output");
-                let detail = format!(
-                    "Codex Console worker stopped during Machine Agent restart: cannot replay output: {error}"
-                );
-                let _ = stop_and_settle_unadoptable_codex_claim(
-                    registry,
-                    outbox_dir,
-                    machine_name,
-                    &claim,
-                    "run_cancelled",
-                    "machine_agent_restart",
-                    &detail,
-                )
-                .await;
                 continue;
             }
         };
         let Some(provider_turn_id) = provider_turn_id else {
             tracing::warn!(
                 run_id = %claim.run_id,
-                "Stopping live Codex claim without a completed turn/start response"
+                "Leaving live Codex claim without a completed turn/start response"
             );
-            let detail = "Codex Console worker stopped during Machine Agent restart: no turn/start response in output";
-            let _ = stop_and_settle_unadoptable_codex_claim(
-                registry,
-                outbox_dir,
-                machine_name,
-                &claim,
-                "run_failed",
-                "provider_launch_failed",
-                detail,
-            )
-            .await;
             continue;
         };
         let Some(provider_thread_id) = claim
@@ -2422,18 +2400,7 @@ async fn recover_live_codex_exec_claims(
             .as_deref()
             .filter(|id| !id.is_empty())
         else {
-            tracing::warn!(run_id = %claim.run_id, "Stopping Codex claim without a provider thread id");
-            let detail = "Codex Console worker stopped during Machine Agent restart: the claim has no provider thread id";
-            let _ = stop_and_settle_unadoptable_codex_claim(
-                registry,
-                outbox_dir,
-                machine_name,
-                &claim,
-                "run_cancelled",
-                "machine_agent_restart",
-                detail,
-            )
-            .await;
+            tracing::warn!(run_id = %claim.run_id, "Leaving Codex claim without a provider thread id");
             continue;
         };
         let argv = claim_argv(&claim);
@@ -2486,7 +2453,6 @@ async fn recover_live_codex_exec_claims(
         let task = tokio::spawn(async move {
             if let Err(error) = run_codex_invocation(
                 &mut rpc,
-                None,
                 Some(pid),
                 Some(process_group_id),
                 &stdout_path,
@@ -2535,61 +2501,6 @@ async fn recover_live_codex_exec_claims(
 
 fn codex_process_is_group_leader(pid: u32, process_group_id: i32) -> bool {
     crate::process_group::leader_group_for(pid) == Some(process_group_id)
-}
-
-/// Stop a live Codex worker whose claim cannot be adopted (no turn started,
-/// missing identity, or unusable output) and settle its run with a durable
-/// terminal event. Only called after the caller matched PID, process start
-/// time, boot id and exact process-group ownership.
-async fn stop_and_settle_unadoptable_codex_claim(
-    registry: &crate::turn_claims::TurnClaimRegistry,
-    outbox_dir: &Path,
-    machine_name: &str,
-    claim: &crate::turn_claims::TurnClaim,
-    terminal_state: &str,
-    terminal_reason: &str,
-    detail: &str,
-) -> bool {
-    let Some(pgid) = claim.process_group_id else {
-        tracing::warn!(run_id = %claim.run_id, "Cannot stop unadoptable Codex claim without a process group");
-        return false;
-    };
-    let outcome =
-        crate::process_group::shutdown_group(pgid, crate::process_group::DEFAULT_GRACE).await;
-    if !outcome.is_gone() {
-        tracing::warn!(
-            run_id = %claim.run_id,
-            pgid,
-            outcome = outcome.as_str(),
-            "Unadoptable Codex worker process group survived shutdown"
-        );
-        return false;
-    }
-    let event = codex_exec_recovery_terminal_event(
-        claim,
-        machine_name,
-        terminal_state,
-        terminal_reason,
-        detail,
-    );
-    match crate::outbox::retain_and_enqueue_terminal_event(
-        registry,
-        outbox_dir,
-        &claim.run_id,
-        terminal_state,
-        Some(detail.to_string()),
-        event,
-    ) {
-        Ok((_, safe_to_retire)) => safe_to_retire,
-        Err(error) => {
-            tracing::warn!(
-                %error,
-                run_id = %claim.run_id,
-                "Failed to retain unadoptable Codex worker terminal event"
-            );
-            false
-        }
-    }
 }
 
 fn settle_codex_restart_claim(
@@ -2941,7 +2852,6 @@ async fn start_app_server_thread(
 #[allow(clippy::too_many_arguments)]
 async fn run_codex_invocation(
     rpc: &mut AppServerRpc,
-    mut child: Option<&mut Child>,
     pid: Option<u32>,
     pgid: Option<i32>,
     stdout_path: &Path,
@@ -2999,7 +2909,6 @@ async fn run_codex_invocation(
     let input = Arc::new(CodexConsoleInput {
         sender: control_tx,
         next_turn: AsyncMutex::new(None),
-        wake_inputs: AsyncMutex::new(HashMap::new()),
     });
     let invocation = if let Some(claim) = recovered_claim.as_ref() {
         Arc::new(ConsoleInvocation::from_claim(claim, input.clone())?)
@@ -3071,133 +2980,124 @@ async fn run_codex_invocation(
     let mut next_start_reply = None;
     let mut next_starting = starting;
     let mut resumed_turn_id = resumed_turn_id;
+    let mut parked = invocation.state() == InvocationState::Parked;
     'turns: loop {
-        let turn_result = run_app_server_turn(
-            rpc,
-            &provider_thread_id,
-            thread_path.as_deref(),
-            &runtime.sink,
-            &current_config.prompt,
-            &current_config.image_paths,
-            normalized_optional(&current_config.model).as_deref(),
-            normalized_optional(&current_config.effort).as_deref(),
-            &mut projection,
-            current_warm_hit,
-            current_leased_at,
-            next_start_reply.take(),
-            next_starting.take(),
-            resumed_turn_id.take(),
-        )
-        .await;
-        if let Err(error) = turn_result {
-            let interrupted = error
-                .chain()
-                .any(|cause| cause.is::<CodexTurnInterrupted>());
-            let terminal_state = if interrupted {
-                "run_cancelled"
-            } else {
-                "run_failed"
-            };
-            let auth_reason = error.chain().find_map(|cause| {
-                cause
-                    .downcast_ref::<CodexTurnFailure>()
-                    .and_then(|failure| failure.auth_reason)
-            });
-            // A warm worker's stderr can predate this turn by hours.
-            let detail = (!interrupted).then(|| format!("{error:#}"));
-            let pending_count = invocation.pending_count();
-            invocation.take_active_turn();
-            runtime
-                .sink
-                .post_terminal_with_reason(
-                    terminal_state,
-                    auth_reason.unwrap_or(terminal_state),
-                    None,
-                    detail,
-                    &launch_id,
-                    InvocationState::Closed,
-                    pending_count,
+        if !parked {
+            let turn_result = async {
+                let boundary = run_app_server_turn(
+                    rpc,
+                    &provider_thread_id,
+                    thread_path.as_deref(),
+                    &runtime.sink,
+                    &current_config.prompt,
+                    &current_config.image_paths,
+                    normalized_optional(&current_config.model).as_deref(),
+                    normalized_optional(&current_config.effort).as_deref(),
+                    &mut projection,
+                    current_warm_hit,
+                    current_leased_at,
+                    next_start_reply.take(),
+                    next_starting.take(),
+                    resumed_turn_id.take(),
                 )
-                .await;
-            finish_runtime_turn(runtime, &current_config.session_id, &current_config.run_id).await;
-            invocation.process_exited();
-            if let Ok(registry) = crate::turn_claims::default_registry() {
-                let _ = registry.record_invocation_state(
-                    &current_config.run_id,
-                    "closed",
-                    pending_count,
-                );
+                .await?;
+                observe_codex_boundary(
+                    rpc,
+                    &provider_thread_id,
+                    &runtime.sink,
+                    &mut projection,
+                    boundary,
+                )
+                .await
             }
+            .await;
+            let pending = match turn_result {
+                Ok(Boundary::Running(id)) => {
+                    // Same Longhouse run, new native turn. Rebind controls without
+                    // submitting input, releasing the writer or publishing idle.
+                    resumed_turn_id = Some(id);
+                    rpc.release_checkpoint_barrier();
+                    continue 'turns;
+                }
+                Ok(Boundary::Idle(pending)) => pending,
+                Err(error) => {
+                    let interrupted = error
+                        .chain()
+                        .any(|cause| cause.is::<CodexTurnInterrupted>());
+                    let terminal_state = if interrupted {
+                        "run_cancelled"
+                    } else {
+                        "run_failed"
+                    };
+                    let auth_reason = error.chain().find_map(|cause| {
+                        cause
+                            .downcast_ref::<CodexTurnFailure>()
+                            .and_then(|failure| failure.auth_reason)
+                    });
+                    // A warm worker's stderr can predate this turn by hours.
+                    let detail = (!interrupted).then(|| format!("{error:#}"));
+                    let pending_count = invocation.pending_count();
+                    invocation.take_active_turn();
+                    runtime
+                        .sink
+                        .post_terminal_with_reason(
+                            terminal_state,
+                            auth_reason.unwrap_or(terminal_state),
+                            None,
+                            detail,
+                            &launch_id,
+                            InvocationState::Closed,
+                            pending_count,
+                        )
+                        .await;
+                    finish_runtime_turn(
+                        runtime,
+                        &current_config.session_id,
+                        &current_config.run_id,
+                    )
+                    .await;
+                    invocation.process_exited();
+                    if let Ok(registry) = crate::turn_claims::default_registry() {
+                        let _ = registry.record_invocation_state(
+                            &current_config.run_id,
+                            "closed",
+                            pending_count,
+                        );
+                    }
+                    rpc.release_checkpoint_barrier();
+                    crate::console_lifecycle::unregister(&launch_id);
+                    return Ok(());
+                }
+            };
+            invocation.replace_pending(pending, Vec::new());
+            let idle_signal = completed_idle();
+            let outcome = invocation
+                .idle(idle_signal)
+                .or_else(|| invocation.finish_pending_user_input())
+                .context("Codex Console idle arrived without an active turn")?;
+            let invocation_state = outcome.invocation_state;
+            complete_codex_idle(&invocation, &runtime.sink, outcome).await;
             rpc.release_checkpoint_barrier();
-            crate::console_lifecycle::unregister(&launch_id);
-            return Ok(());
+            if invocation_state == InvocationState::Closed {
+                invocation.process_exited();
+                crate::console_lifecycle::unregister(&launch_id);
+                finish_runtime_turn(runtime, &current_config.session_id, &current_config.run_id)
+                    .await;
+                return Ok(());
+            }
+        } else {
+            // Its previous turn was already published. Recover only the
+            // background work and never reissue that turn.
+            // The boundary reader will publish any active native turn
+            // reconstructed from the log as a wake before accepting input.
+            resumed_turn_id = None;
+            rpc.release_checkpoint_barrier();
         }
 
-        let pending_at_idle = projection
-            .active_commands
-            .iter()
-            .map(|(id, command)| PendingItem {
-                id: id.clone(),
-                kind: "shell".to_string(),
-                status: "running".to_string(),
-                description: Some(command.clone()),
-                ..Default::default()
-            })
-            .collect::<Vec<_>>();
-        let terminal_response = rpc
-            .request_quiet(
-                "thread/backgroundTerminals/list",
-                json!({"threadId": provider_thread_id}),
-                &mut projection,
-            )
-            .await
-            .unwrap_or_else(|error| {
-                tracing::debug!(%error, "Codex background-terminal listing unavailable");
-                Value::Null
-            });
-        let mut pending_by_id = BTreeMap::new();
-        for item in pending_at_idle
-            .into_iter()
-            .chain(pending_command_items(&projection, &terminal_response))
-        {
-            pending_by_id.insert(item.id.clone(), item);
-        }
-        projection
-            .completed_commands
-            .retain(|id, _| pending_by_id.contains_key(id));
-        let pending = pending_by_id.values().cloned().collect::<Vec<_>>();
-        invocation.replace_pending(pending, Vec::new());
-        let idle_signal = IdleSignal {
-            terminal_state: "run_completed".to_string(),
-            exit_code: Some(0),
-            stderr: None,
-            terminal_reason: None,
-        };
-        let outcome = invocation
-            .idle(idle_signal)
-            .or_else(|| invocation.finish_pending_user_input())
-            .context("Codex Console idle arrived without an active turn")?;
-        let invocation_state = outcome.invocation_state;
-        complete_codex_idle(&invocation, &runtime.sink, outcome).await;
-        rpc.release_checkpoint_barrier();
-        if invocation_state == InvocationState::Closed {
-            invocation.process_exited();
-            crate::console_lifecycle::unregister(&launch_id);
-            finish_runtime_turn(runtime, &current_config.session_id, &current_config.run_id).await;
-            return Ok(());
-        }
-
-        let mut known_pending = pending_by_id;
-        trigger_codex_wake(
-            &invocation,
-            &input,
-            &runtime.sink,
-            &mut known_pending,
-            &mut projection,
-        )
-        .await;
         loop {
+            let waiting = invocation.pending_wake_id();
             tokio::select! {
+                biased;
                 message = control_rx.recv() => {
                     match message {
                         Some(CodexConsoleInputControl::Start(start)) => {
@@ -3212,6 +3112,7 @@ async fn run_codex_invocation(
                             };
                             current_warm_hit = false;
                             current_leased_at = std::time::Instant::now();
+                            parked = false;
                             next_start_reply = Some(start.reply);
                             continue 'turns;
                         }
@@ -3231,156 +3132,194 @@ async fn run_codex_invocation(
                         }
                     }
                 }
-                _ = tokio::time::sleep(Duration::from_millis(250)) => {
-                    match rpc.request_quiet(
-                        "thread/backgroundTerminals/list",
-                        json!({"threadId": provider_thread_id}),
-                        &mut projection,
-                    ).await {
-                        Ok(_) => {}
-                        Err(error) => {
-                            tracing::debug!(%error, "Codex background-terminal polling failed");
-                        }
-                    }
-                    let child_exited = child
-                        .as_deref_mut()
-                        .is_some_and(|child| child.try_wait().ok().flatten().is_some());
-                    if child_exited || !crate::process_group::group_is_alive(process_group_id) {
-                        let pending_count = invocation.pending_count();
-                        invocation.process_exited();
-                        if let Ok(registry) = crate::turn_claims::default_registry() {
-                            let _ = registry.record_invocation_state(
-                                &invocation.latest_turn().run_id,
-                                "closed",
-                                pending_count,
-                            );
-                        }
-                        crate::console_lifecycle::unregister(&launch_id);
-                        finish_runtime_turn(
-                            runtime,
-                            &current_config.session_id,
-                            &current_config.run_id,
-                        )
-                        .await;
-                        return Ok(());
-                    }
-                    trigger_codex_wake(
-                        &invocation,
-                        &input,
-                        &runtime.sink,
-                        &mut known_pending,
-                        &mut projection,
-                    ).await;
-                    if let Some(wake_id) = invocation.pending_wake_id() {
-                        if input.wake_input_expired(&wake_id, Instant::now()).await {
-                            if let Some(outcome) = invocation.expire_pending_wake(
-                                &wake_id,
-                                IdleSignal {
-                                    terminal_state: "run_completed".to_string(),
-                                    exit_code: Some(0),
-                                    stderr: None,
-                                    terminal_reason: None,
-                                },
-                            ) {
-                                input.discard_wake_input(&wake_id).await;
-                                let invocation_state = outcome.invocation_state;
-                                let pending_count = outcome.pending_count;
-                                let run_id = outcome.binding.run_id.clone();
-                                complete_codex_idle(&invocation, &runtime.sink, outcome).await;
-                                if let Ok(registry) = crate::turn_claims::default_registry() {
-                                    let _ = registry.record_invocation_state(
-                                        &run_id,
-                                        invocation_state.as_str(),
-                                        pending_count,
-                                    );
-                                }
-                                if invocation_state == InvocationState::Closed {
-                                    invocation.process_exited();
-                                    crate::console_lifecycle::unregister(&launch_id);
-                                    finish_runtime_turn(
-                                        runtime,
-                                        &current_config.session_id,
-                                        &current_config.run_id,
-                                    )
-                                    .await;
-                                    return Ok(());
-                                }
+                boundary = async {
+                    if let Some(wake) = waiting {
+                        // The host might be down. Keep answering Codex, and
+                        // retire an unbound wake only on its own completion.
+                        loop {
+                            let value = rpc.next_observed().await?;
+                            if invocation.pending_wake_id().as_ref() != Some(&wake) {
+                                rpc.held_frame = Some(value);
+                                return std::future::pending().await;
+                            }
+                            if jsonrpc::is_server_request(&value) {
+                                rpc.answer_observed_request(&value).await;
+                                continue;
+                            }
+                            let completed = value["method"] == "turn/completed"
+                                && json_string(&value, &["params", "turn", "id"]) == resumed_turn_id;
+                            if completed && invocation.expire_pending_wake(&wake, completed_idle()).is_none() {
+                                rpc.held_frame = Some(value);
+                                return std::future::pending().await;
+                            }
+                            projection.apply(&value);
+                            rpc.seq += 1;
+                            rpc.checkpoint();
+                            if completed {
+                                resumed_turn_id = None;
+                                break;
                             }
                         }
                     }
+                    observe_codex_boundary(rpc, &provider_thread_id, &runtime.sink, &mut projection, BoundarySource::Parked).await
+                }, if resumed_turn_id.is_none() || waiting.is_some() => {
+                    match boundary {
+                        Ok(Boundary::Running(id)) => {
+                            // A genuine provider wake after we published a
+                            // parked turn. Bind it without writing turn/start.
+                            resumed_turn_id = Some(id.clone());
+                            if let Some(wake) = invocation.response_started(json!({
+                                "kind":"provider_turn_started", "turn_id":id
+                            })) {
+                                runtime.sink.post_wake_signal(&wake).await;
+                            }
+                        }
+                        Ok(Boundary::Idle(items)) => {
+                            let (changed, closed) = invocation.replace_pending(items, Vec::new());
+                            if changed {
+                                let _ = invocation.persist_pending_claim();
+                                if let Some((_, snapshot)) = invocation.delegation_snapshot() {
+                                    runtime.sink.post_delegation_snapshot(&launch_id,snapshot).await;
+                                }
+                            }
+                            if !closed { continue; }
+                            if let Ok(registry) = crate::turn_claims::default_registry() {
+                                let _ = registry.record_invocation_state(&current_config.run_id,"closed",0);
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "Codex parked worker lost");
+                            resumed_turn_id = None;
+                        }
+                    }
+                    if resumed_turn_id.is_some() { continue; }
+                    invocation.process_exited();
+                    crate::console_lifecycle::unregister(&launch_id);
+                    finish_runtime_turn(runtime, &current_config.session_id, &current_config.run_id).await;
+                    return Ok(());
                 }
             }
         }
     }
 }
 
-async fn trigger_codex_wake(
-    invocation: &ConsoleInvocation,
-    input: &CodexConsoleInput,
+fn completed_idle() -> IdleSignal {
+    IdleSignal {
+        terminal_state: "run_completed".to_string(),
+        exit_code: Some(0),
+        stderr: None,
+        terminal_reason: None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BoundarySource {
+    ModelTurn,
+    SynchronousCommand,
+    Parked,
+}
+
+#[derive(Debug)]
+enum Boundary {
+    Running(String),
+    Idle(Vec<PendingItem>),
+}
+
+/// A turn completion is a checkpoint, not permission to destroy the process.
+/// Read the very same stream during drain and inventory. A new root turn
+/// preempts even an outstanding query, whose late reply is harmless by id.
+/// Keep the completion checkpoint pinned until we know which happened.
+async fn observe_codex_boundary(
+    rpc: &mut AppServerRpc,
+    thread: &str,
     sink: &CodexExecRuntimeSink,
-    pending: &mut BTreeMap<String, PendingItem>,
     projection: &mut AppServerProjection,
-) {
-    let completed = pending
-        .iter()
-        .filter_map(|(id, pending_item)| {
-            projection
-                .completed_commands
-                .get(id)
-                .map(|completion| (id.clone(), pending_item.clone(), completion.clone()))
-        })
-        .collect::<Vec<_>>();
-    if completed.is_empty() {
-        return;
-    }
-    let existing_wake_id = invocation.pending_wake_id();
-    let wake = if existing_wake_id.is_none() {
-        let task_ids = completed
-            .iter()
-            .map(|(id, _, _)| id.clone())
-            .collect::<Vec<_>>();
-        let summary = completed
-            .iter()
-            .map(|(_, _, item)| command_completion_summary(item))
-            .collect::<Vec<_>>()
-            .join("; ");
-        Some(invocation.response_started(json!({
-            "kind": "task_completed",
-            "task_ids": task_ids,
-            "summary": summary,
-        })))
-    } else {
-        None
-    };
-    let wake_id = wake
-        .as_ref()
-        .and_then(|wake| wake.as_ref().map(|wake| wake.wake_id.clone()))
-        .or(existing_wake_id);
-    let Some(wake_id) = wake_id else {
-        return;
-    };
-    let prompt_items = completed
-        .iter()
-        .map(|(id, _, item)| (id.clone(), item.clone()))
-        .collect::<Vec<_>>();
-    input.add_wake_completions(wake_id, prompt_items).await;
-    for (id, pending_item, completion) in completed {
-        invocation.update_pending_item(
-            PendingItem {
-                id: pending_item.id.clone(),
-                kind: "shell".to_string(),
-                status: completion.status,
-                description: Some(completion.command),
-                ..Default::default()
-            },
-            false,
-        );
-        pending.remove(&id);
-        projection.completed_commands.remove(&id);
-    }
-    let _ = invocation.persist_pending_claim();
-    if let Some(Some(wake)) = wake {
-        sink.post_wake_signal(&wake).await;
+    source: BoundarySource,
+) -> Result<Boundary> {
+    let parked = source == BoundarySource::Parked;
+    let mut probe = None;
+    let mut candidate = None;
+    let mut deadline = tokio::time::Instant::now()
+        + if parked {
+            Duration::from_millis(250)
+        } else {
+            Duration::ZERO
+        };
+    loop {
+        if let Some(id) = &projection.active_turn {
+            return Ok(Boundary::Running(id.clone()));
+        }
+        let value = tokio::select! {
+            biased;
+            value = rpc.next_observed() => value?,
+            _ = tokio::time::sleep_until(deadline) => {
+                if let Some(items) = candidate.take() {
+                    return Ok(Boundary::Idle(items));
+                }
+                let id = rpc.ids.allocate();
+                let request = jsonrpc::request(id, "thread/backgroundTerminals/list", json!({"threadId":thread}));
+                if let Err(error) = rpc.write(&request).await {
+                    tracing::warn!(%error, "Codex inventory unavailable, retaining worker");
+                }
+                probe = Some(id);
+                deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                continue;
+            }
+        };
+        if jsonrpc::is_server_request(&value) {
+            rpc.answer_observed_request(&value).await;
+        } else if value.get("method").is_some() {
+            rpc.seq += 1;
+            if parked {
+                projection.apply(&value);
+            } else {
+                sink.post_app_server_event(rpc.seq, &value, projection)
+                    .await;
+            }
+            rpc.checkpoint();
+            // Never use an inventory requested before a change of state.
+            if matches!(
+                value["method"].as_str(),
+                Some(
+                    "thread/status/changed"
+                        | "thread/goal/updated"
+                        | "thread/goal/cleared"
+                        | "turn/completed"
+                        | "item/started"
+                        | "item/completed"
+                )
+            ) {
+                candidate = None;
+                probe = None;
+                deadline = tokio::time::Instant::now();
+            }
+        } else if probe.is_some() && jsonrpc::response_id(&value) == probe {
+            probe = None;
+            let result = &value["result"];
+            let complete = value.get("error").is_none()
+                && result["nextCursor"].is_null()
+                && result["data"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().all(|r| r["itemId"].is_string()));
+            if complete && !projection.goal_active && !projection.thread_active {
+                // Keep reading *after* the snapshot too. Codex can put the
+                // next turn immediately behind the response in the same pipe.
+                let items = pending_command_items(projection, result);
+                // A synchronous /rename or /goal clear never ran a model
+                // turn. Wait for its inventory, without delaying the next
+                // command behind a continuation it cannot schedule.
+                if source == BoundarySource::SynchronousCommand || (parked && !items.is_empty()) {
+                    return Ok(Boundary::Idle(items));
+                }
+                candidate = Some(items);
+                deadline = tokio::time::Instant::now() + crate::console_lifecycle::drain_fence();
+                continue;
+            }
+            if !complete {
+                tracing::warn!(run_id = %sink.run_id, "Codex background inventory incomplete, retaining worker");
+            }
+            deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        }
     }
 }
 
@@ -3404,14 +3343,17 @@ async fn run_codex_command(
     if let Some(turn_id) = json_string(&response, &["turn", "id"]) {
         return Ok(Some(turn_id));
     }
+    if let Some(id) = &projection.active_turn {
+        return Ok(Some(id.clone()));
+    }
     if turn == Some(false) {
         return Ok(None);
     }
     let started = tokio::time::timeout(CODEX_COMMAND_TURN_GRACE, async {
         loop {
-            let value = rpc.next_value().await?;
+            let value = rpc.next_observed().await?;
             if jsonrpc::is_server_request(&value) {
-                rpc.respond_to_server_request(&value).await?;
+                rpc.answer_observed_request(&value).await;
                 rpc.checkpoint();
                 continue;
             }
@@ -3444,7 +3386,7 @@ async fn run_app_server_turn(
     mut start_reply: Option<tokio::sync::oneshot::Sender<std::result::Result<(), String>>>,
     starting: Option<ConsoleStartingGuard>,
     existing_turn_id: Option<String>,
-) -> Result<()> {
+) -> Result<BoundarySource> {
     let starting_new_turn = existing_turn_id.is_none();
     rpc.checkpoint_for(&sink.run_id);
     // A Codex command runs through the app-server request its TUI sends for it
@@ -3487,7 +3429,11 @@ async fn run_app_server_turn(
                     let _ = reply.send(Ok(()));
                 }
                 drop(starting);
-                return Ok(());
+                return Ok(if turn == Some(false) {
+                    BoundarySource::SynchronousCommand
+                } else {
+                    BoundarySource::ModelTurn
+                });
             }
             Err(error) => {
                 if let Some(reply) = start_reply.take() {
@@ -3582,7 +3528,7 @@ async fn run_app_server_turn(
     let turn_outcome = async {
         loop {
             let value = tokio::select! {
-                value = rpc.next_value() => value?,
+                value = rpc.next_observed() => value?,
                 Some(control) = steer_rx.recv() => {
                     let id = rpc.ids.allocate();
                     let (request, reply) = match control {
@@ -3643,7 +3589,7 @@ async fn run_app_server_turn(
                 }
             }
             if jsonrpc::is_server_request(&value) {
-                rpc.respond_to_server_request(&value).await?;
+                rpc.answer_observed_request(&value).await;
                 rpc.checkpoint();
                 continue;
             }
@@ -3656,14 +3602,14 @@ async fn run_app_server_turn(
             }
             if value.get("method").and_then(Value::as_str) == Some("turn/completed") {
                 let completed_turn_id = json_string(&value, &["params", "turn", "id"])
-                    .context("Codex turn/completed omitted params.turn.id")?;
+                    .unwrap_or_default();
                 if completed_turn_id != expected_turn_id {
-                    anyhow::bail!(
-                        "Codex completed unexpected turn {completed_turn_id}; expected {expected_turn_id}"
-                    );
+                    tracing::warn!(%completed_turn_id, %expected_turn_id, "Ignoring a stale Codex completion");
+                    rpc.release_checkpoint_barrier();
+                    continue;
                 }
                 let status = json_string(&value, &["params", "turn", "status"])
-                    .unwrap_or_else(|| "completed".to_string());
+                    .unwrap_or_else(|| "unknown".to_string());
                 if status == "interrupted" && interrupt_requested {
                     if let Some(path) = thread_path {
                         sink.wake_transcript_shipper(path, &completed_turn_id, "turn_interrupted")
@@ -3697,7 +3643,7 @@ async fn run_app_server_turn(
         let (ConsoleControl::Steer { reply, .. } | ConsoleControl::Interrupt { reply }) = control;
         let _ = reply.send(Err("turn_ended".to_string()));
     }
-    turn_outcome
+    turn_outcome.map(|()| BoundarySource::ModelTurn)
 }
 fn retain_surviving_codex_invocation(launch_id: &str) {
     let recovery = (|| -> Result<()> {
@@ -3849,6 +3795,7 @@ impl AppServerRpc {
             read_offset,
             last_message_start_offset: read_offset,
             pending_bytes: Vec::new(),
+            held_frame: None,
             checkpoint_run_id: None,
             checkpoint_barrier: None,
             ids,
@@ -3902,32 +3849,10 @@ impl AppServerRpc {
         sink: &CodexExecRuntimeSink,
         projection: &mut AppServerProjection,
     ) -> Result<Value> {
-        self.request_observed(method, params, Some(sink), projection)
-            .await
-    }
-
-    /// `request` that only folds other messages into `projection`.
-    async fn request_quiet(
-        &mut self,
-        method: &str,
-        params: Value,
-        projection: &mut AppServerProjection,
-    ) -> Result<Value> {
-        self.request_observed(method, params, None, projection)
-            .await
-    }
-
-    async fn request_observed(
-        &mut self,
-        method: &str,
-        params: Value,
-        sink: Option<&CodexExecRuntimeSink>,
-        projection: &mut AppServerProjection,
-    ) -> Result<Value> {
         let id = self.ids.allocate();
         self.write(&jsonrpc::request(id, method, params)).await?;
         loop {
-            let value = self.next_value().await?;
+            let value = self.next_observed().await?;
             if jsonrpc::response_id(&value) == Some(id) && value.get("method").is_none() {
                 self.checkpoint();
                 if let Some(message) = jsonrpc::response_error(&value, method) {
@@ -3936,25 +3861,47 @@ impl AppServerRpc {
                 return Ok(value.get("result").cloned().unwrap_or(Value::Null));
             }
             if jsonrpc::is_server_request(&value) {
-                self.respond_to_server_request(&value).await?;
+                self.answer_observed_request(&value).await;
                 self.checkpoint();
                 continue;
             }
             self.seq += 1;
-            match sink {
-                Some(sink) => {
-                    sink.post_app_server_event(self.seq, &value, projection)
-                        .await
-                }
-                None => {
-                    projection.apply(&value);
-                }
-            }
+            sink.post_app_server_event(self.seq, &value, projection)
+                .await;
             if value.get("method").and_then(Value::as_str) == Some("turn/completed") {
                 self.defer_checkpoint_through_turn_completion();
             } else {
                 self.checkpoint();
             }
+        }
+    }
+
+    // Once Codex owns a turn, a parser or file read error is a failure of
+    // observation. Only a proven process exit should terminate the monitor.
+    async fn next_observed(&mut self) -> Result<Value> {
+        if let Some(value) = self.held_frame.take() {
+            return Ok(value);
+        }
+        loop {
+            match self.next_value().await {
+                Err(error) if error.is::<serde_json::Error>() => {
+                    tracing::warn!(
+                        offset = self.last_message_start_offset,
+                        "Skipping malformed Codex record"
+                    );
+                }
+                Err(error) if error.is::<std::io::Error>() => {
+                    tracing::warn!(%error, "Retrying Codex output read");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                other => return other,
+            }
+        }
+    }
+
+    async fn answer_observed_request(&mut self, request: &Value) {
+        if let Err(error) = self.respond_to_server_request(request).await {
+            tracing::warn!(%error, "Codex request reply failed, continuing observation");
         }
     }
 
@@ -4009,7 +3956,12 @@ impl AppServerRpc {
         let method = request.get("method").and_then(Value::as_str).unwrap_or("");
         let params = request.get("params").cloned().unwrap_or(Value::Null);
         let Some(result) = jsonrpc::console_bypass_answer(method, &params) else {
-            anyhow::bail!("unsupported Codex app-server request: {method}");
+            tracing::warn!(method, "Unsupported Codex request, retaining worker");
+            return self
+                .write(
+                    &json!({"id":id,"error":{"code":-32601,"message":"Unsupported client method"}}),
+                )
+                .await;
         };
         self.write(&jsonrpc::response(id, result)).await
     }
@@ -5991,42 +5943,6 @@ for line in sys.stdin:
         assert_eq!(tail, "last\n\n");
         assert_eq!(tail.lines().count(), 2);
     }
-    #[tokio::test]
-    async fn codex_unbound_wake_input_uses_console_retention_ttl() {
-        let (sender, _receiver) = mpsc::unbounded_channel();
-        let input = CodexConsoleInput {
-            sender,
-            next_turn: AsyncMutex::new(None),
-            wake_inputs: AsyncMutex::new(HashMap::new()),
-        };
-        let wake_id = "launch:1".to_string();
-        input
-            .add_wake_completions(
-                wake_id.clone(),
-                vec![(
-                    "exec-1".to_string(),
-                    CompletedCommandExecution {
-                        command: "echo complete".to_string(),
-                        status: "completed".to_string(),
-                        exit_code: Some(0),
-                        output: "done\n".to_string(),
-                    },
-                )],
-            )
-            .await;
-        let now = Instant::now();
-        let expires_at = now + crate::console_lifecycle::RETAINED_WAKE_TTL + Duration::from_secs(1);
-        assert!(!input.wake_input_expired(&wake_id, now).await);
-        assert!(input.wake_input_prompt(&wake_id, now).await.is_some());
-        assert!(input.wake_input_expired(&wake_id, expires_at).await);
-        assert!(input
-            .wake_input_prompt(&wake_id, expires_at)
-            .await
-            .is_none());
-        input.discard_wake_input(&wake_id).await;
-        assert!(input.wake_input_prompt(&wake_id, now).await.is_none());
-    }
-
     #[test]
     fn a_context_compaction_item_reads_as_compacting_until_it_completes() {
         let mut projection = AppServerProjection::default();
@@ -6357,9 +6273,21 @@ for line in sys.stdin:
         if scenario == "DieMidTurn":
             import os, signal
             os.kill(os.getpid(), signal.SIGKILL)
-        if scenario == "UserDuringPendingWake" and turn_count == 2:
-            time.sleep(1)
         fresh_stop_resume = scenario == "StopWhileParked" and input_text == "fresh turn after stop"
+        if scenario.startswith("Goal"):
+            assert turn_count == 1
+            if scenario != "GoalAfterReply":
+                emit({"method":"thread/goal/updated","params":{"goal":{"status":"active"}}})
+            emit({"method":"thread/status/changed","params":{"status":{"type":"idle"}}})
+            emit({"method":"turn/completed","params":{"turn":{"id":turn_id,"status":"completed"}}})
+            if scenario in ("GoalInFlight", "GoalAfterReply"):
+                continue
+            time.sleep(0.6)
+            print("{truncated", flush=True)
+            emit({"method":"thread/status/changed","params":{"status":{"type":"active"}}})
+            emit({"method":"turn/started","params":{"turn":{"id":"B","status":"inProgress"}}})
+            emit({"method":"item/agentMessage/delta","params":{"itemId":"B-text","delta":"working on B"}})
+            continue
         if turn_count == 1 and scenario != "Plain" and not fresh_stop_resume:
             start_item("exec-1", "python3 -c 'print(\"first\")'")
             if scenario == "StopWhileParked":
@@ -6380,14 +6308,44 @@ for line in sys.stdin:
         emit({"method": "turn/completed", "params": {
             "turn": {"id": turn_id, "status": "completed"}
         }})
+    elif method == "turn/steer":
+        assert msg["params"]["expectedTurnId"] == "B"
+        emit({"id":msg["id"],"result":{}})
+        emit({"method":"thread/goal/updated","params":{"goal":{"status":"complete"}}})
+        emit({"method":"thread/status/changed","params":{"status":{"type":"idle"}}})
+        emit({"method":"turn/completed","params":{"turn":{"id":"B","status":"completed"}}})
     elif method == "thread/backgroundTerminals/list":
+        if scenario in ("GoalInFlight", "GoalAfterReply") and list_count == 0:
+            if scenario == "GoalAfterReply":
+                emit({"id":msg["id"],"result":{"data":[],"nextCursor":None}})
+            emit({"method":"thread/status/changed","params":{"status":{"type":"active"}}})
+            emit({"method":"turn/started","params":{"turn":{"id":"B","status":"inProgress"}}})
+            emit({"method":"item/agentMessage/delta","params":{"itemId":"B-text","delta":"working on B"}})
+            if scenario == "GoalAfterReply":
+                list_count += 1
+                continue
+        if scenario.startswith("Goal") and list_count == 1:
+            list_count += 1
+            emit({"id":msg["id"],"error":{"code":-32000,"message":"temporarily unavailable"}})
+            continue
+        if scenario.startswith("Goal") and list_count == 2:
+            list_count += 1
+            emit({"id":msg["id"],"result":{"data":[],"nextCursor":"more"}})
+            continue
+        if scenario.startswith("Goal") and list_count >= 3:
+            with open(input_log, "a") as stream:
+                stream.write("inventory recovered\n")
         list_count += 1
+        if scenario == "NativeWake" and list_count == 2:
+            complete_item("exec-1")
+            emit({"method":"turn/started","params":{"turn":{"id":"B","status":"inProgress"}}})
+            emit({"method":"turn/completed","params":{"turn":{"id":"B","status":"completed"}}})
         if scenario == "WakePending" and list_count == 2:
             complete_item("exec-1")
         elif scenario == "WakeDrained" and list_count == 2:
             complete_item("exec-1")
-        elif scenario == "UserDuringPendingWake" and list_count == 2:
-            complete_item("exec-1")
+        elif scenario == "WakePending" and list_count == 3:
+            complete_item("exec-2")
         data = [{
             "itemId": item_id, "processId": "process-" + item_id,
             "command": command, "cwd": "/tmp"
@@ -6762,58 +6720,14 @@ for line in sys.stdin:
             scenario,
             LifecycleScenario::WakePending | LifecycleScenario::WakeDrained
         ) {
-            let wake = wait_for_captured_event(&mut received, &mut events, |event| {
-                event["session_id"] == first.session_id && event["kind"] == "wake_signal"
-            })
-            .await;
-            assert_eq!(wake["payload"]["invocation_id"], launch_id);
-            assert_eq!(wake["payload"]["trigger"]["kind"], "task_completed");
-            assert!(wake["payload"]["trigger"]["summary"]
-                .as_str()
-                .unwrap()
-                .contains("exit code 0"));
-            let mut wake_config = scenario_run_config(temp.path(), &api_url, &fake_codex, "");
-            wake_config.session_id = first.session_id.clone();
-            wake_config.thread_id = first_config.thread_id.clone();
-            wake_config.origin = "wake".to_string();
-            wake_config.wake_id = wake["payload"]["wake_id"].as_str().map(str::to_string);
-            wake_config.invocation_id = Some(launch_id.clone());
-            wake_config.resume_thread_id = Some("provider-thread".to_string());
-            claim_codex_test_run(&wake_config);
-            let wake_run = start_codex_exec_once(wake_config).await.unwrap();
-            assert_eq!(wake_run.pid, first.pid);
-            let wake_terminal = wait_for_captured_event(&mut received, &mut events, |event| {
-                event["run_id"] == wake_run.run_id && event["kind"] == "terminal_signal"
-            })
-            .await;
-            let wake_claim = crate::turn_claims::default_registry()
-                .unwrap()
-                .read(&wake_run.run_id)
-                .unwrap();
-            assert_eq!(wake_claim.origin.as_deref(), Some("wake"));
-            assert!(wake_claim.adopted_parked_invocation);
-            let wake_text = events.iter().find_map(|event| {
-                (event["run_id"] == wake_run.run_id
-                    && event["payload"]["progress_kind"] == "console_live_user_item")
-                    .then(|| event["payload"]["text"].as_str())
-                    .flatten()
-            });
-            let wake_text = wake_text.expect("wake turn must contain Longhouse-authored input");
-            assert!(wake_text.starts_with("Longhouse background-task completion"));
-            assert!(wake_text.contains("Command: python3"));
-            assert!(wake_text.contains("Exit code: 0"));
-            assert!(wake_text.contains("completed output for exec-1"));
-            assert_eq!(wake_terminal["payload"]["execution_lifetime"], "persistent");
-            if scenario == LifecycleScenario::WakePending {
-                assert_eq!(wake_claim.invocation_state.as_deref(), Some("parked"));
-                assert_eq!(wake_claim.pending_count, 1);
-            } else {
-                assert_eq!(wake_claim.invocation_state.as_deref(), Some("closed"));
-                assert_eq!(wake_claim.pending_count, 0);
-                wait_for_codex_invocation_closed(&launch_id).await;
-                assert_fake_process_group_gone(first.process_group_id.unwrap()).await;
-                return ScenarioOutcome::Passed;
+            wait_for_codex_invocation_closed(&launch_id).await;
+            assert_fake_process_group_gone(first.process_group_id.unwrap()).await;
+            while let Ok(batch) = received.try_recv() {
+                events.extend(batch);
             }
+            assert!(!events.iter().any(|e| e["kind"] == "wake_signal"));
+            assert_eq!(fs::read_to_string(input_log).unwrap().lines().count(), 1);
+            return ScenarioOutcome::Passed;
         }
 
         let mut user_config = scenario_run_config(
@@ -6922,7 +6836,71 @@ for line in sys.stdin:
         .expect("fake Codex process group survived lifecycle close");
     }
 
+    #[tokio::test]
+    async fn parked_native_wake_finishes_even_if_the_host_never_binds_it() {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let _home = IsolatedLonghouseHome::set(&temp.path().join("longhouse"));
+        let (fake, log) = fake_app_server_for_scenario(temp.path(), "NativeWake");
+        let (url, mut received) = spawn_runtime_capture_server().await;
+        let config = scenario_run_config(temp.path(), &url, &fake, "only prompt");
+        claim_codex_test_run(&config);
+        let run = start_codex_exec_once(config).await.unwrap();
+        let mut events = Vec::new();
+        wait_for_captured_event(&mut received, &mut events, |event| {
+            event["kind"] == "wake_signal"
+        })
+        .await;
+        assert_fake_process_group_gone(run.process_group_id.unwrap()).await;
+        assert_eq!(fs::read_to_string(log).unwrap(), "only prompt\n");
+    }
+
+    #[tokio::test]
+    async fn native_goal_turn_preempts_inventory_and_accepts_steer_without_a_second_prompt() {
+        for scenario in ["GoalInFlight", "GoalDelayed", "GoalAfterReply"] {
+            let _guard = crate::console_adapter::agent_state_guard();
+            let temp = tempfile::tempdir().unwrap();
+            let _home = IsolatedLonghouseHome::set(&temp.path().join("longhouse"));
+            let (fake, log) = fake_app_server_for_scenario(temp.path(), scenario);
+            let (url, mut received) = spawn_runtime_capture_server().await;
+            let config = scenario_run_config(temp.path(), &url, &fake, "only prompt");
+            claim_codex_test_run(&config);
+            let run = start_codex_exec_once(config).await.unwrap();
+            let mut events = Vec::new();
+            wait_for_captured_event(&mut received, &mut events, |e| {
+                e["payload"]["live_text"] == "working on B"
+            })
+            .await;
+            assert!(events
+                .iter()
+                .all(|e| e["kind"] != "terminal_signal" && e["kind"] != "wake_signal"));
+            assert_eq!(
+                steer_codex_console_turn(&run.run_id, "steer B", &[]).await,
+                Ok(())
+            );
+            let terminal = wait_for_captured_event(&mut received, &mut events, |e| {
+                e["kind"] == "terminal_signal"
+            })
+            .await;
+            assert_eq!(terminal["payload"]["terminal_state"], "run_completed");
+            assert_fake_process_group_gone(run.process_group_id.unwrap()).await;
+            assert_eq!(
+                fs::read_to_string(log).unwrap(),
+                "only prompt\ninventory recovered\n"
+            );
+        }
+    }
+
     async fn run_codex_restart_scenario(exit_after_steer: bool) {
+        run_codex_restart_case(exit_after_steer, false).await;
+    }
+
+    #[tokio::test]
+    async fn restart_with_unread_goal_boundary_adopts_the_continuation() {
+        run_codex_restart_case(false, true).await;
+    }
+
+    async fn run_codex_restart_case(exit_after_steer: bool, crosses_boundary: bool) {
         let _guard = crate::console_adapter::agent_state_guard();
         let temp = tempfile::tempdir().unwrap();
         let longhouse_home = temp.path().join("longhouse");
@@ -6957,7 +6935,13 @@ for line in sys.stdin:
         emit({"method": "item/agentMessage/delta", "params": {
             "itemId": "before-restart", "delta": "before-restart"
         }})
+    elif method == "test/advance":
+        emit({"method":"thread/goal/updated","params":{"goal":{"status":"active"}}})
+        emit({"method":"turn/completed","params":{"turn":{"id":"provider-turn","status":"completed"}}})
+        emit({"method":"turn/started","params":{"turn":{"id":"continued","status":"inProgress"}}})
+        emit({"method":"item/agentMessage/delta","params":{"itemId":"continued","delta":"native continuation"}})
     elif method == "turn/steer":
+        assert msg["params"]["expectedTurnId"] == __EXPECTED__
         text = "".join(
             item.get("text", "") for item in msg.get("params", {}).get("input", [])
             if item.get("type") == "text"
@@ -6977,12 +6961,13 @@ for line in sys.stdin:
     elif method == "turn/interrupt":
         emit({"id": msg["id"], "result": {}})
         emit({"method": "turn/completed", "params": {"turn": {
-            "id": "provider-turn", "status": "interrupted"
+            "id": __EXPECTED__, "status": "interrupted"
         }}})
         break
     elif method == "thread/backgroundTerminals/list":
         emit({"id": msg["id"], "result": {"data": [], "nextCursor": None}})
 "#
+        .replace("__EXPECTED__", if crosses_boundary { "'continued'" } else { "'provider-turn'" })
         .replace(
             "__EXIT_AFTER_STEER__",
             if exit_after_steer { "True" } else { "False" },
@@ -7040,6 +7025,24 @@ for line in sys.stdin:
             "simulated engine restart must leave the provider running"
         );
 
+        if crosses_boundary {
+            crate::console_rpc::write_command(
+                &stdout_path.with_file_name(crate::console_rpc::RPC_STDIN),
+                &json!({"method":"test/advance"}),
+            )
+            .await
+            .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !fs::read_to_string(&stdout_path)
+                    .unwrap()
+                    .contains("native continuation")
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
         assert_eq!(
             recover_codex_exec_turns_with_credentials(
                 "fake-box",
@@ -7051,6 +7054,13 @@ for line in sys.stdin:
             .unwrap(),
             1
         );
+        if crosses_boundary {
+            wait_for_captured_event(&mut received, &mut events, |e| {
+                e["payload"]["live_text"] == "native continuation"
+            })
+            .await;
+            assert!(crate::process_group::group_is_alive(process_group_id));
+        }
         assert_eq!(
             steer_codex_console_turn(
                 &started.run_id,
@@ -7142,7 +7152,6 @@ for line in sys.stdin:
         let root = temp.join("reused-pid");
         fs::create_dir_all(&root).unwrap();
         let registry = crate::turn_claims::TurnClaimRegistry::new(root.join("claims"));
-        let outbox = root.join("outbox");
         let (mut child, _) = spawn_fake_codex_process(&root);
         let pid = child.id();
         let process_group_id = i32::try_from(pid).unwrap();
@@ -7155,7 +7164,6 @@ for line in sys.stdin:
         assert_eq!(
             recover_live_codex_exec_claims(
                 &registry,
-                &outbox,
                 "fake-box",
                 &process_facts,
                 None,
@@ -7183,91 +7191,6 @@ for line in sys.stdin:
         ); 1] = [("codex", run_codex_scenario)];
         crate::console_lifecycle::conformance::run_phase_one(&adapters).await;
     }
-    #[tokio::test]
-    async fn user_turn_supersedes_unbound_codex_wake_on_same_worker() {
-        let _agent_state = crate::console_adapter::agent_state_guard();
-        let temp = tempfile::tempdir().unwrap();
-        let _home = IsolatedLonghouseHome::set(&temp.path().join("longhouse"));
-        let scenario = "UserDuringPendingWake";
-        let (fake_codex, input_log) = fake_app_server_for_scenario(temp.path(), scenario);
-        let (api_url, mut received) = spawn_runtime_capture_server().await;
-        let first_config = scenario_run_config(
-            temp.path(),
-            &api_url,
-            &fake_codex,
-            "start background command",
-        );
-        claim_codex_test_run(&first_config);
-        let first = start_codex_exec_once(first_config.clone()).await.unwrap();
-        let mut events = Vec::new();
-        wait_for_captured_event(&mut received, &mut events, |event| {
-            event["run_id"] == first.run_id && event["kind"] == "terminal_signal"
-        })
-        .await;
-        let first_claim = crate::turn_claims::default_registry()
-            .unwrap()
-            .read(&first.run_id)
-            .unwrap();
-        assert_eq!(first_claim.invocation_state.as_deref(), Some("parked"));
-        let launch_id = first_claim.launch_id.clone().unwrap();
-        let wake = wait_for_captured_event(&mut received, &mut events, |event| {
-            event["session_id"] == first.session_id && event["kind"] == "wake_signal"
-        })
-        .await;
-        assert_eq!(wake["payload"]["trigger"]["kind"], "task_completed");
-
-        let mut user_config = scenario_run_config(
-            temp.path(),
-            &api_url,
-            &fake_codex,
-            "user turn supersedes the unbound wake",
-        );
-        user_config.session_id = first.session_id.clone();
-        user_config.thread_id = first_config.thread_id.clone();
-        user_config.resume_thread_id = Some("provider-thread".to_string());
-        user_config.origin = "user".to_string();
-        claim_codex_test_run(&user_config);
-        let user_run = start_codex_exec_once(user_config).await.unwrap();
-        assert_eq!(user_run.pid, first.pid);
-        assert_eq!(user_run.process_group_id, first.process_group_id);
-        let active_invocation = crate::console_lifecycle::lookup_launch(&launch_id).unwrap();
-        assert_eq!(active_invocation.state(), InvocationState::Responding);
-        assert_eq!(active_invocation.pending_wake_id(), None);
-        let mut stale_wake_config = scenario_run_config(temp.path(), &api_url, &fake_codex, "");
-        stale_wake_config.session_id = first.session_id.clone();
-        stale_wake_config.thread_id = first_config.thread_id.clone();
-        stale_wake_config.resume_thread_id = Some("provider-thread".to_string());
-        stale_wake_config.origin = "wake".to_string();
-        stale_wake_config.wake_id = wake["payload"]["wake_id"].as_str().map(str::to_string);
-        stale_wake_config.invocation_id = Some(launch_id.clone());
-        claim_codex_test_run(&stale_wake_config);
-        let stale_wake = start_codex_exec_once(stale_wake_config).await.unwrap();
-        assert_eq!(stale_wake.pid, None);
-        let cancelled = wait_for_captured_event(&mut received, &mut events, |event| {
-            event["run_id"] == stale_wake.run_id && event["kind"] == "terminal_signal"
-        })
-        .await;
-        assert_eq!(cancelled["payload"]["terminal_state"], "run_cancelled");
-        assert_eq!(cancelled["payload"]["stderr_tail"], "wake_target_gone");
-        assert!(crate::console_lifecycle::lookup_launch(&launch_id).is_some());
-        let user_terminal = wait_for_captured_event(&mut received, &mut events, |event| {
-            event["run_id"] == user_run.run_id && event["kind"] == "terminal_signal"
-        })
-        .await;
-        let user_claim = crate::turn_claims::default_registry()
-            .unwrap()
-            .read(&user_run.run_id)
-            .unwrap();
-        assert_eq!(user_claim.origin.as_deref(), Some("user"));
-        assert!(user_claim.adopted_parked_invocation);
-        assert_eq!(user_terminal["payload"]["invocation"]["state"], "closed");
-        assert!(fs::read_to_string(input_log)
-            .unwrap()
-            .contains("user turn supersedes the unbound wake"));
-        wait_for_codex_invocation_closed(&launch_id).await;
-        assert_fake_process_group_gone(first.process_group_id.unwrap()).await;
-    }
-
     /// Drive one real turn and return (provider thread id, assistant text).
     async fn run_installed_codex_turn(
         run_config: CodexExecRunConfig,
@@ -7576,6 +7499,46 @@ for line in sys.stdin:
         assert_eq!(event["payload"]["terminal_reason"], "machine_agent_restart");
     }
 
+    #[tokio::test]
+    async fn crash_cleanup_only_reaps_an_unclaimed_anonymous_spare() {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let root = tempfile::tempdir().unwrap();
+        let pool = root.path().join("workers");
+        let dir = pool.join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&dir).unwrap();
+        let (mut child, _) = spawn_fake_codex_process(root.path());
+        let pid = child.id();
+        let mut facts = crate::process_identity::try_collect_process_facts_by_pid().unwrap();
+        facts.get_mut(&pid).unwrap().command = "codex app-server".into();
+        record_idle_worker(&dir, pid).unwrap();
+        let marker = dir.join("idle.json");
+        let mut idle: IdleWorker = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+        let none = HashSet::new();
+        reap_abandoned_spares(&pool, &facts, &none).await;
+        assert!(child.try_wait().unwrap().is_none(), "live parent");
+        idle.owner = u32::MAX;
+        let start = std::mem::take(&mut idle.start);
+        fs::write(&marker, serde_json::to_vec(&idle).unwrap()).unwrap();
+        reap_abandoned_spares(&pool, &facts, &none).await;
+        assert!(child.try_wait().unwrap().is_none(), "unverified start");
+        idle.start = start;
+        fs::write(&marker, serde_json::to_vec(&idle).unwrap()).unwrap();
+        reap_abandoned_spares(&pool, &facts, &HashSet::from([pid])).await;
+        assert!(child.try_wait().unwrap().is_none(), "claimed worker");
+        let leased = root.path().join("session");
+        fs::rename(&dir, &leased).unwrap();
+        reap_abandoned_spares(&pool, &facts, &none).await;
+        assert!(child.try_wait().unwrap().is_none(), "leased worker");
+        fs::rename(&leased, &dir).unwrap();
+        reap_abandoned_spares(&pool, &facts, &none).await;
+        let gone = child.try_wait().unwrap().is_some();
+        if !gone {
+            child.kill().unwrap();
+        }
+        child.wait().unwrap();
+        assert!(gone, "anonymous spare survived parent loss");
+    }
+
     fn spawn_fake_codex_process(temp: &Path) -> (std::process::Child, String) {
         let fake_codex = temp.join("codex");
         std::os::unix::fs::symlink("/bin/sleep", &fake_codex).unwrap();
@@ -7631,11 +7594,10 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
-    async fn recovery_stops_and_settles_live_claim_that_never_started_a_turn() {
+    async fn recovery_leaves_a_live_worker_alone_before_its_first_ack() {
         let _guard = crate::console_adapter::agent_state_guard();
         let temp = tempfile::tempdir().unwrap();
         let registry = crate::turn_claims::TurnClaimRegistry::new(temp.path().join("claims"));
-        let outbox = temp.path().join("outbox");
         let (mut child, start) = spawn_fake_codex_process(temp.path());
         let pid = child.id();
         let pgid = i32::try_from(pid).unwrap();
@@ -7677,7 +7639,6 @@ for line in sys.stdin:
         assert_eq!(
             recover_live_codex_exec_claims(
                 &registry,
-                &outbox,
                 "cinder",
                 &facts,
                 None,
@@ -7688,29 +7649,10 @@ for line in sys.stdin:
             .unwrap(),
             0
         );
-        assert!(
-            !child.wait().unwrap().success(),
-            "a live Codex worker whose claim has no turn/start response must be stopped"
-        );
-        assert!(!crate::process_group::group_is_alive(pgid));
-        let claim = registry.read(&run_id).unwrap();
-        assert_eq!(claim.state, "terminal");
-        assert_eq!(
-            claim.result.as_ref().unwrap()["terminal_state"],
-            "run_failed"
-        );
-        assert_eq!(claim.invocation_state.as_deref(), Some("closed"));
-        let event = fs::read_dir(&outbox)
-            .unwrap()
-            .flatten()
-            .find_map(|entry| serde_json::from_slice::<Value>(&fs::read(entry.path()).ok()?).ok())
-            .expect("unadoptable worker terminal must be durably queued");
-        assert_eq!(event["kind"], "terminal_signal");
-        assert_eq!(event["payload"]["terminal_state"], "run_failed");
-        assert_eq!(
-            event["payload"]["terminal_reason"],
-            "provider_launch_failed"
-        );
+        assert!(child.try_wait().unwrap().is_none());
+        assert_eq!(registry.read(&run_id).unwrap().state, "spawned");
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[test]
@@ -8333,9 +8275,11 @@ elif method == "golden/noResult":
     emit({"id": msg["id"]})
 elif method == "golden/unsupported":
     emit({"id": "srv-bad", "method": "bogus/request", "params": {}})
+    emit({"id": msg["id"], "result": None})
 elif method == "golden/badJson":
     sys.stdout.write("{not json\n")
     sys.stdout.flush()
+    emit({"id":msg["id"], "result":{"ok":"recovered"}})
 elif method == "thread/start":
     emit({"method": "thread/started", "params": {"thread": {"id": "thr-golden"}}})
     emit({"id": msg["id"], "result": {"thread": {"id": "thr-golden", "path": "/tmp/golden-rollout.jsonl"}}})
@@ -8395,7 +8339,7 @@ elif method == "golden/bye":
         steps.push(json!({"step": "request", "outcome": outcome(&result, &scratch), "seq": worker.rpc.seq}));
         let result = worker
             .rpc
-            .request_quiet("golden/quiet", json!({}), &mut projection)
+            .request("golden/quiet", json!({}), &sink, &mut projection)
             .await;
         steps.push(json!({"step": "request_quiet", "outcome": outcome(&result, &scratch), "seq": worker.rpc.seq}));
         let result = worker
@@ -8405,7 +8349,7 @@ elif method == "golden/bye":
         steps.push(json!({"step": "request error", "outcome": outcome(&result, &scratch)}));
         let result = worker
             .rpc
-            .request_quiet("golden/error", json!({}), &mut projection)
+            .request("golden/error", json!({}), &sink, &mut projection)
             .await;
         steps.push(json!({"step": "request_quiet error", "outcome": outcome(&result, &scratch)}));
         let result = worker
@@ -8462,7 +8406,7 @@ elif method == "golden/bye":
                 None,
             )
             .await
-            .map(|()| Value::Null);
+            .map(|_| Value::Null);
             let control_result = controller
                 .await
                 .unwrap()
@@ -8482,7 +8426,7 @@ elif method == "golden/bye":
         steps.push(json!({"step": "bad json", "outcome": outcome(&result, &scratch)}));
         let result = worker
             .rpc
-            .request_quiet("golden/bye", json!({}), &mut projection)
+            .request("golden/bye", json!({}), &sink, &mut projection)
             .await;
         steps.push(json!({"step": "bye", "outcome": outcome(&result, &scratch)}));
         let _ = tokio::time::timeout(Duration::from_secs(5), worker.child.wait()).await;
