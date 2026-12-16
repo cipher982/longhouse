@@ -6,7 +6,8 @@ use longhouse_catalog_core::time::{
 };
 use longhouse_catalog_core::title::{
     compute_title_retry_delay_secs, is_path_like_title, is_retryable_title_row_error,
-    is_title_anchor_replaceable, MAX_TITLE_ATTEMPTS,
+    is_title_anchor_replaceable, LIVE_CONSOLE_TITLE_RETRY_DELAY_SECS,
+    LIVE_CONSOLE_TITLE_TERMINAL_RETRY_SECS, MAX_TITLE_ATTEMPTS,
 };
 use longhouse_catalog_core::validation::u64_key;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -18,6 +19,7 @@ use crate::dto::{
     MEDIA_REF_SELECT_COLS, SOURCE_EPOCH_SELECT_COLS,
 };
 use crate::store::{CatalogReadStore, StoreError};
+use crate::store_title_dep::title_origin_exclusion_sql;
 use crate::writer_runtime::CatalogWriteStore;
 
 pub struct MediaSessionRefInput {
@@ -1089,62 +1091,117 @@ impl CatalogWriteStore {
             return Err(StoreError::Sqlite("path_like_title".to_string()));
         }
         let ts = format_sqlite_naive_utc(completed_at);
+        let session_exclusion = title_origin_exclusion_sql(
+            "s",
+            "machine_id",
+            Some("COALESCE(s.is_subagent, 0) = 1"),
+        );
+        let console_exclusion = title_origin_exclusion_sql("c", "device_id", None);
         self.with_write_tx(|conn| {
+            let existing_sql = format!(
+                "SELECT s.anchor_title, s.anchor_title_source, \
+                        NOT {session_exclusion} AS origin_eligible, \
+                        EXISTS (SELECT 1 FROM live_session_threads t WHERE t.session_id = s.session_id AND t.is_primary = 1 AND t.branch_kind = 'subagent') AS worker_only, \
+                        EXISTS (SELECT 1 FROM live_session_threads t WHERE t.session_id = s.session_id AND t.is_primary = 1 AND t.branch_kind = 'continuation') AS is_continuation \
+                 FROM sessions s WHERE s.session_id = ?1 LIMIT 1"
+            );
             let existing = conn
-                .query_row(
-                    "SELECT s.anchor_title, s.anchor_title_source, \
-                            NOT (\
-                                COALESCE(s.is_subagent, 0) = 1 \
-                                OR LOWER(COALESCE(s.origin_kind, '')) IN ('hatch_automation', 'test_or_canary') \
-                                OR LOWER(COALESCE(s.environment, '')) IN ('test', 'e2e') \
-                                OR LOWER(COALESCE(s.launch_actor, '')) = 'automation' \
-                                OR LOWER(COALESCE(s.launch_surface, '')) IN ('product-e2e', 'e2e', 'test', 'qa', 'ci', 'canary', 'factory_assurance') \
-                                OR LOWER(COALESCE(s.provider, '')) IN ('canary', 'cnary') \
-                                OR LOWER(COALESCE(s.project, '')) IN ('canary', 'cnary') \
-                                OR LOWER(COALESCE(s.project, '')) LIKE 'canary-%' \
-                                OR LOWER(COALESCE(s.project, '')) LIKE 'cnary-%' \
-                                OR LOWER(COALESCE(s.machine_id, '')) IN ('canary', 'cnary') \
-                                OR LOWER(COALESCE(s.machine_id, '')) LIKE '%-canary' \
-                                OR LOWER(COALESCE(s.machine_id, '')) LIKE '%-cnary' \
-                                OR LOWER(COALESCE(s.cwd, '')) LIKE '%/canaries/provider-live/%' \
-                                OR LOWER(COALESCE(s.cwd, '')) LIKE '%longhouse-provider-live-proof%' \
-                                OR LOWER(COALESCE(s.cwd, '')) LIKE '%/provider-factory/artifacts/%' \
-                                OR LOWER(COALESCE(s.cwd, '')) LIKE '/tmp/provider-factory-%' \
-                                OR LOWER(COALESCE(s.cwd, '')) LIKE '/private/tmp/provider-factory-%' \
-                                OR LOWER(COALESCE(s.cwd, '')) LIKE '/tmp/live-cell-run-%' \
-                                OR LOWER(COALESCE(s.cwd, '')) LIKE '/private/tmp/live-cell-run-%' \
-                                OR LOWER(COALESCE(s.cwd, '')) LIKE '/tmp/lhx-claude-coord-%' \
-                                OR LOWER(COALESCE(s.cwd, '')) LIKE '/private/tmp/lhx-claude-coord-%' \
-                                OR LOWER(COALESCE(s.cwd, '')) LIKE '/tmp/%/evidence/raw/%' \
-                                OR LOWER(COALESCE(s.cwd, '')) LIKE '/private/tmp/%/evidence/raw/%' \
-                                OR LOWER(COALESCE(s.machine_id, '')) = 'provider-factory-resume' \
-                            ) AS origin_eligible, \
-                            EXISTS (SELECT 1 FROM live_session_threads t WHERE t.session_id = s.session_id AND t.is_primary = 1 AND t.branch_kind = 'subagent') AS worker_only, \
-                            EXISTS (SELECT 1 FROM live_session_threads t WHERE t.session_id = s.session_id AND t.is_primary = 1 AND t.branch_kind = 'continuation') AS is_continuation \
-                     FROM sessions s WHERE s.session_id = ?1 LIMIT 1",
-                    [session_id],
-                    |r| {
-                        Ok((
-                            r.get::<_, Option<String>>(0)?,
-                            r.get::<_, Option<String>>(1)?,
-                            r.get::<_, i64>(2)? != 0,
-                            r.get::<_, i64>(3)? != 0,
-                            r.get::<_, i64>(4)? != 0,
-                        ))
-                    },
-                )
+                .query_row(&existing_sql, [session_id], |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, i64>(2)? != 0,
+                        r.get::<_, i64>(3)? != 0,
+                        r.get::<_, i64>(4)? != 0,
+                    ))
+                })
                 .optional()
                 .map_err(StoreError::from)?;
 
             let Some((anchor_title, anchor_source, origin_eligible, worker_only, is_continuation)) =
                 existing
             else {
-                let cseq = Self::current_commit_seq(conn)?;
+                let live_sql = format!(
+                    "SELECT c.anchor_title, c.anchor_title_source, \
+                            (COALESCE(c.hidden_from_default_timeline, 0) = 0 AND NOT {console_exclusion}) AS origin_eligible, \
+                            COALESCE(t.branch_kind, 'root') AS branch_kind \
+                     FROM live_session_catalog c \
+                     LEFT JOIN live_session_threads t ON t.session_id = c.session_id AND t.is_primary = 1 \
+                     WHERE c.session_id = ?1 AND COALESCE(c.origin_kind, '') = 'console' LIMIT 1"
+                );
+                let live = conn
+                    .query_row(&live_sql, [session_id], |r| {
+                        Ok((
+                            r.get::<_, Option<String>>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, i64>(2)? != 0,
+                            r.get::<_, String>(3)?,
+                        ))
+                    })
+                    .optional()
+                    .map_err(StoreError::from)?;
+                let Some((anchor_title, anchor_source, origin_eligible, branch_kind)) = live else {
+                    let cseq = Self::current_commit_seq(conn)?;
+                    return Ok(json!({
+                        "changed": false,
+                        "title": title,
+                        "missing": true,
+                        "commit_seq": cseq.to_string(),
+                    }));
+                };
+                if branch_kind != "root" && source != "user" {
+                    let cseq = Self::current_commit_seq(conn)?;
+                    return Ok(json!({
+                        "changed": false,
+                        "title": title,
+                        "ineligible": true,
+                        "commit_seq": cseq.to_string(),
+                    }));
+                }
+                let anchored = anchor_title.as_deref().map(|s| !s.is_empty()).unwrap_or(false);
+                let user_override = source == "user";
+                let promotion = anchored
+                    && source == "ai"
+                    && is_title_anchor_replaceable(anchor_title.as_deref(), anchor_source.as_deref());
+                if anchored && !promotion && !user_override {
+                    let cseq = Self::current_commit_seq(conn)?;
+                    return Ok(json!({
+                        "changed": false,
+                        "title": anchor_title.unwrap_or_default(),
+                        "commit_seq": cseq.to_string(),
+                    }));
+                }
+                let bypass_ai_eligibility = matches!(source, "provider" | "user");
+                if !bypass_ai_eligibility && !origin_eligible {
+                    let cseq = Self::current_commit_seq(conn)?;
+                    return Ok(json!({
+                        "changed": false,
+                        "title": title,
+                        "ineligible": true,
+                        "commit_seq": cseq.to_string(),
+                    }));
+                }
+                let commit_seq = Self::advance_commit_seq(conn, completed_at)?;
+                let changed = conn
+                    .execute(
+                        "UPDATE live_session_catalog \
+                         SET anchor_title = ?1, anchor_title_source = ?2, summary_title = ?1, \
+                             title_retry_at = NULL, title_last_error = NULL, updated_at = ?3 \
+                         WHERE session_id = ?4",
+                        params![title, source, ts, session_id],
+                    )
+                    .map_err(StoreError::from)?;
+                if changed > 0 {
+                    conn.execute(
+                        "UPDATE live_timeline_cards SET summary_title = ?1 WHERE session_id = ?2",
+                        params![title, session_id],
+                    )
+                    .map_err(StoreError::from)?;
+                }
                 return Ok(json!({
-                    "changed": false,
+                    "changed": changed > 0,
                     "title": title,
-                    "missing": true,
-                    "commit_seq": cseq.to_string(),
+                    "commit_seq": commit_seq.to_string(),
                 }));
             };
 
@@ -1250,8 +1307,77 @@ impl CatalogWriteStore {
                 .map_err(StoreError::from)?;
 
             let Some((anchor_title, cur_attempts, last_err, anchor_source)) = row else {
-                let cseq = Self::current_commit_seq(conn)?;
-                return Ok(json!({ "changed": false, "commit_seq": cseq.to_string() }));
+                let live: Option<(Option<String>, Option<String>, String)> = conn
+                    .query_row(
+                        "SELECT c.anchor_title, c.anchor_title_source, \
+                                COALESCE(t.branch_kind, 'root') \
+                         FROM live_session_catalog c \
+                         LEFT JOIN live_session_threads t \
+                           ON t.session_id = c.session_id AND t.is_primary = 1 \
+                         WHERE c.session_id = ?1 AND COALESCE(c.origin_kind, '') = 'console' \
+                         LIMIT 1",
+                        [session_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()
+                    .map_err(StoreError::from)?;
+                let Some((anchor_title, anchor_source, branch_kind)) = live else {
+                    let cseq = Self::current_commit_seq(conn)?;
+                    return Ok(json!({ "changed": false, "commit_seq": cseq.to_string() }));
+                };
+                if branch_kind != "root" {
+                    let cseq = Self::current_commit_seq(conn)?;
+                    return Ok(json!({ "changed": false, "commit_seq": cseq.to_string() }));
+                }
+                if !is_title_anchor_replaceable(anchor_title.as_deref(), anchor_source.as_deref()) {
+                    let cseq = Self::current_commit_seq(conn)?;
+                    return Ok(json!({ "changed": false, "commit_seq": cseq.to_string() }));
+                }
+                let retryable = is_retryable_title_row_error(reason);
+                let delay_secs = if retryable {
+                    LIVE_CONSOLE_TITLE_RETRY_DELAY_SECS
+                } else {
+                    LIVE_CONSOLE_TITLE_TERMINAL_RETRY_SECS
+                };
+                let retry_dt = failed_at + ChronoDuration::seconds(delay_secs);
+                let retry_ts = format_sqlite_naive_utc(retry_dt);
+                let commit_seq = Self::advance_commit_seq(conn, failed_at)?;
+                let keep_provider_anchor = anchor_title
+                    .as_deref()
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false)
+                    && anchor_source.as_deref() == Some("provider");
+                if !retryable && !keep_provider_anchor {
+                    conn.execute(
+                        "UPDATE live_session_catalog \
+                         SET anchor_title = NULL, summary_title = NULL, \
+                             title_retry_at = ?1, title_last_error = ?2, updated_at = ?3 \
+                         WHERE session_id = ?4",
+                        params![retry_ts, reason_trunc, failed_ts, session_id],
+                    )
+                    .map_err(StoreError::from)?;
+                    conn.execute(
+                        "UPDATE live_timeline_cards SET summary_title = NULL WHERE session_id = ?1",
+                        [session_id],
+                    )
+                    .map_err(StoreError::from)?;
+                } else {
+                    conn.execute(
+                        "UPDATE live_session_catalog \
+                         SET title_retry_at = ?1, title_last_error = ?2, updated_at = ?3 \
+                         WHERE session_id = ?4",
+                        params![retry_ts, reason_trunc, failed_ts, session_id],
+                    )
+                    .map_err(StoreError::from)?;
+                }
+                return Ok(json!({
+                    "changed": true,
+                    "terminal": !retryable,
+                    "title": Value::Null,
+                    "attempt_count": 1,
+                    "retry_at": format_python_utc_iso(retry_dt),
+                    "commit_seq": commit_seq.to_string(),
+                }));
             };
 
             let replaceable =

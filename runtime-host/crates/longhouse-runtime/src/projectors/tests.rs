@@ -43,6 +43,15 @@ impl Drop for TempDir {
 }
 
 fn open_test_tenant(host: Arc<HostContext>, root: &Path, tenant_id: &str) -> TenantContext {
+    open_test_tenant_with_projectors(host, root, tenant_id, None)
+}
+
+fn open_test_tenant_with_projectors(
+    host: Arc<HostContext>,
+    root: &Path,
+    tenant_id: &str,
+    projectors: Option<ProjectorsConfig>,
+) -> TenantContext {
     let dir = root.join(tenant_id);
     let objects_root = dir.join("objects-v2");
     let data_dir = dir.join("data");
@@ -69,7 +78,110 @@ fn open_test_tenant(host: Arc<HostContext>, root: &Path, tenant_id: &str) -> Ten
     .unwrap();
     cfg.tenant_id = tenant_id.to_string();
     cfg.data_dir = data_dir;
-    TenantContext::open(host, cfg).unwrap()
+    if let Some(projectors) = projectors {
+        cfg.projectors = projectors;
+    }
+    let tenant = TenantContext::open(host, cfg).unwrap();
+    let db = rusqlite::Connection::open(dir.join("live.db")).unwrap();
+    db.execute(
+        "INSERT OR IGNORE INTO users (id, email, is_active) VALUES (1, 'test@example.com', 1)",
+        [],
+    )
+    .unwrap();
+    tenant
+}
+
+async fn start_title_relay(
+    response: Value,
+    status: axum::http::StatusCode,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let app = axum::Router::new().fallback(move || {
+        let body = response.clone();
+        async move { (status, axum::Json(body)) }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), handle)
+}
+
+async fn create_console_prompt(
+    state: &AppState,
+    session_id: Uuid,
+    provider: &str,
+    prompt: &str,
+    created_at: chrono::DateTime<Utc>,
+    extra_session: Option<Value>,
+) {
+    let thread_id = Uuid::new_v4().to_string();
+    let mut session = json!({
+        "session_id": session_id.to_string(),
+        "thread_id": thread_id,
+        "owner_id": 1,
+        "provider": provider,
+        "device_id": "test-mac",
+        "machine_name": "test-mac",
+        "cwd": "/work/longhouse",
+        "project": "zeta",
+        "launch_actor": "user",
+        "launch_surface": "web",
+        "started_at": created_at.to_rfc3339(),
+    });
+    if let Some(Value::Object(extra)) = extra_session {
+        let map = session.as_object_mut().unwrap();
+        for (key, value) in extra {
+            map.insert(key, value);
+        }
+    }
+    let created = state
+        .catalog
+        .call(
+            "session.console.create.v2",
+            json!({ "session": session }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created["created"], true, "console session create: {created}");
+    let turned = state
+        .catalog
+        .call(
+            "session.console.turn.enqueue.v2",
+            json!({
+                "turn": {
+                    "session_id": session_id.to_string(),
+                    "owner_id": 1,
+                    "message": prompt,
+                    "client_request_id": format!("req-{}", Uuid::new_v4()),
+                    "created_at": created_at.to_rfc3339(),
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(turned["found"], true, "console turn enqueue: {turned}");
+    assert_eq!(turned["created"], true, "console turn enqueue: {turned}");
+}
+
+async fn title_candidate_ids(state: &AppState, limit: i64) -> Vec<String> {
+    let candidates = state
+        .catalog
+        .call(
+            "storage.session.title.candidates.v2",
+            json!({ "limit": limit }),
+        )
+        .await
+        .unwrap();
+    candidates["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item.get("session_id").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect()
 }
 
 fn active_loops_test_config() -> ProjectorsConfig {
@@ -468,6 +580,392 @@ async fn step_storage_titles_once_applies_cleaned_fallback_and_reports_health() 
     assert_eq!(health["check"], "session_titles");
     assert_eq!(health["verdict"], "ok");
     assert!(health["signals"]["titles_off_reason"].is_string());
+}
+
+#[tokio::test]
+async fn console_prompt_ai_title_completes_before_transcript_and_survives_ingest() {
+    let tmp = TempDir::new("console-title-ai");
+    let host = Arc::new(HostContext::from_env().unwrap());
+    let (relay_url, server) = start_title_relay(
+        json!({"title": "Prep for Langchain meeting"}),
+        axum::http::StatusCode::OK,
+    )
+    .await;
+    let projectors = ProjectorsConfig {
+        testing: false,
+        llm_disabled: true,
+        titles_reconciler_enabled: true,
+        ai_titles_enabled: true,
+        control_plane_url: Some(relay_url),
+        control_plane_internal_secret: Some("test-secret".to_string()),
+        title_timeout_secs: 5,
+        ..ProjectorsConfig::default()
+    };
+    let tenant = open_test_tenant_with_projectors(
+        host,
+        &tmp.path,
+        "tenant-console-title-ai",
+        Some(projectors),
+    );
+    let state = tenant.app_state();
+    let session_id = Uuid::new_v4();
+    let prompt = "Hi\nDavid, can you take ownership of the Langchain meeting?";
+    create_console_prompt(&state, session_id, "codex", prompt, Utc::now(), None).await;
+
+    let candidates = state
+        .catalog
+        .call(
+            "storage.session.title.candidates.v2",
+            json!({ "limit": 10 }),
+        )
+        .await
+        .unwrap();
+    let candidate = candidates["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["session_id"] == session_id.to_string())
+        .expect("live Console session must be a title candidate before transcript");
+    assert_eq!(candidate["first_user_message"], prompt);
+
+    let handled = step_storage_titles_once(&state).await.unwrap();
+    assert_eq!(handled, 1, "AI title must complete for the live Console session");
+    assert!(
+        !title_candidate_ids(&state, 10)
+            .await
+            .iter()
+            .any(|id| id == &session_id.to_string()),
+        "completed live Console title must leave the candidate queue"
+    );
+
+    let db_path = tmp.path.join("tenant-console-title-ai").join("live.db");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let row: (Option<String>, Option<String>, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT c.anchor_title, c.anchor_title_source, c.summary_title, \
+                        (SELECT summary_title FROM live_timeline_cards WHERE session_id = c.session_id) \
+                 FROM live_session_catalog c WHERE c.session_id = ?1",
+                [session_id.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(row.0.as_deref(), Some("Prep for Langchain meeting"));
+        assert_eq!(row.1.as_deref(), Some("ai"));
+        assert_eq!(row.2.as_deref(), Some("Prep for Langchain meeting"));
+        assert_eq!(row.3.as_deref(), Some("Prep for Langchain meeting"));
+        let sessions: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sessions WHERE session_id = ?1",
+                [session_id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(sessions, 0, "early title must not create a sessions row");
+    }
+
+    seed_storage_v2_session_with_render(&state, session_id, prompt, "reply").await;
+    let read = state
+        .catalog
+        .call(
+            "storage.session.read.v2",
+            json!({ "session_id": session_id.to_string(), "scope": "session" }),
+        )
+        .await
+        .unwrap();
+    let session = &read["session"];
+    assert_eq!(session["anchor_title"], "Prep for Langchain meeting");
+    assert_eq!(session["anchor_title_source"], "ai");
+    assert_eq!(
+        session["summary_title"], "Prep for Langchain meeting",
+        "transcript ingest must not overwrite the early AI title with the first line"
+    );
+    assert!(
+        !title_candidate_ids(&state, 10)
+            .await
+            .iter()
+            .any(|id| id == &session_id.to_string()),
+        "ingested session must keep its AI title and stay out of the queue"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn console_title_dependency_and_row_failures_park_live_console_candidates() {
+    let tmp = TempDir::new("console-title-failures");
+    let host = Arc::new(HostContext::from_env().unwrap());
+    let tenant = open_test_tenant(host, &tmp.path, "tenant-console-title-failures");
+    let state = tenant.app_state();
+    let session_id = Uuid::new_v4();
+    create_console_prompt(
+        &state,
+        session_id,
+        "codex",
+        "Investigate why titles wait for transcripts",
+        Utc::now(),
+        None,
+    )
+    .await;
+
+    let provider = "longhouse-control-plane";
+    let model = "session-title-relay";
+    let binding = "INTERNAL_API_SECRET";
+    let generation = "gen-console-title";
+    let observed_at = Utc::now();
+    state
+        .catalog
+        .call(
+            "storage.session.title.dependency.reconcile.v2",
+            json!({
+                "provider": provider,
+                "model": model,
+                "credential_binding": binding,
+                "credential_generation": generation,
+                "observed_at": observed_at.to_rfc3339(),
+            }),
+        )
+        .await
+        .unwrap();
+    let probe_token = Uuid::new_v4().to_string();
+    let acquired = state
+        .catalog
+        .call(
+            "storage.session.title.dependency.acquire.v2",
+            json!({
+                "session_id": session_id.to_string(),
+                "provider": provider,
+                "model": model,
+                "credential_binding": binding,
+                "credential_generation": generation,
+                "probe_token": probe_token,
+                "observed_at": observed_at.to_rfc3339(),
+                "lease_seconds": 60,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        acquired["allowed"], true,
+        "live Console target must acquire the healthy title dependency: {acquired}"
+    );
+
+    let failed = state
+        .catalog
+        .call(
+            "storage.session.title.dependency.fail.v2",
+            json!({
+                "session_id": session_id.to_string(),
+                "provider": provider,
+                "model": model,
+                "credential_binding": binding,
+                "credential_generation": generation,
+                "probe_token": probe_token,
+                "failure_class": "availability",
+                "reason": "title_relay_503_unavailable",
+                "failed_at": observed_at.to_rfc3339(),
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(failed["affected_sessions"], 1, "live Console row must be parked: {failed}");
+    assert!(
+        !title_candidate_ids(&state, 10)
+            .await
+            .iter()
+            .any(|id| id == &session_id.to_string()),
+        "dependency failure must set a future retry time on the live Console row"
+    );
+
+    let denied_token = Uuid::new_v4().to_string();
+    let denied = state
+        .catalog
+        .call(
+            "storage.session.title.dependency.acquire.v2",
+            json!({
+                "session_id": session_id.to_string(),
+                "provider": provider,
+                "model": model,
+                "credential_binding": binding,
+                "credential_generation": generation,
+                "probe_token": denied_token,
+                "observed_at": observed_at.to_rfc3339(),
+                "lease_seconds": 60,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied["allowed"], false);
+    assert!(
+        denied.get("session_missing").is_none(),
+        "live-only acquire must not report session_missing: {denied}"
+    );
+
+    let probe_at = observed_at + chrono::Duration::seconds(6);
+    let probe_token = Uuid::new_v4().to_string();
+    let probe = state
+        .catalog
+        .call(
+            "storage.session.title.dependency.acquire.v2",
+            json!({
+                "session_id": session_id.to_string(),
+                "provider": provider,
+                "model": model,
+                "credential_binding": binding,
+                "credential_generation": generation,
+                "probe_token": probe_token,
+                "observed_at": probe_at.to_rfc3339(),
+                "lease_seconds": 60,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(probe["allowed"], true);
+    assert_eq!(probe["probe"], true);
+    let incident_id = probe["incident_id"].as_str().unwrap().to_string();
+    let recovered = state
+        .catalog
+        .call(
+            "storage.session.title.dependency.recover.v2",
+            json!({
+                "provider": provider,
+                "model": model,
+                "credential_binding": binding,
+                "credential_generation": generation,
+                "incident_id": incident_id,
+                "probe_token": probe_token,
+                "recovered_at": (probe_at + chrono::Duration::seconds(1)).to_rfc3339(),
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(recovered["changed"], true, "recovery: {recovered}");
+
+    let row_session_id = Uuid::new_v4();
+    create_console_prompt(
+        &state,
+        row_session_id,
+        "codex",
+        "Retry an empty title response",
+        Utc::now(),
+        None,
+    )
+    .await;
+    let row_failed = state
+        .catalog
+        .call(
+            "storage.session.title.fail.v2",
+            json!({
+                "session_id": row_session_id.to_string(),
+                "reason": "empty_model_response",
+                "failed_at": Utc::now().to_rfc3339(),
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(row_failed["changed"], true, "row failure: {row_failed}");
+    assert!(
+        !title_candidate_ids(&state, 10)
+            .await
+            .iter()
+            .any(|id| id == &row_session_id.to_string()),
+        "retryable live Console failure must back off before retrying"
+    );
+    let db_path = tmp.path.join("tenant-console-title-failures").join("live.db");
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    let (retry_at, last_error): (Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT title_retry_at, title_last_error FROM live_session_catalog WHERE session_id = ?1",
+            [row_session_id.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(retry_at.is_some(), "live Console failure must schedule a retry");
+    assert_eq!(last_error.as_deref(), Some("empty_model_response"));
+}
+
+#[tokio::test]
+async fn console_title_candidates_skip_non_root_hidden_and_expired_prompts() {
+    let tmp = TempDir::new("console-title-exclusions");
+    let host = Arc::new(HostContext::from_env().unwrap());
+    let tenant = open_test_tenant(host, &tmp.path, "tenant-console-title-exclusions");
+    let state = tenant.app_state();
+
+    let fresh = Uuid::new_v4();
+    create_console_prompt(
+        &state,
+        fresh,
+        "codex",
+        "Title me immediately",
+        Utc::now(),
+        None,
+    )
+    .await;
+
+    let fork = Uuid::new_v4();
+    create_console_prompt(
+        &state,
+        fork,
+        "codex",
+        "Continue the fork task",
+        Utc::now(),
+        Some(json!({ "branch_kind": "fork" })),
+    )
+    .await;
+
+    let hidden = Uuid::new_v4();
+    create_console_prompt(
+        &state,
+        hidden,
+        "codex",
+        "Automation test session",
+        Utc::now(),
+        Some(json!({ "launch_actor": "automation", "launch_surface": "test" })),
+    )
+    .await;
+
+    let expired = Uuid::new_v4();
+    create_console_prompt(
+        &state,
+        expired,
+        "codex",
+        "This prompt is older than the live title window",
+        Utc::now() - chrono::Duration::minutes(20),
+        None,
+    )
+    .await;
+
+    let user_named = Uuid::new_v4();
+    create_console_prompt(
+        &state,
+        user_named,
+        "codex",
+        "Do not replace my chosen title",
+        Utc::now(),
+        None,
+    )
+    .await;
+    state
+        .catalog
+        .call(
+            "storage.session.title.complete.v2",
+            json!({
+                "session_id": user_named.to_string(),
+                "title": "My chosen title",
+                "completed_at": Utc::now().to_rfc3339(),
+                "source": "user",
+            }),
+        )
+        .await
+        .unwrap();
+
+    let ids = title_candidate_ids(&state, 100).await;
+    assert!(ids.iter().any(|id| id == &fresh.to_string()));
+    for excluded in [fork, hidden, expired, user_named] {
+        assert!(
+            !ids.iter().any(|id| id == &excluded.to_string()),
+            "session {excluded} must not be a live Console title candidate"
+        );
+    }
 }
 
 #[tokio::test]

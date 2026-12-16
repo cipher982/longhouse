@@ -891,6 +891,8 @@ pub async fn create_console_turn_agents_handler(
         );
     }
 
+    state.projectors.record_title_enqueue(&sid);
+
     let mut turn_val = res.get("turn").cloned().unwrap_or_else(|| json!({}));
     let turn_id = str_field(&turn_val, "turn_id").unwrap_or("").to_string();
     let created = res.get("created").and_then(Value::as_bool).unwrap_or(true);

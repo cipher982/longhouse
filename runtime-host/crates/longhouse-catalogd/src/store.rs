@@ -19,7 +19,9 @@ use longhouse_catalog_core::schema_fence::ObservedCatalogMeta;
 use longhouse_catalog_core::time::{
     encode_sqlite_datetime, format_python_utc_iso, format_sqlite_naive_utc, parse_sqlite_utc,
 };
-use longhouse_catalog_core::title::{project_title_candidates, TitleCandidateRow};
+use longhouse_catalog_core::title::{
+    project_title_candidates, TitleCandidateRow, LIVE_CONSOLE_TITLE_WINDOW_SECS,
+};
 use longhouse_catalog_core::validation::RawManifestCursor;
 use longhouse_core::catalog_rpc::monotonic_ns_now;
 use rusqlite::{params, params_from_iter, Connection, OpenFlags, OptionalExtension, ToSql};
@@ -35,6 +37,7 @@ use crate::dto::{
     storage_session_dto, RAW_OBJECT_SELECT_COLS, RENDER_GENERATION_SELECT_COLS,
     RENDER_OBJECT_SELECT_COLS, STORAGE_SESSION_SELECT_COLS,
 };
+use crate::store_title_dep::title_origin_exclusion_sql;
 
 const PROGRESS_HANDLER_INSTRUCTIONS: i32 = 10_000;
 const SHADOW_SESSION_COOLDOWN_SECS: i64 = 30 * 60;
@@ -905,10 +908,29 @@ impl CatalogReadStore {
         let now_utc = Utc::now();
         let observed_at_iso = format_python_utc_iso(now_utc);
         let observed_at_sql = format_sqlite_naive_utc(now_utc);
-        self.with_snapshot(deadline, |conn| {
-            let mut stmt = conn.prepare_cached(
-                "SELECT s.session_id, s.title_source_text, s.first_user_message_preview, \
-                        s.provider, s.project, s.git_branch, s.machine_id, s.title_attempt_count \
+        let live_prompt_cutoff = format_sqlite_naive_utc(
+            now_utc - Duration::seconds(LIVE_CONSOLE_TITLE_WINDOW_SECS),
+        );
+        let session_exclusion = title_origin_exclusion_sql(
+            "s",
+            "machine_id",
+            Some("COALESCE(s.is_subagent, 0) = 1"),
+        );
+        let console_exclusion = title_origin_exclusion_sql("c", "device_id", None);
+        let candidate_sql = format!(
+            "SELECT session_id, title_source_text, first_user_message_preview, \
+                    provider, project, git_branch, machine_id, title_attempt_count \
+             FROM ( \
+                 SELECT s.session_id AS session_id, \
+                        s.title_source_text AS title_source_text, \
+                        s.first_user_message_preview AS first_user_message_preview, \
+                        s.provider AS provider, \
+                        s.project AS project, \
+                        s.git_branch AS git_branch, \
+                        s.machine_id AS machine_id, \
+                        s.title_attempt_count AS title_attempt_count, \
+                        COALESCE(s.title_retry_at, s.created_at) AS due_at, \
+                        s.last_activity_at AS order_activity \
                  FROM sessions s \
                  WHERE s.user_messages > 0 \
                    AND (s.provider != 'claude' OR s.semantic_projection_version >= 1) \
@@ -924,32 +946,7 @@ impl CatalogReadStore {
                    AND INSTR(s.first_user_message_preview, '_RESUME_SEED_') = 0 \
                    AND LOWER(COALESCE(s.project, '')) NOT IN ('longhouse-bench') \
                    AND (s.title_last_error IS NULL OR s.title_last_error != 'no_meaningful_user_text') \
-                   AND NOT ( \
-                       COALESCE(s.is_subagent, 0) = 1 \
-                       OR LOWER(COALESCE(s.origin_kind, '')) IN ('hatch_automation', 'test_or_canary') \
-                       OR LOWER(COALESCE(s.environment, '')) IN ('test', 'e2e') \
-                       OR LOWER(COALESCE(s.launch_actor, '')) = 'automation' \
-                       OR LOWER(COALESCE(s.launch_surface, '')) IN ('product-e2e', 'e2e', 'test', 'qa', 'ci', 'canary', 'factory_assurance') \
-                       OR LOWER(COALESCE(s.provider, '')) IN ('canary', 'cnary') \
-                       OR LOWER(COALESCE(s.project, '')) IN ('canary', 'cnary') \
-                       OR LOWER(COALESCE(s.project, '')) LIKE 'canary-%' \
-                       OR LOWER(COALESCE(s.project, '')) LIKE 'cnary-%' \
-                       OR LOWER(COALESCE(s.machine_id, '')) IN ('canary', 'cnary') \
-                       OR LOWER(COALESCE(s.machine_id, '')) LIKE '%-canary' \
-                       OR LOWER(COALESCE(s.machine_id, '')) LIKE '%-cnary' \
-                       OR LOWER(COALESCE(s.cwd, '')) LIKE '%/canaries/provider-live/%' \
-                       OR LOWER(COALESCE(s.cwd, '')) LIKE '%longhouse-provider-live-proof%' \
-                       OR LOWER(COALESCE(s.cwd, '')) LIKE '%/provider-factory/artifacts/%' \
-                       OR LOWER(COALESCE(s.cwd, '')) LIKE '/tmp/provider-factory-%' \
-                       OR LOWER(COALESCE(s.cwd, '')) LIKE '/private/tmp/provider-factory-%' \
-                       OR LOWER(COALESCE(s.cwd, '')) LIKE '/tmp/live-cell-run-%' \
-                       OR LOWER(COALESCE(s.cwd, '')) LIKE '/private/tmp/live-cell-run-%' \
-                       OR LOWER(COALESCE(s.cwd, '')) LIKE '/tmp/lhx-claude-coord-%' \
-                       OR LOWER(COALESCE(s.cwd, '')) LIKE '/private/tmp/lhx-claude-coord-%' \
-                       OR LOWER(COALESCE(s.cwd, '')) LIKE '/tmp/%/evidence/raw/%' \
-                       OR LOWER(COALESCE(s.cwd, '')) LIKE '/private/tmp/%/evidence/raw/%' \
-                       OR LOWER(COALESCE(s.machine_id, '')) = 'provider-factory-resume' \
-                   ) \
+                   AND NOT {session_exclusion} \
                    AND NOT EXISTS ( \
                        SELECT 1 FROM live_session_threads t \
                        WHERE t.session_id = s.session_id \
@@ -962,24 +959,80 @@ impl CatalogReadStore {
                        OR s.title_dependency_incident_id IS NOT NULL \
                        OR LOWER(COALESCE(s.title_last_error, '')) IN ('empty_model_response') \
                    ) \
-                 ORDER BY COALESCE(s.title_retry_at, s.created_at) ASC, \
-                          s.last_activity_at ASC, \
-                          s.session_id ASC \
-                 LIMIT ?2",
-            )?;
+                 UNION ALL \
+                 SELECT c.session_id AS session_id, \
+                        p.prompt_text AS title_source_text, \
+                        substr(p.prompt_text, 1, 384) AS first_user_message_preview, \
+                        c.provider AS provider, \
+                        c.project AS project, \
+                        c.git_branch AS git_branch, \
+                        c.device_id AS machine_id, \
+                        0 AS title_attempt_count, \
+                        COALESCE(c.title_retry_at, p.prompt_created_at) AS due_at, \
+                        COALESCE(c.last_activity_at, p.prompt_created_at) AS order_activity \
+                 FROM live_session_catalog c \
+                 JOIN live_session_threads t \
+                   ON t.session_id = c.session_id AND t.is_primary = 1 \
+                 JOIN ( \
+                     SELECT session_id, prompt_text, prompt_created_at FROM ( \
+                         SELECT ct.session_id AS session_id, \
+                                r.text AS prompt_text, \
+                                r.created_at AS prompt_created_at, \
+                                ROW_NUMBER() OVER ( \
+                                    PARTITION BY ct.session_id \
+                                    ORDER BY ct.created_at ASC, ct.id ASC \
+                                ) AS rn \
+                         FROM live_console_turns ct \
+                         JOIN live_session_input_receipts r ON r.id = ct.receipt_id \
+                         WHERE COALESCE(ct.origin, 'user') = 'user' \
+                           AND length(trim(r.text)) > 0 \
+                     ) WHERE rn = 1 \
+                 ) p ON p.session_id = c.session_id \
+                 WHERE NOT EXISTS ( \
+                       SELECT 1 FROM sessions s2 WHERE s2.session_id = c.session_id \
+                   ) \
+                   AND COALESCE(c.origin_kind, '') = 'console' \
+                   AND COALESCE(c.hidden_from_default_timeline, 0) = 0 \
+                   AND COALESCE(t.branch_kind, 'root') = 'root' \
+                   AND LOWER(COALESCE(c.project, '')) NOT IN ('longhouse-bench') \
+                   AND ( \
+                       c.anchor_title IS NULL \
+                       OR c.anchor_title = '' \
+                       OR c.anchor_title_source = 'provider' \
+                       OR c.anchor_title LIKE '<｜%' \
+                       OR c.anchor_title LIKE '<|%' \
+                   ) \
+                   AND INSTR(p.prompt_text, '_RESUME_SEED_') = 0 \
+                   AND ( \
+                       c.title_last_error IS NULL \
+                       OR LOWER(c.title_last_error) != 'no_meaningful_user_text' \
+                   ) \
+                   AND NOT {console_exclusion} \
+                   AND p.prompt_created_at IS NOT NULL \
+                   AND p.prompt_created_at >= ?3 \
+                   AND (c.title_retry_at IS NULL OR c.title_retry_at <= ?1) \
+             ) \
+             ORDER BY due_at ASC, order_activity ASC, session_id ASC \
+             LIMIT ?2"
+        );
+        self.with_snapshot(deadline, |conn| {
+            let mut stmt = conn.prepare_cached(&candidate_sql).map_err(StoreError::from)?;
             let rows: Vec<TitleCandidateRow> = stmt
-                .query_map(params![observed_at_sql, limit], |row| {
-                    Ok(TitleCandidateRow {
-                        session_id: row.get(0)?,
-                        title_source_text: row.get(1)?,
-                        first_user_message_preview: row.get(2)?,
-                        provider: row.get(3)?,
-                        project: row.get(4)?,
-                        git_branch: row.get(5)?,
-                        machine_id: row.get(6)?,
-                        title_attempt_count: row.get::<_, Option<i64>>(7)?.unwrap_or(0),
-                    })
-                })?
+                .query_map(
+                    params![observed_at_sql, limit, live_prompt_cutoff],
+                    |row| {
+                        Ok(TitleCandidateRow {
+                            session_id: row.get(0)?,
+                            title_source_text: row.get(1)?,
+                            first_user_message_preview: row.get(2)?,
+                            provider: row.get(3)?,
+                            project: row.get(4)?,
+                            git_branch: row.get(5)?,
+                            machine_id: row.get(6)?,
+                            title_attempt_count: row.get::<_, Option<i64>>(7)?.unwrap_or(0),
+                        })
+                    },
+                )?
                 .collect::<Result<_, _>>()?;
             Ok(json!({
                 "sessions": project_title_candidates(rows),

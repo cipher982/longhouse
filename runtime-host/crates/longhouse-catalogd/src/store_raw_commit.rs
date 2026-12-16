@@ -45,7 +45,7 @@ use crate::store_render_repair::{
 };
 use crate::store_session_facts::AGENT_FORK_SQL;
 use crate::store_storage_writes::advance_transcript_revision;
-use crate::store_title_dep::TITLE_OBLIGATION_SQL;
+use crate::store_title_dep::title_obligation_sql;
 use crate::writer_runtime::CatalogWriteStore;
 
 const SLEEP_ROW_MIN_GAP_US: i64 = 60_000_000;
@@ -183,6 +183,9 @@ struct LiveCatalogRow {
     user_hidden_from_timeline: i64,
     user_hidden_at: Option<String>,
     notification_muted: i64,
+    anchor_title: Option<String>,
+    anchor_title_source: Option<String>,
+    summary_title: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -644,7 +647,8 @@ impl CatalogWriteStore {
                     "SELECT environment, project, cwd, git_repo, git_branch, origin_kind, \
                             launch_actor, launch_surface, \
                             COALESCE(user_hidden_from_timeline, 0), user_hidden_at, \
-                            COALESCE(notification_muted, 0) \
+                            COALESCE(notification_muted, 0), anchor_title, \
+                            anchor_title_source, summary_title \
                      FROM live_session_catalog WHERE session_id = ?1",
                     params![session_key],
                     |r| {
@@ -660,6 +664,9 @@ impl CatalogWriteStore {
                             user_hidden_from_timeline: r.get(8)?,
                             user_hidden_at: r.get(9)?,
                             notification_muted: r.get(10)?,
+                            anchor_title: r.get(11)?,
+                            anchor_title_source: r.get(12)?,
+                            summary_title: r.get(13)?,
                         })
                     },
                 )
@@ -1599,6 +1606,7 @@ impl CatalogWriteStore {
             let mut s_missing_json = missing_json.clone();
 
             let mut seeded_fork_title = false;
+            let mut seeded_live_title = false;
             if existing_session.is_none() {
                 let (user_hidden, user_hidden_at, notif_muted) = match &live_catalog {
                     Some(lc) => (
@@ -1662,6 +1670,33 @@ impl CatalogWriteStore {
                     ],
                 )
                 .map_err(StoreError::from)?;
+                if let Some(anchor) = live_catalog
+                    .as_ref()
+                    .and_then(|lc| lc.anchor_title.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let source = live_catalog
+                        .as_ref()
+                        .and_then(|lc| lc.anchor_title_source.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let summary = live_catalog
+                        .as_ref()
+                        .and_then(|lc| lc.summary_title.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(anchor);
+                    seeded_live_title = conn
+                        .execute(
+                            "UPDATE sessions \
+                             SET anchor_title = ?1, anchor_title_source = ?2, summary_title = ?3 \
+                             WHERE session_id = ?4 AND NULLIF(anchor_title, '') IS NULL",
+                            params![anchor, source, summary, session_key],
+                        )
+                        .map_err(StoreError::from)?
+                        > 0;
+                }
                 // Keep the task name copied at launch across the first transcript
                 // commit. The handoff text itself is never a title candidate.
                 if matches!(primary_branch_kind.as_deref(), Some("fork" | "continuation")) {
@@ -2053,6 +2088,7 @@ impl CatalogWriteStore {
                     let set_summary_title = if !input.provider.trim().eq_ignore_ascii_case("claude")
                         && primary_branch_kind.as_deref() != Some("continuation")
                         && !seeded_fork_title
+                        && !seeded_live_title
                         && existing_session
                             .as_ref()
                             .and_then(|e| e.summary_title.as_deref())
@@ -2396,9 +2432,10 @@ impl CatalogWriteStore {
 
             let receipt = raw_object_receipt_from_conn(conn, &input.envelope_id)?;
 
+            let obligation_sql = title_obligation_sql();
             let title_sql = format!(
                 "SELECT s.session_id FROM sessions s \
-                 WHERE s.session_id = ?1 AND {TITLE_OBLIGATION_SQL} \
+                 WHERE s.session_id = ?1 AND {obligation_sql} \
                    AND COALESCE(s.title_attempt_count, 0) < ?2 \
                    AND (s.title_retry_at IS NULL OR s.title_retry_at <= ?3) \
                  LIMIT 1"

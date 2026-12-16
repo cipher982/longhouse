@@ -50,47 +50,63 @@ const TITLE_AVAILABILITY_FAILURE_SQL: &str = "(\
 const RETRYABLE_TITLE_ROW_SQL: &str =
     "LOWER(COALESCE(title_last_error, '')) IN ('empty_model_response')";
 
-pub(crate) const TITLE_OBLIGATION_SQL: &str = "\
-    s.user_messages > 0 \
-    AND (s.provider != 'claude' OR s.semantic_projection_version >= 1) \
-    AND (s.anchor_title IS NULL OR s.anchor_title = '' OR s.anchor_title_source = 'provider' \
-         OR s.anchor_title LIKE '<｜%' OR s.anchor_title LIKE '<|%') \
-    AND s.first_user_message_preview IS NOT NULL \
-    AND LENGTH(TRIM(s.first_user_message_preview)) > 0 \
-    AND INSTR(s.first_user_message_preview, '_RESUME_SEED_') = 0 \
-    AND LOWER(COALESCE(s.project, '')) NOT IN ('longhouse-bench') \
-    AND (s.title_last_error IS NULL OR s.title_last_error != 'no_meaningful_user_text') \
-    AND NOT (\
-        COALESCE(s.is_subagent, 0) = 1 \
-        OR LOWER(COALESCE(s.origin_kind, '')) IN ('hatch_automation', 'test_or_canary') \
-        OR LOWER(COALESCE(s.environment, '')) IN ('test', 'e2e') \
-        OR LOWER(COALESCE(s.launch_actor, '')) = 'automation' \
-        OR LOWER(COALESCE(s.launch_surface, '')) IN ('product-e2e', 'e2e', 'test', 'qa', 'ci', 'canary', 'factory_assurance') \
-        OR LOWER(COALESCE(s.provider, '')) IN ('canary', 'cnary') \
-        OR LOWER(COALESCE(s.project, '')) IN ('canary', 'cnary') \
-        OR LOWER(COALESCE(s.project, '')) LIKE 'canary-%' \
-        OR LOWER(COALESCE(s.project, '')) LIKE 'cnary-%' \
-        OR LOWER(COALESCE(s.machine_id, '')) IN ('canary', 'cnary') \
-        OR LOWER(COALESCE(s.machine_id, '')) LIKE '%-canary' \
-        OR LOWER(COALESCE(s.machine_id, '')) LIKE '%-cnary' \
-        OR LOWER(COALESCE(s.cwd, '')) LIKE '%/canaries/provider-live/%' \
-        OR LOWER(COALESCE(s.cwd, '')) LIKE '%longhouse-provider-live-proof%' \
-        OR LOWER(COALESCE(s.cwd, '')) LIKE '%/provider-factory/artifacts/%' \
-        OR LOWER(COALESCE(s.cwd, '')) LIKE '/tmp/provider-factory-%' \
-        OR LOWER(COALESCE(s.cwd, '')) LIKE '/private/tmp/provider-factory-%' \
-        OR LOWER(COALESCE(s.cwd, '')) LIKE '/tmp/live-cell-run-%' \
-        OR LOWER(COALESCE(s.cwd, '')) LIKE '/private/tmp/live-cell-run-%' \
-        OR LOWER(COALESCE(s.cwd, '')) LIKE '/tmp/lhx-claude-coord-%' \
-        OR LOWER(COALESCE(s.cwd, '')) LIKE '/private/tmp/lhx-claude-coord-%' \
-        OR LOWER(COALESCE(s.cwd, '')) LIKE '/tmp/%/evidence/raw/%' \
-        OR LOWER(COALESCE(s.cwd, '')) LIKE '/private/tmp/%/evidence/raw/%' \
-        OR LOWER(COALESCE(s.machine_id, '')) = 'provider-factory-resume'\
-    ) \
-    AND NOT EXISTS (\
-        SELECT 1 FROM live_session_threads t \
-        WHERE t.session_id = s.session_id AND t.is_primary = 1 \
-          AND t.branch_kind IN ('subagent', 'continuation')\
-    )";
+pub(crate) fn title_origin_exclusion_sql(
+    alias: &str,
+    machine_col: &str,
+    is_subagent_sql: Option<&str>,
+) -> String {
+    let subagent = is_subagent_sql
+        .map(|expr| format!("{expr} OR "))
+        .unwrap_or_default();
+    format!(
+        "({subagent}\
+         LOWER(COALESCE({alias}.origin_kind, '')) IN ('hatch_automation', 'test_or_canary') \
+         OR LOWER(COALESCE({alias}.environment, '')) IN ('test', 'e2e') \
+         OR LOWER(COALESCE({alias}.launch_actor, '')) = 'automation' \
+         OR LOWER(COALESCE({alias}.launch_surface, '')) IN ('product-e2e', 'e2e', 'test', 'qa', 'ci', 'canary', 'factory_assurance') \
+         OR LOWER(COALESCE({alias}.provider, '')) IN ('canary', 'cnary') \
+         OR LOWER(COALESCE({alias}.project, '')) IN ('canary', 'cnary') \
+         OR LOWER(COALESCE({alias}.project, '')) LIKE 'canary-%' \
+         OR LOWER(COALESCE({alias}.project, '')) LIKE 'cnary-%' \
+         OR LOWER(COALESCE({alias}.{machine_col}, '')) IN ('canary', 'cnary') \
+         OR LOWER(COALESCE({alias}.{machine_col}, '')) LIKE '%-canary' \
+         OR LOWER(COALESCE({alias}.{machine_col}, '')) LIKE '%-cnary' \
+         OR LOWER(COALESCE({alias}.cwd, '')) LIKE '%/canaries/provider-live/%' \
+         OR LOWER(COALESCE({alias}.cwd, '')) LIKE '%longhouse-provider-live-proof%' \
+         OR LOWER(COALESCE({alias}.cwd, '')) LIKE '%/provider-factory/artifacts/%' \
+         OR LOWER(COALESCE({alias}.cwd, '')) LIKE '/tmp/provider-factory-%' \
+         OR LOWER(COALESCE({alias}.cwd, '')) LIKE '/private/tmp/provider-factory-%' \
+         OR LOWER(COALESCE({alias}.cwd, '')) LIKE '/tmp/live-cell-run-%' \
+         OR LOWER(COALESCE({alias}.cwd, '')) LIKE '/private/tmp/live-cell-run-%' \
+         OR LOWER(COALESCE({alias}.cwd, '')) LIKE '/tmp/lhx-claude-coord-%' \
+         OR LOWER(COALESCE({alias}.cwd, '')) LIKE '/private/tmp/lhx-claude-coord-%' \
+         OR LOWER(COALESCE({alias}.cwd, '')) LIKE '/tmp/%/evidence/raw/%' \
+         OR LOWER(COALESCE({alias}.cwd, '')) LIKE '/private/tmp/%/evidence/raw/%' \
+         OR LOWER(COALESCE({alias}.{machine_col}, '')) = 'provider-factory-resume')"
+    )
+}
+
+pub(crate) fn title_obligation_sql() -> String {
+    let origin_exclusion =
+        title_origin_exclusion_sql("s", "machine_id", Some("COALESCE(s.is_subagent, 0) = 1"));
+    format!(
+        "s.user_messages > 0 \
+         AND (s.provider != 'claude' OR s.semantic_projection_version >= 1) \
+         AND (s.anchor_title IS NULL OR s.anchor_title = '' OR s.anchor_title_source = 'provider' \
+              OR s.anchor_title LIKE '<｜%' OR s.anchor_title LIKE '<|%') \
+         AND s.first_user_message_preview IS NOT NULL \
+         AND LENGTH(TRIM(s.first_user_message_preview)) > 0 \
+         AND INSTR(s.first_user_message_preview, '_RESUME_SEED_') = 0 \
+         AND LOWER(COALESCE(s.project, '')) NOT IN ('longhouse-bench') \
+         AND (s.title_last_error IS NULL OR s.title_last_error != 'no_meaningful_user_text') \
+         AND NOT {origin_exclusion} \
+         AND NOT EXISTS (\
+             SELECT 1 FROM live_session_threads t \
+             WHERE t.session_id = s.session_id AND t.is_primary = 1 \
+               AND t.branch_kind IN ('subagent', 'continuation')\
+         )"
+    )
+}
 
 const SYSTEM_HIDDEN_SESSIONS_SQL: &str = "(\
     COALESCE(s.hidden_from_default_timeline, 0) != 0 \
@@ -498,13 +514,41 @@ impl CatalogWriteStore {
                 )
                 .optional()
                 .map_err(StoreError::from)?;
-            let Some((anchor_title, anchor_source)) = sess else {
-                let cseq = Self::current_commit_seq(conn)?;
-                return Ok(json!({
-                    "session_missing": true,
-                    "allowed": false,
-                    "commit_seq": cseq.to_string(),
-                }));
+            let live_only = sess.is_none();
+            let (anchor_title, anchor_source) = if let Some(found) = sess {
+                found
+            } else {
+                let live: Option<(Option<String>, Option<String>, String)> = conn
+                    .query_row(
+                        "SELECT c.anchor_title, c.anchor_title_source, \
+                                COALESCE(t.branch_kind, 'root') \
+                         FROM live_session_catalog c \
+                         LEFT JOIN live_session_threads t \
+                           ON t.session_id = c.session_id AND t.is_primary = 1 \
+                         WHERE c.session_id = ?1 AND COALESCE(c.origin_kind, '') = 'console' \
+                         LIMIT 1",
+                        [session_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()
+                    .map_err(StoreError::from)?;
+                let Some((anchor_title, anchor_source, branch_kind)) = live else {
+                    let cseq = Self::current_commit_seq(conn)?;
+                    return Ok(json!({
+                        "session_missing": true,
+                        "allowed": false,
+                        "commit_seq": cseq.to_string(),
+                    }));
+                };
+                if branch_kind != "root" {
+                    let cseq = Self::current_commit_seq(conn)?;
+                    return Ok(json!({
+                        "allowed": false,
+                        "ineligible": true,
+                        "commit_seq": cseq.to_string(),
+                    }));
+                }
+                (anchor_title, anchor_source)
             };
             if !is_title_anchor_replaceable(anchor_title.as_deref(), anchor_source.as_deref()) {
                 let cseq = Self::current_commit_seq(conn)?;
@@ -544,6 +588,14 @@ impl CatalogWriteStore {
                 || (dep.state == "open" && probe_due)
                 || (dep.state == "probing" && lease_expired);
 
+            if live_only && !allowed {
+                let cseq = Self::current_commit_seq(conn)?;
+                return Ok(json!({
+                    "allowed": false,
+                    "probe": false,
+                    "commit_seq": cseq.to_string(),
+                }));
+            }
             let commit_seq = Self::advance_commit_seq(conn, observed_at)?;
             let retry_dt = if allowed {
                 let exp = observed_at + ChronoDuration::seconds(lease_seconds);
@@ -575,15 +627,17 @@ impl CatalogWriteStore {
                 next_probe_dt
                     .unwrap_or_else(|| observed_at + ChronoDuration::seconds(TITLE_DEPENDENCY_PROBE_DELAY_SECS))
             };
-            let retry_ts = format_sqlite_naive_utc(retry_dt);
-            conn.execute(
-                "UPDATE sessions \
-                 SET title_dependency_incident_id = ?1, title_retry_at = ?2, \
-                     commit_seq = ?3, updated_at = ?4 \
-                 WHERE session_id = ?5",
-                params![incident_id, retry_ts, commit_seq, obs_ts, session_id],
-            )
-            .map_err(StoreError::from)?;
+            if !live_only {
+                let retry_ts = format_sqlite_naive_utc(retry_dt);
+                conn.execute(
+                    "UPDATE sessions \
+                     SET title_dependency_incident_id = ?1, title_retry_at = ?2, \
+                         commit_seq = ?3, updated_at = ?4 \
+                     WHERE session_id = ?5",
+                    params![incident_id, retry_ts, commit_seq, obs_ts, session_id],
+                )
+                .map_err(StoreError::from)?;
+            }
 
             Ok(json!({
                 "allowed": allowed,
@@ -738,7 +792,33 @@ impl CatalogWriteStore {
                 .map_err(StoreError::from)?;
                 1
             } else {
-                0
+                let live_affected: Option<i64> = conn
+                    .query_row(
+                        "SELECT 1 FROM live_session_catalog c \
+                         WHERE c.session_id = ?1 \
+                           AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.session_id = c.session_id) \
+                           AND COALESCE(c.origin_kind, '') = 'console' \
+                           AND (c.anchor_title IS NULL OR c.anchor_title = '' \
+                                OR c.anchor_title_source = 'provider' \
+                                OR c.anchor_title LIKE '<｜%' OR c.anchor_title LIKE '<|%') \
+                         LIMIT 1",
+                        [session_id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(StoreError::from)?;
+                if live_affected.is_some() {
+                    conn.execute(
+                        "UPDATE live_session_catalog \
+                         SET title_retry_at = ?1, title_last_error = ?2, updated_at = ?3 \
+                         WHERE session_id = ?4",
+                        params![next_probe_ts, reason_128, failed_ts, session_id],
+                    )
+                    .map_err(StoreError::from)?;
+                    1
+                } else {
+                    0
+                }
             };
 
             Ok(json!({
@@ -954,6 +1034,7 @@ impl CatalogReadStore {
                   AND ({TITLE_AUTH_FAILURE_SQL} OR {TITLE_AVAILABILITY_FAILURE_SQL}))"
             );
 
+            let obligation_sql = title_obligation_sql();
             let counts_sql = format!(
                 "SELECT \
                     COALESCE(SUM(CASE WHEN {pending_cond} THEN 1 ELSE 0 END), 0), \
@@ -962,7 +1043,7 @@ impl CatalogReadStore {
                     COALESCE(SUM(CASE WHEN {terminal_cond} AND {legacy_shared} THEN 1 ELSE 0 END), 0), \
                     MIN(CASE WHEN {pending_cond} THEN s.last_activity_at END), \
                     MIN(CASE WHEN {overdue_cond} THEN s.last_activity_at END) \
-                 FROM sessions s WHERE {TITLE_OBLIGATION_SQL}"
+                 FROM sessions s WHERE {obligation_sql}"
             );
             let (pending, overdue, terminal, terminal_shared, oldest_pending_raw, oldest_overdue_raw): (
                 i64,

@@ -314,6 +314,8 @@ pub(super) async fn enqueue_console_turn_input(
         );
     }
 
+    state.projectors.record_title_enqueue(&session.id);
+
     let created = enqueue_res
         .get("created")
         .and_then(Value::as_bool)

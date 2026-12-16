@@ -89,6 +89,11 @@ pub const TITLE_DEPENDENCY_PROBE_DELAY_SECS: i64 = 60;
 pub const TITLE_DEPENDENCY_AVAILABILITY_PROBE_DELAY_SECS: i64 = 5;
 pub const TITLE_DEPENDENCY_LEGACY_REPAIR_VERSION: i64 = 2;
 pub const TITLE_BACKLOG_DEGRADED_AFTER_SECS: i64 = 300;
+/// A live-only Console session is titleable from its accepted first prompt for
+/// this long before transcript ingest owns the obligation.
+pub const LIVE_CONSOLE_TITLE_WINDOW_SECS: i64 = 15 * 60;
+pub const LIVE_CONSOLE_TITLE_RETRY_DELAY_SECS: i64 = 300;
+pub const LIVE_CONSOLE_TITLE_TERMINAL_RETRY_SECS: i64 = 24 * 3600;
 
 pub fn is_resume_seed_marker(text: Option<&str>) -> bool {
     match text {
