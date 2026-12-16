@@ -83,7 +83,6 @@ pub const PUSH_RING_PER_SESSION: usize = 20;
 const STORE_BINDING_RECHECK_SECS: u64 = 60;
 const RENDER_RECLAIM_MARKER_FILE: &str = ".render-reclaim.json";
 const MAX_TITLE_QUEUE_ENTRIES: usize = 1_024;
-const PREVIEW_MAX_CHARS: usize = 2_000;
 const MAX_LATENCY_SAMPLES_PER_ROUTE: usize = 2_048;
 
 // ---------------------------------------------------------------------------
@@ -215,12 +214,9 @@ fn render_order_key_json_array(spec: &RenderObjectSpec, rec: &RenderRecord) -> V
     ])
 }
 
-fn clip_chars(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        s.to_string()
-    } else {
-        s.chars().take(max_chars).collect()
-    }
+fn render_preview(text: &str) -> String {
+    use longhouse_catalog_core::{heads::truncate_utf8, render_projection::RENDER_PREVIEW_MAX_BYTES};
+    truncate_utf8(text, RENDER_PREVIEW_MAX_BYTES)
 }
 
 fn sorted_f64(iter: impl IntoIterator<Item = f64>) -> Vec<f64> {

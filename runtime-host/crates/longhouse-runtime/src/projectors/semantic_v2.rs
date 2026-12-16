@@ -13,7 +13,7 @@ use crate::AppState;
 
 use super::titles::title_source_excerpt;
 use super::{
-    clip_chars, parse_i64_or_str, race_cancel, render_order_key_json_array, PREVIEW_MAX_CHARS,
+    parse_i64_or_str, race_cancel, render_order_key_json_array, render_preview,
     SEMANTIC_PROJECTOR_ID,
 };
 
@@ -308,6 +308,8 @@ async fn project_semantic_v2_session(
 }
 
 fn build_semantic_repair_row(object_id: &str, spec: &RenderObjectSpec) -> Value {
+    // Turn previews have a separate character limit from the manifest byte limit.
+    const TURN_PREVIEW_MAX_CHARS: usize = 2_000;
     let mut user_messages: i64 = 0;
     let mut assistant_messages: i64 = 0;
     let mut tool_calls: i64 = 0;
@@ -358,7 +360,7 @@ fn build_semantic_repair_row(object_id: &str, spec: &RenderObjectSpec) -> Value 
                 rec.content_text
                     .as_deref()
                     .filter(|s| !s.is_empty())
-                    .map(|s| clip_chars(s, PREVIEW_MAX_CHARS))
+                    .map(|s| s.chars().take(TURN_PREVIEW_MAX_CHARS).collect::<String>())
             } else {
                 None
             };
@@ -380,9 +382,9 @@ fn build_semantic_repair_row(object_id: &str, spec: &RenderObjectSpec) -> Value 
         "assistant_messages": assistant_messages,
         "tool_calls": tool_calls,
         "abandoned_events": abandoned_events,
-        "first_user_message_preview": first_user.map(|s| clip_chars(s, PREVIEW_MAX_CHARS)),
+        "first_user_message_preview": first_user.map(render_preview),
         "first_user_message_title_source": first_user.and_then(title_source_excerpt),
-        "last_visible_text_preview": last_visible.map(|s| clip_chars(s, PREVIEW_MAX_CHARS)),
+        "last_visible_text_preview": last_visible.map(render_preview),
         "user_turns": user_turns,
         "semantic_projection_version": SEMANTIC_PROJECTION_VERSION,
     })
@@ -405,4 +407,48 @@ fn infer_claude_interaction_kind(rec: &RenderRecord) -> Option<String> {
         return Some("local_control".to_string());
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repair_previews_fit_catalog_bytes_without_splitting_unicode() {
+        let id = Uuid::new_v4();
+        let prefix = "a".repeat(1_999);
+        let spec: RenderObjectSpec = serde_json::from_value(json!({
+            "format_version": 1,
+            "session_id": id.to_string(),
+            "render_generation": id.to_string(),
+            "parser_revision": "test",
+            "ordering_revision": "test",
+            "machine_id": "test",
+            "provider": "claude",
+            "opaque_source_id": "test",
+            "source_epoch": id.to_string(),
+            "source_envelope_id": "test",
+            "records": [
+                {"event_id":"u", "role":"user", "order_time_us":1, "source_position":0,
+                 "event_subordinal":0, "content_text":format!("{prefix}界")},
+                {"event_id":"a", "role":"assistant", "order_time_us":2, "source_position":1,
+                 "event_subordinal":0, "content_text":"🚀".repeat(501)}
+            ]
+        }))
+        .unwrap();
+        let row = build_semantic_repair_row("object", &spec);
+        assert_eq!(
+            row["first_user_message_preview"].as_str().unwrap().len(),
+            1_999
+        );
+        assert_eq!(
+            row["last_visible_text_preview"].as_str().unwrap(),
+            "🚀".repeat(500)
+        );
+        assert_eq!(
+            row["first_user_message_title_source"],
+            format!("{prefix}界")
+        );
+        assert_eq!(row["user_turns"][0]["preview"], format!("{prefix}界"));
+    }
 }

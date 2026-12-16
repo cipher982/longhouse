@@ -18,7 +18,7 @@ use crate::transcript_render::{
 use crate::AppState;
 
 use super::titles::title_source_excerpt;
-use super::{clip_chars, race_cancel, render_order_key_json_array, PREVIEW_MAX_CHARS};
+use super::{race_cancel, render_order_key_json_array, render_preview};
 
 const RENDER_SHADOW_SWEEP_BATCH: usize = 4;
 const RENDER_SHADOW_RECORD_CHUNK: usize = 1_000;
@@ -826,9 +826,9 @@ fn seal_host_render_manifest(
         "user_messages": user_messages,
         "assistant_messages": assistant_messages,
         "tool_calls": tool_calls,
-        "first_user_message_preview": first_user.map(|s| clip_chars(s, PREVIEW_MAX_CHARS)),
+        "first_user_message_preview": first_user.map(render_preview),
         "first_user_message_title_source": first_user.and_then(title_source_excerpt),
-        "last_visible_text_preview": last_visible.map(|s| clip_chars(s, PREVIEW_MAX_CHARS)),
+        "last_visible_text_preview": last_visible.map(render_preview),
         "render_source": "host",
         "object_parser_revision": parser_revision,
         "host_generation": true,

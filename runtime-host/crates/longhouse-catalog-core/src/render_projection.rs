@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use crate::title::sanitize_title;
 
 pub const MAX_OPEN_CALLS: usize = 64;
+pub const RENDER_PREVIEW_MAX_BYTES: usize = 2_000;
 pub const MAX_TURN_JSON_BYTES: usize = 32_768;
 pub const SEMANTIC_PROJECTION_VERSION: i64 = 2;
 

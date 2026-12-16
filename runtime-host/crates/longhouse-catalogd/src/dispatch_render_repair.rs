@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use longhouse_catalog_core::render_projection::{
-    parse_render_order_key, SEMANTIC_PROJECTION_VERSION,
+    parse_render_order_key, RENDER_PREVIEW_MAX_BYTES, SEMANTIC_PROJECTION_VERSION,
 };
 use longhouse_catalog_core::time::parse_sqlite_utc;
 use longhouse_catalog_core::validation::{is_canonical_uuid, is_lower_sha256, strict_i64};
@@ -268,7 +268,11 @@ pub(crate) fn validate_render_manifest(
     for field in ["first_user_message_preview", "last_visible_text_preview"] {
         if let Some(v) = result.get(field) {
             if !v.is_null() {
-                let s = bounded_text(Some(v), &format!("render_manifest.{field}"), 2_000)?;
+                let s = bounded_text(
+                    Some(v),
+                    &format!("render_manifest.{field}"),
+                    RENDER_PREVIEW_MAX_BYTES,
+                )?;
                 result.insert(field.to_string(), Value::String(s));
             }
         }
@@ -867,7 +871,11 @@ async fn handle_repair_semantic_projection(
         for field in ["first_user_message_preview", "last_visible_text_preview"] {
             if let Some(v) = item.get(field) {
                 if !v.is_null() {
-                    match bounded_text(Some(v), &format!("semantic repair {field}"), 2_000) {
+                    match bounded_text(
+                        Some(v),
+                        &format!("semantic repair {field}"),
+                        RENDER_PREVIEW_MAX_BYTES,
+                    ) {
                         Ok(s) => {
                             item.insert(field.to_string(), Value::String(s));
                         }
