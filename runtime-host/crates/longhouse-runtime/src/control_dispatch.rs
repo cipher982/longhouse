@@ -4614,7 +4614,10 @@ mod tests {
     #[test]
     fn gunzip_bounded_decodes_stored_and_dynamic_huffman_and_enforces_limit() {
         let sample = br#"{"version":"0.1.99","spool_pending_count":0,"is_offline":false}"#;
-        let stored_gz = crate::transcript_render::gzip_encode_stored(sample);
+        use std::io::Write;
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
+        enc.write_all(sample).unwrap();
+        let stored_gz = enc.finish().unwrap();
         let decoded = gunzip_bounded(&stored_gz, 1024).expect("decode stored gzip");
         assert_eq!(decoded, sample);
 
@@ -4669,7 +4672,6 @@ mod tests {
         ));
 
         // Zip bomb (256 KiB of zeros compressed to ~300 bytes) stopped immediately at max_bytes.
-        use std::io::Write;
         let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
         enc.write_all(&vec![0u8; 256 * 1024]).unwrap();
         let bomb = enc.finish().unwrap();

@@ -17,12 +17,10 @@ use crate::turn_index::{
 use super::content::{redact_secrets, split_engine_suffixes, strip_noise};
 use super::cursor::{render_detail_cursor_token, render_event_tag, RenderDetailCursor};
 use super::tools::{
-    is_description_intent_tool, is_final_answer_tool, project_tool_presentation,
-    resolve_call_text, CallText,
+    is_description_intent_tool, is_final_answer_tool, project_tool_presentation, resolve_call_text,
+    CallText,
 };
-use super::{
-    sha256_hex_bytes, DecodedRenderObject, RenderObjectSpec, RenderRecord, DETAIL_LITE,
-};
+use super::{sha256_hex_bytes, DecodedRenderObject, RenderObjectSpec, RenderRecord, DETAIL_LITE};
 
 const PREVIEW_HEAD_LINES: usize = 2;
 const PREVIEW_TAIL_LINES: usize = 8;
@@ -2177,58 +2175,13 @@ pub fn format_transcript_json_export(session_meta: &Value, events: &[Value]) -> 
     })
 }
 
-fn crc32_ieee(data: &[u8]) -> u32 {
-    let mut crc: u32 = 0xFFFF_FFFF;
-    for &b in data {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            if crc & 1 != 0 {
-                crc = (crc >> 1) ^ 0xEDB8_8320;
-            } else {
-                crc >>= 1;
-            }
-        }
-    }
-    !crc
-}
-
-/// RFC 1952 gzip container using RFC 1951 stored DEFLATE blocks (mtime=0).
-/// Decodes identically with Python `gzip.decompress` and every standard gunzip implementation
-/// without needing an extra compression crate.
-pub fn gzip_encode_stored(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len() + 32 + (data.len() / 65_535) * 5);
-    // Gzip header: ID1, ID2, CM=8 (deflate), FLG=0, MTIME=0, XFL=0, OS=255
-    out.extend_from_slice(&[0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff]);
-
-    if data.is_empty() {
-        // Single final empty stored block
-        out.push(0x01);
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0xFFFFu16.to_le_bytes());
-    } else {
-        let mut offset = 0usize;
-        while offset < data.len() {
-            let chunk_len = (data.len() - offset).min(65_535);
-            let is_final = offset + chunk_len >= data.len();
-            out.push(if is_final { 0x01 } else { 0x00 });
-            let len_u16 = chunk_len as u16;
-            out.extend_from_slice(&len_u16.to_le_bytes());
-            out.extend_from_slice(&(!len_u16).to_le_bytes());
-            out.extend_from_slice(&data[offset..offset + chunk_len]);
-            offset += chunk_len;
-        }
-    }
-
-    let crc = crc32_ieee(data);
-    let isize_val = (data.len() as u32).to_le_bytes();
-    out.extend_from_slice(&crc.to_le_bytes());
-    out.extend_from_slice(&isize_val);
-    out
-}
-
 pub fn encode_jsonl_b64_gzip(jsonl_bytes: &[u8]) -> (String, String) {
+    use std::io::Write;
+
     let sha = sha256_hex_bytes(jsonl_bytes);
-    let gz = gzip_encode_stored(jsonl_bytes);
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(jsonl_bytes).expect("gzip into memory");
+    let gz = encoder.finish().expect("finish gzip into memory");
     (sha, BASE64_STD.encode(gz))
 }
 

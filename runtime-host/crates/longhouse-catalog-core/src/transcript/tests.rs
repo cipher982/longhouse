@@ -269,8 +269,9 @@ fn lite_projection_slices_tool_bodies_and_deduplicates_presentations() {
 }
 
 #[test]
-fn export_markdown_json_and_gzip_stored_format() {
-    let meta = json!({"id": "abc", "provider": "claude", "project": "zerg", "summary_title": "Test Run"});
+fn export_markdown_and_json() {
+    let meta =
+        json!({"id": "abc", "provider": "claude", "project": "zerg", "summary_title": "Test Run"});
     let events = vec![
         json!({"role": "user", "timestamp": "2026-12-01T00:00:00Z", "content_text": "check sk-ant-12345678901234567890123456"}),
         json!({"role": "assistant", "timestamp": "2026-12-01T00:00:01Z", "content_text": "done", "tool_name": "Bash", "tool_output_text": "ok"}),
@@ -282,11 +283,26 @@ fn export_markdown_json_and_gzip_stored_format() {
 
     let j = format_transcript_json_export(&meta, &events);
     assert_eq!(j["event_count"], 2);
+}
 
-    let (sha, b64) = encode_jsonl_b64_gzip(b"{\"a\":1}\n");
-    assert_eq!(sha.len(), 64);
-    let gz = BASE64_STD.decode(&b64).unwrap();
-    assert_eq!(&gz[..2], &[0x1f, 0x8b]);
+#[test]
+fn archive_gzip_compresses_repeated_jsonl_and_preserves_raw_digest() {
+    use std::io::Read;
+
+    let rows = b"{\"role\":\"user\",\"text\":\"hello\"}\n".repeat(4096);
+    for raw in [&[][..], b"{}\n", rows.as_slice()] {
+        let (sha, b64) = encode_jsonl_b64_gzip(raw);
+        assert_eq!(sha, sha256_hex_bytes(raw));
+        if raw.len() == rows.len() {
+            assert!(b64.len() < raw.len() / 2);
+        }
+        let gzip = BASE64_STD.decode(b64).unwrap();
+        let mut restored = Vec::new();
+        flate2::read::GzDecoder::new(&gzip[..])
+            .read_to_end(&mut restored)
+            .unwrap();
+        assert_eq!(restored, raw);
+    }
 }
 
 #[test]
