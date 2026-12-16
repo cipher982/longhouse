@@ -44,9 +44,7 @@ use crate::cursor_print::{start_cursor_print_turn, CursorPrintRunConfig, CURSOR_
 use crate::omp_print::{start_omp_print_turn, OmpPrintRunConfig, OMP_PRINT_ADAPTER};
 use crate::opencode_run::{start_opencode_run_turn, OpenCodeRunConfig, OPENCODE_RUN_ADAPTER};
 use crate::pi_print::{start_pi_print_turn, PiPrintRunConfig, PI_PRINT_ADAPTER};
-use crate::turn_claims::{
-    default_registry as default_turn_claim_registry, process_start_time_for_pid, ClaimOutcome,
-};
+use crate::turn_claims::{default_registry as default_turn_claim_registry, ClaimOutcome};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -2253,7 +2251,7 @@ mod tests {
                         &run_id,
                         pid,
                         process_group_id,
-                        process_start_time_for_pid(Some(pid)),
+                        crate::turn_claims::process_start_time_for_pid(Some(pid)),
                         CLAUDE_PRINT_ADAPTER,
                         &launch_id,
                         Some(&provider_thread_id),

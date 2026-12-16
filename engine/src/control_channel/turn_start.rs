@@ -825,40 +825,9 @@ pub(super) async fn execute_turn_start(
                 // Transfer ownership of the newly forked conversation DB to agy.
                 staged_agy.disarm_drop();
             }
-            if matches!(
-                result.get("transport").and_then(Value::as_str),
-                Some(
-                    CURSOR_PRINT_ADAPTER
-                        | OPENCODE_RUN_ADAPTER
-                        | CLAUDE_PRINT_ADAPTER
-                        | PI_PRINT_ADAPTER
-                        | OMP_PRINT_ADAPTER
-                        | ANTIGRAVITY_ACP_ADAPTER,
-                )
-            ) {
-                return Ok(result);
-            }
-            let pid = result
-                .get("pid")
-                .and_then(Value::as_u64)
-                .map(|value| value as u32);
-            let process_group_id = result
-                .get("process_group_id")
-                .and_then(Value::as_i64)
-                .and_then(|value| i32::try_from(value).ok());
-            registry
-                .mark_spawned(
-                    &run_id,
-                    pid,
-                    process_group_id,
-                    process_start_time_for_pid(pid),
-                    "codex_exec",
-                    result.clone(),
-                )
-                .map_err(|err| CommandError {
-                    code: "turn_claim_update_failed".to_string(),
-                    message: err.to_string(),
-                })?;
+            // Every Console adapter records its spawned invocation claim
+            // before returning the acknowledgement; see item 8 of
+            // console-session-lifecycle.md.
             Ok(result)
         }
         Err(err) => {

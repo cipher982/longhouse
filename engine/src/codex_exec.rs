@@ -1567,7 +1567,7 @@ fn record_codex_run(
     launch_id: &str,
     pid: u32,
     process_group_id: i32,
-    provider_thread_id: &str,
+    provider_thread_id: Option<&str>,
     thread_path: Option<&str>,
     stdout_path: &Path,
     stderr_path: &Path,
@@ -1588,7 +1588,7 @@ fn record_codex_run(
         crate::turn_claims::process_start_time_for_pid(Some(pid)),
         CODEX_EXEC_ADAPTER,
         launch_id,
-        Some(provider_thread_id),
+        provider_thread_id,
         &stdout_path,
         &stderr_path,
         json!({
@@ -1740,21 +1740,50 @@ async fn start_new_codex_exec(config: CodexExecRunConfig) -> Result<CodexExecRun
         Ok(path) => path,
         Err(error) => {
             let _ = shutdown_worker_process_group(&mut worker.child, worker.pgid).await;
+            unregister_active_worker(worker.pid).await;
             return Err(error);
         }
     };
     if let Err(error) = worker.move_to_run_dir(&target_run_dir) {
         let _ = shutdown_worker_process_group(&mut worker.child, worker.pgid).await;
+        unregister_active_worker(worker.pid).await;
         return Err(error);
     }
     let launch_id = uuid::Uuid::new_v4().to_string();
+    let Some(pid) = worker.pid else {
+        let _ = shutdown_worker_process_group(&mut worker.child, worker.pgid).await;
+        unregister_active_worker(worker.pid).await;
+        anyhow::bail!("Codex Console worker has no process id");
+    };
+    let Some(process_group_id) = worker.pgid else {
+        let _ = shutdown_worker_process_group(&mut worker.child, worker.pgid).await;
+        unregister_active_worker(Some(pid)).await;
+        anyhow::bail!("Codex Console worker has no process-group id");
+    };
+    // Record the invocation before the worker is registered as active, so a
+    // shutdown can leave it for the next engine without a window where the
+    // running process has no durable identity to adopt.
+    if let Err(error) = record_codex_run(
+        &config,
+        &launch_id,
+        pid,
+        process_group_id,
+        config.resume_thread_id.as_deref(),
+        None,
+        &worker.stdout_path,
+        &worker.stderr_path,
+        &worker.argv,
+        false,
+    ) {
+        let _ = shutdown_worker_process_group(&mut worker.child, worker.pgid).await;
+        unregister_active_worker(Some(pid)).await;
+        return Err(error);
+    }
     if !register_active_worker(&worker, &launch_id).await {
         shutdown_worker_process_group(&mut worker.child, worker.pgid).await?;
-        unregister_active_worker(worker.pid).await;
+        unregister_active_worker(Some(pid)).await;
         anyhow::bail!("Codex Console worker rejected because the Machine Agent is shutting down");
     }
-    let pid = worker.pid;
-    let process_group_id = worker.pgid;
     let argv = worker.argv.clone();
     let leased_at = std::time::Instant::now();
     eprintln!(
@@ -1762,7 +1791,7 @@ async fn start_new_codex_exec(config: CodexExecRunConfig) -> Result<CodexExecRun
         config.session_id,
         config.run_id,
         warm_hit,
-        pid.unwrap_or(0),
+        pid,
         worker.ready_at.elapsed().as_millis()
     );
     if warm_compatible {
@@ -1833,8 +1862,8 @@ async fn start_new_codex_exec(config: CodexExecRunConfig) -> Result<CodexExecRun
     Ok(CodexExecRunSummary {
         session_id: config.session_id,
         run_id: config.run_id,
-        pid,
-        process_group_id,
+        pid: Some(pid),
+        process_group_id: Some(process_group_id),
         argv,
     })
 }
@@ -1855,7 +1884,7 @@ async fn adopt_parked_codex_turn(
         &invocation.launch_id,
         pid,
         process_group_id,
-        &invocation.provider_thread_id,
+        Some(&invocation.provider_thread_id),
         thread_path.as_deref(),
         &stdout_path,
         &stderr_path,
@@ -2237,7 +2266,7 @@ fn recovered_codex_config(
 
 async fn recover_live_codex_exec_claims(
     registry: &crate::turn_claims::TurnClaimRegistry,
-    _outbox_dir: &Path,
+    outbox_dir: &Path,
     machine_name: &str,
     process_facts: &std::collections::HashMap<u32, crate::process_identity::ProcessFact>,
     local_db_path: Option<PathBuf>,
@@ -2287,11 +2316,26 @@ async fn recover_live_codex_exec_claims(
             );
             continue;
         }
-        let launch_id = claim
+        let Some(launch_id) = claim
             .launch_id
             .as_deref()
-            .context("live Codex claim has no launch id")?
-            .to_string();
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+        else {
+            tracing::warn!(run_id = %claim.run_id, "Stopping live Codex claim without a launch id");
+            let detail = "Codex Console worker stopped during Machine Agent restart: the claim has no launch id";
+            let _ = stop_and_settle_unadoptable_codex_claim(
+                registry,
+                outbox_dir,
+                machine_name,
+                &claim,
+                "run_failed",
+                "provider_launch_failed",
+                detail,
+            )
+            .await;
+            continue;
+        };
         if crate::console_lifecycle::lookup_launch(&launch_id).is_some() {
             continue;
         }
@@ -2300,6 +2344,18 @@ async fn recover_live_codex_exec_claims(
             Ok(paths) => paths,
             Err(error) => {
                 tracing::warn!(%error, run_id = %claim.run_id, "Cannot read Codex recovery paths");
+                let detail =
+                    format!("Codex Console worker stopped during Machine Agent restart: {error}");
+                let _ = stop_and_settle_unadoptable_codex_claim(
+                    registry,
+                    outbox_dir,
+                    machine_name,
+                    &claim,
+                    "run_cancelled",
+                    "machine_agent_restart",
+                    &detail,
+                )
+                .await;
                 continue;
             }
         };
@@ -2309,21 +2365,56 @@ async fn recover_live_codex_exec_claims(
             || !std::fs::symlink_metadata(&fifo_path)
                 .is_ok_and(|metadata| metadata.file_type().is_fifo())
         {
-            tracing::warn!(run_id = %claim.run_id, "Leaving Codex claim with invalid output or input path");
+            tracing::warn!(run_id = %claim.run_id, "Stopping Codex claim with invalid output or input path");
+            let detail = "Codex Console worker stopped during Machine Agent restart: invalid output or input path";
+            let _ = stop_and_settle_unadoptable_codex_claim(
+                registry,
+                outbox_dir,
+                machine_name,
+                &claim,
+                "run_cancelled",
+                "machine_agent_restart",
+                detail,
+            )
+            .await;
             continue;
         }
         let (projection, provider_turn_id) = match replay_codex_output(&claim, &stdout_path) {
             Ok(state) => state,
             Err(error) => {
                 tracing::warn!(%error, run_id = %claim.run_id, "Cannot replay Codex app-server output");
+                let detail = format!(
+                    "Codex Console worker stopped during Machine Agent restart: cannot replay output: {error}"
+                );
+                let _ = stop_and_settle_unadoptable_codex_claim(
+                    registry,
+                    outbox_dir,
+                    machine_name,
+                    &claim,
+                    "run_cancelled",
+                    "machine_agent_restart",
+                    &detail,
+                )
+                .await;
                 continue;
             }
         };
         let Some(provider_turn_id) = provider_turn_id else {
             tracing::warn!(
                 run_id = %claim.run_id,
-                "Leaving live Codex claim without a completed turn/start response"
+                "Stopping live Codex claim without a completed turn/start response"
             );
+            let detail = "Codex Console worker stopped during Machine Agent restart: no turn/start response in output";
+            let _ = stop_and_settle_unadoptable_codex_claim(
+                registry,
+                outbox_dir,
+                machine_name,
+                &claim,
+                "run_failed",
+                "provider_launch_failed",
+                detail,
+            )
+            .await;
             continue;
         };
         let Some(provider_thread_id) = claim
@@ -2331,7 +2422,18 @@ async fn recover_live_codex_exec_claims(
             .as_deref()
             .filter(|id| !id.is_empty())
         else {
-            tracing::warn!(run_id = %claim.run_id, "Leaving Codex claim without a provider thread id");
+            tracing::warn!(run_id = %claim.run_id, "Stopping Codex claim without a provider thread id");
+            let detail = "Codex Console worker stopped during Machine Agent restart: the claim has no provider thread id";
+            let _ = stop_and_settle_unadoptable_codex_claim(
+                registry,
+                outbox_dir,
+                machine_name,
+                &claim,
+                "run_cancelled",
+                "machine_agent_restart",
+                detail,
+            )
+            .await;
             continue;
         };
         let argv = claim_argv(&claim);
@@ -2435,6 +2537,61 @@ fn codex_process_is_group_leader(pid: u32, process_group_id: i32) -> bool {
     crate::process_group::leader_group_for(pid) == Some(process_group_id)
 }
 
+/// Stop a live Codex worker whose claim cannot be adopted (no turn started,
+/// missing identity, or unusable output) and settle its run with a durable
+/// terminal event. Only called after the caller matched PID, process start
+/// time, boot id and exact process-group ownership.
+async fn stop_and_settle_unadoptable_codex_claim(
+    registry: &crate::turn_claims::TurnClaimRegistry,
+    outbox_dir: &Path,
+    machine_name: &str,
+    claim: &crate::turn_claims::TurnClaim,
+    terminal_state: &str,
+    terminal_reason: &str,
+    detail: &str,
+) -> bool {
+    let Some(pgid) = claim.process_group_id else {
+        tracing::warn!(run_id = %claim.run_id, "Cannot stop unadoptable Codex claim without a process group");
+        return false;
+    };
+    let outcome =
+        crate::process_group::shutdown_group(pgid, crate::process_group::DEFAULT_GRACE).await;
+    if !outcome.is_gone() {
+        tracing::warn!(
+            run_id = %claim.run_id,
+            pgid,
+            outcome = outcome.as_str(),
+            "Unadoptable Codex worker process group survived shutdown"
+        );
+        return false;
+    }
+    let event = codex_exec_recovery_terminal_event(
+        claim,
+        machine_name,
+        terminal_state,
+        terminal_reason,
+        detail,
+    );
+    match crate::outbox::retain_and_enqueue_terminal_event(
+        registry,
+        outbox_dir,
+        &claim.run_id,
+        terminal_state,
+        Some(detail.to_string()),
+        event,
+    ) {
+        Ok((_, safe_to_retire)) => safe_to_retire,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                run_id = %claim.run_id,
+                "Failed to retain unadoptable Codex worker terminal event"
+            );
+            false
+        }
+    }
+}
+
 fn settle_codex_restart_claim(
     registry: &crate::turn_claims::TurnClaimRegistry,
     outbox_dir: &Path,
@@ -2479,8 +2636,13 @@ fn settle_codex_restart_claim(
                 }
             }
         }
-        let event =
-            codex_exec_recovery_terminal_event(&claim, machine_name, "run_cancelled", detail);
+        let event = codex_exec_recovery_terminal_event(
+            &claim,
+            machine_name,
+            "run_cancelled",
+            "machine_agent_restart",
+            detail,
+        );
         match crate::outbox::retain_and_enqueue_terminal_event(
             registry,
             outbox_dir,
@@ -2600,6 +2762,7 @@ fn codex_exec_recovery_terminal_event(
     claim: &crate::turn_claims::TurnClaim,
     machine_name: &str,
     terminal_state: &str,
+    terminal_reason: &str,
     detail: &str,
 ) -> Value {
     json!({
@@ -2619,14 +2782,14 @@ fn codex_exec_recovery_terminal_event(
             "managed_transport": CODEX_EXEC_RUNTIME_SOURCE,
             "execution_lifetime": "persistent",
             "terminal_state": terminal_state,
-            "terminal_reason": "machine_agent_restart",
+            "terminal_reason": terminal_reason,
             "terminal_source": CODEX_EXEC_RUNTIME_SOURCE,
             "exit_code": Value::Null,
             "stderr_tail": detail,
             "turn_id": claim.turn_id,
             "client_request_id": claim.client_request_id,
             "invocation": {
-                "id": claim.launch_id,
+                "id": claim.launch_id.clone().unwrap_or_else(|| claim.run_id.clone()),
                 "state": "closed",
                 "pending_count": claim.pending_count,
             },
@@ -2873,7 +3036,7 @@ async fn run_codex_invocation(
             &launch_id,
             pid,
             process_group_id,
-            &provider_thread_id,
+            Some(&provider_thread_id),
             thread_path.as_deref(),
             stdout_path,
             stderr_path,
@@ -3554,36 +3717,6 @@ fn retain_surviving_codex_invocation(launch_id: &str) {
     }
 }
 
-/// `(pid, launch_id)` of every live Codex Console invocation whose claim
-/// already records its spawned process, so restart recovery can adopt it.
-fn adoptable_codex_worker_pids() -> HashSet<(u32, String)> {
-    let claims = match crate::turn_claims::default_registry().and_then(|r| r.list_all_shared()) {
-        Ok(claims) => claims,
-        Err(error) => {
-            tracing::warn!(%error, "Cannot read Codex claims at shutdown; stopping active workers");
-            return HashSet::new();
-        }
-    };
-    adoptable_codex_claims(claims.iter().map(|claim| claim.as_ref()))
-}
-
-fn adoptable_codex_claims<'a>(
-    claims: impl IntoIterator<Item = &'a crate::turn_claims::TurnClaim>,
-) -> HashSet<(u32, String)> {
-    claims
-        .into_iter()
-        .filter(|claim| {
-            claim.provider == "codex"
-                && claim.adapter.as_deref() == Some(CODEX_EXEC_ADAPTER)
-                && claim.state == "spawned"
-                && claim.invocation_close_event.is_none()
-                && claim.invocation_state.as_deref() != Some("closed")
-                && claim.process_group_id.is_some()
-        })
-        .filter_map(|claim| Some((claim.pid?, claim.launch_id.clone()?)))
-        .collect()
-}
-
 async fn shutdown_worker_process_group(child: &mut Child, pgid: Option<i32>) -> Result<()> {
     let outcome = crate::process_group::shutdown_owned_child(
         child,
@@ -3652,50 +3785,39 @@ async fn shutdown_codex_console_worker_pool_within(budget: Duration) {
             break;
         }
     }
-    let (workers, active_process_groups) = {
+    let (workers, unclaimed_groups) = {
         let mut pool = console_worker_pool().lock().await;
         // A Machine Agent restart is invisible to a running turn
-        // (console-session-lifecycle.md, item 5): a worker its claim already
-        // records as spawned is left running for the next engine to adopt by
-        // PID, start time and boot identity. The 2026-12-06 dogfood refresh
-        // killed a 30-minute Codex turn here while the new engine stood ready
-        // to adopt it. Only a worker no claim can name yet is stopped, since
-        // nothing could ever adopt or close it.
-        let adoptable = adoptable_codex_worker_pids();
-        pool.active_process_groups
-            .retain(|pid, (_, launch_id)| match launch_id.as_deref() {
-                Some(launch_id) if adoptable.contains(&(*pid, launch_id.to_string())) => {
-                    tracing::info!(
-                        pid,
-                        launch_id,
-                        "Leaving Codex Console worker running for the next Machine Agent to adopt"
-                    );
-                    false
-                }
-                _ => true,
-            });
-        (
-            std::mem::take(&mut pool.workers),
-            pool.active_process_groups
-                .values()
-                .cloned()
-                .collect::<Vec<_>>(),
-        )
+        // (console-session-lifecycle.md, item 5). The live worker registry is
+        // authoritative: every registered invocation carries a durable claim
+        // written at spawn, and the next engine adopts its process by PID,
+        // start time and boot identity or settles it. Shutdown never decides
+        // from claim files whether to kill a running invocation; only idle
+        // warm-pool workers and a leased worker not yet registered are stopped.
+        let active = std::mem::take(&mut pool.active_process_groups);
+        let mut unclaimed = Vec::new();
+        for (pid, (pgid, launch_id)) in active {
+            if let Some(launch_id) = launch_id {
+                tracing::info!(
+                    pid,
+                    launch_id = launch_id.as_ref(),
+                    "Leaving Codex Console worker running for the next Machine Agent to adopt"
+                );
+            } else {
+                unclaimed.push(pgid);
+            }
+        }
+        (std::mem::take(&mut pool.workers), unclaimed)
     };
-    for (pgid, launch_id) in active_process_groups {
-        // Stop and verify tracked active groups, retaining the exact invocation
-        // identity even when its task cannot settle before the shutdown budget.
+    for pgid in unclaimed_groups {
         let outcome =
             crate::process_group::shutdown_group(pgid, crate::process_group::DEFAULT_GRACE).await;
         if !outcome.is_gone() {
             tracing::warn!(
                 pgid,
                 outcome = outcome.as_str(),
-                "Codex console process group survived SIGKILL during shutdown"
+                "Unclaimed Codex console process group survived SIGKILL during shutdown"
             );
-            if let Some(launch_id) = launch_id.as_deref() {
-                retain_surviving_codex_invocation(launch_id);
-            }
         }
     }
     for mut worker in workers {
@@ -3704,22 +3826,6 @@ async fn shutdown_codex_console_worker_pool_within(budget: Duration) {
                 "[codex-exec] warm worker shutdown failed pid={} error={err}",
                 worker.pid.unwrap_or(0)
             );
-        }
-    }
-    loop {
-        let wait = {
-            let pool = console_worker_pool().lock().await;
-            if pool.active_process_groups.is_empty() {
-                None
-            } else {
-                let mut wait = Box::pin(pool.active_finished.clone().notified_owned());
-                wait.as_mut().enable();
-                Some(wait)
-            }
-        };
-        let Some(wait) = wait else { break };
-        if !await_pool_settle(wait, deadline, "an active console worker").await {
-            break;
         }
     }
 }
@@ -5209,6 +5315,48 @@ mod tests {
         let mut pool = console_worker_pool().lock().await;
         assert!(pool.shutting_down, "shutdown must latch the pool closed");
         pool.spawning = 0;
+        pool.shutting_down = false;
+    }
+
+    #[tokio::test]
+    async fn shutdown_leaves_active_codex_workflow_running_without_claim_lookup() {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let (mut child, _start) = spawn_fake_codex_process(temp.path());
+        let pid = child.id();
+        let pgid = i32::try_from(pid).unwrap();
+        let unclaimed_dir = temp.path().join("unclaimed");
+        fs::create_dir_all(&unclaimed_dir).unwrap();
+        let (mut unclaimed_child, _start) = spawn_fake_codex_process(&unclaimed_dir);
+        let unclaimed_pid = unclaimed_child.id();
+        let unclaimed_pgid = i32::try_from(unclaimed_pid).unwrap();
+        {
+            let mut pool = console_worker_pool().lock().await;
+            pool.shutting_down = false;
+            pool.active_process_groups
+                .insert(pid, (pgid, Some(std::sync::Arc::from("live-launch"))));
+            pool.active_process_groups
+                .insert(unclaimed_pid, (unclaimed_pgid, None));
+        }
+
+        shutdown_codex_console_worker_pool_within(Duration::from_secs(2)).await;
+
+        assert!(
+            crate::process_group::group_has_running_member(pgid),
+            "an active Codex worker must survive a Machine Agent shutdown even without a claim lookup"
+        );
+        assert!(
+            !unclaimed_child.wait().unwrap().success(),
+            "a leased worker that never registered an invocation is stopped"
+        );
+        assert!(!crate::process_group::group_is_alive(unclaimed_pgid));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let mut pool = console_worker_pool().lock().await;
+        pool.active_process_groups.clear();
+        pool.workers.clear();
+        pool.spawning = 0;
+        pool.spawn_started_at = None;
         pool.shutting_down = false;
     }
 
@@ -7482,48 +7630,86 @@ for line in sys.stdin:
             .unwrap();
     }
 
-    #[test]
-    fn shutdown_leaves_only_claimed_spawned_workers_for_adoption() {
+    #[tokio::test]
+    async fn recovery_stops_and_settles_live_claim_that_never_started_a_turn() {
+        let _guard = crate::console_adapter::agent_state_guard();
         let temp = tempfile::tempdir().unwrap();
         let registry = crate::turn_claims::TurnClaimRegistry::new(temp.path().join("claims"));
-        let spawned = "22222222-2222-4222-8222-222222222222";
-        let closed = "33333333-3333-4333-8333-333333333333";
-        let unbound = "66666666-6666-4666-8666-666666666666";
-        for (run_id, pid) in [(spawned, 4101), (closed, 4102), (unbound, 4103)] {
-            seed_codex_claim(&registry, run_id, Some(pid), Some("birth".into()));
-        }
-        for (run_id, pid, launch_id) in [
-            (spawned, 4101, "launch-live"),
-            (closed, 4102, "launch-closed"),
-        ] {
-            registry
-                .mark_spawned_invocation(
-                    run_id,
-                    pid,
-                    pid as i32,
-                    Some("birth".into()),
-                    CODEX_EXEC_ADAPTER,
-                    launch_id,
-                    None,
-                    "",
-                    "",
-                    json!({}),
-                )
-                .unwrap();
-        }
+        let outbox = temp.path().join("outbox");
+        let (mut child, start) = spawn_fake_codex_process(temp.path());
+        let pid = child.id();
+        let pgid = i32::try_from(pid).unwrap();
+        let run_id = uuid::Uuid::new_v4().to_string();
+        let launch_id = uuid::Uuid::new_v4().to_string();
+        seed_codex_claim(&registry, &run_id, Some(pid), Some(start.clone()));
+        let run_dir = temp.path().join("run");
+        fs::create_dir_all(&run_dir).unwrap();
+        let stdout_path = run_dir.join("stdout.log");
+        let stderr_path = run_dir.join("stderr.log");
+        let fifo_path = run_dir.join(crate::console_rpc::RPC_STDIN);
+        fs::write(&stdout_path, b"").unwrap();
+        fs::write(&stderr_path, b"").unwrap();
+        crate::console_rpc::create_fifo(&fifo_path).unwrap();
         registry
-            .record_invocation_state(closed, "closed", 0)
+            .mark_spawned_invocation(
+                &run_id,
+                pid,
+                pgid,
+                Some(start),
+                CODEX_EXEC_ADAPTER,
+                &launch_id,
+                None,
+                &stdout_path.to_string_lossy(),
+                &stderr_path.to_string_lossy(),
+                json!({
+                    "argv": ["codex"],
+                    "thread_path": null,
+                    "rpc_stdin": fifo_path.display().to_string(),
+                    "cwd": temp.path().display().to_string(),
+                }),
+            )
             .unwrap();
-        let claims: Vec<_> = [spawned, closed, unbound]
-            .iter()
-            .map(|run_id| registry.read(run_id).unwrap())
-            .collect();
-        let adoptable = adoptable_codex_claims(claims.iter());
-        assert!(adoptable.contains(&(4101, "launch-live".to_string())));
+        registry
+            .record_invocation_turn(&run_id, "user", false)
+            .unwrap();
+
+        let facts = crate::process_identity::try_collect_process_facts_by_pid().unwrap();
         assert_eq!(
-            adoptable.len(),
-            1,
-            "only the live bound invocation survives: {adoptable:?}"
+            recover_live_codex_exec_claims(
+                &registry,
+                &outbox,
+                "cinder",
+                &facts,
+                None,
+                "http://127.0.0.1:1",
+                "token",
+            )
+            .await
+            .unwrap(),
+            0
+        );
+        assert!(
+            !child.wait().unwrap().success(),
+            "a live Codex worker whose claim has no turn/start response must be stopped"
+        );
+        assert!(!crate::process_group::group_is_alive(pgid));
+        let claim = registry.read(&run_id).unwrap();
+        assert_eq!(claim.state, "terminal");
+        assert_eq!(
+            claim.result.as_ref().unwrap()["terminal_state"],
+            "run_failed"
+        );
+        assert_eq!(claim.invocation_state.as_deref(), Some("closed"));
+        let event = fs::read_dir(&outbox)
+            .unwrap()
+            .flatten()
+            .find_map(|entry| serde_json::from_slice::<Value>(&fs::read(entry.path()).ok()?).ok())
+            .expect("unadoptable worker terminal must be durably queued");
+        assert_eq!(event["kind"], "terminal_signal");
+        assert_eq!(event["payload"]["terminal_state"], "run_failed");
+        assert_eq!(
+            event["payload"]["terminal_reason"],
+            "provider_launch_failed"
         );
     }
 
