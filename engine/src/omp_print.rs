@@ -38,6 +38,11 @@ const SESSION_MOVED: &str = "OMP stopped saving to this session's file";
 /// Brief grace window when stdout settles slightly ahead of OMP's native JSONL flush.
 const SOURCE_DRAIN_GRACE: Duration = Duration::from_millis(250);
 const SOURCE_DRAIN_POLL: Duration = Duration::from_millis(25);
+/// OMP protocol v1 elides oversized RPC frames instead of chunking them
+/// (`rpc-frame.ts`). The native transcript stays complete, so an elided final
+/// message is verified against the transcript rather than exact RPC text.
+const RPC_ELISION_MARKER: &str = " elided for RPC frame]";
+const RPC_ELIDED_KEYS_FIELD: &str = "rpcFrameElidedKeys";
 
 #[derive(Clone, Debug)]
 pub struct OmpPrintRunConfig {
@@ -643,16 +648,24 @@ async fn prepare_omp_delivery(
     pid: u32,
     fresh_source_reserved: &mut bool,
 ) -> Result<OmpReady> {
-    // Nothing is written until OMP says `ready`: see `stdout_has_ready`.
-    if let Err(error) = wait_for_rpc_ready(child, stdout_path).await {
-        // The user reads only this message, so it carries OMP's own reason: a
-        // bare "OMP exited" hid 18.7's empty-resume refusal on 2026-10-07.
-        let reason = stderr_tail(stderr_path)
-            .as_deref()
-            .and_then(provider_error_line)
-            .map(|line| format!(": {line}"))
-            .unwrap_or_default();
-        anyhow::bail!("{error}{reason}");
+    // Nothing is written until OMP says `ready`: see `console_rpc::ready_frame`.
+    let ready = match wait_for_rpc_ready(child, stdout_path).await {
+        Ok(ready) => ready,
+        Err(error) => {
+            // The user reads only this message, so it carries OMP's own reason: a
+            // bare "OMP exited" hid 18.7's empty-resume refusal on 2026-10-07.
+            let reason = stderr_tail(stderr_path)
+                .as_deref()
+                .and_then(provider_error_line)
+                .map(|line| format!(": {line}"))
+                .unwrap_or_default();
+            anyhow::bail!("{error}{reason}");
+        }
+    };
+    if ready.supports_protocol(crate::console_rpc::OMP_RPC_PROTOCOL_V2) {
+        negotiate_omp_rpc_v2(child, rpc_stdin, stdout_path, stderr_path)
+            .await
+            .context("negotiating OMP RPC protocol v2")?;
     }
     let identity_start = std::fs::metadata(stdout_path)
         .map(|metadata| metadata.len())
@@ -930,20 +943,64 @@ fn provider_error_line(tail: &str) -> Option<String> {
         .map(|line| line.chars().take(500).collect())
 }
 
-/// Wait for OMP's `ready` frame (see `console_rpc::stdout_has_ready`). Only
+/// Wait for OMP's `ready` frame (see `console_rpc::ready_frame`). Only
 /// two things end the wait: the frame, or the process exiting (on its own, or
 /// because the user pressed Stop). There is no deadline: a start slowed by a
 /// stalled host is still a start, and the turn shows as running meanwhile.
-async fn wait_for_rpc_ready(child: &mut Child, stdout_path: &Path) -> Result<()> {
+async fn wait_for_rpc_ready(
+    child: &mut Child,
+    stdout_path: &Path,
+) -> Result<crate::console_rpc::RpcReadyFrame> {
     loop {
-        if crate::console_rpc::stdout_has_ready(stdout_path) {
-            return Ok(());
+        if let Some(ready) = crate::console_rpc::ready_frame(stdout_path) {
+            return Ok(ready);
         }
         if let Some(status) = child.try_wait()? {
             anyhow::bail!("OMP exited ({status}) before it was ready");
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+}
+
+/// OMP protocol v2 chunks frames above its 1 MiB v1 limit instead of eliding
+/// their content. Only versions that advertise v2 are asked to switch.
+async fn negotiate_omp_rpc_v2(
+    child: &mut Child,
+    rpc_stdin: &Path,
+    stdout_path: &Path,
+    stderr_path: &Path,
+) -> Result<()> {
+    let start = std::fs::metadata(stdout_path)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    crate::console_rpc::write_command_until_taken(
+        rpc_stdin,
+        &json!({
+            "id": crate::console_rpc::RPC_PROTOCOL_ID,
+            "type": "negotiate_protocol",
+            "protocolVersion": crate::console_rpc::OMP_RPC_PROTOCOL_V2,
+        }),
+    )
+    .await
+    .context("writing OMP RPC protocol negotiation")?;
+    let response = wait_for_rpc_response(
+        child,
+        stdout_path,
+        stderr_path,
+        start,
+        crate::console_rpc::RPC_PROTOCOL_ID,
+    )
+    .await
+    .context("waiting for OMP RPC protocol negotiation")?;
+    anyhow::ensure!(
+        response.get("command").and_then(Value::as_str) == Some("negotiate_protocol")
+            && response
+                .pointer("/data/protocolVersion")
+                .and_then(Value::as_u64)
+                == Some(crate::console_rpc::OMP_RPC_PROTOCOL_V2),
+        "OMP RPC did not confirm protocol v2"
+    );
+    Ok(())
 }
 
 fn turn_binding(config: &OmpPrintRunConfig, origin: TurnOrigin) -> TurnBinding {
@@ -2090,6 +2147,7 @@ async fn monitor_omp_print(
     let mut projection = OmpStreamProjection::default();
     let mut offset = 0_u64;
     let mut pending_bytes = Vec::new();
+    let mut decoder = crate::console_rpc::RpcFrameDecoder::default();
     let mut seq = 0_u64;
     let mut observed_run = invocation.latest_turn().run_id;
     // "thinking" is posted on a signal from OMP (it acknowledged the prompt,
@@ -2182,11 +2240,15 @@ async fn monitor_omp_print(
             if line_idx > 0 && line_idx % 256 == 0 {
                 tokio::task::yield_now().await;
             }
-            seq += 1;
-            let event = match serde_json::from_slice::<Value>(&bytes) {
-                Ok(event) => event,
-                Err(error) => {
-                    sink.post_decode_gap(seq, &error.to_string()).await;
+            let event = match decoder.decode_line(&bytes) {
+                crate::console_rpc::DecodedRpcLine::Frame { value, .. } => {
+                    seq += 1;
+                    value
+                }
+                crate::console_rpc::DecodedRpcLine::Incomplete => continue,
+                crate::console_rpc::DecodedRpcLine::Malformed(error) => {
+                    seq += 1;
+                    sink.post_decode_gap(seq, &error).await;
                     continue;
                 }
             };
@@ -2448,7 +2510,9 @@ async fn monitor_omp_print(
             if let Ok(registry) = crate::turn_claims::default_registry() {
                 let _ = registry.mark_projection_checkpoint(
                     &sink.run_id,
-                    offset.saturating_sub(pending_bytes.len() as u64),
+                    offset
+                        .saturating_sub(pending_bytes.len() as u64)
+                        .saturating_sub(decoder.buffered_bytes()),
                     seq,
                 );
             }
@@ -2925,6 +2989,7 @@ async fn monitor_recovered_omp_claim(
     );
     let mut offset = claim.projected_stdout_offset;
     let mut pending = Vec::new();
+    let mut decoder = crate::console_rpc::RpcFrameDecoder::default();
     let mut seq = claim.projected_seq;
     // A wake turn has no prompt of ours to acknowledge; the live monitor
     // treats it the same way.
@@ -2971,6 +3036,7 @@ async fn monitor_recovered_omp_claim(
             &mut projection,
             &mut offset,
             &mut pending,
+            &mut decoder,
             &mut seq,
             Some(&invocation),
         )
@@ -3025,6 +3091,7 @@ async fn settle_recovered_dead_claim(
     );
     let mut offset = claim.projected_stdout_offset;
     let mut pending = Vec::new();
+    let mut decoder = crate::console_rpc::RpcFrameDecoder::default();
     let mut seq = claim.projected_seq;
     let stream_error = publish_stdout_growth(
         &mut sink,
@@ -3032,6 +3099,7 @@ async fn settle_recovered_dead_claim(
         &mut projection,
         &mut offset,
         &mut pending,
+        &mut decoder,
         &mut seq,
         None,
     )
@@ -3225,6 +3293,9 @@ struct OmpStreamProjection {
     assistant_message_index: u64,
     final_assistant_id: Option<String>,
     final_assistant_timestamp: Option<i64>,
+    /// OMP elided content from the final RPC frame, so its text is not a
+    /// complete copy of the native transcript.
+    final_assistant_elided: bool,
     current_assistant: Option<crate::console_rpc::ReplyText>,
     final_stop_reason: Option<String>,
     turn_settled: bool,
@@ -3252,6 +3323,7 @@ impl OmpStreamProjection {
         self.current_assistant = None;
         self.final_assistant_id = None;
         self.final_assistant_timestamp = None;
+        self.final_assistant_elided = false;
         self.final_stop_reason = None;
         self.turn_settled = false;
         self.session_settled = false;
@@ -3291,6 +3363,7 @@ impl OmpStreamProjection {
                     self.assistant_message_index += 1;
                     self.final_assistant_id = None;
                     self.final_assistant_timestamp = None;
+                    self.final_assistant_elided = false;
                     self.final_stop_reason = None;
                     // A retry after a refused attempt is a new attempt; a
                     // refusal that holds is reported again by its message_end.
@@ -3313,6 +3386,7 @@ impl OmpStreamProjection {
                         message.get("id").and_then(Value::as_str).map(str::to_owned);
                     self.final_assistant_timestamp =
                         message.get("timestamp").and_then(Value::as_i64);
+                    self.final_assistant_elided = message_has_rpc_elision(message);
                     self.final_stop_reason = message
                         .get("stopReason")
                         .and_then(Value::as_str)
@@ -3419,7 +3493,8 @@ impl OmpStreamProjection {
         self.turn_settled
             && self.native_error.is_none()
             && self.persistence_notice.is_none()
-            && self.live_text().is_some_and(|text| !text.trim().is_empty())
+            && (self.live_text().is_some_and(|text| !text.trim().is_empty())
+                || self.final_assistant_elided)
             && matches!(self.final_stop_reason.as_deref(), Some("stop" | "length"))
     }
 
@@ -3447,6 +3522,22 @@ fn terminal_reason_code(
         "run_completed" => "run_completed",
         "run_cancelled" => "run_cancelled",
         _ => "run_failed",
+    }
+}
+
+fn message_has_rpc_elision(message: &Value) -> bool {
+    message.get(RPC_ELIDED_KEYS_FIELD).is_some()
+        || message.get("content").is_some_and(value_has_rpc_elision)
+}
+
+fn value_has_rpc_elision(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.contains(RPC_ELISION_MARKER),
+        Value::Array(items) => items.iter().any(value_has_rpc_elision),
+        Value::Object(map) => {
+            map.contains_key(RPC_ELIDED_KEYS_FIELD) || map.values().any(value_has_rpc_elision)
+        }
+        _ => false,
     }
 }
 
@@ -3654,6 +3745,7 @@ fn terminal_state_for_projection(
         .map(str::trim)
         .unwrap_or_default()
         .is_empty()
+        && !projection.final_assistant_elided
     {
         return (
             "run_failed",
@@ -3699,6 +3791,7 @@ async fn publish_stdout_growth(
     projection: &mut OmpStreamProjection,
     offset: &mut u64,
     pending: &mut Vec<u8>,
+    decoder: &mut crate::console_rpc::RpcFrameDecoder,
     seq: &mut u64,
     invocation: Option<&Arc<ConsoleInvocation>>,
 ) -> Result<()> {
@@ -3716,12 +3809,16 @@ async fn publish_stdout_growth(
     let mut last_trigger = json!({"kind": "unknown", "task_ids": [], "summary": ""});
     let mut pending_message_update: Option<(OmpPrintSink, u64, Value, OmpStreamProjection)> = None;
     for bytes in lines {
-        *seq += 1;
-        let event: Value = match serde_json::from_slice(&bytes) {
-            Ok(event) => event,
-            Err(error) => {
-                sink.post_decode_gap(*seq, &error.to_string()).await;
-                anyhow::bail!("OMP JSON stream record {seq} is malformed: {error}");
+        let event: Value = match decoder.decode_line(&bytes) {
+            crate::console_rpc::DecodedRpcLine::Frame { value, .. } => {
+                *seq += 1;
+                value
+            }
+            crate::console_rpc::DecodedRpcLine::Incomplete => continue,
+            crate::console_rpc::DecodedRpcLine::Malformed(error) => {
+                *seq += 1;
+                sink.post_decode_gap(*seq, &error).await;
+                anyhow::bail!("OMP JSON stream record {} is malformed: {error}", *seq);
             }
         };
         projection.apply(sink.provider_thread_id.as_deref(), &event)?;
@@ -3917,7 +4014,9 @@ async fn publish_stdout_growth(
         if let Ok(registry) = crate::turn_claims::default_registry() {
             let _ = registry.mark_projection_checkpoint(
                 &run_id,
-                offset.saturating_sub(pending.len() as u64),
+                offset
+                    .saturating_sub(pending.len() as u64)
+                    .saturating_sub(decoder.buffered_bytes()),
                 *seq,
             );
         }
@@ -3949,12 +4048,13 @@ fn replay_projection(path: &Path, limit: u64, expected: Option<&str>) -> OmpStre
     if file.take(limit).read_to_end(&mut bytes).is_err() {
         return projection;
     }
+    let mut decoder = crate::console_rpc::RpcFrameDecoder::default();
     for line in bytes
         .split(|byte| *byte == b'\n')
         .filter(|line| !line.is_empty())
     {
-        if let Ok(event) = serde_json::from_slice::<Value>(line) {
-            let _ = projection.apply(expected, &event);
+        if let crate::console_rpc::DecodedRpcLine::Frame { value, .. } = decoder.decode_line(line) {
+            let _ = projection.apply(expected, &value);
         }
     }
     projection
@@ -4007,9 +4107,12 @@ fn matches_projection_assistant(record: &Value, projection: &OmpStreamProjection
     let native_stop_reason = record
         .pointer("/message/stopReason")
         .and_then(Value::as_str);
-    !native_text.trim().is_empty()
-        && projection.live_text() == Some(native_text.as_str())
-        && matches!(native_stop_reason, Some("stop" | "length"))
+    let text_matches = if projection.final_assistant_elided {
+        !native_text.trim().is_empty()
+    } else {
+        projection.live_text() == Some(native_text.as_str())
+    };
+    text_matches && matches!(native_stop_reason, Some("stop" | "length"))
 }
 
 enum SourceDrainStatus {
@@ -5463,6 +5566,7 @@ mod tests {
         std::fs::write(
             path,
             r##"#!/usr/bin/env python3
+import base64
 import json
 import os
 import signal
@@ -5531,13 +5635,33 @@ header = {
 with open(source + ".starts", "a", encoding="utf-8") as stream:
     stream.write(str(os.getpid()) + "\n")
 write_lock = threading.Lock()
+protocol_version = 1
+chunk_sequence = 0
+RPC_FRAME_LIMIT = 1024 * 1024
+RPC_CHUNK_PAYLOAD = 256 * 1024
 pending_jobs = set()
 if session_header.get("longhouse_test_pending"):
     pending_jobs.add("job-0")
 active_response = None
 def out(event):
+    global chunk_sequence
     with write_lock:
-        print(json.dumps(event, separators=(",", ":")), flush=True)
+        payload = json.dumps(event, separators=(",", ":")).encode("utf-8")
+        if protocol_version == 2 and len(payload) + 1 > RPC_FRAME_LIMIT:
+            chunk_sequence += 1
+            pieces = [payload[i:i + RPC_CHUNK_PAYLOAD] for i in range(0, len(payload), RPC_CHUNK_PAYLOAD)]
+            for index, piece in enumerate(pieces):
+                chunk = {
+                    "type": "rpc_chunk",
+                    "chunkId": "rpc-" + str(chunk_sequence),
+                    "index": index,
+                    "count": len(pieces),
+                    "byteLength": len(payload),
+                    "data": base64.b64encode(piece).decode("ascii"),
+                }
+                print(json.dumps(chunk, separators=(",", ":")), flush=True)
+        else:
+            print(payload.decode("utf-8"), flush=True)
 def append_native(message):
     if not os.path.exists(source):
         with open(source, "x", encoding="utf-8") as stream:
@@ -5591,11 +5715,37 @@ def finish_in_background(job_id, keep_pending, delay=0.2):
 delay_file = os.path.abspath(sys.argv[0]) + ".ready_delay"
 if os.path.isfile(delay_file):
     time.sleep(float(open(delay_file).read()))
-out({"type":"ready"})
+out({
+    "type": "ready",
+    "protocolVersion": 1,
+    "supportedProtocolVersions": [1, 2],
+    "maxFrameBytes": RPC_FRAME_LIMIT,
+    "maxReassembledFrameBytes": 64 * 1024 * 1024,
+})
 for line in sys.stdin:
     command = json.loads(line)
     kind = command["type"]
-    if kind == "get_state":
+    if kind == "negotiate_protocol":
+        if command.get("protocolVersion") == 2:
+            protocol_version = 2
+            with open(os.path.abspath(sys.argv[0]) + ".protocol", "w", encoding="utf-8") as stream:
+                stream.write("2")
+            out({
+                "id": command.get("id"),
+                "type": "response",
+                "command": "negotiate_protocol",
+                "success": True,
+                "data": {"protocolVersion": 2},
+            })
+        else:
+            out({
+                "id": command.get("id"),
+                "type": "response",
+                "command": "negotiate_protocol",
+                "success": False,
+                "error": "Unsupported RPC protocol version",
+            })
+    elif kind == "get_state":
         out({
             "id": command.get("id"),
             "type": "response",
@@ -5625,7 +5775,27 @@ for line in sys.stdin:
             moved = source + ".moved.jsonl"
             out({"type":"notice","level":"warning","source":"session-persistence","message":"Session " + source + " is open for writing in another omp process, so this session now saves to " + moved + " instead of mixing its entries into that file."})
             source = moved
-        if prompt == "scenario=sentinel":
+        if prompt == "scenario=large-rpc-frame":
+            user_message(prompt)
+            out({"type": "agent_start"})
+            out({"type": "message_start", "message": {"role": "assistant", "content": []}})
+            message_id = str(uuid.uuid4())
+            final_text = "large reply complete"
+            final_message = {
+                "id": message_id,
+                "role": "assistant",
+                "content": [
+                    {"type": "thinking", "thinking": "x" * (1024 * 1024 + 1024)},
+                    {"type": "text", "text": final_text},
+                ],
+                "stopReason": "stop",
+            }
+            append_native(final_message)
+            out({"type": "message_end", "message": final_message})
+            out({"type": "turn_end", "message": final_message, "toolResults": []})
+            out({"type": "agent_end", "isTerminal": True, "willContinue": False})
+            out({"type": "session_settled"})
+        elif prompt == "scenario=sentinel":
             user_message(prompt)
             pending_jobs.discard("job-0")
             out({"type":"agent_start"})
@@ -7063,6 +7233,34 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn omp_console_negotiates_rpc_v2_and_reassembles_a_large_final_message() {
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let previous_home = set_test_longhouse_home(temp.path().join("longhouse"));
+        let fake_omp = temp.path().join("omp");
+        write_fake_omp(&fake_omp);
+
+        let (started, run_id) =
+            start_fake_turn(temp.path(), "scenario=large-rpc-frame", None).await;
+        let summary = started.unwrap();
+        let claim = wait_for_terminal(&run_id).await;
+        assert_eq!(
+            claim.result.as_ref().unwrap()["terminal_state"],
+            "run_completed",
+            "chunked OMP frame failed: {claim:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(format!("{}.protocol", fake_omp.display())).unwrap_or_default(),
+            "2",
+            "OMP RPC protocol v2 was not negotiated"
+        );
+        let transcript = std::fs::read_to_string(&summary.session_file).unwrap();
+        assert!(transcript.contains("large reply complete"));
+        wait_for_process_group_exit(summary.process_group_id.unwrap()).await;
+        restore_test_longhouse_home(previous_home);
+    }
+
+    #[tokio::test]
     async fn fake_stock_omp_completes_and_continues_through_exact_native_file() {
         let _home_guard = crate::console_adapter::longhouse_home_test_guard();
         let temp = tempfile::tempdir().unwrap();
@@ -8468,6 +8666,7 @@ for line in sys.stdin:
         };
         let mut offset = 0_u64;
         let mut pending = Vec::new();
+        let mut decoder = crate::console_rpc::RpcFrameDecoder::default();
         let mut seq = 0_u64;
         let stderr_path = home.temp.path().join("stderr.log");
         publish_stdout_growth(
@@ -8476,6 +8675,7 @@ for line in sys.stdin:
             &mut projection,
             &mut offset,
             &mut pending,
+            &mut decoder,
             &mut seq,
             None,
         )
@@ -8575,6 +8775,101 @@ for line in sys.stdin:
             out.push('\n');
         }
         out
+    }
+
+    #[tokio::test]
+    async fn an_elided_omp_rpc_frame_completes_from_the_native_transcript() {
+        let temp = tempfile::tempdir().unwrap();
+        let session_file = temp.path().join("native.jsonl");
+        let timestamp = 1797380418294_i64;
+        let final_text = "Verification run after final edits\nState & next step";
+        let records = vec![
+            json!({
+                "type": "session",
+                "version": 3,
+                "id": "native-omp-drain",
+                "timestamp": "2026-12-16T00:10:16.978Z",
+                "cwd": temp.path().display().to_string(),
+            }),
+            json!({
+                "type": "message",
+                "id": "8d0c11f6",
+                "timestamp": "2026-12-16T00:37:03.657Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": final_text}],
+                    "stopReason": "stop",
+                    "timestamp": timestamp,
+                },
+            }),
+        ];
+        std::fs::write(&session_file, omp_jsonl_lines(&records)).unwrap();
+
+        let mut projection = OmpStreamProjection::default();
+        projection
+            .apply(
+                Some("native-omp-drain"),
+                &json!({"type": "session", "id": "native-omp-drain"}),
+            )
+            .unwrap();
+        projection
+            .apply(
+                Some("native-omp-drain"),
+                &json!({
+                    "type": "message_end",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {"type": "thinking", "thinking": "x"},
+                            "…[41 items elided for RPC frame]",
+                        ],
+                        "stopReason": "stop",
+                        "timestamp": timestamp,
+                    },
+                }),
+            )
+            .unwrap();
+        projection
+            .apply(Some("native-omp-drain"), &json!({"type": "agent_end"}))
+            .unwrap();
+        assert!(projection.final_assistant_elided);
+        assert!(projection.expects_drained_assistant());
+
+        let mut sink = drain_test_sink(session_file, None);
+        assert!(sink.wait_for_source_drained(&projection, true).await);
+        assert_eq!(sink.source_anchor_id.as_deref(), Some("8d0c11f6"));
+        let (state, reason) =
+            terminal_state_for_projection(&projection, Some(true), false, None, true, true, true);
+        assert_eq!(state, "run_completed", "{reason:?}");
+
+        // Without the elision marker an empty RPC reply still fails; real
+        // provider errors must not be masked by the transcript.
+        let mut unelided = OmpStreamProjection::default();
+        unelided
+            .apply(
+                Some("native-omp-drain"),
+                &json!({"type": "session", "id": "native-omp-drain"}),
+            )
+            .unwrap();
+        unelided
+            .apply(
+                Some("native-omp-drain"),
+                &json!({
+                    "type": "message_end",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": ""}],
+                        "stopReason": "stop",
+                        "timestamp": timestamp,
+                    },
+                }),
+            )
+            .unwrap();
+        assert!(!unelided.final_assistant_elided);
+        assert_eq!(
+            terminal_state_for_projection(&unelided, Some(true), false, None, true, true, true).0,
+            "run_failed"
+        );
     }
 
     #[test]

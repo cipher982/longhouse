@@ -23,6 +23,15 @@ pub const RPC_STDIN: &str = "stdin.fifo";
 /// because RPC mode prints no session header.
 pub const RPC_IDENTITY_ID: &str = "longhouse-identity";
 pub const RPC_PROMPT_ID: &str = "longhouse-prompt";
+pub const RPC_PROTOCOL_ID: &str = "longhouse-protocol";
+/// The chunked RPC framing OMP advertises in its `ready` frame.
+pub const OMP_RPC_PROTOCOL_V2: u64 = 2;
+const RPC_FRAME_LIMIT_BYTES: usize = 1024 * 1024;
+const RPC_CHUNK_PAYLOAD_BYTES: usize = 256 * 1024;
+const RPC_MAX_REASSEMBLED_FRAME_BYTES: usize = 64 * 1024 * 1024;
+const RPC_MAX_CHUNKS: usize = RPC_MAX_REASSEMBLED_FRAME_BYTES / RPC_CHUNK_PAYLOAD_BYTES;
+const RPC_MAX_CHUNK_ID_BYTES: usize = 128;
+const RPC_READY_SCAN_BYTES: u64 = 1024 * 1024;
 
 /// Evidence common to the live and recovered Pi and OMP monitors. Only
 /// after these checks can their different native settlement signals count.
@@ -219,7 +228,40 @@ fn write_line_within(fifo: &Path, line: &[u8], stall: Option<Duration>) -> Resul
     Ok(())
 }
 
-/// Whether the provider has printed its `ready` frame.
+/// What the provider advertised in its `ready` frame.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RpcReadyFrame {
+    pub protocol_version: Option<u64>,
+    pub supported_protocol_versions: Vec<u64>,
+    pub max_frame_bytes: Option<u64>,
+    pub max_reassembled_frame_bytes: Option<u64>,
+}
+
+impl RpcReadyFrame {
+    fn from_frame(frame: &Value) -> Option<Self> {
+        if frame.get("type").and_then(Value::as_str) != Some("ready") {
+            return None;
+        }
+        Some(Self {
+            protocol_version: frame.get("protocolVersion").and_then(Value::as_u64),
+            supported_protocol_versions: frame
+                .get("supportedProtocolVersions")
+                .and_then(Value::as_array)
+                .map(|versions| versions.iter().filter_map(Value::as_u64).collect())
+                .unwrap_or_default(),
+            max_frame_bytes: frame.get("maxFrameBytes").and_then(Value::as_u64),
+            max_reassembled_frame_bytes: frame
+                .get("maxReassembledFrameBytes")
+                .and_then(Value::as_u64),
+        })
+    }
+
+    pub fn supports_protocol(&self, version: u64) -> bool {
+        self.supported_protocol_versions.contains(&version)
+    }
+}
+
+/// The provider's first `ready` frame, when it has printed one.
 ///
 /// RPC mode writes `ready` "before processing commands", and that is the only
 /// moment commands may be written. OMP's stdin reader wedges for good when any
@@ -228,23 +270,236 @@ fn write_line_within(fifo: &Path, line: &[u8], stall: Option<Duration>) -> Resul
 /// spawn followed by a 450 KB `prompt` blocks the writer forever with the
 /// provider alive and idle (the 2026-10-01 incident), while the identical
 /// commands written after `ready` were acknowledged 8 times out of 8.
-pub fn stdout_has_ready(stdout_path: &Path) -> bool {
-    let Ok(file) = File::open(stdout_path) else {
-        return false;
-    };
+pub fn ready_frame(stdout_path: &Path) -> Option<RpcReadyFrame> {
+    let file = File::open(stdout_path).ok()?;
     let mut head = Vec::new();
     // `ready` is the first frame a provider prints; a megabyte is far past any
     // startup burst measured (advisor and command-list frames total ~35 KB).
-    if file.take(1024 * 1024).read_to_end(&mut head).is_err() {
-        return false;
+    if file
+        .take(RPC_READY_SCAN_BYTES)
+        .read_to_end(&mut head)
+        .is_err()
+    {
+        return None;
     }
     head.split(|byte| *byte == b'\n')
         .filter(|line| !line.is_empty())
-        .any(|line| {
+        .find_map(|line| {
             serde_json::from_slice::<Value>(line)
                 .ok()
-                .is_some_and(|frame| frame.get("type").and_then(Value::as_str) == Some("ready"))
+                .and_then(|frame| RpcReadyFrame::from_frame(&frame))
         })
+}
+
+/// One line of a provider's RPC stdout, after decoding any OMP protocol v2
+/// `rpc_chunk` frame sequence.
+#[derive(Debug, PartialEq)]
+pub enum DecodedRpcLine {
+    Frame { value: Value, raw_bytes: u64 },
+    Incomplete,
+    Malformed(String),
+}
+
+/// Reassembles OMP protocol v2 frames that arrive as contiguous `rpc_chunk`
+/// lines. Protocol v1 frames pass through unchanged; a v2 frame at or below
+/// OMP's 1 MiB transport limit is never chunked.
+#[derive(Default)]
+pub struct RpcFrameDecoder {
+    chunks: Option<ChunkSequence>,
+}
+
+struct ChunkSequence {
+    chunk_id: String,
+    count: usize,
+    byte_length: usize,
+    next_index: usize,
+    received_bytes: usize,
+    chunks: Vec<Vec<u8>>,
+    raw_bytes: u64,
+}
+
+impl RpcFrameDecoder {
+    /// Raw bytes held for an incomplete chunked frame. A projection checkpoint
+    /// must stay before these bytes so recovery starts the sequence at index 0.
+    pub fn buffered_bytes(&self) -> u64 {
+        self.chunks.as_ref().map_or(0, |chunks| chunks.raw_bytes)
+    }
+
+    pub fn decode_line(&mut self, line: &[u8]) -> DecodedRpcLine {
+        let raw_bytes = line.len() as u64 + 1;
+        let value: Value = match serde_json::from_slice(line) {
+            Ok(value) => value,
+            Err(error) => {
+                self.chunks = None;
+                return DecodedRpcLine::Malformed(error.to_string());
+            }
+        };
+        if value.get("type").and_then(Value::as_str) == Some("rpc_chunk") {
+            return self.decode_chunk(&value, raw_bytes);
+        }
+        if self.chunks.is_some() {
+            self.chunks = None;
+            return DecodedRpcLine::Malformed(
+                "RPC chunk sequence interrupted before its final chunk".to_string(),
+            );
+        }
+        DecodedRpcLine::Frame { value, raw_bytes }
+    }
+
+    fn decode_chunk(&mut self, frame: &Value, raw_bytes: u64) -> DecodedRpcLine {
+        use base64::Engine as _;
+        let Some(object) = frame.as_object() else {
+            return malformed_chunk(&mut self.chunks, "RPC chunk frame is not an object");
+        };
+        let Some(chunk_id) = object
+            .get("chunkId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty() && id.len() <= RPC_MAX_CHUNK_ID_BYTES)
+        else {
+            return malformed_chunk(&mut self.chunks, "RPC chunk frame has an invalid chunkId");
+        };
+        let Some(index) = object
+            .get("index")
+            .and_then(Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+        else {
+            return malformed_chunk(&mut self.chunks, "RPC chunk frame has an invalid index");
+        };
+        let Some(count) = object
+            .get("count")
+            .and_then(Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+        else {
+            return malformed_chunk(&mut self.chunks, "RPC chunk frame has an invalid count");
+        };
+        let Some(byte_length) = object
+            .get("byteLength")
+            .and_then(Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+        else {
+            return malformed_chunk(
+                &mut self.chunks,
+                "RPC chunk frame has an invalid byteLength",
+            );
+        };
+        if index >= count
+            || count < 2
+            || count > RPC_MAX_CHUNKS
+            || byte_length < RPC_FRAME_LIMIT_BYTES
+            || byte_length > RPC_MAX_REASSEMBLED_FRAME_BYTES
+        {
+            return malformed_chunk(
+                &mut self.chunks,
+                "RPC chunk frame has metadata outside the protocol limits",
+            );
+        }
+        let Some(data) = object.get("data").and_then(Value::as_str) else {
+            return malformed_chunk(&mut self.chunks, "RPC chunk frame has no data");
+        };
+        let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(data) else {
+            return malformed_chunk(&mut self.chunks, "RPC chunk frame data is not base64");
+        };
+        if base64::engine::general_purpose::STANDARD.encode(&decoded) != data {
+            return malformed_chunk(
+                &mut self.chunks,
+                "RPC chunk frame data is not canonical base64",
+            );
+        }
+        if decoded.len() > RPC_CHUNK_PAYLOAD_BYTES {
+            return malformed_chunk(
+                &mut self.chunks,
+                "RPC chunk frame payload exceeds the transport limit",
+            );
+        }
+        let mismatch = self.chunks.as_ref().is_some_and(|chunks| {
+            chunks.chunk_id != chunk_id
+                || chunks.count != count
+                || chunks.byte_length != byte_length
+                || chunks.next_index != index
+        });
+        if mismatch {
+            return malformed_chunk(&mut self.chunks, "RPC chunk sequence mismatch");
+        }
+        if self.chunks.is_none() {
+            if index != 0 {
+                return malformed_chunk(
+                    &mut self.chunks,
+                    "RPC chunk sequence must start at index 0",
+                );
+            }
+            self.chunks = Some(ChunkSequence {
+                chunk_id: chunk_id.to_string(),
+                count,
+                byte_length,
+                next_index: 0,
+                received_bytes: 0,
+                chunks: Vec::with_capacity(count),
+                raw_bytes: 0,
+            });
+        }
+        let chunk_bytes = decoded.len();
+        let exceeds = self.chunks.as_ref().is_some_and(|chunks| {
+            chunks.received_bytes.saturating_add(chunk_bytes) > chunks.byte_length
+        });
+        if exceeds {
+            return malformed_chunk(
+                &mut self.chunks,
+                "RPC chunk sequence exceeds its declared length",
+            );
+        }
+        if let Some(chunks) = self.chunks.as_mut() {
+            chunks.chunks.push(decoded);
+            chunks.received_bytes += chunk_bytes;
+            chunks.next_index += 1;
+            chunks.raw_bytes += raw_bytes;
+        }
+        let complete = self
+            .chunks
+            .as_ref()
+            .is_some_and(|chunks| chunks.next_index == chunks.count);
+        if !complete {
+            return DecodedRpcLine::Incomplete;
+        }
+        let Some(chunks) = self.chunks.take() else {
+            return DecodedRpcLine::Malformed("RPC chunk sequence disappeared".to_string());
+        };
+        if chunks.received_bytes != chunks.byte_length {
+            return DecodedRpcLine::Malformed(
+                "RPC chunk sequence length does not match its declared byteLength".to_string(),
+            );
+        }
+        let bytes = chunks.chunks.concat();
+        let text = match std::str::from_utf8(&bytes) {
+            Ok(text) => text,
+            Err(error) => {
+                return DecodedRpcLine::Malformed(format!(
+                    "RPC chunk sequence is not UTF-8: {error}"
+                ));
+            }
+        };
+        let value: Value = match serde_json::from_str(text) {
+            Ok(value) => value,
+            Err(error) => {
+                return DecodedRpcLine::Malformed(format!(
+                    "RPC chunk sequence is not JSON: {error}"
+                ));
+            }
+        };
+        if !value.is_object() {
+            return DecodedRpcLine::Malformed(
+                "RPC chunk sequence frame is not an object".to_string(),
+            );
+        }
+        DecodedRpcLine::Frame {
+            value,
+            raw_bytes: chunks.raw_bytes,
+        }
+    }
+}
+
+fn malformed_chunk(chunks: &mut Option<ChunkSequence>, message: &str) -> DecodedRpcLine {
+    *chunks = None;
+    DecodedRpcLine::Malformed(message.to_string())
 }
 
 /// How long ago an RFC 3339 instant was, or `None` when it cannot be read.
@@ -338,15 +593,22 @@ pub fn find_response(stdout_path: &Path, start: u64, id: &str) -> Option<Value> 
     use std::io::{Seek, SeekFrom};
     let mut file = File::open(stdout_path).ok()?;
     file.seek(SeekFrom::Start(start)).ok()?;
-    let mut tail = String::new();
-    file.read_to_string(&mut tail).ok()?;
-    tail.lines()
-        .filter(|line| line.contains(id))
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find(|event| {
-            event.get("type").and_then(Value::as_str) == Some("response")
-                && event.get("id").and_then(Value::as_str) == Some(id)
-        })
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail).ok()?;
+    let mut decoder = RpcFrameDecoder::default();
+    for line in tail
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        if let DecodedRpcLine::Frame { value, .. } = decoder.decode_line(line) {
+            if value.get("type").and_then(Value::as_str) == Some("response")
+                && value.get("id").and_then(Value::as_str) == Some(id)
+            {
+                return Some(value);
+            }
+        }
+    }
+    None
 }
 
 /// A Pi-family stream event, reduced to what the Runtime Host reads.
@@ -872,15 +1134,18 @@ mod tests {
     fn ready_is_the_providers_own_frame_not_anything_on_stdout() {
         let temp = tempfile::tempdir().unwrap();
         let stdout = temp.path().join("stdout.log");
-        assert!(!stdout_has_ready(&stdout), "no file yet");
+        assert!(ready_frame(&stdout).is_none(), "no file yet");
         std::fs::write(
             &stdout,
             "{\"type\":\"advisor_cost_changed\"}\n{\"type\":\"rea",
         )
         .unwrap();
-        assert!(!stdout_has_ready(&stdout), "a partial frame is not ready");
+        assert!(
+            ready_frame(&stdout).is_none(),
+            "a partial frame is not ready"
+        );
         std::fs::write(&stdout, "{\"type\":\"ready\",\"protocolVersion\":\"1\"}\n").unwrap();
-        assert!(stdout_has_ready(&stdout));
+        assert!(ready_frame(&stdout).is_some());
     }
 
     #[test]
@@ -1033,6 +1298,155 @@ mod tests {
         tracker.observe(2, &delta("more"));
         let (_, text) = tracker.take_unposted().unwrap();
         assert_eq!(text.len(), crate::status_slot::MAX_LIVE_TEXT_BYTES);
+    }
+
+    #[test]
+    fn ready_frame_reports_omp_rpc_protocol_versions() {
+        let temp = tempfile::tempdir().unwrap();
+        let stdout = temp.path().join("stdout.log");
+        std::fs::write(&stdout, "{\"type\":\"ready\",\"protocolVersion\":\"1\"}\n").unwrap();
+        let legacy = ready_frame(&stdout).unwrap();
+        assert_eq!(legacy.protocol_version, None);
+        assert!(!legacy.supports_protocol(OMP_RPC_PROTOCOL_V2));
+
+        std::fs::write(
+            &stdout,
+            format!(
+                "{}\n",
+                json!({
+                    "type": "ready",
+                    "protocolVersion": 1,
+                    "supportedProtocolVersions": [1, 2],
+                    "maxFrameBytes": RPC_FRAME_LIMIT_BYTES,
+                    "maxReassembledFrameBytes": RPC_MAX_REASSEMBLED_FRAME_BYTES,
+                })
+            ),
+        )
+        .unwrap();
+        let ready = ready_frame(&stdout).unwrap();
+        assert_eq!(ready.protocol_version, Some(1));
+        assert_eq!(ready.supported_protocol_versions, vec![1, 2]);
+        assert_eq!(ready.max_frame_bytes, Some(RPC_FRAME_LIMIT_BYTES as u64));
+        assert_eq!(
+            ready.max_reassembled_frame_bytes,
+            Some(RPC_MAX_REASSEMBLED_FRAME_BYTES as u64)
+        );
+        assert!(ready.supports_protocol(OMP_RPC_PROTOCOL_V2));
+    }
+
+    fn chunked_rpc_lines(event: &Value) -> Vec<Vec<u8>> {
+        use base64::Engine as _;
+        let payload = serde_json::to_vec(event).unwrap();
+        assert!(payload.len() > RPC_FRAME_LIMIT_BYTES);
+        let pieces = payload.chunks(RPC_CHUNK_PAYLOAD_BYTES).collect::<Vec<_>>();
+        let count = pieces.len();
+        let byte_length = payload.len();
+        assert!(count >= 2);
+        pieces
+            .into_iter()
+            .enumerate()
+            .map(|(index, piece)| {
+                serde_json::to_vec(&json!({
+                    "type": "rpc_chunk",
+                    "chunkId": "rpc-1",
+                    "index": index,
+                    "count": count,
+                    "byteLength": byte_length,
+                    "data": base64::engine::general_purpose::STANDARD.encode(piece),
+                }))
+                .unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rpc_chunk_decoder_reassembles_a_large_omp_v2_frame() {
+        let event = json!({
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "done"}],
+                "padding": "x".repeat(RPC_FRAME_LIMIT_BYTES),
+            },
+        });
+        let lines = chunked_rpc_lines(&event);
+        let expected_raw: u64 = lines.iter().map(|line| line.len() as u64 + 1).sum();
+        let mut decoder = RpcFrameDecoder::default();
+        for (index, line) in lines.iter().enumerate() {
+            let decoded = decoder.decode_line(line);
+            if index + 1 < lines.len() {
+                assert_eq!(decoded, DecodedRpcLine::Incomplete);
+                assert!(decoder.buffered_bytes() > 0);
+            } else {
+                match decoded {
+                    DecodedRpcLine::Frame { value, raw_bytes } => {
+                        assert_eq!(value, event);
+                        assert_eq!(raw_bytes, expected_raw);
+                    }
+                    other => panic!("expected the reassembled frame, got {other:?}"),
+                }
+                assert_eq!(decoder.buffered_bytes(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn rpc_chunk_decoder_rejects_interrupted_and_mismatched_sequences() {
+        let event = json!({
+            "type": "message_end",
+            "padding": "x".repeat(RPC_FRAME_LIMIT_BYTES),
+        });
+        let lines = chunked_rpc_lines(&event);
+
+        let mut decoder = RpcFrameDecoder::default();
+        assert!(matches!(
+            decoder.decode_line(&lines[0]),
+            DecodedRpcLine::Incomplete
+        ));
+        assert!(matches!(
+            decoder.decode_line(br#"{"type":"turn_end"}"#),
+            DecodedRpcLine::Malformed(_)
+        ));
+        assert_eq!(decoder.buffered_bytes(), 0);
+
+        let mut decoder = RpcFrameDecoder::default();
+        assert!(matches!(
+            decoder.decode_line(&lines[1]),
+            DecodedRpcLine::Malformed(_)
+        ));
+
+        let mut decoder = RpcFrameDecoder::default();
+        assert!(matches!(
+            decoder.decode_line(&lines[0]),
+            DecodedRpcLine::Incomplete
+        ));
+        let mut wrong: Value = serde_json::from_slice(&lines[1]).unwrap();
+        wrong["chunkId"] = json!("rpc-2");
+        assert!(matches!(
+            decoder.decode_line(&serde_json::to_vec(&wrong).unwrap()),
+            DecodedRpcLine::Malformed(_)
+        ));
+        assert_eq!(decoder.buffered_bytes(), 0);
+    }
+
+    #[test]
+    fn find_response_reassembles_a_chunked_response() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("stdout.log");
+        let event = json!({
+            "id": "longhouse-steer-1",
+            "type": "response",
+            "command": "steer",
+            "success": true,
+            "data": {"padding": "x".repeat(RPC_FRAME_LIMIT_BYTES)},
+        });
+        let mut contents = Vec::new();
+        for line in chunked_rpc_lines(&event) {
+            contents.extend_from_slice(&line);
+            contents.push(b'\n');
+        }
+        std::fs::write(&path, contents).unwrap();
+        assert_eq!(find_response(&path, 0, "longhouse-steer-1"), Some(event));
     }
 
     #[test]
