@@ -414,6 +414,36 @@ fn command_ack_reports_whether_the_provider_answered() {
 }
 
 #[test]
+fn receipt_summary_keeps_the_turns_transcript_clock_start() {
+    let summary = super::project_receipt_summary(
+        &json!({
+            "live_input_id": "receipt-1",
+            "client_request_id": "web-1",
+            "text": "fix it",
+            "status": "delivered",
+            "delivery_status": "delivered",
+            "created_at": "2026-12-16T04:35:53Z",
+            "turn": {
+                "turn_id": "turn-1",
+                "run_id": "run-1",
+                "state": "active",
+                "origin": "user",
+                "is_fresh": true,
+                "started_at": "2026-12-16T04:35:53Z",
+                "transcript_started_at": "2026-12-16T04:35:52Z",
+            },
+        }),
+        1,
+        None,
+    );
+    assert_eq!(summary["turn"]["started_at"], "2026-12-16T04:35:53Z");
+    assert_eq!(
+        summary["turn"]["transcript_started_at"],
+        "2026-12-16T04:35:52Z"
+    );
+}
+
+#[test]
 fn console_turn_receipt_carries_its_start_only_when_the_turn_began() {
     let starting = console_turn_receipt_json(
         &json!({

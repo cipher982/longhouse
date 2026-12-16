@@ -1455,6 +1455,7 @@ struct SessionViewModelTests {
                         runId: "run-1",
                         startedAt: nil,
                         state: "active",
+                        transcriptStartedAt: nil,
                         turnId: "turn-1"
                     ),
                     intent: .auto,
@@ -1785,6 +1786,7 @@ struct SessionViewModelTests {
                     runId: "run-1",
                     startedAt: nil,
                     state: "active",
+                    transcriptStartedAt: nil,
                     turnId: "turn-1"
                 ),
                 intent: .auto,
@@ -1850,6 +1852,7 @@ struct SessionViewModelTests {
                     runId: "run-1",
                     startedAt: nil,
                     state: "starting",
+                    transcriptStartedAt: nil,
                     turnId: "turn-1"
                 ),
                 intent: .auto,
@@ -1915,6 +1918,7 @@ struct SessionViewModelTests {
                     runId: "run-2",
                     startedAt: nil,
                     state: "starting",
+                    transcriptStartedAt: nil,
                     turnId: "turn-2"
                 )
             )
@@ -1980,6 +1984,7 @@ struct SessionViewModelTests {
                     runId: "stale-run",
                     startedAt: nil,
                     state: "active",
+                    transcriptStartedAt: nil,
                     turnId: "stale-turn"
                 )
             )
@@ -2062,6 +2067,7 @@ struct SessionViewModelTests {
                     runId: "stale-run",
                     startedAt: nil,
                     state: "active",
+                    transcriptStartedAt: nil,
                     turnId: "stale-turn"
                 ),
                 eventId: "antigravity-step-1505-user",
@@ -2143,6 +2149,7 @@ struct SessionViewModelTests {
                     runId: "stale-run",
                     startedAt: nil,
                     state: "active",
+                    transcriptStartedAt: nil,
                     turnId: "stale-turn"
                 ),
                 eventId: "antigravity-step-1505-user",
@@ -2567,6 +2574,7 @@ struct SessionViewModelTests {
                     runId: "run-1",
                     startedAt: nil,
                     state: "active",
+                    transcriptStartedAt: nil,
                     turnId: "turn-1"
                 ),
                 intent: .auto,
@@ -2613,6 +2621,7 @@ struct SessionViewModelTests {
                     runId: "run-1",
                     startedAt: nil,
                     state: "completed",
+                    transcriptStartedAt: nil,
                     turnId: "turn-1"
                 ),
                 intent: .auto,

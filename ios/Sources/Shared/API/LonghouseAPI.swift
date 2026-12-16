@@ -422,6 +422,8 @@ struct LonghouseAPI: Sendable {
                 runId: (raw["run_id"] as? String) ?? (raw["runId"] as? String),
                 startedAt: (raw["started_at"] as? String) ?? (raw["startedAt"] as? String),
                 state: state,
+                transcriptStartedAt: (raw["transcript_started_at"] as? String)
+                    ?? (raw["transcriptStartedAt"] as? String),
                 turnId: turnId
             )
         }()
@@ -1017,6 +1019,8 @@ struct LonghouseAPI: Sendable {
                 runId: (raw["run_id"] as? String) ?? (raw["runId"] as? String),
                 startedAt: (raw["started_at"] as? String) ?? (raw["startedAt"] as? String),
                 state: state,
+                transcriptStartedAt: (raw["transcript_started_at"] as? String)
+                    ?? (raw["transcriptStartedAt"] as? String),
                 turnId: turnId
             )
         }()

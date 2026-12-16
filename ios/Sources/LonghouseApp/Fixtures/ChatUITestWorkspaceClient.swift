@@ -274,6 +274,7 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
                     runId: "fixture-run",
                     startedAt: nil,
                     state: "active",
+                    transcriptStartedAt: nil,
                     turnId: "fixture-turn"
                 ),
                 intent: .auto,
@@ -294,6 +295,7 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
                     runId: "fixture-completed-run",
                     startedAt: nil,
                     state: "completed",
+                    transcriptStartedAt: nil,
                     turnId: "fixture-completed-turn"
                 ),
                 intent: .auto,
