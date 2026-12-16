@@ -1788,7 +1788,11 @@ pub fn has_structured_failure(text: Option<&str>) -> bool {
     if value.is_empty() {
         return false;
     }
-    if value.len() >= 12 && value[..12].eq_ignore_ascii_case("[tool error]") {
+    if value
+        .as_bytes()
+        .get(..12)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"[tool error]"))
+    {
         return true;
     }
     if !value.starts_with('{') {

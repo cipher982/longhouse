@@ -427,3 +427,13 @@ fn project_page_items_preserves_compaction_task_notif_pending_turn_end_and_api_e
     assert_eq!(te["pending_background_agents"], json!(2));
     assert_eq!(te["pending_background"]["summary"], json!("2 agents"));
 }
+
+#[test]
+fn tool_error_prefix_can_end_inside_a_utf8_character() {
+    assert!(!projection::has_structured_failure(Some(
+        "0123456789界 text"
+    )));
+    assert!(projection::has_structured_failure(Some(
+        "[Tool Error] failed"
+    )));
+}
