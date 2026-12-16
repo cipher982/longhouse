@@ -482,6 +482,36 @@ describe("subagents and the native bridge", () => {
     expect(() => root().querySelector<HTMLButtonElement>(".subagent-link")!.click()).not.toThrow();
   });
 
+  it("draws a send's receipt mark and words only for an exception", () => {
+    render({
+      items: [
+        { id: "ios-saved", kind: "submitted", body: "saved", status: "working", subtitle: "", receipt: "saved" },
+        {
+          id: "ios-offline",
+          kind: "submitted",
+          body: "offline",
+          status: "working waitingForMachine",
+          subtitle: "Waiting for cinder",
+          receipt: "saved",
+        },
+        { id: "ios-sent", kind: "submitted", body: "sent", status: "sent", subtitle: "", receipt: "delivered" },
+      ],
+    });
+    const statuses = Array.from(root().querySelectorAll<HTMLElement>(".submitted .submitted-status"));
+    const marks = statuses.map((node) => node.querySelector("[data-receipt]")?.getAttribute("data-receipt"));
+    expect(marks).toEqual(["saved", "saved", "delivered"]);
+    expect(statuses.map((node) => node.textContent)).toEqual(["", "Waiting for cinder", ""]);
+    expect(statuses[0].querySelector("[role=img]")?.getAttribute("aria-label")).toBe("Saved by Longhouse");
+    expect(root().querySelector(".submitted.waitingForMachine")).not.toBeNull();
+  });
+
+  it("keeps two ticks on a transcript message sent through Longhouse", () => {
+    render({ items: [{ id: "echo", kind: "message", role: "user", body: "sent earlier", origin: "longhouse" }] });
+    const origin = root().querySelector("#session-chat-input-origin-longhouse");
+    expect(origin?.querySelector("[data-receipt]")?.getAttribute("data-receipt")).toBe("delivered");
+    expect(origin?.textContent).toBe("Longhouse");
+  });
+
   it("draws a submitted row's image from the phone's preview before the echo lands", () => {
     const thumb = "data:image/jpeg;base64,/9j/AAAA";
     render({

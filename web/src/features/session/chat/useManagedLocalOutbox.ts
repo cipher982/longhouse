@@ -605,6 +605,7 @@ export function useManagedLocalOutbox({
         turnEndedDraft,
         outboxActionsRef,
         onDismissTurnEndedDraft: dismissTurnEndedDraft,
+        hostLabel: session.device_id ?? null,
       }),
     [
       dismissTurnEndedDraft,
@@ -616,10 +617,14 @@ export function useManagedLocalOutbox({
       ownsManagedInputs,
       pendingManagedLocalInputs,
       receiptRows,
+      session.device_id,
       session.id,
       turnEndedDraft,
     ],
   );
+  // A Console turn is starting its provider for one of these sends: the
+  // agent's side says so until the provider holds the message.
+  const providerStarting = outboxEntries.some((entry) => entry.starting === true);
 
   // Before paint, so the transcript shows a send in the same frame the
   // composer clears instead of one frame later.
@@ -635,6 +640,7 @@ export function useManagedLocalOutbox({
   );
 
   return {
+    providerStarting,
     isSendLocked,
     followUpsFull,
     isInterrupting,

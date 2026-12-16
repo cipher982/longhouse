@@ -58,8 +58,8 @@ use crate::AppState;
 // ---------------------------------------------------------------------------
 
 pub const CONSOLE_TURN_START_COMMAND: &str = "session.turn.start";
-pub const CONSOLE_CONTROL_REPLY_TIMEOUT_SECS: u64 = 10;
-pub const CONSOLE_FORK_STAGE_REPLY_TIMEOUT_SECS: u64 = 75;
+/// A starting turn whose machine is not connected: it waits, it has not failed.
+pub const MACHINE_OFFLINE_CODE: &str = "machine_offline";
 pub const CONSOLE_STARTING_TTL_SECS: i64 = 5 * 60;
 pub const CONSOLE_RECOVERY_INTERVAL_SECS: u64 = 30;
 pub const WAKE_FALLBACK_MESSAGE: &str = "Background work update";
@@ -418,8 +418,9 @@ impl ConsoleTurnDispatcher {
                 continue;
             };
             let lock = self.session_lock(session_id);
-            {
-                let _guard = lock.lock().await;
+            // A held lock is a dispatch waiting on this machine's reply, and
+            // that reply settles the turn; the sweep moves on to the next.
+            if let Ok(_guard) = lock.try_lock() {
                 if reconcile_single_starting_turn_locked(state, owner_id, device_id, turn).await {
                     reconciled += 1;
                 }
@@ -434,18 +435,6 @@ impl ConsoleTurnDispatcher {
 // ---------------------------------------------------------------------------
 // Console Turn Dispatch Internals
 // ---------------------------------------------------------------------------
-
-/// How long a turn start waits for the Machine Agent's reply. Every adapter
-/// replies once its provider process is spawned and claimed (a provider's own
-/// start runs after the reply, ended by its signals or by Stop), so this
-/// bounds only the reply itself; a dropped connection fails it at once.
-pub fn console_turn_start_timeout(has_fork_stage: bool) -> Duration {
-    Duration::from_secs(if has_fork_stage {
-        CONSOLE_FORK_STAGE_REPLY_TIMEOUT_SECS
-    } else {
-        CONSOLE_CONTROL_REPLY_TIMEOUT_SECS
-    })
-}
 
 fn console_turn_is_expired(turn: &Value, now: DateTime<Utc>) -> bool {
     let raw = turn
@@ -845,6 +834,31 @@ async fn dispatch_claimed_turn_locked(
             .as_ref()
             .is_some_and(|m| m.supports.iter().any(|s| s == &capability));
 
+        if machine.is_none() {
+            // The machine is not connected. The message waits for it: its
+            // connect event replays every starting turn (`reconcile_machine_turns`).
+            let msg = "Waiting for the machine to connect";
+            let upd = update_console_turn_state(
+                state,
+                owner_id,
+                &current_turn,
+                "starting",
+                Some(MACHINE_OFFLINE_CODE),
+                Some(msg),
+                current_turn.get("updated_at").and_then(Value::as_str),
+            )
+            .await?;
+            let persisted = upd.get("turn").cloned().unwrap_or(Value::Null);
+            return Ok(json!({
+                "turn_id": turn_id,
+                "run_id": run_id,
+                "session_id": session_id,
+                "state": persisted.get("state").and_then(Value::as_str).unwrap_or("starting"),
+                "error_code": MACHINE_OFFLINE_CODE,
+                "error": msg,
+            }));
+        }
+
         let mut error_code: Option<String> = None;
         let mut error_msg: Option<String> = None;
         let mut replayed_terminal_state: Option<&'static str> = None;
@@ -857,11 +871,6 @@ async fn dispatch_claimed_turn_locked(
             error_msg = Some(format!("Machine Agent does not advertise {capability}"));
         } else {
             let payload = build_turn_start_payload(&current_turn, &provider);
-            let has_fork = current_turn
-                .get("fork_from_session_id")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.is_empty());
-            let timeout = console_turn_start_timeout(has_fork);
             let mut drain_rx = state.admission.subscribe_drain();
             let cancel = state.lifecycle.cancel.clone();
 
@@ -872,7 +881,10 @@ async fn dispatch_claimed_turn_locked(
                 CONSOLE_TURN_START_COMMAND,
                 Some(session_id.as_str()),
                 payload,
-                timeout,
+                // Every adapter replies once its provider process is spawned
+                // and claimed, so the reply is the signal; a dropped channel
+                // fails the wait at once and the reconcile replays `run_id`.
+                None,
             );
 
             let reply_opt = tokio::select! {
@@ -4205,6 +4217,83 @@ mod tests {
             lock_b.try_lock().is_ok(),
             "different sessions must not serialize against each other"
         );
+    }
+
+    #[tokio::test]
+    async fn a_message_for_an_offline_machine_waits_for_it_instead_of_failing() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "longhouse-control-dispatch-offline-{}",
+            Uuid::new_v4().simple()
+        ));
+        let tenant = make_test_tenant(&tmp_root, "offline-test");
+        let state = tenant.app_state();
+        state
+            .catalog
+            .call(
+                "auth.single_tenant.ensure.v2",
+                json!({"email": "owner@example.com", "provider": "test", "provider_user_id": null}),
+            )
+            .await
+            .unwrap();
+        let session_id = Uuid::new_v4().to_string();
+        state
+            .catalog
+            .call(
+                "session.console.create.v2",
+                json!({"session": {
+                    "session_id": session_id,
+                    "thread_id": Uuid::new_v4().to_string(),
+                    "owner_id": 1,
+                    "provider": "omp",
+                    "device_id": "cinder",
+                    "machine_name": "cinder",
+                    "cwd": "/tmp",
+                    "started_at": Utc::now().to_rfc3339(),
+                }}),
+            )
+            .await
+            .unwrap();
+        let enqueued = state
+            .catalog
+            .call(
+                "session.console.turn.enqueue.v2",
+                json!({"turn": {
+                    "session_id": session_id,
+                    "owner_id": 1,
+                    "message": "fix the login test",
+                    "client_request_id": "crid-offline",
+                    "receipt_id": Uuid::new_v4().to_string(),
+                    "created_at": Utc::now().to_rfc3339(),
+                }}),
+            )
+            .await
+            .unwrap();
+        let turn_id = enqueued["turn"]["turn_id"].as_str().unwrap().to_string();
+        assert_eq!(enqueued["turn"]["state"], "starting");
+
+        // No Machine Agent is connected for "cinder".
+        let outcome = state
+            .console_dispatcher
+            .dispatch_console_turn(&state, 1, &session_id, Some(turn_id.as_str()))
+            .await
+            .unwrap();
+        assert_eq!(outcome["state"], "starting", "{outcome}");
+        assert_eq!(outcome["error_code"], MACHINE_OFFLINE_CODE);
+
+        let current = state
+            .catalog
+            .call(
+                "session.console.turn.current.v2",
+                json!({"session_id": session_id, "owner_id": 1}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(current["turn"]["turn_id"], turn_id.as_str());
+        assert_eq!(current["turn"]["state"], "starting", "{current}");
+        assert_eq!(current["turn"]["error_code"], MACHINE_OFFLINE_CODE);
+
+        drop(tenant);
+        let _ = std::fs::remove_dir_all(&tmp_root);
     }
 
     #[tokio::test]

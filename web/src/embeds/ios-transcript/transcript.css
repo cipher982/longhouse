@@ -97,9 +97,6 @@ body {
   background: var(--user-pending);
 }
 
-.submitted.submitting .bubble {
-  animation: submitted-breathe 1.8s ease-in-out infinite;
-}
 
 .submitted.queued .bubble {
   background: transparent;
@@ -109,7 +106,8 @@ body {
   color: var(--secondary);
 }
 
-.submitted.couldNotConfirm .bubble,
+.submitted.noAnswer .bubble,
+.submitted.notSent .bubble,
 .submitted.failed .bubble {
   opacity: 0.6;
 }
@@ -120,6 +118,31 @@ body {
   font-size: 12px;
   font-weight: 600;
   text-align: right;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  justify-content: flex-end;
+}
+.submitted-status:empty {
+  display: none;
+}
+
+/* A send's receipt mark: static and neutral. Colour only repeats what its
+   shape and words already say; delivery is an acknowledgement, never motion. */
+.receipt {
+  display: inline-flex;
+  flex: none;
+  line-height: 0;
+  color: var(--secondary);
+}
+.receipt svg {
+  display: block;
+}
+.submitted.waitingForMachine .receipt,
+.submitted.failed .receipt,
+.submitted.notSent .receipt,
+.submitted.needsUserDecision .receipt {
+  color: var(--attention);
 }
 
 .submitted-attachments {
@@ -147,21 +170,16 @@ body {
   padding: 2px 0;
 }
 
-.submitted.couldNotConfirm .submitted-status,
+.submitted.waitingForMachine .submitted-status,
+.submitted.noAnswer .submitted-status,
+.submitted.notSent .submitted-status,
 .submitted.failed .submitted-status {
   color: var(--attention);
 }
 
-@keyframes submitted-breathe {
-  0%, 100% { opacity: 0.5; }
-  50% { opacity: 0.85; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .submitted.submitting .bubble {
-    animation: none;
-    opacity: 0.65;
-  }
+/* Only this phone has it: a quieter capsule, held still. */
+.submitted.submitting .bubble {
+  opacity: 0.65;
 }
 
 .action {

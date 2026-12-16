@@ -739,6 +739,7 @@ struct SessionView: View {
             SessionRuntimeDock(
                 detail: detail,
                 activity: viewModel.activity,
+                providerStartingLabel: viewModel.providerStartingLabel,
                 realtimeConnection: viewModel.realtimeConnection,
                 hostUpdateState: viewModel.hostUpdateState,
                 hostUpdateNow: viewModel.hostUpdateNow,

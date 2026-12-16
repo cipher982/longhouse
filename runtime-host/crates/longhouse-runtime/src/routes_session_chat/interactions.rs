@@ -1304,7 +1304,6 @@ async fn create_directed_input_for_actor(
                     model: None,
                     effort_specified: false,
                     effort: None,
-                    async_accept: false,
                 };
                 let resp =
                     handle_unified_session_input(state, &target_session, owner_id, &req, None)
@@ -1338,7 +1337,6 @@ async fn create_directed_input_for_actor(
                     model: None,
                     effort_specified: false,
                     effort: None,
-                    async_accept: false,
                 };
                 let _ = handle_unified_session_input(state, &target_session, owner_id, &req, None)
                     .await;

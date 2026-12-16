@@ -254,7 +254,17 @@ export function describeCommandReceipt({
   text: string;
   provider: string | null | undefined;
   itemCommand?: AgentEventItemCommand | null;
-  sendState?: "sending" | "follow-up" | "waiting" | "steering" | "delivered" | "unconfirmed" | "failed" | null;
+  sendState?:
+    | "sending"
+    | "saved"
+    | "follow-up"
+    | "waiting"
+    | "steering"
+    | "offline"
+    | "delivered"
+    | "unconfirmed"
+    | "failed"
+    | null;
   sendDetail?: string | null;
   sendCommandReply?: InputCommandResponse | null;
   isLonghouseAuthored?: boolean;
@@ -284,7 +294,7 @@ export function describeCommandReceipt({
 
   // 1. Live outbox send states (before transcript echo replaces the row).
   if (sendState) {
-    if (sendState === "sending") {
+    if (sendState === "sending" || sendState === "saved") {
       return {
         name,
         token,
@@ -296,7 +306,12 @@ export function describeCommandReceipt({
         popover: null,
       };
     }
-    if (sendState === "follow-up" || sendState === "waiting" || sendState === "steering") {
+    if (
+      sendState === "follow-up" ||
+      sendState === "waiting" ||
+      sendState === "steering" ||
+      sendState === "offline"
+    ) {
       return {
         name,
         token,

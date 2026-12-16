@@ -228,6 +228,9 @@ interface ComposerStatusLineProps {
   composerElapsedSeconds: number | null;
   composerLeadLabel: string | null;
   composerObservedClock: string | null;
+  /** "Starting OMP on cube": a Console turn is starting its provider for a
+   * send the provider does not hold yet. */
+  startingLabel?: string | null;
 }
 
 export function ComposerStatusLine({
@@ -252,6 +255,7 @@ export function ComposerStatusLine({
   composerElapsedSeconds,
   composerLeadLabel,
   composerObservedClock,
+  startingLabel = null,
 }: ComposerStatusLineProps) {
   // The status strip above the composer: live state only, outside the
   // composer's border, because nothing in it edits the next message. One line
@@ -275,9 +279,14 @@ export function ComposerStatusLine({
   const hasDelegatedWork =
     session.session_state?.delegation?.state === "pending" &&
     ((session.session_state.delegation.count ?? 0) > 0 || (session.session_state.delegation.items?.length ?? 0) > 0);
+  // The agent's side while its provider starts: the send's own mark stays a
+  // single tick until the provider holds it, so this line is the only motion.
+  const showStartingLine =
+    !showComposerUnavailableState && !showNowLine && !showAttentionLine && Boolean(startingLabel);
   const showRestLine =
     !showComposerUnavailableState &&
     !showNowLine &&
+    !showStartingLine &&
     composerState.tone === "cool" &&
     !showMachineChip &&
     !hasDelegatedWork &&
@@ -353,6 +362,20 @@ export function ComposerStatusLine({
           {/* At phone width the toolbar has no room: Stop rides beside the
               state it stops. */}
           {isMobileComposer && !parkedBackgroundWork && stopInterruptButton ? (
+            <span className="status-strip-line__stop">{stopInterruptButton}</span>
+          ) : null}
+        </div>
+      ) : null}
+      {showStartingLine ? (
+        <div className="status-strip-line" data-testid="session-status-now" data-now="starting">
+          <span className="status-strip-line__label">Now</span>
+          <div className="session-chat-composer__head" data-testid="session-chat-composer-head">
+            <StatusBulb state="working" />
+            <span className="session-chat-composer__head-label" data-testid="session-status-starting">
+              {startingLabel}
+            </span>
+          </div>
+          {isMobileComposer && stopInterruptButton ? (
             <span className="status-strip-line__stop">{stopInterruptButton}</span>
           ) : null}
         </div>

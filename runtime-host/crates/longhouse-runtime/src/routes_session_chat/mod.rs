@@ -1364,7 +1364,7 @@ pub(super) async fn dispatch_managed_control_command(
             command_type,
             Some(session.id.as_str()),
             Value::Object(wire_payload),
-            Duration::from_secs(timeout_secs),
+            Some(Duration::from_secs(timeout_secs)),
         )
         .await;
 

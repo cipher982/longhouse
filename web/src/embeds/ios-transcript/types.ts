@@ -103,6 +103,8 @@ export interface TranscriptItem {
   attachments?: AttachmentSummary[] | null;
   /** A failed submitted row the provider never read: the app can send it again. */
   canRetry?: boolean | null;
+  /** A submitted row's receipt mark: sending, saved, delivered or failed. */
+  receipt?: string | null;
   attachedImages?: number | null;
   attachmentThumbs?: string[] | null;
   failurePreview?: string | null;
@@ -148,7 +150,7 @@ export interface OverlayRow {
   /** True: stands at its send time. False: after the transcript, in send order. */
   placedAtSendTime: boolean;
   createdAtMs: number;
-  /** `submitting`, `working`, `sent`, `queued`, `couldNotConfirm`, `failed` or `needsUserDecision`. */
+  /** `submitting`, `working`, `sent`, `queued`, `noAnswer`, `notSent`, `failed` or `needsUserDecision`. */
   phase: string;
 }
 

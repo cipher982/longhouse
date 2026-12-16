@@ -2,7 +2,6 @@ import { messagePreview } from "@/shared/session/model/messagePreview";
 import { memo, useState } from "react";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 import { RelativeTime } from "@/shared/ui/RelativeTime";
-import { useHeartbeat } from "@/shared/hooks/useHeartbeat";
 import type { TimelineItem } from "@/shared/session/model";
 import {
   formatTime,
@@ -19,11 +18,21 @@ import {
 } from "@/shared/session/slashCommands";
 import { MarkdownBody } from "../MarkdownBody";
 import { PlainTextBody } from "../PlainTextBody";
-import { OUTBOX_STATE_LABEL, type OutboxEntry } from "../OutboxRow";
+import { OUTBOX_RECEIPT_MARK, OUTBOX_STATE_LABEL, type OutboxEntry } from "../OutboxRow";
 import { localSendCommandReply } from "../chat/sendCommandReplies";
 import { localSendPreviews } from "../chat/sendPreviews";
 import { AttachedImages, MediaStrip, mediaRefsForEvents, SendAttachments } from "./TimelineMedia";
 import { GoalEndRow, TurnEndRow, type GoalEndSummary } from "./TimelineStructuralRows";
+import { ReceiptMark } from "./ReceiptMark";
+
+/** The words beside a send's mark: none on the happy path, else the state's
+ * own (or the entry's), then the detail. A detail alone reads as a sentence. */
+function sendStatusWords(send: OutboxEntry): { label: string; detail: string | null } {
+  const label = send.label ?? OUTBOX_STATE_LABEL[send.state];
+  if (!send.detail) return { label, detail: null };
+  if (label) return { label, detail: `: ${send.detail}` };
+  return { label: "", detail: send.detail.charAt(0).toUpperCase() + send.detail.slice(1) };
+}
 
 /**
  * A transcript message. A user's send in flight renders through this same
@@ -78,7 +87,6 @@ export const MessageRow = memo(function MessageRow({
   const short = messagePreview(preview);
   const isLong = short !== preview;
   const [expanded, setExpanded] = useState(false);
-  useHeartbeat(send?.state === "sending");
   const rawVisible = expanded ? preview : short;
   const visible = isAssistant && event.item?.goal_end ? stripGoalEndMarkers(rawVisible) : rawVisible;
 
@@ -212,10 +220,16 @@ export const MessageRow = memo(function MessageRow({
         <div className="tl-msg__meta" {...{ elementtiming: "longhouse-session-timeline-row" }}>
           {send && !commandReceipt?.label ? (
             <span className="tl-msg__outbox-status" role="status">
-              {OUTBOX_STATE_LABEL[send.state]}
+              <ReceiptMark kind={OUTBOX_RECEIPT_MARK[send.state]} />
+              {sendStatusWords(send).label}
               {send.detail ? (
-                <span className="tl-msg__outbox-detail">: {send.detail}</span>
+                <span className="tl-msg__outbox-detail">{sendStatusWords(send).detail}</span>
               ) : null}
+            </span>
+          ) : !send && isLonghouseAuthored && !commandReceipt?.label ? (
+            // In the transcript, so the agent has it: the same mark stays.
+            <span className="tl-msg__receipt">
+              <ReceiptMark kind="delivered" />
             </span>
           ) : null}
           {send?.actions?.map((action) => (

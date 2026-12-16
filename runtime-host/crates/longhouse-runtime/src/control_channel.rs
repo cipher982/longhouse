@@ -353,7 +353,7 @@ impl ControlRegistry {
             command_type,
             inferred_sid.as_deref(),
             payload,
-            timeout,
+            Some(timeout),
         )
         .await
     }
@@ -367,7 +367,7 @@ impl ControlRegistry {
         command_type: &str,
         session_id: Option<&str>,
         payload: Value,
-        timeout: Duration,
+        timeout: Option<Duration>,
     ) -> Result<Value, &'static str> {
         let tx = {
             let guard = self.channels.read().await;
@@ -402,17 +402,25 @@ impl ControlRegistry {
         if tx.try_send(ControlOutbound::Text(msg)).is_err() {
             return Err("machine_disconnected");
         }
-        match tokio::time::timeout(timeout, resp_rx).await {
-            Ok(Ok(Ok(val))) => {
+        // Without a bound the wait ends on the reply or on the channel's end:
+        // `unregister` and a replacing channel fail every pending command.
+        let reply = match timeout {
+            Some(bound) => match tokio::time::timeout(bound, resp_rx).await {
+                Ok(reply) => reply,
+                Err(_) => return Err("command_timeout"),
+            },
+            None => resp_rx.await,
+        };
+        match reply {
+            Ok(Ok(val)) => {
                 _cleanup.key = None;
                 Ok(val)
             }
-            Ok(Ok(Err(reason))) => {
+            Ok(Err(reason)) => {
                 _cleanup.key = None;
                 Err(reason)
             }
-            Ok(Err(_)) => Err("command_cancelled"),
-            Err(_) => Err("command_timeout"),
+            Err(_) => Err("command_cancelled"),
         }
     }
 }

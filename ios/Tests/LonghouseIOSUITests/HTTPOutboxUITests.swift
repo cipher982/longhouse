@@ -171,8 +171,8 @@ final class HTTPOutboxUITests: XCTestCase {
         XCTAssertEqual(retryPost.attachmentSha256, firstPost.attachmentSha256)
         XCTAssertEqual(retryPost.attachmentBytes, firstPost.attachmentBytes)
         XCTAssertTrue(
-            waitForWebViewText(liveWebView, containing: "Delivered", timeout: Self.timeout),
-            "the server accepted the retry and its Console turn runs; turn progress belongs to the activity dock"
+            waitForWebViewText(liveWebView, containing: "Saved by Longhouse", timeout: Self.timeout),
+            "the server accepted the retry and its Console turn runs: one tick until the agent holds it; turn progress belongs to the activity dock"
         )
         XCTAssertFalse(retrySend.exists, "active Console work must not offer another send retry")
         XCTAssertFalse(

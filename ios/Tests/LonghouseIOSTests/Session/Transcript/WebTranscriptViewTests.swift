@@ -120,16 +120,49 @@ final class WebTranscriptViewTests: XCTestCase {
                 submittedInputs: [makeSubmittedInput(text: "t", clientRequestId: "r", serverInputId: nil, phase: phase, lastError: error)]
             ).first?.row.subtitle
         }
-        XCTAssertEqual(subtitle(.sent), "Delivered")
-        XCTAssertEqual(subtitle(.working), "Delivered")
+        // The happy path is the mark alone; words are for exceptions.
+        XCTAssertEqual(subtitle(.sent), "")
+        XCTAssertEqual(subtitle(.working), "")
         XCTAssertEqual(subtitle(.queued), "Waiting to send")
-        XCTAssertEqual(subtitle(.submitting), "Sending…")
-        XCTAssertEqual(subtitle(.submitting, "reconnecting to Longhouse"), "Sending…: reconnecting to Longhouse")
+        XCTAssertEqual(subtitle(.submitting), "")
+        XCTAssertEqual(subtitle(.submitting, "reconnecting to Longhouse"), "Reconnecting to Longhouse")
         XCTAssertEqual(subtitle(.submitting, HostLinkCopy.sendQueued), HostLinkCopy.sendQueued)
         XCTAssertEqual(subtitle(.noAnswer, "delivery_unknown: no echo"), "No answer from your machine: it may still reach the agent")
         XCTAssertEqual(subtitle(.notSent), "Not sent: couldn't reach Longhouse")
         XCTAssertEqual(subtitle(.needsUserDecision, "The active turn already ended."), "Needs choice: The active turn already ended.")
         XCTAssertEqual(subtitle(.failed, "provider_auth_missing: run login"), "Not delivered: provider_auth_missing: run login")
+    }
+
+    /// A clock while only this phone has it, one tick once Longhouse holds
+    /// it, two once the agent does (OUTBOX_RECEIPT_MARK on web).
+    func testOverlayMarksEachSubmittedPhase() {
+        func receipt(_ phase: SubmittedInputPhase, status: String? = nil) -> String? {
+            var input = makeSubmittedInput(text: "t", clientRequestId: "r", serverInputId: nil, phase: phase, lastError: nil)
+            input.deliveryStatus = status
+            return WebTranscriptView.overlayRows(projectionItems: [], submittedInputs: [input]).first?.row.receipt
+        }
+        XCTAssertEqual(receipt(.submitting), "sending")
+        XCTAssertEqual(receipt(.submitting, status: "delivering"), "saved")
+        XCTAssertEqual(receipt(.queued), "saved")
+        XCTAssertEqual(receipt(.working), "saved")
+        XCTAssertEqual(receipt(.working, status: "delivering"), "saved")
+        XCTAssertEqual(receipt(.working, status: "delivered"), "delivered")
+        XCTAssertEqual(receipt(.sent), "delivered")
+        XCTAssertEqual(receipt(.noAnswer), "saved")
+        XCTAssertEqual(receipt(.failed), "failed")
+        XCTAssertEqual(receipt(.notSent), "failed")
+    }
+
+    /// A send held for its machine says which machine, in the attention colour.
+    func testOverlayNamesTheMachineASendWaitsFor() throws {
+        var input = makeSubmittedInput(text: "t", clientRequestId: "r", serverInputId: nil, phase: .working, lastError: nil)
+        input.deliveryStatus = "delivering"
+        input.waitingForMachine = "cinder"
+        let row = try XCTUnwrap(WebTranscriptView.overlayRows(projectionItems: [], submittedInputs: [input]).first?.row)
+        XCTAssertEqual(row.subtitle, "Waiting for cinder")
+        XCTAssertEqual(row.receipt, "saved")
+        XCTAssertEqual(row.status, "working waitingForMachine")
+        XCTAssertFalse(input.startsProvider)
     }
 
     /// The document draws actions from the row status
@@ -208,25 +241,25 @@ final class WebTranscriptViewTests: XCTestCase {
         XCTAssertEqual(label(.sent, applied: "steer"), "Steering at next step")
         XCTAssertEqual(label(.sent, intent: "steer"), "Steering at next step")
 
-        // Not a steer: delivering is still sending, delivered is delivered.
-        XCTAssertEqual(label(.queued, status: "delivering"), "Sending…")
-        XCTAssertEqual(label(.queued, intent: "follow_up", status: "delivering"), "Sending…")
-        XCTAssertEqual(label(.queued, status: "delivered"), "Delivered")
-        XCTAssertEqual(label(.working, status: "delivering"), "Sending…")
-        XCTAssertEqual(label(.sent, applied: "auto"), "Delivered")
-        XCTAssertEqual(label(.sent, intent: "follow_up"), "Delivered")
+        // Not a steer: delivering and delivered need no words; the mark says it.
+        XCTAssertEqual(label(.queued, status: "delivering"), "")
+        XCTAssertEqual(label(.queued, intent: "follow_up", status: "delivering"), "")
+        XCTAssertEqual(label(.queued, status: "delivered"), "")
+        XCTAssertEqual(label(.working, status: "delivering"), "")
+        XCTAssertEqual(label(.sent, applied: "auto"), "")
+        XCTAssertEqual(label(.sent, intent: "follow_up"), "")
 
         // The applied intent wins over the one sent.
         XCTAssertEqual(label(.sent, intent: "auto", applied: "steer"), "Steering at next step")
         XCTAssertEqual(label(.queued, intent: "auto", applied: "follow_up", status: "queued"), "Follows up after this turn")
 
         // `sent` is terminal success: an older status cannot pull it back.
-        XCTAssertEqual(label(.sent, status: "queued"), "Delivered")
+        XCTAssertEqual(label(.sent, status: "queued"), "")
 
         // A steer whose echo exists off the page, or a settled receipt placed
         // at its send time, is past its steer point.
-        XCTAssertEqual(label(.sent, applied: "steer", linkedEventId: "evt-1"), "Delivered")
-        XCTAssertEqual(label(.sent, applied: "steer", status: "delivered", placed: true), "Delivered")
+        XCTAssertEqual(label(.sent, applied: "steer", linkedEventId: "evt-1"), "")
+        XCTAssertEqual(label(.sent, applied: "steer", status: "delivered", placed: true), "")
     }
 
     func testOverlayCarriesBoundedAttachmentSummaryAndPlacementFacts() {

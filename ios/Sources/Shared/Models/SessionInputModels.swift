@@ -265,6 +265,8 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
     /// The Console turn this send started, if it started one. `failed` on a
     /// send with no transcript row means the agent never read it.
     let turnState: String?
+    /// The stored error, `{"code","message"}` as JSON text, while one is set.
+    let errorJson: String?
 
     init(
         clientRequestId: String?,
@@ -275,7 +277,8 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
         eventAt: String? = nil,
         text: String? = nil,
         origin: String? = nil,
-        turnState: String? = nil
+        turnState: String? = nil,
+        errorJson: String? = nil
     ) {
         self.clientRequestId = clientRequestId
         self.intent = intent
@@ -286,6 +289,27 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
         self.eventId = eventId
         self.eventAt = eventAt
         self.turnState = turnState
+        self.errorJson = errorJson
+    }
+
+    /// The stored error's code, if any.
+    var errorCode: String? {
+        guard let data = errorJson?.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        return object["code"] as? String
+    }
+
+    /// Saved, and waiting for its machine to connect: it starts when the
+    /// machine does, so it reads as waiting, not stale or failed.
+    var waitsForMachine: Bool {
+        status.lowercased() == "delivering" && Self.isMachineOfflineCode(errorCode)
+    }
+
+    /// The raw code a stored receipt carries, or the normalized one the
+    /// receipt endpoint serves.
+    static func isMachineOfflineCode(_ code: String?) -> Bool {
+        code == "machine_offline" || code == "machine_unreachable"
     }
 }
 

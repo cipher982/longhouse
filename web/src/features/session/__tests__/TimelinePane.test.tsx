@@ -462,6 +462,12 @@ function makeFailedToolItem(output: string, wrapped = true): TimelineItem {
   } as TimelineItem;
 }
 
+
+/** The receipt mark a row draws: "sending", "saved", "delivered" or "failed". */
+function receiptMark(row: Element): string | null {
+  return row.querySelector("[data-testid=session-receipt-mark]")?.getAttribute("data-receipt") ?? null;
+}
+
 describe("TimelinePane", () => {
   it("does not re-register the scroll node on parent state updates", () => {
     function Parent() {
@@ -786,6 +792,10 @@ describe("TimelinePane", () => {
 
     expect(screen.getByTestId("session-input-origin-longhouse")).toHaveTextContent("Longhouse");
     expect(screen.getByLabelText("Sent via Longhouse")).toBeInTheDocument();
+    // In the transcript, so the agent has it: its two ticks stay.
+    const mark = screen.getByTestId("session-receipt-mark");
+    expect(mark).toHaveAttribute("data-receipt", "delivered");
+    expect(mark).toHaveAttribute("aria-label", "Delivered");
   });
 
   it("shows a send's images as thumbnails from the served attachment list", () => {
@@ -1876,7 +1886,11 @@ describe("TimelinePane outbox", () => {
       "sending",
       "follow-up",
     ]);
-    expect(rows[0]).toHaveTextContent("Sending…");
+    // The happy path is a mark with no words; an exception says its words.
+    expect(receiptMark(rows[0])).toBe("sending");
+    expect(rows[0].querySelector("[role=img]")).toHaveAttribute("aria-label", "Sending");
+    expect(rows[0].querySelector("[role=status]")).toHaveTextContent(/^$/);
+    expect(receiptMark(rows[1])).toBe("saved");
     expect(rows[1]).toHaveTextContent("Follows up after this turn");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onCancel).toHaveBeenCalledTimes(1);
@@ -1980,7 +1994,7 @@ describe("TimelinePane outbox", () => {
       ...document.querySelectorAll('[data-testid="session-outbox-row"], #event--3, #event-1'),
     ].map((node) => node.getAttribute("data-outbox-state") ?? node.id);
     expect(order).toEqual(["event-1", "delivered", "event--3", "follow-up"]);
-    expect(screen.getAllByTestId("session-outbox-row")[0]).toHaveTextContent("Delivered");
+    expect(receiptMark(screen.getAllByTestId("session-outbox-row")[0])).toBe("delivered");
   });
 
   it("keeps a new send below a live preview that was already on screen before the send", () => {
@@ -2235,7 +2249,7 @@ describe("TimelinePane outbox", () => {
       expect(row).toHaveClass("tl-msg--user");
       expect(row.querySelector("[data-testid=session-ask-time]")).not.toBeNull();
       expect(row).toHaveTextContent("Longhouse");
-      expect(row).toHaveTextContent("Delivered");
+      expect(receiptMark(row)).toBe("delivered");
     });
 
     it("keeps the same DOM node when the echo replaces the send, and never shows both", () => {

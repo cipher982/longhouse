@@ -10470,12 +10470,6 @@
       "SessionInputRequest": {
         "description": "User input targeted at a managed session.",
         "properties": {
-          "async_accept": {
-            "default": false,
-            "description": "Opt-in fast return for Console turns: return outcome=queued as soon as the durable turn row is committed and dispatch over the control channel asynchronously.",
-            "title": "Async Accept",
-            "type": "boolean"
-          },
           "client_request_id": {
             "description": "Caller-owned idempotency key. If delivery is unknown, retry the exact payload with this same identity.",
             "maxLength": 64,

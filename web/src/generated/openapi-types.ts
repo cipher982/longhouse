@@ -7759,12 +7759,6 @@ export interface components {
          */
         SessionInputRequest: {
             /**
-             * Async Accept
-             * @description Opt-in fast return for Console turns: return outcome=queued as soon as the durable turn row is committed and dispatch over the control channel asynchronously.
-             * @default false
-             */
-            async_accept: boolean;
-            /**
              * Client Request Id
              * @description Caller-owned idempotency key. If delivery is unknown, retry the exact payload with this same identity.
              */

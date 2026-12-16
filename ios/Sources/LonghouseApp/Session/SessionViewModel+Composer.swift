@@ -813,8 +813,16 @@ extension SessionViewModel {
         var changed = false
         for index in next.indices {
             let input = next[index]
+            guard input.phase == .queued || input.phase == .working || input.phase == .submitting,
+                  let receipt = served[input.clientRequestId]
+            else { continue }
+            // Held for its machine to connect: the row names the machine.
+            let waitingFor = receipt.waitsForMachine ? (detail?.targetMachineName ?? "your machine") : nil
+            if input.waitingForMachine != waitingFor {
+                next[index].waitingForMachine = waitingFor
+                changed = true
+            }
             guard input.phase == .queued || input.phase == .working,
-                  let receipt = served[input.clientRequestId],
                   let rank = Self.receiptProgressRank[receipt.status.lowercased()]
             else { continue }
             let currentRank = input.deliveryStatus.flatMap { Self.receiptProgressRank[$0.lowercased()] } ?? -1
@@ -829,6 +837,15 @@ extension SessionViewModel {
             }
         }
         if changed { submittedInputs = next }
+    }
+
+    /// "Starting OMP on cube": a Console turn is starting its provider for one
+    /// of this phone's sends, which the provider does not hold yet.
+    var providerStartingLabel: String? {
+        guard let detail, submittedInputs.contains(where: \.startsProvider) else { return nil }
+        let provider = SlashCommandSupport.providerDisplayName(detail.provider)
+        guard let machine = detail.targetMachineName else { return "Starting \(provider)" }
+        return "Starting \(provider) on \(machine)"
     }
 
     /// Receipt statuses a waiting or running row can move through, in order.

@@ -18,6 +18,7 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::catalog_backend::MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS;
+use crate::control_dispatch::MACHINE_OFFLINE_CODE;
 use crate::http_util::{json_err, peer_from_extensions, str_field};
 use crate::routes_auth::authenticate_user;
 use crate::AppState;
@@ -908,7 +909,7 @@ pub async fn create_console_turn_agents_handler(
         // session's current turn, so only the dispatch outcome carries why.
         if let Some(refused) = dispatched.ok().filter(|outcome| {
             str_field(outcome, "turn_id") == Some(turn_id.as_str())
-                && str_field(outcome, "error_code").is_some()
+                && str_field(outcome, "error_code").is_some_and(|code| code != MACHINE_OFFLINE_CODE)
         }) {
             return console_turn_dispatch_error(&refused);
         }
@@ -931,7 +932,8 @@ pub async fn create_console_turn_agents_handler(
         }
     }
 
-    if str_field(&turn_val, "error_code").is_some() {
+    // A turn waiting for its machine is accepted: it starts when the machine connects.
+    if str_field(&turn_val, "error_code").is_some_and(|code| code != MACHINE_OFFLINE_CODE) {
         return console_turn_dispatch_error(&turn_val);
     }
 

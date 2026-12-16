@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-MJ2swfNWOIHEs44PvB6//1wUa1C/d/g65ECbkoNfFtg='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-VyouUrFWG1PR4t9gcBrSIoLxkaI1zHcdKm63nwBEzmg='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -104,9 +104,6 @@ body {
   background: var(--user-pending);
 }
 
-.submitted.submitting .bubble {
-  animation: submitted-breathe 1.8s ease-in-out infinite;
-}
 
 .submitted.queued .bubble {
   background: transparent;
@@ -116,7 +113,8 @@ body {
   color: var(--secondary);
 }
 
-.submitted.couldNotConfirm .bubble,
+.submitted.noAnswer .bubble,
+.submitted.notSent .bubble,
 .submitted.failed .bubble {
   opacity: 0.6;
 }
@@ -127,6 +125,31 @@ body {
   font-size: 12px;
   font-weight: 600;
   text-align: right;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  justify-content: flex-end;
+}
+.submitted-status:empty {
+  display: none;
+}
+
+/* A send's receipt mark: static and neutral. Colour only repeats what its
+   shape and words already say; delivery is an acknowledgement, never motion. */
+.receipt {
+  display: inline-flex;
+  flex: none;
+  line-height: 0;
+  color: var(--secondary);
+}
+.receipt svg {
+  display: block;
+}
+.submitted.waitingForMachine .receipt,
+.submitted.failed .receipt,
+.submitted.notSent .receipt,
+.submitted.needsUserDecision .receipt {
+  color: var(--attention);
 }
 
 .submitted-attachments {
@@ -154,21 +177,16 @@ body {
   padding: 2px 0;
 }
 
-.submitted.couldNotConfirm .submitted-status,
+.submitted.waitingForMachine .submitted-status,
+.submitted.noAnswer .submitted-status,
+.submitted.notSent .submitted-status,
 .submitted.failed .submitted-status {
   color: var(--attention);
 }
 
-@keyframes submitted-breathe {
-  0%, 100% { opacity: 0.5; }
-  50% { opacity: 0.85; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .submitted.submitting .bubble {
-    animation: none;
-    opacity: 0.65;
-  }
+/* Only this phone has it: a quieter capsule, held still. */
+.submitted.submitting .bubble {
+  opacity: 0.65;
 }
 
 .action {
@@ -5528,6 +5546,42 @@ summary:has(> .run-dot) {
 		};
 	}
 	//#endregion
+	//#region src/shared/session/receiptMark.ts
+	/** What each mark says to a screen reader and on hover. */
+	var RECEIPT_MARK_LABEL = {
+		sending: "Sending",
+		saved: "Saved by Longhouse",
+		delivered: "Delivered",
+		failed: "Not delivered"
+	};
+	/** Each mark in a 16x12 box, stroked at 1.5 with round caps and joins. */
+	var RECEIPT_MARK_SHAPES = {
+		sending: {
+			circle: true,
+			paths: ["M8 3.7V6l1.6 1.1"]
+		},
+		saved: {
+			circle: false,
+			paths: ["M4 6.3 6.7 9l5.4-6"]
+		},
+		delivered: {
+			circle: false,
+			paths: ["M1.6 6.3 4.3 9l5.4-6", "M7.4 8.3 8.1 9l5.4-6"]
+		},
+		failed: {
+			circle: true,
+			paths: ["M8 3.6v2.8", "M8 8.4h.01"]
+		}
+	};
+	function isReceiptMarkKind(value) {
+		return value === "sending" || value === "saved" || value === "delivered" || value === "failed";
+	}
+	/** The mark's SVG as markup, for documents rendered from strings. */
+	function receiptMarkSvg(kind) {
+		const shape = RECEIPT_MARK_SHAPES[kind];
+		return `<svg width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${shape.circle ? "<circle cx=\"8\" cy=\"6\" r=\"4.6\"/>" : ""}${shape.paths.map((d) => `<path d="${d}"/>`).join("")}</svg>`;
+	}
+	//#endregion
 	//#region src/shared/session/model/planSteps.ts
 	/** A provider's step status in the five words every plan surface uses. */
 	function normalizePlanStatus(raw) {
@@ -5890,7 +5944,7 @@ summary:has(> .run-dot) {
 					}
 					return `<div${idAttr} class="cmd-receipt ${escapeHtml$1(cmd.tone)}" data-testid="session-command-receipt">${line}</div>`;
 				}
-				return item.origin === "longhouse" ? "<div id=\"session-chat-input-origin-longhouse\" class=\"origin\" aria-label=\"Sent via Longhouse\">Longhouse</div>" : "";
+				return item.origin === "longhouse" ? `<div id="session-chat-input-origin-longhouse" class="origin" aria-label="Sent via Longhouse">${receiptMarkHtml("delivered")}Longhouse</div>` : "";
 			})();
 			return `
           <div class="row message user">
@@ -5914,6 +5968,10 @@ summary:has(> .run-dot) {
         </article>
       `;
 	}
+	/** A send's static receipt mark; the same shapes the web transcript draws. */
+	function receiptMarkHtml(kind) {
+		return `<span class="receipt ${kind}" role="img" aria-label="${RECEIPT_MARK_LABEL[kind]}" data-receipt="${kind}">${receiptMarkSvg(kind)}</span>`;
+	}
 	var DATA_IMAGE_URL = /^data:image\/(?:jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/;
 	function submitted(item) {
 		const list = item.attachments || [];
@@ -5936,12 +5994,13 @@ summary:has(> .run-dot) {
 		const cmd = item.command;
 		const submittedBubble = cmd ? `<span class="cmd-chip${cmd.tone === "warn" ? " warn" : cmd.tone === "bad" ? " bad" : ""}" data-testid="session-command-chip">${escapeHtml$1(cmd.token)}</span>${cmd.bodyAfterToken ? escapeHtml$1(cmd.bodyAfterToken) : ""}` : escapeHtml$1(item.body || "");
 		const submittedStatusTone = cmd ? ` cmd-receipt ${escapeHtml$1(cmd.tone)}` : "";
+		const mark = !cmd && isReceiptMarkKind(item.receipt) ? receiptMarkHtml(item.receipt) : "";
 		return `
         <div class="row message user submitted ${escapeHtml$1(item.status || "")}">
           <div>
             <div class="bubble">${submittedBubble}</div>
             ${attachments}
-            <div class="submitted-status${submittedStatusTone}">${escapeHtml$1(cmd?.label || item.subtitle || "")}</div>
+            <div class="submitted-status${submittedStatusTone}">${mark}${escapeHtml$1(cmd?.label || item.subtitle || "")}</div>
             ${actions}
           </div>
         </div>
@@ -10339,7 +10398,7 @@ summary:has(> .run-dot) {
 		const clock = formatClock(timestamp);
 		const clockSuffix = clock ? ` · ${clock}` : "";
 		if (sendState) {
-			if (sendState === "sending") return {
+			if (sendState === "sending" || sendState === "saved") return {
 				name,
 				token,
 				bodyAfterToken,
@@ -10349,7 +10408,7 @@ summary:has(> .run-dot) {
 				label: `Sending ${token}`,
 				popover: null
 			};
-			if (sendState === "follow-up" || sendState === "waiting" || sendState === "steering") return {
+			if (sendState === "follow-up" || sendState === "waiting" || sendState === "steering" || sendState === "offline") return {
 				name,
 				token,
 				bodyAfterToken,

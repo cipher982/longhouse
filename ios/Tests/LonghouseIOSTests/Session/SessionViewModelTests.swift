@@ -1302,13 +1302,13 @@ struct SessionViewModelTests {
         )
         for _ in 0..<20 { await Task.yield() }
 
-        // Longhouse may have it: the row keeps sending, with no actions and
-        // no banner, until the receipt settles.
+        // Longhouse may have it: the row keeps waiting, with no words, no
+        // actions and no banner, until the receipt settles.
         #expect(!sent)
         #expect(await api.sentRequestIds() == [clientRequestId])
         let row = try #require(model.submittedInputs.first)
         #expect(row.phase == .submitting)
-        #expect(WebTranscriptView.submittedStatus(row) == "Sending…")
+        #expect(WebTranscriptView.submittedStatus(row) == "")
         #expect(model.errorMessage == nil)
         #expect(model.refreshErrorMessage == nil)
         #expect(store.load(

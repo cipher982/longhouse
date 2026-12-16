@@ -442,6 +442,7 @@ export function SessionChat({
     hostUpdateQueued,
     handleManagedLocalSend,
     handleInterrupt,
+    providerStarting,
   } = useManagedLocalOutbox({
     session,
     isManagedLocal,
@@ -949,6 +950,11 @@ export function SessionChat({
       composerElapsedSeconds={statusState.composerElapsedSeconds}
       composerLeadLabel={statusState.composerLeadLabel}
       composerObservedClock={statusState.composerObservedClock}
+      startingLabel={
+        providerStarting
+          ? `Starting ${providerDisplayName}${session.device_id ? ` on ${session.device_id}` : ""}`
+          : null
+      }
     />
   );
 

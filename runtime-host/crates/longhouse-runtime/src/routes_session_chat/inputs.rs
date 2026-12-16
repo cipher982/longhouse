@@ -60,8 +60,6 @@ pub struct SessionInputRequest {
     model: Option<String>,
     #[serde(default)]
     effort: Option<String>,
-    #[serde(default)]
-    async_accept: bool,
 }
 
 fn default_auto_intent() -> String {
@@ -77,7 +75,6 @@ pub(super) struct NormalizedInputRequest {
     pub(super) model: Option<String>,
     pub(super) effort_specified: bool,
     pub(super) effort: Option<String>,
-    pub(super) async_accept: bool,
 }
 
 pub(super) async fn enqueue_console_turn_input(
@@ -327,69 +324,29 @@ pub(super) async fn enqueue_console_turn_input(
         }
     }
 
-    let mut turn_val = enqueue_res
+    let turn_val = enqueue_res
         .get("turn")
         .cloned()
         .unwrap_or_else(|| json!({}));
     let turn_id = str_field(&turn_val, "turn_id").unwrap_or("").to_string();
     let receipt_id = str_field(&turn_val, "receipt_id").map(String::from);
-    let mut turn_state = str_field(&turn_val, "state")
+    let turn_state = str_field(&turn_val, "state")
         .unwrap_or("queued")
         .to_string();
 
-    // Trigger inline (or async_accept background) Console turn dispatch via Workstream 4A's ConsoleTurnDispatcher!
+    // The send answers once the message is saved; the turn starts in the
+    // background and its receipt reports each step (started, delivered,
+    // failed, or waiting for its machine).
     if turn_state == "starting" && !turn_id.is_empty() {
-        if req.async_accept {
-            let st = state.clone();
-            let sid = session.id.clone();
-            let tid = turn_id.clone();
-            tokio::spawn(async move {
-                let _ = st
-                    .console_dispatcher
-                    .dispatch_console_turn(&st, owner_id, &sid, Some(tid.as_str()))
-                    .await;
-            });
-        } else {
-            let dispatched = state
+        let st = state.clone();
+        let sid = session.id.clone();
+        let tid = turn_id.clone();
+        tokio::spawn(async move {
+            let _ = st
                 .console_dispatcher
-                .dispatch_console_turn(state, owner_id, &session.id, Some(turn_id.as_str()))
+                .dispatch_console_turn(&st, owner_id, &sid, Some(tid.as_str()))
                 .await;
-            // A turn the Machine Agent refused ends failed at once and is no
-            // longer the session's current turn: only the outcome says why.
-            if let Some(refused) = dispatched.ok().filter(|outcome| {
-                str_field(outcome, "turn_id") == Some(turn_id.as_str())
-                    && str_field(outcome, "error_code").is_some()
-            }) {
-                if let Some(turn) = turn_val.as_object_mut() {
-                    for key in ["state", "error_code", "error"] {
-                        if let Some(value) = refused.get(key) {
-                            turn.insert(key.to_string(), value.clone());
-                        }
-                    }
-                }
-                turn_state = str_field(&turn_val, "state")
-                    .unwrap_or(&turn_state)
-                    .to_string();
-            }
-            // Re-read current turn state after inline dispatch so the response reflects active/failed.
-            if let Ok(cur) = state
-                .catalog
-                .call(
-                    "session.console.turn.current.v2",
-                    json!({ "session_id": session.id, "owner_id": owner_id }),
-                )
-                .await
-            {
-                if let Some(cur_turn) = cur.get("turn").filter(|v| v.is_object()) {
-                    if str_field(cur_turn, "turn_id") == Some(turn_id.as_str()) {
-                        turn_val = cur_turn.clone();
-                        turn_state = str_field(&turn_val, "state")
-                            .unwrap_or(&turn_state)
-                            .to_string();
-                    }
-                }
-            }
-        }
+        });
     }
 
     if turn_state == "cancelled" {
@@ -409,13 +366,15 @@ pub(super) async fn enqueue_console_turn_input(
 
     if let Some(err_code) = str_field(&turn_val, "error_code") {
         let err_msg = str_field(&turn_val, "error").unwrap_or("Console turn dispatch failed");
-        let unknown = matches!(
+        // Still pending: its outcome is unknown, or it waits for its machine.
+        let pending = matches!(
             err_code,
             "turn_start_ambiguous"
                 | "turn_start_outcome_unknown"
                 | "attachment_stage_outcome_unknown"
+                | crate::control_dispatch::MACHINE_OFFLINE_CODE
         );
-        if !unknown {
+        if !pending {
             return json_err(
                 INPUT_FAILED_STATUS,
                 input_error_detail(
@@ -1552,7 +1511,6 @@ pub(super) fn normalize_json_input_request(
         model: body.model,
         effort_specified,
         effort: body.effort,
-        async_accept: body.async_accept,
     })
 }
 
@@ -1752,7 +1710,6 @@ pub async fn create_session_input_multipart_handler(
         model,
         effort_specified: effort.is_some(),
         effort,
-        async_accept: false,
     };
 
     let resp =

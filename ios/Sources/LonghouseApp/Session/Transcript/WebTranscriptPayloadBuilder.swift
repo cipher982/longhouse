@@ -178,15 +178,20 @@ extension WebTranscriptView {
                 wake: input.origin == "wake" ? true : nil
             )
         } else {
+            // A placed receipt is not this phone's to edit or discard: the
+            // extra class keeps its styling and drops the row's actions. One
+            // held for its machine reads in the attention colour.
+            var status = input.phase.rawValue
+            if input.waitingForMachine != nil { status += " waitingForMachine" }
+            if input.placedAtSendTime { status += " placed" }
             row = WebTranscriptOverlayItem(
                 id: input.id,
                 kind: "submitted",
                 role: "user",
                 subtitle: submittedStatus(input),
+                receipt: submittedReceipt(input),
                 body: input.text,
-                // A placed receipt is not this phone's to edit or discard: the
-                // extra class keeps its styling and drops the row's actions.
-                status: input.placedAtSendTime ? "\(input.phase.rawValue) placed" : input.phase.rawValue,
+                status: status,
                 attachments: input.attachmentSummaries,
                 canRetry: input.canRetryAsFreshSend ? true : nil,
                 command: overlayCommandPresentation(input, provider: provider)
@@ -255,26 +260,52 @@ extension WebTranscriptView {
         )
     }
 
-    /// The label under a sent message: where the message is, from what this
-    /// client knows. One vocabulary with web (OUTBOX_STATE_LABEL in
-    /// OutboxRow.tsx, which joins a label and its reason with ": "). Once the
-    /// transcript echoes the message the optimistic row retires, so no label
-    /// is needed for "in the transcript". A send Longhouse may have reads as
-    /// sending until its receipt settles; ambiguity is never a failure.
+    /// The static mark under a sent message (`ReceiptMarkKind` in the
+    /// document's `types.ts`): `sending` while only this phone has it, `saved`
+    /// once Longhouse holds it, `delivered` once the agent does, `failed` when
+    /// it did not arrive. One contract with web (OUTBOX_RECEIPT_MARK).
+    nonisolated static func submittedReceipt(_ input: SubmittedInput) -> String {
+        switch input.phase {
+        case .submitting:
+            // A receipt status means Longhouse answered for it.
+            switch input.deliveryStatus?.lowercased() {
+            case "queued", "delivering": return "saved"
+            case "delivered": return "delivered"
+            default: return "sending"
+            }
+        case .queued, .working:
+            return input.deliveryStatus?.lowercased() == "delivered" ? "delivered" : "saved"
+        case .sent: return "delivered"
+        case .noAnswer: return "saved"
+        case .notSent, .failed, .needsUserDecision: return "failed"
+        }
+    }
+
+    /// The words beside the mark: none on the happy path (sending, saved,
+    /// delivered), else what the exception is. One vocabulary with web
+    /// (OUTBOX_STATE_LABEL in OutboxRow.tsx, which joins a label and its
+    /// reason with ": "). Once the transcript echoes the message the
+    /// optimistic row retires. Ambiguity is never a failure.
     nonisolated static func submittedStatus(_ input: SubmittedInput) -> String {
         let lastError = input.lastError
+        if let machine = input.waitingForMachine,
+           input.phase == .submitting || input.phase == .queued || input.phase == .working {
+            return "Waiting for \(machine)"
+        }
         switch input.phase {
         case .submitting:
             if lastError == HostLinkCopy.sendQueued { return HostLinkCopy.sendQueued }
-            return lastError.map { "Sending…: \($0)" } ?? "Sending…"
+            // A reason alone reads as a sentence ("Reconnecting to Longhouse").
+            return lastError.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? ""
         case .queued, .working, .sent:
             // `sent` is terminal success, so delivered whatever an older
             // status said. A queued or running row follows its served receipt
-            // (SessionViewModel syncs it) and otherwise reads from its phase.
+            // (SessionViewModel syncs it); a running one with none yet is
+            // Longhouse's until the provider takes it.
             let status: String
             switch input.phase {
             case .queued: status = input.deliveryStatus ?? "queued"
-            case .working: status = input.deliveryStatus ?? "delivered"
+            case .working: status = input.deliveryStatus ?? "delivering"
             default: status = "delivered"
             }
             return deliveryStatusLabel(
@@ -303,9 +334,9 @@ extension WebTranscriptView {
         case "queued":
             return applied == .followUp ? "Follows up after this turn" : "Waiting to send"
         case "delivering":
-            return applied == .steer ? "Steering at next step" : "Sending…"
+            return applied == .steer ? "Steering at next step" : ""
         default:
-            return applied == .steer && !settled ? "Steering at next step" : "Delivered"
+            return applied == .steer && !settled ? "Steering at next step" : ""
         }
     }
 }
@@ -349,6 +380,8 @@ struct WebTranscriptOverlayItem: Encodable {
     let kind: String
     var role: String? = nil
     var subtitle: String? = nil
+    /// The submitted row's receipt mark: sending, saved, delivered or failed.
+    var receipt: String? = nil
     var body: String? = nil
     var status: String? = nil
     var origin: String? = nil

@@ -1931,7 +1931,7 @@ describe("SessionChat", () => {
     await waitFor(() => expect(requestIds).toHaveLength(1));
     await waitFor(() =>
       expect(outbox()).toMatchObject([
-        { text: "retry after restart", state: "sending", detail: null },
+        { text: "retry after restart", state: "saved", detail: null },
       ]),
     );
     expect(outbox()[0].actions).toBeUndefined();
@@ -1940,7 +1940,7 @@ describe("SessionChat", () => {
     // re-sent, and nothing offers Retry.
     await waitForDuration(1_500);
     expect(requestIds).toHaveLength(1);
-    expect(outbox()[0]).toMatchObject({ state: "sending" });
+    expect(outbox()[0]).toMatchObject({ state: "saved" });
     expect(outbox()[0].actions).toBeUndefined();
 
     receipt = { ...receipt!, status: "delivered", last_error: "" };
@@ -2282,11 +2282,11 @@ describe("SessionChat", () => {
 
     const view = renderSessionChat({ chatMode: "managed_local", canFollowUp: true });
 
-    // The server still owns it: the row says Sending…, not the raw code,
-    // and offers nothing to press.
+    // The server still owns it: the row shows Longhouse's tick, not the raw
+    // code, and offers nothing to press.
     await waitFor(() =>
       expect(view.outbox()).toMatchObject([
-        { text: "survive the reconnect", state: "sending" },
+        { text: "survive the reconnect", state: "saved" },
       ]),
     );
     const [entry] = view.outbox();
@@ -3154,7 +3154,7 @@ describe("SessionChat", () => {
       );
       expect(byId("web-image-503")).toMatchObject({
         text: "something broke sending you a message?",
-        state: "sending",
+        state: "saved",
         detail: null,
       });
       expect(byId("web-image-503")?.actions).toBeUndefined();
@@ -3183,7 +3183,7 @@ describe("SessionChat", () => {
         ),
       ).toContain("web-text-503");
       // The image send is still the server's: it keeps waiting.
-      expect(byId("web-image-503")).toMatchObject({ state: "sending" });
+      expect(byId("web-image-503")).toMatchObject({ state: "saved" });
     });
 
     function attachImageSession() {
@@ -3279,7 +3279,7 @@ describe("SessionChat", () => {
         const [entry] = lastOutbox(onOutboxChange);
         expect(entry).toMatchObject({
           text: "something broke sending you a message?",
-          state: "sending",
+          state: "saved",
           detail: null,
         });
         expect(entry.attachments?.map((a) => a.filename)).toEqual(["image.png"]);
@@ -3295,7 +3295,7 @@ describe("SessionChat", () => {
       // Give the exact-receipt poll (still "delivering") time to answer: the
       // row keeps waiting and nothing re-sends it.
       await waitForDuration(2_500);
-      expect(lastOutbox(onOutboxChange)[0]).toMatchObject({ state: "sending" });
+      expect(lastOutbox(onOutboxChange)[0]).toMatchObject({ state: "saved" });
       expect(lastOutbox(onOutboxChange)[0].actions).toBeUndefined();
       expect(multipartIds).toHaveLength(1);
 
@@ -3396,7 +3396,7 @@ describe("SessionChat", () => {
       await waitFor(() => expect(postedIds).toHaveLength(1));
       await act(() => waitForDuration(200));
       expect(lastOutbox(onOutboxChange)).toMatchObject([
-        { text: "did this reach you?", state: "sending", detail: null },
+        { text: "did this reach you?", state: "saved", detail: null },
       ]);
       expect(lastOutbox(onOutboxChange)[0].actions).toBeUndefined();
       expect(container.querySelector(".session-chat-error")).toBeNull();
@@ -4611,13 +4611,13 @@ describe("SessionChat", () => {
           lastOutbox(onOutboxChange).map((entry) => [entry.text, entry]),
         );
       try {
-        // The agent took the first message, so it stays "Delivered"; the
-        // undelivered one is still the server's, so it waits as "Sending…".
+        // The agent took the first message, so it stays delivered; the
+        // undelivered one is still the server's, so it waits as saved.
         // Neither claims a failure or offers an action.
         await waitFor(() =>
           expect(stateByText()).toMatchObject({
             "stale remote input": { state: "delivered", detail: noSignal },
-            "stale undelivered input": { state: "sending", detail: noSignal },
+            "stale undelivered input": { state: "saved", detail: noSignal },
           }),
         );
         expect(stateByText()["stale remote input"]?.actions).toBeUndefined();
@@ -4625,7 +4625,7 @@ describe("SessionChat", () => {
         await waitForDuration(2_100);
         expect(listRequests).toBe(1);
         expect(stateByText()["stale remote input"]?.state).toBe("delivered");
-        expect(stateByText()["stale undelivered input"]?.state).toBe("sending");
+        expect(stateByText()["stale undelivered input"]?.state).toBe("saved");
       } finally {
         view.unmount();
         queryClient.clear();

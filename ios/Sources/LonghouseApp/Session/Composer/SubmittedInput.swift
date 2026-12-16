@@ -128,6 +128,18 @@ struct SubmittedInput: Identifiable, Sendable {
     var retryable = false
     /// Immediate provider reply when this send was a slash command.
     var commandReply: InputCommandReply? = nil
+    /// The machine's name while Longhouse holds this send for that machine to
+    /// connect ("Waiting for cinder"); nil otherwise.
+    var waitingForMachine: String? = nil
+
+    /// A Console turn is starting its provider for this send, which the
+    /// provider does not hold yet: the agent's side says "Starting OMP on cube".
+    var startsProvider: Bool {
+        phase == .working
+            && waitingForMachine == nil
+            && (appliedIntent ?? intent).lowercased() != SessionInputIntent.steer.rawValue
+            && (deliveryStatus ?? "delivering").lowercased() == "delivering"
+    }
 
     /// A failed send the provider never read: Retry sends it again under a
     /// new request id (the old id already names a terminal failure).

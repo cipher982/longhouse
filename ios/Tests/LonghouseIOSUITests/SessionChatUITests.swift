@@ -744,14 +744,17 @@ final class SessionChatComposerUITests: SessionChatUITestCase {
         XCTAssertTrue(optimisticMessage.waitToExist(timeout: Self.webTranscriptTimeout))
         XCTAssertFalse(app.staticTexts["Longhouse"].exists)
         XCTAssertEqual(app.staticTexts.matching(identifier: message).count, 1)
-        XCTAssertTrue(app.staticTexts["Sending…"].exists)
+        // The send's receipt mark: a clock, labelled, while only the phone has it.
+        let sendingMark = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "Sending")).firstMatch
+        XCTAssertTrue(sendingMark.exists)
         attachScreenshot(app, named: "helm-send-optimistic")
         fire(trigger)
 
         let longhouseOrigin = app.staticTexts["Longhouse"]
         XCTAssertTrue(longhouseOrigin.waitToExist(timeout: 30))
         XCTAssertEqual(app.staticTexts.matching(identifier: message).count, 1)
-        XCTAssertFalse(app.staticTexts["Sending…"].exists)
+        XCTAssertFalse(sendingMark.exists)
         attachScreenshot(app, named: "helm-send-durable")
     }
 

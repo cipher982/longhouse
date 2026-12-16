@@ -9,6 +9,12 @@ import {
   summarizeProviderNotice,
   summarizeTaskNotification,
 } from "../../shared/session/model/providerNotice";
+import {
+  isReceiptMarkKind,
+  RECEIPT_MARK_LABEL,
+  receiptMarkSvg,
+  type ReceiptMarkKind,
+} from "../../shared/session/receiptMark";
 import { stepsRow } from "./steps";
 import { activityGroup, question, toolDetails } from "./toolCards";
 import type { TranscriptItem } from "./types";
@@ -82,8 +88,9 @@ export function message(item: TranscriptItem, index: number, recovered = false):
         }
         return `<div${idAttr} class="cmd-receipt ${escapeHtml(cmd.tone)}" data-testid="session-command-receipt">${line}</div>`;
       }
+      // In the transcript, so the agent has it: the send's two ticks stay.
       return item.origin === "longhouse"
-        ? '<div id="session-chat-input-origin-longhouse" class="origin" aria-label="Sent via Longhouse">Longhouse</div>'
+        ? `<div id="session-chat-input-origin-longhouse" class="origin" aria-label="Sent via Longhouse">${receiptMarkHtml("delivered")}Longhouse</div>`
         : "";
     })();
     return `
@@ -112,6 +119,12 @@ export function message(item: TranscriptItem, index: number, recovered = false):
           ${goalEndHtml}
         </article>
       `;
+}
+
+/** A send's static receipt mark; the same shapes the web transcript draws. */
+function receiptMarkHtml(kind: ReceiptMarkKind): string {
+  const label = RECEIPT_MARK_LABEL[kind];
+  return `<span class="receipt ${kind}" role="img" aria-label="${label}" data-receipt="${kind}">${receiptMarkSvg(kind)}</span>`;
 }
 
 const DATA_IMAGE_URL = /^data:image\/(?:jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/;
@@ -157,12 +170,15 @@ export function submitted(item: TranscriptItem): string {
     ? `<span class="cmd-chip${cmd.tone === "warn" ? " warn" : cmd.tone === "bad" ? " bad" : ""}" data-testid="session-command-chip">${escapeHtml(cmd.token)}</span>${cmd.bodyAfterToken ? escapeHtml(cmd.bodyAfterToken) : ""}`
     : escapeHtml(item.body || "");
   const submittedStatusTone = cmd ? ` cmd-receipt ${escapeHtml(cmd.tone)}` : "";
+  // A slash command keeps its own receipt line; any other send draws its mark
+  // and words only for an exception ("Waiting for cinder", "Not delivered").
+  const mark = !cmd && isReceiptMarkKind(item.receipt) ? receiptMarkHtml(item.receipt) : "";
   return `
         <div class="row message user submitted ${escapeHtml(item.status || "")}">
           <div>
             <div class="bubble">${submittedBubble}</div>
             ${attachments}
-            <div class="submitted-status${submittedStatusTone}">${escapeHtml(cmd?.label || item.subtitle || "")}</div>
+            <div class="submitted-status${submittedStatusTone}">${mark}${escapeHtml(cmd?.label || item.subtitle || "")}</div>
             ${actions}
           </div>
         </div>

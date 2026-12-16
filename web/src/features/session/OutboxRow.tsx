@@ -1,4 +1,7 @@
 import type { InputCommandResponse } from "@/shared/api/sessionChat";
+import type { ReceiptMarkKind } from "@/shared/session/receiptMark";
+
+export { RECEIPT_MARK_LABEL, type ReceiptMarkKind } from "@/shared/session/receiptMark";
 
 /**
  * One managed input operation owned by the client until the server-authoritative
@@ -11,11 +14,13 @@ import type { InputCommandResponse } from "@/shared/api/sessionChat";
 
 /**
  * Where a send is until its transcript echo retires the row:
- * - `sending`: this page's request is out, or a non-steer receipt is delivering.
+ * - `sending`: this page's request is out; only this device has it.
+ * - `saved`: Longhouse saved it and the agent does not hold it yet.
  * - `follow-up`: a follow-up waiting at the server for the running turn to end.
  * - `waiting`: any other input waiting at the server (behind an older input,
  *   or re-queued after a transport failure).
  * - `steering`: a steer the provider takes at the running turn's next step.
+ * - `offline`: saved, and waiting for its machine to connect.
  * - `delivered`: the provider has it (not that the model read it).
  * - `unconfirmed`: the server gave up waiting for the machine's answer and
  *   the transcript does not show it; a late echo still settles it.
@@ -23,12 +28,28 @@ import type { InputCommandResponse } from "@/shared/api/sessionChat";
  */
 export type OutboxEntryState =
   | "sending"
+  | "saved"
   | "follow-up"
   | "waiting"
   | "steering"
+  | "offline"
   | "delivered"
   | "unconfirmed"
   | "failed";
+
+/** The mark each send state draws (`ReceiptMark`): never animated. */
+export const OUTBOX_RECEIPT_MARK: Record<OutboxEntryState, ReceiptMarkKind> = {
+  sending: "sending",
+  saved: "saved",
+  "follow-up": "saved",
+  waiting: "saved",
+  steering: "saved",
+  offline: "saved",
+  delivered: "delivered",
+  unconfirmed: "saved",
+  failed: "failed",
+};
+
 
 export interface OutboxAttachmentSummary {
   filename: string;
@@ -54,6 +75,10 @@ export interface OutboxEntry {
   text: string;
   attachments?: OutboxAttachmentSummary[];
   state: OutboxEntryState;
+  /** Words that replace the state's own ("Waiting for cinder"). */
+  label?: string | null;
+  /** A Console turn is starting its provider for this send. */
+  starting?: boolean;
   origin?: "user" | "wake" | "longhouse";
   /** Short reason shown after the state word (failures, drain notices). */
   detail?: string | null;
@@ -70,15 +95,19 @@ export interface OutboxEntry {
 }
 
 /**
- * One vocabulary with iOS (WebTranscriptPayloadBuilder.submittedStatus).
- * iOS also has "Needs choice"; no web send reaches that state.
+ * Words appear only when a send needs a word: the happy path (sending,
+ * saved, delivered) is the mark alone. One vocabulary with iOS
+ * (WebTranscriptPayloadBuilder.submittedStatus); iOS also has "Needs
+ * choice", which no web send reaches.
  */
 export const OUTBOX_STATE_LABEL: Record<OutboxEntryState, string> = {
-  sending: "Sending…",
+  sending: "",
+  saved: "",
   "follow-up": "Follows up after this turn",
   waiting: "Waiting to send",
   steering: "Steering at next step",
-  delivered: "Delivered",
+  offline: "Waiting for your machine",
+  delivered: "",
   unconfirmed: "No answer from your machine",
   failed: "Not delivered",
 };
@@ -101,7 +130,7 @@ export function receiptOutboxState(
   steerAwaitingEcho: boolean,
 ): OutboxEntryState | null {
   if (status === "queued") return isFollowUpIntent(intent) ? "follow-up" : "waiting";
-  if (status === "delivering") return intent === "steer" ? "steering" : "sending";
+  if (status === "delivering") return intent === "steer" ? "steering" : "saved";
   if (status === "delivered") {
     return intent === "steer" && steerAwaitingEcho ? "steering" : "delivered";
   }

@@ -67,6 +67,9 @@ func sessionRuntimeDockShouldExpand(detail: SessionDetail, ledger: SessionLedger
 struct SessionRuntimeDock: View {
     let detail: SessionDetail
     @ObservedObject var activity: ActivityPulseStore
+    /// "Starting OMP on cube" while a Console turn starts its provider for a
+    /// send the provider does not hold yet; the send's own mark stays one tick.
+    var providerStartingLabel: String? = nil
     var realtimeConnection: SessionRealtimeConnection = .disconnected
     var hostUpdateState: HostUpdateState = HostUpdateState()
     var hostUpdateNow: Date = Date()
@@ -115,6 +118,8 @@ struct SessionRuntimeDock: View {
                         hostUpdateLine(hostUpdatePresentation)
                     }
                 }
+            } else if let providerStartingLabel {
+                providerStartingLine(providerStartingLabel)
             } else {
                 statusLines(asOf: providerEvidenceNow)
                     .id(reduceMotion)
@@ -860,6 +865,15 @@ struct SessionRuntimeDock: View {
             return "Updates disconnected"
         }
     }
+    private func providerStartingLine(_ label: String) -> some View {
+        Text(label)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.primary)
+            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("session-provider-starting")
+    }
+
     private var launchSetupLine: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
