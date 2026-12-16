@@ -823,11 +823,16 @@ struct SessionView: View {
     }
     private var visibleSubmittedInputs: [SubmittedInput] {
         let hostUpdateInputs = viewModel.submittedInputsForTranscript(at: viewModel.hostUpdateNow)
-        let localInputs: [SubmittedInput]
+        let loaded = LoadedTranscript(items: viewModel.items)
+        let turnStartedAt = viewModel.detail?.stateFacts.turn?.startedAt.flatMap(LonghouseDateParser.parse)
+        let filteredInputs: [SubmittedInput]
         if let decisionId = viewModel.turnEndedDraft?.clientRequestId {
-            localInputs = hostUpdateInputs.filter { $0.clientRequestId != decisionId }
+            filteredInputs = hostUpdateInputs.filter { $0.clientRequestId != decisionId }
         } else {
-            localInputs = hostUpdateInputs
+            filteredInputs = hostUpdateInputs
+        }
+        let localInputs = filteredInputs.map {
+            UnrecordedInputs.placeOwnInput($0, turnStartedAt: turnStartedAt, loaded: loaded)
         }
         // Served receipts the transcript does not show, including completion
         // notices: at their recorded time once the transcript has moved past
@@ -838,7 +843,7 @@ struct SessionView: View {
             : nil
         let placedReceiptInputs = UnrecordedInputs.placedInputs(
             receipts: viewModel.detail?.inputReceipts ?? [],
-            loaded: LoadedTranscript(items: viewModel.items),
+            loaded: loaded,
             notificationEvents: viewModel.items.compactMap { item in
                 guard let event = item.event else { return nil }
                 if event.interactionKind == "provider_notification" { return event }
@@ -851,7 +856,8 @@ struct SessionView: View {
             excluding: Set(localInputs.map(\.clientRequestId)),
             loadedFrom: firstLoadedDate,
             sessionRunning: viewModel.detail?.isSessionExecuting ?? false,
-            machineName: viewModel.detail?.targetMachineName
+            machineName: viewModel.detail?.targetMachineName,
+            turnStartedAt: turnStartedAt
         )
         return localInputs + placedReceiptInputs
     }

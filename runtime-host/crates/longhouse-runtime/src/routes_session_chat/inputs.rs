@@ -1314,13 +1314,7 @@ pub(super) async fn handle_unified_session_input(
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|name| {
-                let mut obj = json!({ "name": name });
-                if let Some(ts) = result.data.get("turn_started").and_then(Value::as_bool) {
-                    obj["turn_started"] = json!(ts);
-                }
-                obj
-            });
+            .map(|name| command_ack_json(name, &result.data));
         let mut body = json!({
             "outcome": "sent",
             "disposition": "accepted",
@@ -1468,6 +1462,19 @@ pub(super) async fn handle_unified_session_input(
             None,
         ),
     )
+}
+
+/// The slash command answer an input POST returns: the provider's command
+/// name, whether it answered the command itself (`ran`, false for a command
+/// merely typed into a terminal), and whether it opened a model turn when known.
+/// Mirrors `zerg.routers.session_chat.dispatched_command`.
+pub(super) fn command_ack_json(name: &str, data: &Value) -> Value {
+    let turn_started = data.get("turn_started").and_then(Value::as_bool);
+    let mut obj = json!({ "name": name, "ran": turn_started.is_some() });
+    if let Some(started) = turn_started {
+        obj["turn_started"] = json!(started);
+    }
+    obj
 }
 
 pub(super) fn normalize_json_input_request(

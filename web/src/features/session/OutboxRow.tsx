@@ -84,8 +84,9 @@ export interface OutboxEntry {
   warning?: string | null;
   actions?: OutboxEntryAction[];
   /**
-   * When set, the entry is a settled receipt the transcript does not show, and
-   * it renders at this time among the transcript rows instead of at the tail.
+   * When set, the entry is a send the provider has taken that the transcript
+   * does not show, and it renders at this time among the transcript rows
+   * instead of at the tail.
    */
   at?: string | null;
   /** Provider reply for a slash command delivered before the send returned. */

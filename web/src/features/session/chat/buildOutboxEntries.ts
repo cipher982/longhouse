@@ -2,6 +2,7 @@ import type { RefObject } from "react";
 import type { QueuedInputSummary, SessionInputIntent } from "@/shared/api/index";
 import { HOST_LINK_COPY } from "@/shared/hostLink/copy";
 import { copyToClipboard } from "@/shared/lib/clipboard";
+import { parseUTC } from "@/shared/lib/dateUtils";
 import {
   isFollowUpIntent,
   receiptOutboxState,
@@ -68,6 +69,27 @@ interface BuildOutboxEntriesOptions {
   onDismissTurnEndedDraft: () => void;
   /** The machine this session runs on, for "Waiting for cinder". */
   machineName?: string | null;
+  /** When the session's running turn began, from the served state facts. */
+  turnStartedAt?: string | null;
+}
+
+/**
+ * When a send belongs among the transcript rows: its send time, or when a
+ * queued Console turn actually began if that is later. A Console input queued
+ * behind an earlier turn was handed to the provider at its turn's start, not
+ * when the user typed it, so its row belongs after the earlier turn's output.
+ */
+function placementTime(
+  createdAt: string | null | undefined,
+  turnStartedAt: string | null | undefined,
+): string | null {
+  if (!createdAt) return turnStartedAt ?? null;
+  if (!turnStartedAt) return createdAt;
+  const createdMs = parseUTC(createdAt).getTime();
+  const turnMs = parseUTC(turnStartedAt).getTime();
+  if (!Number.isFinite(createdMs)) return turnStartedAt;
+  if (!Number.isFinite(turnMs)) return createdAt;
+  return turnMs > createdMs ? turnStartedAt : createdAt;
 }
 
 // A saved send whose machine is not connected: it waits for that machine and
@@ -105,6 +127,7 @@ export function buildOutboxEntries({
   outboxActionsRef,
   onDismissTurnEndedDraft,
   machineName = null,
+  turnStartedAt = null,
 }: BuildOutboxEntriesOptions): OutboxEntry[] {
   if (!ownsManagedInputs) return [];
   const rows = receiptRows;
@@ -191,16 +214,19 @@ export function buildOutboxEntries({
     if (inTranscript(row)) {
       // Linked to an event this page has not read yet. The event is newer
       // than every loaded row (or the page would show it), so the send
-      // waits at the bottom, where its event will land, whatever its turn
-      // says: never at its send time, above a reply saved after it.
-      inFlight.push({
+      // waits where that event will land; its event time keeps it above any
+      // later row this page already has.
+      const at = row.event_at ?? null;
+      const entry: OutboxEntry = {
         key,
         clientRequestId,
         sentAt: row.created_at ?? null,
         text: row.text,
         attachments,
         state: "delivered",
-      });
+      };
+      if (at) placed.push({ ...entry, at });
+      else inFlight.push(entry);
       continue;
     }
     if (gaveUpWithoutAnswer(row)) {
@@ -257,7 +283,18 @@ export function buildOutboxEntries({
       NONTERMINAL_CONSOLE_TURN_STATES.has(turnState)
     ) {
       const state = consoleTurnState(row.intent, row);
-      inFlight.push({
+      // The provider has this send in a running turn. Its reply rows may be
+      // saved before its own row exists (a Codex `/goal` has no user row), so
+      // place it by when the turn began instead of pinning it under the reply.
+      const at =
+        row.intent !== "steer" &&
+        state !== "offline" &&
+        state !== "failed" &&
+        state !== "waiting" &&
+        state !== "follow-up"
+          ? placementTime(row.created_at, turnStartedAt)
+          : null;
+      const entry: OutboxEntry = {
         key,
         clientRequestId,
         sentAt: row.created_at ?? null,
@@ -266,7 +303,9 @@ export function buildOutboxEntries({
         state,
         label: labelFor(state),
         starting: startingProvider(row.intent, turnState, row),
-      });
+      };
+      if (at) placed.push({ ...entry, at });
+      else inFlight.push(entry);
     } else if (row.status === "delivering") {
       const state: OutboxEntryState = waitingForMachine(row)
         ? "offline"
@@ -397,13 +436,19 @@ export function buildOutboxEntries({
     // The intent the server applied (`steer` when an `auto` entered a
     // running turn) once its receipt is here, else the one this page sent.
     const appliedIntent = receipt?.intent ?? pending.intent;
+    const activeConsoleTurn =
+      receipt?.turn?.state != null && NONTERMINAL_CONSOLE_TURN_STATES.has(receipt.turn.state);
+    const placementAt =
+      appliedIntent !== "steer" && receipt?.created_at && activeConsoleTurn
+        ? placementTime(receipt.created_at, turnStartedAt)
+        : null;
     if (pending.phase === "delivered") {
-      inFlight.push({
-        ...base,
-        state:
-          receiptOutboxState(appliedIntent, "delivered", !inTranscript(receipt)) ??
-          "delivered",
-      });
+      const state =
+        receiptOutboxState(appliedIntent, "delivered", !inTranscript(receipt)) ??
+        "delivered";
+      const entry: OutboxEntry = { ...base, state };
+      if (placementAt && state !== "steering") placed.push({ ...entry, at: placementAt });
+      else inFlight.push(entry);
     } else if (
       pending.phase === "unknown" &&
       pending.deliveryStatus === "delivered" &&
@@ -511,12 +556,24 @@ export function buildOutboxEntries({
       });
     } else if (ACCEPTED_INPUT_PHASES.has(pending.phase)) {
       const state = consoleTurnState(appliedIntent, receipt);
-      inFlight.push({
+      const entry: OutboxEntry = {
         ...base,
         state,
         label: labelFor(state),
         starting: startingProvider(appliedIntent, receipt?.turn?.state ?? pending.phase, receipt),
-      });
+      };
+      if (
+        placementAt &&
+        state !== "offline" &&
+        state !== "steering" &&
+        state !== "failed" &&
+        state !== "waiting" &&
+        state !== "follow-up"
+      ) {
+        placed.push({ ...entry, at: placementAt });
+      } else {
+        inFlight.push(entry);
+      }
     } else {
       inFlight.push({
         ...base,

@@ -120,9 +120,12 @@ struct SubmittedInput: Identifiable, Sendable {
     var linkedEventAt: Date?
     var lastError: String?
     let createdAt: Date
-    /// A served receipt the transcript does not show, standing at `createdAt`
-    /// among the transcript rows instead of at the tail.
+    /// A served receipt the transcript does not show, standing among the
+    /// transcript rows instead of at the tail.
     var placedAtSendTime = false
+    /// Where a placed row stands; nil uses `createdAt`, a queued Console send
+    /// uses the turn it actually started.
+    var placedAt: Date? = nil
     /// The server's verdict on a `.failed` row: the failure happened before the
     /// provider read the message (`retryable` / `last_error_retryable`).
     var retryable = false
@@ -383,7 +386,8 @@ enum UnrecordedInputs {
         excluding ownClientRequestIds: Set<String>,
         loadedFrom: Date? = nil,
         sessionRunning: Bool = false,
-        machineName: String? = nil
+        machineName: String? = nil,
+        turnStartedAt: Date? = nil
     ) -> [SubmittedInput] {
         let shownByNotice = shownByNotifications(receipts: receipts, events: notificationEvents)
         return receipts.compactMap { receipt in
@@ -404,7 +408,12 @@ enum UnrecordedInputs {
             // User receipts still require a readable time for placement.
             guard isNotice || createdAt != nil
             else { return nil }
-            if let createdAt, let loadedFrom, createdAt < loadedFrom { return nil }
+            let placementAnchor = createdAt.map { created in
+                turnRunning && receipt.intent.lowercased() != "steer"
+                    ? max(created, turnStartedAt ?? created)
+                    : created
+            }
+            if let placementAnchor, let loadedFrom, placementAnchor < loadedFrom { return nil }
             let lost = !isNotice && !linked && failedBeforeRecorded(receipt)
             var input = SubmittedInput(
                 id: "receipt:\(id)",
@@ -422,12 +431,45 @@ enum UnrecordedInputs {
             if receipt.waitingForMachine, !isNotice, !linked {
                 input.waitingForMachine = machineName ?? "your machine"
             }
-            if let createdAt {
-                input.placedAtSendTime = isNotice || lost
-                    || (!linked && !turnRunning && sentBeforeNewestRow(createdAt, loaded: loaded)
-                        && !steerAwaitingRow(receipt, createdAt: createdAt, loaded: loaded, sessionRunning: sessionRunning))
+            if isNotice || lost {
+                input.placedAtSendTime = true
+            } else if let createdAt {
+                if turnRunning && receipt.intent.lowercased() != "steer" {
+                    // The provider has this send in a running Console turn. Its
+                    // reply rows may be saved before its own row exists, so
+                    // stand it at the turn's start instead of under its reply.
+                    let anchor = placementAnchor ?? createdAt
+                    if sentBeforeNewestRow(anchor, loaded: loaded) {
+                        input.placedAtSendTime = true
+                        input.placedAt = anchor
+                    }
+                } else if !linked && !turnRunning && sentBeforeNewestRow(createdAt, loaded: loaded)
+                    && !steerAwaitingRow(receipt, createdAt: createdAt, loaded: loaded, sessionRunning: sessionRunning) {
+                    input.placedAtSendTime = true
+                }
             }
             return input
         }
+    }
+
+    /// This phone's own accepted send in a running Console turn follows the
+    /// same rule as a served receipt: once the transcript has rows after it,
+    /// it stands at the turn's start rather than under those rows.
+    nonisolated static func placeOwnInput(
+        _ input: SubmittedInput,
+        turnStartedAt: Date?,
+        loaded: LoadedTranscript
+    ) -> SubmittedInput {
+        guard let turnStartedAt,
+              input.turnId != nil,
+              input.phase == .working || input.phase == .sent,
+              (input.appliedIntent ?? input.intent).lowercased() != "steer"
+        else { return input }
+        let anchor = max(input.createdAt, turnStartedAt)
+        guard sentBeforeNewestRow(anchor, loaded: loaded) else { return input }
+        var placed = input
+        placed.placedAtSendTime = true
+        placed.placedAt = anchor
+        return placed
     }
 }

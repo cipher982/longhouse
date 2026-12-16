@@ -4,6 +4,7 @@ import { openWork } from "./openWork";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { TimelinePane } from "../TimelinePane";
+import { buildOutboxEntries, type OutboxActionHandlers } from "../chat/buildOutboxEntries";
 import { buildTimelineModel, formatTime, type TimelineItem } from "@/shared/session/model";
 import { servedShellText } from "@/shared/test/servedCallText";
 
@@ -2124,6 +2125,126 @@ describe("TimelinePane outbox", () => {
       ...document.querySelectorAll('[data-testid="session-outbox-row"], #event--3, #event-1'),
     ].map((node) => node.getAttribute("data-outbox-state") ?? node.id);
     expect(order).toEqual(["event-1", "event--3", "delivered"]);
+  });
+
+  it("keeps a running Console turn's send above the reply rows its turn already saved", () => {
+    const assistant: TimelineItem = {
+      kind: "message",
+      event: {
+        ...messageItem.event,
+        id: 20,
+        role: "assistant",
+        content_text: "I'll use the Estate, Cube, and backup procedures to check what's changed.",
+        timestamp: "2026-12-16T04:36:00Z",
+      },
+    };
+    const receipts = [
+      {
+        id: 1,
+        live_input_id: "goal-receipt",
+        client_request_id: "web-goal",
+        text: "/goal audit, test, and continue",
+        intent: "auto" as const,
+        status: "delivered" as const,
+        delivery_status: "delivered" as const,
+        created_at: "2026-12-16T04:35:53Z",
+        attachments: [],
+        turn: { turn_id: "goal-turn", state: "active", origin: "user" as const, is_fresh: true },
+      },
+    ];
+    const outbox = buildOutboxEntries({
+      sessionId: "sess-goal",
+      ownsManagedInputs: true,
+      isManagedLocal: true,
+      isComposerDisabled: false,
+      isSessionExecuting: true,
+      isSubmitting: false,
+      loaded: {
+        eventIds: new Set(),
+        requestIds: new Set(),
+        newestMs: Date.parse("2026-12-16T04:36:00Z"),
+        newestUserMs: Number.NaN,
+      },
+      receiptRows: receipts,
+      pendingManagedLocalInputs: [],
+      turnEndedDraft: null,
+      outboxActionsRef: { current: {} as OutboxActionHandlers },
+      onDismissTurnEndedDraft: () => {},
+      machineName: "cube-ws",
+    });
+    render(
+      <TimelinePane
+        items={[assistant]}
+        totalEntries={1}
+        loadedEntries={1}
+        abandonedEvents={0}
+        showAbandonedBranches={false}
+        onShowAbandonedBranchesChange={vi.fn()}
+        hasPreviousPage={false}
+        isFetchingPreviousPage={false}
+        onFetchPreviousPage={vi.fn()}
+        selectedKey={null}
+        onSelectKey={vi.fn()}
+        outbox={outbox}
+      />,
+    );
+    const order = [
+      ...document.querySelectorAll('[data-testid="session-outbox-row"], #event-20'),
+    ].map((node) => node.getAttribute("data-outbox-state") ?? node.id);
+    expect(order).toEqual(["delivered", "event-20"]);
+  });
+
+  it("keeps a server-anchored send above the saved reply its own live preview became", () => {
+    const durable = makeMessageItem("earlier turn");
+    const live: TimelineItem = {
+      kind: "message",
+      event: {
+        ...messageItem.event,
+        id: -30,
+        role: "assistant",
+        content_text: "Now the tests. Each fixture matches its repo.",
+        timestamp: "2026-11-28T22:32:30Z",
+      },
+    };
+    const saved: TimelineItem = {
+      kind: "message",
+      event: {
+        ...live.event,
+        id: 31,
+        content_text: "Now the tests.\nEach fixture matches its repo.",
+        timestamp: "2026-11-28T22:32:31Z",
+      },
+    };
+    const baseProps = {
+      totalEntries: 1,
+      loadedEntries: 1,
+      abandonedEvents: 0,
+      showAbandonedBranches: false,
+      onShowAbandonedBranchesChange: vi.fn(),
+      hasPreviousPage: false,
+      isFetchingPreviousPage: false,
+      onFetchPreviousPage: vi.fn(),
+      selectedKey: null,
+      onSelectKey: vi.fn(),
+    };
+    const send = {
+      key: "receipt:req-reload",
+      clientRequestId: "req-reload",
+      sentAt: "2026-11-28T22:32:24Z",
+      at: "2026-11-28T22:32:24Z",
+      text: "/goal keep going",
+      state: "delivered" as const,
+    };
+    const order = () =>
+      [...document.querySelectorAll('[data-testid="session-outbox-row"], #event--30, #event-31, #event-1')].map(
+        (node) => node.getAttribute("data-outbox-state") ?? node.id,
+      );
+    const { rerender } = render(<TimelinePane {...baseProps} items={[durable, live]} outbox={[]} />);
+    // On reload the live preview streams in before the historical receipt read.
+    rerender(<TimelinePane {...baseProps} items={[durable, live]} outbox={[send]} />);
+    expect(order()).toEqual(["event-1", "delivered", "event--30"]);
+    rerender(<TimelinePane {...baseProps} items={[durable, saved]} outbox={[send]} />);
+    expect(order()).toEqual(["event-1", "delivered", "event-31"]);
   });
 
   it("keeps a steer sent mid-reply below that reply when the reply is saved after the send", () => {

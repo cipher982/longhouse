@@ -20,6 +20,7 @@ import {
 import { refreshAgentSessionProjectionTail } from "@/shared/api/useAgentSessions";
 import { HOST_LINK_COPY } from "@/shared/hostLink/copy";
 import { hostLinkStore } from "@/shared/hostLink/store";
+import { parseUTC } from "@/shared/lib/dateUtils";
 import type { TimelineItem } from "@/shared/session/model";
 import type { OutboxEntry } from "../OutboxRow";
 import { buildOutboxEntries, type OutboxActionHandlers } from "./buildOutboxEntries";
@@ -593,6 +594,26 @@ export function useManagedLocalOutbox({
 
   const dismissTurnEndedDraft = useCallback(() => setTurnEndedDraft(null), []);
 
+  // The running turn's start: a queued Console send belongs where the turn
+  // actually began, not where it was typed. `run.started_at` is the active
+  // Console run; `turn.started_at` covers the session's own turn clock.
+  const turnStartedAt = useMemo(() => {
+    let latest: string | null = null;
+    let latestMs = Number.NEGATIVE_INFINITY;
+    for (const value of [
+      session.session_state.run?.started_at,
+      session.session_state.turn?.started_at,
+    ]) {
+      if (!value) continue;
+      const ms = parseUTC(value).getTime();
+      if (Number.isFinite(ms) && ms > latestMs) {
+        latest = value;
+        latestMs = ms;
+      }
+    }
+    return latest;
+  }, [session.session_state.run?.started_at, session.session_state.turn?.started_at]);
+
   const outboxEntries = useMemo<OutboxEntry[]>(
     () =>
       buildOutboxEntries({
@@ -609,6 +630,7 @@ export function useManagedLocalOutbox({
         outboxActionsRef,
         onDismissTurnEndedDraft: dismissTurnEndedDraft,
         machineName,
+        turnStartedAt,
       }),
     [
       dismissTurnEndedDraft,
@@ -623,6 +645,7 @@ export function useManagedLocalOutbox({
       machineName,
       session.id,
       turnEndedDraft,
+      turnStartedAt,
     ],
   );
   // A Console turn is starting its provider for one of these sends: the

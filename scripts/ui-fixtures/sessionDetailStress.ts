@@ -2455,6 +2455,85 @@ export function buildSessionSendReceiptsFixture(): SessionDetailFixture {
   return fixture;
 }
 
+export function buildSessionSendGoalReplyFixture(): SessionDetailFixture {
+  const fixture = buildSessionConsoleRunningFixture();
+  const sessionId = fixture.session.id;
+  const at = (time: string) => `2026-04-15T${time}Z`;
+  fixture.session.provider = "codex";
+  fixture.session.selected_model = "gpt-6.3-astra";
+  fixture.session.summary_title = "Fix cube SSD and set up new drives";
+  fixture.session.timeline_title = "Fix cube SSD and set up new drives";
+  fixture.session.origin_kind = "console";
+  const state = fixture.session.session_state as JsonObject;
+  fixture.session.session_state = {
+    ...state,
+    mode: "console",
+    run: { ...(state.run as JsonObject), lifecycle: "running", started_at: at("16:02:50"), ended_at: null },
+    activity: {
+      state: "executing",
+      raw_kind: "running",
+      tool: "shell",
+      source: "codex_app_server",
+      observed_at: at("16:02:40"),
+      valid_until: at("16:20:00"),
+    },
+    turn: { started_at: at("16:02:50"), active_call_count: 1, lead_call: null },
+    presentation: {
+      ...(state.presentation as JsonObject),
+      primary: { key: "executing", label: "Running a command", tone: "running", observed_at: at("16:02:40") },
+    },
+  };
+  fixture.session.last_activity_at = at("16:02:40");
+  fixture.session.timeline_anchor_at = at("16:02:40");
+  const events: AgentEvent[] = [
+    makeEvent(8901, "assistant", at("16:02:30"), { content_text: "Earlier work is complete." }),
+    makeEvent(8902, "assistant", at("16:02:58"), {
+      content_text:
+        "I'll use the Estate, Cube, and backup procedures to check what's changed since the audit and tackle the largest remaining sources of waste.",
+    }),
+    makeEvent(8903, "assistant", at("16:03:02"), {
+      tool_name: "Bash",
+      tool_input_json: { command: "hostname; date -u" },
+      tool_call_id: "goal-shell-1",
+      tool_call_state: "completed",
+    }),
+    makeEvent(8904, "tool", at("16:03:03"), {
+      tool_name: "Bash",
+      tool_output_text: "cube-ws",
+      tool_call_id: "goal-shell-1",
+    }),
+  ];
+  const items = events.map((event) => projectionEvent(event, sessionId));
+  fixture.projection = { ...fixture.projection, items, total: items.length };
+  fixture.workspace = { ...fixture.workspace, session: fixture.session, projection: fixture.projection };
+  fixture.thread = { ...fixture.thread, sessions: [fixture.session] };
+  fixture.workspace.thread = fixture.thread;
+  return fixture;
+}
+
+export const SESSION_SEND_GOAL_REPLY_RECEIPTS = [
+  {
+    id: 9301,
+    live_input_id: "send-goal",
+    client_request_id: "web-send-goal",
+    text:
+      "/goal audit, test, and continue to remove, deduplicating, and reorganizing data from all disks and cloud object storage",
+    intent: "auto",
+    status: "delivered",
+    delivery_status: "delivered",
+    attachments: [],
+    created_at: "2026-04-15T16:02:50Z",
+    turn: {
+      turn_id: "goal-turn",
+      receipt_id: "send-goal",
+      run_id: "goal-run",
+      state: "active",
+      origin: "user",
+      is_fresh: true,
+    },
+  },
+] as const;
+
 const SEND_RECEIPT_BASE = {
   id: 9201,
   live_input_id: "send-receipt",

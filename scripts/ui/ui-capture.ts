@@ -96,6 +96,7 @@ import {
   buildSessionOmpGoalFixture,
   buildSessionUnrecordedInputsFixture,
   buildSessionSendReceiptsFixture,
+  buildSessionSendGoalReplyFixture,
   buildRailSessionsFixture,
   buildSessionQuestionFixture,
   buildSessionAttentionFixture,
@@ -108,6 +109,7 @@ import {
   SESSION_UNRECORDED_INPUT_RECEIPTS,
   SESSION_SEND_STARTING_RECEIPTS,
   SESSION_SEND_OFFLINE_RECEIPTS,
+  SESSION_SEND_GOAL_REPLY_RECEIPTS,
   SESSION_TONES,
   type SessionTone,
 } from "../ui-fixtures/sessionDetailStress";
@@ -207,6 +209,7 @@ const SCENES = [
   "session-unrecorded-inputs",
   "session-send-starting",
   "session-send-offline",
+  "session-send-goal-reply",
   "session-question",
   "session-attention",
   "session-resume",
@@ -330,6 +333,7 @@ const SESSION_DETAIL_SCENES: readonly SceneName[] = [
   "session-unrecorded-inputs",
   "session-send-starting",
   "session-send-offline",
+  "session-send-goal-reply",
   "session-question",
   "session-attention",
   "session-resume",
@@ -537,6 +541,7 @@ function sceneUsesMockApi(scene: SceneName): boolean {
     scene === "session-unrecorded-inputs" ||
     scene === "session-send-starting" ||
     scene === "session-send-offline" ||
+    scene === "session-send-goal-reply" ||
     scene === "session-question" ||
     scene === "session-attention" ||
     scene === "session-resume" ||
@@ -744,6 +749,8 @@ export async function installSceneMocks(
           ? buildSessionUnrecordedInputsFixture()
         : scene === "session-send-starting" || scene === "session-send-offline"
           ? buildSessionSendReceiptsFixture()
+        : scene === "session-send-goal-reply"
+          ? buildSessionSendGoalReplyFixture()
         : scene === "session-question"
           ? buildSessionQuestionFixture()
           : scene === "session-attention"
@@ -980,6 +987,14 @@ export async function installSceneMocks(
           body: JSON.stringify(
             scene === "session-send-starting" ? SESSION_SEND_STARTING_RECEIPTS : SESSION_SEND_OFFLINE_RECEIPTS,
           ),
+        });
+        return;
+      }
+      if (pathname === `/api/sessions/${fixture.session.id}/inputs` && scene === "session-send-goal-reply") {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify(SESSION_SEND_GOAL_REPLY_RECEIPTS),
         });
         return;
       }
@@ -2044,6 +2059,11 @@ async function captureBundle(
     });
     await sendRow.waitFor({ state: "visible", timeout: 10_000 });
     await sendRow.scrollIntoViewIfNeeded();
+  }
+  if (scene === "session-send-goal-reply") {
+    const goalRow = page.locator('[data-testid="session-outbox-row"]', { hasText: "/goal" });
+    await goalRow.waitFor({ state: "visible", timeout: 10_000 });
+    await goalRow.scrollIntoViewIfNeeded();
   }
   if (scene === "session-unrecorded-inputs") {
     // Frame the steer placed mid-transcript, with the rows around it.

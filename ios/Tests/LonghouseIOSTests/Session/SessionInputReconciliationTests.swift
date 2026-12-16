@@ -9,7 +9,8 @@ struct SessionInputReconciliationTests {
         _ requestId: String,
         phase: SubmittedInputPhase = .sent,
         serverInputId: Int? = nil,
-        turnId: String? = nil
+        turnId: String? = nil,
+        createdAt: Date = Date(timeIntervalSince1970: 1_000)
     ) -> SubmittedInput {
         SubmittedInput(
             id: requestId,
@@ -20,7 +21,7 @@ struct SessionInputReconciliationTests {
             serverInputId: serverInputId,
             turnId: turnId,
             lastError: nil,
-            createdAt: Date(timeIntervalSince1970: 1_000)
+            createdAt: createdAt
         )
     }
 
@@ -432,6 +433,67 @@ struct SessionInputReconciliationTests {
         #expect(nextTurn.map(\.placedAtSendTime) == [true])
         let send = served("send", text: "updates?", at: "2026-12-08T14:43:18Z", turnState: nil)
         #expect(UnrecordedInputs.placedInputs(receipts: [send], loaded: loaded, excluding: [], sessionRunning: true).map(\.placedAtSendTime) == [true])
+    }
+
+    /// A running Console turn's send whose reply is already saved stands at the
+    /// turn's start, not beneath the rows its own turn wrote. A send queued
+    /// behind an earlier turn stands where its turn actually began.
+    @Test
+    func runningConsoleTurnSendStandsAtItsTurnStartAboveSavedRows() {
+        let reply = assistantEvent("reply", at: "2026-12-16T04:36:00Z")
+        let loaded = LoadedTranscript(events: [reply])
+        let startedAt = LonghouseDateParser.parse("2026-12-16T04:35:53Z")
+        let goal = served(
+            "web-goal", text: "/goal audit and test", at: "2026-12-16T04:35:53Z",
+            turnState: "active"
+        )
+        let placed = UnrecordedInputs.placedInputs(
+            receipts: [goal], loaded: loaded, excluding: [], turnStartedAt: startedAt
+        )
+        #expect(placed.map(\.placedAtSendTime) == [true])
+        #expect(placed.first?.placedAt == startedAt)
+
+        let queued = served(
+            "web-queued", text: "/goal after this turn", at: "2026-12-16T04:30:00Z",
+            turnState: "active"
+        )
+        let laterTurnStart = LonghouseDateParser.parse("2026-12-16T04:37:00Z")
+        let laterReply = LoadedTranscript(events: [assistantEvent("reply-2", at: "2026-12-16T04:38:00Z")])
+        let placedQueued = UnrecordedInputs.placedInputs(
+            receipts: [queued], loaded: laterReply, excluding: [], turnStartedAt: laterTurnStart
+        )
+        #expect(placedQueued.map(\.placedAtSendTime) == [true])
+        #expect(placedQueued.first?.placedAt == laterTurnStart)
+
+        let steer = served(
+            "web-steer", text: "also check the fixtures", at: "2026-12-16T04:35:53Z",
+            intent: "steer", turnState: "active"
+        )
+        let steered = UnrecordedInputs.placedInputs(
+            receipts: [steer], loaded: loaded, excluding: [], turnStartedAt: startedAt
+        )
+        #expect(steered.map(\.placedAtSendTime) == [false])
+    }
+
+    @Test
+    func ownRunningConsoleSendStandsAtItsTurnStartAboveSavedRows() {
+        let sentAt = LonghouseDateParser.parse("2026-12-16T04:35:53Z")!
+        let own = input("own", phase: .working, turnId: "turn-1", createdAt: sentAt)
+        let loaded = LoadedTranscript(events: [assistantEvent("reply", at: "2026-12-16T04:36:00Z")])
+        let placed = UnrecordedInputs.placeOwnInput(
+            own,
+            turnStartedAt: LonghouseDateParser.parse("2026-12-16T04:35:53Z"),
+            loaded: loaded
+        )
+        #expect(placed.placedAtSendTime)
+        #expect(placed.placedAt == sentAt)
+
+        let beforeReply = LoadedTranscript(events: [])
+        #expect(!UnrecordedInputs.placeOwnInput(
+            own,
+            turnStartedAt: LonghouseDateParser.parse("2026-12-16T04:35:53Z"),
+            loaded: beforeReply
+        ).placedAtSendTime)
     }
 
     /// A delivered send with no event stands at its send time only once the

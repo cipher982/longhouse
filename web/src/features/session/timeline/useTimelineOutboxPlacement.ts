@@ -112,26 +112,27 @@ export function useTimelineOutboxPlacement({
   const tailOutbox = visibleOutbox.filter((entry) => !entry.at && isShownSend(entry));
   // A saved reply takes over the row its live text was drawn in.
   const replyKeyByEventRef = useRef(new Map<string, string | number>());
+  /** When each live reply's first frame was observed (server clock). */
+  const replyLiveMsRef = useRef(new Map<string | number, number>());
   const previewPrecedesSend = (item: TimelineItem, entry: OutboxEntry): boolean => {
     // A live thought sorts below every saved row, the send's echo included
     // (withLive), so a send stands above it from the start and never moves.
     if (item.kind === "reasoning") return false;
-    const sentAt = entry.sentAt ?? entry.at;
-    const sendMs = sentAt ? parseUTC(sentAt).getTime() : Number.NaN;
+    const serverAnchored = entry.at != null;
+    const sendMs = parseUTC((entry.at ?? entry.sentAt) ?? "").getTime();
     const itemMs = timelineItemTimeMs(item);
     // A live preview already on screen when the user clicked Send belongs above
     // that send even under minor clock skew. On reload, however, SSE live
     // replays can commit before GET /inputs returns historical receipts, so
-    // first-sight order must not override a preview strictly newer than the send.
-    if (
-      preExistingPreviewsBySendRef.current.get(outboxEntryIdentity(entry))?.has(livePreviewSignature(item)) &&
-      !(Number.isFinite(sendMs) && Number.isFinite(itemMs) && itemMs > sendMs + PREVIEW_CLOCK_SKEW_MS)
-    ) {
-      return true;
+    // first-sight order must not override a preview from after the send: a
+    // server receipt shares the preview's clock, so anything newer is its reply.
+    if (preExistingPreviewsBySendRef.current.get(outboxEntryIdentity(entry))?.has(livePreviewSignature(item))) {
+      if (!Number.isFinite(sendMs) || !Number.isFinite(itemMs)) return true;
+      return serverAnchored ? itemMs <= sendMs : !(itemMs > sendMs + PREVIEW_CLOCK_SKEW_MS);
     }
-    return itemMs < sendMs - PREVIEW_CLOCK_SKEW_MS;
+    return serverAnchored ? itemMs < sendMs : itemMs < sendMs - PREVIEW_CLOCK_SKEW_MS;
   };
-  // ...and so does its place above a send: the live reply was on screen before the send, though the provider
+  // ...and so does its place above a send: the live reply started before the send, though the provider
   // stamps the saved reply when it finished, after the send. Placed by that stamp, a steer sent mid-reply
   // hopped above the reply when the reply was saved, and back below when the steer's own row landed.
   const savedReplyPrecedesSend = (item: TimelineItem, entry: OutboxEntry): boolean => {
@@ -139,7 +140,15 @@ export function useTimelineOutboxPlacement({
     const liveKey = replyKeyByEventRef.current.get(String(item.event.id));
     if (liveKey === undefined) return false;
     const seen = preExistingPreviewsBySendRef.current.get(outboxEntryIdentity(entry));
-    return [...(seen ?? [])].some((signature) => signature.startsWith(`message:${liveKey}@`));
+    if (![...(seen ?? [])].some((signature) => signature.startsWith(`message:${liveKey}@`))) return false;
+    const liveMs = replyLiveMsRef.current.get(liveKey);
+    const sendMs = parseUTC((entry.at ?? entry.sentAt) ?? "").getTime();
+    if (liveMs === undefined || !Number.isFinite(sendMs) || !Number.isFinite(liveMs)) return true;
+    // Compare the live reply's start, not the saved row's completion stamp:
+    // a reload must not lift the reply this send started above its own send.
+    return entry.at != null
+      ? liveMs <= sendMs
+      : !(liveMs > sendMs + PREVIEW_CLOCK_SKEW_MS);
   };
 
   const shownRepliesRef = useRef(new Map<string | number, string>());
@@ -158,7 +167,10 @@ export function useTimelineOutboxPlacement({
       }
     }
     for (const item of livePreviewItems) {
-      if (item.kind === "message") shownRepliesRef.current.set(item.event.id, bareText(item.event.content_text));
+      if (item.kind === "message") {
+        shownRepliesRef.current.set(item.event.id, bareText(item.event.content_text));
+        replyLiveMsRef.current.set(item.event.id, timelineItemTimeMs(item));
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- livePreviewItems is filteredItems' tail
   }, [filteredItems]);

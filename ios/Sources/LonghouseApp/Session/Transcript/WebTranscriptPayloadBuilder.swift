@@ -200,7 +200,7 @@ extension WebTranscriptView {
         return WebTranscriptOverlayRow(
             row: row,
             placedAtSendTime: input.placedAtSendTime,
-            createdAtMs: input.createdAt.timeIntervalSince1970 * 1000,
+            createdAtMs: (input.placedAt ?? input.createdAt).timeIntervalSince1970 * 1000,
             phase: input.phase.rawValue
         )
     }

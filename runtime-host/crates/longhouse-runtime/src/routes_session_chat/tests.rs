@@ -393,6 +393,27 @@ fn slash_command_and_directed_input_delivery_helpers() {
 }
 
 #[test]
+fn command_ack_reports_whether_the_provider_answered() {
+    let ran = super::inputs::command_ack_json(
+        "rename",
+        &json!({"command": "rename", "turn_started": false}),
+    );
+    assert_eq!(ran["name"], "rename");
+    assert_eq!(ran["ran"], true);
+    assert_eq!(ran["turn_started"], false);
+
+    let started =
+        super::inputs::command_ack_json("goal", &json!({"command": "goal", "turn_started": true}));
+    assert_eq!(started["ran"], true);
+    assert_eq!(started["turn_started"], true);
+
+    let typed = super::inputs::command_ack_json("goal", &json!({"command": "goal"}));
+    assert_eq!(typed["name"], "goal");
+    assert_eq!(typed["ran"], false);
+    assert!(typed.get("turn_started").is_none());
+}
+
+#[test]
 fn session_lock_manager_is_isolated_per_instance() {
     let mgr_a = SessionLockManager::default();
     let mgr_b = SessionLockManager::default();

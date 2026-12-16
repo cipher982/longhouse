@@ -13,6 +13,7 @@ const loaded = {
 function build(
   receiptRows: QueuedInputSummary[],
   pending: PendingManagedLocalInput[] = [],
+  extra: Partial<Parameters<typeof buildOutboxEntries>[0]> = {},
 ) {
   return buildOutboxEntries({
     sessionId: "sess-receipt-marks",
@@ -28,6 +29,7 @@ function build(
     outboxActionsRef: { current: {} as OutboxActionHandlers },
     onDismissTurnEndedDraft: () => {},
     machineName: "cinder",
+    ...extra,
   });
 }
 
@@ -103,5 +105,64 @@ describe("buildOutboxEntries receipt marks", () => {
     ]);
     expect(steer).toMatchObject({ state: "steering" });
     expect(steer.starting).toBe(false);
+  });
+
+  it("anchors a running Console turn's send at the turn start, not the tail", () => {
+    const active = receipt({
+      status: "delivered",
+      delivery_status: "delivered",
+      created_at: "2026-12-16T04:35:53Z",
+      turn: { turn_id: "turn-1", state: "active", is_fresh: true },
+    });
+    const [placed] = build([active]);
+    expect(placed).toMatchObject({
+      at: "2026-12-16T04:35:53Z",
+      state: "delivered",
+    });
+
+    // A send queued behind an earlier Console turn belongs where that turn
+    // actually began, after the earlier turn's saved rows.
+    const [queuedThenStarted] = build([active], [], {
+      turnStartedAt: "2026-12-16T04:40:00Z",
+    });
+    expect(queuedThenStarted.at).toBe("2026-12-16T04:40:00Z");
+
+    // A steer waiting for its own row keeps its place at the tail.
+    const [steer] = build([
+      receipt({
+        intent: "steer",
+        status: "delivering",
+        created_at: "2026-12-16T04:35:53Z",
+        turn: { turn_id: "turn-1", state: "active", is_fresh: true },
+      }),
+    ]);
+    expect(steer.state).toBe("steering");
+    expect(steer.at).toBeUndefined();
+
+    const [queued] = build([
+      receipt({
+        status: "delivering",
+        created_at: "2026-12-16T04:35:53Z",
+        turn: { turn_id: "turn-1", state: "queued", is_fresh: true },
+      }),
+    ]);
+    expect(queued.at).toBeUndefined();
+  });
+
+  it("anchors this page's own active Console send at its receipt time", () => {
+    const active = receipt({
+      status: "delivered",
+      delivery_status: "delivered",
+      created_at: "2026-12-16T04:35:53Z",
+      turn: { turn_id: "turn-1", state: "active", is_fresh: true },
+    });
+    const [own] = build(
+      [active],
+      [pendingSend({ phase: "active", sentAt: "2026-12-16T04:35:55Z" })],
+    );
+    expect(own).toMatchObject({
+      state: "delivered",
+      at: "2026-12-16T04:35:53Z",
+    });
   });
 });
