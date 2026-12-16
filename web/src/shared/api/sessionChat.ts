@@ -28,6 +28,8 @@ export interface ConsoleTurnReceipt {
   state: string;
   /** When this turn's run began; a queued send's created_at may precede it. */
   started_at?: string | null;
+  /** When this turn began on the executing machine's clock, the clock transcript rows carry. */
+  transcript_started_at?: string | null;
   origin?: "user" | "wake" | null;
   is_fresh?: boolean | null;
 }

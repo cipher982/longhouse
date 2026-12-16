@@ -1273,6 +1273,19 @@
             "title": "State",
             "type": "string"
           },
+          "transcript_started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When this turn began on the executing machine's clock, the clock transcript rows carry; places an unrecorded send among them without mixing server and machine clocks.",
+            "title": "Transcript Started At"
+          },
           "turn_id": {
             "title": "Turn Id",
             "type": "string"

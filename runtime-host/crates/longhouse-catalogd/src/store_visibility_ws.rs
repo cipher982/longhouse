@@ -78,21 +78,24 @@ pub(crate) struct ConsoleTurnRow {
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
     pub terminal_at: Option<String>,
+    /// The turn's start on the transcript's clock (the machine running the
+    /// provider), recorded from the first runtime event of the run.
+    pub transcript_started_at: Option<String>,
 }
 
 pub(crate) const CONSOLE_TURN_COLS: &str = "\
     id, session_id, thread_id, run_id, receipt_id, state, report_id, attachments_json, \
     provider, device_id, cwd, model, effort, origin, wake_id, invocation_id, \
     resume_provider_thread_id, fork_from_provider_thread_id, fork_from_session_id, \
-    provider_prompt_prefix, error, created_at, updated_at, terminal_at";
+    provider_prompt_prefix, error, created_at, updated_at, terminal_at, transcript_started_at";
 
 pub(crate) const CONSOLE_TURN_T_COLS: &str = "\
     t.id, t.session_id, t.thread_id, t.run_id, t.receipt_id, t.state, t.report_id, t.attachments_json, \
     t.provider, t.device_id, t.cwd, t.model, t.effort, t.origin, t.wake_id, t.invocation_id, \
     t.resume_provider_thread_id, t.fork_from_provider_thread_id, t.fork_from_session_id, \
-    t.provider_prompt_prefix, t.error, t.created_at, t.updated_at, t.terminal_at";
+    t.provider_prompt_prefix, t.error, t.created_at, t.updated_at, t.terminal_at, t.transcript_started_at";
 
-pub(crate) const CONSOLE_TURN_COL_COUNT: usize = 24;
+pub(crate) const CONSOLE_TURN_COL_COUNT: usize = 25;
 
 pub(crate) fn console_turn_from_row(row: &Row<'_>) -> rusqlite::Result<ConsoleTurnRow> {
     #[cfg(debug_assertions)]
@@ -103,6 +106,7 @@ pub(crate) fn console_turn_from_row(row: &Row<'_>) -> rusqlite::Result<ConsoleTu
         debug_assert_eq!(stmt.column_name(13), Ok("origin"));
         debug_assert_eq!(stmt.column_name(16), Ok("resume_provider_thread_id"));
         debug_assert_eq!(stmt.column_name(23), Ok("terminal_at"));
+        debug_assert_eq!(stmt.column_name(24), Ok("transcript_started_at"));
     }
     Ok(ConsoleTurnRow {
         id: row.get(0)?,
@@ -129,6 +133,7 @@ pub(crate) fn console_turn_from_row(row: &Row<'_>) -> rusqlite::Result<ConsoleTu
         created_at: row.get(21)?,
         updated_at: row.get(22)?,
         terminal_at: row.get(23)?,
+        transcript_started_at: row.get(24)?,
     })
 }
 
@@ -180,6 +185,10 @@ pub(crate) fn live_console_turn_dto(
         updated_at: turn.updated_at.as_deref().and_then(parse_sqlite_utc),
         terminal_at: turn.terminal_at.as_deref().and_then(parse_sqlite_utc),
         started_at: None,
+        transcript_started_at: turn
+            .transcript_started_at
+            .as_deref()
+            .and_then(parse_sqlite_utc),
     };
     json!({
         "turn_id": turn.id,
@@ -208,6 +217,7 @@ pub(crate) fn live_console_turn_dto(
         "error": turn.error,
         "created_at": enc_opt_ts(turn.created_at.clone()),
         "updated_at": enc_opt_ts(turn.updated_at.clone()),
+        "transcript_started_at": enc_opt_ts(turn.transcript_started_at.clone()),
         "is_fresh": console_turn_state_is_fresh(&brief, observed_at, reporting_turn_ids),
     })
 }
@@ -461,6 +471,10 @@ impl CatalogReadStore {
                 updated_at: turn.updated_at.as_deref().and_then(parse_sqlite_utc),
                 terminal_at: turn.terminal_at.as_deref().and_then(parse_sqlite_utc),
                 started_at: None,
+                transcript_started_at: turn
+                    .transcript_started_at
+                    .as_deref()
+                    .and_then(parse_sqlite_utc),
             };
             let reporting =
                 console_turns_with_reporting_run(conn, std::slice::from_ref(&brief), observed_at)?;

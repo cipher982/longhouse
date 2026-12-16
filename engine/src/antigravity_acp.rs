@@ -248,6 +248,13 @@ pub async fn start_antigravity_acp_turn(
         .collect::<Vec<_>>();
 
     let launch_id = Uuid::new_v4().to_string();
+    crate::console_sink::post_console_turn_start(
+        &ANTIGRAVITY_CONSOLE,
+        &config.session_id,
+        &config.thread_id,
+        &config.run_id,
+        &config.machine_name,
+    );
     let mut command = crate::spawn_responsibility::tokio_provider_command(&config.antigravity_bin);
     command
         .args(&args)

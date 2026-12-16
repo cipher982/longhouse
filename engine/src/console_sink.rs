@@ -14,6 +14,48 @@ use std::path::PathBuf;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
+/// Record a turn's start on the machine clock before provider launch. The
+/// first runtime event of a run; the host stores the earliest one as the
+/// turn's transcript-clock start.
+pub fn post_console_turn_start(
+    provider: &ConsoleProvider,
+    session_id: &str,
+    thread_id: &str,
+    run_id: &str,
+    machine_name: &str,
+) {
+    let outbox = match crate::config::get_agent_runtime_events_outbox_dir() {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!(
+                "[{}] cannot locate runtime outbox for turn start: {error}",
+                provider.tag
+            );
+            return;
+        }
+    };
+    let event = json!({
+        "runtime_key": format!("{}:{session_id}", provider.provider),
+        "session_id": session_id,
+        "thread_id": thread_id,
+        "run_id": run_id,
+        "provider": provider.provider,
+        "device_id": machine_name,
+        "source": provider.adapter,
+        "kind": "progress_signal",
+        "occurred_at": Utc::now().to_rfc3339(),
+        "dedupe_key": format!("{}:{session_id}:{run_id}:turn_start", provider.tag),
+        "payload": {
+            "progress_kind": "console_turn_start",
+            "execution_lifetime": provider.lifetime,
+            "managed_transport": provider.adapter,
+        }
+    });
+    if let Err(error) = crate::outbox::enqueue_runtime_event(&outbox, &event) {
+        eprintln!("[{}] turn start outbox write failed: {error}", provider.tag);
+    }
+}
+
 /// What tells one Console adapter's records apart from another's.
 #[derive(Debug)]
 pub struct ConsoleProvider {

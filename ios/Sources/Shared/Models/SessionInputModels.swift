@@ -213,6 +213,11 @@ struct SessionInputResponse: Codable, Sendable {
 
 typealias ConsoleTurnReceipt = APIConsoleTurnReceiptResponse
 
+extension APIConsoleTurnReceiptResponse {
+    /// The turn start in the clock transcript rows carry, else the server's.
+    var placementStartedAt: String? { transcriptStartedAt ?? startedAt }
+}
+
 enum SessionInputAuthoredVia: Codable, Hashable, Sendable {
     case longhouse
     case terminal
@@ -268,6 +273,9 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
     /// When that Console turn's run began; a queued send's `createdAt` can
     /// precede it.
     let turnStartedAt: String?
+    /// When that turn began on the executing machine's clock, the clock
+    /// transcript rows carry.
+    let turnTranscriptStartedAt: String?
     /// Saved, and waiting for the session's machine to connect: Longhouse
     /// delivers it then, so it reads as waiting, not stale or failed.
     let waitingForMachine: Bool
@@ -283,6 +291,7 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
         origin: String? = nil,
         turnState: String? = nil,
         turnStartedAt: String? = nil,
+        turnTranscriptStartedAt: String? = nil,
         waitingForMachine: Bool = false
     ) {
         self.clientRequestId = clientRequestId
@@ -295,8 +304,14 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
         self.eventAt = eventAt
         self.turnState = turnState
         self.turnStartedAt = turnStartedAt
+        self.turnTranscriptStartedAt = turnTranscriptStartedAt
         self.waitingForMachine = waitingForMachine
     }
+
+    /// The turn start to place an unrecorded send by. Transcript rows use the
+    /// executing machine's clock, so prefer that clock's start over the
+    /// server's run time when both exist.
+    var placementTurnStartedAt: String? { turnTranscriptStartedAt ?? turnStartedAt }
 
     // The served receipt (`QueuedInputSummary`), the same on session detail,
     // workspace, mobile-tail and `/inputs`. Keys are camelCase because session
@@ -310,6 +325,7 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
     private struct Turn: Codable {
         let state: String?
         let startedAt: String?
+        let transcriptStartedAt: String?
     }
 
     init(from decoder: Decoder) throws {
@@ -325,6 +341,7 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
         let turn = try container.decodeIfPresent(Turn.self, forKey: .turn)
         turnState = turn?.state
         turnStartedAt = turn?.startedAt
+        turnTranscriptStartedAt = turn?.transcriptStartedAt
         waitingForMachine = try container.decodeIfPresent(Bool.self, forKey: .waitingForMachine) ?? false
     }
 
@@ -338,7 +355,16 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
         try container.encodeIfPresent(origin, forKey: .origin)
         try container.encodeIfPresent(eventId, forKey: .eventId)
         try container.encodeIfPresent(eventAt, forKey: .eventAt)
-        try container.encodeIfPresent(turnState.map { Turn(state: $0, startedAt: turnStartedAt) }, forKey: .turn)
+        try container.encodeIfPresent(
+            turnState.map {
+                Turn(
+                    state: $0,
+                    startedAt: turnStartedAt,
+                    transcriptStartedAt: turnTranscriptStartedAt
+                )
+            },
+            forKey: .turn
+        )
         try container.encode(waitingForMachine, forKey: .waitingForMachine)
     }
 

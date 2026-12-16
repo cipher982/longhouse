@@ -1181,6 +1181,7 @@ pub(super) fn console_turn_receipt_json(turn: &Value, receipt_id: Option<&str>) 
         "origin": turn.get("origin").and_then(Value::as_str).unwrap_or("user"),
         "is_fresh": turn.get("is_fresh").cloned().unwrap_or(json!(true)),
         "started_at": started_at,
+        "transcript_started_at": turn.get("transcript_started_at").cloned().unwrap_or(Value::Null),
     })
 }
 

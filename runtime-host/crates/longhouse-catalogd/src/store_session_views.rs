@@ -1063,6 +1063,10 @@ impl CatalogReadStore {
                 updated_at: turn.updated_at.as_deref().and_then(parse_sqlite_utc),
                 terminal_at: turn.terminal_at.as_deref().and_then(parse_sqlite_utc),
                 started_at: None,
+                transcript_started_at: turn
+                    .transcript_started_at
+                    .as_deref()
+                    .and_then(parse_sqlite_utc),
             };
             let reporting_ids = console_turns_with_reporting_run(conn, &[brief], observed_at)?;
             let resume_session_file = if thread_provider_config.is_some() {
@@ -2213,6 +2217,7 @@ impl CatalogWriteStore {
                                 updated_at: upd.as_deref().and_then(parse_sqlite_utc),
                                 terminal_at: term.as_deref().and_then(parse_sqlite_utc),
                                 started_at: None,
+                                transcript_started_at: None,
                             },
                             r.get::<_, Option<String>>(6)?,
                         ))

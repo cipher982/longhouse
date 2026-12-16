@@ -181,6 +181,13 @@ pub async fn start_pi_print_turn(config: PiPrintRunConfig) -> Result<PiPrintRunS
         .chain(args.iter().cloned())
         .collect::<Vec<_>>();
 
+    crate::console_sink::post_console_turn_start(
+        &PI_CONSOLE,
+        &config.session_id,
+        &config.thread_id,
+        &config.run_id,
+        &config.machine_name,
+    );
     let mut command = crate::spawn_responsibility::tokio_provider_command(&config.pi_bin);
     command
         .args(&args)

@@ -690,6 +690,7 @@ pub const SCHEMA_TABLES: &[TableSpec] = &[
 	created_at DATETIME NOT NULL,
 	updated_at DATETIME NOT NULL,
 	terminal_at DATETIME,
+	transcript_started_at DATETIME,
 	PRIMARY KEY (id),
 	UNIQUE (receipt_id)
 )",

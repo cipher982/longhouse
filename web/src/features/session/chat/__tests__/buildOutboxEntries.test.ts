@@ -137,6 +137,25 @@ describe("buildOutboxEntries receipt marks", () => {
     ]);
     expect(queuedThenStarted.at).toBe("2026-12-16T04:40:00Z");
 
+    // The executing machine's clock is the one transcript rows carry: a
+    // receipt stamped 20s ahead on the server must not move the send under
+    // the reply the turn already wrote.
+    const [skewed] = build([
+      receipt({
+        status: "delivered",
+        delivery_status: "delivered",
+        created_at: "2026-12-16T04:36:10Z",
+        turn: {
+          turn_id: "turn-1",
+          state: "active",
+          started_at: "2026-12-16T04:36:10Z",
+          transcript_started_at: "2026-12-16T04:35:53Z",
+          is_fresh: true,
+        },
+      }),
+    ]);
+    expect(skewed.at).toBe("2026-12-16T04:35:53Z");
+
     // A steer waiting for its own row keeps its place at the tail.
     const [steer] = build([
       receipt({

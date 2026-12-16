@@ -421,10 +421,12 @@ fn console_turn_receipt_carries_its_start_only_when_the_turn_began() {
             "run_id": "run-1",
             "state": "starting",
             "created_at": "2026-12-16T04:35:53Z",
+            "transcript_started_at": "2026-12-16T04:35:52Z",
         }),
         Some("receipt-1"),
     );
     assert_eq!(starting["started_at"], "2026-12-16T04:35:53Z");
+    assert_eq!(starting["transcript_started_at"], "2026-12-16T04:35:52Z");
 
     let queued = console_turn_receipt_json(
         &json!({

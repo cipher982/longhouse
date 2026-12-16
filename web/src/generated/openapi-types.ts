@@ -4052,6 +4052,11 @@ export interface components {
             started_at?: string | null;
             /** State */
             state: string;
+            /**
+             * Transcript Started At
+             * @description When this turn began on the executing machine's clock, the clock transcript rows carry; places an unrecorded send among them without mixing server and machine clocks.
+             */
+            transcript_started_at?: string | null;
             /** Turn Id */
             turn_id: string;
         };

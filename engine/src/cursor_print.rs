@@ -230,6 +230,13 @@ pub async fn start_cursor_print_turn(
         .chain(args.iter().cloned())
         .collect::<Vec<_>>();
 
+    crate::console_sink::post_console_turn_start(
+        &CURSOR_CONSOLE,
+        &config.session_id,
+        &config.thread_id,
+        &config.run_id,
+        &config.machine_name,
+    );
     let mut command = crate::spawn_responsibility::tokio_provider_command(&config.cursor_bin);
     command
         .args(&args)

@@ -117,6 +117,9 @@ struct SubmittedInput: Identifiable, Sendable {
     /// When this send's Console turn actually began (server clock), immutable
     /// once assigned. A queued send's `createdAt` can predate it.
     var turnStartedAt: Date? = nil
+    /// The turn start on the executing machine's clock, the clock transcript
+    /// rows carry. When present it replaces `turnStartedAt` for placement.
+    var turnTranscriptStartedAt: Date? = nil
     var deliveryStatus: String?
     var linkedEventId: String?
     /// When the linked event happened (its receipt's `event_at`, else the send time).
@@ -410,11 +413,13 @@ enum UnrecordedInputs {
             // User receipts still require a readable time for placement.
             guard isNotice || createdAt != nil
             else { return nil }
-            let turnStart = receipt.turnStartedAt.flatMap(LonghouseDateParser.parse)
+            let isSteer = receipt.intent.lowercased() == "steer"
+            let turnStart = receipt.placementTurnStartedAt.flatMap(LonghouseDateParser.parse)
+            let transcriptTurnStart = receipt.turnTranscriptStartedAt
+                .flatMap(LonghouseDateParser.parse)
             let placementAnchor = createdAt.map { created in
-                turnRunning && receipt.intent.lowercased() != "steer"
-                    ? max(created, turnStart ?? created)
-                    : created
+                if !isSteer, let transcriptTurnStart { return transcriptTurnStart }
+                return !isSteer ? max(created, turnStart ?? created) : created
             }
             if let placementAnchor, let loadedFrom, placementAnchor < loadedFrom { return nil }
             let lost = !isNotice && !linked && failedBeforeRecorded(receipt)
@@ -465,12 +470,12 @@ enum UnrecordedInputs {
         _ input: SubmittedInput,
         loaded: LoadedTranscript
     ) -> SubmittedInput {
-        guard let turnStartedAt = input.turnStartedAt,
+        guard let turnStartedAt = input.turnTranscriptStartedAt ?? input.turnStartedAt,
               input.turnId != nil,
               input.phase == .working || input.phase == .sent,
               (input.appliedIntent ?? input.intent).lowercased() != "steer"
         else { return input }
-        let anchor = max(input.createdAt, turnStartedAt)
+        let anchor = input.turnTranscriptStartedAt ?? max(input.createdAt, turnStartedAt)
         guard sentBeforeNewestRow(anchor, loaded: loaded) else { return input }
         var placed = input
         placed.placedAtSendTime = true

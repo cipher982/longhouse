@@ -83,6 +83,9 @@ pub(crate) struct TurnBrief {
     pub terminal_at: Option<DateTime<Utc>>,
     /// When this turn's run began, immutable for the turn's lifetime.
     pub started_at: Option<DateTime<Utc>>,
+    /// When this turn began on the executing machine's clock, the clock the
+    /// transcript rows carry. Absent until the first runtime event for the run.
+    pub transcript_started_at: Option<DateTime<Utc>>,
 }
 
 /// Mirrors `zerg.catalogd.store_mixins._console_turns._console_turn_state_is_fresh`.
@@ -306,6 +309,7 @@ fn turn_identity_json(
         "origin": origin,
         "is_fresh": console_turn_state_is_fresh(turn, observed_at, reporting_turn_ids),
         "started_at": turn.started_at.map(format_python_utc_iso),
+        "transcript_started_at": turn.transcript_started_at.map(format_python_utc_iso),
     })
 }
 
@@ -1847,7 +1851,7 @@ impl CatalogReadStore {
             let turn: Option<TurnBrief> = conn
                 .query_row(
                     "SELECT t.id, t.thread_id, t.run_id, t.state, t.updated_at, t.terminal_at, \
-                            r.started_at \
+                            r.started_at, t.transcript_started_at \
                      FROM live_console_turns t \
                      LEFT JOIN live_session_runs r ON r.id = t.run_id \
                      WHERE t.receipt_id = ?1 LIMIT 1",
@@ -1856,6 +1860,7 @@ impl CatalogReadStore {
                         let upd: Option<String> = r.get(4)?;
                         let term: Option<String> = r.get(5)?;
                         let started: Option<String> = r.get(6)?;
+                        let transcript_started: Option<String> = r.get(7)?;
                         Ok(TurnBrief {
                             id: r.get(0)?,
                             thread_id: r.get(1)?,
@@ -1864,6 +1869,9 @@ impl CatalogReadStore {
                             updated_at: upd.as_deref().and_then(parse_sqlite_utc),
                             terminal_at: term.as_deref().and_then(parse_sqlite_utc),
                             started_at: started.as_deref().and_then(parse_sqlite_utc),
+                            transcript_started_at: transcript_started
+                                .as_deref()
+                                .and_then(parse_sqlite_utc),
                         })
                     },
                 )
@@ -2010,7 +2018,7 @@ impl CatalogReadStore {
                     .join(", ");
                 let tq = format!(
                     "SELECT t.id, t.receipt_id, t.thread_id, t.run_id, t.state, t.updated_at, \
-                            t.terminal_at, r.started_at \
+                            t.terminal_at, r.started_at, t.transcript_started_at \
                      FROM live_console_turns t \
                      LEFT JOIN live_session_runs r ON r.id = t.run_id \
                      WHERE t.receipt_id IN ({ph})"
@@ -2023,6 +2031,7 @@ impl CatalogReadStore {
                         let upd: Option<String> = r.get(5)?;
                         let term: Option<String> = r.get(6)?;
                         let started: Option<String> = r.get(7)?;
+                        let transcript_started: Option<String> = r.get(8)?;
                         Ok((
                             rec_id,
                             TurnBrief {
@@ -2033,6 +2042,9 @@ impl CatalogReadStore {
                                 updated_at: upd.as_deref().and_then(parse_sqlite_utc),
                                 terminal_at: term.as_deref().and_then(parse_sqlite_utc),
                                 started_at: started.as_deref().and_then(parse_sqlite_utc),
+                                transcript_started_at: transcript_started
+                                    .as_deref()
+                                    .and_then(parse_sqlite_utc),
                             },
                         ))
                     })
@@ -2108,9 +2120,11 @@ mod tests {
             updated_at: Some(at),
             terminal_at: None,
             started_at: Some(at),
+            transcript_started_at: Some(at),
         };
         let value = turn_identity_json(&brief, "user", at, &HashSet::new());
         assert_eq!(value["started_at"], "2026-12-16T04:35:53+00:00");
+        assert_eq!(value["transcript_started_at"], "2026-12-16T04:35:53+00:00");
         assert_eq!(value["state"], "active");
     }
 }

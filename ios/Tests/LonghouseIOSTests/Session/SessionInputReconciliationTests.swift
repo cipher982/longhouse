@@ -317,7 +317,8 @@ struct SessionInputReconciliationTests {
         eventId: String? = nil,
         origin: String = "user",
         turnState: String? = "completed",
-        turnStartedAt: String? = nil
+        turnStartedAt: String? = nil,
+        transcriptStartedAt: String? = nil
     ) -> SessionInputReceipt {
         SessionInputReceipt(
             clientRequestId: requestId,
@@ -328,7 +329,8 @@ struct SessionInputReconciliationTests {
             text: text,
             origin: origin,
             turnState: turnState,
-            turnStartedAt: turnStartedAt
+            turnStartedAt: turnStartedAt,
+            turnTranscriptStartedAt: transcriptStartedAt
         )
     }
 
@@ -480,23 +482,41 @@ struct SessionInputReconciliationTests {
             "web-goal-done", text: "/goal finished", at: "2026-12-16T04:30:00Z",
             turnState: "completed", turnStartedAt: "2026-12-16T04:40:00Z"
         )
+        let settledRunStart = LonghouseDateParser.parse("2026-12-16T04:40:00Z")
+        let settledReply = LoadedTranscript(events: [assistantEvent("reply-3", at: "2026-12-16T04:45:00Z")])
         let placedSettled = UnrecordedInputs.placedInputs(
-            receipts: [settled], loaded: loaded, excluding: []
+            receipts: [settled], loaded: settledReply, excluding: []
         )
         #expect(placedSettled.map(\.placedAtSendTime) == [true])
-        #expect(placedSettled.first?.placedAt == laterTurnStart)
+        #expect(placedSettled.first?.placedAt == settledRunStart)
+
+        // The machine's clock is the one transcript rows carry: a server run
+        // start 17s ahead must not put the send under its own reply.
+        let skewed = served(
+            "web-skewed", text: "/goal skewed", at: "2026-12-16T04:36:10Z",
+            turnState: "active", turnStartedAt: "2026-12-16T04:36:10Z",
+            transcriptStartedAt: "2026-12-16T04:35:53Z"
+        )
+        let skewedStart = LonghouseDateParser.parse("2026-12-16T04:35:53Z")
+        let placedSkewed = UnrecordedInputs.placedInputs(
+            receipts: [skewed], loaded: loaded, excluding: []
+        )
+        #expect(placedSkewed.map(\.placedAtSendTime) == [true])
+        #expect(placedSkewed.first?.placedAt == skewedStart)
     }
 
     @Test
     func receiptDecodesItsTurnStart() throws {
         let data = try #require(
             """
-            {"client_request_id":"web-1","intent":"auto","status":"delivered","created_at":"2026-12-16T04:30:00Z","turn":{"state":"active","started_at":"2026-12-16T04:40:00Z"}}
+            {"client_request_id":"web-1","intent":"auto","status":"delivered","created_at":"2026-12-16T04:30:00Z","turn":{"state":"active","started_at":"2026-12-16T04:40:00Z","transcript_started_at":"2026-12-16T04:39:59Z"}}
             """.data(using: .utf8)
         )
         let receipt = try JSONDecoder.snakeCase.decode(SessionInputReceipt.self, from: data)
         #expect(receipt.turnState == "active")
         #expect(receipt.turnStartedAt == "2026-12-16T04:40:00Z")
+        #expect(receipt.turnTranscriptStartedAt == "2026-12-16T04:39:59Z")
+        #expect(receipt.placementTurnStartedAt == "2026-12-16T04:39:59Z")
     }
 
     @Test
@@ -511,6 +531,23 @@ struct SessionInputReconciliationTests {
 
         let beforeReply = LoadedTranscript(events: [])
         #expect(!UnrecordedInputs.placeOwnInput(own, loaded: beforeReply).placedAtSendTime)
+
+        var settledOwn = own
+        settledOwn.phase = .sent
+        let placedSettledOwn = UnrecordedInputs.placeOwnInput(settledOwn, loaded: loaded)
+        #expect(placedSettledOwn.placedAtSendTime)
+        #expect(placedSettledOwn.placedAt == sentAt)
+
+        // The phone clock runs ahead of the machine: the transcript clock's
+        // turn start still places the row above its reply.
+        let phoneAt = LonghouseDateParser.parse("2026-12-16T04:36:10Z")!
+        let transcriptStart = LonghouseDateParser.parse("2026-12-16T04:35:53Z")!
+        var skewedOwn = input("own-skew", phase: .working, turnId: "turn-2", createdAt: phoneAt)
+        skewedOwn.turnStartedAt = phoneAt
+        skewedOwn.turnTranscriptStartedAt = transcriptStart
+        let placedSkewed = UnrecordedInputs.placeOwnInput(skewedOwn, loaded: loaded)
+        #expect(placedSkewed.placedAtSendTime)
+        #expect(placedSkewed.placedAt == transcriptStart)
     }
 
     /// A delivered send with no event stands at its send time only once the

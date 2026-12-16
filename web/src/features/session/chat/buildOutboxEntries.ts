@@ -76,11 +76,16 @@ interface BuildOutboxEntriesOptions {
  * queued Console turn actually began if that is later. A Console input queued
  * behind an earlier turn was handed to the provider at its turn's start, not
  * when the user typed it, so its row belongs after the earlier turn's output.
+ * The turn's start on the executing machine's clock is authoritative when
+ * present: transcript rows use that clock, and comparing them with the
+ * server's receipt clock puts a send under its own reply on clock skew.
  */
 function placementTime(
   createdAt: string | null | undefined,
   turnStartedAt: string | null | undefined,
+  transcriptStartedAt: string | null | undefined,
 ): string | null {
+  if (transcriptStartedAt) return transcriptStartedAt;
   if (!createdAt) return turnStartedAt ?? null;
   if (!turnStartedAt) return createdAt;
   const createdMs = parseUTC(createdAt).getTime();
@@ -259,7 +264,11 @@ export function buildOutboxEntries({
       // under the replies of its own turn.
       const at =
         stale && state === "delivered" && row.intent !== "steer"
-          ? placementTime(row.created_at, row.turn?.started_at)
+          ? placementTime(
+              row.created_at,
+              row.turn?.started_at,
+              row.turn?.transcript_started_at,
+            )
           : null;
       const entry: OutboxEntry = {
         key,
@@ -297,7 +306,11 @@ export function buildOutboxEntries({
         state !== "failed" &&
         state !== "waiting" &&
         state !== "follow-up"
-          ? placementTime(row.created_at, row.turn?.started_at)
+          ? placementTime(
+              row.created_at,
+              row.turn?.started_at,
+              row.turn?.transcript_started_at,
+            )
           : null;
       const entry: OutboxEntry = {
         key,
@@ -363,7 +376,12 @@ export function buildOutboxEntries({
         sentAt: row.created_at ?? null,
         text: row.text,
         attachments,
-        at: placementTime(row.created_at, row.turn?.started_at) ?? row.created_at,
+        at:
+          placementTime(
+            row.created_at,
+            row.turn?.started_at,
+            row.turn?.transcript_started_at,
+          ) ?? row.created_at,
         state: lost
           ? "failed"
           : "delivered",
@@ -443,7 +461,11 @@ export function buildOutboxEntries({
     const appliedIntent = receipt?.intent ?? pending.intent;
     const placementAt =
       appliedIntent !== "steer" && receipt?.created_at
-        ? placementTime(receipt.created_at, receipt.turn?.started_at)
+        ? placementTime(
+            receipt.created_at,
+            receipt.turn?.started_at,
+            receipt.turn?.transcript_started_at,
+          )
         : null;
     if (pending.phase === "delivered") {
       const state =

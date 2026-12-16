@@ -1044,6 +1044,13 @@ async fn start_reserved_turn(
     let stdout_path = run_dir.join("stdout.jsonl");
     let stderr_path = run_dir.join("stderr.log");
     let stream = StreamLog::open(&stdout_path)?;
+    crate::console_sink::post_console_turn_start(
+        &OPENCODE_CONSOLE,
+        &config.session_id,
+        &config.thread_id,
+        &config.run_id,
+        &config.machine_name,
+    );
     let spawned = spawn_server(
         &config.opencode_bin,
         &config.cwd,

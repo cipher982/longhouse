@@ -1333,11 +1333,49 @@ fn enqueue_console_wake_turn(
     Ok(None)
 }
 
+/// Record the turn start in the transcript's clock: the first runtime event a
+/// Console run sends comes from the machine before the provider writes any
+/// row, and carries that machine's wall clock. Transcript row timestamps come
+/// from the same clock, so placement can compare them without mixing server
+/// and machine clocks.
+fn record_console_transcript_starts(
+    conn: &Connection,
+    events: &[RuntimeEventInput],
+) -> Result<(), StoreError> {
+    let mut earliest: HashMap<&str, DateTime<Utc>> = HashMap::new();
+    for event in events {
+        let Some(run_id) = event.run_id.as_deref().filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        earliest
+            .entry(run_id)
+            .and_modify(|current| {
+                if event.occurred_at < *current {
+                    *current = event.occurred_at;
+                }
+            })
+            .or_insert(event.occurred_at);
+    }
+    for (run_id, at) in earliest {
+        let at_ts = format_sqlite_naive_utc(at);
+        conn.execute(
+            "UPDATE live_console_turns \
+             SET transcript_started_at = ?1 \
+             WHERE run_id = ?2 \
+               AND (transcript_started_at IS NULL OR transcript_started_at > ?1)",
+            params![at_ts, run_id],
+        )
+        .map_err(StoreError::from)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn settle_console_turns_from_runtime(
     conn: &Connection,
     events: &[RuntimeEventInput],
     observed_at: DateTime<Utc>,
 ) -> Result<Vec<Value>, StoreError> {
+    record_console_transcript_starts(conn, events)?;
     let mut dispatch: Vec<Value> = Vec::new();
     for event in events {
         if event.kind == "wake_signal" {
@@ -3292,5 +3330,77 @@ impl CatalogWriteStore {
                 "promoted": delegation_promoted,
             },
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runtime_event(run_id: &str, occurred_at: &str, dedupe_key: &str) -> RuntimeEventInput {
+        RuntimeEventInput {
+            runtime_key: "codex:session-1".to_string(),
+            session_id: Some("session-1".to_string()),
+            thread_id: Some("thread-1".to_string()),
+            run_id: Some(run_id.to_string()),
+            provider: "codex".to_string(),
+            device_id: Some("cinder".to_string()),
+            source: "codex_exec".to_string(),
+            kind: "phase_signal".to_string(),
+            phase: Some("thinking".to_string()),
+            tool_name: None,
+            occurred_at: parse_sqlite_utc(occurred_at).unwrap(),
+            freshness_ms: None,
+            dedupe_key: dedupe_key.to_string(),
+            payload: Map::new(),
+        }
+    }
+
+    #[test]
+    fn console_transcript_start_keeps_the_machines_earliest_event() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE live_console_turns (\
+                id TEXT PRIMARY KEY, run_id TEXT, transcript_started_at DATETIME\
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO live_console_turns (id, run_id) VALUES ('turn-1', 'run-1')",
+            [],
+        )
+        .unwrap();
+
+        record_console_transcript_starts(
+            &conn,
+            &[
+                runtime_event("run-1", "2026-12-16T04:35:53Z", "phase"),
+                runtime_event("run-1", "2026-12-16T04:35:52Z", "binding"),
+            ],
+        )
+        .unwrap();
+        let stored: String = conn
+            .query_row(
+                "SELECT transcript_started_at FROM live_console_turns WHERE id = 'turn-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, "2026-12-16 04:35:52.000000");
+
+        // A later event for the same run never moves the turn's start.
+        record_console_transcript_starts(
+            &conn,
+            &[runtime_event("run-1", "2026-12-16T04:40:00Z", "later")],
+        )
+        .unwrap();
+        let still: String = conn
+            .query_row(
+                "SELECT transcript_started_at FROM live_console_turns WHERE id = 'turn-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(still, "2026-12-16 04:35:52.000000");
     }
 }

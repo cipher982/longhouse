@@ -1530,6 +1530,10 @@ impl CatalogWriteStore {
                         updated_at: turn.updated_at.as_deref().and_then(parse_sqlite_utc),
                         terminal_at: turn.terminal_at.as_deref().and_then(parse_sqlite_utc),
                         started_at: None,
+                        transcript_started_at: turn
+                            .transcript_started_at
+                            .as_deref()
+                            .and_then(parse_sqlite_utc),
                     }];
                     let reporting = console_turns_with_reporting_run(conn, &briefs, obs_now)?;
                     live_console_turn_dto(
@@ -1909,6 +1913,7 @@ impl CatalogWriteStore {
                 created_at: Some(now_str.clone()),
                 updated_at: Some(now_str),
                 terminal_at: None,
+                transcript_started_at: None,
             };
             let empty_reporting = HashSet::new();
             let turn_dto = live_console_turn_dto(

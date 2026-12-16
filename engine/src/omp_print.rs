@@ -372,6 +372,13 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         .chain(args.iter().cloned())
         .collect::<Vec<_>>();
 
+    crate::console_sink::post_console_turn_start(
+        &OMP_CONSOLE,
+        &config.session_id,
+        &config.thread_id,
+        &config.run_id,
+        &config.machine_name,
+    );
     let mut command = crate::spawn_responsibility::tokio_provider_command(&config.omp_bin);
     command
         .args(&args)
@@ -1473,6 +1480,13 @@ async fn adopt_parked_turn(
     config: &OmpPrintRunConfig,
     invocation: Arc<ConsoleInvocation>,
 ) -> Result<OmpPrintRunSummary> {
+    crate::console_sink::post_console_turn_start(
+        &OMP_CONSOLE,
+        &config.session_id,
+        &config.thread_id,
+        &config.run_id,
+        &config.machine_name,
+    );
     let run = existing_run(&invocation, true)?;
     let claims = crate::turn_claims::default_registry()?;
     let sink = sink_for_existing_run(config, &invocation, &run)?;
@@ -1515,6 +1529,13 @@ async fn bind_wake_turn(
     wake_id: &str,
     origin: TurnOrigin,
 ) -> Result<OmpPrintRunSummary> {
+    crate::console_sink::post_console_turn_start(
+        &OMP_CONSOLE,
+        &config.session_id,
+        &config.thread_id,
+        &config.run_id,
+        &config.machine_name,
+    );
     let run = existing_run(&invocation, false)?;
     let claims = crate::turn_claims::default_registry()?;
     let sink = sink_for_existing_run(config, &invocation, &run)?;

@@ -304,6 +304,10 @@ impl CatalogReadStore {
                     updated_at: t.updated_at.as_deref().and_then(parse_sqlite_utc),
                     terminal_at: t.terminal_at.as_deref().and_then(parse_sqlite_utc),
                     started_at: None,
+                    transcript_started_at: t
+                        .transcript_started_at
+                        .as_deref()
+                        .and_then(parse_sqlite_utc),
                 })
                 .collect();
             let reporting = console_turns_with_reporting_run(conn, &briefs, observed_at)?;
@@ -459,6 +463,10 @@ impl CatalogWriteStore {
                     updated_at: turn.updated_at.as_deref().and_then(parse_sqlite_utc),
                     terminal_at: turn.terminal_at.as_deref().and_then(parse_sqlite_utc),
                     started_at: None,
+                    transcript_started_at: turn
+                        .transcript_started_at
+                        .as_deref()
+                        .and_then(parse_sqlite_utc),
                 };
                 let reporting = console_turns_with_reporting_run(
                     conn,

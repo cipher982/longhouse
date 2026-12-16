@@ -688,6 +688,10 @@ impl CatalogWriteStore {
                     updated_at: turn.updated_at.as_deref().and_then(parse_sqlite_utc),
                     terminal_at: turn.terminal_at.as_deref().and_then(parse_sqlite_utc),
                     started_at: None,
+                    transcript_started_at: turn
+                        .transcript_started_at
+                        .as_deref()
+                        .and_then(parse_sqlite_utc),
                 };
                 let reporting = console_turns_with_reporting_run(
                     conn,
@@ -740,6 +744,10 @@ impl CatalogWriteStore {
                         updated_at: rep_turn.updated_at.as_deref().and_then(parse_sqlite_utc),
                         terminal_at: rep_turn.terminal_at.as_deref().and_then(parse_sqlite_utc),
                         started_at: None,
+                        transcript_started_at: rep_turn
+                            .transcript_started_at
+                            .as_deref()
+                            .and_then(parse_sqlite_utc),
                     };
                     let reporting = console_turns_with_reporting_run(
                         conn,
@@ -1507,7 +1515,8 @@ mod tests {
                 error TEXT,
                 created_at TEXT,
                 updated_at TEXT,
-                terminal_at TEXT
+                terminal_at TEXT,
+                transcript_started_at TEXT
             );
             CREATE TABLE live_session_runs (
                 id TEXT PRIMARY KEY,

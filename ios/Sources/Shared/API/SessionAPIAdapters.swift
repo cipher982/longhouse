@@ -597,6 +597,7 @@ extension APIQueuedInputSummary {
             origin: origin ?? "user",
             turnState: turn?.state,
             turnStartedAt: turn?.startedAt,
+            turnTranscriptStartedAt: turn?.transcriptStartedAt,
             waitingForMachine: waitingForMachine ?? false
         )
     }
