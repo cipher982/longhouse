@@ -63,7 +63,7 @@ import "./session-rail.css";
 
 /** The timeline's default first page; sharing its filters shares its cache. */
 const RAIL_SESSION_FILTERS = { limit: 50 } as const;
-const RAIL_RECONCILIATION_MS = 120_000;
+
 const RAIL_HOTKEY_COUNT = 9;
 export const RAIL_WIDTH_STORAGE_KEY = "longhouse.session.railWidth";
 export const RAIL_WIDTH_MIN = 200;
@@ -304,24 +304,16 @@ function SessionRail({
   const mac = useMemo(isMacPlatform, []);
   const newSessionKey = newSessionHotkeyLabel(mac);
   const documentVisible = useDocumentVisible();
-  // The list is pushed: the timeline stream patches this same query as
-  // sessions change, so a closed run leaves Live now within a second. The
-  // slow interval only catches a connection that died without closing.
+  const stream = useTimelineSessionStream(RAIL_SESSION_FILTERS, { paintView: "rail" });
   const { data, refetch } = useAgentSessions(RAIL_SESSION_FILTERS, {
-    refetchInterval: documentVisible ? RAIL_RECONCILIATION_MS : false,
+    enabled: stream !== "waiting",
+    refetchInterval: documentVisible && (stream === "fallback" || stream === "disabled") ? 30_000 : false,
   });
   useResumeRevalidation(documentVisible, refetch, {
     enabled: Boolean(data),
   });
   // A flame goes out when its evidence window does, not at the next minute.
   const nowMs = Math.max(wallNowMs, useActivityExpiryClock(data?.sessions));
-  // Connected while hidden: the app-wide attention cue reads this list.
-  useTimelineSessionStream(RAIL_SESSION_FILTERS, {
-    enabled: Boolean(data),
-    // The REST read just painted this list; the stream only sends changes.
-    skipInitialReplay: true,
-    paintView: "rail",
-  });
   useTimelinePaintCommit("rail", data);
   const [switcherOpen, setSwitcherOpenState] = useState(false);
   const switcherLabel = mac ? "⌘K" : "Ctrl+K";

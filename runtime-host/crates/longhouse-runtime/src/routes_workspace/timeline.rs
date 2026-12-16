@@ -24,8 +24,8 @@ use crate::transcript_render::{
 use crate::AppState;
 
 use super::projection::{
-    build_session_response_json, f64_field, inject_console_control_facts,
-    project_session_hud_json, ResolvedSession, SearchMatchMeta,
+    build_session_response_json, f64_field, inject_console_control_facts, project_session_hud_json,
+    ResolvedSession, SearchMatchMeta,
 };
 use super::{authorize_browser, format_age, normalize_iso_dt, BrowserAuthResult};
 
@@ -43,7 +43,6 @@ pub struct StartupContextQuery {
     pub limit: Option<usize>,
     pub days_back: Option<i64>,
 }
-
 
 // ---------------------------------------------------------------------------
 // 0. Timeline Sessions List & Lexical Search Route
@@ -70,7 +69,7 @@ pub struct TimelineSessionsQuery {
     pub context_mode: Option<String>,
 }
 
-fn build_timeline_card_from_catalog_row(
+pub(crate) fn build_timeline_card_from_catalog_row(
     row: &Value,
     commit_seq: i64,
     observed_at: &str,
@@ -616,7 +615,6 @@ pub async fn timeline_sessions_handler(
     );
     resp
 }
-
 
 // ---------------------------------------------------------------------------
 // 11. Wall & Startup Context Routes

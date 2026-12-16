@@ -12,6 +12,7 @@ mod machines;
 pub(crate) mod projection;
 mod render_cache;
 mod timeline;
+pub(crate) use timeline::build_timeline_card_from_catalog_row;
 
 #[cfg(test)]
 mod tests;

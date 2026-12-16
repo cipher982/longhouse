@@ -111,7 +111,6 @@ struct TimelineViewModelConnectivityTests {
         let appState = makeAppState()
         defer { model.stopStream() }
 
-        await model.refresh(using: appState)
         model.startStream(using: appState)
         await waitUntil { stream.startCount() == 1 }
         stream.emit(.connected)
@@ -134,23 +133,22 @@ struct TimelineViewModelConnectivityTests {
     }
 
     @Test
-    func resumeStartsStreamWhileRefreshingSavedRows() async {
-        let gate = RefreshGate()
-        let api = FakeTimelineSessionsClient([.success([makeSession()]), .success([])]) { request in
-            if request == 2 { await gate.signalStartedAndWait() }
-        }
+    func resumeReceivesAnAuthoritativeEmptySnapshotWithoutREST() async {
+        let session = makeSession()
+        let api = FakeTimelineSessionsClient([.success([session])])
         let stream = TimelineStreamRecorder()
         let model = makeModel(api: api, stream: stream)
         let appState = makeAppState()
         defer { model.stopStream() }
 
         await model.refresh(using: appState)
-        let resume = Task { await model.resumeFromForeground(using: appState) }
-        await gate.waitUntilStarted()
+        await model.resumeFromForeground(using: appState)
         await waitUntil { stream.startCount() == 1 }
+        stream.emit(.connected)
         #expect(model.connectionBanner(at: Date().addingTimeInterval(181)) == .refreshing)
-        await gate.resume()
-        await resume.value
+        stream.emit(.snapshot([]))
+        await waitUntil { model.state == .empty }
+        #expect(await api.requestCount() == 1)
         #expect(model.connectionBanner == .none)
     }
 
@@ -206,8 +204,9 @@ struct TimelineViewModelConnectivityTests {
         stream.emit(.connected)
         await drain()
         stream.emit(.connected)
-        await waitUntil { await api.requestCount() == 2 }
-        #expect(model.state == .loaded([cinder, legacy]))
+        stream.emit(.snapshot([legacy, other, cinder]))
+        await waitUntil { model.state == .loaded([legacy, cinder]) }
+        #expect(await api.requestCount() == 1)
 
         model.searchRemote(query: "migration", using: appState)
         await model.awaitRemoteSearch()
@@ -338,63 +337,46 @@ struct TimelineViewModelConnectivityTests {
     }
 
     @Test
-    func loadingAgainRefreshesStateMissedWhileDetailWasVisible() async {
+    func coldLoadAndReconnectReplaceTheWindowWithoutREST() async {
         let session = makeSession()
-        let api = FakeTimelineSessionsClient([
-            .success([session]),
-            .success([]),
-        ])
-        let model = makeModel(api: api, stream: TimelineStreamRecorder())
+        let api = FakeTimelineSessionsClient([])
+        let stream = TimelineStreamRecorder()
+        let model = makeModel(api: api, stream: stream)
         let appState = makeAppState()
         appState.serverURL = "https://refresh-\(UUID().uuidString).example"
+        defer { model.stopStream() }
 
         await model.load(using: appState)
-        #expect(model.state == .loaded([session]))
-
-        await model.load(using: appState)
-        #expect(model.state == .empty)
-        #expect(await api.requestCount() == 2)
+        model.startStream(using: appState)
+        await waitUntil { stream.startCount() == 1 }
+        stream.emit(.snapshot([session]))
+        await waitUntil { model.state == .loaded([session]) }
+        stream.emit(.disconnected(nil))
+        stream.emit(.connected)
+        stream.emit(.snapshot([]))
+        await waitUntil { model.state == .empty }
+        #expect(await api.requestCount() == 0)
     }
 
     @Test
-    func refreshRetriesInsteadOfSilentlyDroppingWhenStreamGenerationChangesMidFlight() async {
-        let stale = makeSession(id: "stale-row")
+    func snapshotSupersedesALateRESTResponse() async {
         let fresh = makeSession(id: "fresh-row")
-        let stream = TimelineStreamRecorder()
-        let appState = makeAppState()
         let gate = RefreshGate()
-
-        let api = FakeTimelineSessionsClient(
-            [.success([stale]), .success([stale]), .success([fresh])],
-            onRequest: { requestNumber in
-                if requestNumber == 2 {
-                    await gate.signalStartedAndWait()
-                }
-            }
-        )
+        let api = FakeTimelineSessionsClient([.success([])], onRequest: { _ in
+            await gate.signalStartedAndWait()
+        })
+        let stream = TimelineStreamRecorder()
         let model = makeModel(api: api, stream: stream)
-
-        await model.refresh(using: appState, force: true)
-        #expect(model.state == .loaded([stale]))
-
+        let appState = makeAppState()
+        defer { model.stopStream() }
         model.startStream(using: appState)
-        await waitUntil { stream.startCount() >= 1 }
-        stream.emit(.connected)
-        await drain()
-
-        let refreshTask = Task {
-            await model.refresh(using: appState, force: true)
-        }
+        await waitUntil { stream.startCount() == 1 }
+        let refresh = Task { await model.refresh(using: appState, force: true) }
         await gate.waitUntilStarted()
-        // Restart the stream while request #2 is in flight, bumping streamGeneration.
-        model.stopStream()
-        model.startStream(using: appState)
-        await waitUntil { stream.startCount() >= 2 }
+        stream.emit(.snapshot([fresh]))
+        await waitUntil { model.state == .loaded([fresh]) }
         await gate.resume()
-
-        await refreshTask.value
-
-        #expect(await api.requestCount() == 3)
+        await refresh.value
         #expect(model.state == .loaded([fresh]))
     }
 

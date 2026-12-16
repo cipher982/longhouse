@@ -935,10 +935,10 @@ describe("rail live list", () => {
     fetchWorkspaceMock.mockResolvedValue({ session: session("b", "Session b"), timeline: { events: [] } });
 
     renderRail("b");
-    expect(await screen.findByText("Open")).toBeTruthy();
-
     const stream = MockEventSource.instances.find((source) => source.url.includes("/timeline/sessions/stream"));
-    expect(stream?.url).toContain("skip_initial_replay=true");
+    expect(stream?.url).toContain("snapshot=true");
+    act(() => stream!.emit("timeline_snapshot", live));
+    expect(await screen.findByText("Open")).toBeTruthy();
     const ended = { ...live.sessions[0], head: { ...live.sessions[0].head } };
     ended.head.session_state = makeSessionStateFacts({ access: "live_control", activity: "quiescent" });
     act(() => {
@@ -946,6 +946,6 @@ describe("rail live list", () => {
     });
 
     await waitFor(() => expect(screen.queryByText("Open")).toBeNull());
-    expect(fetchAgentSessionsMock).toHaveBeenCalledTimes(1);
+    expect(fetchAgentSessionsMock).not.toHaveBeenCalled();
   });
 });

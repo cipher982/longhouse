@@ -944,15 +944,15 @@ describe("SessionsPage", () => {
     }
   });
 
-  it("uses a slow reconciliation poll when the timeline SSE stream is active", async () => {
+  it("disables reconciliation polling when the timeline SSE stream is active", async () => {
     renderSessionsPage("/timeline");
 
     await waitFor(() => {
-      expect(latestSessionOptions?.refetchInterval).toBe(120000);
+      expect(latestSessionOptions?.refetchInterval).toBe(false);
     });
   });
 
-  it("waits for the initial timeline data before opening the SSE stream", async () => {
+  it("opens the SSE stream without waiting for REST", async () => {
     mockUseAgentSessions.mockReturnValue({
       data: undefined,
       isLoading: true,
@@ -963,7 +963,7 @@ describe("SessionsPage", () => {
     renderSessionsPage("/timeline");
 
     await waitFor(() => {
-      expect(latestTimelineStreamOptions?.enabled).toBe(false);
+      expect(latestTimelineStreamOptions?.enabled).toBe(true);
     });
   });
 

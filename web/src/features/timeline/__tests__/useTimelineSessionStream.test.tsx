@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useTimelineSessionStream } from "../useTimelineSessionStream";
 import { pendingTimelineArrivalsForTest, resetTimelinePaintBeaconForTest } from "../timelinePaintBeacon";
@@ -26,7 +26,7 @@ function Harness({
   options,
 }: {
   filters: AgentSessionFilters;
-  options: { enabled?: boolean; skipInitialReplay?: boolean; paintView?: "rail" | "timeline" };
+  options: { enabled?: boolean; paintView?: "rail" | "timeline" };
 }) {
   useTimelineSessionStream(filters, options);
   return null;
@@ -34,7 +34,7 @@ function Harness({
 
 function renderStream(
   filters: AgentSessionFilters,
-  options: { enabled?: boolean; skipInitialReplay?: boolean; paintView?: "rail" | "timeline" },
+  options: { enabled?: boolean; paintView?: "rail" | "timeline" },
 ) {
   const queryClient = new QueryClient();
   return {
@@ -57,21 +57,17 @@ describe("useTimelineSessionStream", () => {
     vi.unstubAllGlobals();
   });
 
-  it("does not reconnect when only the one-shot initial replay flag changes", () => {
-    const filters = { project: "zerg", provider: "codex", days_back: 14, limit: 50 };
-    const { queryClient, view } = renderStream(filters, { enabled: true, skipInitialReplay: true });
-
-    expect(MockEventSource.instances).toHaveLength(1);
-    expect(MockEventSource.instances[0].url).toContain("skip_initial_replay=true");
-
-    view.rerender(
-      <QueryClientProvider client={queryClient}>
-        <Harness filters={filters} options={{ enabled: true, skipInitialReplay: false }} />
-      </QueryClientProvider>,
-    );
-
-    expect(MockEventSource.instances).toHaveLength(1);
-    expect(MockEventSource.instances[0].close).not.toHaveBeenCalled();
+  it("replaces stale rows even on an empty reconnect snapshot", () => {
+    const filters = { limit: 50 };
+    const { queryClient } = renderStream(filters, { enabled: true });
+    const source = MockEventSource.instances[0];
+    expect(source.url).toContain("snapshot=true");
+    const key = ["agent-sessions", filters];
+    queryClient.setQueryData(key, { sessions: [{ thread_id: "stale" }] });
+    const snapshot = source.addEventListener.mock.calls.find(([name]) => name === "timeline_snapshot")![1];
+    const empty = { sessions: [], total: 0, has_real_sessions: false };
+    act(() => snapshot({ data: JSON.stringify(empty) }));
+    expect(queryClient.getQueryData(key)).toEqual(empty);
   });
 
   it("keeps older open sessions pinned above the history limit on SSE upserts", () => {

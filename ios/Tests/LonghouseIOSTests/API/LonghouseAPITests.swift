@@ -170,11 +170,12 @@ struct LonghouseAPITests {
     func timelineStreamURLLeavesTheWindowToTheServer() throws {
         let baseURL = try #require(URL(string: "https://longhouse.ai"))
 
-        let url = TimelineSessionsStream.streamURL(baseURL: baseURL, daysBack: nil, limit: 30, skipInitialReplay: false)
+        let url = TimelineSessionsStream.streamURL(baseURL: baseURL, daysBack: nil, limit: 30)
         let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
         #expect(components.queryItems?.contains { $0.name == "days_back" } == false)
 
-        let narrowed = TimelineSessionsStream.streamURL(baseURL: baseURL, daysBack: 7, limit: 30, skipInitialReplay: false)
+        #expect(components.queryItems?.contains(URLQueryItem(name: "snapshot", value: "true")) == true)
+        let narrowed = TimelineSessionsStream.streamURL(baseURL: baseURL, daysBack: 7, limit: 30)
         let narrowedItems = try #require(URLComponents(url: narrowed, resolvingAgainstBaseURL: false)?.queryItems)
         #expect(narrowedItems.contains(URLQueryItem(name: "days_back", value: "7")))
     }

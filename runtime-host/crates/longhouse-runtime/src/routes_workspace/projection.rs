@@ -314,7 +314,7 @@ pub(super) struct SessionHudProjection {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(super) struct SearchMatchMeta {
+pub(crate) struct SearchMatchMeta {
     pub(super) match_event_id: Option<String>,
     pub(super) match_snippet: Option<String>,
     pub(super) match_role: Option<String>,

@@ -131,10 +131,11 @@ describe("AmbientSessionAttentionCue", () => {
 
   it("counts from the rail's list while hidden, updated by a stream message", async () => {
     setDocumentHidden(true);
-    fetchAgentSessionsMock.mockResolvedValue(list([card("a", false), card("b", false)]));
+    const initial = list([card("a", false), card("b", false)]);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
     renderSessionPage(queryClient, "b");
+    act(() => MockEventSource.instances.find((source) => source.url.includes("/timeline/sessions/stream"))!.emit("timeline_snapshot", initial));
     await screen.findAllByTestId("session-rail-row");
 
     // The rail keeps its stream while hidden; nothing needs the user yet.
@@ -169,15 +170,16 @@ describe("AmbientSessionAttentionCue", () => {
       expect(clearAppBadge).toHaveBeenCalled();
       expect(document.querySelector('link[rel="icon"]')?.getAttribute("href")).not.toContain("attention=1");
     });
-    expect(fetchAgentSessionsMock).toHaveBeenCalledTimes(1);
+    expect(fetchAgentSessionsMock).not.toHaveBeenCalled();
   });
 
   it("clears on return and gives the page its own title back", async () => {
     setDocumentHidden(true);
-    fetchAgentSessionsMock.mockResolvedValue(list([card("a", true), card("b", false)]));
+    const initial = list([card("a", true), card("b", false)]);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
     renderSessionPage(queryClient, "b");
+    act(() => MockEventSource.instances.find((source) => source.url.includes("/timeline/sessions/stream"))!.emit("timeline_snapshot", initial));
     await waitFor(() => expect(document.title).toBe("● Blocked · Longhouse"));
 
     act(() => {

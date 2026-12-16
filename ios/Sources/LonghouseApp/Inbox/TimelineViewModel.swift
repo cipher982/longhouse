@@ -78,7 +78,7 @@ final class TimelineViewModel: ObservableObject {
     private static let resumeRevalidationTimeoutNanoseconds: UInt64 = 4_000_000_000
     private var streamTask: Task<Void, Never>?
     private var stream: TimelineSessionsStreamSource?
-    private var reconcileTask: Task<Void, Never>?
+    private var snapshotJourney: ClientJourney?
     private var persistTask: Task<Void, Never>?
     private var connectivityClockTask: Task<Void, Never>?
     private var lastWidgetReloadAt: Date?
@@ -87,7 +87,7 @@ final class TimelineViewModel: ObservableObject {
     private var retryTask: Task<Void, Never>?
     private var loggedFirstPaint = false
     private var streamGeneration: UInt64 = 0
-    private var hasReceivedFirstConnect = false
+    @Published private var waitingForSnapshot = false
     private var streamAuthRefreshAttempted = false
     private var searchGeneration: UInt64 = 0
     private var searchTask: Task<Void, Never>?
@@ -103,7 +103,6 @@ final class TimelineViewModel: ObservableObject {
     // all indexed history, the same default web and the machine API use.
     private let searchDaysBack: Int? = nil
     private let searchLimit = 30
-    private let reconcileIntervalNanoseconds: UInt64 = 120_000_000_000 // 120s safety net
     private let connectivityClockIntervalNanoseconds: UInt64 = 15_000_000_000 // 15s freshness tick
     private let persistDebounceNanoseconds: UInt64 = 250_000_000 // 250ms cache/widget coalesce
     private let logger = Logger(subsystem: "ai.longhouse.ios", category: "Timeline")
@@ -130,7 +129,7 @@ final class TimelineViewModel: ObservableObject {
 
     func connectionBanner(at now: Date) -> TimelineConnectivityBanner {
         let banner = connectivity.banner(at: now)
-        if banner == .none, activeRefresh != nil, connectivity.freshness(at: now) == .stale {
+        if banner == .none, (activeRefresh != nil || waitingForSnapshot), connectivity.freshness(at: now) == .stale {
             return .refreshing
         }
         return banner
@@ -154,35 +153,16 @@ final class TimelineViewModel: ObservableObject {
 
     func load(using appState: AppState) async {
         startConnectivityClock()
-        guard isInitial else {
-            // A pushed detail stops this screen's stream. Refresh on return so
-            // a read acknowledgement emitted while the detail was visible is
-            // reflected immediately instead of waiting for the safety poll.
-            await refresh(using: appState, reloadWidget: true)
-            return
-        }
-        if let cached = TimelineCacheStore.load(serverURL: appState.serverURL) {
-            let cachedSessions = scopedSessions(cached.sessions)
-            let cacheAge = Date().timeIntervalSince(cached.savedAt)
-            let revalidationID = cacheAge >= Self.resumeRevalidationGapSeconds
-                ? beginResumeRevalidationWindow()
-                : nil
-            applySessions(cachedSessions, source: "cache")
-            applyConnectivity(.cacheLoaded(hasLoadedData: !cachedSessions.isEmpty, savedAt: cached.savedAt))
-            logger.info("timeline cache hit sessions=\(cachedSessions.count, privacy: .public)")
-            Task { [weak self] in
-                guard let self else { return }
-                defer {
-                    if let revalidationID {
-                        self.endResumeRevalidationWindow(revalidationID)
-                    }
-                }
-                await self.refresh(using: appState, reloadWidget: true)
+        if isInitial, let cached = TimelineCacheStore.load(serverURL: appState.serverURL) {
+            let sessions = scopedSessions(cached.sessions)
+            if Date().timeIntervalSince(cached.savedAt) >= Self.resumeRevalidationGapSeconds {
+                _ = beginResumeRevalidationWindow()
             }
-            return
+            applySessions(sessions, source: "cache")
+            applyConnectivity(.cacheLoaded(hasLoadedData: !sessions.isEmpty, savedAt: cached.savedAt))
         }
-        logger.info("timeline cache miss")
-        await refresh(using: appState, reloadWidget: true)
+        // InboxView starts the subscription only when the scene is active.
+        if !enableRealtime { await refresh(using: appState, reloadWidget: true) }
     }
 
     /// Back to "the server lane has not been asked". Called on every keystroke:
@@ -270,82 +250,46 @@ final class TimelineViewModel: ObservableObject {
         let startedAt = Date()
         let journey = ClientJourney(.timeline, host: appState.serverURL)
         defer { journey?.finish(.cancel) }
-        retryTask?.cancel()
-        retryTask = nil
         refreshSequence &+= 1
         let request = refreshSequence
         activeRefresh = request
         defer {
             if activeRefresh == request { activeRefresh = nil }
         }
-
-        // If the realtime stream restarts while a refresh is in flight, retry
-        // once under the new generation so a slow pre-reconnect snapshot cannot
-        // overwrite newer stream events AND a forced/active refresh never gets
-        // silently discarded leaving stale rows on screen.
-        for attempt in 0..<2 {
-            let generation = streamGeneration
-            do {
-                let fetched = scopedSessions(try await api.recentSessions(limit: limit, deviceId: deviceId), fromScopedEndpoint: true)
-                guard activeRefresh == request, !Task.isCancelled else { return }
-                let generationChanged = generation != streamGeneration && generation != 0
-                if generationChanged {
-                    if attempt == 0 && (force || streamTask != nil) {
-                        logger.info("timeline refresh retrying after generation change old=\(generation, privacy: .public) current=\(self.streamGeneration, privacy: .public)")
-                        continue
-                    }
-                    if !force {
-                        logger.info("timeline refresh dropped stale generation=\(generation, privacy: .public) current=\(self.streamGeneration, privacy: .public)")
-                        return
-                    }
-                }
-                let sessions = TimelineRowRevision.merge(snapshot: fetched, keeping: currentSessions())
-                let attentionIds = Set(sessions.filter(\.needsAttention).map(\.id))
-                applySessions(sessions, source: "network")
-                journey?.finish(.ok)
-                applyConnectivity(.snapshotSucceeded(hasLoadedData: !sessions.isEmpty))
-                // Machine-scoped timelines must not overwrite the all-machine
-                // cache or widget snapshot with a narrowed projection.
-                if deviceId == nil {
-                    schedulePersist(sessions: sessions, appState: appState)
-                    PushNotificationStore.removeResolvedAttentionNotifications(activeSessionIDs: attentionIds)
-                    if reloadWidget {
-                        reloadWidgetTimelineIfNeeded()
-                    }
-                }
-                logger.info("timeline refresh finished sessions=\(sessions.count, privacy: .public) elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public)")
-                return
-            } catch LonghouseAPIError.notAuthenticated {
-                guard activeRefresh == request, !Task.isCancelled else { return }
-                guard generation == streamGeneration || generation == 0 || force else {
-                    logger.info("timeline refresh auth failure dropped stale generation=\(generation, privacy: .public) current=\(self.streamGeneration, privacy: .public)")
-                    return
-                }
-                journey?.finish(.auth)
+        do {
+            let fetched = try await api.recentSessions(limit: limit, deviceId: deviceId)
+            guard activeRefresh == request, !Task.isCancelled else { return }
+            let rows = scopedSessions(fetched, fromScopedEndpoint: true)
+            installSnapshot(TimelineRowRevision.merge(snapshot: rows, keeping: currentSessions()),
+                            source: "network", using: appState, reloadWidget: reloadWidget)
+            journey?.finish(.ok)
+            logger.info("timeline refresh finished elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public)")
+        } catch {
+            guard activeRefresh == request, !Task.isCancelled,
+                  !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return }
+            journey?.fail(error)
+            if case LonghouseAPIError.notAuthenticated = error {
                 applyConnectivity(.authFailed)
                 appState.handleExpiredSession()
-                logger.error("timeline refresh unauthenticated elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public)")
-                return
-            } catch {
-                guard activeRefresh == request, !Task.isCancelled,
-                      !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return }
-                guard generation == streamGeneration || generation == 0 || force else {
-                    logger.info("timeline refresh failure dropped stale generation=\(generation, privacy: .public) current=\(self.streamGeneration, privacy: .public)")
-                    return
-                }
-                journey?.fail(error)
-                applyConnectivity(.snapshotFailed)
-                scheduleRetry(using: appState)
-                // While we have data on screen, refresh failures are silent —
-                // the connection strip is the signal. Only surface an error
-                // page when there's nothing else to show.
-                if !hasLoadedSessions {
-                    state = .error("Couldn't load sessions: \(error.localizedDescription)")
-                }
-                logger.error("timeline refresh failed elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public) error=\(error.localizedDescription, privacy: .public)")
                 return
             }
+            applyConnectivity(.snapshotFailed)
+            if !hasLoadedSessions {
+                state = .error("Couldn't load sessions: \(error.localizedDescription)")
+            }
+            logger.error("timeline refresh failed error=\(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    private func installSnapshot(_ sessions: [SessionSummary], source: String, using appState: AppState, reloadWidget: Bool) {
+        applySessions(sessions, source: source)
+        applyConnectivity(.snapshotSucceeded(hasLoadedData: !sessions.isEmpty))
+        endResumeRevalidationWindow(revalidationGeneration)
+        guard deviceId == nil else { return }
+        schedulePersist(sessions: sessions, appState: appState)
+        let attentionIds = Set(sessions.filter(\.needsAttention).map(\.id))
+        PushNotificationStore.removeResolvedAttentionNotifications(activeSessionIDs: attentionIds)
+        if reloadWidget { reloadWidgetTimelineIfNeeded() }
     }
 
     private func beginResumeRevalidationWindow() -> UInt64 {
@@ -387,24 +331,11 @@ final class TimelineViewModel: ObservableObject {
     func resumeFromForeground(using appState: AppState) async {
         let gap = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
         backgroundedAt = nil
-        let revalidationID = hasLoadedSessions && gap >= Self.resumeRevalidationGapSeconds
-            ? beginResumeRevalidationWindow()
-            : nil
-        defer {
-            if let revalidationID {
-                endResumeRevalidationWindow(revalidationID)
-            }
+        if hasLoadedSessions && gap >= Self.resumeRevalidationGapSeconds {
+            _ = beginResumeRevalidationWindow()
         }
         startStream(using: appState)
-        // Force a fresh post-resume snapshot even if an earlier refresh was still
-        // marked in flight, so the window cannot close with stale pre-background data.
-        await refresh(using: appState, reloadWidget: true, force: revalidationID != nil)
-    }
-
-    func resumeStream(using appState: AppState) {
-        startStream(using: appState)
-        guard !isInitial else { return }
-        Task { await refresh(using: appState, reloadWidget: true) }
+        if !enableRealtime { await refresh(using: appState, reloadWidget: true) }
     }
 
     func startStream(using appState: AppState) {
@@ -417,7 +348,7 @@ final class TimelineViewModel: ObservableObject {
         }
         streamGeneration &+= 1
         let generation = streamGeneration
-        hasReceivedFirstConnect = false
+        awaitSnapshot(using: appState)
         let stream = streamFactory(baseURL, limit, deviceId)
         self.stream = stream
         streamTask = Task { [weak self] in
@@ -427,26 +358,38 @@ final class TimelineViewModel: ObservableObject {
                 await self.handleStreamEvent(event, generation: generation, appState: appState)
             }
             // Stream ended (cancellation or terminal 401). Clear the slot
-            // so resumeStream / scenePhase can spin up a new task.
+            // so scenePhase can spin up a new task.
             self?.streamLoopDidExit(generation: generation)
         }
-        startReconcileSafetyNet(using: appState, generation: generation)
-        // A cold load can fail before the stream starts.
-        if activeRefresh == nil { scheduleRetry(using: appState) }
     }
 
-    private func scheduleRetry(using appState: AppState) {
-        guard reconcileTask != nil, connectivity.reachability == .retrying else { return }
-        let failures = connectivity.consecutiveSnapshotFailures
-        guard failures > 0 else { return }
-        let seconds = min(30, 1 << min(failures - 1, 5))
-        retryTask?.cancel()
+    // One fallback loop per gap. Repeated transport errors never extend the
+    // deadline. Once a snapshot arrives there is no polling on a healthy stream.
+    private func awaitSnapshot(using appState: AppState) {
+        guard !waitingForSnapshot else { return }
+        waitingForSnapshot = true
+        snapshotJourney = ClientJourney(.timeline, host: appState.serverURL)
         retryTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled, let self, self.connectivity.reachability == .retrying else { return }
-            self.retryTask = nil
-            await self.refresh(using: appState, reloadWidget: true)
+            var seconds = 3
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(seconds))
+                guard !Task.isCancelled, let self, self.waitingForSnapshot else { return }
+                self.snapshotJourney?.finish(.cancel)
+                self.snapshotJourney = nil
+                await self.refresh(using: appState, reloadWidget: true)
+                if self.connectivity.reachability == .authRequired { return }
+                let failures = self.connectivity.consecutiveSnapshotFailures
+                seconds = failures == 0 ? 30 : min(30, 1 << min(failures - 1, 5))
+            }
         }
+    }
+
+    private func endSnapshotWait(_ outcome: ClientJourney.Outcome) {
+        retryTask?.cancel()
+        retryTask = nil
+        snapshotJourney?.finish(outcome)
+        snapshotJourney = nil
+        waitingForSnapshot = false
     }
 
     func stopStream() {
@@ -460,10 +403,9 @@ final class TimelineViewModel: ObservableObject {
             Task { await stream.stop() }
         }
         stream = nil
-        reconcileTask?.cancel()
-        reconcileTask = nil
-        retryTask?.cancel()
-        retryTask = nil
+        activeRefresh = nil
+        endSnapshotWait(.cancel)
+        endResumeRevalidationWindow(revalidationGeneration)
         stopConnectivityClock()
         // Flush any pending debounced cache/widget save before tearing down
         // so a fast stream stop (scene background) doesn't drop the last
@@ -480,27 +422,6 @@ final class TimelineViewModel: ObservableObject {
         streamTask = nil
     }
 
-    private func startReconcileSafetyNet(using appState: AppState, generation: UInt64) {
-        reconcileTask?.cancel()
-        let interval = reconcileIntervalNanoseconds
-        reconcileTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: interval)
-                if Task.isCancelled { break }
-                guard let self else { break }
-                if self.streamGenerationMatches(generation) {
-                    await self.refresh(using: appState, reloadWidget: true)
-                } else {
-                    break
-                }
-            }
-        }
-    }
-
-    private func streamGenerationMatches(_ generation: UInt64) -> Bool {
-        generation == streamGeneration
-    }
-
     private func handleStreamEvent(
         _ event: TimelineSessionsStream.Event,
         generation: UInt64,
@@ -509,20 +430,13 @@ final class TimelineViewModel: ObservableObject {
         guard generation == streamGeneration else { return }
         switch event {
         case .connected:
-            // Reconnects need a snapshot resync because the stream has no
-            // Last-Event-ID replay. The very first connect is already
-            // covered by the `load()` REST bootstrap, so skip it. Don't
-            // stamp data freshness on reconnects — wait until the bootstrap
-            // actually lands so the banner doesn't lie.
+            awaitSnapshot(using: appState)
+        case .snapshot(let rows):
             streamAuthRefreshAttempted = false
-            if hasReceivedFirstConnect {
-                applyConnectivity(.streamSignal(.reconnected), generation: generation)
-                logger.info("timeline stream reconnected; bootstrapping snapshot")
-                await refresh(using: appState, reloadWidget: true)
-            } else {
-                hasReceivedFirstConnect = true
-                applyConnectivity(.streamSignal(.firstConnected), generation: generation)
-            }
+            activeRefresh = nil
+            installSnapshot(scopedSessions(rows, fromScopedEndpoint: true), source: "stream",
+                            using: appState, reloadWidget: true)
+            endSnapshotWait(.ok)
         case .admissionSnapshot(let runtimeEpoch, let admission):
             applyConnectivity(
                 .servingEvidence(.admission(admission, runtimeEpoch: runtimeEpoch)),
@@ -542,8 +456,10 @@ final class TimelineViewModel: ObservableObject {
         case .disconnected(let error):
             let reason = classifyStreamDisconnect(error)
             if reason == .authFailure {
+                endSnapshotWait(.cancel)
                 await handleStreamAuthFailure(generation: generation, appState: appState)
             } else {
+                awaitSnapshot(using: appState)
                 applyConnectivity(.streamDisconnected(reason), generation: generation)
             }
             logger.info("timeline stream disconnected reason=\(String(describing: reason), privacy: .public) error=\(error?.localizedDescription ?? "nil", privacy: .public)")
@@ -844,7 +760,7 @@ final class TimelineViewModel: ObservableObject {
         state = sessions.isEmpty ? .empty : .loaded(sessions)
         if !loggedFirstPaint {
             loggedFirstPaint = true
-            logger.info("timeline first paint source=\(source, privacy: .public) sessions=\(sessions.count, privacy: .public)")
+            logger.info("timeline first model update source=\(source, privacy: .public) sessions=\(sessions.count, privacy: .public)")
         }
     }
 }

@@ -808,6 +808,7 @@ export interface TimelineSessionStreamConnected {
 }
 
 export interface TimelineSessionStreamHandlers {
+  onSnapshot?: (data: TimelineSessionsListResponse) => void;
   onConnected?: (data: TimelineSessionStreamConnected) => void;
   /** The stream opened again after a gap; frames in between may be missing. */
   onReconnected?: () => void;
@@ -1015,7 +1016,8 @@ export function connectTimelineSessionsStream(
   options: TimelineSessionStreamOptions = {},
 ): () => void {
   const params = buildTimelineSessionsParams(filters);
-  if (options.skipInitialReplay) {
+  if (handlers.onSnapshot) params.set("snapshot", "true");
+  else if (options.skipInitialReplay) {
     params.set("skip_initial_replay", "true");
   }
   const workerId =
@@ -1053,6 +1055,12 @@ export function connectTimelineSessionsStream(
       if (data?.timestamp) {
         handlers.onHeartbeat?.(data.timestamp);
       }
+    });
+
+    eventSource.addEventListener("timeline_snapshot", (event: MessageEvent) => {
+      const data = parseStreamEventData<TimelineSessionsListResponse>(event);
+      if (Array.isArray(data?.sessions)) handlers.onSnapshot?.(data);
+      else handlers.onError?.(event);
     });
 
     eventSource.addEventListener("session_upsert", (event: MessageEvent) => {

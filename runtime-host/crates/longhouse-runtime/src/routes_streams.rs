@@ -1690,6 +1690,8 @@ pub struct TimelineStreamQuery {
     #[allow(dead_code)]
     pub context_mode: Option<String>,
     pub skip_initial_replay: Option<bool>,
+    #[serde(default)]
+    pub snapshot: bool,
 }
 
 fn validate_timeline_stream_contract(
@@ -1719,38 +1721,8 @@ fn parse_timeline_resume_seq(last_event_id: Option<&str>, stream_epoch: &str) ->
     seq_str.parse::<i64>().ok().filter(|&s| s >= 0)
 }
 
-fn project_timeline_card(
-    row: &Value,
-    commit_seq: i64,
-    observed_at: &str,
-) -> Option<(String, String, Value)> {
-    let proj = project_catalog_session_facts(row, commit_seq, observed_at);
-    let facts = row.get("facts")?;
-    let catalog = facts.get("catalog")?;
-    let sid = catalog
-        .get("session_id")
-        .and_then(Value::as_str)?
-        .to_string();
-    let thread_id = row
-        .get("thread_id")
-        .and_then(Value::as_str)
-        .unwrap_or(&sid)
-        .to_string();
-    let environment = catalog.get("environment");
-    let head = build_session_json(&sid, facts, &proj, observed_at);
-    let card_json = json!({
-        "thread_id": thread_id,
-        "timeline_anchor_at": proj.timeline_anchor_at,
-        "head": head,
-        "continuation_count": 1,
-        "started_origin_label": environment,
-        "head_origin_label": environment,
-    });
-    Some((thread_id, sid, card_json))
-}
-
-fn timeline_card_diff_key(card: &Value) -> Value {
-    let mut normalized = card.clone();
+// Retain the comparison key once per row. Consume the card after sending it.
+fn timeline_card_diff_key(mut normalized: Value) -> Value {
     if let Some(ss) = normalized
         .pointer_mut("/head/session_state")
         .and_then(Value::as_object_mut)
@@ -1803,11 +1775,7 @@ async fn fetch_timeline_snapshot(
     let observed_at = str_field(&snap, "observed_at")
         .map(String::from)
         .unwrap_or_else(|| format_utc(Utc::now()));
-    let rows = snap
-        .get("rows")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let rows = snap["rows"].as_array().ok_or("invalid timeline rows")?;
     let total = snap
         .get("total")
         .and_then(parse_i64_value)
@@ -1825,13 +1793,18 @@ async fn fetch_timeline_snapshot(
         .map(|conn| (conn.device_id.clone(), conn))
         .collect();
     let mut cards = Vec::with_capacity(rows.len());
-    for mut row in rows {
-        if let Some(facts) = row.get_mut("facts") {
-            inject_console_control_facts(facts, &connected_by_id);
-        }
-        if let Some(projected) = project_timeline_card(&row, commit_seq, &observed_at) {
-            cards.push(projected);
-        }
+    for row in rows {
+        let card = crate::routes_workspace::build_timeline_card_from_catalog_row(
+            row,
+            commit_seq,
+            &observed_at,
+            &connected_by_id,
+            None,
+        )
+        .ok_or("invalid timeline card")?;
+        let tid = card["thread_id"].as_str().ok_or("missing thread id")?;
+        let sid = card["head"]["id"].as_str().ok_or("missing session id")?;
+        cards.push((tid.to_owned(), sid.to_owned(), card));
     }
     Ok(TimelineSnapshot {
         commit_seq,
@@ -1961,19 +1934,39 @@ fn build_timeline_sessions_sse_stream(
             return;
         }
 
-        let skip_initial = query.skip_initial_replay.unwrap_or(false);
-        let resume_seq = parse_timeline_resume_seq(last_event_id.as_deref(), &stream_epoch);
-        let replay_initial = !skip_initial || (last_event_id.is_some() && resume_seq.is_none());
-
-        // 2. Initial snapshot (taken AFTER `wake` was already subscribed!).
-        let mut last_commit_seq: i64 = resume_seq.unwrap_or(-1);
-        let mut previous: HashMap<String, (String, Value)> = HashMap::new();
-
-        if let Ok(snap) =
-            fetch_timeline_snapshot(&state, owner_id, &query, days_back, limit, offset).await
+        // The watch was subscribed before this read. A reconnect replaces the
+        // entire window, even when empty or when Last-Event-ID is present.
+        let mut previous = HashMap::new();
+        let mut last_commit_seq;
         {
-            last_commit_seq = last_commit_seq.max(snap.commit_seq);
+            let Ok(snap) =
+                fetch_timeline_snapshot(&state, owner_id, &query, days_back, limit, offset).await
+            else {
+                tracing::warn!(owner_id, "timeline bootstrap failed, closing stream");
+                return;
+            };
+            last_commit_seq = snap.commit_seq;
             let ev_id = format!("{stream_epoch}:{last_commit_seq}");
+            if query.snapshot {
+                let sessions: Vec<_> = snap.cards.iter().map(|(_, _, card)| card).collect();
+                let frame = json!({
+                    "sessions": sessions, "total": snap.total, "has_real_sessions": snap.has_real_sessions,
+                    "commit_seq": snap.commit_seq, "stream_epoch": stream_epoch, "server_now_ms": now_ms()
+                });
+                let ev = Event::default()
+                    .event("timeline_snapshot")
+                    .id(ev_id.clone())
+                    .data(frame.to_string());
+                if tx.send(Ok(ev)).await.is_err() {
+                    return;
+                }
+            }
+            // The desktop projection still consumes individual initial rows.
+            let replay_initial = !query.snapshot
+                && (!query.skip_initial_replay.unwrap_or(false)
+                    || (last_event_id.is_some()
+                        && parse_timeline_resume_seq(last_event_id.as_deref(), &stream_epoch)
+                            .is_none()));
             for (thread_id, sid, card) in snap.cards {
                 if replay_initial {
                     let ev = Event::default()
@@ -1992,7 +1985,7 @@ fn build_timeline_sessions_sse_stream(
                         return;
                     }
                 }
-                previous.insert(thread_id, (sid, card));
+                previous.insert(thread_id, (sid, timeline_card_diff_key(card)));
             }
         }
 
@@ -2010,7 +2003,6 @@ fn build_timeline_sessions_sse_stream(
             let mut force_resync = false;
             let mut should_refresh = false;
             let mut from_fallback = false;
-            let mut woke_seq: i64 = last_commit_seq;
 
             tokio::select! {
                 biased;
@@ -2067,7 +2059,7 @@ fn build_timeline_sessions_sse_stream(
                     match sig {
                         WakeSignal::Event(ev) => {
                             if timeline_event_relevant(&ev, owner_id) && ev.commit_seq > last_commit_seq {
-                                woke_seq = woke_seq.max(ev.commit_seq);
+
                                 should_refresh = true;
                             }
                         }
@@ -2117,30 +2109,16 @@ fn build_timeline_sessions_sse_stream(
                     _ = tx.closed() => break,
                     _ = &mut debounce => {}
                 }
-                let (drained, lagged) = wake.try_drain_all();
-                for e in drained {
-                    woke_seq = woke_seq.max(e.commit_seq);
-                }
-                if lagged.is_some() {
-                    force_resync = true;
-                }
-            } else {
-                let (drained, lagged) = wake.try_drain_all();
-                for e in drained {
-                    woke_seq = woke_seq.max(e.commit_seq);
-                }
-                if lagged.is_some() {
-                    force_resync = true;
-                }
             }
-
+            let (_, lagged) = wake.try_drain_all();
+            force_resync |= lagged.is_some();
             if let Ok(snap) =
                 fetch_timeline_snapshot(&state, owner_id, &query, days_back, limit, offset).await
             {
                 if from_fallback && !force_resync && snap.commit_seq <= last_commit_seq {
                     continue;
                 }
-                last_commit_seq = last_commit_seq.max(snap.commit_seq).max(woke_seq);
+                last_commit_seq = snap.commit_seq;
                 let ev_id = format!("{stream_epoch}:{last_commit_seq}");
 
                 let mut current_threads: HashSet<String> = HashSet::with_capacity(snap.cards.len());
@@ -2177,14 +2155,10 @@ fn build_timeline_sessions_sse_stream(
 
                 // Emit upserts for new or modified cards (or all cards on lag resync when changed).
                 for (tid, sid, card) in snap.cards {
-                    let next_key = timeline_card_diff_key(&card);
-                    let changed = force_resync
-                        || previous
-                            .get(&tid)
-                            .map(|(_, old)| timeline_card_diff_key(old))
-                            .as_ref()
-                            != Some(&next_key);
-                    previous.insert(tid, (sid, card.clone()));
+                    let next_key = timeline_card_diff_key(card.clone());
+                    let changed =
+                        force_resync || previous.get(&tid).map(|(_, old)| old) != Some(&next_key);
+                    previous.insert(tid, (sid, next_key));
                     if changed {
                         let ev = Event::default()
                             .event("session_upsert")
@@ -2203,6 +2177,10 @@ fn build_timeline_sessions_sse_stream(
                         }
                     }
                 }
+            } else {
+                // A missed wake must not leave a healthy-looking heartbeat forever.
+                tracing::warn!(owner_id, "timeline resync failed, closing stream");
+                return;
             }
         }
     });
@@ -3033,7 +3011,7 @@ fn build_workspace_sse_stream(
                         .as_ref()
                         .and_then(crate::live_preview::preview_signature);
                     let preview_changed = next_preview_sig != last_preview_sig;
-                    last_commit_seq = last_commit_seq.max(snap.commit_seq).max(woke_seq);
+                    last_commit_seq = snap.commit_seq;
                     if !explicit_session_match
                         && !is_lag_resync
                         && next_state_sig == last_state_sig
@@ -4737,6 +4715,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn snapshot_subscription_replaces_the_window_even_with_a_resume_id() {
+        let tmp = std::env::temp_dir().join(format!("timeline-sync-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let (_tenant, state, db) = make_tenant(
+            &tmp,
+            "snapshot",
+            AuthConfig {
+                auth_disabled: true,
+                jwt_secret: None,
+                default_owner_id: 1,
+                control_plane_auth: false,
+            },
+            None,
+        );
+        let sid = Uuid::new_v4().to_string();
+        for populated in [false, true] {
+            // Commit while disconnected. A same-epoch resume must include it.
+            if populated {
+                seed_session(&db, 1, &sid, "claude", "snapshot");
+            }
+            let query = serde_json::from_value(json!({"snapshot":true})).unwrap();
+            let mut stream = Box::pin(build_timeline_sessions_sse_stream(
+                state.clone(),
+                1,
+                query,
+                14,
+                40,
+                0,
+                Some(format!("{}:0", state.admission.runtime_epoch)),
+                CatalogWakeSource::from_state(&state),
+                state.control_registry.subscribe_connect_events(),
+                state.sse_limiter.try_acquire(1).unwrap(),
+            ));
+            for expected in ["connected", "host_lifecycle", "timeline_snapshot"] {
+                let frame = tokio::time::timeout(Duration::from_secs(2), stream.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                let text = format!("{frame:?}");
+                assert!(text.contains(expected), "{text}");
+                if expected == "timeline_snapshot" {
+                    assert!(text.contains("sessions"));
+                    assert_eq!(text.contains(&sid), populated);
+                }
+            }
+        }
+        state.lifecycle.cancel.cancel();
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
     async fn timeline_sse_wakes_on_catalog_event_resyncs_on_lag_and_cancels_cleanly() {
         let tmp =
             std::env::temp_dir().join(format!("longhouse-streams-tl-{}", Uuid::new_v4().simple()));
@@ -4777,6 +4807,7 @@ mod tests {
             sort: None,
             context_mode: None,
             skip_initial_replay: Some(false),
+            snapshot: false,
         };
         let mut stream = Box::pin(build_timeline_sessions_sse_stream(
             state.clone(),
@@ -5641,9 +5672,15 @@ mod tests {
                 },
             },
         });
-        let (_tid, out_sid, card) =
-            project_timeline_card(&row, 10, "2026-12-14T20:00:00Z").expect("projected card");
-        assert_eq!(out_sid, sid);
+        let card = crate::routes_workspace::build_timeline_card_from_catalog_row(
+            &row,
+            10,
+            "2026-12-14T20:00:00Z",
+            &HashMap::new(),
+            None,
+        )
+        .expect("projected card");
+        assert_eq!(card["head"]["id"], sid);
         assert_eq!(
             card["head"]["first_user_message"],
             json!("older-stream-session-1234")

@@ -73,7 +73,7 @@ const DEFAULT_WINDOW_DAYS = 14;
 // so "Load More" can't page past 100. Keep this in sync with that clamp and the
 // API cap so the button hides instead of dead-ending.
 const MAX_SESSION_LIMIT = 100;
-const TIMELINE_RECONCILIATION_MS = 120_000;
+
 const DEFAULT_SORT_ORDER = "relevant";
 const SESSION_WORKSPACE_PREFETCH_LIMIT = 200;
 const SESSION_CARD_SCROLL_SUPPRESSION_MS = 250;
@@ -221,14 +221,15 @@ export default function SessionsPage() {
   );
 
   const timelineStreamEligible = !debouncedQuery && typeof EventSource !== "undefined";
-  const timelineStreamBootstrapKeysRef = useRef<Set<string>>(new Set());
-  const timelineStreamBootstrapKey = useMemo(() => JSON.stringify(filters), [filters]);
-
-  // Single unified query — use SSE for live rows and keep a slow polling backstop.
-  // Search results never poll: a re-run reorders the list under someone reading it.
+  const stream = useTimelineSessionStream(filters, {
+    enabled: timelineStreamEligible,
+    paintView: "timeline",
+  });
+  const waiting = stream === "waiting";
   const timelineResult = useAgentSessions(filters, {
+    enabled: !waiting,
     refetchInterval: timelineStreamEligible
-      ? TIMELINE_RECONCILIATION_MS
+      ? (stream === "fallback" ? 30_000 : false)
       : debouncedQuery
       ? false
       : (query) => {
@@ -239,9 +240,9 @@ export default function SessionsPage() {
         },
   });
   const data = timelineResult.data;
-  useReadJourney("timeline", debouncedQuery ? null : timelineStreamBootstrapKey,
-    timelineResult.isFetching, Array.isArray(data?.sessions) && !timelineResult.isPlaceholderData, timelineResult.error);
-  const isLoading = timelineResult.isLoading;
+  useReadJourney("timeline", debouncedQuery ? null : JSON.stringify(filters),
+    waiting || timelineResult.isFetching, Array.isArray(data?.sessions) && !timelineResult.isPlaceholderData, timelineResult.error);
+  const isLoading = timelineResult.isLoading || (waiting && !data);
   const error = timelineResult.error;
   // A catalog that is still starting is a wait, not a failure: React Query keeps
   // asking on Retry-After's pace and the error stays unset until it gives up.
@@ -250,21 +251,6 @@ export default function SessionsPage() {
   const resumeRevalidating = useResumeRevalidation(documentVisible, refetch, {
     enabled: !isLoading && !!data,
   });
-  // Connected while hidden too: the app-wide attention cue reads this list,
-  // and each wake re-reads only the sessions it names.
-  const timelineStreamEnabled = timelineStreamEligible && !isLoading && !!data;
-  const skipInitialTimelineReplay =
-    timelineStreamEnabled &&
-    !timelineStreamBootstrapKeysRef.current.has(timelineStreamBootstrapKey) &&
-    (data?.sessions.length ?? 0) > 0;
-
-  useEffect(() => {
-    if (!timelineStreamEnabled) {
-      return;
-    }
-    timelineStreamBootstrapKeysRef.current.add(timelineStreamBootstrapKey);
-  }, [timelineStreamBootstrapKey, timelineStreamEnabled]);
-
   const sessions = useMemo(() => data?.sessions || [], [data?.sessions]);
   useVisibleUsage("timeline_visible", sessions.length > 0 ? "timeline" : null);
   // Working state goes out when its evidence window does, not at the next minute.
@@ -300,11 +286,6 @@ export default function SessionsPage() {
     ? (data?.query_grouping_has_more ?? false) && belowLimitCap
     : sessions.length < total && belowLimitCap;
 
-  useTimelineSessionStream(filters, {
-    enabled: timelineStreamEnabled,
-    skipInitialReplay: skipInitialTimelineReplay,
-    paintView: "timeline",
-  });
   useTimelinePaintCommit("timeline", timelineResult.data);
 
   const threadCards = sessions;

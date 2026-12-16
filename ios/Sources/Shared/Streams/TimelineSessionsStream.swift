@@ -6,10 +6,8 @@ import OSLog
 /// `/api/timeline/sessions/stream` contract.
 ///
 /// Differences from `SessionWorkspaceStream`:
-/// - The server does not emit `id:` on this stream. There is no
-///   Last-Event-ID replay; reconnect is a fresh subscription. Callers
-///   must run a REST bootstrap on `connected` events to resync state
-///   (the first connect is preceded by the REST `load()` already).
+/// - Each connection begins with a complete snapshot, including empty lists.
+///   A failed decode must reconnect because later deltas cannot repair a missed row.
 /// - 401 is terminal: the actor stops reconnecting and emits
 ///   `disconnected(.notAuthenticated)` once. Caller should surface a
 ///   re-auth UI rather than silently looping.
@@ -18,6 +16,7 @@ import OSLog
 ///   Server heartbeats every 30s, so 45s is a safe floor.
 actor TimelineSessionsStream {
     enum Event: Sendable {
+        case snapshot([SessionSummary])
         case connected
         case admissionSnapshot(runtimeEpoch: String?, admission: HostAdmission?)
         case hostLifecycle(HostLifecycle)
@@ -48,7 +47,7 @@ actor TimelineSessionsStream {
     private let daysBack: Int?
     private let limit: Int
     private let deviceId: String?
-    private let skipInitialReplay: Bool
+    private var receivedSnapshot = false
     private let staleTimeoutSeconds: TimeInterval
     private var task: Task<Void, Never>?
     private var continuation: AsyncStream<Event>.Continuation?
@@ -59,14 +58,12 @@ actor TimelineSessionsStream {
         baseURL: URL,
         daysBack: Int? = nil,
         limit: Int = 40,
-        skipInitialReplay: Bool = true,
         staleTimeoutSeconds: TimeInterval = 45,
         deviceId: String? = nil
     ) {
         self.baseURL = baseURL
         self.daysBack = daysBack
         self.limit = limit
-        self.skipInitialReplay = skipInitialReplay
         self.staleTimeoutSeconds = staleTimeoutSeconds
         self.deviceId = deviceId
     }
@@ -75,7 +72,6 @@ actor TimelineSessionsStream {
         baseURL: URL,
         daysBack: Int?,
         limit: Int,
-        skipInitialReplay: Bool,
         deviceId: String? = nil
     ) -> URL {
         var components = URLComponents(
@@ -85,7 +81,7 @@ actor TimelineSessionsStream {
         // nil: the server's default window, as the snapshot request uses.
         var queryItems = [
             URLQueryItem(name: "limit", value: String(limit)),
-            URLQueryItem(name: "skip_initial_replay", value: skipInitialReplay ? "true" : "false"),
+            URLQueryItem(name: "snapshot", value: "true"),
         ]
         if let daysBack {
             queryItems.insert(URLQueryItem(name: "days_back", value: String(daysBack)), at: 0)
@@ -148,7 +144,6 @@ actor TimelineSessionsStream {
             baseURL: baseURL,
             daysBack: daysBack,
             limit: limit,
-            skipInitialReplay: skipInitialReplay,
             deviceId: deviceId
         )
         var req = URLRequest(url: url)
@@ -166,6 +161,14 @@ actor TimelineSessionsStream {
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
 
+        receivedSnapshot = false
+        // Cover DNS, TLS, response headers and the first full frame. The view
+        // starts a REST fallback independently if the stream is slow.
+        let opening = Task {
+            try? await Task.sleep(for: .seconds(10))
+            if !Task.isCancelled { session.invalidateAndCancel() }
+        }
+        defer { opening.cancel() }
         let (bytes, response) = try await session.bytes(for: req)
         guard let http = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -200,7 +203,8 @@ actor TimelineSessionsStream {
         for try await line in SSELineReader.lines(from: bytes) {
             if Task.isCancelled { break }
             if line.isEmpty {
-                await dispatch(eventName: eventName, payload: dataBuffer)
+                try dispatch(eventName: eventName, payload: dataBuffer)
+                if receivedSnapshot { opening.cancel() }
                 eventName = ""
                 dataBuffer = ""
                 hasData = false
@@ -230,7 +234,7 @@ actor TimelineSessionsStream {
         Date().timeIntervalSince(lastEventAt) >= staleTimeoutSeconds
     }
 
-    private func dispatch(eventName: String, payload: String) async {
+    private func dispatch(eventName: String, payload: String) throws {
         guard let data = payload.data(using: .utf8) else { return }
         switch eventName {
         case "connected":
@@ -245,20 +249,18 @@ actor TimelineSessionsStream {
             } catch {
                 logger.error("decode host_lifecycle failed: \(error.localizedDescription, privacy: .public)")
             }
+        case "timeline_snapshot":
+            let parsed = try JSONDecoder.snakeCase.decode(TimelineCardList.self, from: data)
+            receivedSnapshot = true
+            emit(.snapshot(parsed.sessions.map(\.sessionSummary)))
         case "session_upsert":
-            do {
-                let parsed = try JSONDecoder.snakeCase.decode(UpsertPayload.self, from: data)
-                emit(.upsert(card: parsed.session, total: parsed.total, hasRealSessions: parsed.hasRealSessions))
-            } catch {
-                logger.error("decode session_upsert failed: \(error.localizedDescription, privacy: .public)")
-            }
+            guard receivedSnapshot else { throw URLError(.cannotParseResponse) }
+            let parsed = try JSONDecoder.snakeCase.decode(UpsertPayload.self, from: data)
+            emit(.upsert(card: parsed.session, total: parsed.total, hasRealSessions: parsed.hasRealSessions))
         case "session_remove":
-            do {
-                let parsed = try JSONDecoder.snakeCase.decode(RemovePayload.self, from: data)
-                emit(.remove(threadId: parsed.threadId, total: parsed.total, hasRealSessions: parsed.hasRealSessions))
-            } catch {
-                logger.error("decode session_remove failed: \(error.localizedDescription, privacy: .public)")
-            }
+            guard receivedSnapshot else { throw URLError(.cannotParseResponse) }
+            let parsed = try JSONDecoder.snakeCase.decode(RemovePayload.self, from: data)
+            emit(.remove(threadId: parsed.threadId, total: parsed.total, hasRealSessions: parsed.hasRealSessions))
         case "heartbeat":
             emit(.heartbeat)
         default:

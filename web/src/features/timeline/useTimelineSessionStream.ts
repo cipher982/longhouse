@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { isOnShelf } from "./timelineInboxModel";
 import {
@@ -86,7 +86,6 @@ function removeTimelineSession(
 
 export interface UseTimelineSessionStreamOptions {
   enabled?: boolean;
-  skipInitialReplay?: boolean;
   /** The view that paints this list; its paint latency is beaconed (timelinePaintBeacon.ts). */
   paintView?: TimelinePaintView;
 }
@@ -96,15 +95,13 @@ export function useTimelineSessionStream(
   options: UseTimelineSessionStreamOptions = {},
 ) {
   const queryClient = useQueryClient();
-  const streamEpochRef = useRef<string | null>(null);
-  const enabled = options.enabled !== false;
-  const skipInitialReplay = options.skipInitialReplay === true;
-  const skipInitialReplayRef = useRef(skipInitialReplay);
-  skipInitialReplayRef.current = skipInitialReplay;
+  const enabled = options.enabled !== false && typeof EventSource !== "undefined";
+  const [status, setStatus] = useState<{ filters: AgentSessionFilters; live: boolean }>();
   const paintView = options.paintView;
 
   useEffect(() => {
     if (!enabled || typeof EventSource === "undefined") {
+      setStatus(undefined);
       return;
     }
 
@@ -118,39 +115,63 @@ export function useTimelineSessionStream(
       return queryClient.setQueryData<TimelineSessionsListResponse>(queryKey, (current) => (current ? patch(current) : current)) !== before;
     };
 
-    return connectTimelineSessionsStream(
+    // Headers and heartbeats do not establish a baseline. Bound the wait
+    // from construction, even when the transport never opens.
+    let disposed = false;
+    let live = false;
+    let timer: number;
+    const deadline = (ms: number) => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        live = false;
+        setStatus({ filters, live: false });
+        void queryClient.invalidateQueries({ queryKey, exact: true });
+      }, ms);
+    };
+    deadline(3000);
+    const disconnect = connectTimelineSessionsStream(
       filters,
       {
         onConnected: (data) => {
           recordTimelineStreamSkew(data.server_now_ms);
-          const previousEpoch = streamEpochRef.current;
-          const nextEpoch = data.stream_epoch ?? null;
-          streamEpochRef.current = nextEpoch;
-          if (previousEpoch && nextEpoch && previousEpoch !== nextEpoch) {
-            void queryClient.invalidateQueries({
-              queryKey: ["agent-sessions", filters],
-            });
-          }
+          if (live) { live = false; deadline(3000); }
         },
-        onReconnected: () => {
-          // Frames sent while the stream was down are gone, and a reconnect in
-          // the same epoch replays nothing the list can rely on.
-          void queryClient.invalidateQueries({ queryKey: ["agent-sessions", filters] });
+        onError: () => {
+          if (live) { live = false; deadline(3000); }
+        },
+        onHeartbeat: () => { if (live) deadline(45000); },
+        onSnapshot: (snapshot) => {
+          if (disposed) return;
+          live = true;
+          deadline(45000);
+          // Stop a slow fallback read before installing the complete window.
+          void queryClient.cancelQueries({ queryKey, exact: true });
+          queryClient.setQueryData(queryKey, snapshot);
+          setStatus({ filters, live: true });
         },
         onSessionUpsert: (event) => {
+          if (disposed) return;
           const changed = applyToList((current) => upsertTimelineSession(current, event, filters.limit));
           if (paintView && changed) {
             noteTimelineFrameArrival(paintView, { sessionId: event.session.head.id, serverNowMs: event.server_now_ms });
           }
         },
         onSessionRemove: (event) => {
+          if (disposed) return;
           const changed = applyToList((current) => removeTimelineSession(current, event));
           if (paintView && changed) {
             noteTimelineFrameArrival(paintView, { sessionId: event.session_id ?? null, serverNowMs: event.server_now_ms });
           }
         },
       },
-      { skipInitialReplay: skipInitialReplayRef.current },
     );
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      disconnect();
+    };
   }, [enabled, filters, queryClient, paintView]);
+  if (!enabled) return "disabled";
+  if (status?.filters !== filters) return "waiting";
+  return status.live ? "live" : "fallback";
 }
