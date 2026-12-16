@@ -75,7 +75,8 @@ from zerg.qa.terminal_truth_scenarios import build_pass
 from zerg.qa.terminal_truth_scenarios import stop_pass
 from zerg.qa.terminal_truth_verdicts import CellSpec
 
-SCENARIOS = ("steer", "steer_early", "follow_up")
+GOAL_SCENARIOS = ("goal_steer", "goal_restart")
+SCENARIOS = ("steer", "steer_early", "follow_up", *GOAL_SCENARIOS)
 #: Scenarios that probe a Console turn's edges (module docstring); a Helm turn is typed in its own terminal.
 CONSOLE_EDGE_SCENARIOS = ("steer_early", "follow_up")
 EARLY_GATE_TIMEOUT_S = 25.0  # how long the model holds the first answer of steer_early before answering anyway
@@ -103,6 +104,8 @@ class SteerPlan:
 
     @property
     def first(self) -> str:
+        if self.spec.scenario in GOAL_SCENARIOS:
+            return f"/goal TTRUTH{self.nonce} continue until the tool finishes"
         return f"TTRUTH{self.nonce} run the sleeping command, then report"
 
     @property
@@ -131,6 +134,8 @@ class SteerPlan:
 
 def plan_steer_cell(spec: CellSpec) -> SteerPlan:
     nonce = secrets.token_hex(3)
+    if spec.scenario in GOAL_SCENARIOS and (spec.mode != "console" or spec.provider != "codex"):
+        return SteerPlan(spec, nonce, [], not_measured="native goal continuation runs on Codex Console")
     if spec.scenario in CONSOLE_EDGE_SCENARIOS and spec.mode != "console":
         return SteerPlan(spec, nonce, [], not_measured=f"{spec.scenario} runs Console cells (a Helm turn is typed in its own terminal)")
     if spec.mode == "console" and spec.provider in NO_CONSOLE_STEER and spec.scenario != "follow_up":
@@ -160,6 +165,21 @@ def plan_steer_cell(spec: CellSpec) -> SteerPlan:
         {"id": plan.turn_id("closed"), "match": plan.tool_marker, "match_scope": "any_input", "reply": f"TTCLOSED{nonce} done"},
         {"id": plan.turn_id("first"), "match": f"TTRUTH{nonce}", "match_scope": scope, "tool_call": {"type": "shell", "command": command}},
     ]
+    if spec.scenario in GOAL_SCENARIOS:
+        # A returns an ordinary final answer without finishing the goal. Only Codex can start B.
+        # B starts the sleeping tool, accepts a steer, and marks the goal complete.
+        plan.turns[-1].update(match=f"TTCONTINUE{nonce}", match_scope="any_text")
+        # End the goal even on a missed steer. Otherwise the scripted model
+        # would keep returning the same answer on every autonomous retry.
+        finish = {"name": "update_goal", "arguments": {"status": "complete"}}
+        plan.turns[2]["tool_call"] = finish
+        plan.turns[3]["tool_call"] = finish
+        plan.turns.insert(1, {"id": plan.turn_id("missed"), "match": f"TTCLOSED{nonce}", "match_scope": "any_text", "reply": "done"})
+        plan.turns.append(
+            {"id": plan.turn_id("goal"), "match": f"TTRUTH{nonce}", "match_scope": "any_text", "reply": f"TTCONTINUE{nonce} progress"}
+        )
+        if spec.scenario == "goal_restart":
+            plan.turns[-1].update(wait_gate=plan.gate, gate_timeout_s=EARLY_GATE_TIMEOUT_S)
     if spec.scenario == "steer_early":
         # The first answer waits until the steer has been delivered (or the gate times out): the steer lands before the
         # provider has produced a token.
@@ -410,6 +430,90 @@ def _follow_up(
         out["freed_diagnosis"] = host_view(api, sid)
 
 
+def _goal_worker(pas: Any, plan: SteerPlan, sid: str) -> dict[str, Any]:
+    # The model's receipt is written after its gate opens. Read the provider's
+    # own start event so this also proves A was executing when the reader died.
+    agent = Path(pas.shipper.engine_environment["LONGHOUSE_HOME"]) / "agent"
+    claim: dict[str, Any] = {}
+
+    def started() -> bool:
+        nonlocal claim
+        for path in (agent / "turn-claims").glob("*.json"):
+            row = json.loads(path.read_text())
+            if row.get("session_id") == sid and row.get("provider_thread_id") and row.get("stdout_path"):
+                claim = row
+                with Path(row["stdout_path"]).open() as stream:
+                    for line in stream:
+                        if line.endswith("\n") and line.strip():
+                            event = json.loads(line)
+                            if event.get("method") == "turn/started" and event["params"]["threadId"] == row["provider_thread_id"]:
+                                return True
+        return False
+
+    if not _wait(started, 15):
+        raise RuntimeError("the native goal never started")
+    if plan.spec.scenario == "goal_restart":
+        # Kill only this cell's disposable Machine Agent. Make the entire transition happen
+        # while its reader is down, then require steering through the recovered FIFO.
+        if pas.model.served_requests([plan.turn_id("goal")]):
+            raise RuntimeError("goal response escaped the gate before restart")
+
+        def spares() -> list[int]:
+            result = []
+            for marker in (agent / "codex-console" / "workers").glob("*/idle.json"):
+                with contextlib.suppress(OSError, ValueError):
+                    worker = json.loads(marker.read_text())
+                    if worker["owner"] == pas.shipper.process.pid:
+                        result.append(worker["pid"])
+            return result
+
+        if not _wait(lambda: len(spares()) == 1, 5):
+            raise RuntimeError("expected one anonymous Codex worker alongside the running goal")
+        claim["old_spare"] = spares()[0]
+        pas.shipper.process.kill()
+        pas.shipper.process.wait(timeout=5)
+        try:
+            if not open_gate(pas, plan.gate) or not _wait(lambda: pas.model.served_requests([plan.turn_id("first")]) > 0, 15):
+                raise RuntimeError("Codex did not start the continuation independently of the Machine Agent")
+        finally:
+            pas.shipper._restart_daemon()
+
+        def reconnected() -> bool:
+            # A new local socket exists before the host can send a steer.
+            # Ignore the old daemon's status left behind by SIGKILL.
+            with contextlib.suppress(OSError, ValueError):
+                status = json.loads((agent / "engine-status.json").read_text())
+                return (
+                    status.get("daemon_pid") == pas.shipper.process.pid and status.get("control_channel", {}).get("status") == "connected"
+                )
+            return False
+
+        if not _wait(reconnected, STEER_ACCEPT_S):
+            raise RuntimeError("the new Machine Agent never connected to the Runtime Host")
+    return claim
+
+
+def _goal_closed(claim: dict[str, Any]) -> tuple[bool, str]:
+    def gone(group: int) -> bool:
+        try:
+            os.killpg(group, 0)
+        except ProcessLookupError:
+            return True
+        return False
+
+    stopped = _wait(lambda: gone(claim["process_group_id"]), 15)
+    if "old_spare" in claim and not gone(claim["old_spare"]):
+        return False, "the anonymous worker of the previous Machine Agent survived restart"
+    events = [json.loads(line) for line in Path(claim["stdout_path"]).read_text().splitlines() if line.strip()]
+    native = [e for e in events if (e.get("params") or {}).get("threadId") == claim["provider_thread_id"]]
+    starts = [e["params"]["turn"]["id"] for e in native if e.get("method") == "turn/started"]
+    ends = [e["params"]["turn"] for e in native if e.get("method") == "turn/completed"]
+    goals = [e["params"]["goal"]["status"] for e in native if e.get("method") == "thread/goal/updated"]
+    completed = [turn["id"] for turn in ends if turn["status"] == "completed"]
+    ok = stopped and len(set(starts)) == len(starts) == len(ends) == 2 and completed == starts and goals[-1:] == ["complete"]
+    return ok, f"starts={len(starts)} ends={len(ends)} last={[t['status'] for t in ends[-3:]]} goals={goals[-5:]} group_gone={stopped}"
+
+
 def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, drivers: dict[str, ProviderDriver]) -> dict[str, Any]:
     spec = plan.spec
     provider, mode = spec.provider, spec.mode
@@ -472,6 +576,7 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
             }
         out["session_id"] = sid
         sends.append(first)
+        worker = _goal_worker(pas, plan, sid) if spec.scenario in GOAL_SCENARIOS else None
         if spec.scenario == "follow_up":
             _follow_up(api, plan, sid, served, checks, sends, out)
             raise _CellDone
@@ -563,6 +668,11 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
                         "" if on_screen else _tail_text(recording, 600),
                     )
                 )
+
+        if worker is not None:
+            checks.append(("native_goal", "two native turns complete in one worker and its process group exits", *_goal_closed(worker)))
+            count = served([plan.turn_id("goal")])
+            checks.append(("goal_once", "the goal was submitted once", count == 1, f"goal responses={count}"))
 
         end = send(api, sid, plan.end, intent="auto")
         sends.append(end)

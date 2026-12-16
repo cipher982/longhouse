@@ -2267,6 +2267,7 @@
       "providers": [
         "antigravity",
         "claude",
+        "codex",
         "cursor"
       ]
     },

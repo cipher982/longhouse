@@ -93,6 +93,8 @@ TT_SCENARIOS = (
     # A Console turn's edges: a steer before the provider's first token, a message sent as the turn ends.
     "steer_early",
     "follow_up",
+    "goal_steer",
+    "goal_restart",
     "repeat_message",
     # A provider-side failure shown as one, with the provider's own message (zerg.qa.terminal_truth_provider_error).
     "error_auth",
