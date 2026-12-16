@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-VyouUrFWG1PR4t9gcBrSIoLxkaI1zHcdKm63nwBEzmg='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-h90mVkS1wVfW/jZDNTZr5jsihW31C9XrMI8ixRnuEwE='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -5322,6 +5322,11 @@ summary:has(> .run-dot) {
 	}
 	/** Antigravity's background-task notices, joined to `task-N` by the parser. */
 	var ANTIGRAVITY_TASK_NOTICE_SOURCE = "antigravity_task_notice";
+	var ANTIGRAVITY_ALL_TASKS_STOPPED_SOURCE = "antigravity_all_tasks_stopped";
+	/** Whether a notice is Antigravity's broadcast that every background task stopped. */
+	function isAntigravityAllTasksStopped(payload) {
+		return payload?.source === ANTIGRAVITY_ALL_TASKS_STOPPED_SOURCE;
+	}
 	/**
 	* Antigravity's summary is the job's own description, not a sentence about
 	* the job, so the title says which task and what happened: "task-22740
@@ -5346,7 +5351,8 @@ summary:has(> .run-dot) {
 		const status = typeof entry.status === "string" && entry.status.trim() ? entry.status.trim() : null;
 		const rawSummary = typeof entry.summary === "string" ? cleanText(entry.summary) : "";
 		const rawFallback = typeof fallbackText === "string" ? cleanText(fallbackText).split("\n")[0] ?? "" : "";
-		const baseSummary = entry.source === ANTIGRAVITY_TASK_NOTICE_SOURCE ? antigravityTaskTitle(taskId, status, rawSummary) : rawSummary || rawFallback || (status ? `Background task ${status}` : "Background task update");
+		const reason = typeof entry.reason === "string" ? cleanText(entry.reason) : "";
+		const baseSummary = isAntigravityAllTasksStopped(entry) ? reason ? `Background tasks stopped: ${reason}` : "Background tasks stopped" : entry.source === ANTIGRAVITY_TASK_NOTICE_SOURCE ? antigravityTaskTitle(taskId, status, rawSummary) : rawSummary || rawFallback || (status ? `Background task ${status}` : "Background task update");
 		const note = typeof entry.note === "string" && cleanText(entry.note) ? cleanText(entry.note) : null;
 		let result = typeof entry.result === "string" && entry.result.trim() ? entry.result.trim() : taskEventText(entry);
 		const rawKind = typeof entry.stream_kind === "string" ? entry.stream_kind.trim().toLowerCase() : "";
@@ -9564,6 +9570,25 @@ summary:has(> .run-dot) {
 		}
 		return out;
 	}
+	/** Consecutive all-tasks-stopped notices from one provider flush become one seam disclosure. */
+	function groupSystemNotices(items, eventIdToSelectionKey) {
+		const out = [];
+		for (const item of items) {
+			if (item.kind === "provider_notification" && isAntigravityAllTasksStopped(item.event.task_notification)) {
+				const previous = out[out.length - 1];
+				if (previous?.kind === "provider_notification" && isAntigravityAllTasksStopped(previous.event.task_notification)) {
+					out[out.length - 1] = {
+						...previous,
+						stream: [...previous.stream ?? [previous.event], item.event]
+					};
+					eventIdToSelectionKey.set(item.event.id, `provider_notification:${previous.event.id}`);
+					continue;
+				}
+			}
+			out.push(item);
+		}
+		return out;
+	}
 	function buildTimelineModel(rawProjectionItems, subagents = []) {
 		const projectionItems = dropSupersededToolStarts(rawProjectionItems);
 		const byCallId = /* @__PURE__ */ new Map();
@@ -9834,7 +9859,7 @@ summary:has(> .run-dot) {
 			groupedItems.push(item);
 		}
 		flush();
-		const rawStreamedItems = groupTaskStreams(groupedItems, eventIdToSelectionKey);
+		const rawStreamedItems = groupSystemNotices(groupTaskStreams(groupedItems, eventIdToSelectionKey), eventIdToSelectionKey);
 		const turnEndOf = (item) => {
 			if (!item) return null;
 			if (item.kind === "message") return item.event.turn_end ?? null;

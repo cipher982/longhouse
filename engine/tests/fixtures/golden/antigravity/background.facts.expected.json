@@ -182,6 +182,8 @@
       "at": "2026-12-01T10:16:00Z",
       "source_offset": 7382,
       "payload": {
+        "noticed_at": "2026-12-01T10:16:00Z",
+        "reason": "server restart",
         "source": "antigravity_all_tasks_stopped",
         "status": "cancelled",
         "task_id": "*"

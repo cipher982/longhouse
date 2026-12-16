@@ -374,6 +374,32 @@ fn project_page_items_preserves_compaction_task_notif_pending_turn_end_and_api_e
             "payload": {"task_id": "a1b2c3d", "status": "completed", "summary": "Audit done", "result": "Found 0 blockers"}
         }),
         json!({
+            "kind": "step.usage",
+            "at": "2026-11-14T10:00:16Z",
+            "source_epoch": "ep-1",
+            "source_position": 35,
+            "payload": {
+                "input_tokens": 100,
+                "cache_read_input_tokens": 900,
+                "output_tokens": 20,
+                "context_tokens": 1000,
+                "model": "claude-opus-5-5",
+                "cost_usd": 0.02
+            }
+        }),
+        json!({
+            "kind": "step.usage",
+            "at": "2026-11-14T10:00:17Z",
+            "source_epoch": "ep-1",
+            "source_position": 36,
+            "payload": {
+                "input_tokens": 50,
+                "cache_read_input_tokens": 1050,
+                "output_tokens": 10,
+                "context_tokens": 1100
+            }
+        }),
+        json!({
             "kind": "turn.duration",
             "at": "2026-11-14T10:00:18Z",
             "source_epoch": "ep-1",
@@ -426,6 +452,13 @@ fn project_page_items_preserves_compaction_task_notif_pending_turn_end_and_api_e
     assert_eq!(te["duration_ms"], json!(18000));
     assert_eq!(te["pending_background_agents"], json!(2));
     assert_eq!(te["pending_background"]["summary"], json!("2 agents"));
+    assert_eq!(te["usage"]["calls"], json!(2));
+    assert_eq!(te["usage"]["input_tokens"], json!(150));
+    assert_eq!(te["usage"]["cache_read_input_tokens"], json!(1950));
+    assert_eq!(te["usage"]["output_tokens"], json!(30));
+    assert_eq!(te["usage"]["context_tokens"], json!(1100));
+    assert_eq!(te["usage"]["model"], json!("claude-opus-5-5"));
+    assert_eq!(te["usage"]["cost_usd"], json!(0.02));
 }
 
 #[test]

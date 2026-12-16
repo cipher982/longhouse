@@ -607,6 +607,24 @@ fn antigravity_all_tasks_stopped(text: &str) -> bool {
         && text.contains("[Notice] All your subagents and background tasks have been stopped")
 }
 
+/// "server restart" / "user force cancellation" from the all-tasks-stopped notice.
+fn antigravity_all_tasks_stopped_reason(text: &str) -> Option<&str> {
+    let marker = "have been stopped due to ";
+    let at = text.find(marker)? + marker.len();
+    let rest = &text[at..];
+    let end = rest.find('.').unwrap_or(rest.len());
+    let reason = rest[..end].trim();
+    (!reason.is_empty()).then_some(reason)
+}
+
+/// The provider's own timestamp inside a `[Message] timestamp=...` envelope.
+fn antigravity_notice_timestamp(text: &str) -> Option<&str> {
+    let marker = "timestamp=";
+    let at = text.find(marker)? + marker.len();
+    let token = text[at..].split_whitespace().next()?;
+    (!token.is_empty()).then_some(token)
+}
+
 /// What a `manage_task` result says about its task's state. A task can end
 /// without a notice of its own (a timer that ran out unseen); the poll or the
 /// refused kill is then the only record that it is over.
@@ -1655,16 +1673,22 @@ fn extract_antigravity_record(
             } else if matches!(role, Role::System) && antigravity_all_tasks_stopped(text) {
                 // The runtime restarted and dropped every background task without a
                 // notice for each; `*` ends every task started before this point.
+                let mut payload = serde_json::Map::new();
+                payload.insert("task_id".to_string(), json!("*"));
+                payload.insert("status".to_string(), json!("cancelled"));
+                payload.insert("source".to_string(), json!("antigravity_all_tasks_stopped"));
+                if let Some(reason) = antigravity_all_tasks_stopped_reason(text) {
+                    payload.insert("reason".to_string(), json!(reason));
+                }
+                if let Some(noticed_at) = antigravity_notice_timestamp(text) {
+                    payload.insert("noticed_at".to_string(), json!(noticed_at));
+                }
                 push_bounded_provider_fact(
                     facts,
                     "delegation.task_notification",
                     timestamp,
                     line_offset,
-                    json!({
-                        "task_id": "*",
-                        "status": "cancelled",
-                        "source": "antigravity_all_tasks_stopped",
-                    }),
+                    Value::Object(payload),
                 );
             }
             if let (true, Some(call)) = (is_tool_role, result_call.as_ref()) {

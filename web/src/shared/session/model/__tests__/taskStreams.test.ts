@@ -76,17 +76,28 @@ describe("task streams", () => {
     expect(model.eventIdToRowId.get(3)).toBe("event-3");
   });
 
-  it("never groups a notice that is not about one task", () => {
+  it("groups consecutive all-tasks-stopped notices into one seam row", () => {
     clock = 0;
-    const stopped = (id: number) =>
+    const stopped = (id: number, reason: string) =>
       item({
         id,
         role: "system",
         interaction_kind: "provider_notification",
-        task_notification: { task_id: "*", status: "cancelled", source: "antigravity_all_tasks_stopped" },
+        task_notification: {
+          task_id: "*",
+          status: "cancelled",
+          source: "antigravity_all_tasks_stopped",
+          reason,
+        },
       });
-    const model = buildTimelineModel([stopped(1), stopped(2)]);
-    expect(model.items.filter((entry) => entry.kind === "provider_notification" && entry.stream)).toHaveLength(0);
+    const model = buildTimelineModel([stopped(1, "user force cancellation"), stopped(2, "server restart")]);
+    expect(model.items).toHaveLength(1);
+    const seam = model.items[0];
+    expect(seam.kind).toBe("provider_notification");
+    if (seam.kind !== "provider_notification") throw new Error("not a notice");
+    expect(seam.stream?.map((event) => event.id)).toEqual([1, 2]);
+    expect(model.eventIdToSelectionKey.get(2)).toBe("provider_notification:1");
+    expect(model.eventIdToRowId.get(2)).toBe("event-1");
   });
 
   it("one record batching a Monitor's events is that Monitor's stream; a batch of several tasks is not", () => {

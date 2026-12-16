@@ -84,6 +84,7 @@ export {
 } from "./editSummary";
 
 export {
+  isAntigravityAllTasksStopped,
   summarizeApiError,
   summarizeProviderNotice,
   summarizeTaskNotification,

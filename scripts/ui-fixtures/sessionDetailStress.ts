@@ -1655,6 +1655,67 @@ export function buildSessionBackgroundNoticesFixture(): SessionDetailFixture {
 
 
 /**
+ * Details mode: two Antigravity stop notices at the same seam and a turn
+ * footer carrying summed usage. Invented content.
+ */
+export function buildSessionDetailsRawFixture(): SessionDetailFixture {
+  const fixture = buildSessionDetailStressFixture();
+  const sessionId = SESSION_DETAIL_STRESS_SESSION_ID;
+  const stopped = (id: number, timestamp: string, noticedAt: string, reason: string) =>
+    makeEvent(id, "system", timestamp, {
+      interaction_kind: "provider_notification",
+      content_text:
+        "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n" +
+        `<SYSTEM_MESSAGE>\n[Message] timestamp=${noticedAt} sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to ${reason}. If resuming work, please check on status and restart as needed.\n</SYSTEM_MESSAGE>`,
+      task_notification: {
+        task_id: "*",
+        status: "cancelled",
+        source: "antigravity_all_tasks_stopped",
+        reason,
+        noticed_at: noticedAt,
+      },
+    });
+  const events: AgentEvent[] = [
+    makeEvent(5001, "user", "2026-04-15T16:55:42Z", {
+      content_text: "what does it look like when you push this to the limit? 'inter communications of llm layers'?",
+    }),
+    stopped(5002, "2026-04-15T17:00:43Z", "2026-04-15T16:44:10Z", "user force cancellation"),
+    stopped(5003, "2026-04-15T17:00:43Z", "2026-04-15T16:55:42Z", "server restart"),
+    makeEvent(5004, "assistant", "2026-04-15T17:01:05Z", {
+      content_text:
+        "Pushed to the limit, models with compatible KV layouts can exchange cached context directly: one model pays the prefill, another reads the same K/V tensors. That is the practical version today.\n\n" +
+        "The frontier version is a shared residual stream between layers; it only works if both models agree on width and normalization, so the clean experiment is a frozen driving policy with a small adapter on the boundary.",
+      turn_end: {
+        duration_ms: 2600,
+        ended_at: "2026-04-15T17:01:05Z",
+        message_count: 4,
+        outcome: "completed",
+        usage: {
+          input_tokens: 5510,
+          output_tokens: 384,
+          cache_read_input_tokens: 418550,
+          cache_creation_input_tokens: 0,
+          thinking_tokens: 120,
+          context_tokens: 424060,
+          context_window: 1_000_000,
+          model: "gemini-4-neon",
+          effort: "xhigh",
+          calls: 2,
+          cost_usd: 0.04,
+        },
+      },
+    }),
+  ];
+  fixture.projection.items = events.map((event) => projectionEvent(event, sessionId));
+  fixture.session.provider = "antigravity";
+  fixture.session.status = "idle";
+  fixture.session.presence_state = "idle";
+  fixture.session.active_tool = null;
+  fixture.session.display_phase = "Idle";
+  return fixture;
+}
+
+/**
  * A Claude session after its last reply: two Monitors started by a subagent
  * report in (session 724880a0, 2026-12-04, showed 23 identical rows here),
  * then a background command ends. Each task is one row.

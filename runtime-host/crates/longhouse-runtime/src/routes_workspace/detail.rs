@@ -149,7 +149,7 @@ async fn session_detail_impl(
         .legacy_facts
         .get("runtime_meta")
         .unwrap_or(&Value::Null);
-    let turn_ends = project_turn_ends_by_event(&provider_facts, &[], true);
+    let turn_ends = project_turn_ends_by_event(&provider_facts, &[], true, provider);
     let last_turn = project_last_turn(&provider_facts, &turn_ends);
     let recap = project_recap(&provider_facts);
     let goal = project_goal(&provider_facts);
@@ -319,7 +319,7 @@ async fn session_workspace_impl(
             &resolved.effective_session_id,
             transcript_rev,
         );
-        let turn_ends = project_turn_ends_by_event(&provider_facts, &[], true);
+        let turn_ends = project_turn_ends_by_event(&provider_facts, &[], true, provider);
         (
             proj,
             None,
@@ -1046,7 +1046,7 @@ async fn session_thread_impl(state: AppState, owner_id: i64, session_id: String)
         .legacy_facts
         .get("runtime_meta")
         .unwrap_or(&Value::Null);
-    let turn_ends = project_turn_ends_by_event(&provider_facts, &[], true);
+    let turn_ends = project_turn_ends_by_event(&provider_facts, &[], true, provider);
     let hud = project_session_hud_json(
         &provider_facts,
         runtime_meta,

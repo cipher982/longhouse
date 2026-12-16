@@ -515,6 +515,22 @@ export interface ApiErrorPayload {
   [key: string]: unknown;
 }
 
+export interface AgentTurnUsage {
+  /** Fresh input, excluding cache reads and cache writes. */
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+  cache_read_input_tokens?: number | null;
+  cache_creation_input_tokens?: number | null;
+  thinking_tokens?: number | null;
+  /** Context size at the last model call of the turn. */
+  context_tokens?: number | null;
+  context_window?: number | null;
+  model?: string | null;
+  effort?: string | null;
+  calls?: number | null;
+  cost_usd?: number | null;
+}
+
 export interface AgentEventTurnEnd {
   duration_ms: number;
   ended_at: string;
@@ -528,6 +544,8 @@ export interface AgentEventTurnEnd {
   pending_background_agents?: number | null;
   /** Background work the transcript shows still running when the turn ended. */
   pending_background?: AgentTurnPendingBackground | null;
+  /** Summed step usage for this turn, when the provider reported any. */
+  usage?: AgentTurnUsage | null;
 }
 
 /** Background work a turn end left running; `summary` is server-owned copy ("2 commands"). */
@@ -546,6 +564,7 @@ export interface AgentSessionLastTurn {
   stop_hook_summary?: string | null;
   pending_background_agents?: number | null;
   pending_background?: AgentTurnPendingBackground | null;
+  usage?: AgentTurnUsage | null;
 }
 
 export interface AgentEventInputOrigin {

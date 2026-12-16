@@ -117,7 +117,7 @@ pub(crate) fn build_timeline_card_from_catalog_row(
         provider,
         &proj.session_state.delegation,
     );
-    let turn_ends = project_turn_ends_by_event(provider_facts, &[], true);
+    let turn_ends = project_turn_ends_by_event(provider_facts, &[], true, provider);
     let last_turn = project_last_turn(provider_facts, &turn_ends);
     let recap = project_recap(provider_facts);
     let goal = project_goal(provider_facts);

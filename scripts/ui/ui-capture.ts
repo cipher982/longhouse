@@ -75,6 +75,7 @@ import { pathToFileURL } from "url";
 import { sweepPopovers, type PopoverFailure } from "./popover-sweep";
 import { ensureFrontend, REPO_ROOT } from "./frontend";
 import {
+  buildSessionDetailsRawFixture,
   buildSessionBackgroundNoticesFixture,
   buildSessionTaskStreamsFixture,
   buildSessionClaudeFidelityFixture,
@@ -216,6 +217,7 @@ const SCENES = [
   "session-ended",
   "session-stale-observation",
   "session-tones",
+  "session-details-raw",
   "session-background-notices",
   "session-task-streams",
   "session-claude-fidelity",
@@ -342,6 +344,7 @@ const SESSION_DETAIL_SCENES: readonly SceneName[] = [
   "session-tones",
   "session-parked-close",
   "session-antigravity-background",
+  "session-details-raw",
   "session-background-notices",
   "session-task-streams",
   "session-claude-fidelity",
@@ -550,6 +553,7 @@ function sceneUsesMockApi(scene: SceneName): boolean {
     scene === "session-tones" ||
     scene === "session-parked-close" ||
     scene === "session-antigravity-background" ||
+    scene === "session-details-raw" ||
     scene === "session-background-notices" ||
     scene === "session-task-streams" ||
     scene === "session-claude-fidelity" ||
@@ -759,6 +763,8 @@ export async function installSceneMocks(
           ? buildSessionStaleObservationFixture()
           : scene === "session-tones"
             ? buildSessionToneFixture(tone)
+            : scene === "session-details-raw"
+              ? buildSessionDetailsRawFixture()
             : scene === "session-background-notices"
               ? buildSessionBackgroundNoticesFixture()
               : scene === "session-task-streams"

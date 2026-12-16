@@ -2,12 +2,14 @@ import { useEffect, useState } from "react";
 import { Link, useInRouterContext } from "react-router";
 import {
   formatTime,
+  isAntigravityAllTasksStopped,
   summarizeApiError,
   summarizeProviderNotice,
   summarizeTaskNotification,
   summarizeTaskStream,
 } from "@/shared/session/model";
 import type { AgentEvent } from "@/shared/api/agents";
+import { useDetailsMode } from "./detailsMode";
 
 /**
  * A provider notification (a background job finishing, waiting-on-agents status,
@@ -39,6 +41,14 @@ export function ProviderNoticeRow({
     !recovered &&
     event.api_error?.failure_class === "other";
   const [expanded, setExpanded] = useState(defaultExpanded);
+  if (isAntigravityAllTasksStopped(event.task_notification as Record<string, unknown> | null | undefined)) {
+    return (
+      <SystemNoticesRow
+        members={stream && stream.length > 0 ? stream : [event]}
+        isSelected={isSelected}
+      />
+    );
+  }
   if (stream && stream.length > 0) {
     return (
       <TaskStreamRow
@@ -60,6 +70,83 @@ export function ProviderNoticeRow({
       setExpanded={setExpanded}
       onContinue={onContinue}
     />
+  );
+}
+
+function SystemNoticesRow({
+  members,
+  isSelected,
+}: {
+  members: readonly AgentEvent[];
+  isSelected: boolean;
+}) {
+  const { enabled } = useDetailsMode();
+  const [open, setOpen] = useState(enabled);
+  useEffect(() => {
+    setOpen(enabled);
+  }, [enabled]);
+  const first = members[0];
+  const last = members[members.length - 1];
+  const reasons = Array.from(
+    new Set(
+      members
+        .map((member) => summarizeTaskNotification(member.task_notification ?? {}, member.content_text).title)
+        .map((title) => title.replace(/^Background tasks stopped:\s*/i, "").trim())
+        .filter(Boolean),
+    ),
+  );
+  const noticeCount = `${members.length} ${members.length === 1 ? "notice" : "notices"}`;
+  const hint = reasons.length > 0 ? `${noticeCount} · ${reasons.join(", ")}` : noticeCount;
+  const bodyId = `system-notices-body-${first.id}`;
+  return (
+    <div
+      id={`event-${first.id}`}
+      className={`tl-reasoning tl-reasoning--notice tl-system-notices${isSelected ? " is-selected" : ""}${open ? " is-expanded" : ""}`}
+      data-testid="session-system-notices"
+      data-row-kind="provider-notification"
+    >
+      <button
+        type="button"
+        className="tl-reasoning__head"
+        aria-expanded={open}
+        aria-controls={bodyId}
+        aria-label={`${open ? "Collapse" : "Expand"} system messages, ${hint}`}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span className={`tl-reasoning__chev${open ? " is-open" : ""}`} aria-hidden="true">›</span>
+        <span className="tl-reasoning__label">System messages</span>
+        <span className="tl-reasoning__summary">{hint}</span>
+        <span className="tl-reasoning__time" title={formatTime(last.timestamp)}>{formatTime(last.timestamp)}</span>
+      </button>
+      {open ? (
+        <div id={bodyId} className="tl-system-notices__body">
+          {members.map((member) => {
+            const notice = member.task_notification as Record<string, unknown> | null | undefined;
+            const title = summarizeTaskNotification(notice ?? {}, member.content_text).title;
+            const innerAt = typeof notice?.noticed_at === "string" ? notice.noticed_at : null;
+            return (
+              <div key={String(member.id)} className="tl-system-notice" data-testid="session-system-notice">
+                <div className="tl-system-notice__head">
+                  <span className="tl-system-notice__kind">SYSTEM</span>
+                  <span className="tl-system-notice__time" title={title}>
+                    {innerAt ? `dated ${formatTime(innerAt)}` : formatTime(member.timestamp)}
+                  </span>
+                  <span className="tl-system-notice__title">{title}</span>
+                </div>
+                <pre className="tl-reasoning__body tl-reasoning__output" data-testid="session-system-notice-raw">
+                  {member.content_text}
+                </pre>
+                {notice ? (
+                  <pre className="tl-system-notice__fact" data-testid="session-system-notice-fact">
+                    {JSON.stringify(notice)}
+                  </pre>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
   );
 }
 

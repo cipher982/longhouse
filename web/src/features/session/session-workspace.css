@@ -6420,3 +6420,173 @@ button.tl-task-stream__line {
   outline: 2px solid var(--focus-ring, currentColor);
   outline-offset: 2px;
 }
+
+/* Details mode: the quiet inline switch in the session meta line. */
+.session-details-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 5px 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(158, 124, 90, 0.22);
+  background: transparent;
+  color: var(--color-text-muted);
+  font-family: var(--font-family-mono);
+  font-size: 10px;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  vertical-align: middle;
+  transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease;
+}
+.session-details-switch:hover,
+.session-details-switch:focus-visible {
+  color: var(--color-text-secondary);
+  border-color: rgba(158, 124, 90, 0.42);
+  background: rgba(246, 235, 214, 0.03);
+  outline: none;
+}
+.session-details-switch__track {
+  width: 22px;
+  height: 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(158, 124, 90, 0.3);
+  background: rgba(246, 235, 214, 0.05);
+  padding: 1px;
+  display: inline-flex;
+  align-items: center;
+}
+.session-details-switch__knob {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--color-text-muted);
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+.session-details-switch.is-on {
+  color: var(--color-text-secondary);
+  border-color: rgba(233, 185, 73, 0.34);
+}
+.session-details-switch.is-on .session-details-switch__track {
+  background: rgba(233, 185, 73, 0.18);
+  border-color: rgba(233, 185, 73, 0.46);
+}
+.session-details-switch.is-on .session-details-switch__knob {
+  transform: translateX(11px);
+  background: var(--color-brand-primary);
+}
+
+/* Provider/system seam: hidden runtime notices stay where they happened,
+   collapsed to one quiet disclosure until opened or Details mode is on. */
+.tl-system-notices__body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 2px 0 8px;
+}
+.tl-system-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.tl-system-notice__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 9px;
+  font-family: var(--font-family-mono);
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--color-text-muted);
+}
+.tl-system-notice__kind {
+  color: rgba(196, 176, 150, 0.88);
+  letter-spacing: 0.04em;
+}
+.tl-system-notice__time,
+.tl-system-notice__title {
+  opacity: 0.82;
+}
+.tl-system-notice__title {
+  color: var(--color-text-secondary);
+}
+.tl-system-notice .tl-reasoning__body {
+  margin: 0;
+  padding: 8px 10px;
+  border-left: 1px solid rgba(158, 124, 90, 0.22);
+  background: rgba(246, 235, 214, 0.028);
+  color: var(--color-text-secondary);
+  font-family: var(--font-family-mono);
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tl-system-notice__fact {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-family: var(--font-family-mono);
+  font-size: 10px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  opacity: 0.72;
+}
+
+/* Turn usage on the Turn finished footer, visible only in Details mode. */
+.tl-turn-end--usage {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.tl-turn-end__usage-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  color: var(--color-text-muted);
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.tl-turn-end__usage-toggle:hover,
+.tl-turn-end__usage-toggle:focus-visible {
+  color: var(--color-text-secondary);
+  outline: none;
+}
+.tl-turn-end__usage-chev {
+  opacity: 0.7;
+}
+.tl-turn-end__usage-body {
+  flex-basis: 100%;
+  margin: 2px 0 0 20px;
+  padding: 8px 12px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 18px;
+  border-radius: 6px;
+  border: 1px solid rgba(246, 235, 214, 0.055);
+  background: rgba(246, 235, 214, 0.03);
+  font-family: var(--font-family-mono);
+  font-size: 10.5px;
+  line-height: 1.55;
+  color: var(--color-text-secondary);
+}
+.tl-turn-end__usage-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.tl-turn-end__usage-row > span:first-child {
+  color: var(--color-text-muted);
+}
+@media (max-width: 640px) {
+  .tl-turn-end__usage-body {
+    grid-template-columns: 1fr;
+  }
+}

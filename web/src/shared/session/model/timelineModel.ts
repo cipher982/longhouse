@@ -28,6 +28,7 @@ import { compactionAliases, compactionKey } from "./compaction";
 import { classifyShellCommand, isShellTool, type ShellSalience } from "./shellSalience";
 import { formatFinalAnswer } from "./finalAnswer";
 import { childrenForToolCall } from "./subagents";
+import { isAntigravityAllTasksStopped } from "./providerNotice";
 
 /** Latest completed activity calls shown when a run is expanded. */
 export const EXPLORATION_OVERFLOW_VISIBLE = 8;
@@ -909,6 +910,32 @@ function groupTaskStreams(items: TimelineItem[], eventIdToSelectionKey: Map<Agen
   return out;
 }
 
+/** Consecutive all-tasks-stopped notices from one provider flush become one seam disclosure. */
+function groupSystemNotices(items: TimelineItem[], eventIdToSelectionKey: Map<AgentEventId, string>): TimelineItem[] {
+  const out: TimelineItem[] = [];
+  for (const item of items) {
+    if (
+      item.kind === "provider_notification" &&
+      isAntigravityAllTasksStopped(item.event.task_notification as Record<string, unknown> | null | undefined)
+    ) {
+      const previous = out[out.length - 1];
+      if (
+        previous?.kind === "provider_notification" &&
+        isAntigravityAllTasksStopped(previous.event.task_notification as Record<string, unknown> | null | undefined)
+      ) {
+        out[out.length - 1] = {
+          ...previous,
+          stream: [...(previous.stream ?? [previous.event]), item.event],
+        };
+        eventIdToSelectionKey.set(item.event.id, `provider_notification:${previous.event.id}`);
+        continue;
+      }
+    }
+    out.push(item);
+  }
+  return out;
+}
+
 export function buildTimelineModel(
   rawProjectionItems: AgentSessionProjectionItem[],
   subagents: readonly SubagentChild[] = [],
@@ -1224,7 +1251,10 @@ export function buildTimelineModel(
     groupedItems.push(item);
   }
   flush();
-  const rawStreamedItems = groupTaskStreams(groupedItems, eventIdToSelectionKey);
+  const rawStreamedItems = groupSystemNotices(
+    groupTaskStreams(groupedItems, eventIdToSelectionKey),
+    eventIdToSelectionKey,
+  );
 
   // When a turn_end already carries `pending_background_agents === N`, the
   // immediately following "Waiting for N background agents to finish" row from

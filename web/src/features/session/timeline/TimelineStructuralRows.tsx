@@ -1,7 +1,8 @@
 import { memo, useState } from "react";
-import type { AgentEvent, AgentEventTurnEnd } from "@/shared/api/agents";
+import type { AgentEvent, AgentEventTurnEnd, AgentTurnUsage } from "@/shared/api/agents";
 import type { TimelineAction, TimelineSeam } from "@/shared/session/model";
 import {
+  formatCompactTokens,
   formatContinuationStamp,
   formatTime,
   formatTurnEndPresentation,
@@ -9,6 +10,8 @@ import {
 } from "@/shared/session/model";
 import { formatGoalDuration } from "@/shared/session/slashCommands";
 import { MarkdownBody } from "../MarkdownBody";
+import { useDetailsMode } from "../detailsMode";
+import { formatSessionCost } from "../sessionHeaderState";
 
 export const SeamRow = memo(function SeamRow({ seam }: { seam: TimelineSeam }) {
   return (
@@ -99,7 +102,49 @@ export function ActionRow({ action }: { action: TimelineAction }) {
   );
 }
 
+function turnUsageParts(usage: AgentTurnUsage): string[] {
+  const parts: string[] = [];
+  if (usage.input_tokens) parts.push(`${formatCompactTokens(usage.input_tokens)} new in`);
+  if (usage.cache_read_input_tokens) parts.push(`${formatCompactTokens(usage.cache_read_input_tokens)} cached`);
+  if (usage.cache_creation_input_tokens) {
+    parts.push(`${formatCompactTokens(usage.cache_creation_input_tokens)} cache write`);
+  }
+  if (usage.output_tokens) parts.push(`${formatCompactTokens(usage.output_tokens)} out`);
+  const cost = formatSessionCost(usage.cost_usd);
+  if (cost) parts.push(cost);
+  return parts;
+}
+
+function turnUsageRows(usage: AgentTurnUsage): Array<[string, string]> {
+  const rows: Array<[string, string]> = [];
+  const model = [usage.model, usage.effort].filter(Boolean).join(" · ");
+  if (model) rows.push(["Model", model]);
+  if (usage.calls) rows.push(["Model calls", `${usage.calls} ${usage.calls === 1 ? "call" : "calls"}`]);
+  if (usage.input_tokens) rows.push(["Input", `${formatCompactTokens(usage.input_tokens)} new`]);
+  if (usage.cache_read_input_tokens) {
+    rows.push(["Cache read", formatCompactTokens(usage.cache_read_input_tokens)]);
+  }
+  if (usage.cache_creation_input_tokens) {
+    rows.push(["Cache write", formatCompactTokens(usage.cache_creation_input_tokens)]);
+  }
+  if (usage.output_tokens) rows.push(["Output", formatCompactTokens(usage.output_tokens)]);
+  if (usage.thinking_tokens) rows.push(["Thinking", formatCompactTokens(usage.thinking_tokens)]);
+  if (usage.context_tokens) {
+    rows.push([
+      "Context",
+      usage.context_window
+        ? `${formatCompactTokens(usage.context_tokens)} / ${formatCompactTokens(usage.context_window)}`
+        : formatCompactTokens(usage.context_tokens),
+    ]);
+  }
+  const cost = formatSessionCost(usage.cost_usd);
+  if (cost) rows.push(["Cost", cost]);
+  return rows;
+}
+
 export function TurnEndRow({ turnEnd }: { turnEnd: AgentEventTurnEnd | null | undefined }) {
+  const detailsMode = useDetailsMode();
+  const [usageOpen, setUsageOpen] = useState(false);
   if (!turnEnd) return null;
   // The footer is the record of the moment the turn ended; what runs now is the status strip's.
   const formatted = formatTurnEndPresentation(turnEnd);
@@ -124,6 +169,51 @@ export function TurnEndRow({ turnEnd }: { turnEnd: AgentEventTurnEnd | null | un
         : formatted.tone === "pending"
           ? " tl-turn-end--pending"
           : "";
+  const usage = detailsMode.enabled ? turnEnd.usage : null;
+  const usageParts = usage ? turnUsageParts(usage) : [];
+  if (usage && usageParts.length > 0) {
+    const rows = turnUsageRows(usage);
+    return (
+      <div
+        className={`tl-turn-end${modifier} tl-turn-end--usage`}
+        data-testid="session-turn-end"
+        data-turn-outcome={turnEnd.outcome ?? "completed"}
+        data-turn-tone={formatted.tone}
+      >
+        <span className="tl-turn-end__icon" aria-hidden="true">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+            {formatted.tone === "error" || formatted.tone === "stopped" ? (
+              <path d="M3 3l6 6M9 3l-6 6" />
+            ) : (
+              <path d="M2.5 6.3 5 8.8l4.5-5.6" />
+            )}
+          </svg>
+        </span>
+        <span className="tl-turn-end__text">{text}</span>
+        <button
+          type="button"
+          className="tl-turn-end__usage-toggle"
+          aria-expanded={usageOpen}
+          data-testid="session-turn-usage"
+          title="Turn token and timing details"
+          onClick={() => setUsageOpen((open) => !open)}
+        >
+          <span>{usageParts.join(" · ")}</span>
+          <span className="tl-turn-end__usage-chev" aria-hidden="true">{usageOpen ? "▾" : "▸"}</span>
+        </button>
+        {usageOpen ? (
+          <div className="tl-turn-end__usage-body" data-testid="session-turn-usage-body">
+            {rows.map(([label, value]) => (
+              <div key={label} className="tl-turn-end__usage-row">
+                <span>{label}</span>
+                <span>{value}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
   return (
     <div
       className={`tl-turn-end${modifier}`}

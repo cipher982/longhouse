@@ -2948,6 +2948,11 @@ async fn complete_idle(
                 .post_delegation_snapshot(snapshot)
                 .await;
         }
+        // A parked invocation is waiting for the next prompt or a background
+        // job, not thinking. Leaving the last thinking phase in the status slot
+        // kept its lease alive through background work. The delegation axis
+        // names what is still running; the next wake turn publishes thinking.
+        turn_sink.publish_phase("idle", None, None);
     }
     if outcome.invocation_state == InvocationState::Closed {
         let _ = invocation.close_input().await;
@@ -3653,6 +3658,7 @@ fn omp_async_job_updates(event: &Value) -> Vec<(PendingItem, bool)> {
             .into_iter()
             .collect();
     }
+    let script = omp_async_job_script(event);
     omp_async_details(event)
         .and_then(|details| {
             omp_pending_item(
@@ -3661,8 +3667,29 @@ fn omp_async_job_updates(event: &Value) -> Vec<(PendingItem, bool)> {
                 details.get("state").and_then(Value::as_str),
             )
         })
+        .map(|(mut item, pending)| {
+            if item.description.is_none() {
+                item.description = script.clone();
+            }
+            (item, pending)
+        })
         .into_iter()
         .collect()
+}
+
+/// OMP's tool-result `details.trace.script` names the command a bash job is
+/// running; the async job details themselves carry only `jobId` and `type`.
+fn omp_async_job_script(event: &Value) -> Option<String> {
+    let script = event
+        .pointer("/message/details/trace/script")
+        .or_else(|| event.pointer("/details/trace/script"))
+        .or_else(|| event.pointer("/data/details/trace/script"))
+        .and_then(Value::as_str)?;
+    let compact = script.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.is_empty() {
+        return None;
+    }
+    Some(compact.chars().take(120).collect())
 }
 
 fn omp_async_trigger(event: &Value, updates: &[(PendingItem, bool)]) -> Option<Value> {
@@ -9591,5 +9618,28 @@ for line in sys.stdin:
             .unwrap();
         assert!(sink.source_is_drained(&wake_projection).unwrap());
         assert_eq!(sink.source_anchor_id.as_deref(), Some("wake-1"));
+    }
+
+    #[test]
+    fn omp_async_job_updates_describe_the_job_from_its_tool_script() {
+        let event = json!({
+            "type": "message",
+            "message": {
+                "role": "toolResult",
+                "details": {
+                    "async": {"state": "running", "jobId": "echo-2", "type": "bash"},
+                    "trace": {"script": "echo \"=== CALENDAR ===\"\nzeta-knowledge calendar --hours 54 --plain"}
+                }
+            }
+        });
+        let updates = omp_async_job_updates(&event);
+        assert_eq!(updates.len(), 1);
+        let (item, pending) = &updates[0];
+        assert!(pending);
+        assert_eq!(item.id, "echo-2");
+        assert_eq!(
+            item.description.as_deref(),
+            Some("echo \"=== CALENDAR ===\" zeta-knowledge calendar --hours 54 --plain")
+        );
     }
 }

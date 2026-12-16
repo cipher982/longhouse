@@ -919,6 +919,7 @@ pub fn project_turn_ends_by_event(
     facts: &[Value],
     events: &[Value],
     page_is_tail: bool,
+    provider: Option<&str>,
 ) -> HashMap<String, Value> {
     let sealed = sealed_pending_by_position(facts);
     let mut ordered_events: Vec<(DateTime<Utc>, String, String)> = events
@@ -959,7 +960,8 @@ pub fn project_turn_ends_by_event(
     relevant.sort_by_key(|r| (r.0, r.1, r.2));
 
     let mut out: HashMap<String, Value> = HashMap::new();
-    for (fact_at, order, _, fact) in relevant {
+    let mut turn_end_positions: HashMap<String, i64> = HashMap::new();
+    for (fact_at, order, fact_pos, fact) in relevant {
         let before: Vec<_> = ordered_events.iter().filter(|e| e.0 <= fact_at).collect();
         if before.is_empty() || (before.len() == ordered_events.len() && !page_is_tail) {
             continue;
@@ -1045,6 +1047,10 @@ pub fn project_turn_ends_by_event(
             {
                 obj.insert("pending_background".into(), pb);
             }
+            turn_end_positions
+                .entry(anchor.to_string())
+                .and_modify(|pos| *pos = (*pos).max(fact_pos))
+                .or_insert(fact_pos);
             out.insert(anchor.to_string(), Value::Object(obj));
         } else {
             let duration_ms = payload
@@ -1109,10 +1115,169 @@ pub fn project_turn_ends_by_event(
             {
                 obj.insert("pending_background".into(), pb);
             }
+            turn_end_positions
+                .entry(anchor.to_string())
+                .and_modify(|pos| *pos = (*pos).max(fact_pos))
+                .or_insert(fact_pos);
             out.insert(anchor.to_string(), Value::Object(obj));
         }
     }
+    attach_turn_usage(&mut out, facts, &turn_end_positions, provider);
     out
+}
+
+fn aggregate_turn_usage(facts: &[&Value], provider: Option<&str>) -> Option<Value> {
+    let mut calls = 0_i64;
+    let mut input_tokens = 0_i64;
+    let mut output_tokens = 0_i64;
+    let mut cache_read = 0_i64;
+    let mut cache_creation = 0_i64;
+    let mut thinking_tokens = 0_i64;
+    let mut context_tokens: Option<i64> = None;
+    let mut context_window: Option<i64> = None;
+    let mut model: Option<String> = None;
+    let mut effort: Option<String> = None;
+    let mut cost_usd: Option<f64> = None;
+    for fact in facts {
+        let Some(payload) = fact_payload_obj(fact) else {
+            continue;
+        };
+        calls += 1;
+        input_tokens += payload
+            .get("input_tokens")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        output_tokens += payload
+            .get("output_tokens")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        cache_read += payload
+            .get("cache_read_input_tokens")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        cache_creation += payload
+            .get("cache_creation_input_tokens")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        thinking_tokens += payload
+            .get("thinking_tokens")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        if let Some(v) = payload.get("context_tokens").and_then(Value::as_i64) {
+            context_tokens = Some(v);
+        }
+        if let Some(v) = payload.get("context_window").and_then(Value::as_i64) {
+            context_window = Some(v);
+        }
+        if let Some(m) = payload.get("model").and_then(Value::as_str) {
+            model = Some(m.to_string());
+        }
+        if let Some(e) = payload.get("effort").and_then(Value::as_str) {
+            effort = Some(e.to_string());
+        }
+        for key in ["cost_usd", "total_cost_usd"] {
+            if let Some(c) = payload.get(key).and_then(Value::as_f64) {
+                cost_usd = Some(cost_usd.unwrap_or(0.0) + c);
+            }
+        }
+    }
+    if calls == 0 {
+        return None;
+    }
+    // OpenAI's input_tokens includes cached input; the other providers report
+    // fresh input separately. Normalize before serving so "new in" and
+    // "cached" never overlap in the UI.
+    let normalized_input = if provider
+        .map(|p| p.trim().eq_ignore_ascii_case("codex"))
+        .unwrap_or(false)
+    {
+        input_tokens.saturating_sub(cache_read + cache_creation)
+    } else {
+        input_tokens
+    };
+    let mut obj = Map::new();
+    obj.insert("input_tokens".into(), json!(normalized_input));
+    obj.insert("output_tokens".into(), json!(output_tokens));
+    obj.insert("cache_read_input_tokens".into(), json!(cache_read));
+    obj.insert("cache_creation_input_tokens".into(), json!(cache_creation));
+    obj.insert("thinking_tokens".into(), json!(thinking_tokens));
+    obj.insert("calls".into(), json!(calls));
+    if let Some(v) = context_tokens {
+        obj.insert("context_tokens".into(), json!(v));
+    }
+    if let Some(v) = context_window {
+        obj.insert("context_window".into(), json!(v));
+    }
+    if let Some(v) = model {
+        obj.insert("model".into(), json!(v));
+    }
+    if let Some(v) = effort {
+        obj.insert("effort".into(), json!(v));
+    }
+    if let Some(v) = cost_usd {
+        obj.insert("cost_usd".into(), json!(v));
+    }
+    Some(Value::Object(obj))
+}
+
+fn attach_turn_usage(
+    out: &mut HashMap<String, Value>,
+    facts: &[Value],
+    turn_end_positions: &HashMap<String, i64>,
+    provider: Option<&str>,
+) {
+    if out.is_empty() {
+        return;
+    }
+    let mut bounds: Vec<(DateTime<Utc>, i64, String)> = out
+        .iter()
+        .filter_map(|(anchor, value)| {
+            let at = parse_iso_utc(value.get("ended_at"))?;
+            let pos = turn_end_positions.get(anchor).copied().unwrap_or(0);
+            Some((at, pos, anchor.clone()))
+        })
+        .collect();
+    if bounds.is_empty() {
+        return;
+    }
+    bounds.sort_by_key(|(at, pos, _)| (*at, *pos));
+    let mut usages: Vec<(DateTime<Utc>, i64, &Value)> = facts
+        .iter()
+        .filter_map(|fact| {
+            if fact.get("kind").and_then(Value::as_str) != Some("step.usage") {
+                return None;
+            }
+            let at = parse_iso_utc(fact.get("at"))?;
+            let pos = fact
+                .get("source_position")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            Some((at, pos, fact))
+        })
+        .collect();
+    if usages.is_empty() {
+        return;
+    }
+    usages.sort_by_key(|(at, pos, _)| (*at, *pos));
+    let mut buckets: HashMap<String, Vec<&Value>> = HashMap::new();
+    for (at, pos, fact) in usages {
+        let Some(bound) = bounds
+            .iter()
+            .find(|(b_at, b_pos, _)| *b_at >= at && *b_pos >= pos)
+            .or_else(|| bounds.iter().find(|(b_at, _, _)| *b_at >= at))
+        else {
+            continue;
+        };
+        buckets.entry(bound.2.clone()).or_default().push(fact);
+    }
+    for (anchor, facts) in buckets {
+        let Some(usage) = aggregate_turn_usage(&facts, provider) else {
+            continue;
+        };
+        if let Some(obj) = out.get_mut(&anchor).and_then(Value::as_object_mut) {
+            obj.insert("usage".to_string(), usage);
+        }
+    }
 }
 
 pub fn project_page_items(
@@ -1164,7 +1329,7 @@ pub fn project_page_items(
         || (page.is_some() && events.len() >= total)
         || (anchor == "start" && page.is_some_and(|p| !p.has_more));
 
-    let turn_ends = project_turn_ends_by_event(facts, events, page_is_tail);
+    let turn_ends = project_turn_ends_by_event(facts, events, page_is_tail, provider);
     let facts_by_pos = index_facts_by_pos(facts);
 
     // Media refs grouped by (envelope_id, source_position)

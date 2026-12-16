@@ -157,6 +157,14 @@ function formatDurationCompact(durationMs: number): string {
 
 /** Antigravity's background-task notices, joined to `task-N` by the parser. */
 const ANTIGRAVITY_TASK_NOTICE_SOURCE = "antigravity_task_notice";
+const ANTIGRAVITY_ALL_TASKS_STOPPED_SOURCE = "antigravity_all_tasks_stopped";
+
+/** Whether a notice is Antigravity's broadcast that every background task stopped. */
+export function isAntigravityAllTasksStopped(
+  payload: Record<string, unknown> | null | undefined,
+): boolean {
+  return payload?.source === ANTIGRAVITY_ALL_TASKS_STOPPED_SOURCE;
+}
 
 /**
  * Antigravity's summary is the job's own description, not a sentence about
@@ -192,8 +200,12 @@ function buildTaskNotificationEntrySummary(
   const status = typeof entry.status === "string" && entry.status.trim() ? entry.status.trim() : null;
   const rawSummary = typeof entry.summary === "string" ? cleanText(entry.summary) : "";
   const rawFallback = typeof fallbackText === "string" ? cleanText(fallbackText).split("\n")[0] ?? "" : "";
-  const baseSummary =
-    entry.source === ANTIGRAVITY_TASK_NOTICE_SOURCE
+  const reason = typeof entry.reason === "string" ? cleanText(entry.reason) : "";
+  const baseSummary = isAntigravityAllTasksStopped(entry)
+    ? reason
+      ? `Background tasks stopped: ${reason}`
+      : "Background tasks stopped"
+    : entry.source === ANTIGRAVITY_TASK_NOTICE_SOURCE
       ? antigravityTaskTitle(taskId, status, rawSummary)
       : rawSummary ||
         rawFallback ||
