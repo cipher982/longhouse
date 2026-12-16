@@ -11,6 +11,8 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
+import { Delivery } from "./Delivery";
+import { transferAt } from "./transfer";
 import { Card, Signal, cards } from "./Signal";
 import { HERO_SESSIONS, HANDOFF } from "../demo/story";
 import {
@@ -58,7 +60,6 @@ function Fonts() {
   return null;
 }
 
-const handoff = (t: number) => HANDOFF.replayStartSec + unit(t) * (HANDOFF.replayEndSec - HANDOFF.replayStartSec);
 const first = (t: number) =>
   HERO_SESSIONS[0].window.startSec + unit(t) * (HANDOFF.holdSec - HERO_SESSIONS[0].window.startSec);
 
@@ -122,7 +123,7 @@ function Opener({ t, source }: Scene) {
       ) : (
         <Terminal x={102} y={479 - 12 * glide(t, 4)} w={1042} time={first(t / 4)} />
       )}
-      <Phone source={source} x={1338} y={57 + 55 * (1 - rise(t, 1.2))} w={w} n={3} />
+      <Phone source={source} light={!source.real} x={1338} y={57 + 55 * (1 - rise(t, 1.2))} w={w} n={3} />
     </AbsoluteFill>
   );
 }
@@ -151,6 +152,7 @@ function Walk(scene: Scene) {
       </AbsoluteFill>
     );
   }
+  if (!source.real && t >= 17.7 && t < 24) return <Delivery id="Walkthrough" source={source} />;
   const phone = t >= 14 && (t < 24 || t >= 30);
   if (phone) {
     const result = t >= 30;
@@ -162,9 +164,7 @@ function Walk(scene: Scene) {
         : "Open the conversation on your phone."
       : result
         ? "The new test passes on the Mac."
-        : t < 18
-          ? "Claude fixed the bug in the inventory count."
-          : "Ask Claude to check an empty shelf.";
+        : "Claude fixed the bug in the inventory count.";
     return (
       <AbsoluteFill style={{ background: sage }}>
         <Brand x={104} y={77} size={48} />
@@ -173,11 +173,11 @@ function Walk(scene: Scene) {
         </Text>
         <Phone
           source={source}
+          light={!source.real}
           x={1396 - w / 2}
           y={530 - phoneHeight(source, w) * (0.5 + 0.164 * zoom)}
           w={w}
           n={result ? 5 : t < 20 ? 3 : 4}
-          tap={t - 19.82}
         />
       </AbsoluteFill>
     );
@@ -193,14 +193,14 @@ function Walk(scene: Scene) {
       ? "The session appears in your Longhouse timeline."
       : terminal
         ? "Claude reruns the tests on the Mac."
-        : "The message from iOS arrives in the original session.";
+        : "You can also follow the session in your browser.";
   return (
     <AbsoluteFill style={{ background: paper }}>
       <Text x={94} y={64} w={1770} size={62}>
         {caption}
       </Text>
       {terminal ? (
-        <Terminal x={210} y={216} w={1500} time={handoff((t - 27.5) / 1.45)} />
+        <Terminal x={210} y={216} w={1500} time={transferAt("Walkthrough", Math.round((24 + (t - 27.5) * 2) * fps)).time} />
       ) : (
         <Web
           name={source.real ? "detail" : timeline ? "timeline" : "detail"}
@@ -281,6 +281,7 @@ function Desk({ t, source }: Scene) {
         )}
       </AbsoluteFill>
     );
+  if (!source.real && t >= 8 && t < 14) return <Delivery id="Desk" source={source} />;
   const w = 706 - 54 * glide(t - 9, 4);
   return (
     <AbsoluteFill style={{ background: blue }}>
@@ -290,7 +291,6 @@ function Desk({ t, source }: Scene) {
         x={(1080 - w) / 2}
         y={1003 - phoneHeight(source, w)}
         w={w}
-        tap={t - 9.8}
         n={t < 10 ? 3 : t < 13 ? 4 : 5}
       />
       <div style={{ ...at(0, 0, 1080, 158), background: blue }}>
@@ -335,29 +335,18 @@ function Pocket({ t, source }: Scene) {
   );
 }
 
-function Relay({ t, source }: Scene) {
+function Relay({ t, source, id }: Scene) {
+  if (!source.real) return <Delivery id={id === "WebRelay" ? "WebRelay" : "Relay"} source={source} />;
   const w = 635;
   return (
     <AbsoluteFill style={{ background: paper }}>
       <Brand x={64} y={65} size={51} />
       <Text x={73} y={254} size={32} w={900} font={mono}>
-        {source.real ? "Web" : "Claude Code on Mac"}
+        Web
       </Text>
-      {source.real ? (
-        <Web name={t < 4 ? "request" : "detail"} x={66} y={326} w={1060} />
-      ) : (
-        <Terminal x={63} y={326} w={1060} time={t < 3.8 ? HANDOFF.holdSec : handoff((t - 3.8) / 3.2)} />
-      )}
+      <Web name={t < 4 ? "request" : "detail"} x={66} y={326} w={1060} />
       <div style={{ ...at(1170, 0, 750, 1080), background: sage }}>
-        <Phone
-          light
-          source={source}
-          x={57}
-          y={1010 - phoneHeight(source, w)}
-          w={w}
-          tap={t - 2.82}
-          n={t < 3 ? 3 : t < 7.3 ? 4 : 5}
-        />
+        <Phone light source={source} x={57} y={1010 - phoneHeight(source, w)} w={w} n={t < 3 ? 3 : t < 7.3 ? 4 : 5} />
         <div style={{ ...at(0, 0, 750, 145), background: sage }}>
           <Text x={66} y={62} size={32} w={660} font={mono}>
             Longhouse on iPhone
@@ -384,9 +373,19 @@ function Film(source: Source) {
     );
   const t = frame / fps;
   const scene = { source, id, t };
-  const shots = { Walkthrough: Walk, Relay, Signal, Desk, Pocket, Strip: Banner, Cabin: Banner, Recall: Find };
+  const shots = {
+    Walkthrough: Walk,
+    Relay,
+    WebRelay: Relay,
+    Signal,
+    Desk,
+    Pocket,
+    Strip: Banner,
+    Cabin: Banner,
+    Recall: Find,
+  };
   const Shot = shots[id];
-  const turn = id === "Signal" && [2, 4, 6, 8, 10].find((a) => Math.abs(t - a) < 0.18);
+  const turn = id === "Signal" && [2, 4, 6, 8, 10].find((a) => (source.real || a !== 6) && Math.abs(t - a) < 0.18);
   const wipe = turn ? glide(t - turn + 0.18, 0.36) : 0;
   return (
     <AbsoluteFill style={{ fontFamily: "Inter", background: ink, overflow: "hidden" }}>

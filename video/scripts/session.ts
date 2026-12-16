@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { buildLandingSessionFixture } from "../../scripts/ui-fixtures/landingShowcase";
 import { buildSessionToneFixture, makeEvent, projectionEvent } from "../../scripts/ui-fixtures/sessionDetailStress";
+import { HANDOFF } from "../src/demo/story";
 
 type Message = { role: "user" | "assistant"; text: string };
 
@@ -57,6 +58,57 @@ export function readSession(file: string) {
 }
 
 export type Session = ReturnType<typeof readSession>;
+
+export type WebStage = "compose" | "sent" | "reply";
+
+// The regular detail shot is already running the second test. Show the
+// original session before Send, its next user message and the reply in turn.
+export function webStage(stage: WebStage) {
+  const shot = screen();
+  const title = "Fix the inventory count";
+  const idle = buildSessionToneFixture("idle").session.session_state as object;
+  Object.assign(shot.session, {
+    summary_title: title,
+    timeline_title: title,
+    anchor_title: title,
+    summary: null,
+    status: "idle",
+    presence_state: "idle",
+    display_phase: "Idle",
+    presence_tool: null,
+    active_tool: null,
+    user_messages: stage === "compose" ? 1 : 2,
+    assistant_messages: stage === "reply" ? 4 : 3,
+    tool_calls: 3,
+    session_state: { ...idle, turn: null, delegation: { state: "none", count: 0, items: [], recent_items: [], kinds: [] } },
+  });
+  const items = shot.projection.items;
+  const index = items.findIndex((item) => item.event?.content_text === HANDOFF.prompt);
+  if (index < 0) throw Error("Web follow-up differs from the recorded terminal prompt");
+  items.length = index;
+  if (stage !== "compose") {
+    items.push(
+      projectionEvent(
+        makeEvent(index + 1, "user", "2026-04-15T16:11:54Z", {
+          content_text: HANDOFF.prompt,
+        }),
+        shot.session.id,
+      ),
+    );
+  }
+  if (stage === "reply") {
+    items.push(
+      projectionEvent(
+        makeEvent(index + 2, "assistant", "2026-04-15T16:11:59Z", {
+          content_text: HANDOFF.reply.at(-1)!.text.replace(/ \u2014 (.)/, (_, initial) => ". " + initial.toUpperCase()),
+        }),
+        shot.session.id,
+      ),
+    );
+  }
+  shot.projection.total = items.length;
+  return shot;
+}
 
 export function screen(session?: Session, requestOnly = false) {
   const shot = buildLandingSessionFixture();

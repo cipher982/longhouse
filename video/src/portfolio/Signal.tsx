@@ -1,5 +1,6 @@
 import React from "react";
 import { AbsoluteFill, Img, staticFile } from "remotion";
+import { Delivery } from "./Delivery";
 import { HANDOFF } from "../demo/story";
 import {
   at,
@@ -48,6 +49,7 @@ export function Signal({ t, source }: { t: number; source: Source }) {
         </div>
       </AbsoluteFill>
     );
+  if (!source.real && (beat === 2 || beat === 3)) return <Delivery source={source} id="Signal" />;
   if (beat === 0 || beat === 3) {
     const start = beat === 0;
     const command = source.real ? "Session replay" : start ? "$ longhouse claude" : "test_inventory.py";
@@ -61,16 +63,7 @@ export function Signal({ t, source }: { t: number; source: Source }) {
         {source.real ? (
           <Web name={start ? "request" : "detail"} x={55} y={725} w={970} />
         ) : (
-          <Terminal
-            x={47}
-            y={697 + 105 * (1 - rise(p, 0.6))}
-            w={993}
-            time={
-              start
-                ? HANDOFF.holdSec
-                : HANDOFF.replayStartSec + glide(p, 1.16) * (HANDOFF.replayEndSec - HANDOFF.replayStartSec)
-            }
-          />
+          <Terminal x={47} y={697 + 105 * (1 - rise(p, 0.6))} w={993} time={HANDOFF.holdSec} />
         )}
       </AbsoluteFill>
     );

@@ -21,7 +21,7 @@ export const at = (left: number, top: number, width?: number, height?: number): 
   width,
   height,
 });
-export type Source = { real: boolean; native: boolean; pictures?: Record<string, string> };
+export type Source = { real: boolean; native: boolean; pictures?: Record<string, string>; send?: { x: number; y: number } };
 export const PrivateFrames = React.createContext<Record<string, string> | undefined>(undefined);
 
 function usePicture(name: string) {
@@ -109,28 +109,30 @@ const terminal = {
   ),
 };
 
+export const grid = { width: 1200, border: 2, inset: 40, title: 74, gap: 20, cellW: 17.4, cellH: 35 };
+
 export function Terminal({ time, x, y, w, angle = 0 }: { time: number; x: number; y: number; w: number; angle?: number }) {
   return (
     <div
       style={{
-        ...at(x, y, 1200, 623),
+        ...at(x, y, grid.width, 623),
         transformOrigin: "top left",
-        transform: `rotate(${angle}deg) scale(${w / 1200})`,
-        padding: "0 40px",
+        transform: `rotate(${angle}deg) scale(${w / grid.width})`,
+        padding: `0 ${grid.inset}px`,
         borderRadius: 32,
-        border: "2px solid #927366",
+        border: `${grid.border}px solid #927366`,
         background: "#141112",
         boxShadow: "0 14px 38px #271d1229",
       }}
     >
       <div
         style={{
-          height: 74,
+          height: grid.title,
           display: "flex",
           alignItems: "center",
           gap: 12,
           borderBottom: "1px solid #fff2",
-          marginBottom: 20,
+          marginBottom: grid.gap,
         }}
       >
         {[fire, gold, "#70c79a"].map((c) => (
@@ -138,10 +140,13 @@ export function Terminal({ time, x, y, w, angle = 0 }: { time: number; x: number
         ))}
         <span style={{ font: "23px Jet", color: ivory, marginLeft: 22 }}>Claude Code · demo-repo</span>
       </div>
-      <TerminalGrid timeline={terminal} tSec={time} cellW={17.4} cellH={35} fontFamily={mono} />
+      <TerminalGrid timeline={terminal} tSec={time} cellW={grid.cellW} cellH={grid.cellH} fontFamily={mono} />
     </div>
   );
 }
+
+// Position of the composited up-arrow, including the composer's inset.
+export const phoneSend = { x: 0.16 + 0.675 + 0.092 / 2, y: 0.856, offset: 0.087 + 0.092 / 2 };
 
 export function Phone({
   n,
@@ -220,7 +225,7 @@ export function Phone({
       {source.native && a > 0 && a < 1 && (
         <div
           style={{
-            ...at(w * 0.88, h * 0.911, w * 0.16, w * 0.16),
+            ...at(w * phoneSend.x, h * phoneSend.y + w * phoneSend.offset, w * 0.16, w * 0.16),
             background: "#ff893477",
             border: "4px solid #f86a10",
             borderRadius: "50%",
@@ -238,6 +243,7 @@ export function Web({
   x,
   y,
   w,
+  h = (w * 9) / 16,
   pointer,
   click = -1,
 }: {
@@ -245,6 +251,7 @@ export function Web({
   x: number;
   y: number;
   w: number;
+  h?: number;
   pointer?: number[];
   click?: number;
 }) {
@@ -252,7 +259,7 @@ export function Web({
   return (
     <div
       style={{
-        ...at(x, y, w, (w * 9) / 16),
+        ...at(x, y, w, h),
         borderRadius: w * 0.019,
         overflow: "hidden",
         boxShadow: "0 14px 38px #271d1229",

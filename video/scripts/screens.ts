@@ -4,19 +4,23 @@ import { chromium } from "../../scripts/playwright-store-auto.mjs";
 import { ensureFrontend } from "../../scripts/ui/frontend";
 import { installSceneMocks, PAGE_DEFINITIONS } from "../../scripts/ui/ui-capture";
 import { SESSION_DETAIL_STRESS_NOW, makeEvent, projectionEvent } from "../../scripts/ui-fixtures/sessionDetailStress";
-import { screen, type Session } from "./session";
+import { screen, webStage, type Session, type WebStage } from "./session";
+import { HANDOFF } from "../src/demo/story";
 
-export async function screens(out: string, session?: Session, native?: string) {
+export async function screens(out: string, session?: Session, native?: string, webRelay = false) {
   mkdirSync(out, { recursive: true, mode: 0o700 });
   const url = "http://localhost:" + (20000 + (process.pid % 30000));
   const stop = await ensureFrontend(url);
   try {
     const browser: Browser = await chromium.launch();
     try {
-      async function visit(name: "timeline" | "detail" | "request") {
+      let send: { x: number; y: number } | undefined;
+      async function visit(name: "timeline" | "detail" | "request" | WebStage) {
         const timeline = name === "timeline";
+        const web = name === "compose" || name === "sent" || name === "reply";
+        const viewport = web ? { width: 425, height: 480 } : { width: 1152, height: 648 };
         const ctx = await browser.newContext({
-          viewport: { width: 1152, height: 648 },
+          viewport,
           deviceScaleFactor: 2,
           timezoneId: "America/Los_Angeles",
           locale: "en-US",
@@ -29,7 +33,7 @@ export async function screens(out: string, session?: Session, native?: string) {
         });
         await installSceneMocks(ctx, timeline ? "landing" : "landing-session", url, "running", {
           beforeFollowUp: true,
-          session: screen(session, name === "request"),
+          session: web ? webStage(name) : screen(session, name === "request"),
         });
         if (!timeline) {
           // The detail fixture has no machine directory. The deferred nav
@@ -68,17 +72,32 @@ export async function screens(out: string, session?: Session, native?: string) {
           await take("search");
         } else {
           await page
-            .getByText(session ? "Session replay" : "Add a test for an empty shelf", { exact: false })
+            .getByText(session ? "Session replay" : name === "compose" ? "all three tests pass" : HANDOFF.prompt, {
+              exact: false,
+            })
             .first()
             .waitFor();
           await page.waitForFunction(() => document.body.innerText.length > 120);
           await page.waitForLoadState("networkidle");
+          if (name === "compose") {
+            await page.getByPlaceholder("Message").fill(HANDOFF.prompt, { timeout: 4000 });
+            const button = page.getByRole("button", { name: "Send", exact: true });
+            await button.hover({ timeout: 4000 });
+            const box = await button.boundingBox();
+            if (!box || !(await button.isEnabled())) throw Error("Web Send is unavailable");
+            send = { x: (box.x + box.width / 2) / viewport.width, y: (box.y + box.height / 2) / viewport.height };
+          }
           await take(name);
         }
         await ctx.close();
       }
       await visit(session ? "request" : "timeline");
       await visit("detail");
+      if (webRelay && !session) {
+        await visit("compose");
+        await visit("sent");
+        await visit("reply");
+      }
       if (native && !session) {
         for (const theme of ["light", "dark", "checkout"])
           for (const n of [3, 4, 5]) {
@@ -144,6 +163,7 @@ export async function screens(out: string, session?: Session, native?: string) {
           }
         }
       }
+      return send;
     } finally {
       await browser.close();
     }

@@ -24,6 +24,10 @@ const captions: Record<Edit | (typeof cards)[number], string[]> = {
     "Watch the terminal on the left when the message goes out from the phone.",
     "Longhouse sends the message from iOS straight to the running Claude Code session.",
   ],
+  WebRelay: [
+    "Watch what happens in the Mac terminal when you click Send in Longhouse.",
+    "You can ask Claude Code to add another test from your browser while the session runs on your Mac.",
+  ],
   Signal: [
     "Run “longhouse claude” on your Mac to start a session you can message from iOS.",
     "Claude adds the test requested from the phone to the project that’s already open on the Mac.",

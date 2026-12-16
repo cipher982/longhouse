@@ -3,7 +3,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildLandingTimelineFixture } from "../../scripts/ui-fixtures/landingShowcase";
-import { readSession, screen } from "./session";
+import { readSession, screen, webStage } from "./session";
+import { claudeHandoff } from "../src/demo/recordings";
+import { HANDOFF } from "../src/demo/story";
+import { flightFrames, promptCell, transferAt, transfers, type Transfer } from "../src/portfolio/transfer";
 
 const dir = mkdtempSync(join(tmpdir(), "portfolio-test-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -89,3 +92,28 @@ test("missing or malformed real input never switches to demo content", () => {
   expect(() => readSession(log([{ type: "assistant", message: { role: "assistant", content: "missing user" } }]))).toThrow();
   expect(() => readSession(join(dir, "missing.json"))).toThrow();
 });
+
+test("the web send uses the same words as the Mac without previewing the answer", () => {
+  const before = webStage("compose");
+  const sent = webStage("sent");
+  const reply = webStage("reply");
+  expect(JSON.stringify(before)).not.toMatch(/empty.shelf|four inventory tests/i);
+  expect(sent.workspace.projection.items.at(-1)?.event?.content_text).toBe(HANDOFF.prompt);
+  expect(JSON.stringify(sent)).not.toContain("four inventory tests");
+  expect(reply.projection.items.at(-1)?.event?.content_text).toContain("four inventory tests pass");
+});
+
+for (const id of Object.keys(transfers) as Transfer[]) {
+  test(id + " lands on the first frame with the recorded prompt", () => {
+    const arrival = transfers[id].send + flightFrames;
+    const { row, column, end } = promptCell();
+    for (const offset of [-1, 0, 1]) {
+      const { time, landed } = transferAt(id, arrival + offset);
+      expect(landed).toBe(offset);
+      const state = claudeHandoff.states.filter((s) => s.t <= time).at(-1)!;
+      const lines = state.rows.map((r) => claudeHandoff.rowPool[r].map((run) => run.text).join(""));
+      if (offset < 0) expect(lines.join("")).not.toContain("empty shelf");
+      else expect(lines[row].slice(column, end)).toBe(HANDOFF.prompt);
+    }
+  });
+}

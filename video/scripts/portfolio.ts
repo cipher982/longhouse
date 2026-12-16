@@ -42,7 +42,7 @@ const shell = process.env.CHROME_SHELL || bundledShell();
 process.umask(0o077);
 const home = resolve(video, "../artifacts/portfolio", session ? "private" : "mock");
 mkdirSync(home, { recursive: true });
-const all = Object.keys(edits) as Edit[];
+const all = (Object.keys(edits) as Edit[]).filter((id) => !session || id !== "WebRelay");
 const ids = flags.only ? (flags.only.split(",").filter((id) => id !== "Cards") as Edit[]) : all;
 if (!ids.every((id) => all.includes(id))) throw Error("Unknown cut. Choose from " + all.join(", "));
 const out = mkdtempSync(join(home, "run-"));
@@ -54,7 +54,7 @@ try {
   const assets = join(work, "public");
   mkdirSync(assets);
   const capture = session ? join(work, "private") : assets;
-  await screens(capture, session, flags.ios);
+  const send = await screens(capture, session, flags.ios, ids.includes("WebRelay"));
   const props = join(work, "props.json");
   const pictures = session
     ? Object.fromEntries(
@@ -64,7 +64,7 @@ try {
         ]),
       )
     : undefined;
-  writeFileSync(props, JSON.stringify({ real: !!session, native: !!flags.ios, pictures }));
+  writeFileSync(props, JSON.stringify({ real: !!session, native: !!flags.ios, pictures, send }));
   for (const file of ["inter-latin", "fraunces-latin", "jetbrains-mono-regular"]) {
     copyFileSync(resolve(video, "../web/public/fonts/" + file + ".woff2"), join(assets, file + ".woff2"));
   }
@@ -95,7 +95,7 @@ try {
   }
   for (const id of ids) {
     console.log(id);
-    if (!isBanner(id)) writeFileSync(join(assets, id + ".wav"), score(id));
+    if (!isBanner(id)) writeFileSync(join(assets, id + ".wav"), score(id, !!session));
     run("still", entry, id, join(out, id + ".png"), "--frame=" + Math.round(edits[id].poster * fps));
     if (flags.posters) continue;
     const movie = join(out, id + ".mp4");
@@ -133,9 +133,12 @@ try {
       );
       if (!track.success) throw Error("Could not mix audio for " + id);
     }
-    if (flags.gifs && ffmpeg && isBanner(id)) {
+    const handoff = !session && (id === "Relay" || id === "WebRelay");
+    if (flags.gifs && ffmpeg && (isBanner(id) || handoff)) {
+      const frames = handoff ? "trim=start=0.5:end=5.5,setpts=PTS-STARTPTS,fps=20,scale=960:540" : "fps=12,scale=750:250";
       const palette =
-        "fps=12,scale=750:250:flags=lanczos,split[s0][s1];" +
+        frames +
+        ":flags=lanczos,split[s0][s1];" +
         "[s0]palettegen=max_colors=120:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=4";
       const gif = Bun.spawnSync(
         [ffmpeg, "-nostdin", "-v", "error", "-i", movie, "-vf", palette, "-loop", "0", join(out, id + ".gif")],

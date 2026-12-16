@@ -1,9 +1,10 @@
 // Original 120 bpm score. Sample-locked drums, glass plucks and short tape
 // echoes. No samples, voice service, or music library needed.
 import type { Edit } from "../src/portfolio/edits";
-import { edits } from "../src/portfolio/edits";
+import { edits, fps } from "../src/portfolio/edits";
+import { transfers, flightFrames, type Transfer } from "../src/portfolio/transfer";
 
-export function score(id: Edit): Buffer {
+export function score(id: Edit, privateReplay = false): Buffer {
   const rate = 48000;
   const duration = edits[id].seconds;
   const mix = new Float32Array(rate * duration);
@@ -18,7 +19,7 @@ export function score(id: Edit): Buffer {
       mix[base + i] += sample(i / rate) * Math.min(1, i / 80, (n - i) / 400);
     }
   }
-  const fast = id === "Relay" || id === "Desk" || id === "Signal";
+  const fast = id === "Relay" || id === "WebRelay" || id === "Desk" || id === "Signal";
   const roots = id === "Pocket" ? [38, 41, 36, 34] : [33, 29, 36, 31];
   const melody = [0, 7, 12, 14, 7, 12, 19, 16, 14, 12, 7, 0, 12, 16, 19, 14];
   for (let bar = 0; bar < duration / 2; bar++) {
@@ -69,6 +70,13 @@ export function score(id: Edit): Buffer {
       let v = 0;
       tap(t + 1.58, 0.66, (s) => (v = 0.77 * v + 0.23 * noise()) * 0.24 * Math.exp(-Math.abs(s - 0.42) * 10));
     }
+  }
+  if (!privateReplay && id in transfers) {
+    const send = transfers[id as Transfer].send / fps;
+    const travel = flightFrames / fps;
+    tap(send, 0.12, (s) => 0.23 * wave(740 * s) * Math.exp(-37 * s));
+    tap(send, travel, (s) => 0.045 * wave(260 * s + 220 * s * s) * Math.sin((Math.PI * s) / travel) ** 2);
+    tap(send + travel, 0.6, (s) => 0.21 * (wave(880 * s) + 0.35 * wave(1320 * s)) * Math.exp(-9 * s));
   }
   const data = Buffer.alloc(44 + mix.length * 2);
   data.write("RIFF");
