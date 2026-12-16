@@ -316,7 +316,8 @@ struct SessionInputReconciliationTests {
         intent: String = "auto",
         eventId: String? = nil,
         origin: String = "user",
-        turnState: String? = "completed"
+        turnState: String? = "completed",
+        turnStartedAt: String? = nil
     ) -> SessionInputReceipt {
         SessionInputReceipt(
             clientRequestId: requestId,
@@ -326,7 +327,8 @@ struct SessionInputReconciliationTests {
             eventId: eventId,
             text: text,
             origin: origin,
-            turnState: turnState
+            turnState: turnState,
+            turnStartedAt: turnStartedAt
         )
     }
 
@@ -445,55 +447,58 @@ struct SessionInputReconciliationTests {
         let startedAt = LonghouseDateParser.parse("2026-12-16T04:35:53Z")
         let goal = served(
             "web-goal", text: "/goal audit and test", at: "2026-12-16T04:35:53Z",
-            turnState: "active"
+            turnState: "active", turnStartedAt: "2026-12-16T04:35:53Z"
         )
         let placed = UnrecordedInputs.placedInputs(
-            receipts: [goal], loaded: loaded, excluding: [], turnStartedAt: startedAt
+            receipts: [goal], loaded: loaded, excluding: []
         )
         #expect(placed.map(\.placedAtSendTime) == [true])
         #expect(placed.first?.placedAt == startedAt)
 
         let queued = served(
             "web-queued", text: "/goal after this turn", at: "2026-12-16T04:30:00Z",
-            turnState: "active"
+            turnState: "active", turnStartedAt: "2026-12-16T04:37:00Z"
         )
         let laterTurnStart = LonghouseDateParser.parse("2026-12-16T04:37:00Z")
         let laterReply = LoadedTranscript(events: [assistantEvent("reply-2", at: "2026-12-16T04:38:00Z")])
         let placedQueued = UnrecordedInputs.placedInputs(
-            receipts: [queued], loaded: laterReply, excluding: [], turnStartedAt: laterTurnStart
+            receipts: [queued], loaded: laterReply, excluding: []
         )
         #expect(placedQueued.map(\.placedAtSendTime) == [true])
         #expect(placedQueued.first?.placedAt == laterTurnStart)
 
         let steer = served(
             "web-steer", text: "also check the fixtures", at: "2026-12-16T04:35:53Z",
-            intent: "steer", turnState: "active"
+            intent: "steer", turnState: "active", turnStartedAt: "2026-12-16T04:35:53Z"
         )
         let steered = UnrecordedInputs.placedInputs(
-            receipts: [steer], loaded: loaded, excluding: [], turnStartedAt: startedAt
+            receipts: [steer], loaded: loaded, excluding: []
         )
         #expect(steered.map(\.placedAtSendTime) == [false])
+
+        let settled = served(
+            "web-goal-done", text: "/goal finished", at: "2026-12-16T04:30:00Z",
+            turnState: "completed", turnStartedAt: "2026-12-16T04:40:00Z"
+        )
+        let placedSettled = UnrecordedInputs.placedInputs(
+            receipts: [settled], loaded: loaded, excluding: []
+        )
+        #expect(placedSettled.map(\.placedAtSendTime) == [true])
+        #expect(placedSettled.first?.placedAt == laterTurnStart)
     }
 
     @Test
     func ownRunningConsoleSendStandsAtItsTurnStartAboveSavedRows() {
         let sentAt = LonghouseDateParser.parse("2026-12-16T04:35:53Z")!
-        let own = input("own", phase: .working, turnId: "turn-1", createdAt: sentAt)
+        var own = input("own", phase: .working, turnId: "turn-1", createdAt: sentAt)
+        own.turnStartedAt = sentAt
         let loaded = LoadedTranscript(events: [assistantEvent("reply", at: "2026-12-16T04:36:00Z")])
-        let placed = UnrecordedInputs.placeOwnInput(
-            own,
-            turnStartedAt: LonghouseDateParser.parse("2026-12-16T04:35:53Z"),
-            loaded: loaded
-        )
+        let placed = UnrecordedInputs.placeOwnInput(own, loaded: loaded)
         #expect(placed.placedAtSendTime)
         #expect(placed.placedAt == sentAt)
 
         let beforeReply = LoadedTranscript(events: [])
-        #expect(!UnrecordedInputs.placeOwnInput(
-            own,
-            turnStartedAt: LonghouseDateParser.parse("2026-12-16T04:35:53Z"),
-            loaded: beforeReply
-        ).placedAtSendTime)
+        #expect(!UnrecordedInputs.placeOwnInput(own, loaded: beforeReply).placedAtSendTime)
     }
 
     /// A delivered send with no event stands at its send time only once the

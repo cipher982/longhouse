@@ -2530,6 +2530,7 @@ export const SESSION_SEND_GOAL_REPLY_RECEIPTS = [
       state: "active",
       origin: "user",
       is_fresh: true,
+      started_at: "2026-04-15T16:02:50Z",
     },
   },
 ] as const;

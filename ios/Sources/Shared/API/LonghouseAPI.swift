@@ -420,6 +420,7 @@ struct LonghouseAPI: Sendable {
                 origin: raw["origin"] as? String,
                 receiptId: (raw["receipt_id"] as? String) ?? (raw["receiptId"] as? String),
                 runId: (raw["run_id"] as? String) ?? (raw["runId"] as? String),
+                startedAt: (raw["started_at"] as? String) ?? (raw["startedAt"] as? String),
                 state: state,
                 turnId: turnId
             )
@@ -1014,6 +1015,7 @@ struct LonghouseAPI: Sendable {
                 origin: raw["origin"] as? String,
                 receiptId: (raw["receipt_id"] as? String) ?? (raw["receiptId"] as? String),
                 runId: (raw["run_id"] as? String) ?? (raw["runId"] as? String),
+                startedAt: (raw["started_at"] as? String) ?? (raw["startedAt"] as? String),
                 state: state,
                 turnId: turnId
             )

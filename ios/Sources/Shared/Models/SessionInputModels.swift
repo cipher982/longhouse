@@ -265,6 +265,9 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
     /// The Console turn this send started, if it started one. `failed` on a
     /// send with no transcript row means the agent never read it.
     let turnState: String?
+    /// When that Console turn's run began; a queued send's `createdAt` can
+    /// precede it.
+    let turnStartedAt: String?
     /// Saved, and waiting for the session's machine to connect: Longhouse
     /// delivers it then, so it reads as waiting, not stale or failed.
     let waitingForMachine: Bool
@@ -279,6 +282,7 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
         text: String? = nil,
         origin: String? = nil,
         turnState: String? = nil,
+        turnStartedAt: String? = nil,
         waitingForMachine: Bool = false
     ) {
         self.clientRequestId = clientRequestId
@@ -290,6 +294,7 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
         self.eventId = eventId
         self.eventAt = eventAt
         self.turnState = turnState
+        self.turnStartedAt = turnStartedAt
         self.waitingForMachine = waitingForMachine
     }
 
@@ -304,6 +309,7 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
 
     private struct Turn: Codable {
         let state: String?
+        let startedAt: String?
     }
 
     init(from decoder: Decoder) throws {
@@ -316,7 +322,9 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
         origin = try container.decodeIfPresent(String.self, forKey: .origin)
         eventId = try container.decodeIfPresent(String.self, forKey: .eventId)
         eventAt = try container.decodeIfPresent(String.self, forKey: .eventAt)
-        turnState = try container.decodeIfPresent(Turn.self, forKey: .turn)?.state
+        let turn = try container.decodeIfPresent(Turn.self, forKey: .turn)
+        turnState = turn?.state
+        turnStartedAt = turn?.startedAt
         waitingForMachine = try container.decodeIfPresent(Bool.self, forKey: .waitingForMachine) ?? false
     }
 
@@ -330,7 +338,7 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
         try container.encodeIfPresent(origin, forKey: .origin)
         try container.encodeIfPresent(eventId, forKey: .eventId)
         try container.encodeIfPresent(eventAt, forKey: .eventAt)
-        try container.encodeIfPresent(turnState.map { Turn(state: $0) }, forKey: .turn)
+        try container.encodeIfPresent(turnState.map { Turn(state: $0, startedAt: turnStartedAt) }, forKey: .turn)
         try container.encode(waitingForMachine, forKey: .waitingForMachine)
     }
 

@@ -69,8 +69,6 @@ interface BuildOutboxEntriesOptions {
   onDismissTurnEndedDraft: () => void;
   /** The machine this session runs on, for "Waiting for cinder". */
   machineName?: string | null;
-  /** When the session's running turn began, from the served state facts. */
-  turnStartedAt?: string | null;
 }
 
 /**
@@ -127,7 +125,6 @@ export function buildOutboxEntries({
   outboxActionsRef,
   onDismissTurnEndedDraft,
   machineName = null,
-  turnStartedAt = null,
 }: BuildOutboxEntriesOptions): OutboxEntry[] {
   if (!ownsManagedInputs) return [];
   const rows = receiptRows;
@@ -292,7 +289,7 @@ export function buildOutboxEntries({
         state !== "failed" &&
         state !== "waiting" &&
         state !== "follow-up"
-          ? placementTime(row.created_at, turnStartedAt)
+          ? placementTime(row.created_at, row.turn?.started_at)
           : null;
       const entry: OutboxEntry = {
         key,
@@ -358,7 +355,7 @@ export function buildOutboxEntries({
         sentAt: row.created_at ?? null,
         text: row.text,
         attachments,
-        at: row.created_at,
+        at: placementTime(row.created_at, row.turn?.started_at) ?? row.created_at,
         state: lost
           ? "failed"
           : "delivered",
@@ -440,7 +437,7 @@ export function buildOutboxEntries({
       receipt?.turn?.state != null && NONTERMINAL_CONSOLE_TURN_STATES.has(receipt.turn.state);
     const placementAt =
       appliedIntent !== "steer" && receipt?.created_at && activeConsoleTurn
-        ? placementTime(receipt.created_at, turnStartedAt)
+        ? placementTime(receipt.created_at, receipt.turn?.started_at)
         : null;
     if (pending.phase === "delivered") {
       const state =

@@ -4045,6 +4045,11 @@ export interface components {
             receipt_id?: string | null;
             /** Run Id */
             run_id?: string | null;
+            /**
+             * Started At
+             * @description When this Console turn's run started; the receipt's send may predate it when queued behind an earlier turn.
+             */
+            started_at?: string | null;
             /** State */
             state: string;
             /** Turn Id */

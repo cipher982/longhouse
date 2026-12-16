@@ -114,6 +114,9 @@ struct SubmittedInput: Identifiable, Sendable {
     var liveInputId: String?
     var turnId: String?
     var runId: String?
+    /// When this send's Console turn actually began (server clock), immutable
+    /// once assigned. A queued send's `createdAt` can predate it.
+    var turnStartedAt: Date? = nil
     var deliveryStatus: String?
     var linkedEventId: String?
     /// When the linked event happened (its receipt's `event_at`, else the send time).
@@ -386,8 +389,7 @@ enum UnrecordedInputs {
         excluding ownClientRequestIds: Set<String>,
         loadedFrom: Date? = nil,
         sessionRunning: Bool = false,
-        machineName: String? = nil,
-        turnStartedAt: Date? = nil
+        machineName: String? = nil
     ) -> [SubmittedInput] {
         let shownByNotice = shownByNotifications(receipts: receipts, events: notificationEvents)
         return receipts.compactMap { receipt in
@@ -408,9 +410,10 @@ enum UnrecordedInputs {
             // User receipts still require a readable time for placement.
             guard isNotice || createdAt != nil
             else { return nil }
+            let turnStart = receipt.turnStartedAt.flatMap(LonghouseDateParser.parse)
             let placementAnchor = createdAt.map { created in
                 turnRunning && receipt.intent.lowercased() != "steer"
-                    ? max(created, turnStartedAt ?? created)
+                    ? max(created, turnStart ?? created)
                     : created
             }
             if let placementAnchor, let loadedFrom, placementAnchor < loadedFrom { return nil }
@@ -443,9 +446,12 @@ enum UnrecordedInputs {
                         input.placedAtSendTime = true
                         input.placedAt = anchor
                     }
-                } else if !linked && !turnRunning && sentBeforeNewestRow(createdAt, loaded: loaded)
-                    && !steerAwaitingRow(receipt, createdAt: createdAt, loaded: loaded, sessionRunning: sessionRunning) {
+                } else if !linked && !turnRunning,
+                          let placementAnchor,
+                          sentBeforeNewestRow(placementAnchor, loaded: loaded),
+                          !steerAwaitingRow(receipt, createdAt: createdAt, loaded: loaded, sessionRunning: sessionRunning) {
                     input.placedAtSendTime = true
+                    input.placedAt = placementAnchor
                 }
             }
             return input
@@ -457,10 +463,9 @@ enum UnrecordedInputs {
     /// it stands at the turn's start rather than under those rows.
     nonisolated static func placeOwnInput(
         _ input: SubmittedInput,
-        turnStartedAt: Date?,
         loaded: LoadedTranscript
     ) -> SubmittedInput {
-        guard let turnStartedAt,
+        guard let turnStartedAt = input.turnStartedAt,
               input.turnId != nil,
               input.phase == .working || input.phase == .sent,
               (input.appliedIntent ?? input.intent).lowercased() != "steer"

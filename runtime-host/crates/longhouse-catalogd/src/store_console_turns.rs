@@ -687,6 +687,7 @@ impl CatalogWriteStore {
                     state: turn.state.clone(),
                     updated_at: turn.updated_at.as_deref().and_then(parse_sqlite_utc),
                     terminal_at: turn.terminal_at.as_deref().and_then(parse_sqlite_utc),
+                    started_at: None,
                 };
                 let reporting = console_turns_with_reporting_run(
                     conn,
@@ -738,6 +739,7 @@ impl CatalogWriteStore {
                         state: rep_turn.state.clone(),
                         updated_at: rep_turn.updated_at.as_deref().and_then(parse_sqlite_utc),
                         terminal_at: rep_turn.terminal_at.as_deref().and_then(parse_sqlite_utc),
+                        started_at: None,
                     };
                     let reporting = console_turns_with_reporting_run(
                         conn,

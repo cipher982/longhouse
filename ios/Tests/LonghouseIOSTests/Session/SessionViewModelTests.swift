@@ -1453,6 +1453,7 @@ struct SessionViewModelTests {
                         origin: "user",
                         receiptId: "live-turn-1",
                         runId: "run-1",
+                        startedAt: nil,
                         state: "active",
                         turnId: "turn-1"
                     ),
@@ -1782,6 +1783,7 @@ struct SessionViewModelTests {
                     origin: "user",
                     receiptId: nil,
                     runId: "run-1",
+                    startedAt: nil,
                     state: "active",
                     turnId: "turn-1"
                 ),
@@ -1846,6 +1848,7 @@ struct SessionViewModelTests {
                     origin: "user",
                     receiptId: "live-turn-1",
                     runId: "run-1",
+                    startedAt: nil,
                     state: "starting",
                     turnId: "turn-1"
                 ),
@@ -1910,6 +1913,7 @@ struct SessionViewModelTests {
                     origin: "user",
                     receiptId: "live-turn-2",
                     runId: "run-2",
+                    startedAt: nil,
                     state: "starting",
                     turnId: "turn-2"
                 )
@@ -1974,6 +1978,7 @@ struct SessionViewModelTests {
                     origin: "user",
                     receiptId: "stale-live-input",
                     runId: "stale-run",
+                    startedAt: nil,
                     state: "active",
                     turnId: "stale-turn"
                 )
@@ -2055,6 +2060,7 @@ struct SessionViewModelTests {
                     origin: "user",
                     receiptId: "live-input-offpage",
                     runId: "stale-run",
+                    startedAt: nil,
                     state: "active",
                     turnId: "stale-turn"
                 ),
@@ -2135,6 +2141,7 @@ struct SessionViewModelTests {
                     origin: "user",
                     receiptId: "live-input-unloaded",
                     runId: "stale-run",
+                    startedAt: nil,
                     state: "active",
                     turnId: "stale-turn"
                 ),
@@ -2558,6 +2565,7 @@ struct SessionViewModelTests {
                     origin: "user",
                     receiptId: nil,
                     runId: "run-1",
+                    startedAt: nil,
                     state: "active",
                     turnId: "turn-1"
                 ),
@@ -2603,6 +2611,7 @@ struct SessionViewModelTests {
                     origin: "user",
                     receiptId: nil,
                     runId: "run-1",
+                    startedAt: nil,
                     state: "completed",
                     turnId: "turn-1"
                 ),

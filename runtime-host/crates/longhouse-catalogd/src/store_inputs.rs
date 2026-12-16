@@ -81,6 +81,8 @@ pub(crate) struct TurnBrief {
     pub state: String,
     pub updated_at: Option<DateTime<Utc>>,
     pub terminal_at: Option<DateTime<Utc>>,
+    /// When this turn's run began, immutable for the turn's lifetime.
+    pub started_at: Option<DateTime<Utc>>,
 }
 
 /// Mirrors `zerg.catalogd.store_mixins._console_turns._console_turn_state_is_fresh`.
@@ -303,6 +305,7 @@ fn turn_identity_json(
         "state": turn.state,
         "origin": origin,
         "is_fresh": console_turn_state_is_fresh(turn, observed_at, reporting_turn_ids),
+        "started_at": turn.started_at.map(format_python_utc_iso),
     })
 }
 
@@ -1843,12 +1846,16 @@ impl CatalogReadStore {
 
             let turn: Option<TurnBrief> = conn
                 .query_row(
-                    "SELECT id, thread_id, run_id, state, updated_at, terminal_at \
-                     FROM live_console_turns WHERE receipt_id = ?1 LIMIT 1",
+                    "SELECT t.id, t.thread_id, t.run_id, t.state, t.updated_at, t.terminal_at, \
+                            r.started_at \
+                     FROM live_console_turns t \
+                     LEFT JOIN live_session_runs r ON r.id = t.run_id \
+                     WHERE t.receipt_id = ?1 LIMIT 1",
                     [&rid],
                     |r| {
                         let upd: Option<String> = r.get(4)?;
                         let term: Option<String> = r.get(5)?;
+                        let started: Option<String> = r.get(6)?;
                         Ok(TurnBrief {
                             id: r.get(0)?,
                             thread_id: r.get(1)?,
@@ -1856,6 +1863,7 @@ impl CatalogReadStore {
                             state: r.get(3)?,
                             updated_at: upd.as_deref().and_then(parse_sqlite_utc),
                             terminal_at: term.as_deref().and_then(parse_sqlite_utc),
+                            started_at: started.as_deref().and_then(parse_sqlite_utc),
                         })
                     },
                 )
@@ -2001,8 +2009,11 @@ impl CatalogReadStore {
                     .collect::<Vec<_>>()
                     .join(", ");
                 let tq = format!(
-                    "SELECT id, receipt_id, thread_id, run_id, state, updated_at, terminal_at \
-                     FROM live_console_turns WHERE receipt_id IN ({ph})"
+                    "SELECT t.id, t.receipt_id, t.thread_id, t.run_id, t.state, t.updated_at, \
+                            t.terminal_at, r.started_at \
+                     FROM live_console_turns t \
+                     LEFT JOIN live_session_runs r ON r.id = t.run_id \
+                     WHERE t.receipt_id IN ({ph})"
                 );
                 let mut stmt = conn.prepare(&tq).map_err(StoreError::from)?;
                 let rids: Vec<&str> = chunk.iter().map(|(rid, _, _, _, _)| rid.as_str()).collect();
@@ -2011,6 +2022,7 @@ impl CatalogReadStore {
                         let rec_id: String = r.get(1)?;
                         let upd: Option<String> = r.get(5)?;
                         let term: Option<String> = r.get(6)?;
+                        let started: Option<String> = r.get(7)?;
                         Ok((
                             rec_id,
                             TurnBrief {
@@ -2020,6 +2032,7 @@ impl CatalogReadStore {
                                 state: r.get(4)?,
                                 updated_at: upd.as_deref().and_then(parse_sqlite_utc),
                                 terminal_at: term.as_deref().and_then(parse_sqlite_utc),
+                                started_at: started.as_deref().and_then(parse_sqlite_utc),
                             },
                         ))
                     })
@@ -2075,5 +2088,29 @@ impl CatalogReadStore {
                 "commit_seq": cseq.to_string(),
             }))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn receipt_turn_identity_carries_its_own_start_time() {
+        let at = DateTime::parse_from_rfc3339("2026-12-16T04:35:53Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let brief = TurnBrief {
+            id: "turn-1".to_string(),
+            thread_id: "thread-1".to_string(),
+            run_id: Some("run-1".to_string()),
+            state: "active".to_string(),
+            updated_at: Some(at),
+            terminal_at: None,
+            started_at: Some(at),
+        };
+        let value = turn_identity_json(&brief, "user", at, &HashSet::new());
+        assert_eq!(value["started_at"], "2026-12-16T04:35:53+00:00");
+        assert_eq!(value["state"], "active");
     }
 }

@@ -2149,7 +2149,13 @@ describe("TimelinePane outbox", () => {
         delivery_status: "delivered" as const,
         created_at: "2026-12-16T04:35:53Z",
         attachments: [],
-        turn: { turn_id: "goal-turn", state: "active", origin: "user" as const, is_fresh: true },
+        turn: {
+          turn_id: "goal-turn",
+          state: "active",
+          origin: "user" as const,
+          is_fresh: true,
+          started_at: "2026-12-16T04:35:53Z",
+        },
       },
     ];
     const outbox = buildOutboxEntries({

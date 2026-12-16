@@ -26,6 +26,8 @@ export interface ConsoleTurnReceipt {
   receipt_id?: string | null;
   run_id?: string | null;
   state: string;
+  /** When this turn's run began; a queued send's created_at may precede it. */
+  started_at?: string | null;
   origin?: "user" | "wake" | null;
   is_fresh?: boolean | null;
 }

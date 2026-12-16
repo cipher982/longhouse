@@ -824,7 +824,6 @@ struct SessionView: View {
     private var visibleSubmittedInputs: [SubmittedInput] {
         let hostUpdateInputs = viewModel.submittedInputsForTranscript(at: viewModel.hostUpdateNow)
         let loaded = LoadedTranscript(items: viewModel.items)
-        let turnStartedAt = viewModel.detail?.stateFacts.turn?.startedAt.flatMap(LonghouseDateParser.parse)
         let filteredInputs: [SubmittedInput]
         if let decisionId = viewModel.turnEndedDraft?.clientRequestId {
             filteredInputs = hostUpdateInputs.filter { $0.clientRequestId != decisionId }
@@ -832,7 +831,7 @@ struct SessionView: View {
             filteredInputs = hostUpdateInputs
         }
         let localInputs = filteredInputs.map {
-            UnrecordedInputs.placeOwnInput($0, turnStartedAt: turnStartedAt, loaded: loaded)
+            UnrecordedInputs.placeOwnInput($0, loaded: loaded)
         }
         // Served receipts the transcript does not show, including completion
         // notices: at their recorded time once the transcript has moved past
@@ -856,8 +855,7 @@ struct SessionView: View {
             excluding: Set(localInputs.map(\.clientRequestId)),
             loadedFrom: firstLoadedDate,
             sessionRunning: viewModel.detail?.isSessionExecuting ?? false,
-            machineName: viewModel.detail?.targetMachineName,
-            turnStartedAt: turnStartedAt
+            machineName: viewModel.detail?.targetMachineName
         )
         return localInputs + placedReceiptInputs
     }

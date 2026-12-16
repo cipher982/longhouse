@@ -179,6 +179,7 @@ pub(crate) fn live_console_turn_dto(
         state: turn.state.clone(),
         updated_at: turn.updated_at.as_deref().and_then(parse_sqlite_utc),
         terminal_at: turn.terminal_at.as_deref().and_then(parse_sqlite_utc),
+        started_at: None,
     };
     json!({
         "turn_id": turn.id,
@@ -459,6 +460,7 @@ impl CatalogReadStore {
                 state: turn.state.clone(),
                 updated_at: turn.updated_at.as_deref().and_then(parse_sqlite_utc),
                 terminal_at: turn.terminal_at.as_deref().and_then(parse_sqlite_utc),
+                started_at: None,
             };
             let reporting =
                 console_turns_with_reporting_run(conn, std::slice::from_ref(&brief), observed_at)?;

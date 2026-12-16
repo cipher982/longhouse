@@ -1256,6 +1256,19 @@
             ],
             "title": "Run Id"
           },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When this Console turn's run started; the receipt's send may predate it when queued behind an earlier turn.",
+            "title": "Started At"
+          },
           "state": {
             "title": "State",
             "type": "string"

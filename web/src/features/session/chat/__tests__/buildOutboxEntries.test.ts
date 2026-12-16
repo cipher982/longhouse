@@ -122,9 +122,19 @@ describe("buildOutboxEntries receipt marks", () => {
 
     // A send queued behind an earlier Console turn belongs where that turn
     // actually began, after the earlier turn's saved rows.
-    const [queuedThenStarted] = build([active], [], {
-      turnStartedAt: "2026-12-16T04:40:00Z",
-    });
+    const [queuedThenStarted] = build([
+      receipt({
+        status: "delivered",
+        delivery_status: "delivered",
+        created_at: "2026-12-16T04:35:53Z",
+        turn: {
+          turn_id: "turn-1",
+          state: "active",
+          started_at: "2026-12-16T04:40:00Z",
+          is_fresh: true,
+        },
+      }),
+    ]);
     expect(queuedThenStarted.at).toBe("2026-12-16T04:40:00Z");
 
     // A steer waiting for its own row keeps its place at the tail.
@@ -164,5 +174,33 @@ describe("buildOutboxEntries receipt marks", () => {
       state: "delivered",
       at: "2026-12-16T04:35:53Z",
     });
+  });
+
+  it("keeps the turn-start anchor after a queued Console turn settles", () => {
+    const [settled] = build(
+      [
+        receipt({
+          status: "delivered",
+          delivery_status: "delivered",
+          created_at: "2026-12-16T04:30:00Z",
+          turn: {
+            turn_id: "turn-1",
+            state: "completed",
+            started_at: "2026-12-16T04:40:00Z",
+            is_fresh: true,
+          },
+        }),
+      ],
+      [],
+      {
+        loaded: {
+          eventIds: new Set(),
+          requestIds: new Set(),
+          newestMs: Date.parse("2026-12-16T04:45:00Z"),
+          newestUserMs: Number.NaN,
+        },
+      },
+    );
+    expect(settled.at).toBe("2026-12-16T04:40:00Z");
   });
 });

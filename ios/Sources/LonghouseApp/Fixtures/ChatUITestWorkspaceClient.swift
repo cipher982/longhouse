@@ -272,6 +272,7 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
                     origin: "user",
                     receiptId: nil,
                     runId: "fixture-run",
+                    startedAt: nil,
                     state: "active",
                     turnId: "fixture-turn"
                 ),
@@ -291,6 +292,7 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
                     origin: "user",
                     receiptId: nil,
                     runId: "fixture-completed-run",
+                    startedAt: nil,
                     state: "completed",
                     turnId: "fixture-completed-turn"
                 ),

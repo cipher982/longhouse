@@ -1129,6 +1129,7 @@ pub(super) fn project_receipt_summary(receipt: &Value, owner_id: i64, jwt_secret
                 "state": t.get("state").and_then(Value::as_str).unwrap_or("queued"),
                 "origin": t.get("origin").and_then(Value::as_str).unwrap_or("user"),
                 "is_fresh": t.get("is_fresh").cloned().unwrap_or(Value::Null),
+                "started_at": t.get("started_at").cloned().unwrap_or(Value::Null),
             }))
         });
 

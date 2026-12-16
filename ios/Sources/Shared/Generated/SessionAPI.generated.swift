@@ -46,6 +46,7 @@ struct APIConsoleTurnReceiptResponse: Codable, Hashable, Sendable {
     let origin: String?
     let receiptId: String?
     let runId: String?
+    let startedAt: String?
     let state: String
     let turnId: String
 }
