@@ -1,8 +1,6 @@
 import type { InputCommandResponse } from "@/shared/api/sessionChat";
 import type { ReceiptMarkKind } from "@/shared/session/receiptMark";
 
-export { RECEIPT_MARK_LABEL, type ReceiptMarkKind } from "@/shared/session/receiptMark";
-
 /**
  * One managed input operation owned by the client until the server-authoritative
  * receipt settles it. A user's send renders through the transcript's own
