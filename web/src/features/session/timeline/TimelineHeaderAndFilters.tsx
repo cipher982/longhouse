@@ -5,7 +5,6 @@ import type { EventFilter } from "./timelineHelpers";
 export function TimelineHeaderBar({
   headerTarget,
   headerLeft,
-  headerState,
   headerRight,
   loadedEntries,
   totalEntries,
@@ -16,7 +15,6 @@ export function TimelineHeaderBar({
 }: {
   headerTarget: HTMLElement | null;
   headerLeft?: ReactNode;
-  headerState?: ReactNode;
   headerRight?: ReactNode;
   loadedEntries: number;
   totalEntries: number;
@@ -46,7 +44,6 @@ export function TimelineHeaderBar({
         </div>
       </div>
       <div className="timeline-pane__header-right">
-        {headerState}
         <button
           type="button"
           className={`timeline-pane__filter-toggle${showFilters ? " is-active" : ""}`}

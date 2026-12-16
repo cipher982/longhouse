@@ -47,6 +47,7 @@
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-research-turn --viewport=2000x1200   # thoughts leading their tool calls
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-claude-narration --viewport=2000x1200   # Claude commentary leading its tool calls
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-agy-image-result   # Antigravity tool-result screenshots, one present and one unavailable
+ *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-waiting-on-work   # a Console turn waiting on its own background work
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-running-call   # a long Bash call on a fresh work claim (…-uncertain: expired)
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-compacting   # Claude compacting its context mid-turn
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-omp-goal   # OMP goal mode mid-turn: header goal chip with plan pips, announced tool starts
@@ -86,6 +87,7 @@ import {
   buildSessionConsoleFixture,
   buildSessionConsoleModelFailedFixture,
   buildSessionConsoleRunningFixture,
+  buildSessionWaitingOnWorkFixture,
   buildSessionHelmConsoleContinueFixture,
   buildSessionShadowConsoleContinueFixture,
   buildSessionResearchTurnFixture,
@@ -201,6 +203,7 @@ const SCENES = [
   "session-omp-goal",
   "session-console",
   "session-console-running",
+  "session-waiting-on-work",
   "session-console-model-failed",
   "session-helm-console-continue",
   "session-shadow-console-continue",
@@ -326,6 +329,7 @@ const SESSION_DETAIL_SCENES: readonly SceneName[] = [
   "session-omp-goal",
   "session-console",
   "session-console-running",
+  "session-waiting-on-work",
   "session-console-model-failed",
   "session-helm-console-continue",
   "session-shadow-console-continue",
@@ -535,6 +539,7 @@ function sceneUsesMockApi(scene: SceneName): boolean {
     scene === "session-omp-goal" ||
     scene === "session-console" ||
     scene === "session-console-running" ||
+    scene === "session-waiting-on-work" ||
     scene === "session-console-model-failed" ||
     scene === "session-helm-console-continue" ||
     scene === "session-shadow-console-continue" ||
@@ -743,6 +748,8 @@ export async function installSceneMocks(
           ? buildSessionConsoleFixture()
         : scene === "session-console-running"
           ? buildSessionConsoleRunningFixture()
+        : scene === "session-waiting-on-work"
+          ? buildSessionWaitingOnWorkFixture()
         : scene === "session-console-model-failed"
           ? buildSessionConsoleModelFailedFixture()
         : scene === "session-helm-console-continue"
@@ -896,6 +903,27 @@ export async function installSceneMocks(
         return;
       }
 
+      // The waiting scene's machine offers its own model, so the chip reads clean.
+      if (scene === "session-waiting-on-work" && pathname.startsWith("/api/timeline/machines/") && pathname.endsWith("/models")) {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            device_id: "cube-ws",
+            providers: [{
+              provider: "antigravity",
+              multi_provider: false,
+              default: { model: "gemini-4-neon", label: "gemini-4-neon", effort: "xhigh" },
+              default_efforts: ["low", "medium", "high", "xhigh"],
+              default_effort: "xhigh",
+              models: [
+                { model: "gemini-4-neon", label: "gemini-4-neon", source: "machine", device_id: "cube-ws", last_used_at: null, efforts: ["low", "medium", "high", "xhigh"], default_effort: "xhigh" },
+              ],
+            }],
+          }),
+        });
+        return;
+      }
       if ((scene === "session-console" || scene === "session-console-running" || scene === "session-console-model-failed" || scene === "session-helm-console-continue" || scene === "session-shadow-console-continue") && pathname.startsWith("/api/timeline/machines/") && pathname.endsWith("/models")) {
         await route.fulfill({
           status: 200,

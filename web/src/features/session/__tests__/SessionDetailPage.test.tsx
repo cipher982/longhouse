@@ -2087,7 +2087,7 @@ describe("SessionDetailPage — header affordances", () => {
     }
   });
 
-  it("keeps the top-right header pill visible while live when host plumbing is degraded", () => {
+  it("keeps status out of the header when host plumbing is degraded", () => {
     const now = Date.parse("2026-03-22T22:04:30Z");
     const liveFacts = makeSessionStateFacts({
       access: "live_control",
@@ -2099,7 +2099,8 @@ describe("SessionDetailPage — header affordances", () => {
     renderSessionDetailPageAt("/timeline/session-codex", {
       session: makeSession({ session_state: liveFacts }),
     });
-    expect(screen.getByTestId("session-header-state")).toBeInTheDocument();
+    // The composer's NOW line says "Activity uncertain" (SessionChat tests).
+    expect(screen.queryByTestId("session-header-state")).not.toBeInTheDocument();
   });
 
   it("renders Claude HUD readouts, permission mode, away recap banner, live background work during active work, and session crons", async () => {
@@ -2192,7 +2193,7 @@ describe("SessionDetailPage — header affordances", () => {
     expect(screen.getByTestId("session-hud-usage-panel")).not.toHaveTextContent("high");
   });
 
-  it("keeps passive work in the header and opens the command roster from its line", () => {
+  it("says passive work once, on its BACKGROUND line, and opens the command roster from it", () => {
     const originalMatchMedia = window.matchMedia;
     vi.stubGlobal(
       "matchMedia",
@@ -2258,7 +2259,7 @@ describe("SessionDetailPage — header affordances", () => {
 
       renderSessionDetailPageAt("/timeline/session-codex", { session });
 
-      expect(screen.getByTestId("session-header-state")).toHaveTextContent("Background · 2 commands");
+      expect(screen.queryByTestId("session-header-state")).not.toBeInTheDocument();
       expect(screen.getByTestId("session-git-context")).toHaveTextContent("git:(main)");
       expect(screen.getByTestId("session-git-context").textContent).not.toContain("g55");
       expect(screen.getByTestId("session-identity").textContent?.match(/fable 5\.2/g)).toHaveLength(1);

@@ -5377,6 +5377,73 @@ describe("SessionChat composer status", () => {
     expect(screen.queryByTestId("session-chat-composer-turn-clock")).toBeNull();
   });
 
+  it("keeps the NOW line when the composer is unavailable, since the header no longer says what runs", () => {
+    const now = Date.now();
+    renderSessionChat({
+      session: makeSession({
+        session_state: makeSessionStateFacts({
+          access: "live_control",
+          activity: "executing",
+          tool: "Bash",
+          observedAt: new Date(now - 5_000).toISOString(),
+          activityValidUntil: new Date(now + 60_000).toISOString(),
+        }),
+      }),
+      composerDisabledReason: "This session is observed from its terminal.",
+      composerDisabledTitle: "Observing",
+    }, { queryClient: lockedClient() });
+
+    expect(screen.getByTestId("session-status-now")).toBeInTheDocument();
+  });
+
+  it("says an offline host retracts a work claim on the NOW line", () => {
+    const now = Date.now();
+    const facts = makeSessionStateFacts({
+      access: "live_control",
+      activity: "thinking",
+      observedAt: new Date(now - 5_000).toISOString(),
+      activityValidUntil: new Date(now + 60_000).toISOString(),
+    });
+    facts.host.state = "offline";
+    renderSessionChat({ session: makeSession({ session_state: facts }) }, { queryClient: lockedClient() });
+
+    expect(screen.getByTestId("session-status-now")).toHaveTextContent("Activity uncertain");
+  });
+
+  it("says a wait on background work once: the headline counts it, the trigger adds Show", () => {
+    const now = Date.now();
+    const observedAt = new Date(now - 5_000).toISOString();
+    const validUntil = new Date(now + 60_000).toISOString();
+    const facts = makeSessionStateFacts({
+      access: "live_control",
+      activity: "thinking",
+      observedAt,
+      activityValidUntil: validUntil,
+    });
+    facts.presentation.primary = {
+      key: "delegated_work", tone: "active", label: "Waiting on 2 commands · 1 task", observed_at: observedAt,
+    };
+    facts.delegation = {
+      state: "pending", count: 3, kinds: { shell: 2, task: 1 }, blocks_parent: true,
+      summary: "2 commands, 1 task running",
+      observed_at: observedAt, valid_until: validUntil,
+      items: [
+        { id: "sh-1", kind: "shell", status: "running", description: "Fetch the bridge runs", started_at: new Date(now - 905_000).toISOString() },
+        { id: "sh-2", kind: "shell", status: "running", description: "Replay the sweep", started_at: new Date(now - 300_000).toISOString() },
+        { id: "task-1", kind: "task", status: "running", description: "Survey the papers", started_at: new Date(now - 200_000).toISOString() },
+      ],
+    };
+    renderSessionChat({
+      session: makeSession({ session_state: facts }),
+    }, { queryClient: lockedClient() });
+
+    const nowLine = screen.getByTestId("session-status-now");
+    expect(composerHead()).toHaveTextContent("Waiting on 2 commands · 1 task");
+    expect(screen.getByTestId("session-status-now-longest")).toHaveTextContent("longest 15m 5s");
+    expect(nowLine).not.toHaveTextContent("2 commands, 1 task running");
+    expect(within(nowLine).getByTestId("session-background-work-toggle")).toHaveTextContent(/^Show$/);
+  });
+
   it("does not revive a failed run from a late stream frame", () => {
     const now = Date.now();
     const state = makeSessionStateFacts({ access: "live_control", mode: "console", observedAt: new Date(now - 5000).toISOString() });

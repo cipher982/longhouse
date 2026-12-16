@@ -42,7 +42,6 @@ import { deriveTurnOutline, mergeTurnOutline, TurnOutline, turnRowId, type TurnO
 import { useSessionTurnIndex } from "./useSessionTurnIndex";
 import { useTurnSeek } from "./useTurnSeek";
 import { useActiveTurn } from "./useActiveTurn";
-import { SessionStateBadge } from "./SessionStateBadge";
 import { SessionOpening } from "./SessionOpening";
 import {
   buildSessionMetaItems,
@@ -605,17 +604,9 @@ function SessionDetailWorkspaceRoute({
     null;
   const usageLabel = displaySession.usage_latest?.label ?? null;
   const runtime = resolveSessionRuntimeState(displaySession);
+  // The header carries no status sentence: the status line above the composer
+  // says what the session is doing, once. This read only drives the readouts.
   const headerState = getSessionHeaderState(displaySession, nowMs, turnStartMs);
-  const hasPlumbingWarning =
-    displaySession.session_state.host.state !== "online" ||
-    displaySession.session_state.transcript.convergence === "lagging";
-  // Passive work belongs in the header even when the roster is visible.
-  // The user can scroll away from the turn that launched it.
-  const showHeaderState =
-    controlOnly ||
-    Boolean(composerDisabledReason) ||
-    headerState.tone !== "live" ||
-    hasPlumbingWarning;
   const totalMessages = Math.max(
     (displaySession.user_messages ?? 0) + (displaySession.assistant_messages ?? 0),
     transcriptCounts.messages,
@@ -1453,16 +1444,6 @@ function SessionDetailWorkspaceRoute({
           onVisibleSelectionChange={handleVisibleSelectionChange}
           headerLeft={headerLeft}
           headerTarget={headerSlot}
-          headerState={
-            showHeaderState ? (
-              <SessionStateBadge
-                tone={headerState.tone}
-                text={headerState.text}
-                ended={displaySession.session_state.disposition.state === "closed"}
-                testId="session-header-state"
-              />
-            ) : null
-          }
           headerRight={headerRight}
           outline={pinnedTurnOutline}
           turnOverlay={floatingTurnTicks}

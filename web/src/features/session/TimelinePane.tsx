@@ -54,9 +54,6 @@ interface TimelinePaneProps {
   onVisibleSelectionChange?: (visibleKey: string | null) => void;
   /** Navigation / context content rendered at the start of the header bar. */
   headerLeft?: ReactNode;
-  /** Live/idle state readout (dot + sentence), rendered before the filter
-   *  and overflow icons at the far right of the header bar. */
-  headerState?: ReactNode;
   /** Actions rendered at the far right of the header bar. */
   headerRight?: ReactNode;
   /** The app bar's page slot. When set, the header bar renders there (one
@@ -109,7 +106,6 @@ export const TimelinePane = memo(function TimelinePane({
   onSelectKey,
   onVisibleSelectionChange,
   headerLeft,
-  headerState,
   headerRight,
   headerTarget = null,
   rail = null,
@@ -335,7 +331,6 @@ export const TimelinePane = memo(function TimelinePane({
     <TimelineHeaderBar
       headerTarget={headerTarget}
       headerLeft={headerLeft}
-      headerState={headerState}
       headerRight={headerRight}
       loadedEntries={loadedEntries}
       totalEntries={totalEntries}

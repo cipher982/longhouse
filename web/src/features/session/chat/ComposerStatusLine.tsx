@@ -23,7 +23,7 @@ import {
   getSessionHeaderState,
 } from "../sessionHeaderState";
 import type { SessionActivityFeed } from "../sessionActivityFeed";
-import { BackgroundWorkLine } from "../BackgroundTaskRoster";
+import { BackgroundWorkLine, longestRunningWork } from "../BackgroundTaskRoster";
 import { LiveLine, type LiveActivity } from "./LiveLine";
 import type { SessionChatTarget } from "./SessionChat";
 
@@ -261,6 +261,8 @@ export function ComposerStatusLine({
   // composer's border, because nothing in it edits the next message. One line
   // per source, each only when it has something to say: NEEDS YOU, then NOW
   // (the main agent itself), with background work folded into its right side.
+  // It is the page's one status sentence: the header carries none, so NOW
+  // also speaks when the composer itself is unavailable (an observed session).
   // Durable intent (goal, plan) lives in the header, not here.
   // A headline that is only the last background report is the background
   // trigger's to say, with its age; saying it here too repeats it.
@@ -268,10 +270,15 @@ export function ComposerStatusLine({
     composerState.tone === "unknown" && headlineIsLastObservedBackground(session.session_state);
   const waitingOnWork = isDelegatedWork && session.session_state?.delegation?.blocks_parent;
   const showNowLine =
-    !showComposerUnavailableState &&
-    ((composerState.tone === "live" && (!isDelegatedWork || waitingOnWork)) ||
-      streamAhead ||
-      (composerState.tone === "unknown" && !unknownIsBackgroundReport));
+    (composerState.tone === "live" && (!isDelegatedWork || waitingOnWork)) ||
+    (!showComposerUnavailableState && streamAhead) ||
+    (composerState.tone === "unknown" && !unknownIsBackgroundReport);
+  // Waiting on background work, the headline already counts it ("Waiting on 2
+  // commands · 1 task"); the line adds how long the oldest piece has run, and
+  // the background trigger keeps only Show and what the headline lacks.
+  const waitingLongest =
+    waitingOnWork && !isMobileComposer ? longestRunningWork(session.session_state?.delegation, activityNowMs) : null;
+  const backgroundInNowLine = Boolean(waitingOnWork) || !isMobileComposer;
   const showAttentionLine = !showComposerUnavailableState && composerState.tone === "attention";
   // At rest the line names the resting state ("Idle since 9:21", "Run
   // failed") unless the machine chip already speaks for the session; delegated
@@ -310,7 +317,18 @@ export function ComposerStatusLine({
             {waitingOnWork ? (
               <>
                 <StatusBulb state="waiting" />
-                <span className="session-chat-composer__head-label">{composerLeadLabel}</span>
+                <span className="session-chat-composer__head-label" title={composerLeadLabel ?? undefined}>
+                  {composerLeadLabel}
+                </span>
+                {waitingLongest ? (
+                  <span
+                    className="session-chat-composer__longest"
+                    title="How long the oldest background piece has run"
+                    data-testid="session-status-now-longest"
+                  >
+                    longest {waitingLongest}
+                  </span>
+                ) : null}
               </>
             ) : composerState.tone === "unknown" ? (
               <>
@@ -348,9 +366,10 @@ export function ComposerStatusLine({
               </>
             )}
           </div>
-          {!isMobileComposer ? (
+          {backgroundInNowLine ? (
             <BackgroundWorkLine
               inline
+              countsInHeadline={Boolean(waitingOnWork)}
               provider={session.provider}
               delegation={session.session_state?.delegation}
               pendingBackgroundAgentCount={session.pending_background_agent_count}
@@ -390,7 +409,7 @@ export function ComposerStatusLine({
           </div>
         </div>
       ) : null}
-      {!showNowLine || isMobileComposer ? (
+      {!showNowLine || !backgroundInNowLine ? (
         <BackgroundWorkLine
           provider={session.provider}
           delegation={session.session_state?.delegation}

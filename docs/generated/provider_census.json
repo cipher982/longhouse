@@ -1742,6 +1742,7 @@
     {
       "path": "scripts/ui/ui-capture.ts",
       "providers": [
+        "antigravity",
         "claude",
         "codex",
         "omp",

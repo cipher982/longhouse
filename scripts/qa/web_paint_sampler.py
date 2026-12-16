@@ -29,7 +29,7 @@ SNAP = r"""(() => {
     // The state strip: header pill and composer ledger on desktop; at phone width the header only shows a dot, so the composer's own text counts.
     live: txt(document.querySelector('[data-testid="session-live-box"]')),
     workSaid: txt(document.querySelector('[data-testid="session-work-said"]')),
-    ribbon: [...["session-header-state", "session-control-strip", "live-work-ribbon", "session-activity-strip"]
+    ribbon: [...["session-control-strip", "live-work-ribbon", "session-activity-strip"]
       .map((id) => txt(document.querySelector(`[data-testid="${id}"]`))), txt(document.querySelector('[class*="composer"]')).slice(0, 160)].filter(Boolean).join(" || "),
     body: document.body.innerText,
   });

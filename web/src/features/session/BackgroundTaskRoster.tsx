@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from "react";
+import { Fragment, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useInRouterContext } from "react-router";
 import type { SessionStateFacts } from "@/shared/api/agents";
 import { useDismiss } from "@/shared/hooks/useDismiss";
@@ -354,6 +354,25 @@ function BackgroundWorkRows({
 }
 
 /**
+ * How long the oldest running piece of background work has run ("15m 5s"),
+ * or null under a minute or when the evidence is stale. A wait that has gone
+ * on for hours is the signal a person acts on (a hung command reads the same
+ * as a slow one otherwise), so the closed line says it without opening the list.
+ */
+export function longestRunningWork(
+  delegation: SessionStateFacts["delegation"] | null | undefined,
+  nowMs: number,
+): string | null {
+  if (!delegationEvidenceIsLive(delegation, nowMs)) return null;
+  const longestMs = (delegation?.items ?? []).filter(isVisible).reduce<number | null>((longest, task) => {
+    if (taskStatusTone(task) !== "running") return longest;
+    const elapsed = formatTaskElapsedMs(task, nowMs, delegation);
+    return elapsed !== null && (longest === null || elapsed > longest) ? elapsed : longest;
+  }, null);
+  return longestMs !== null && longestMs >= 60_000 ? formatTurnDuration(longestMs) : null;
+}
+
+/**
  * The BACKGROUND line of the status strip above the composer. Closed it is one
  * line of counts; Show opens a list over the bottom of the transcript (it never
  * pushes the transcript). Live state only: what finished is recorded in the
@@ -367,6 +386,7 @@ export function BackgroundWorkLine({
   onStopAll,
   stopping = false,
   inline = false,
+  countsInHeadline = false,
 }: {
   delegation: SessionStateFacts["delegation"] | null | undefined;
   provider?: string | null;
@@ -377,6 +397,10 @@ export function BackgroundWorkLine({
   stopping?: boolean;
   /** Ride the right side of the NOW line instead of owning its own row. */
   inline?: boolean;
+  /** The NOW line already says what is running and for how long ("Waiting on
+   * 2 commands · 1 task · longest 15m"): the inline trigger keeps only what it
+   * adds (failures, finished pieces, a stale report) and Show. */
+  countsInHeadline?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [confirmingStop, setConfirmingStop] = useState(false);
@@ -407,19 +431,33 @@ export function BackgroundWorkLine({
   const done = finished.filter((item) => taskStatusTone(item) === "done").length;
   const failedItems = [...active, ...finished].filter((item) => taskStatusTone(item) === "failed");
   const lastSeen = formatClock(delegation?.observed_at);
-  // How long the oldest running piece has run. A wait that has gone on for
-  // hours is the signal a person acts on (a hung command reads the same as a
-  // slow one otherwise), so the closed line says it without opening the list.
-  const longestMs = live
-    ? active.reduce<number | null>((longest, task) => {
-        if (taskStatusTone(task) !== "running") return longest;
-        const elapsed = formatTaskElapsedMs(task, nowMs, delegation);
-        return elapsed !== null && (longest === null || elapsed > longest) ? elapsed : longest;
-      }, null)
-    : null;
-  const longest = longestMs !== null && longestMs >= 60_000 ? formatTurnDuration(longestMs) : null;
+  const longest = longestRunningWork(delegation, nowMs);
   // A count-only registry has no list to show, but its work can still be stopped.
   const canOpen = active.length > 0 || finished.length > 0 || Boolean(onStopAll);
+
+  // The inline trigger's pieces, " · "-joined. With the counts in the NOW
+  // line's headline it keeps only what that headline does not say.
+  const inlineParts: ReactNode[] = [];
+  if (failedItems.length > 0) {
+    inlineParts.push(
+      <span className="status-strip-line__failed">
+        <TaskIcon tone="failed" />
+        {failedItems.length} failed: {failedItems[0].description?.trim() || failedItems[0].id}
+      </span>,
+    );
+  }
+  if (!countsInHeadline) {
+    inlineParts.push(<span className="status-strip-line__main">{running}</span>);
+    if (longest) {
+      inlineParts.push(
+        <span className="status-strip-line__muted" data-testid="session-background-work-longest">
+          longest {longest}
+        </span>,
+      );
+    }
+  }
+  if (done > 0) inlineParts.push(<span className="status-strip-line__muted">{done} done</span>);
+  if (!live && lastSeen) inlineParts.push(<span className="status-strip-line__muted">no update since {lastSeen}</span>);
 
   const toggle = () => {
     if (!canOpen) return;
@@ -504,30 +542,14 @@ export function BackgroundWorkLine({
           onClick={toggle}
         >
           <span className="status-strip-bg__summary" data-testid="session-background-work-summary">
-            {failedItems.length > 0 ? (
-              <>
-                <span className="status-strip-line__failed">
-                  <TaskIcon tone="failed" />
-                  {failedItems.length} failed: {failedItems[0].description?.trim() || failedItems[0].id}
-                </span>
-                <span className="status-strip-line__sep"> · </span>
-              </>
-            ) : null}
-            <span className="status-strip-line__main">{running}</span>
-            {longest ? (
-              <span className="status-strip-line__muted" data-testid="session-background-work-longest">
-                {" "}
-                · longest {longest}
-              </span>
-            ) : null}
-            {done > 0 ? <span className="status-strip-line__muted"> · {done} done</span> : null}
-            {!live && lastSeen ? <span className="status-strip-line__muted"> · no update since {lastSeen}</span> : null}
+            {inlineParts.map((part, index) => (
+              <Fragment key={index}>
+                {index > 0 ? <span className="status-strip-line__sep"> · </span> : null}
+                {part}
+              </Fragment>
+            ))}
           </span>
-          {canOpen ? (
-            <span className="status-strip-bg__chev" aria-hidden="true">
-              {open ? "▴" : "▾"}
-            </span>
-          ) : null}
+          {canOpen ? <span className="status-strip-bg__action">{open ? "Hide" : "Show"}</span> : null}
         </button>
       ) : (
         <button

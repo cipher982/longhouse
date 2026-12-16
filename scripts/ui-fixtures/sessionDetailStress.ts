@@ -3690,3 +3690,111 @@ export function buildSessionClaudeFidelityFixture(): SessionDetailFixture {
   fixture.subagents = subagents;
   return fixture;
 }
+
+/**
+ * A Console turn waiting on its own background work: Antigravity on cube-ws
+ * started two commands and a task and waits on all three (`blocks_parent`).
+ * The NOW line says the wait once, with how long the oldest piece has run;
+ * the background trigger beside it adds only Show. Invented content.
+ */
+export function buildSessionWaitingOnWorkFixture(): SessionDetailFixture {
+  const fixture = buildSessionConsoleRunningFixture();
+  const sessionId = fixture.session.id;
+  const at = (time: string) => `2026-04-15T${time}Z`;
+  fixture.session.provider = "antigravity";
+  fixture.session.project = "driving";
+  fixture.session.device_id = "cube-ws";
+  fixture.session.home_label = "cube-ws";
+  fixture.session.cwd = "/home/example/git/driving";
+  fixture.session.worktree = null;
+  fixture.session.git_branch = null;
+  fixture.session.git_repo = null;
+  fixture.session.recap = null;
+  fixture.session.selected_model = "gemini-4-neon";
+  fixture.session.selected_effort = "xhigh";
+  fixture.session.permission_mode = "bypassPermissions";
+  fixture.session.summary_title = "Unified world model for tablet and driving";
+  fixture.session.timeline_title = "Unified world model for tablet and driving";
+  fixture.session.provider_title = "Unified world model for tablet and driving";
+  fixture.session.control = { ...(fixture.session.control as JsonObject), device_id: "cube-ws" };
+  fixture.session.capabilities = { ...(fixture.session.capabilities as JsonObject), target_machine_name: "cube-ws" };
+  fixture.session.usage_latest = {
+    model: "gemini-4-neon",
+    effort: "xhigh",
+    context_tokens: 323_000,
+    at: at("16:11:00"),
+    label: "gemini-4-neon · xhigh · 323k ctx",
+  } as JsonObject;
+  const state = fixture.session.session_state as JsonObject;
+  fixture.session.session_state = {
+    ...state,
+    mode: "console",
+    activity: {
+      state: "executing",
+      raw_kind: "running",
+      tool: "command_status",
+      source: "antigravity_hook",
+      observed_at: at("16:11:50"),
+      valid_until: at("16:40:00"),
+    },
+    turn: { started_at: at("15:56:00"), active_call_count: 0, lead_call: null },
+    delegation: {
+      state: "pending",
+      count: 3,
+      kinds: { shell: 2, task: 1 },
+      blocks_parent: true,
+      summary: "2 commands, 1 task running",
+      source: "transcript",
+      observed_at: at("16:11:50"),
+      valid_until: at("16:40:00"),
+      items: [
+        { id: "task-10830", kind: "shell", status: "running", description: "Fetch completed bridge runs from cube", started_at: at("15:56:55") },
+        { id: "task-10846", kind: "shell", status: "running", description: "Replay the tablet sweep at three temperatures", started_at: at("15:58:10") },
+        { id: "task-10851", kind: "task", status: "running", description: "Survey 2026 world-model papers", started_at: at("15:59:30") },
+      ],
+      recent_items: [],
+    },
+    presentation: {
+      ...(state.presentation as JsonObject),
+      primary: { key: "delegated_work", label: "Waiting on 2 commands · 1 task", tone: "running", observed_at: at("16:11:50") },
+      signal: { state: "working", valid_until: at("16:40:00") },
+    },
+  };
+  const events: AgentEvent[] = [
+    makeEvent(9701, "user", at("15:56:00"), {
+      content_text:
+        "Parallelize across a few temperatures and keep seeing what you can do with our design, specifically for the generic vision policy.\n\n" +
+        "In parallel, start a survey of other people's papers on this topic: do the results all happen to work on one model family, or do they break on one particular thing like vision or self-driving?",
+    }),
+    makeEvent(9702, "system", at("15:56:20"), {
+      interaction_kind: "provider_reasoning",
+      content_text:
+        "Thinking:\nStart the bridge fetch and the temperature sweep as background commands, hand the paper survey to a task, then wait on all three before answering.",
+    }),
+    makeEvent(9703, "assistant", at("15:56:55"), {
+      tool_name: "run_command",
+      tool_input_json: { CommandLine: "ssh cube ./bridge/fetch_runs.sh --completed" },
+      tool_call_id: "wait-fetch",
+      tool_intent: "Fetch completed bridge runs from cube",
+    }),
+    makeEvent(9704, "tool", at("15:56:56"), {
+      tool_name: "run_command",
+      tool_output_text: "Tool is running as a background task with task id: task-10830",
+      tool_call_id: "wait-fetch",
+    }),
+    makeEvent(9705, "assistant", at("15:57:30"), {
+      tool_name: "command_status",
+      tool_input_json: { CommandId: "task-10830" },
+      tool_call_id: "wait-check-1",
+      tool_intent: "Check task-10830",
+    }),
+    makeEvent(9706, "tool", at("15:57:31"), { tool_name: "command_status", tool_output_text: "running", tool_call_id: "wait-check-1" }),
+  ];
+  const items = events.map((event) => projectionEvent(event, sessionId));
+  fixture.projection = { ...fixture.projection, items, total: items.length };
+  fixture.session.last_activity_at = at("16:11:50");
+  fixture.session.timeline_anchor_at = at("16:11:50");
+  fixture.thread = { ...fixture.thread, sessions: [fixture.session] };
+  fixture.workspace = { ...fixture.workspace, session: fixture.session, projection: fixture.projection, thread: fixture.thread };
+  return fixture;
+}

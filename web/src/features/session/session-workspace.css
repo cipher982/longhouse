@@ -495,20 +495,6 @@
   flex-shrink: 0;
 }
 
-/* --- Header state: the shared StatusLamp (instruments.css), right of the
-   title. This wrapper only places it; the lamp owns every state treatment. --- */
-.session-state-line {
-  display: inline-flex;
-  align-items: center;
-  min-width: 0;
-  flex-shrink: 0;
-}
-
-.session-state-line .status-lamp {
-  height: 26px;
-  font-size: 13.5px;
-}
-
 .session-overflow-menu {
   position: relative;
   flex-shrink: 0;
@@ -3642,26 +3628,6 @@ button.timeline-pane__status-chip:hover {
   .timeline-pane__header-right {
     flex: 0 0 auto;
     max-width: 46vw;
-  }
-
-  /* A long "Using <tool> for <duration>" sentence must not starve the
-     title of its space — cap and ellipsize it on narrow viewports. */
-  .session-state-line {
-    flex-shrink: 0;
-    min-width: 0;
-  }
-
-  /* At phone width the bulb alone carries the state (the waiting fill
-     stays, so it still reads without hue); the sentence lives in the title
-     attribute and in the composer's own head row. */
-  .session-state-line .status-lamp__label {
-    display: none;
-  }
-
-  .session-state-line .status-lamp {
-    width: 26px;
-    padding: 0;
-    justify-content: center;
   }
 
   .session-workspace-header__left {

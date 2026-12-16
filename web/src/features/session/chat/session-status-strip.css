@@ -172,10 +172,16 @@ button.status-strip-line:hover .status-strip-line__action {
   color: var(--color-text-muted);
 }
 
-.status-strip-bg__chev {
+/* Show and Hide in words: a 9px chevron read as a stray dot. */
+.status-strip-bg__action {
   flex: none;
-  color: var(--color-text-muted);
-  font-size: 9px;
+  padding-left: 6px;
+  color: var(--color-text-secondary);
+}
+
+.status-strip-bg__trigger:hover .status-strip-bg__action,
+.status-strip-bg__trigger:focus-visible .status-strip-bg__action {
+  color: var(--color-text-primary);
 }
 
 .status-strip-bg--inline .status-strip-panel {

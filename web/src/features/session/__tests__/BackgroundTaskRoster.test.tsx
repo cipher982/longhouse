@@ -226,14 +226,33 @@ describe("BackgroundWorkLine", () => {
     const toggle = screen.getByTestId("session-background-work-toggle");
     expect(toggle).toHaveTextContent("1 command running");
     expect(toggle).not.toHaveTextContent("Background");
-    expect(toggle.querySelector(".status-strip-bg__chev")).not.toBeNull();
+    expect(toggle).toHaveTextContent(/Show$/);
     expect(toggle).toHaveAttribute("aria-expanded", "false");
 
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveTextContent(/Hide$/);
     const rows = screen.getAllByTestId("session-background-work-item");
     expect(rows).toHaveLength(1);
     expect(rows[0]).toHaveTextContent("Run cargo test");
+  });
+
+  it("keeps only what the NOW headline does not say when the headline already counts the work", () => {
+    const failed = { ...shell, id: "sh-failed", status: "failed", description: "Replay the sweep" };
+    renderLine({
+      delegation: delegation([shell, failed], {
+        summary: "1 command running",
+        observed_at: "2026-04-15T16:11:30Z",
+        valid_until: "2026-04-15T16:13:30Z",
+      }),
+      inline: true,
+      countsInHeadline: true,
+    });
+    const toggle = screen.getByTestId("session-background-work-toggle");
+    expect(toggle).not.toHaveTextContent("1 command running");
+    expect(screen.queryByTestId("session-background-work-longest")).toBeNull();
+    expect(toggle).toHaveTextContent("1 failed: Replay the sweep");
+    expect(toggle).toHaveTextContent(/Show$/);
   });
 
   it("asks once before stopping background work, and offers it only when given a way to stop", () => {
