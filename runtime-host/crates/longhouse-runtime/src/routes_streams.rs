@@ -1948,15 +1948,30 @@ fn build_timeline_sessions_sse_stream(
             last_commit_seq = snap.commit_seq;
             let ev_id = format!("{stream_epoch}:{last_commit_seq}");
             if query.snapshot {
-                let sessions: Vec<_> = snap.cards.iter().map(|(_, _, card)| card).collect();
-                let frame = json!({
-                    "sessions": sessions, "total": snap.total, "has_real_sessions": snap.has_real_sessions,
-                    "commit_seq": snap.commit_seq, "stream_epoch": stream_epoch, "server_now_ms": now_ms()
-                });
+                // Encode the borrowed cards directly. json! would construct a
+                // second owned copy of every nested session before encoding.
+                #[derive(serde::Serialize)]
+                struct Frame<'a> {
+                    sessions: Vec<&'a Value>,
+                    total: i64,
+                    has_real_sessions: bool,
+                    commit_seq: i64,
+                    stream_epoch: &'a str,
+                    server_now_ms: i64,
+                }
+                let frame = Frame {
+                    sessions: snap.cards.iter().map(|(_, _, card)| card).collect(),
+                    total: snap.total,
+                    has_real_sessions: snap.has_real_sessions,
+                    commit_seq: snap.commit_seq,
+                    stream_epoch: &stream_epoch,
+                    server_now_ms: now_ms(),
+                };
                 let ev = Event::default()
                     .event("timeline_snapshot")
                     .id(ev_id.clone())
-                    .data(frame.to_string());
+                    .json_data(frame)
+                    .expect("timeline frame contains only JSON values");
                 if tx.send(Ok(ev)).await.is_err() {
                     return;
                 }

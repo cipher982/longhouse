@@ -76,21 +76,20 @@ pub(crate) fn build_timeline_card_from_catalog_row(
     connected_by_id: &HashMap<String, ConnectedMachine>,
     search_match: Option<&SearchMatchMeta>,
 ) -> Option<Value> {
-    let mut facts = row
-        .get("facts")
-        .or_else(|| row.get("legacy_facts"))
-        .cloned()?;
+    // Inject into one owned projection, then move its facts into the
+    // response. Re-serializing a whole facts tree per card is expensive.
+    let mut projection = row.clone();
+    if projection.get("facts").is_none() {
+        let legacy = projection.get_mut("legacy_facts")?.take();
+        projection["facts"] = legacy;
+    }
+    let facts = projection.get_mut("facts")?;
     if !facts.is_object() {
         return None;
     }
-    inject_console_control_facts(&mut facts, connected_by_id);
-
-    let proj_row = json!({
-        "facts": &facts,
-        "heads_truncated": row.get("heads_truncated").cloned().unwrap_or(json!(false)),
-        "heads": row.get("heads").cloned().unwrap_or(json!([])),
-    });
-    let proj = project_catalog_session_facts(&proj_row, commit_seq, observed_at);
+    inject_console_control_facts(facts, connected_by_id);
+    let proj = project_catalog_session_facts(&projection, commit_seq, observed_at);
+    let facts = projection["facts"].take();
     let sid = facts
         .pointer("/catalog/session_id")
         .and_then(Value::as_str)
@@ -109,19 +108,19 @@ pub(crate) fn build_timeline_card_from_catalog_row(
     let provider_facts = facts
         .get("provider_facts")
         .and_then(Value::as_array)
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default();
     let runtime_meta = facts.get("runtime_meta").unwrap_or(&Value::Null);
     let hud = project_session_hud_json(
-        &provider_facts,
+        provider_facts,
         runtime_meta,
         provider,
         &proj.session_state.delegation,
     );
-    let turn_ends = project_turn_ends_by_event(&provider_facts, &[], true);
-    let last_turn = project_last_turn(&provider_facts, &turn_ends);
-    let recap = project_recap(&provider_facts);
-    let goal = project_goal(&provider_facts);
+    let turn_ends = project_turn_ends_by_event(provider_facts, &[], true);
+    let last_turn = project_last_turn(provider_facts, &turn_ends);
+    let recap = project_recap(provider_facts);
+    let goal = project_goal(provider_facts);
 
     let resolved = ResolvedSession {
         effective_session_id: sid.clone(),
@@ -151,14 +150,15 @@ pub(crate) fn build_timeline_card_from_catalog_row(
         .cloned()
         .unwrap_or(Value::Null);
 
-    Some(json!({
+    let mut card = json!({
         "thread_id": thread_id,
         "timeline_anchor_at": resolved.timeline_anchor_at,
-        "head": head,
         "continuation_count": continuation_count,
         "started_origin_label": origin_label,
         "head_origin_label": origin_label,
-    }))
+    });
+    card["head"] = head;
+    Some(card)
 }
 
 fn card_timestamp_key(card: &Value, field: &str) -> String {
