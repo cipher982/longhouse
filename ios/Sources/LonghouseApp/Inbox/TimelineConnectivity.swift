@@ -3,7 +3,7 @@ import Foundation
 enum SnapshotReachability: Equatable {
     case unknown
     case reachable
-    case degraded
+    case retrying
     case offline
     case authRequired
 }
@@ -17,7 +17,8 @@ enum TimelineFreshness: Equatable {
 
 enum TimelineConnectivityBanner: Equatable, Hashable {
     case none
-    case degraded
+    case refreshing
+    case retrying
     case offline
     case authRequired
     case updating
@@ -170,7 +171,7 @@ enum TimelineConnectivityEvent: Equatable {
 struct TimelineConnectivityState: Equatable {
     static let freshAfterSeconds: TimeInterval = 90
     static let staleAfterSeconds: TimeInterval = 180
-    static let offlineAfterSnapshotFailures = 2
+    static let showRetryAfterFailures = 2
 
     var reachability: SnapshotReachability = .unknown
     var consecutiveSnapshotFailures = 0
@@ -222,15 +223,15 @@ struct TimelineConnectivityState: Equatable {
             return .authRequired
         case .unknown, .reachable:
             return .none
-        case .degraded:
+        case .retrying:
             // A single failed snapshot is a retry, not a fault. Stay silent
             // until the data is genuinely stale and failures have repeated.
             guard freshness(at: now) == .stale,
-                  consecutiveSnapshotFailures >= Self.offlineAfterSnapshotFailures
+                  consecutiveSnapshotFailures >= Self.showRetryAfterFailures
             else { return .none }
-            return .degraded
+            return .retrying
         case .offline:
-            // Offline is hard evidence (OS path or sustained failure). Once
+            // Offline is hard evidence from the OS. Once
             // the data stops being fresh, explain the frozen timeline.
             return freshness(at: now) == .fresh ? .none : .offline
         }
@@ -251,14 +252,9 @@ struct TimelineConnectivityState: Equatable {
             lastUpdatedAt = now
         case .snapshotFailed:
             consecutiveSnapshotFailures += 1
-            if hasLoadedData {
-                reachability = .degraded
-            } else if hasFreshnessEvidence && consecutiveSnapshotFailures < Self.offlineAfterSnapshotFailures {
-                reachability = .degraded
-            } else if consecutiveSnapshotFailures >= Self.offlineAfterSnapshotFailures {
-                reachability = .offline
-            } else {
-                reachability = .degraded
+            // A failed request alone says nothing about the phone's network.
+            if reachability != .offline && reachability != .authRequired {
+                reachability = .retrying
             }
         case .authFailed:
             reachability = .authRequired
@@ -320,7 +316,7 @@ struct TimelineConnectivityState: Equatable {
             }
         case .satisfied:
             if reachability == .offline {
-                reachability = hasLoadedData ? .degraded : .unknown
+                reachability = hasLoadedData ? .retrying : .unknown
             }
         case .unknown:
             break

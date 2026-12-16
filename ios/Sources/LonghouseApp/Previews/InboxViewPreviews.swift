@@ -541,7 +541,7 @@ private func firstRunImportedSessions() -> [SessionSummary] {
     )
     let cases: [(String, TimelineConnectivityBanner)] = [
         ("hidden", .none),
-        ("degraded", .degraded),
+        ("retrying", .retrying),
         ("offline", .offline),
         ("sign in required", .authRequired),
         ("updating", .updating),

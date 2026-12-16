@@ -54,13 +54,13 @@ struct TimelineConnectivityTests {
     @Test
     func streamErrorsCannotOverrideSuccessfulSnapshot() {
         var state = TimelineConnectivityState(
-            reachability: .degraded,
+            reachability: .retrying,
             consecutiveSnapshotFailures: 2,
             lastUpdatedAt: now.addingTimeInterval(-300),
             hasLoadedData: true
         )
 
-        #expect(state.banner(at: now) == .degraded)
+        #expect(state.banner(at: now) == .retrying)
 
         state.apply(.streamDisconnected(.networkError), now: now.addingTimeInterval(1))
         state.apply(.snapshotSucceeded(hasLoadedData: true), now: now.addingTimeInterval(2))
@@ -70,7 +70,7 @@ struct TimelineConnectivityTests {
     }
 
     @Test
-    func repeatedSnapshotFailureWithStaleDataShowsDegraded() {
+    func repeatedSnapshotFailureWithStaleDataShowsRetrying() {
         var state = TimelineConnectivityState(
             reachability: .reachable,
             consecutiveSnapshotFailures: 0,
@@ -81,9 +81,9 @@ struct TimelineConnectivityTests {
         state.apply(.snapshotFailed, now: now)
         state.apply(.snapshotFailed, now: now.addingTimeInterval(1))
 
-        #expect(state.reachability == .degraded)
+        #expect(state.reachability == .retrying)
         #expect(state.consecutiveSnapshotFailures == 2)
-        #expect(state.banner(at: now.addingTimeInterval(1)) == .degraded)
+        #expect(state.banner(at: now.addingTimeInterval(1)) == .retrying)
     }
 
     @Test
@@ -166,16 +166,16 @@ struct TimelineConnectivityTests {
     }
 
     @Test
-    func noDataOfflineThresholdIsTwoSnapshotFailures() {
+    func noDataFailuresDoNotProveOffline() {
         var state = TimelineConnectivityState()
 
         state.apply(.snapshotFailed, now: now)
-        #expect(state.reachability == .degraded)
+        #expect(state.reachability == .retrying)
         #expect(state.banner(at: now) == .none)
 
         state.apply(.snapshotFailed, now: now.addingTimeInterval(1))
-        #expect(state.reachability == .offline)
-        #expect(state.banner(at: now.addingTimeInterval(1)) == .offline)
+        #expect(state.reachability == .retrying)
+        #expect(state.banner(at: now.addingTimeInterval(1)) == .none)
     }
 
     @Test
@@ -248,7 +248,7 @@ struct TimelineConnectivityTests {
         // "Updating" strip to leak, and transport churn cannot escalate it.
         state.apply(.cacheLoaded(hasLoadedData: true, savedAt: savedAt), now: now)
         state.apply(.snapshotFailed, now: now.addingTimeInterval(1))
-        #expect(state.reachability == .degraded)
+        #expect(state.reachability == .retrying)
         #expect(state.banner(at: now.addingTimeInterval(1)) == .none)
 
         state.apply(.streamSignal(.heartbeat), now: now.addingTimeInterval(2))
@@ -257,22 +257,22 @@ struct TimelineConnectivityTests {
     }
 
     @Test
-    func staleCacheNeedsRepeatedSnapshotFailuresBeforeDegradedBanner() {
+    func staleCacheNeedsRepeatedSnapshotFailuresBeforeRetryingBanner() {
         var state = TimelineConnectivityState()
         let savedAt = now.addingTimeInterval(-300)
 
         state.apply(.cacheLoaded(hasLoadedData: true, savedAt: savedAt), now: now)
         state.apply(.snapshotFailed, now: now.addingTimeInterval(1))
 
-        #expect(state.reachability == .degraded)
+        #expect(state.reachability == .retrying)
         #expect(state.consecutiveSnapshotFailures == 1)
         #expect(state.banner(at: now.addingTimeInterval(1)) == .none)
 
         state.apply(.snapshotFailed, now: now.addingTimeInterval(2))
 
-        #expect(state.reachability == .degraded)
+        #expect(state.reachability == .retrying)
         #expect(state.consecutiveSnapshotFailures == 2)
-        #expect(state.banner(at: now.addingTimeInterval(2)) == .degraded)
+        #expect(state.banner(at: now.addingTimeInterval(2)) == .retrying)
     }
 
     @Test
@@ -350,7 +350,7 @@ struct TimelineConnectivityTests {
         // the 90-180s window between "fresh" and "stale" is silence, not a
         // yellow bar. Silence lasts until failures repeat on stale data.
         var state = TimelineConnectivityState(
-            reachability: .degraded,
+            reachability: .retrying,
             consecutiveSnapshotFailures: 1,
             lastUpdatedAt: now.addingTimeInterval(-120),
             hasLoadedData: true
@@ -363,7 +363,7 @@ struct TimelineConnectivityTests {
         #expect(state.banner(at: now.addingTimeInterval(1)) == .none)
 
         // Same failure count, but the data has now crossed into stale.
-        #expect(state.banner(at: now.addingTimeInterval(200)) == .degraded)
+        #expect(state.banner(at: now.addingTimeInterval(200)) == .retrying)
     }
 
     @Test

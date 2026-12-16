@@ -98,8 +98,69 @@ struct TimelineViewModelConnectivityTests {
         #expect(model.connectionBanner(at: loadedAt.addingTimeInterval(1)) == .none)
 
         await model.refresh(using: appState, force: true)
-        #expect(model.connectivity.reachability == .degraded)
-        #expect(model.connectionBanner(at: loadedAt.addingTimeInterval(181)) == .degraded)
+        #expect(model.connectivity.reachability == .retrying)
+        #expect(model.connectionBanner(at: loadedAt.addingTimeInterval(181)) == .retrying)
+    }
+
+    @Test
+    func failedBootstrapRecoversWithoutAStreamReconnect() async {
+        let fresh = makeSession()
+        let api = FakeTimelineSessionsClient([.failure, .failure, .success([fresh])])
+        let stream = TimelineStreamRecorder()
+        let model = makeModel(api: api, stream: stream)
+        let appState = makeAppState()
+        defer { model.stopStream() }
+
+        await model.refresh(using: appState)
+        model.startStream(using: appState)
+        await waitUntil { stream.startCount() == 1 }
+        stream.emit(.connected)
+        await waitUntil { model.state == .loaded([fresh]) }
+        #expect(await api.requestCount() == 3)
+        #expect(model.connectivity.consecutiveSnapshotFailures == 0)
+        #expect(model.connectionBanner == .none)
+    }
+
+    @Test
+    func stoppingStreamCancelsPendingRetry() async throws {
+        let api = FakeTimelineSessionsClient([.failure, .success([])])
+        let model = makeModel(api: api, stream: TimelineStreamRecorder())
+        let appState = makeAppState()
+        model.startStream(using: appState)
+        await model.refresh(using: appState)
+        model.stopStream()
+        try await Task.sleep(for: .milliseconds(1250))
+        #expect(await api.requestCount() == 1)
+    }
+
+    @Test
+    func resumeStartsStreamWhileRefreshingSavedRows() async {
+        let gate = RefreshGate()
+        let api = FakeTimelineSessionsClient([.success([makeSession()]), .success([])]) { request in
+            if request == 2 { await gate.signalStartedAndWait() }
+        }
+        let stream = TimelineStreamRecorder()
+        let model = makeModel(api: api, stream: stream)
+        let appState = makeAppState()
+        defer { model.stopStream() }
+
+        await model.refresh(using: appState)
+        let resume = Task { await model.resumeFromForeground(using: appState) }
+        await gate.waitUntilStarted()
+        await waitUntil { stream.startCount() == 1 }
+        #expect(model.connectionBanner(at: Date().addingTimeInterval(181)) == .refreshing)
+        await gate.resume()
+        await resume.value
+        #expect(model.connectionBanner == .none)
+    }
+
+    @Test
+    func cancellationDoesNotCountAsARefreshFailure() async {
+        let api = FakeTimelineSessionsClient([.cancelled])
+        let model = makeModel(api: api, stream: TimelineStreamRecorder())
+        await model.refresh(using: makeAppState())
+        #expect(model.connectivity.consecutiveSnapshotFailures == 0)
+        #expect(model.connectionBanner == .none)
     }
 
     @Test
@@ -431,6 +492,7 @@ struct TimelineViewModelConnectivityTests {
 private enum FakeTimelineResponse: Sendable {
     case success([SessionSummary])
     case failure
+    case cancelled
     case notAuthenticated
 }
 
@@ -499,6 +561,8 @@ private actor FakeTimelineSessionsClient: TimelineSessionsClient {
         switch responses.removeFirst() {
         case .success(let sessions):
             return sessions
+        case .cancelled:
+            throw URLError(.cancelled)
         case .failure:
             throw URLError(.timedOut)
         case .notAuthenticated:
@@ -516,6 +580,8 @@ private actor FakeTimelineSessionsClient: TimelineSessionsClient {
         switch searchResponse {
         case .success(let sessions):
             return sessions
+        case .cancelled:
+            throw URLError(.cancelled)
         case .failure:
             throw URLError(.timedOut)
         case .notAuthenticated:

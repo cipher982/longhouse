@@ -280,10 +280,11 @@ struct ConnectionStatusStrip: View {
                 background: Ember.signalAttention.opacity(0.12),
                 detail: "\(elapsed) elapsed"
             )
-        case .degraded:
-            return Style(label: "Connection degraded", symbol: "exclamationmark.triangle",
-                         foreground: Ember.flame,
-                         background: Ember.flame.opacity(0.12))
+        case .refreshing, .retrying:
+            return Style(label: banner == .refreshing ? "Refreshing timeline…" : "Refresh failed. Retrying…",
+                         symbol: "arrow.triangle.2.circlepath",
+                         foreground: Ember.textSecondary,
+                         background: Ember.raised.opacity(0.75))
         case .offline:
             return Style(label: "Offline", symbol: "exclamationmark.triangle.fill",
                          foreground: Ember.ember,
