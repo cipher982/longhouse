@@ -53,8 +53,9 @@ function inlineIntoSingleHtml(): Plugin {
       if (!css.startsWith(rootBlockMarker)) {
         throw new Error(`ios-transcript: transcript.css must start with ${rootBlockMarker}`);
       }
+      const mathCss = readFileSync(path.join(import.meta.dirname, "src/shared/math/math.css"), "utf8").trim();
       // A function replacement: `$&` and friends in the source stay literal.
-      document = document.replace("</head>", () => `  <style>\n${css}\n  </style>\n</head>`);
+      document = document.replace("</head>", () => `  <style>\n${css}\n\n${mathCss}\n  </style>\n</head>`);
       const scripts: string[] = [];
       for (const [fileName, entry] of Object.entries(bundle)) {
         if (entry === html) continue;

@@ -85,6 +85,53 @@ describe("MarkdownBody", () => {
     expect(c3.querySelector(".tl-md-fence__plain")).not.toBeNull();
   });
 
+  it("renders inline and display TeX math in prose", () => {
+    const md = [
+      String.raw`Under the shared model \(\mathbb{E}[C_i(v)] = \lambda_i v + \alpha v^\beta\), the ratio is:`,
+      "",
+      String.raw`\[`,
+      String.raw`\frac{\sum_{i=1}^{n} \lambda_i C_i(v)}{n}`,
+      String.raw`\]`,
+    ].join("\n");
+    const { container } = render(<MarkdownBody content={md} />);
+    const inline = container.querySelector(".lh-math");
+    expect(inline?.textContent).toContain("𝔼");
+    expect(inline?.textContent).toContain("λ");
+    expect(container.textContent).not.toContain("\\mathbb");
+    const block = container.querySelector(".lh-math-block");
+    expect(block?.textContent).toContain("∑");
+    expect(block?.querySelector(".lm-frac-disp")).not.toBeNull();
+  });
+
+  it("keeps math in code spans and fences literal, and protects markdown characters inside math", () => {
+    const md = [
+      "Code: `\\(x^2\\)` and fence:",
+      "",
+      "```",
+      "$$\\frac{a}{b}$$",
+      "```",
+      "",
+      "Math with stars \\(a_i * b_i\\) and a table:",
+      "",
+      "| Expr | Value |",
+      "| --- | --- |",
+      "| $|x|$ | $x^2$ |",
+    ].join("\n");
+    const { container } = render(<MarkdownBody content={md} />);
+    expect(container.querySelector("code")?.textContent).toBe("\\(x^2\\)");
+    expect(container.querySelector("pre code")?.textContent).toContain("$$\\frac{a}{b}$$");
+    expect(container.querySelectorAll(".lh-math")).toHaveLength(3);
+    expect(container.querySelector("table .lh-math")?.textContent).toContain("|");
+    expect(container.textContent).not.toContain("\\frac{a}{b}$$</");
+    expect(container.querySelector("em")).toBeNull();
+  });
+
+  it("keeps escaped brackets and currency prices as prose", () => {
+    const { container } = render(<MarkdownBody content={"Price $5 and $10, see \\[x\\](y)."} />);
+    expect(container.querySelector(".lh-math")).toBeNull();
+    expect(container.textContent).toBe("Price $5 and $10, see [x](y).");
+  });
+
   it("copies rendered markdown tables as clean GFM", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {

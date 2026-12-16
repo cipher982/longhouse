@@ -89,11 +89,17 @@ const distAssetsDir = path.join(distDir, 'assets');
 // across session chat, workspace, rail and timeline inbox. Zero web/package.json
 // dependency changes. CSS cap bumped from 70 KiB to 76 KiB (71.9 + ~4 KiB
 // headroom, matching the ~3 KiB per-month CSS growth rate).
+// Re-measured 2026-12-15 (math rendering): 577.4 KiB JS total gzip
+// (+12.1 KiB), 151.1 KiB entry JS (+0.2 KiB), 74.3 KiB CSS (+2.4 KiB),
+// 651.7 KiB combined (+14.5 KiB) after the shared LaTeX parser and renderer
+// (unicode tables, layout and markup, no new dependency or font requests).
+// Same margin rule: jsTotalGzip 577.4 + 16.6 = 594.0 -> 595 KiB;
+// totalGzip 651.7 + 16.6 = 668.3 -> 670 KiB.
 const budgets = {
-  jsTotalGzip: 575 * 1024,
+  jsTotalGzip: 595 * 1024,
   entryGzip: 160 * 1024,
   cssTotalGzip: 76 * 1024,
-  totalGzip: 645 * 1024,
+  totalGzip: 670 * 1024,
   largestJsGzip: 280 * 1024,
 };
 

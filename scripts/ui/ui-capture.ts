@@ -88,6 +88,7 @@ import {
   buildSessionHelmConsoleContinueFixture,
   buildSessionShadowConsoleContinueFixture,
   buildSessionResearchTurnFixture,
+  buildSessionMathFixture,
   buildSessionClaudeNarrationFixture,
   buildSessionAgyImageResultFixture,
   buildSessionRunningCallFixture,
@@ -184,6 +185,7 @@ const SCENES = [
   "new-session-input-error",
   "session-detail-stress",
   "session-prose-idle",
+  "session-math",
   "session-research-turn",
   "session-claude-narration",
   "session-agy-image-result",
@@ -304,6 +306,7 @@ const SESSION_DETAIL_SCENES: readonly SceneName[] = [
   "landing-session",
   "session-detail-stress",
   "session-prose-idle",
+  "session-math",
   "session-research-turn",
   "session-claude-narration",
   "session-agy-image-result",
@@ -508,6 +511,7 @@ function sceneUsesMockApi(scene: SceneName): boolean {
     scene === PROVIDER_SUPPORT_SCENE ||
     scene === "session-detail-stress" ||
     scene === "session-prose-idle" ||
+    scene === "session-math" ||
     scene === "session-research-turn" ||
     scene === "session-claude-narration" ||
     scene === "session-agy-image-result" ||
@@ -702,6 +706,8 @@ export async function installSceneMocks(
         ? buildSessionResumeFixture()
         : scene === "session-prose-idle" || scene === DEMO_SHELL_SCENE
           ? buildSessionProseIdleFixture()
+        : scene === "session-math"
+          ? buildSessionMathFixture()
         : scene === "session-research-turn"
           ? buildSessionResearchTurnFixture()
         : scene === "session-claude-narration"
@@ -905,7 +911,7 @@ export async function installSceneMocks(
         return;
       }
 
-      if (pathname === `/api/sessions/${fixture.session.id}/inputs` && (scene === "landing-session" || scene === "session-prose-idle" || scene === DEMO_SHELL_SCENE || scene === "session-research-turn" || scene === "session-claude-narration" || scene === "session-console" || scene === "session-console-running" || scene === "session-helm-console-continue" || scene === "session-shadow-console-continue")) {
+      if (pathname === `/api/sessions/${fixture.session.id}/inputs` && (scene === "landing-session" || scene === "session-prose-idle" || scene === "session-math" || scene === DEMO_SHELL_SCENE || scene === "session-research-turn" || scene === "session-claude-narration" || scene === "session-console" || scene === "session-console-running" || scene === "session-helm-console-continue" || scene === "session-shadow-console-continue")) {
         await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
         return;
       }

@@ -2129,6 +2129,50 @@ export function buildSessionProseIdleFixture(): SessionDetailFixture {
   };
 }
 
+/** Inline and display math across the answer surfaces agents actually write. */
+export function buildSessionMathFixture(): SessionDetailFixture {
+  const fixture = buildSessionProseIdleFixture();
+  const items = fixture.projection.items;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const event = items[i].event;
+    if (
+      event?.role === "assistant" &&
+      typeof event.content_text === "string" &&
+      event.content_text.includes("## Where things stand")
+    ) {
+      event.content_text = [
+        "## Where things stand",
+        "",
+        "Under the shared model \\(\\mathbb{E}[C_i(v)] = \\lambda_i v + \\alpha v^\\beta\\), the arms differ by \\(\\frac{\\mathbb{E}[C_i(v) - C_j(v)]}{v} = \\lambda_i - \\lambda_j\\).",
+        "",
+        "\\[",
+        "\\mathbb{E}[C_i(v)] = \\sum_{t=1}^{T} \\frac{1}{T} \\sum_{a \\in \\mathcal{A}} \\frac{\\exp(Q_i(s_t, a) / \\tau)}{\\sum_{a'} \\exp(Q_i(s_t, a') / \\tau)}",
+        "\\]",
+        "",
+        "The update is $\\theta \\leftarrow \\theta + \\eta \\nabla_\\theta \\mathcal{L}(\\theta) = \\operatorname*{arg\\,min}_{\\theta} \\mathcal{R}(\\theta)$ and the pairwise matrix is:",
+        "",
+        "\\begin{pmatrix}",
+        "1 & 0 & \\cdots & 0 \\\\",
+        "0 & 1 & \\cdots & 0 \\\\",
+        "\\vdots & \\vdots & \\ddots & \\vdots \\\\",
+        "0 & 0 & \\cdots & 1",
+        "\\end{pmatrix}",
+        "",
+        "\\begin{aligned}",
+        "a &= b + c \\\\",
+        "d &= \\frac{e}{f}",
+        "\\end{aligned}",
+        "",
+        "\\[ f(x) = \\begin{cases} x^2 & x \\ge 0 \\\\ -x & x < 0 \\end{cases} \\]",
+        "",
+        "Inline `\\(x\\)` inside a code span stays code, while $x \\in \\mathbb{R}^d$ and $\\hat{y} = \\sqrt[3]{x^2 + y^2}$ render.",
+      ].join("\n");
+      break;
+    }
+  }
+  return fixture;
+}
+
 /**
  * The prose-idle session run as Console (headless, a fresh dispatch per turn),
  * which is the only mode whose composer offers a model for the next turn. No

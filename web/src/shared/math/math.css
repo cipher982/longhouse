@@ -1,0 +1,709 @@
+/* Math rendering shared by the web transcript and the iOS transcript document.
+   Everything inherits currentColor and system math glyphs: no font requests,
+   no theme variants, no layout pass. */
+
+.lh-math,
+.lh-math-block {
+  --lm-math-font: "Times New Roman", "STIX Two Text", "Liberation Serif", "FreeSerif",
+    "STIX Two Math", "Cambria Math", "Latin Modern Math", "Noto Serif", "DejaVu Serif", serif;
+  --lm-prose-font: var(
+    --tl-prose-font,
+    var(--font-family-base, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif)
+  );
+  font-size: 1.04em;
+  font-style: normal;
+  font-weight: 400;
+  font-variant-numeric: normal;
+  letter-spacing: normal;
+  text-transform: none;
+  text-indent: 0;
+}
+
+.lh-math {
+  display: inline;
+}
+
+.lh-math > .lm {
+  display: inline;
+  line-height: inherit;
+}
+
+.lh-math-block {
+  display: block;
+  max-width: 100%;
+  margin: 0.85em 0;
+  padding: 0.12em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+}
+
+.lh-math-block:first-child {
+  margin-top: 0;
+}
+
+.lh-math-block:last-child {
+  margin-bottom: 0;
+}
+
+.lh-math-block > .lm {
+  display: block;
+  width: max-content;
+  min-width: min-content;
+  margin: 0 auto;
+  padding: 0 0.25em;
+  line-height: 1.5;
+  white-space: nowrap;
+  font-size: 1.08em;
+}
+
+.lm {
+  font-family: var(--lm-math-font);
+  font-style: normal;
+  font-weight: 400;
+  white-space: normal;
+}
+
+.lm-atom {
+  display: inline;
+}
+
+.lm-n {
+  display: inline;
+}
+
+.lm-it {
+  font-style: italic;
+}
+
+.lm-bin {
+  margin: 0 0.22em;
+}
+
+.lm-rel {
+  margin: 0 0.27em;
+}
+
+.lm-punct {
+  margin-right: 0.17em;
+}
+
+.lm-op {
+  margin: 0 0.12em;
+}
+
+.lm-inner {
+  margin: 0 0.05em;
+}
+
+.lm-space {
+  display: inline-block;
+  width: 0;
+  height: 0;
+  vertical-align: baseline;
+}
+
+.lm-sym {
+  display: inline;
+  line-height: 1;
+}
+
+.lm-func {
+  white-space: nowrap;
+}
+
+.lm-bigop {
+  display: inline-block;
+  line-height: 0.86;
+}
+
+.lm-bigop.lm-big-disp {
+  font-size: 1.62em;
+  transform: translateY(0.04em);
+}
+
+.lm-bigop.lm-big-text {
+  font-size: 1.16em;
+  line-height: 0.9;
+}
+
+.lm-size-1 {
+  font-size: 1.2em;
+  line-height: 0.9;
+}
+.lm-size-2 {
+  font-size: 1.7em;
+  line-height: 0.9;
+}
+.lm-size-3 {
+  font-size: 2.25em;
+  line-height: 0.9;
+}
+.lm-size-4 {
+  font-size: 2.9em;
+  line-height: 0.9;
+}
+
+.lm-size-1,
+.lm-size-2,
+.lm-size-3,
+.lm-size-4 {
+  display: inline-block;
+  vertical-align: middle;
+  font-weight: 300;
+}
+
+/* Scripts and stacked limits. */
+
+.lm-scripts {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.lm-scripts-base {
+  display: inline;
+}
+
+.lm-scr {
+  display: inline-block;
+  font-size: 0.72em;
+  line-height: 1;
+  vertical-align: baseline;
+  margin-left: 0.07em;
+}
+
+.lm-scr.lm-scr-sup {
+  position: relative;
+  top: -0.62em;
+}
+
+.lm-scr.lm-scr-sub {
+  position: relative;
+  top: 0.22em;
+}
+
+.lm-scr.lm-scr-both {
+  display: inline-grid;
+  grid-template-columns: max-content;
+  grid-template-rows: auto;
+  align-items: baseline;
+  vertical-align: baseline;
+}
+
+.lm-scr-both > .lm-scr-sup {
+  grid-area: 1 / 1;
+  display: block;
+  position: relative;
+  top: -0.62em;
+  white-space: nowrap;
+}
+
+.lm-scr-both > .lm-scr-sub {
+  grid-area: 1 / 1;
+  display: block;
+  position: relative;
+  top: 0.22em;
+  white-space: nowrap;
+}
+
+.lm-limits {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.lm-lim-over,
+.lm-lim-under {
+  display: block;
+  font-size: 0.66em;
+  line-height: 1.12;
+  white-space: nowrap;
+}
+
+.lm-lim-over {
+  margin-bottom: 0.04em;
+}
+
+.lm-lim-under {
+  margin-top: 0.04em;
+}
+
+.lm-lim-base {
+  display: inline-block;
+  line-height: 1;
+}
+
+/* Fractions, binomials, roots. */
+
+.lm-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+  margin: 0 0.14em;
+  line-height: 1.15;
+}
+
+.lm-frac-inline {
+  font-size: 0.92em;
+}
+
+.lm-frac-disp {
+  font-size: 1em;
+}
+
+.lm-frac > .lm-num,
+.lm-frac > .lm-den {
+  display: block;
+  white-space: nowrap;
+}
+
+.lm-frac > .lm-num {
+  padding: 0 0.28em 0.07em;
+  border-bottom: 0.055em solid currentColor;
+}
+
+.lm-frac > .lm-den {
+  padding: 0.07em 0.28em 0;
+}
+
+.lm-binom {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  font-size: 0.92em;
+  line-height: 1.12;
+}
+
+.lm-binom > .lm-num,
+.lm-binom > .lm-den {
+  display: block;
+  padding: 0.04em 0.2em;
+  white-space: nowrap;
+}
+
+.lm-sqrt {
+  display: inline-block;
+  position: relative;
+  padding-left: 0.62em;
+  line-height: 1.15;
+}
+
+.lm-sqrt::before {
+  content: "";
+  position: absolute;
+  left: 0.01em;
+  top: 0;
+  bottom: 0;
+  width: 0.62em;
+  background-color: currentColor;
+  -webkit-mask: var(--lm-surd-mask) center / 100% 100% no-repeat;
+  mask: var(--lm-surd-mask) center / 100% 100% no-repeat;
+}
+
+.lm-sqrt {
+  --lm-surd-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 100' preserveAspectRatio='none'%3E%3Cpath d='M0.4 58 L2.8 52 L5.2 94 L8.5 4 L10 4' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+.lm-sqrt-body {
+  display: inline-block;
+  border-top: 0.065em solid currentColor;
+  padding: 0.1em 0.16em 0 0.07em;
+}
+
+.lm-sqrt-index {
+  position: absolute;
+  left: -0.1em;
+  top: -0.28em;
+  font-size: 0.55em;
+  line-height: 1;
+}
+
+.lm-sqrt-indexed {
+  padding-left: 0.82em;
+}
+
+.lm-sqrt-indexed::before {
+  left: 0.2em;
+}
+
+/* Accents, lines, braces, boxes. */
+
+.lm-acc {
+  display: inline-block;
+  position: relative;
+  padding-top: 0.2em;
+  line-height: 1.15;
+}
+
+.lm-acc-base {
+  display: inline-block;
+}
+
+.lm-acc-mark {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -0.08em;
+  text-align: center;
+  line-height: 1;
+  font-size: 0.78em;
+  pointer-events: none;
+}
+
+.lm-acc-wide .lm-acc-mark {
+  font-size: 0.9em;
+  letter-spacing: 0.05em;
+}
+
+.lm-line {
+  display: inline-block;
+}
+
+.lm-line > span {
+  display: inline-block;
+  padding-left: 0.05em;
+  padding-right: 0.05em;
+}
+
+.lm-line-over > span {
+  border-top: 0.06em solid currentColor;
+  padding-top: 0.08em;
+}
+
+.lm-line-under > span {
+  border-bottom: 0.06em solid currentColor;
+  padding-bottom: 0.08em;
+}
+
+.lm-brace {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: stretch;
+  vertical-align: middle;
+  line-height: 1.05;
+  --lm-brace-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 10' preserveAspectRatio='none'%3E%3Cpath d='M2 9 C2 2 15 2 30 2 C44 2 48 2 50 8 C52 2 56 2 70 2 C85 2 98 2 98 9' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+
+.lm-brace-mark {
+  display: block;
+  height: 0.42em;
+  min-width: 0.8em;
+  background-color: currentColor;
+  -webkit-mask: var(--lm-brace-mask) center / 100% 100% no-repeat;
+  mask: var(--lm-brace-mask) center / 100% 100% no-repeat;
+}
+
+.lm-brace-under .lm-brace-mark {
+  transform: scaleY(-1);
+}
+
+.lm-brace-body {
+  display: inline-block;
+  text-align: center;
+}
+
+.lm-brace-label {
+  display: block;
+  text-align: center;
+  font-size: 0.72em;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.lm-boxed {
+  display: inline-block;
+  border: 0.065em solid currentColor;
+  padding: 0.15em 0.28em;
+  border-radius: 0.12em;
+}
+
+.lm-phantom {
+  visibility: hidden;
+}
+
+.lm-cancel {
+  display: inline-block;
+  position: relative;
+}
+
+.lm-cancel::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    to top right,
+    transparent calc(50% - 0.045em),
+    currentColor calc(50% - 0.045em),
+    currentColor calc(50% + 0.045em),
+    transparent calc(50% + 0.045em)
+  );
+}
+
+.lm-cancel-back::after {
+  background: linear-gradient(
+    to top left,
+    transparent calc(50% - 0.045em),
+    currentColor calc(50% - 0.045em),
+    currentColor calc(50% + 0.045em),
+    transparent calc(50% + 0.045em)
+  );
+}
+
+.lm-cancel-cross::after {
+  background:
+    linear-gradient(
+      to top right,
+      transparent calc(50% - 0.045em),
+      currentColor calc(50% - 0.045em),
+      currentColor calc(50% + 0.045em),
+      transparent calc(50% + 0.045em)
+    ),
+    linear-gradient(
+      to top left,
+      transparent calc(50% - 0.045em),
+      currentColor calc(50% - 0.045em),
+      currentColor calc(50% + 0.045em),
+      transparent calc(50% + 0.045em)
+    );
+}
+
+/* Text, style variants. */
+
+.lm-text {
+  font-family: var(--lm-prose-font);
+  font-style: normal;
+  white-space: pre;
+  font-size: 0.97em;
+}
+
+.lm-v-rm {
+  font-style: normal;
+}
+
+.lm-v-rm.lm-it,
+.lm-v-rm .lm-it {
+  font-style: normal;
+}
+
+.lm-v-bf {
+  font-weight: 700;
+}
+
+.lm-v-bf.lm-it,
+.lm-v-bf .lm-it {
+  font-style: normal;
+}
+
+.lm-v-bfit {
+  font-weight: 700;
+}
+
+.lm-v-sf {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+  font-style: normal;
+}
+
+.lm-v-tt {
+  font-family: "SF Mono", Menlo, Consolas, monospace;
+  font-style: normal;
+  font-size: 0.92em;
+}
+
+.lm-v-bb,
+.lm-v-cal,
+.lm-v-frak {
+  font-family: "STIX Two Math", "Cambria Math", "FreeSerif", "Noto Sans Math", "DejaVu Sans",
+    "Apple Symbols", serif;
+  font-style: normal;
+}
+
+.lm-raw {
+  font-family: "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.86em;
+  font-style: normal;
+  white-space: pre;
+}
+
+.lm-small {
+  font-size: 0.8em;
+}
+
+/* Delimiters. A tall delimiter is a vector mask stretched to the height of the
+   expression, so parentheses, brackets and braces keep a constant stroke. */
+
+.lm-delimited {
+  display: inline;
+}
+
+.lm-delimited-tall {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+}
+
+.lm-delim-body {
+  display: inline;
+}
+
+.lm-delim-glyph {
+  display: inline-block;
+  line-height: 1;
+}
+
+.lm-delim-tall {
+  display: inline-block;
+  flex: none;
+  width: 0.42em;
+  background-color: currentColor;
+  -webkit-mask-image: var(--lm-mask);
+  mask-image: var(--lm-mask);
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: 100% 100%;
+  mask-size: 100% 100%;
+}
+
+.lm-d-paren-l {
+  --lm-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 100' preserveAspectRatio='none'%3E%3Cpath d='M8 2 Q1 50 8 98' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+
+.lm-d-paren-r {
+  --lm-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 100' preserveAspectRatio='none'%3E%3Cpath d='M2 2 Q9 50 2 98' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+
+.lm-d-bracket-l {
+  width: 0.4em;
+  --lm-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 100' preserveAspectRatio='none'%3E%3Cpath d='M8 2 H2 V98 H8' fill='none' stroke='black' stroke-width='1.4'/%3E%3C/svg%3E");
+}
+
+.lm-d-bracket-r {
+  width: 0.4em;
+  --lm-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 100' preserveAspectRatio='none'%3E%3Cpath d='M2 2 H8 V98 H2' fill='none' stroke='black' stroke-width='1.4'/%3E%3C/svg%3E");
+}
+
+.lm-d-brace-l {
+  width: 0.46em;
+  --lm-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 100' preserveAspectRatio='none'%3E%3Cpath d='M8 2 C4.5 2 5.5 17 5.5 34 C5.5 45 4.5 48 1.5 50 C4.5 52 5.5 55 5.5 66 C5.5 83 4.5 98 8 98' fill='none' stroke='black' stroke-width='1.35' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+
+.lm-d-brace-r {
+  width: 0.46em;
+  --lm-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 100' preserveAspectRatio='none'%3E%3Cpath d='M2 2 C5.5 2 4.5 17 4.5 34 C4.5 45 5.5 48 8.5 50 C5.5 52 4.5 55 4.5 66 C4.5 83 5.5 98 2 98' fill='none' stroke='black' stroke-width='1.35' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+
+.lm-d-bar {
+  width: 0.22em;
+  --lm-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 100' preserveAspectRatio='none'%3E%3Cpath d='M5 1 V99' fill='none' stroke='black' stroke-width='1.2'/%3E%3C/svg%3E");
+}
+
+.lm-d-dbar {
+  width: 0.36em;
+  --lm-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 100' preserveAspectRatio='none'%3E%3Cpath d='M3 1 V99 M7 1 V99' fill='none' stroke='black' stroke-width='1.2'/%3E%3C/svg%3E");
+}
+
+.lm-d-angle-l {
+  width: 0.44em;
+  --lm-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 100' preserveAspectRatio='none'%3E%3Cpath d='M8 2 L2 50 L8 98' fill='none' stroke='black' stroke-width='1.4' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+.lm-d-angle-r {
+  width: 0.44em;
+  --lm-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 100' preserveAspectRatio='none'%3E%3Cpath d='M2 2 L8 50 L2 98' fill='none' stroke='black' stroke-width='1.4' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+.lm-d-floor-l {
+  width: 0.42em;
+  --lm-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 100' preserveAspectRatio='none'%3E%3Cpath d='M2 2 V98 H8' fill='none' stroke='black' stroke-width='1.4'/%3E%3C/svg%3E");
+}
+
+.lm-d-floor-r {
+  width: 0.42em;
+  --lm-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 100' preserveAspectRatio='none'%3E%3Cpath d='M8 2 V98 H2' fill='none' stroke='black' stroke-width='1.4'/%3E%3C/svg%3E");
+}
+
+.lm-d-ceil-l {
+  width: 0.42em;
+  --lm-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 100' preserveAspectRatio='none'%3E%3Cpath d='M2 98 V2 H8' fill='none' stroke='black' stroke-width='1.4'/%3E%3C/svg%3E");
+}
+
+.lm-d-ceil-r {
+  width: 0.42em;
+  --lm-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 100' preserveAspectRatio='none'%3E%3Cpath d='M8 98 V2 H2' fill='none' stroke='black' stroke-width='1.4'/%3E%3C/svg%3E");
+}
+
+.lm-d-slash {
+  width: 0.34em;
+  --lm-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 100' preserveAspectRatio='none'%3E%3Cpath d='M2 98 L8 2' fill='none' stroke='black' stroke-width='1.3'/%3E%3C/svg%3E");
+}
+
+.lm-d-backslash {
+  width: 0.34em;
+  --lm-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 100' preserveAspectRatio='none'%3E%3Cpath d='M2 2 L8 98' fill='none' stroke='black' stroke-width='1.3'/%3E%3C/svg%3E");
+}
+
+/* Grids, matrices, aligned blocks. */
+
+.lm-grid {
+  display: inline-grid;
+  align-items: baseline;
+  vertical-align: middle;
+}
+
+.lm-grid > .lm-cell {
+  display: block;
+  white-space: nowrap;
+}
+
+.lm-grid-matrix {
+  column-gap: 0.95em;
+  row-gap: 0.3em;
+}
+
+.lm-grid-cases {
+  column-gap: 1em;
+  row-gap: 0.38em;
+}
+
+.lm-grid-align {
+  column-gap: 0.12em;
+  row-gap: 0.38em;
+}
+
+.lm-grid-array {
+  column-gap: 0.7em;
+  row-gap: 0.26em;
+}
+
+.lm-grid-small {
+  font-size: 0.8em;
+}
+
+.lm-al-c {
+  text-align: center;
+  justify-self: center;
+}
+
+.lm-al-l {
+  text-align: left;
+  justify-self: start;
+}
+
+.lm-al-r {
+  text-align: right;
+  justify-self: end;
+}
+
+.lm-colgap {
+  padding-right: 1.1em;
+}

@@ -16,6 +16,9 @@ import {
 } from "../../shared/session/model/linkTargets";
 import { CodeFence, detectLanguage } from "./CodeFence";
 import { useImageLightbox } from "@/shared/ui/ImageLightbox";
+import { renderMathContent } from "@/shared/math/render";
+import { extractMath, remarkMath } from "@/shared/math/markdownMath";
+import "@/shared/math/math.css";
 
 function extractNodeText(node: ReactNode): string {
   if (typeof node === "string") return node;
@@ -273,7 +276,7 @@ function FileRef({ display, title, raw, inline }: { display: string; title: stri
   );
 }
 
-/** Links and inline code, shared by every markdown surface in the timeline. */
+/** Links, inline code and math, shared by every markdown surface in the timeline. */
 export const MARKDOWN_INLINE_COMPONENTS: Components = {
   a: ({ node: _node, href, children, ...props }) => {
     const target = classifyLinkTarget(href, extractNodeText(children));
@@ -309,6 +312,36 @@ export const MARKDOWN_INLINE_COMPONENTS: Components = {
       </code>
     );
   },
+  span: ({ node: _node, ...props }) => {
+    const tex = (props as Record<string, unknown>)["data-math-tex"];
+    if (typeof tex === "string") {
+      const display = (props as Record<string, unknown>)["data-math-display"] === "true";
+      return display ? (
+        <span
+          className="lh-math-block"
+          dangerouslySetInnerHTML={{ __html: renderMathContent(tex, true) }}
+        />
+      ) : (
+        <span
+          className="lh-math"
+          dangerouslySetInnerHTML={{ __html: renderMathContent(tex, false) }}
+        />
+      );
+    }
+    return <span {...props} />;
+  },
+  div: ({ node: _node, ...props }) => {
+    const tex = (props as Record<string, unknown>)["data-math-tex"];
+    if (typeof tex === "string") {
+      return (
+        <div
+          className="lh-math-block"
+          dangerouslySetInnerHTML={{ __html: renderMathContent(tex, true) }}
+        />
+      );
+    }
+    return <div {...props} />;
+  },
 };
 
 const MARKDOWN_COMPONENTS: Components = {
@@ -322,13 +355,17 @@ export const MarkdownBody = memo(function MarkdownBody({
 }: {
   content: string;
 }) {
+  const extracted = extractMath(content);
+  const plugins = extracted.math.length
+    ? [remarkGfm, remarkMath(extracted.math), remarkCodeSpanLinks]
+    : MARKDOWN_PLUGINS;
   return (
     <ReactMarkdown
-      remarkPlugins={MARKDOWN_PLUGINS}
+      remarkPlugins={plugins}
       components={MARKDOWN_COMPONENTS}
       urlTransform={markdownUrlTransform}
     >
-      {content}
+      {extracted.markdown}
     </ReactMarkdown>
   );
 });

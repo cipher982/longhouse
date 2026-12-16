@@ -1,4 +1,6 @@
 import { escapeHtml } from "./escape";
+import { readMathAt } from "../../shared/math/delimiters";
+import { renderMathBlockHtml, renderMathInlineHtml } from "../../shared/math/render";
 import {
   classifyLinkTarget,
   codeSpanWebUrl,
@@ -21,8 +23,8 @@ const HOLD = "\uE000";
 const ESCAPABLE = /[!-/:-@[-`{-~]/;
 const BARE_URL = /^https?:\/\/[^\s<>]+/;
 // The characters that can start an inline construct; text between them is copied in one slice.
-const INLINE_SPECIAL = /[\\`[!<]|https?:\/\//g;
-const CODE_SPECIAL = /[\\`]/g;
+const INLINE_SPECIAL = /[\\`$[!<]|https?:\/\//g;
+const CODE_SPECIAL = /[\\`$]/g;
 const AUTOLINK = /^<((?:https?:\/\/|mailto:|file:)[^\s<>]+)>/i;
 
 /** `allowLinks` is false inside a link's label, where another link would nest. */
@@ -69,6 +71,13 @@ function scanLink(s: string, start: number): LinkMatch | null {
   let i = start;
   for (; i < s.length; i++) {
     const c = s[i];
+    if (c === "\\" || c === "$") {
+      const math = readMathAt(s, i);
+      if (math) {
+        i = math.end - 1;
+        continue;
+      }
+    }
     if (c === "\\") {
       i++;
     } else if (c === "`") {
@@ -157,14 +166,18 @@ function emphasis(html: string): string {
     .replace(/~~([^\s~](?:[^~\n]*?[^\s~])?)~~/g, "<del>$1</del>");
 }
 
-function renderInline(source: string, allowLinks: boolean): string {
+function renderInline(source: string, allowLinks: boolean, lineBreaks = false): string {
   const s = source.replace(/\uE000/g, "\uFFFD");
   const held: string[] = [];
   let out = "";
   let plain = "";
-  const emit = (html: string) => {
-    out += escapeHtml(plain) + HOLD + (held.push(html) - 1) + HOLD;
+  const flushPlain = () => {
+    out += lineBreaks ? escapeHtml(plain).replace(/\n/g, "<br>") : escapeHtml(plain);
     plain = "";
+  };
+  const emit = (html: string) => {
+    flushPlain();
+    out += HOLD + (held.push(html) - 1) + HOLD;
   };
 
   const special = allowLinks ? INLINE_SPECIAL : CODE_SPECIAL;
@@ -180,6 +193,14 @@ function renderInline(source: string, allowLinks: boolean): string {
     plain += s.slice(i, found.index);
     i = found.index;
     const c = s[i];
+    if (c === "\\" || c === "$") {
+      const math = readMathAt(s, i);
+      if (math) {
+        emit(renderMathInlineHtml(math.tex, math.display));
+        i = math.end;
+        continue;
+      }
+    }
     if (c === "\\") {
       if (ESCAPABLE.test(s[i + 1] ?? "")) {
         emit(escapeHtml(s[i + 1]));
@@ -241,7 +262,7 @@ function renderInline(source: string, allowLinks: boolean): string {
     plain += c;
     i++;
   }
-  out += escapeHtml(plain);
+  flushPlain();
   return emphasis(out).replace(/\uE000(\d+)\uE000/g, (_, n: string) => held[Number(n)]);
 }
 
@@ -251,7 +272,7 @@ export function inlineMarkdown(value: unknown): string {
 
 export function paragraphHtml(lines: string[]): string {
   if (!lines.length) return "";
-  return "<p>" + inlineMarkdown(lines.join("\n")).replace(/\n/g, "<br>") + "</p>";
+  return "<p>" + renderInline(lines.join("\n"), true, true) + "</p>";
 }
 
 // Returns true when line looks like a GFM table separator (|---|---|).
@@ -275,6 +296,12 @@ export function splitCells(line: string): string[] {
   let cell = "";
   for (let i = 0; i < t.length; i++) {
     const c = t[i];
+    const math = c === "\\" || c === "$" ? readMathAt(t, i) : null;
+    if (math) {
+      cell += t.slice(i, math.end);
+      i = math.end - 1;
+      continue;
+    }
     if (c === "\\" && t[i + 1] === "|") {
       cell += "|";
       i++;
@@ -458,6 +485,22 @@ function renderList(lines: string[], start: number): { html: string; next: numbe
   return { html: html + `</${tag}>`, next: i };
 }
 
+function displayMathBlock(lines: string[], start: number): { html: string; next: number } | null {
+  const line = lines[start];
+  const trimmed = line.trimStart();
+  if (!trimmed.startsWith("\\[") && !trimmed.startsWith("$$") && !trimmed.startsWith("\\begin{")) return null;
+  const rest = lines.slice(start).join("\n");
+  const offset = line.length - trimmed.length;
+  const match = readMathAt(rest, offset);
+  if (!match || !match.display) return null;
+  const after = rest.slice(match.end);
+  const sameLine = after.indexOf("\n");
+  const tail = sameLine < 0 ? after : after.slice(0, sameLine);
+  if (tail.trim() !== "") return null;
+  const consumed = rest.slice(0, match.end).split("\n").length;
+  return { html: renderMathBlockHtml(match.tex), next: start + consumed };
+}
+
 function renderBlocks(lines: string[]): string {
   let html = "";
   let paragraph: string[] = [];
@@ -495,6 +538,14 @@ function renderBlocks(lines: string[]): string {
     if (line.trim() === "") {
       flushParagraph();
       i++;
+      continue;
+    }
+
+    const displayMath = displayMathBlock(lines, i);
+    if (displayMath) {
+      flushParagraph();
+      html += displayMath.html;
+      i = displayMath.next;
       continue;
     }
 
