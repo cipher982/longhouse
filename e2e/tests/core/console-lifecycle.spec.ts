@@ -173,11 +173,19 @@ test.describe("Console lifecycle contract", () => {
       );
       expect(firstResponse.ok(), await firstResponse.text()).toBe(true);
       const first = await firstResponse.json();
-      expect(first.outcome).toBe("sent");
+      // The HTTP response acknowledges the saved turn. Delivery happens on
+      // the control socket, so verify the command against that same receipt.
+      expect(first.disposition).toBe("accepted");
+      expect(first.outcome).toBe("queued");
+      expect(first.turn.state).toBe("starting");
+      expect(first.turn.receipt_id).toBeTruthy();
+      expect(first.live_input_id).toBe(first.turn.receipt_id);
 
       await expect.poll(() => machine.commands.length).toBe(1);
       const firstCommand = machine.commands[0];
       expect(firstCommand.command_type).toBe("session.turn.start");
+      expect(firstCommand.payload.turn_id).toBe(first.turn.turn_id);
+      expect(firstCommand.payload.run_id).toBe(first.turn.run_id);
       const firstRunId = String(firstCommand.payload.run_id);
 
       await publishRuntimeEvent(request, token, {
@@ -223,6 +231,7 @@ test.describe("Console lifecycle contract", () => {
       expect(secondResponse.ok(), await secondResponse.text()).toBe(true);
       const second = await secondResponse.json();
       expect(second.outcome).toBe("queued");
+      expect(second.turn.state).toBe("queued");
       expect(machine.commands).toHaveLength(1);
 
       await publishRuntimeEvent(request, token, {
@@ -240,6 +249,7 @@ test.describe("Console lifecycle contract", () => {
       });
 
       await expect.poll(() => machine.commands.length).toBe(2);
+      expect(machine.commands[1].payload.turn_id).toBe(second.turn.turn_id);
       const secondRunId = String(machine.commands[1].payload.run_id);
       await expect
         .poll(async () => {
