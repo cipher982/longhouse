@@ -509,7 +509,16 @@ pub fn runtime_failure_facts(runtime_meta: Option<&Value>) -> Vec<Value> {
             }
         }
         payload.insert("terminal".to_string(), Value::Bool(true));
-        payload.insert("source".to_string(), Value::String("hook".to_string()));
+        let source = if f.get("source").and_then(Value::as_str) == Some("runtime") {
+            let code = f.get("error_type").and_then(Value::as_str);
+            if let Some(class) = crate::runtime_events::failure_class_of_code(code) {
+                payload.insert("failure_class".to_string(), json!(class));
+            }
+            "runtime"
+        } else {
+            "hook"
+        };
+        payload.insert("source".to_string(), json!(source));
         let at_str = at_v
             .as_str()
             .map(str::to_string)
@@ -517,7 +526,7 @@ pub fn runtime_failure_facts(runtime_meta: Option<&Value>) -> Vec<Value> {
         facts.push(json!({
             "kind": "step.api_error",
             "at": at_str,
-            "source_epoch": "hook",
+            "source_epoch": source,
             "source_position": Value::Null,
             "payload": Value::Object(payload),
             "commit_seq": "0",

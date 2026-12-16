@@ -2933,13 +2933,41 @@ fn build_runtime_delegation_facts(
     Ok(facts)
 }
 
+// A dead provider cannot append a final transcript record. Preserve the
+// observed failure on the same bounded timeline path as hook errors. A
+// disconnect, an interrupted turn or a missing heartbeat is never a crash.
+fn runtime_timeline_failure(ev: &RuntimeEventInput) -> Option<Map<String, Value>> {
+    if let Some(raw) = ev
+        .payload
+        .get("provider_failure")
+        .and_then(Value::as_object)
+    {
+        return sanitize_runtime_failure(raw, ev.occurred_at);
+    }
+    if ev.kind != "terminal_signal"
+        || ev.payload.get("terminal_state")?.as_str()? != "run_failed"
+        || exit_status_for_terminal("run_failed", &ev.payload) != "provider_crashed"
+    {
+        return None;
+    }
+    Some(Map::from_iter([
+        ("at".into(), json!(format_iso_utc(ev.occurred_at))),
+        ("source".into(), json!("runtime")),
+        ("error_type".into(), json!("provider_crashed")),
+        (
+            "error".into(),
+            json!("The agent stopped unexpectedly before the turn finished."),
+        ),
+    ]))
+}
+
 fn build_runtime_meta_facts(
     conn: &Connection,
     events: &[RuntimeEventInput],
 ) -> Result<Vec<ReducerFact>, StoreError> {
     let mut sorted: Vec<&RuntimeEventInput> = events.iter().collect();
     sorted.sort_by_key(|e| e.occurred_at);
-    let mut candidates: Vec<&RuntimeEventInput> = Vec::new();
+    let mut candidates = Vec::new();
     let mut session_ids: HashSet<String> = HashSet::new();
     for ev in sorted {
         let Some(ref sid) = ev.session_id else {
@@ -2955,12 +2983,9 @@ fn build_runtime_meta_facts(
             .get("permission_mode")
             .and_then(|v| v.as_str())
             .is_some_and(|s| !s.trim().is_empty());
-        let has_failure = ev
-            .payload
-            .get("provider_failure")
-            .is_some_and(Value::is_object);
-        if has_usage || has_crons || has_mode || has_failure {
-            candidates.push(ev);
+        let failure = runtime_timeline_failure(ev);
+        if has_usage || has_crons || has_mode || failure.is_some() {
+            candidates.push((ev, failure));
             session_ids.insert(sid.clone());
         }
     }
@@ -2994,7 +3019,7 @@ fn build_runtime_meta_facts(
     }
 
     let mut dirty: BTreeMap<String, (DateTime<Utc>, String)> = BTreeMap::new();
-    for ev in candidates {
+    for (ev, failure) in candidates {
         let sid = ev.session_id.as_deref().unwrap();
         let occurred_at = ev.occurred_at;
         let mut st = state_by_session.get(sid).cloned().unwrap_or_default();
@@ -3052,37 +3077,31 @@ fn build_runtime_meta_facts(
                 changed = true;
             }
         }
-        if let Some(raw_fail) = ev
-            .payload
-            .get("provider_failure")
-            .and_then(|v| v.as_object())
-        {
-            if let Some(fail) = sanitize_runtime_failure(raw_fail, occurred_at) {
-                let mut known: Vec<Map<String, Value>> = st
-                    .get("provider_failures")
-                    .and_then(|v| v.as_array())
-                    .map(|a| a.iter().filter_map(|v| v.as_object().cloned()).collect())
-                    .unwrap_or_default();
-                let at_s = fail.get("at").and_then(|v| v.as_str()).unwrap_or("");
-                if known
-                    .iter()
-                    .all(|it| it.get("at").and_then(|v| v.as_str()) != Some(at_s))
-                {
-                    known.push(fail);
-                    known.sort_by(|a, b| {
-                        let sa = a.get("at").and_then(|v| v.as_str()).unwrap_or("");
-                        let sb = b.get("at").and_then(|v| v.as_str()).unwrap_or("");
-                        sa.cmp(sb)
-                    });
-                    if known.len() > RUNTIME_FAILURES_KEPT {
-                        known = known.split_off(known.len() - RUNTIME_FAILURES_KEPT);
-                    }
-                    st.insert(
-                        "provider_failures".to_string(),
-                        Value::Array(known.into_iter().map(Value::Object).collect()),
-                    );
-                    changed = true;
+        if let Some(fail) = failure {
+            let mut known: Vec<Map<String, Value>> = st
+                .get("provider_failures")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|v| v.as_object().cloned()).collect())
+                .unwrap_or_default();
+            let at_s = fail.get("at").and_then(|v| v.as_str()).unwrap_or("");
+            if known
+                .iter()
+                .all(|it| it.get("at").and_then(|v| v.as_str()) != Some(at_s))
+            {
+                known.push(fail);
+                known.sort_by(|a, b| {
+                    let sa = a.get("at").and_then(|v| v.as_str()).unwrap_or("");
+                    let sb = b.get("at").and_then(|v| v.as_str()).unwrap_or("");
+                    sa.cmp(sb)
+                });
+                if known.len() > RUNTIME_FAILURES_KEPT {
+                    known = known.split_off(known.len() - RUNTIME_FAILURES_KEPT);
                 }
+                st.insert(
+                    "provider_failures".to_string(),
+                    Value::Array(known.into_iter().map(Value::Object).collect()),
+                );
+                changed = true;
             }
         }
         if !changed {
@@ -3354,6 +3373,36 @@ mod tests {
             dedupe_key: dedupe_key.to_string(),
             payload: Map::new(),
         }
+    }
+
+    #[test]
+    fn a_provider_crash_survives_replay_as_one_timeline_row() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE live_session_state (session_id TEXT, runtime_meta_json TEXT);",
+        )
+        .unwrap();
+        let mut event = runtime_event("run-1", "2026-12-16T04:35:53Z", "terminal");
+        event.kind = "terminal_signal".into();
+        event.payload.insert(
+            "stderr_tail".into(),
+            json!("Codex app-server exited before the turn ended"),
+        );
+        for state in ["run_cancelled", "run_completed"] {
+            event.payload.insert("terminal_state".into(), json!(state));
+            assert!(runtime_timeline_failure(&event).is_none());
+        }
+        event
+            .payload
+            .insert("terminal_state".into(), json!("run_failed"));
+        let facts = build_runtime_meta_facts(&conn, &[event.clone(), event]).unwrap();
+        assert_eq!(facts.len(), 1);
+        let rows =
+            longhouse_catalog_core::health::runtime_failure_facts(facts[0].value_json.as_deref());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["kind"], "step.api_error");
+        assert_eq!(rows[0]["payload"]["failure_class"], "crash");
+        assert_eq!(rows[0]["payload"]["source"], "runtime");
     }
 
     #[test]
