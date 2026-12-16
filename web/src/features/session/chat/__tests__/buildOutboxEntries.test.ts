@@ -155,6 +155,7 @@ describe("buildOutboxEntries receipt marks", () => {
       }),
     ]);
     expect(skewed.at).toBe("2026-12-16T04:35:53Z");
+    expect(skewed.transcriptAnchor).toBe(true);
 
     // A steer waiting for its own row keeps its place at the tail.
     const [steer] = build([

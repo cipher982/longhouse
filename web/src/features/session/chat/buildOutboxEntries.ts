@@ -80,19 +80,24 @@ interface BuildOutboxEntriesOptions {
  * present: transcript rows use that clock, and comparing them with the
  * server's receipt clock puts a send under its own reply on clock skew.
  */
+type Placement = { at: string; transcriptAnchor: boolean };
+
 function placementTime(
   createdAt: string | null | undefined,
   turnStartedAt: string | null | undefined,
   transcriptStartedAt: string | null | undefined,
-): string | null {
-  if (transcriptStartedAt) return transcriptStartedAt;
-  if (!createdAt) return turnStartedAt ?? null;
-  if (!turnStartedAt) return createdAt;
+): Placement | null {
+  if (transcriptStartedAt) return { at: transcriptStartedAt, transcriptAnchor: true };
+  if (!createdAt) return turnStartedAt ? { at: turnStartedAt, transcriptAnchor: false } : null;
+  if (!turnStartedAt) return { at: createdAt, transcriptAnchor: false };
   const createdMs = parseUTC(createdAt).getTime();
   const turnMs = parseUTC(turnStartedAt).getTime();
-  if (!Number.isFinite(createdMs)) return turnStartedAt;
-  if (!Number.isFinite(turnMs)) return createdAt;
-  return turnMs > createdMs ? turnStartedAt : createdAt;
+  if (!Number.isFinite(createdMs)) return { at: turnStartedAt, transcriptAnchor: false };
+  if (!Number.isFinite(turnMs)) return { at: createdAt, transcriptAnchor: false };
+  return {
+    at: turnMs > createdMs ? turnStartedAt : createdAt,
+    transcriptAnchor: false,
+  };
 }
 
 // A saved send whose machine is not connected: it waits for that machine and
@@ -227,7 +232,7 @@ export function buildOutboxEntries({
         attachments,
         state: "delivered",
       };
-      if (at) placed.push({ ...entry, at });
+      if (at) placed.push({ ...entry, at, transcriptAnchor: true });
       else inFlight.push(entry);
       continue;
     }
@@ -280,7 +285,7 @@ export function buildOutboxEntries({
         label: labelFor(state),
         detail: stale ? STALE_CONSOLE_TURN_DETAIL : null,
       };
-      if (at) placed.push({ ...entry, at });
+      if (at) placed.push({ ...entry, at: at.at, transcriptAnchor: at.transcriptAnchor });
       else inFlight.push(entry);
     } else if (turnState === "queued") {
       queued.push({
@@ -322,7 +327,7 @@ export function buildOutboxEntries({
         label: labelFor(state),
         starting: startingProvider(row.intent, turnState, row),
       };
-      if (at) placed.push({ ...entry, at });
+      if (at) placed.push({ ...entry, at: at.at, transcriptAnchor: at.transcriptAnchor });
       else inFlight.push(entry);
     } else if (row.status === "delivering") {
       const state: OutboxEntryState = waitingForMachine(row)
@@ -370,18 +375,19 @@ export function buildOutboxEntries({
       // or one its run lost. The receipt is the only record, so it stands
       // at the time it was sent, among the transcript rows, for every client.
       const lost = failedBeforeRecorded(row);
+      const placement = placementTime(
+        row.created_at,
+        row.turn?.started_at,
+        row.turn?.transcript_started_at,
+      );
       placed.push({
         key,
         clientRequestId,
         sentAt: row.created_at ?? null,
         text: row.text,
         attachments,
-        at:
-          placementTime(
-            row.created_at,
-            row.turn?.started_at,
-            row.turn?.transcript_started_at,
-          ) ?? row.created_at,
+        at: placement?.at ?? row.created_at,
+        transcriptAnchor: placement?.transcriptAnchor ?? false,
         state: lost
           ? "failed"
           : "delivered",
@@ -472,16 +478,26 @@ export function buildOutboxEntries({
         receiptOutboxState(appliedIntent, "delivered", !inTranscript(receipt)) ??
         "delivered";
       const entry: OutboxEntry = { ...base, state };
-      if (placementAt && state !== "steering") placed.push({ ...entry, at: placementAt });
-      else inFlight.push(entry);
+      if (placementAt && state !== "steering") {
+        placed.push({
+          ...entry,
+          at: placementAt.at,
+          transcriptAnchor: placementAt.transcriptAnchor,
+        });
+      } else inFlight.push(entry);
     } else if (
       pending.phase === "unknown" &&
       pending.deliveryStatus === "delivered" &&
       pending.detail === STALE_CONSOLE_TURN_DETAIL
     ) {
       const entry: OutboxEntry = { ...base, state: "delivered", detail: pending.detail };
-      if (placementAt) placed.push({ ...entry, at: placementAt });
-      else inFlight.push(entry);
+      if (placementAt) {
+        placed.push({
+          ...entry,
+          at: placementAt.at,
+          transcriptAnchor: placementAt.transcriptAnchor,
+        });
+      } else inFlight.push(entry);
     } else if (pending.phase === "unknown" && gaveUpWithoutAnswer(receipt)) {
       // The server waited for the machine past every budget and the
       // transcript never showed the message. It may still arrive (a late
@@ -597,7 +613,11 @@ export function buildOutboxEntries({
         state !== "waiting" &&
         state !== "follow-up"
       ) {
-        placed.push({ ...entry, at: placementAt });
+        placed.push({
+          ...entry,
+          at: placementAt.at,
+          transcriptAnchor: placementAt.transcriptAnchor,
+        });
       } else {
         inFlight.push(entry);
       }

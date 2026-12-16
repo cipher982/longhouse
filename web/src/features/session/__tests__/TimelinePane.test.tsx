@@ -2253,6 +2253,75 @@ describe("TimelinePane outbox", () => {
     expect(order()).toEqual(["event-1", "delivered", "event-31"]);
   });
 
+  it("keeps a skewed server-clock send behind its reply but a transcript-clock send above it", () => {
+    const durable = makeMessageItem("earlier turn");
+    const live: TimelineItem = {
+      kind: "message",
+      event: {
+        ...messageItem.event,
+        id: -3,
+        role: "assistant",
+        content_text: "Now the tests. Each fixture matches its repo.",
+        timestamp: "2026-11-28T22:32:22Z",
+      },
+    };
+    const baseProps = {
+      totalEntries: 1,
+      loadedEntries: 1,
+      abandonedEvents: 0,
+      showAbandonedBranches: false,
+      onShowAbandonedBranchesChange: vi.fn(),
+      hasPreviousPage: false,
+      isFetchingPreviousPage: false,
+      onFetchPreviousPage: vi.fn(),
+      selectedKey: null,
+      onSelectKey: vi.fn(),
+    };
+    const order = () =>
+      [...document.querySelectorAll('[data-testid="session-outbox-row"], #event--3, #event-1')].map(
+        (node) => node.getAttribute("data-outbox-state") ?? node.id,
+      );
+    const { rerender } = render(<TimelinePane {...baseProps} items={[durable]} outbox={[]} />);
+    // Server clock is 18s ahead; the server-anchored receipt keeps the skew
+    // allowance, so the preview from that clock stays above it.
+    rerender(
+      <TimelinePane
+        {...baseProps}
+        items={[durable, live]}
+        outbox={[
+          {
+            key: "receipt:req-skew",
+            clientRequestId: "req-skew",
+            sentAt: "2026-11-28T22:32:41Z",
+            at: "2026-11-28T22:32:40Z",
+            text: "/goal keep going",
+            state: "delivered" as const,
+          },
+        ]}
+      />,
+    );
+    expect(order()).toEqual(["event-1", "event--3", "delivered"]);
+    // A transcript-clock anchor shares the row's clock: its own reply comes after it.
+    rerender(
+      <TimelinePane
+        {...baseProps}
+        items={[durable, live]}
+        outbox={[
+          {
+            key: "receipt:req-skew",
+            clientRequestId: "req-skew",
+            sentAt: "2026-11-28T22:32:41Z",
+            at: "2026-11-28T22:32:20Z",
+            transcriptAnchor: true,
+            text: "/goal keep going",
+            state: "delivered" as const,
+          },
+        ]}
+      />,
+    );
+    expect(order()).toEqual(["event-1", "delivered", "event--3"]);
+  });
+
   it("keeps a steer sent mid-reply below that reply when the reply is saved after the send", () => {
     // The provider stamps the saved reply when it finished, after the send; the reader saw the reply first.
     const durable = makeMessageItem("earlier turn");

@@ -89,6 +89,8 @@ export interface OutboxEntry {
    * instead of at the tail.
    */
   at?: string | null;
+  /** True when `at` is on the transcript clock, the clock live and saved rows use. */
+  transcriptAnchor?: boolean;
   /** Provider reply for a slash command delivered before the send returned. */
   commandReply?: InputCommandResponse | null;
 }
