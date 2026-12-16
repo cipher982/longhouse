@@ -366,6 +366,10 @@ async fn step_search_v2_once_indexes_render_object_and_acks_catalogd() {
     let state = tenant.app_state();
 
     let session_id = Uuid::new_v4();
+    let mut commits = state
+        .catalog
+        .subscribe_events()
+        .expect("in-process catalog");
     let needle = "xylophonequantumprojection42";
     seed_storage_v2_session_with_render(
         &state,
@@ -375,6 +379,10 @@ async fn step_search_v2_once_indexes_render_object_and_acks_catalogd() {
     )
     .await;
 
+    assert!(matches!(
+        commits.try_recv(),
+        longhouse_catalogd::events::CatalogTryRecv::Item(_)
+    ));
     let mut binding = StoreBindingCache::default();
     let claimed = step_search_v2_once(&state, &mut binding, 4).await.unwrap();
     assert_eq!(claimed, 1, "expected search-v2 to claim seeded session");
@@ -400,14 +408,21 @@ async fn step_search_v2_once_indexes_render_object_and_acks_catalogd() {
     assert!(
         results
             .iter()
-            .any(|r| r.get("session_id").and_then(Value::as_str)
-                == Some(&session_id.to_string())),
+            .any(|r| r.get("session_id").and_then(Value::as_str) == Some(&session_id.to_string())),
         "expected session {session_id} in search results: {search_resp}"
     );
 
     // Second pass should find zero lagging sessions because catalogd acked completion.
+    let mut idle = state.catalog.subscribe_events().unwrap();
     let claimed_again = step_search_v2_once(&state, &mut binding, 4).await.unwrap();
     assert_eq!(claimed_again, 0);
+    assert!(
+        matches!(
+            idle.try_recv(),
+            longhouse_catalogd::events::CatalogTryRecv::Empty
+        ),
+        "an empty claim must leave the projector asleep until the next commit"
+    );
 }
 
 #[tokio::test]

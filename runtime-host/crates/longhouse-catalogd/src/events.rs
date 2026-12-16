@@ -175,6 +175,17 @@ pub fn classify_mutation(
         return None;
     }
 
+    // An idle claim reports the existing commit sequence. Publishing it would
+    // wake the same projectors that just checked for work, bypassing backoff.
+    if method == "projector.state.claim.v2"
+        && result
+            .get("claimed")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    {
+        return None;
+    }
+
     let commit_seq = extract_commit_seq(result)?;
     let kind = classify_method_kind(method);
 
@@ -543,6 +554,24 @@ mod tests {
             device_id: None,
         });
         assert_eq!(delivered, 0);
+    }
+
+    #[test]
+    fn idle_projector_claim_does_not_wake_the_claimant() {
+        let method = "projector.state.claim.v2";
+        let params = json!({"projector": "search"});
+        for seq in ["0", "42"] {
+            let idle = json!({"claimed": [], "exact_replay": false, "commit_seq": seq});
+            assert_eq!(classify_mutation(method, &params, &idle), None);
+        }
+
+        let acquired = json!({
+            "claimed": [{"session_id": "s1"}],
+            "exact_replay": false,
+            "commit_seq": "43",
+        });
+        let event = classify_mutation(method, &params, &acquired).expect("new lease");
+        assert_eq!(event.commit_seq, 43);
     }
 
     #[test]
