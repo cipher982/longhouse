@@ -129,6 +129,16 @@ struct TimelineView: View {
         self.initialDeviceId = initialDeviceId
         _viewModel = StateObject(wrappedValue: TimelineViewModel(deviceId: initialDeviceId))
     }
+#if DEBUG
+    init(gallery: TimelineSessionsClient) {
+        initialDeviceId = nil
+        _viewModel = StateObject(wrappedValue: TimelineViewModel(
+            apiFactory: { _ in gallery },
+            enableRealtime: false,
+            enableConnectivityClock: false
+        ))
+    }
+#endif
     @State private var searchText = ""
 
     private var effectiveConnectionBanner: TimelineConnectivityBanner {
@@ -204,7 +214,7 @@ struct TimelineView: View {
 
     /// Wrap non-scroll states so the connection strip still appears at the
     /// top of the screen even when there's no list to scroll. The loaded
-    /// state renders the strip *inside* the ScrollView instead so it
+    /// state renders the strip *inside* the list instead so it
     /// scrolls up with the large title.
     @ViewBuilder
     private func nonScrollingShell<Inner: View>(@ViewBuilder _ inner: () -> Inner) -> some View {
@@ -223,20 +233,24 @@ struct TimelineView: View {
             .navigationTitle("Timeline")
             .searchable(text: $searchText, prompt: "Filter sessions")
             .navigationDestination(for: SessionRoute.self) { route in
-                SessionView(
-                    sessionId: route.sessionId,
-                    fallbackTitle: route.fallbackTitle,
-                    fallbackSubtitle: route.fallbackSubtitle,
-                    onTranscriptDiagnostics: nil,
-                    onOpenSubagent: { childSessionId in
-                        // A worker pushes onto the same stack: it is part of this
-                        // session's work, so Back returns to the row that spawned it.
-                        path.append(SessionRoute(sessionId: childSessionId, fallbackTitle: "Subagent"))
-                    },
-                    onOpenSession: { newSessionId in
-                        path.append(SessionRoute(sessionId: newSessionId, fallbackTitle: "Session"))
-                    }
-                )
+                if UITestHooks.shouldUseInboxGalleryFixture {
+                    Text(route.sessionId)
+                } else {
+                    SessionView(
+                        sessionId: route.sessionId,
+                        fallbackTitle: route.fallbackTitle,
+                        fallbackSubtitle: route.fallbackSubtitle,
+                        onTranscriptDiagnostics: nil,
+                        onOpenSubagent: { childSessionId in
+                            // A worker pushes onto the same stack: it is part of this
+                            // session's work, so Back returns to the row that spawned it.
+                            path.append(SessionRoute(sessionId: childSessionId, fallbackTitle: "Subagent"))
+                        },
+                        onOpenSession: { newSessionId in
+                            path.append(SessionRoute(sessionId: newSessionId, fallbackTitle: "Session"))
+                        }
+                    )
+                }
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {

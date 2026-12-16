@@ -60,51 +60,46 @@ struct TimelineSessionList: View {
 
     @ViewBuilder
     private func searchFooter(_ search: TimelineSearchPresentation) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Divider()
-                .padding(.top, 2)
-
-            switch search.remote {
-            case .idle:
-                searchActionRow(
-                    title: "Search all sessions",
-                    detail: "All indexed history, including sessions not loaded here",
-                    systemImage: "magnifyingglass",
-                    identifier: "timeline-search-all",
-                    action: search.onSearchAll
-                )
-            case .loading:
-                HStack(spacing: 9) {
-                    ProgressView().controlSize(.small)
-                    Text("Searching all sessions for “\(search.query)”…")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 8)
-                .accessibilityIdentifier("timeline-search-in-flight")
-            case .error(let message):
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(message)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Button("Try again", action: search.onRetry)
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                }
-                .padding(.vertical, 4)
-            case .empty:
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("No session in your indexed history matches “\(search.query)”.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Button("Try again", action: search.onRetry)
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                }
-                .padding(.vertical, 4)
-            case .loaded(let sessions):
-                searchResultsSection(sessions: sessions, search: search)
+        switch search.remote {
+        case .idle:
+            searchActionRow(
+                title: "Search all sessions",
+                detail: "All indexed history, including sessions not loaded here",
+                systemImage: "magnifyingglass",
+                identifier: "timeline-search-all",
+                action: search.onSearchAll
+            )
+        case .loading:
+            HStack(spacing: 9) {
+                ProgressView().controlSize(.small)
+                Text("Searching all sessions for “\(search.query)”…")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
+            .padding(.vertical, 8)
+            .accessibilityIdentifier("timeline-search-in-flight")
+        case .error(let message):
+            VStack(alignment: .leading, spacing: 8) {
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button("Try again", action: search.onRetry)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            .padding(.vertical, 4)
+        case .empty:
+            VStack(alignment: .leading, spacing: 10) {
+                Text("No session in your indexed history matches “\(search.query)”.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button("Try again", action: search.onRetry)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            .padding(.vertical, 4)
+        case .loaded(let sessions):
+            searchResultsSection(sessions: sessions, search: search)
         }
     }
 

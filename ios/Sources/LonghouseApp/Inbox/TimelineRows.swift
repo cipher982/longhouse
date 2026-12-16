@@ -14,7 +14,13 @@ struct TimelineSessionCardRow: View {
         let isUnread = role == .open && session.stateFacts.unread
         let isReceded = role == .history && (signal == .closed || session.isReceded)
         let edgeColor: Color? = isAttention ? signal.dotColor : nil
-        let isIdle = session.stateFacts.primary?.key == "idle" && !session.stateFacts.workClaimExpired(asOf: Date())
+        let facts = session.stateFacts
+        let expired = facts.workClaimExpired()
+        let resting = ["idle", "ready", "closed", "ended"].contains(facts.primary?.key ?? "")
+        let showRuntime = !resting || expired || facts.terminalFailureLabel != nil ||
+            signal == .working || signal == .attention || isAttention ||
+            session.goal?.trimmedObjective != nil || session.shouldAnnotateTimelineStatusAsStale
+        let delegated = signal == .quiet && facts.primary?.key == "delegated_work" && !expired
         let titleWeight: Font.Weight = isUnread ? .bold : .regular
 
         HStack(alignment: .top, spacing: 11) {
@@ -71,17 +77,13 @@ struct TimelineSessionCardRow: View {
                 if isUnread && signal != .working && !isAttention &&
                     ["failed", "cancelled"].contains(session.stateFacts.lastResultOutcome?.lowercased() ?? "") {
                     NewResultLine(session: session)
-                } else if signal == .working || isAttention || session.goal?.trimmedObjective != nil ||
-                            session.shouldAnnotateTimelineStatusAsStale || !isIdle {
+                } else if showRuntime {
                     CompactRuntimeLine(session: session, signal: signal)
                 }
             }
-            if role == .open && (signal == .working || isAttention || session.stateFacts.primary?.key == "delegated_work") {
-                TimelineHearthLamp(
-                    session: session,
-                    suppressed: connectivityBanner != .none,
-                    revalidating: revalidating
-                )
+            if role == .open, connectivityBanner == .none,
+               (signal == .working && !revalidating) || signal == .attention || delegated {
+                TimelineHearthLamp(session: session)
             }
         }
         .padding(.vertical, 11)
@@ -392,9 +394,6 @@ func stateDurationLabel(for session: SessionSummary) -> String? {
 
 private func runtimeBadgeAccessibilityLabel(for session: SessionSummary, stale: Bool) -> String {
     var parts = [session.spokenStatusLabel()]
-    if let duration = stateDurationLabel(for: session) {
-        parts.append(duration)
-    }
     if stale {
         parts.append("stale")
     }

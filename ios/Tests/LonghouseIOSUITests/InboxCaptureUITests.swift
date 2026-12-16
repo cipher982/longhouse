@@ -20,6 +20,26 @@ final class TimelineUITests: FixtureUITestCase {
         row.swipeLeft()
         XCTAssertTrue(done.waitToExist(timeout: 5))
         capture(app, name: "timeline-swipe")
+        done.tap()
+        let undo = app.buttons["timeline-done-undo-button"]
+        XCTAssertTrue(undo.waitToExist(timeout: 3))
+        let unread = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Evaluate candidate' AND label CONTAINS 'unread'")).firstMatch
+        XCTAssertFalse(unread.exists)
+        undo.tap()
+        XCTAssertTrue(unread.waitToExist(timeout: 5))
+    }
+
+    func testOpenSecondSearchResult() {
+        let app = FixtureApp.open(FixtureApp.Fixture(environment: ["LONGHOUSE_UI_TEST_INBOX_GALLERY_FIXTURE": "1"]))
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitToExist(timeout: 10))
+        search.tap()
+        search.typeText("registry cleanup")
+        app.buttons["timeline-search-all"].tap()
+        let second = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Managed CLI registry cleanup'")).firstMatch
+        XCTAssertTrue(second.waitToExist(timeout: 5))
+        second.tap()
+        XCTAssertTrue(app.staticTexts["search-2"].waitToExist(timeout: 5))
     }
 
     /// The timeline lists the gallery's sessions and keeps them through a scroll.

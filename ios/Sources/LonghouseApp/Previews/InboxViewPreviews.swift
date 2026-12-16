@@ -989,11 +989,29 @@ enum HearthPitchFixture {
     }
 }
 
+private struct GalleryClient: TimelineSessionsClient {
+    func recentSessions(limit: Int, deviceId: String?) async throws -> [SessionSummary] {
+        await MainActor.run { InboxGalleryFixture.sessions }
+    }
+
+    func searchSessions(query: String, daysBack: Int?, limit: Int, deviceId: String?) async throws -> [SessionSummary] {
+        await MainActor.run { searchPreviewSessions() }
+    }
+}
+
 struct InboxGalleryUITestFixtureView: View {
     @State private var searchText = ""
     @State private var tick = 0
 
     var body: some View {
+        if UITestHooks.shouldRunHearthPitch || UITestHooks.shouldRunHearthLive {
+            animatedGallery
+        } else {
+            TimelineView(gallery: GalleryClient())
+        }
+    }
+
+    private var animatedGallery: some View {
         NavigationStack {
             TimelineSessionList(
                 sessions: UITestHooks.shouldRunHearthPitch

@@ -3,24 +3,21 @@ import SwiftUI
 /// A timeline row's fire: the session's status as a small simulated fire
 /// (`HearthEngine`). The cell is a placeholder in the row's layout; the fire
 /// draws a little taller and wider than it (`HearthGeometry`), as light on
-/// the card. Decoration only: the row's dot and status line carry the state.
+/// the card. Decoration only: the row's status line carries the state.
 struct TimelineHearthLamp: View {
     static let cell = CGSize(width: 34, height: 46)
 
     let session: SessionSummary
-    let suppressed: Bool
-    var revalidating: Bool = false
-    var resting: Bool = false
     @Environment(\.colorScheme) private var colorScheme
     @State private var failed = !HearthEngine.shared.isAvailable
 
     var body: some View {
-        let snapshot = HearthSnapshot(session: session, suppressed: suppressed, revalidating: revalidating, resting: resting, now: Date())
+        let snapshot = HearthSnapshot(session: session, suppressed: false, revalidating: false, resting: false, now: Date())
         let bounds = HearthGeometry(cell: Self.cell).bounds
         Color.clear
             .frame(width: Self.cell.width, height: Self.cell.height)
             .overlay(alignment: .topLeading) {
-                if resting || failed {
+                if failed {
                     HearthGlyph(mode: snapshot.mode)
                 } else {
                     HearthLayer(
