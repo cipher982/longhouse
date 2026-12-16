@@ -2,6 +2,8 @@
 name = "longhouse"
 version = "0.1.105"
 description = "Python development, QA, and contract tooling for Longhouse."
+# Guards against accidentally uploading this local QA package to public PyPI.
+classifiers = ["Private :: Do Not Upload"]
 requires-python = ">=3.12,<3.15"
 # The native Runtime Host, CLI, engine, and desktop app ship as signed
 # GitHub Releases installed by scripts/install.sh. There is no Python wheel or

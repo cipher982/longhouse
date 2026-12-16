@@ -965,7 +965,7 @@ jobs:
             fi
           done < local-runtime-checksums.txt
           for name in *; do
-            case "$name" in local-runtime-checksums.txt | *.whl) continue ;; esac
+            case "$name" in local-runtime-checksums.txt) continue ;; esac
             grep -q "  $name\$" local-runtime-checksums.txt || echo "::warning::$name is attached but not in the manifest; nothing installs it"
           done
 

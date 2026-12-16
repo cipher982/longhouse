@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -15,6 +16,7 @@ def main() -> int:
     verify = (ROOT / ".github/workflows/verify-release-install.yml").read_text(encoding="utf-8")
     quickstart = (ROOT / "web/src/features/marketing/docs/QuickStartPage.tsx").read_text(encoding="utf-8")
     pyproject = (ROOT / "server/pyproject.toml").read_text(encoding="utf-8")
+    pyproject_data = tomllib.loads(pyproject)
     problems: list[str] = []
     upgrade = (ROOT / "scripts/ci/machine_upgrade_test.py").read_text(encoding="utf-8")
     if "zerg.main:app" in upgrade or ".local/bin/longhouse-server" not in upgrade:
@@ -44,6 +46,10 @@ def main() -> int:
             problems.append(f"local-runtime-release.yml does not attach {asset}")
     if "package-runtime-host.sh" not in release_workflow:
         problems.append("local-runtime-release.yml does not use package-runtime-host.sh")
+    if 'case "$name" in local-runtime-checksums.txt | *.whl) continue ;; esac' in release_workflow:
+        problems.append("local-runtime-release.yml still exempts legacy wheels from the unmatched-asset warning")
+    if 'case "$name" in local-runtime-checksums.txt) continue ;; esac' not in release_workflow:
+        problems.append("local-runtime-release.yml does not warn about unmatched attached release assets")
     if "longhouse-runtime-${target}.tar.gz" not in install:
         problems.append("install.sh does not fetch the per-target Runtime Host archive")
     if "uv tool install" in install:
@@ -56,6 +62,8 @@ def main() -> int:
         problems.append("Quick Start does not show the installed Runtime Host demo")
     if "longhouse-server =" in pyproject or "[project.scripts]" in pyproject:
         problems.append("server/pyproject.toml still publishes an installable Python entrypoint")
+    if "Private :: Do Not Upload" not in pyproject_data.get("project", {}).get("classifiers", []):
+        problems.append("server/pyproject.toml does not mark the local QA package Private :: Do Not Upload")
     if "uv tool install" in (ROOT / "server/README.md").read_text(encoding="utf-8"):
         problems.append("server/README.md still tells readers to install the Python wheel")
 
