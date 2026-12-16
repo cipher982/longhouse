@@ -215,8 +215,8 @@ await page.screenshot({ path: OUT.replace(/\.jsonl$/, ".png"), fullPage: false }
 await browser.close();
 
 // The ordering rule: once the server accepts a send, the user's row must stop
-// saying "Sending…" before (or as) the agent shows any activity, and no send
-// may end up "Not delivered".
+// showing its sending clock before (or as) the agent shows any activity, and no
+// send may end up "Not delivered".
 const firstAfter = (t, pred) => events.find((e) => e.t >= t && pred(e));
 const verdicts = [];
 const clicks = events.filter((e) => e.source === "user");
@@ -239,7 +239,7 @@ for (const [index, click] of clicks.entries()) {
   if (idleAtClick && accepted?.status === 200 && /"outcome":"sent"/.test(accepted.body ?? "")) {
     // Anchor on the click: the DOM can flip before Playwright reports the
     // response, and "Sending…" can be shorter than one sample.
-    const settled = firstAfter(click.t, (e) => e.what === "outbox" && /(^|; )(delivered|steering|follow-up|waiting):/.test(e.value ?? ""));
+    const settled = firstAfter(click.t, (e) => e.what === "outbox" && /(^|; )(saved|offline|delivered|steering|follow-up|waiting):/.test(e.value ?? ""));
     const busy = firstAfter(click.t, (e) => e.what === "head" && e.value && !/^idle$/i.test(e.value));
     sentBeforeBusy = Boolean(settled) && (!busy || settled.t <= busy.t);
   }

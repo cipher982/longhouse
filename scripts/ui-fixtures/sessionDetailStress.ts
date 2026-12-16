@@ -2433,6 +2433,53 @@ export function buildSessionConsoleRunningFixture(): SessionDetailFixture {
  *    reads "Not delivered", not "Sent".
  * Invented content.
  */
+/**
+ * An OMP Console session on cube with a send Longhouse saved: OMP is starting
+ * for it (`starting`), or cube is offline so it waits (`offline`).
+ */
+export function buildSessionSendReceiptsFixture(): SessionDetailFixture {
+  const fixture = buildSessionConsoleFixture();
+  fixture.session.provider = "omp";
+  fixture.session.device_id = "cube";
+  fixture.session.control = {
+    ...(fixture.session.control as JsonObject),
+    device_id: "cube",
+    managed_transport: "omp_console",
+  };
+  fixture.thread.sessions = [fixture.session];
+  fixture.workspace = { ...fixture.workspace, session: fixture.session, thread: fixture.thread };
+  return fixture;
+}
+
+const SEND_RECEIPT_BASE = {
+  id: 9201,
+  live_input_id: "send-receipt",
+  client_request_id: "web-send-receipt",
+  text: "Fix the login test and run the suite again.",
+  intent: "auto",
+  status: "delivering",
+  delivery_status: "delivering",
+  attachments: [],
+  created_at: "2026-04-15T16:02:50Z",
+} as const;
+
+export const SESSION_SEND_STARTING_RECEIPTS = [
+  {
+    ...SEND_RECEIPT_BASE,
+    turn: { turn_id: "send-turn", receipt_id: "send-receipt", run_id: "send-run", state: "active", origin: "user", is_fresh: true },
+  },
+] as const;
+
+export const SESSION_SEND_OFFLINE_RECEIPTS = [
+  {
+    ...SEND_RECEIPT_BASE,
+    last_error: "machine_offline: Waiting for the machine to connect",
+    last_error_code: "machine_unreachable",
+    last_error_retryable: false,
+    turn: { turn_id: "send-turn", receipt_id: "send-receipt", run_id: "send-run", state: "starting", origin: "user", is_fresh: true },
+  },
+] as const;
+
 export const SESSION_UNRECORDED_INPUT_RECEIPTS = [
   {
     id: 9101,

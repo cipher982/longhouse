@@ -167,7 +167,12 @@ export function useTimelineOutboxPlacement({
   // of them while it waits.
   const tailPosition = (entry: OutboxEntry): number => {
     const answered =
-      entry.state === "sending" || entry.state === "steering" || entry.state === "delivered" || entry.state === "unconfirmed";
+      entry.state === "sending" ||
+      entry.state === "saved" ||
+      entry.state === "offline" ||
+      entry.state === "steering" ||
+      entry.state === "delivered" ||
+      entry.state === "unconfirmed";
     if (!answered) return livePreviewItems.length;
     const at = livePreviewItems.findIndex((item) => !previewPrecedesSend(item, entry));
     return at < 0 ? livePreviewItems.length : at;

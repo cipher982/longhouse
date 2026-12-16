@@ -95,6 +95,7 @@ import {
   buildSessionCompactingFixture,
   buildSessionOmpGoalFixture,
   buildSessionUnrecordedInputsFixture,
+  buildSessionSendReceiptsFixture,
   buildRailSessionsFixture,
   buildSessionQuestionFixture,
   buildSessionAttentionFixture,
@@ -105,6 +106,8 @@ import {
   SESSION_DETAIL_STRESS_SESSION_ID,
   SESSION_WAKE_ORIGIN_INPUT_RECEIPTS,
   SESSION_UNRECORDED_INPUT_RECEIPTS,
+  SESSION_SEND_STARTING_RECEIPTS,
+  SESSION_SEND_OFFLINE_RECEIPTS,
   SESSION_TONES,
   type SessionTone,
 } from "../ui-fixtures/sessionDetailStress";
@@ -202,6 +205,8 @@ const SCENES = [
   "session-remote-image-outbox",
   "session-wake-origin",
   "session-unrecorded-inputs",
+  "session-send-starting",
+  "session-send-offline",
   "session-question",
   "session-attention",
   "session-resume",
@@ -323,6 +328,8 @@ const SESSION_DETAIL_SCENES: readonly SceneName[] = [
   "session-remote-image-outbox",
   "session-wake-origin",
   "session-unrecorded-inputs",
+  "session-send-starting",
+  "session-send-offline",
   "session-question",
   "session-attention",
   "session-resume",
@@ -528,6 +535,8 @@ function sceneUsesMockApi(scene: SceneName): boolean {
     scene === "session-remote-image-outbox" ||
     scene === "session-wake-origin" ||
     scene === "session-unrecorded-inputs" ||
+    scene === "session-send-starting" ||
+    scene === "session-send-offline" ||
     scene === "session-question" ||
     scene === "session-attention" ||
     scene === "session-resume" ||
@@ -732,6 +741,8 @@ export async function installSceneMocks(
           ? buildSessionShadowConsoleContinueFixture()
         : scene === "session-unrecorded-inputs"
           ? buildSessionUnrecordedInputsFixture()
+        : scene === "session-send-starting" || scene === "session-send-offline"
+          ? buildSessionSendReceiptsFixture()
         : scene === "session-question"
           ? buildSessionQuestionFixture()
           : scene === "session-attention"
@@ -958,6 +969,19 @@ export async function installSceneMocks(
         return;
       }
 
+      if (
+        pathname === `/api/sessions/${fixture.session.id}/inputs` &&
+        (scene === "session-send-starting" || scene === "session-send-offline")
+      ) {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify(
+            scene === "session-send-starting" ? SESSION_SEND_STARTING_RECEIPTS : SESSION_SEND_OFFLINE_RECEIPTS,
+          ),
+        });
+        return;
+      }
       if (pathname === `/api/sessions/${fixture.session.id}/inputs` && scene === "session-unrecorded-inputs") {
         await route.fulfill({
           status: 200,
@@ -2012,6 +2036,13 @@ async function captureBundle(
     );
     await wakeRow.waitFor({ state: "visible", timeout: 10_000 });
     await wakeRow.scrollIntoViewIfNeeded();
+  }
+  if (scene === "session-send-starting" || scene === "session-send-offline") {
+    const sendRow = page.locator('[data-testid="session-outbox-row"]', {
+      hasText: "Fix the login test",
+    });
+    await sendRow.waitFor({ state: "visible", timeout: 10_000 });
+    await sendRow.scrollIntoViewIfNeeded();
   }
   if (scene === "session-unrecorded-inputs") {
     // Frame the steer placed mid-transcript, with the rows around it.
