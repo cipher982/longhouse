@@ -1487,13 +1487,7 @@ pub(super) async fn load_session_hud_extras(
     resolved: &ResolvedSession,
     owner_id: i64,
     include_sync_warning: bool,
-) -> (
-    Option<Value>,
-    Vec<Value>,
-    Vec<Value>,
-    Vec<Value>,
-    Option<Value>,
-) {
+) -> (Option<Value>, Vec<Value>, Vec<Value>, Option<Value>) {
     let storage = state
         .catalog
         .call(
@@ -1521,12 +1515,6 @@ pub(super) async fn load_session_hud_extras(
             provider_facts = legacy_pf.clone();
         }
     }
-    let input_receipts = storage
-        .as_ref()
-        .and_then(|s| s.get("input_receipts"))
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
     let media_refs = storage
         .as_ref()
         .and_then(|s| s.get("media_refs"))
@@ -1575,13 +1563,25 @@ pub(super) async fn load_session_hud_extras(
         }
     }
 
-    (
-        storage,
-        provider_facts,
-        input_receipts,
-        media_refs,
-        sync_warning,
+    (storage, provider_facts, media_refs, sync_warning)
+}
+
+/// The session's messages as every reader sees them: the same rows and the
+/// same projection as `GET /api/sessions/{id}/inputs`, so the phone, the web
+/// and any other client read one receipt shape. An unavailable catalog reads
+/// as no receipts, as the rest of the session's extras do.
+pub(super) async fn load_session_input_receipts(
+    state: &AppState,
+    resolved: &ResolvedSession,
+    owner_id: i64,
+) -> Vec<Value> {
+    crate::routes_session_chat::list_recent_input_summaries(
+        state,
+        &resolved.effective_session_id,
+        owner_id,
     )
+    .await
+    .unwrap_or_default()
 }
 
 pub(super) async fn load_machine_sleeps(

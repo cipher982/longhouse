@@ -374,14 +374,16 @@ enum UnrecordedInputs {
     /// client's own optimistic rows, which still render themselves.
     /// `loadedFrom` is the first loaded row's time while older rows remain
     /// unloaded: a receipt older than it waits for that page instead of
-    /// claiming the top.
+    /// claiming the top. `machineName` names the machine a waiting message
+    /// waits for, whichever device sent it.
     nonisolated static func placedInputs(
         receipts: [SessionInputReceipt],
         loaded: LoadedTranscript,
         notificationEvents: [SessionEvent] = [],
         excluding ownClientRequestIds: Set<String>,
         loadedFrom: Date? = nil,
-        sessionRunning: Bool = false
+        sessionRunning: Bool = false,
+        machineName: String? = nil
     ) -> [SubmittedInput] {
         let shownByNotice = shownByNotifications(receipts: receipts, events: notificationEvents)
         return receipts.compactMap { receipt in
@@ -417,6 +419,9 @@ enum UnrecordedInputs {
                 lastError: lost ? lostDetail : nil,
                 createdAt: createdAt ?? .distantPast
             )
+            if receipt.waitingForMachine, !isNotice, !linked {
+                input.waitingForMachine = machineName ?? "your machine"
+            }
             if let createdAt {
                 input.placedAtSendTime = isNotice || lost
                     || (!linked && !turnRunning && sentBeforeNewestRow(createdAt, loaded: loaded)

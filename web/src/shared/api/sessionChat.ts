@@ -59,6 +59,9 @@ export interface QueuedInputSummary {
   last_error_retryable?: boolean;
   /** The server's plain sentence for a person: show this, never `last_error`. */
   last_error_message?: string | null;
+  /** Saved and waiting for the session's machine to connect; Longhouse
+   * delivers it then. A waiting message carries no error. */
+  waiting_for_machine?: boolean;
   created_at?: string | null;
   attachments?: SessionInputAttachmentSummary[] | null;
   turn?: ConsoleTurnReceipt | null;

@@ -27,7 +27,7 @@ function build(
     turnEndedDraft: null,
     outboxActionsRef: { current: {} as OutboxActionHandlers },
     onDismissTurnEndedDraft: () => {},
-    hostLabel: "cinder",
+    machineName: "cinder",
   });
 }
 
@@ -68,8 +68,7 @@ describe("buildOutboxEntries receipt marks", () => {
 
   it("says a message for an offline machine waits for that machine", () => {
     const offline = receipt({
-      last_error_code: "machine_unreachable",
-      last_error: "machine_offline: Waiting for the machine to connect",
+      waiting_for_machine: true,
       turn: { turn_id: "turn-1", state: "starting", is_fresh: false },
     });
     const [remote] = build([offline]);

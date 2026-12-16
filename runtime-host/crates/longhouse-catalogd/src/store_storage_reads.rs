@@ -7,7 +7,6 @@ use longhouse_catalog_core::time::{
 };
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::{json, Value};
-use std::collections::HashMap;
 
 use crate::store::{CatalogReadStore, StoreError};
 
@@ -306,119 +305,6 @@ fn read_session_provider_facts_tx(
     Ok(facts)
 }
 
-fn read_session_input_receipts_tx(
-    conn: &Connection,
-    session_id: &str,
-    obs_ts: &str,
-) -> Result<Vec<Value>, StoreError> {
-    let mut rows_out: Vec<(String, Value, Option<String>)> = Vec::new();
-    {
-        let mut stmt = conn
-            .prepare(
-                "SELECT r.id, r.owner_id, r.session_id, r.provider, r.text, r.intent, r.status, \
-                        r.client_request_id, r.origin, r.payload_digest, r.archive_session_input_id, \
-                        r.durable_event_id, r.durable_event_at, r.delivery_request_id, r.error_json, \
-                        r.created_at, r.updated_at, t.state AS turn_state \
-                 FROM live_session_input_receipts r \
-                 LEFT JOIN live_console_turns t ON t.receipt_id = r.id \
-                 WHERE r.session_id = ?1 \
-                 ORDER BY r.created_at DESC, r.id DESC LIMIT 50",
-            )
-            .map_err(StoreError::from)?;
-        let rows = stmt
-            .query_map([session_id], |r| {
-                let rid: String = r.get("id")?;
-                let origin = r
-                    .get::<_, Option<String>>("origin")?
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "user".to_string());
-                let turn_state: Option<String> = r.get("turn_state")?;
-                let dto = json!({
-                    "id": rid,
-                    "owner_id": r.get::<_, i64>("owner_id")?,
-                    "session_id": r.get::<_, String>("session_id")?,
-                    "provider": r.get::<_, String>("provider")?,
-                    "text": r.get::<_, String>("text")?,
-                    "intent": r.get::<_, String>("intent")?,
-                    "status": r.get::<_, String>("status")?,
-                    "client_request_id": r.get::<_, Option<String>>("client_request_id")?,
-                    "origin": origin,
-                    "payload_digest": r.get::<_, Option<String>>("payload_digest")?,
-                    "archive_session_input_id": r.get::<_, Option<i64>>("archive_session_input_id")?,
-                    "durable_event_id": r.get::<_, Option<String>>("durable_event_id")?,
-                    "durable_event_at": enc_opt_ts(r.get::<_, Option<String>>("durable_event_at")?),
-                    "delivery_request_id": r.get::<_, Option<String>>("delivery_request_id")?,
-                    "error_json": r.get::<_, Option<String>>("error_json")?,
-                    "turn": Value::Null,
-                    "attachments": [],
-                    "created_at": enc_opt_ts(r.get::<_, Option<String>>("created_at")?),
-                    "updated_at": enc_opt_ts(r.get::<_, Option<String>>("updated_at")?),
-                });
-                Ok((rid, dto, turn_state))
-            })
-            .map_err(StoreError::from)?;
-        for r in rows {
-            rows_out.push(r.map_err(StoreError::from)?);
-        }
-    }
-
-    let mut att_map: HashMap<String, Vec<Value>> = HashMap::new();
-    if !rows_out.is_empty() {
-        let ph: String = (0..rows_out.len())
-            .map(|i| format!("?{}", i + 3))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let aq = format!(
-            "SELECT input_receipt_id, original_filename, mime_type, byte_size \
-             FROM live_session_input_attachments \
-             WHERE session_id = ?1 AND expires_at > ?2 AND input_receipt_id IN ({ph}) \
-             ORDER BY created_at ASC, id ASC"
-        );
-        let mut binds: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(rows_out.len() + 2);
-        binds.push(&session_id);
-        binds.push(&obs_ts);
-        for (rid, _, _) in &rows_out {
-            binds.push(rid);
-        }
-        let mut astmt = conn.prepare(&aq).map_err(StoreError::from)?;
-        let arows = astmt
-            .query_map(rusqlite::params_from_iter(binds), |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Option<String>>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, i64>(3)?,
-                ))
-            })
-            .map_err(StoreError::from)?;
-        for ar in arows {
-            let (rid, fname, mime, sz) = ar.map_err(StoreError::from)?;
-            att_map.entry(rid).or_default().push(json!({
-                "filename": fname.filter(|s| !s.is_empty()).unwrap_or_else(|| "image".to_string()),
-                "mime_type": mime,
-                "byte_size": sz,
-            }));
-        }
-    }
-
-    Ok(rows_out
-        .into_iter()
-        .map(|(rid, mut dto, turn_state)| {
-            if let Some(obj) = dto.as_object_mut() {
-                obj.insert(
-                    "turn_state".into(),
-                    turn_state.map(Value::String).unwrap_or(Value::Null),
-                );
-                obj.insert(
-                    "attachments".into(),
-                    Value::Array(att_map.remove(&rid).unwrap_or_default()),
-                );
-            }
-            dto
-        })
-        .collect())
-}
-
 fn read_session_media_refs_tx(conn: &Connection, session_id: &str) -> Result<Vec<Value>, StoreError> {
     let mut stmt = conn
         .prepare(
@@ -474,7 +360,6 @@ impl CatalogReadStore {
         deadline_mono_ns: Option<u128>,
     ) -> Result<Value, StoreError> {
         let observed_at = Utc::now();
-        let obs_ts = format_sqlite_naive_utc(observed_at);
         self.with_snapshot(deadline_mono_ns, |conn| {
             let deleted: Option<i64> = conn
                 .query_row(
@@ -512,11 +397,6 @@ impl CatalogReadStore {
             } else {
                 Vec::new()
             };
-            let input_receipts = if found {
-                read_session_input_receipts_tx(conn, session_id, &obs_ts)?
-            } else {
-                Vec::new()
-            };
             let media_refs = if found && page_facts {
                 read_session_media_refs_tx(conn, session_id)?
             } else {
@@ -524,7 +404,6 @@ impl CatalogReadStore {
             };
             if let Some(obj) = out.as_object_mut() {
                 obj.insert("provider_facts".into(), Value::Array(provider_facts));
-                obj.insert("input_receipts".into(), Value::Array(input_receipts));
                 obj.insert("media_refs".into(), Value::Array(media_refs));
             }
             Ok(out)

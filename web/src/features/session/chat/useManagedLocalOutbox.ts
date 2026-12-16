@@ -41,6 +41,8 @@ import type { SessionChatTarget } from "./SessionChat";
 
 interface UseManagedLocalOutboxOptions {
   session: SessionChatTarget;
+  /** The machine this session runs on, as the composer names it. */
+  machineName: string | null;
   isManagedLocal: boolean;
   isComposerDisabled: boolean;
   isSessionExecuting: boolean;
@@ -64,6 +66,7 @@ interface UseManagedLocalOutboxOptions {
 
 export function useManagedLocalOutbox({
   session,
+  machineName,
   isManagedLocal,
   isComposerDisabled,
   isSessionExecuting,
@@ -605,7 +608,7 @@ export function useManagedLocalOutbox({
         turnEndedDraft,
         outboxActionsRef,
         onDismissTurnEndedDraft: dismissTurnEndedDraft,
-        hostLabel: session.device_id ?? null,
+        machineName,
       }),
     [
       dismissTurnEndedDraft,
@@ -617,7 +620,7 @@ export function useManagedLocalOutbox({
       ownsManagedInputs,
       pendingManagedLocalInputs,
       receiptRows,
-      session.device_id,
+      machineName,
       session.id,
       turnEndedDraft,
     ],

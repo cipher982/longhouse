@@ -434,6 +434,12 @@ export function SessionChat({
   const showComposerUnavailableState =
     isComposerDisabled && !retainDockComposer;
 
+  // The machine this session runs on, named the same everywhere it appears:
+  // the composer, "Waiting for cinder" and "Starting OMP on cinder".
+  const targetMachineName =
+    session.capabilities?.target_machine_name?.trim() ||
+    session.device_id?.trim() ||
+    null;
   const {
     isSendLocked,
     followUpsFull,
@@ -445,6 +451,7 @@ export function SessionChat({
     providerStarting,
   } = useManagedLocalOutbox({
     session,
+    machineName: targetMachineName,
     isManagedLocal,
     isComposerDisabled,
     isSessionExecuting,
@@ -836,10 +843,6 @@ export function SessionChat({
     openModelPicker(modelPickerRef);
   };
 
-  const targetMachineName =
-    session.capabilities?.target_machine_name?.trim() ||
-    session.device_id?.trim() ||
-    null;
   const targetMachineOnline = session.capabilities?.target_machine_online;
   const activeMachineName =
     selectedContinuationTarget?.machine_name ||
@@ -952,7 +955,7 @@ export function SessionChat({
       composerObservedClock={statusState.composerObservedClock}
       startingLabel={
         providerStarting
-          ? `Starting ${providerDisplayName}${session.device_id ? ` on ${session.device_id}` : ""}`
+          ? `Starting ${providerDisplayName}${targetMachineName ? ` on ${targetMachineName}` : ""}`
           : null
       }
     />

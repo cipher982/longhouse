@@ -110,6 +110,8 @@ class ProofState:
             post = self.posts[0]
             return {
                 "client_request_id": post["client_request_id"],
+                "text": post.get("text") or "",
+                "origin": "user",
                 "intent": post["intent"],
                 "status": "delivered",
                 "disposition": "accepted",

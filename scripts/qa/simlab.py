@@ -1453,7 +1453,7 @@ def scenario_console_live_reply(state: dict, deploy: bool) -> dict:
     mid_receipt = receipt()
     mid_items = (server_projection(state, session_id).get("projection") or {}).get("items") or []
     screenshot(state, scenario, "mid-stream")
-    wait_for("turn completed", lambda: receipt().get("turn_state") == "completed", timeout_s=60)
+    wait_for("turn completed", lambda: (receipt().get("turn") or {}).get("state") == "completed", timeout_s=60)
 
     def settled_roles() -> set[str]:
         items = (server_projection(state, session_id).get("projection") or {}).get("items") or []
@@ -1473,9 +1473,10 @@ def scenario_console_live_reply(state: dict, deploy: bool) -> dict:
     checks = [
         {
             "id": "prompt_only_on_receipt_mid_stream",
-            "status": "pass" if mid_receipt.get("turn_state") == "active" and not mid_receipt.get("event_id")
+            "status": "pass" if (mid_receipt.get("turn") or {}).get("state") == "active"
+            and not mid_receipt.get("durable_event_id")
             and not any((item.get("event") or {}).get("role") == "user" for item in mid_items) else "fail",
-            "detail": f"receipt turn_state={mid_receipt.get('turn_state')} event_id={mid_receipt.get('event_id')} items={len(mid_items)}",
+            "detail": f"receipt turn={(mid_receipt.get('turn') or {}).get('state')} durable_event_id={mid_receipt.get('durable_event_id')} items={len(mid_items)}",
         },
         {
             "id": "settled_transcript_has_prompt_and_reply_once",

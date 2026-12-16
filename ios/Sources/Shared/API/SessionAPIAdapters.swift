@@ -583,18 +583,20 @@ extension APILastTurnResponse {
     }
 }
 
-extension APISessionInputReceiptResponse {
+/// Session detail serves the same receipt as `GET /api/sessions/{id}/inputs`.
+extension APIQueuedInputSummary {
     var sessionInputReceipt: SessionInputReceipt {
         SessionInputReceipt(
             clientRequestId: clientRequestId,
             intent: intent,
             status: status,
             createdAt: createdAt,
-            eventId: eventId,
+            eventId: durableEventId,
             eventAt: eventAt,
             text: text,
             origin: origin ?? "user",
-            turnState: turnState
+            turnState: turn?.state,
+            waitingForMachine: waitingForMachine ?? false
         )
     }
 }

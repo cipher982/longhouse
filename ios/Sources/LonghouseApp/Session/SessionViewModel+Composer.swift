@@ -816,7 +816,7 @@ extension SessionViewModel {
                   let receipt = served[input.clientRequestId]
             else { continue }
             // Held for its machine to connect: the row names the machine.
-            let waitingFor = receipt.waitsForMachine ? (detail?.targetMachineName ?? "your machine") : nil
+            let waitingFor = receipt.waitingForMachine ? (detail?.targetMachineName ?? "your machine") : nil
             if input.waitingForMachine != waitingFor {
                 next[index].waitingForMachine = waitingFor
                 changed = true
@@ -840,8 +840,14 @@ extension SessionViewModel {
 
     /// "Starting OMP on cube": a Console turn is starting its provider for one
     /// of this phone's sends, which the provider does not hold yet.
+    /// "Starting OMP on cube" while a Console turn has a message its agent does
+    /// not hold yet: this phone's own sends, and any other device's the server
+    /// lists.
     var providerStartingLabel: String? {
-        guard let detail, submittedInputs.contains(where: \.startsProvider) else { return nil }
+        guard let detail,
+              submittedInputs.contains(where: \.startsProvider)
+                || (detail.inputReceipts ?? []).contains(where: \.startsProvider)
+        else { return nil }
         let provider = SlashCommandSupport.providerDisplayName(detail.provider)
         guard let machine = detail.targetMachineName else { return "Starting \(provider)" }
         return "Starting \(provider) on \(machine)"

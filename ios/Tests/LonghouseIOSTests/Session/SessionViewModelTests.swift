@@ -2800,7 +2800,7 @@ struct SessionViewModelTests {
                     firstTimestamp: sentAt.addingTimeInterval(20),
                     total: 80,
                     inputReceiptsJSON: """
-                    [{"client_request_id": "\(clientRequestId ?? "")", "intent": "auto", "status": "delivered", "created_at": "\(sentAtText)", "event_id": "user-11", "event_at": "\(eventAtText)"}]
+                    [{"client_request_id": "\(clientRequestId ?? "")", "text": "continue", "intent": "auto", "status": "delivered", "delivery_status": "delivered", "created_at": "\(sentAtText)", "durable_event_id": "user-11", "event_at": "\(eventAtText)", "attachments": [], "turn": null}]
                     """
                 )
             }
@@ -2857,7 +2857,7 @@ struct SessionViewModelTests {
                     firstTimestamp: sentAt.addingTimeInterval(20),
                     total: 20,
                     inputReceiptsJSON: """
-                    [{"client_request_id": "\(clientRequestId ?? "")", "intent": "auto", "status": "delivered", "created_at": null, "event_id": null}]
+                    [{"client_request_id": "\(clientRequestId ?? "")", "text": "continue", "intent": "auto", "status": "delivered", "delivery_status": "delivered", "created_at": null, "durable_event_id": null, "attachments": [], "turn": null}]
                     """
                 )
             }

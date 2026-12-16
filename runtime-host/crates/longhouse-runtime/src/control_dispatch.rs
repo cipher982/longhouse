@@ -4296,6 +4296,141 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp_root);
     }
 
+    /// The phone reads session detail and the web reads `/inputs`; both serve
+    /// the same receipt, so every device shows a message the same way. A saved
+    /// message for an offline machine is waiting, not failed, and session detail
+    /// lists it before the session has any transcript (a new Console session's
+    /// first message).
+    #[tokio::test]
+    async fn every_reader_serves_one_receipt_shape_and_a_waiting_message_is_not_an_error() {
+        use axum::body::Body;
+        use axum::http::Request as HttpRequest;
+        use tower::ServiceExt;
+
+        let tmp_root = std::env::temp_dir().join(format!(
+            "longhouse-control-dispatch-receipt-shape-{}",
+            Uuid::new_v4().simple()
+        ));
+        let tenant = make_test_tenant(&tmp_root, "receipt-shape-test");
+        let state = tenant.app_state();
+        state
+            .catalog
+            .call(
+                "auth.single_tenant.ensure.v2",
+                json!({"email": "owner@example.com", "provider": "test", "provider_user_id": null}),
+            )
+            .await
+            .unwrap();
+        let session_id = Uuid::new_v4().to_string();
+        state
+            .catalog
+            .call(
+                "session.console.create.v2",
+                json!({"session": {
+                    "session_id": session_id,
+                    "thread_id": Uuid::new_v4().to_string(),
+                    "owner_id": 1,
+                    "provider": "omp",
+                    "device_id": "cinder",
+                    "machine_name": "cinder",
+                    "cwd": "/tmp",
+                    "started_at": Utc::now().to_rfc3339(),
+                }}),
+            )
+            .await
+            .unwrap();
+        let enqueued = state
+            .catalog
+            .call(
+                "session.console.turn.enqueue.v2",
+                json!({"turn": {
+                    "session_id": session_id,
+                    "owner_id": 1,
+                    "message": "fix the login test",
+                    "client_request_id": "crid-shape",
+                    "receipt_id": Uuid::new_v4().to_string(),
+                    "created_at": Utc::now().to_rfc3339(),
+                }}),
+            )
+            .await
+            .unwrap();
+        let turn_id = enqueued["turn"]["turn_id"].as_str().unwrap().to_string();
+        state
+            .console_dispatcher
+            .dispatch_console_turn(&state, 1, &session_id, Some(turn_id.as_str()))
+            .await
+            .unwrap();
+
+        let raw_token = "zdt_receipt_shape_token_owner1_cinder_0123456789";
+        state
+            .catalog
+            .call(
+                "auth.device.create.v2",
+                json!({
+                    "owner_id": 1,
+                    "token_id": Uuid::new_v4().hyphenated().to_string(),
+                    "device_id": "cinder",
+                    "token_hash": crate::routes_auth::sha256_hex(raw_token),
+                }),
+            )
+            .await
+            .unwrap();
+        let app = crate::build_router(state.clone(), false);
+        let get = |uri: String| {
+            let app = app.clone();
+            async move {
+                let resp = app
+                    .oneshot(
+                        HttpRequest::builder()
+                            .method("GET")
+                            .uri(&uri)
+                            .header("x-agents-token", raw_token)
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), axum::http::StatusCode::OK, "{uri}");
+                let body = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+                    .await
+                    .unwrap();
+                serde_json::from_slice::<Value>(&body).unwrap()
+            }
+        };
+
+        let listed = get(format!("/api/sessions/{session_id}/inputs")).await;
+        let listed = listed.as_array().expect("inputs list").clone();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        let receipt = &listed[0];
+        assert_eq!(receipt["client_request_id"], "crid-shape");
+        assert_eq!(receipt["status"], "delivering");
+        assert_eq!(receipt["turn"]["state"], "starting");
+        assert_eq!(receipt["waiting_for_machine"], true, "{receipt}");
+        assert!(receipt["last_error"].is_null(), "{receipt}");
+        assert!(receipt["last_error_code"].is_null(), "{receipt}");
+        assert!(
+            receipt["last_error_message"].is_null(),
+            "a waiting message must not say it was not sent: {receipt}"
+        );
+
+        for uri in [
+            format!("/api/timeline/sessions/{session_id}"),
+            format!("/api/timeline/sessions/{session_id}/workspace?limit=50&branch_mode=head"),
+            format!("/api/timeline/sessions/{session_id}/mobile-tail?limit=50&offset=0&branch_mode=head"),
+        ] {
+            let body = get(uri.clone()).await;
+            let detail_receipts = body
+                .pointer("/session/input_receipts")
+                .or_else(|| body.get("input_receipts"))
+                .and_then(Value::as_array)
+                .unwrap_or_else(|| panic!("{uri} serves no input_receipts: {body}"));
+            assert_eq!(detail_receipts, &listed, "{uri} must serve the /inputs receipts");
+        }
+
+        drop(tenant);
+        let _ = std::fs::remove_dir_all(&tmp_root);
+    }
+
     #[tokio::test]
     async fn tenant_cancel_exits_background_connect_and_recovery_loop_immediately() {
         let tmp_root = std::env::temp_dir().join(format!(

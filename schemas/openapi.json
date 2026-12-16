@@ -7205,6 +7205,12 @@
                 "type": "null"
               }
             ]
+          },
+          "waiting_for_machine": {
+            "default": false,
+            "description": "The message is saved and waits for the session's machine to connect; Longhouse delivers it then. A waiting message carries no error.",
+            "title": "Waiting For Machine",
+            "type": "boolean"
           }
         },
         "required": [
@@ -10366,107 +10372,6 @@
         "title": "SessionInputAttachmentSummary",
         "type": "object"
       },
-      "SessionInputReceiptResponse": {
-        "description": "An accepted session input receipt and the durable event it became.\n\n``origin`` distinguishes a user instruction from a provider wake.\n``event_id`` is set once ingest links the receipt to its transcript entry.",
-        "properties": {
-          "client_request_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Client idempotency key supplied with the send",
-            "title": "Client Request Id"
-          },
-          "created_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "When the send was accepted",
-            "title": "Created At"
-          },
-          "event_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "When that event happened (provider clock), once ingest has seen it; compare with the loaded page",
-            "title": "Event At"
-          },
-          "event_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Durable transcript event this send became, once linked",
-            "title": "Event Id"
-          },
-          "intent": {
-            "description": "auto|steer|follow_up",
-            "title": "Intent",
-            "type": "string"
-          },
-          "origin": {
-            "default": "user",
-            "description": "Turn origin: user|wake",
-            "title": "Origin",
-            "type": "string"
-          },
-          "status": {
-            "description": "queued|delivering|delivered|cancelled|failed",
-            "title": "Status",
-            "type": "string"
-          },
-          "text": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Accepted input text; absent from older Runtime Hosts",
-            "title": "Text"
-          },
-          "turn_state": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "State of the Console turn this send started, if any: queued|starting|active|draining|completed|failed|cancelled",
-            "title": "Turn State"
-          }
-        },
-        "required": [
-          "intent",
-          "status"
-        ],
-        "title": "SessionInputReceiptResponse",
-        "type": "object"
-      },
       "SessionInputRequest": {
         "description": "User input targeted at a managed session.",
         "properties": {
@@ -11984,7 +11889,7 @@
           "input_receipts": {
             "description": "Recent sends Longhouse accepted for this session, with the durable event each became once linked.",
             "items": {
-              "$ref": "#/components/schemas/SessionInputReceiptResponse"
+              "$ref": "#/components/schemas/QueuedInputSummary"
             },
             "title": "Input Receipts",
             "type": "array"

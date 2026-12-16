@@ -41,6 +41,44 @@ struct APILastTurnResponse: Codable, Hashable, Sendable {
     let pendingBackgroundAgents: Int?
 }
 
+struct APIConsoleTurnReceiptResponse: Codable, Hashable, Sendable {
+    let isFresh: Bool?
+    let origin: String?
+    let receiptId: String?
+    let runId: String?
+    let state: String
+    let turnId: String
+}
+
+struct APISessionInputAttachmentSummary: Codable, Hashable, Sendable {
+    let byteSize: Int
+    let filename: String
+    let mimeType: String
+    let url: String?
+}
+
+struct APIQueuedInputSummary: Codable, Hashable, Sendable {
+    let attachments: [APISessionInputAttachmentSummary]?
+    let clientRequestId: String?
+    let createdAt: String?
+    let deliveryStatus: String?
+    let disposition: String?
+    let durableEventId: String?
+    let eventAt: String?
+    let id: Int?
+    let intent: String
+    let lastError: String?
+    let lastErrorCode: String?
+    let lastErrorMessage: String?
+    let lastErrorRetryable: Bool?
+    let liveInputId: String?
+    let origin: String?
+    let status: String
+    let text: String
+    let turn: APIConsoleTurnReceiptResponse?
+    let waitingForMachine: Bool?
+}
+
 struct APISessionCapabilitiesResponse: Codable, Hashable, Sendable {
     let attachImages: Bool?
     let canFollowUp: Bool?
@@ -119,18 +157,6 @@ struct APISessionGoalResponse: Codable, Hashable, Sendable {
     let timeUsedSeconds: Int?
     let tokenBudget: Int?
     let tokensUsed: Int?
-}
-
-struct APISessionInputReceiptResponse: Codable, Hashable, Sendable {
-    let clientRequestId: String?
-    let createdAt: String?
-    let eventAt: String?
-    let eventId: String?
-    let intent: String
-    let origin: String?
-    let status: String
-    let text: String?
-    let turnState: String?
 }
 
 struct APISessionRecapResponse: Codable, Hashable, Sendable {
@@ -559,7 +585,7 @@ struct APISessionResponse: Codable, Hashable, Sendable {
     let hiddenFromDefaultTimeline: Bool?
     let homeLabel: String?
     let id: String
-    let inputReceipts: [APISessionInputReceiptResponse]?
+    let inputReceipts: [APIQueuedInputSummary]?
     let isSidechain: Bool?
     let isWritableHead: Bool?
     let lastActivityAt: String?
@@ -889,43 +915,6 @@ struct APISessionMobileTailResponse: Codable, Hashable, Sendable {
     let session: APISessionResponse
     let snapshotEventId: JSONValue?
     let workspaceRevision: APISessionWorkspaceRevisionResponse
-}
-
-struct APIConsoleTurnReceiptResponse: Codable, Hashable, Sendable {
-    let isFresh: Bool?
-    let origin: String?
-    let receiptId: String?
-    let runId: String?
-    let state: String
-    let turnId: String
-}
-
-struct APISessionInputAttachmentSummary: Codable, Hashable, Sendable {
-    let byteSize: Int
-    let filename: String
-    let mimeType: String
-    let url: String?
-}
-
-struct APIQueuedInputSummary: Codable, Hashable, Sendable {
-    let attachments: [APISessionInputAttachmentSummary]?
-    let clientRequestId: String?
-    let createdAt: String?
-    let deliveryStatus: String?
-    let disposition: String?
-    let durableEventId: String?
-    let eventAt: String?
-    let id: Int?
-    let intent: String
-    let lastError: String?
-    let lastErrorCode: String?
-    let lastErrorMessage: String?
-    let lastErrorRetryable: Bool?
-    let liveInputId: String?
-    let origin: String?
-    let status: String
-    let text: String
-    let turn: APIConsoleTurnReceiptResponse?
 }
 
 struct APISessionInputResponse: Codable, Hashable, Sendable {

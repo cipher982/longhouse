@@ -34,7 +34,7 @@ use super::machines::is_known_effort;
 use super::projection::{
     attach_session_headers, build_machine_session_response, build_session_response_json,
     build_workspace_revision, load_machine_sleeps, load_session_hud_extras,
-    project_session_hud_json, resolve_live_session,
+    load_session_input_receipts, project_session_hud_json, resolve_live_session,
 };
 use super::render_cache::{
     read_storage_v2_event_bodies, read_storage_v2_events_page, resolve_objects_root,
@@ -138,8 +138,9 @@ async fn session_detail_impl(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    let (storage, provider_facts, input_receipts, _media_refs, sync_warning) =
+    let (storage, provider_facts, _media_refs, sync_warning) =
         load_session_hud_extras(&state, &resolved, owner_id, !is_agents_surface).await;
+    let input_receipts = load_session_input_receipts(&state, &resolved, owner_id).await;
     let provider = resolved
         .legacy_facts
         .pointer("/catalog/provider")
@@ -238,8 +239,9 @@ async fn session_workspace_impl(
         Err(r) => return r,
     };
 
-    let (storage, provider_facts, input_receipts, media_refs, sync_warning) =
+    let (storage, provider_facts, media_refs, sync_warning) =
         load_session_hud_extras(&state, &resolved, owner_id, true).await;
+    let input_receipts = load_session_input_receipts(&state, &resolved, owner_id).await;
     let sleeps = load_machine_sleeps(&state, &resolved, owner_id).await;
     let provider = resolved
         .legacy_facts
@@ -433,7 +435,7 @@ pub(crate) async fn read_session_projection(
 
     let resolved = resolve_live_session(&state, &session_id, owner_id, true).await?;
     let effective_uuid = parse_uuid_or_422(&resolved.effective_session_id, "session_id")?;
-    let (_storage, provider_facts, _input_receipts, media_refs, _sync_warning) =
+    let (_storage, provider_facts, media_refs, _sync_warning) =
         load_session_hud_extras(&state, &resolved, owner_id, false).await;
     let sleeps = load_machine_sleeps(&state, &resolved, owner_id).await;
     let provider = resolved
@@ -810,8 +812,9 @@ pub async fn timeline_session_mobile_tail_handler(
         Err(r) => return r,
     };
 
-    let (storage, provider_facts, input_receipts, media_refs, sync_warning) =
+    let (storage, provider_facts, media_refs, sync_warning) =
         load_session_hud_extras(&state, &resolved, owner_id, true).await;
+    let input_receipts = load_session_input_receipts(&state, &resolved, owner_id).await;
     let sleeps = load_machine_sleeps(&state, &resolved, owner_id).await;
     let provider = resolved
         .legacy_facts
@@ -1032,8 +1035,9 @@ async fn session_thread_impl(state: AppState, owner_id: i64, session_id: String)
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    let (storage, provider_facts, input_receipts, _media_refs, sync_warning) =
+    let (storage, provider_facts, _media_refs, sync_warning) =
         load_session_hud_extras(&state, &resolved, owner_id, false).await;
+    let input_receipts = load_session_input_receipts(&state, &resolved, owner_id).await;
     let provider = resolved
         .legacy_facts
         .pointer("/catalog/provider")

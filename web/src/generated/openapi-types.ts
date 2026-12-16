@@ -6433,6 +6433,12 @@ export interface components {
             /** Text */
             text: string;
             turn?: components["schemas"]["ConsoleTurnReceiptResponse"] | null;
+            /**
+             * Waiting For Machine
+             * @description The message is saved and waits for the session's machine to connect; Longhouse delivers it then. A waiting message carries no error.
+             * @default false
+             */
+            waiting_for_machine: boolean;
         };
         /**
          * RecallContextResponse
@@ -7699,61 +7705,6 @@ export interface components {
             url?: string | null;
         };
         /**
-         * SessionInputReceiptResponse
-         * @description An accepted session input receipt and the durable event it became.
-         *
-         *     ``origin`` distinguishes a user instruction from a provider wake.
-         *     ``event_id`` is set once ingest links the receipt to its transcript entry.
-         */
-        SessionInputReceiptResponse: {
-            /**
-             * Client Request Id
-             * @description Client idempotency key supplied with the send
-             */
-            client_request_id?: string | null;
-            /**
-             * Created At
-             * @description When the send was accepted
-             */
-            created_at?: string | null;
-            /**
-             * Event At
-             * @description When that event happened (provider clock), once ingest has seen it; compare with the loaded page
-             */
-            event_at?: string | null;
-            /**
-             * Event Id
-             * @description Durable transcript event this send became, once linked
-             */
-            event_id?: string | null;
-            /**
-             * Intent
-             * @description auto|steer|follow_up
-             */
-            intent: string;
-            /**
-             * Origin
-             * @description Turn origin: user|wake
-             * @default user
-             */
-            origin: string;
-            /**
-             * Status
-             * @description queued|delivering|delivered|cancelled|failed
-             */
-            status: string;
-            /**
-             * Text
-             * @description Accepted input text; absent from older Runtime Hosts
-             */
-            text?: string | null;
-            /**
-             * Turn State
-             * @description State of the Console turn this send started, if any: queued|starting|active|draining|completed|failed|cancelled
-             */
-            turn_state?: string | null;
-        };
-        /**
          * SessionInputRequest
          * @description User input targeted at a managed session.
          */
@@ -8437,7 +8388,7 @@ export interface components {
              * Input Receipts
              * @description Recent sends Longhouse accepted for this session, with the durable event each became once linked.
              */
-            input_receipts?: components["schemas"]["SessionInputReceiptResponse"][];
+            input_receipts?: components["schemas"]["QueuedInputSummary"][];
             /**
              * Is Sidechain
              * @description True when session is a Task sub-agent (not human-initiated)

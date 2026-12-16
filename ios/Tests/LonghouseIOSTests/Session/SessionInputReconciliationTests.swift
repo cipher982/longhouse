@@ -226,6 +226,88 @@ struct SessionInputReconciliationTests {
         #expect(resolved.isEmpty)
     }
 
+    /// The receipt exactly as the server serves it on session detail and on
+    /// `/inputs` (the Rust test
+    /// `every_reader_serves_one_receipt_shape_and_a_waiting_message_is_not_an_error`
+    /// pins that shape). Before they shared one projection the phone decoded raw
+    /// rows: `durable_event_id` never reached `eventId`, so it fell back to
+    /// matching text, and the detail route dropped the stored error, so
+    /// "Waiting for cube" depended on which read landed last.
+    @Test
+    func theServedReceiptLinksItsEventAndSaysWhenItWaitsForTheMachine() throws {
+        let linkedJSON = Data(#"""
+        {"id": null, "live_input_id": "r-1", "client_request_id": "crid-1", "durable_event_id": "user-11",
+         "event_at": "2026-12-16T02:36:47Z", "text": "fix the login test", "origin": "user", "intent": "auto",
+         "status": "delivered", "disposition": "accepted", "delivery_status": "delivered", "last_error": null,
+         "last_error_code": null, "last_error_retryable": false, "last_error_message": null,
+         "waiting_for_machine": false, "created_at": "2026-12-16T02:36:46Z", "attachments": [],
+         "turn": {"turn_id": "t-1", "receipt_id": "r-1", "run_id": "run-1", "state": "completed", "origin": "user", "is_fresh": true}}
+        """#.utf8)
+        let waitingJSON = Data(#"""
+        {"id": null, "live_input_id": "r-2", "client_request_id": "crid-2", "durable_event_id": null,
+         "event_at": null, "text": "fix the login test", "origin": "user", "intent": "auto",
+         "status": "delivering", "disposition": "accepted", "delivery_status": "delivering", "last_error": null,
+         "last_error_code": null, "last_error_retryable": false, "last_error_message": null,
+         "waiting_for_machine": true, "created_at": "2026-12-16T02:36:46Z", "attachments": [],
+         "turn": {"turn_id": "t-2", "receipt_id": "r-2", "run_id": "run-2", "state": "starting", "origin": "user", "is_fresh": true}}
+        """#.utf8)
+        // Session detail decodes through the generated type; workspace and
+        // mobile-tail decode the receipt directly. Both read the same receipt.
+        let linked = try JSONDecoder.snakeCase.decode(APIQueuedInputSummary.self, from: linkedJSON).sessionInputReceipt
+        #expect(try JSONDecoder.snakeCase.decode(SessionInputReceipt.self, from: linkedJSON) == linked)
+        #expect(linked.eventId == "user-11")
+        #expect(linked.eventAt == "2026-12-16T02:36:47Z")
+        #expect(linked.turnState == "completed")
+        #expect(!linked.waitingForMachine)
+
+        let waiting = try JSONDecoder.snakeCase.decode(APIQueuedInputSummary.self, from: waitingJSON).sessionInputReceipt
+        #expect(try JSONDecoder.snakeCase.decode(SessionInputReceipt.self, from: waitingJSON) == waiting)
+        #expect(waiting.waitingForMachine)
+        #expect(waiting.turnState == "starting")
+        #expect(!waiting.startsProvider)
+
+        // A cached copy round-trips.
+        let cached = try JSONDecoder.snakeCase.decode(SessionInputReceipt.self, from: JSONEncoder().encode(waiting))
+        #expect(cached == waiting)
+    }
+
+    /// Another device's message shows here as it does there: waiting for the
+    /// session's machine by name, or starting the agent once that machine has it.
+    @Test
+    func anotherDevicesMessageSaysItWaitsOrStartsAsItWouldThere() {
+        let loaded = LoadedTranscript(events: [assistantEvent("reply", at: "2026-12-16T02:30:00Z")])
+        let waitingReceipt = SessionInputReceipt(
+            clientRequestId: "web-1", intent: "auto", status: "delivering",
+            createdAt: "2026-12-16T02:36:46Z", eventId: nil, text: "fix the login test",
+            origin: "user", turnState: "starting", waitingForMachine: true
+        )
+        let waiting = UnrecordedInputs.placedInputs(
+            receipts: [waitingReceipt], loaded: loaded, excluding: [], machineName: "cube"
+        )
+        #expect(waiting.map(\.waitingForMachine) == ["cube"])
+        #expect(waiting.allSatisfy { !$0.startsProvider })
+        #expect(!waitingReceipt.startsProvider)
+
+        let startingReceipt = SessionInputReceipt(
+            clientRequestId: "web-2", intent: "auto", status: "delivering",
+            createdAt: "2026-12-16T02:36:46Z", eventId: nil, text: "fix the login test",
+            origin: "user", turnState: "active"
+        )
+        let starting = UnrecordedInputs.placedInputs(
+            receipts: [startingReceipt], loaded: loaded, excluding: [], machineName: "cube"
+        )
+        #expect(starting.map(\.waitingForMachine) == [nil])
+        #expect(starting.allSatisfy { $0.startsProvider })
+        #expect(startingReceipt.startsProvider)
+
+        let steer = SessionInputReceipt(
+            clientRequestId: "web-3", intent: "steer", status: "delivering",
+            createdAt: "2026-12-16T02:36:46Z", eventId: nil, text: "and the iOS path",
+            origin: "user", turnState: "active"
+        )
+        #expect(!steer.startsProvider)
+    }
+
     private func served(
         _ requestId: String,
         text: String = "ship it",

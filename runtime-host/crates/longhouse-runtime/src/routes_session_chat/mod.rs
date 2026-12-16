@@ -54,6 +54,7 @@ pub use console::{
     ConsoleTurnCreateRequest, ManagedLocalThisDeviceLaunchRequest,
 };
 pub use input_drain::spawn_queued_input_recovery;
+pub(crate) use inputs::list_recent_input_summaries;
 #[allow(unused_imports)]
 pub use inputs::{
     cancel_live_session_input_handler, cancel_session_input_handler,
@@ -1066,6 +1067,17 @@ pub(super) fn project_receipt_summary(receipt: &Value, owner_id: i64, jwt_secret
         }
     }
 
+    // A saved message whose machine is not connected waits for it and is
+    // delivered when it connects (control_dispatch::MACHINE_OFFLINE_CODE). That
+    // is a state, not a failure: it carries no error and no failure sentence.
+    let waiting_for_machine = matches!(status, INPUT_STATUS_QUEUED | INPUT_STATUS_DELIVERING)
+        && last_error_code.as_deref() == Some("machine_unreachable");
+    if waiting_for_machine {
+        last_error = None;
+        last_error_code = None;
+        message_part = None;
+    }
+
     let failed_after_delivery =
         status == INPUT_STATUS_FAILED && durable_event_id.is_some() && !durable_event_at.is_null();
     let delivery_status = if failed_after_delivery {
@@ -1136,6 +1148,7 @@ pub(super) fn project_receipt_summary(receipt: &Value, owner_id: i64, jwt_secret
         "last_error_code": last_error_code,
         "last_error_retryable": last_error_retryable,
         "last_error_message": last_error_message,
+        "waiting_for_machine": waiting_for_machine,
         "created_at": receipt.get("created_at").cloned().unwrap_or(Value::Null),
         "attachments": attachments,
         "turn": turn,

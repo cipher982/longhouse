@@ -265,8 +265,9 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
     /// The Console turn this send started, if it started one. `failed` on a
     /// send with no transcript row means the agent never read it.
     let turnState: String?
-    /// The stored error, `{"code","message"}` as JSON text, while one is set.
-    let errorJson: String?
+    /// Saved, and waiting for the session's machine to connect: Longhouse
+    /// delivers it then, so it reads as waiting, not stale or failed.
+    let waitingForMachine: Bool
 
     init(
         clientRequestId: String?,
@@ -278,7 +279,7 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
         text: String? = nil,
         origin: String? = nil,
         turnState: String? = nil,
-        errorJson: String? = nil
+        waitingForMachine: Bool = false
     ) {
         self.clientRequestId = clientRequestId
         self.intent = intent
@@ -289,27 +290,59 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
         self.eventId = eventId
         self.eventAt = eventAt
         self.turnState = turnState
-        self.errorJson = errorJson
+        self.waitingForMachine = waitingForMachine
     }
 
-    /// The stored error's code, if any.
-    var errorCode: String? {
-        guard let data = errorJson?.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return nil }
-        return object["code"] as? String
+    // The served receipt (`QueuedInputSummary`), the same on session detail,
+    // workspace, mobile-tail and `/inputs`. Keys are camelCase because session
+    // JSON is decoded with `convertFromSnakeCase`.
+    private enum CodingKeys: String, CodingKey {
+        case clientRequestId, intent, status, createdAt, text, origin
+        case eventId = "durableEventId"
+        case eventAt, turn, waitingForMachine
     }
 
-    /// Saved, and waiting for its machine to connect: it starts when the
-    /// machine does, so it reads as waiting, not stale or failed.
-    var waitsForMachine: Bool {
-        status.lowercased() == "delivering" && Self.isMachineOfflineCode(errorCode)
+    private struct Turn: Codable {
+        let state: String?
     }
 
-    /// The raw code a stored receipt carries, or the normalized one the
-    /// receipt endpoint serves.
-    static func isMachineOfflineCode(_ code: String?) -> Bool {
-        code == "machine_offline" || code == "machine_unreachable"
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        clientRequestId = try container.decodeIfPresent(String.self, forKey: .clientRequestId)
+        intent = try container.decode(String.self, forKey: .intent)
+        status = try container.decode(String.self, forKey: .status)
+        createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt)
+        text = try container.decodeIfPresent(String.self, forKey: .text)
+        origin = try container.decodeIfPresent(String.self, forKey: .origin)
+        eventId = try container.decodeIfPresent(String.self, forKey: .eventId)
+        eventAt = try container.decodeIfPresent(String.self, forKey: .eventAt)
+        turnState = try container.decodeIfPresent(Turn.self, forKey: .turn)?.state
+        waitingForMachine = try container.decodeIfPresent(Bool.self, forKey: .waitingForMachine) ?? false
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(clientRequestId, forKey: .clientRequestId)
+        try container.encode(intent, forKey: .intent)
+        try container.encode(status, forKey: .status)
+        try container.encodeIfPresent(createdAt, forKey: .createdAt)
+        try container.encodeIfPresent(text, forKey: .text)
+        try container.encodeIfPresent(origin, forKey: .origin)
+        try container.encodeIfPresent(eventId, forKey: .eventId)
+        try container.encodeIfPresent(eventAt, forKey: .eventAt)
+        try container.encodeIfPresent(turnState.map { Turn(state: $0) }, forKey: .turn)
+        try container.encode(waitingForMachine, forKey: .waitingForMachine)
+    }
+
+    /// A Console turn has this message and is starting its agent, which does
+    /// not hold it yet. Whoever sent it, every device says so the same way.
+    var startsProvider: Bool {
+        (origin ?? "user") == "user"
+            && intent != "steer"
+            && status.lowercased() == "delivering"
+            && !waitingForMachine
+            && eventId == nil
+            && (turnState == "starting" || turnState == "active")
     }
 }
 

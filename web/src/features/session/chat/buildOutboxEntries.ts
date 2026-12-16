@@ -67,16 +67,13 @@ interface BuildOutboxEntriesOptions {
   outboxActionsRef: RefObject<OutboxActionHandlers>;
   onDismissTurnEndedDraft: () => void;
   /** The machine this session runs on, for "Waiting for cinder". */
-  hostLabel?: string | null;
+  machineName?: string | null;
 }
 
 // A saved send whose machine is not connected: it waits for that machine and
 // starts when it connects, so it reads as waiting, not stale or failed.
 function waitingForMachine(row: QueuedInputSummary | null | undefined): boolean {
-  return (
-    (row?.status === "delivering" || row?.delivery_status === "delivering") &&
-    row?.last_error_code === "machine_unreachable"
-  );
+  return row?.waiting_for_machine === true;
 }
 
 // A Console turn has the send and is starting its provider, which does not
@@ -107,7 +104,7 @@ export function buildOutboxEntries({
   turnEndedDraft,
   outboxActionsRef,
   onDismissTurnEndedDraft,
-  hostLabel = null,
+  machineName = null,
 }: BuildOutboxEntriesOptions): OutboxEntry[] {
   if (!ownsManagedInputs) return [];
   const rows = receiptRows;
@@ -148,7 +145,7 @@ export function buildOutboxEntries({
       ? "offline"
       : receiptOutboxState(intent, row?.status ?? "delivering", false) ??
         (row?.status === "failed" ? "failed" : "unconfirmed");
-  const offlineLabel = hostLabel ? `Waiting for ${hostLabel}` : null;
+  const offlineLabel = machineName ? `Waiting for ${machineName}` : null;
   const labelFor = (state: OutboxEntryState) => (state === "offline" ? offlineLabel : null);
   const failed: OutboxEntry[] = [];
   const inFlight: OutboxEntry[] = [];

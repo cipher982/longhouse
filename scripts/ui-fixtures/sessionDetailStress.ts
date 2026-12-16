@@ -2446,6 +2446,10 @@ export function buildSessionSendReceiptsFixture(): SessionDetailFixture {
     device_id: "cube",
     managed_transport: "omp_console",
   };
+  fixture.session.capabilities = {
+    ...(fixture.session.capabilities as JsonObject),
+    target_machine_name: "cube",
+  };
   fixture.thread.sessions = [fixture.session];
   fixture.workspace = { ...fixture.workspace, session: fixture.session, thread: fixture.thread };
   return fixture;
@@ -2473,9 +2477,7 @@ export const SESSION_SEND_STARTING_RECEIPTS = [
 export const SESSION_SEND_OFFLINE_RECEIPTS = [
   {
     ...SEND_RECEIPT_BASE,
-    last_error: "machine_offline: Waiting for the machine to connect",
-    last_error_code: "machine_unreachable",
-    last_error_retryable: false,
+    waiting_for_machine: true,
     turn: { turn_id: "send-turn", receipt_id: "send-receipt", run_id: "send-run", state: "starting", origin: "user", is_fresh: true },
   },
 ] as const;

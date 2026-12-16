@@ -1727,7 +1727,7 @@ pub struct ListInputsQuery {
     pub client_request_id: Option<String>,
 }
 
-pub(super) async fn list_recent_input_summaries(
+pub(crate) async fn list_recent_input_summaries(
     state: &AppState,
     session_id: &str,
     owner_id: i64,
