@@ -1,7 +1,8 @@
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium } from "../../scripts/playwright-store-auto.mjs";
+import { storeDir } from "../../scripts/playwright-store.mjs";
 import { cards } from "../src/portfolio/Signal";
 import { edits, fps, isBanner, type Edit } from "../src/portfolio/edits";
 import { readSession } from "./session";
@@ -26,6 +27,18 @@ const ffmpeg = !flags.posters && (flags.gifs || process.env.FFMPEG) ? Bun.which(
 if (ffmpeg === null) throw Error("Set FFMPEG to an FFmpeg executable or install ffmpeg on PATH");
 const session = flags.real ? readSession(flags.real) : undefined;
 const video = resolve(import.meta.dir, "..");
+
+// Remotion opens several pages at once. Use Playwright's headless shell
+// for that render pool, pinned to the same revision as the capture browser.
+function bundledShell() {
+  const folder = relative(storeDir(), chromium.executablePath()).split(sep)[0];
+  if (!/^chromium-\d+$/.test(folder)) return;
+  const root = join(storeDir(), folder.replace("chromium-", "chromium_headless_shell-"));
+  if (!existsSync(root)) return;
+  const file = readdirSync(root, { recursive: true }).find((name) => /^chrome-headless-shell(\.exe)?$/.test(basename(name)));
+  return file && join(root, file);
+}
+const shell = process.env.CHROME_SHELL || bundledShell();
 process.umask(0o077);
 const home = resolve(video, "../artifacts/portfolio", session ? "private" : "mock");
 mkdirSync(home, { recursive: true });
@@ -65,8 +78,8 @@ try {
         "node_modules/@remotion/cli/remotion-cli.js",
         ...args,
         publicDir,
-        ...(process.env.CHROME_SHELL
-          ? ["--browser-executable=" + process.env.CHROME_SHELL]
+        ...(shell
+          ? ["--browser-executable=" + shell]
           : ["--chrome-mode=chrome-for-testing", "--browser-executable=" + chromium.executablePath()]),
         "--log=error",
         "--concurrency=12",
