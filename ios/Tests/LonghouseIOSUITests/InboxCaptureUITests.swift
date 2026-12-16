@@ -3,14 +3,23 @@ import XCTest
 /// The timeline (the inbox) over its gallery fixture: every kind of session row.
 @MainActor
 final class TimelineUITests: FixtureUITestCase {
+    private func capture(_ app: XCUIApplication, name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
     func testSwipeRevealsDone() {
-        let app = FixtureApp.open(FixtureApp.Fixture(environment: ["LONGHOUSE_UI_TEST_INBOX_GALLERY_FIXTURE": "1"]))
-        let row = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Evaluate candidate")).firstMatch
+        let app = FixtureApp.open(FixtureApp.Fixture(environment: ["LONGHOUSE_UI_TEST_INBOX_GALLERY_FIXTURE": "1"], appearance: "dark"))
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Evaluate candidate")).firstMatch
         XCTAssertTrue(row.waitToExist(timeout: 10))
         let done = app.buttons["timeline-row-done-button"]
         XCTAssertFalse(done.exists)
+        capture(app, name: "timeline-dark")
         row.swipeLeft()
         XCTAssertTrue(done.waitToExist(timeout: 5))
+        capture(app, name: "timeline-swipe")
     }
 
     /// The timeline lists the gallery's sessions and keeps them through a scroll.
@@ -20,6 +29,7 @@ final class TimelineUITests: FixtureUITestCase {
         let rows = app.descendants(matching: .any).matching(identifier: "timeline-session-row")
         XCTAssertTrue(rows.firstMatch.waitToExist(timeout: 10), "the timeline rendered no session rows")
         XCTAssertGreaterThan(rows.count, 3, "the gallery fixture has more sessions than this")
+        capture(app, name: "timeline-light")
         app.collectionViews["timeline-list"].swipeUp()
         XCTAssertTrue(rows.firstMatch.waitToExist(timeout: 5), "the timeline lost its rows after a scroll")
     }

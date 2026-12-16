@@ -37,7 +37,7 @@ struct TimelineSessionList: View {
             .listRowSeparator(.hidden)
         }
         .listStyle(.plain)
-        .hideTimelineIndicators()
+        .navigationLinkIndicatorVisibility(.hidden)
         .scrollContentBackground(.hidden)
         .accessibilityIdentifier("timeline-list")
     }
@@ -258,16 +258,5 @@ struct SessionRoute: Hashable {
         self.sessionId = sessionId
         self.fallbackTitle = fallbackTitle
         self.fallbackSubtitle = fallbackSubtitle
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func hideTimelineIndicators() -> some View {
-        if #available(iOS 26.0, *) {
-            navigationLinkIndicatorVisibility(.hidden)
-        } else {
-            self
-        }
     }
 }
