@@ -1,4 +1,4 @@
-//! Bounded zstd content-addressed render-object hydrator with SHA-256 verification and LRU cache.
+//! Bounded zstd content-addressed render-object hydrator with SHA-256 verification and FIFO cache.
 
 use longhouse_search_core::budget::{clip_utf8, format_tool_input_text};
 use longhouse_search_core::publish::hex_lower;
@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const DEFAULT_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
@@ -15,8 +16,12 @@ const DEFAULT_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 pub struct RenderRecord {
     #[serde(default)]
     pub content_text: Option<String>,
-    #[serde(default)]
-    pub tool_input_json: Option<Value>,
+    #[serde(
+        default,
+        rename = "tool_input_json",
+        deserialize_with = "tool_input_text"
+    )]
+    pub tool_input_text: Option<String>,
     #[serde(default)]
     pub tool_output_text: Option<String>,
     #[serde(default)]
@@ -26,6 +31,32 @@ pub struct RenderRecord {
     #[serde(default)]
     pub thread_id: Option<String>,
 }
+
+// Search only uses the bounded text projection. Discard the full tool payload
+// after decoding each record, even when the rest of the object stays cached.
+fn tool_input_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let input = Option::<Value>::deserialize(d)?;
+    Ok(format_tool_input_text(input.as_ref()))
+}
+
+impl RenderRecord {
+    fn string_bytes(&self) -> usize {
+        [
+            &self.content_text,
+            &self.tool_input_text,
+            &self.tool_output_text,
+            &self.tool_name,
+            &self.tool_call_id,
+            &self.thread_id,
+        ]
+        .into_iter()
+        .flatten()
+        .map(String::capacity)
+        .sum()
+    }
+}
+
+type Records = Arc<Vec<RenderRecord>>;
 
 #[derive(Debug, Clone, Deserialize)]
 struct RenderObjectFile {
@@ -41,8 +72,8 @@ pub struct HydrationResult {
 pub struct RenderHydrator {
     root: PathBuf,
     max_bytes: usize,
-    entries: HashMap<String, (Vec<RenderRecord>, usize)>,
-    lru: VecDeque<String>,
+    entries: HashMap<String, (Records, usize)>,
+    fifo: VecDeque<String>,
     cache_bytes: usize,
 }
 
@@ -52,7 +83,7 @@ impl RenderHydrator {
             root,
             max_bytes: DEFAULT_CACHE_MAX_BYTES,
             entries: HashMap::new(),
-            lru: VecDeque::new(),
+            fifo: VecDeque::new(),
             cache_bytes: 0,
         }
     }
@@ -79,13 +110,8 @@ impl RenderHydrator {
                 .and_then(Value::as_i64)
                 .unwrap_or(-1);
 
-            let record = if ordinal >= 0 {
-                self.read_record(&digest, ordinal as usize)
-            } else {
-                None
-            };
-
-            let Some(rec) = record else {
+            let records = (ordinal >= 0).then(|| self.read_object(&digest)).flatten();
+            let Some(rec) = records.as_ref().and_then(|r| r.get(ordinal as usize)) else {
                 row.insert("content_text".into(), Value::Null);
                 row.insert("tool_input_text".into(), Value::Null);
                 row.insert("tool_output_text".into(), Value::Null);
@@ -98,31 +124,29 @@ impl RenderHydrator {
                 continue;
             };
 
-            let mut content_text = rec.content_text.clone();
-            let tool_input_text = format_tool_input_text(rec.tool_input_json.as_ref());
-            let mut tool_output_text = rec.tool_output_text.clone();
+            let mut content_text = rec.content_text.as_deref();
+            let mut tool_output_text = rec.tool_output_text.as_deref();
             let mut content_full_bytes: Option<usize> = None;
 
             if let Some(cap) = per_row_byte_cap {
                 let mut remaining = cap;
-                if let Some(ref s) = content_text {
+                if let Some(s) = content_text {
                     let full = s.len();
                     if full > remaining {
                         content_full_bytes = Some(full);
-                        content_text = Some(clip_utf8(s, remaining).to_string());
+                        content_text = Some(clip_utf8(s, remaining));
                     }
                     remaining = remaining.saturating_sub(full.min(remaining));
                 }
-                if let Some(ref s) = tool_output_text {
+                if let Some(s) = tool_output_text {
                     let full = s.len();
                     if full > remaining {
-                        tool_output_text = Some(clip_utf8(s, remaining).to_string());
+                        tool_output_text = Some(clip_utf8(s, remaining));
                     }
                 }
             }
 
-            let size = content_text.as_ref().map_or(0, String::len)
-                + tool_output_text.as_ref().map_or(0, String::len);
+            let size = content_text.map_or(0, str::len) + tool_output_text.map_or(0, str::len);
             if !hydrated.is_empty() && used + size > byte_budget {
                 return HydrationResult {
                     rows: hydrated,
@@ -132,15 +156,18 @@ impl RenderHydrator {
 
             row.insert(
                 "content_text".into(),
-                content_text.map(Value::String).unwrap_or(Value::Null),
+                content_text.map(Value::from).unwrap_or(Value::Null),
             );
             row.insert(
                 "tool_input_text".into(),
-                tool_input_text.map(Value::String).unwrap_or(Value::Null),
+                rec.tool_input_text
+                    .clone()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null),
             );
             row.insert(
                 "tool_output_text".into(),
-                tool_output_text.map(Value::String).unwrap_or(Value::Null),
+                tool_output_text.map(Value::from).unwrap_or(Value::Null),
             );
             row.insert(
                 "tool_name".into(),
@@ -178,11 +205,11 @@ impl RenderHydrator {
         }
     }
 
-    fn read_record(&mut self, digest: &str, ordinal: usize) -> Option<RenderRecord> {
+    fn read_object(&mut self, digest: &str) -> Option<Records> {
         if let Some((records, _)) = self.entries.get(digest) {
-            return records.get(ordinal).cloned();
+            return Some(Arc::clone(records));
         }
-        if digest.len() < 4 {
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
         }
         let path = self
@@ -191,27 +218,33 @@ impl RenderHydrator {
             .join("v2")
             .join(&digest[..2])
             .join(format!("{digest}.zst"));
-        let decoded = load_render_object(&path, digest)?;
-        let size: usize = decoded
-            .iter()
-            .map(|r| {
-                r.content_text.as_ref().map_or(0, String::len)
-                    + r.tool_output_text.as_ref().map_or(0, String::len)
-            })
-            .sum();
-        let rec = decoded.get(ordinal).cloned();
-        self.entries.insert(digest.to_string(), (decoded, size));
-        self.lru.push_back(digest.to_string());
+        let decoded = Arc::new(load_render_object(&path, digest)?);
+        // Charge record slots, all owned string buffers, and both cache keys.
+        // Allocator and hash table overhead are outside this payload budget.
+        let size = decoded.capacity() * size_of::<RenderRecord>()
+            + decoded
+                .iter()
+                .map(RenderRecord::string_bytes)
+                .sum::<usize>()
+            + 2 * (size_of::<String>() + digest.len())
+            + size_of::<Vec<RenderRecord>>()
+            + size_of::<(Records, usize)>();
+        if size > self.max_bytes {
+            return Some(decoded);
+        }
+        self.entries
+            .insert(digest.to_string(), (Arc::clone(&decoded), size));
+        self.fifo.push_back(digest.to_string());
         self.cache_bytes += size;
         while self.cache_bytes > self.max_bytes {
-            let Some(oldest) = self.lru.pop_front() else {
+            let Some(oldest) = self.fifo.pop_front() else {
                 break;
             };
             if let Some((_, removed)) = self.entries.remove(&oldest) {
                 self.cache_bytes = self.cache_bytes.saturating_sub(removed);
             }
         }
-        rec
+        Some(decoded)
     }
 }
 
@@ -224,4 +257,53 @@ fn load_render_object(path: &Path, expected_hash: &str) -> Option<Vec<RenderReco
     let raw = zstd::stream::decode_all(compressed.as_slice()).ok()?;
     let parsed: RenderObjectFile = serde_json::from_slice(&raw).ok()?;
     Some(parsed.records)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn store_object(root: &Path, record: Value) -> String {
+        let raw = json!({"records": [record]}).to_string();
+        let blob = zstd::stream::encode_all(raw.as_bytes(), 1).unwrap();
+        let digest = hex_lower(&Sha256::digest(&blob));
+        let dir = root.join("render/v2").join(&digest[..2]);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(format!("{digest}.zst")), blob).unwrap();
+        digest
+    }
+
+    #[test]
+    fn tool_only_objects_are_charged_and_oversize_reads_keep_hot_entries() {
+        let root = std::env::temp_dir().join(format!("searchd-cache-{}", uuid::Uuid::new_v4()));
+        let small = store_object(
+            &root,
+            json!({"tool_input_json": {
+            "command": "  date  ", "ignored": "x".repeat(100_000)
+        }, "thread_id": "thread"}),
+        );
+        let large = store_object(&root, json!({"tool_input_json": "a".repeat(8192)}));
+        let text = store_object(&root, json!({"content_text": "b".repeat(8192)}));
+        let mut cache = RenderHydrator::new(root.clone());
+        cache.max_bytes = 4096;
+        let rows = [&small, &large, &text].map(|id| {
+            json!({"source_object_id":id, "record_ordinal":0})
+                .as_object()
+                .unwrap()
+                .clone()
+        });
+        let result = cache.hydrate(rows.into(), 32768, None, true);
+        fs::remove_dir_all(root).unwrap();
+        assert!(result.complete);
+        assert_eq!(result.rows[0]["tool_input_text"], "date");
+        assert_eq!(result.rows[1]["tool_input_text"], "a".repeat(8192));
+        assert_eq!(result.rows[2]["content_text"], "b".repeat(8192));
+        assert_eq!(result.rows[0]["thread_id"], "thread");
+        assert!(cache.cache_bytes >= size_of::<RenderRecord>() + "datethread".len());
+        assert!(cache.cache_bytes <= cache.max_bytes);
+        assert!(cache.entries.contains_key(&small));
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.fifo.len(), 1);
+    }
 }
