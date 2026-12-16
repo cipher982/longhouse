@@ -1,6 +1,34 @@
 import Foundation
 import OSLog
 
+/// Deliver whole network buffers. Awaiting each byte of a full timeline
+/// snapshot is expensive even when all the bytes are already on the device.
+private final class TimelineTransport: NSObject, URLSessionDataDelegate {
+    let chunks = AsyncThrowingStream.makeStream(of: Data.self)
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse) async -> URLSession.ResponseDisposition {
+        let status = (response as? HTTPURLResponse)?.statusCode
+        guard status == 200 else {
+            if status == 401 {
+                chunks.continuation.finish(throwing: LonghouseAPIError.notAuthenticated)
+            } else {
+                chunks.continuation.finish(throwing: URLError(.badServerResponse))
+            }
+            return .cancel
+        }
+        return .allow
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        chunks.continuation.yield(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        chunks.continuation.finish(throwing: error)
+    }
+}
+
 /// Realtime push for the timeline list. Mirrors web's
 /// `useTimelineSessionStream` and the backend
 /// `/api/timeline/sessions/stream` contract.
@@ -140,6 +168,7 @@ actor TimelineSessionsStream {
     }
 
     private func openAndDrain() async throws {
+        let started = Date()
         let url = Self.streamURL(
             baseURL: baseURL,
             daysBack: daysBack,
@@ -158,7 +187,8 @@ actor TimelineSessionsStream {
         config.waitsForConnectivity = true
         config.timeoutIntervalForRequest = 600
         config.timeoutIntervalForResource = 3600
-        let session = URLSession(configuration: config)
+        let transport = TimelineTransport()
+        let session = URLSession(configuration: config, delegate: transport, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
 
         receivedSnapshot = false
@@ -169,17 +199,7 @@ actor TimelineSessionsStream {
             if !Task.isCancelled { session.invalidateAndCancel() }
         }
         defer { opening.cancel() }
-        let (bytes, response) = try await session.bytes(for: req)
-        guard let http = response as? HTTPURLResponse else {
-            throw URLError(.badServerResponse)
-        }
-        if http.statusCode == 401 {
-            throw LonghouseAPIError.notAuthenticated
-        }
-        guard http.statusCode == 200 else {
-            throw URLError(.badServerResponse)
-        }
-
+        session.dataTask(with: req).resume()
         lastEventAt = Date()
         let watchdog = Task { [weak self, staleTimeoutSeconds] in
             // Force-close the URLSession if no event arrives for the
@@ -200,28 +220,35 @@ actor TimelineSessionsStream {
         // An empty `data:` line is a real line; see SessionWorkspaceStream.
         var hasData = false
 
-        for try await line in SSELineReader.lines(from: bytes) {
-            if Task.isCancelled { break }
-            if line.isEmpty {
-                try dispatch(eventName: eventName, payload: dataBuffer)
-                if receivedSnapshot { opening.cancel() }
-                eventName = ""
-                dataBuffer = ""
-                hasData = false
-                continue
-            }
-            if line.hasPrefix(":") { continue }
-            if let sep = line.firstIndex(of: ":") {
-                let field = String(line[..<sep])
-                var value = String(line[line.index(after: sep)...])
-                if value.hasPrefix(" ") { value.removeFirst() }
-                switch field {
-                case "event": eventName = value
-                case "data":
-                    if hasData { dataBuffer.append("\n") }
-                    dataBuffer.append(value)
-                    hasData = true
-                default: break
+        var buffer = SSELineReader.Buffer()
+        for try await chunk in transport.chunks.stream {
+            try Task.checkCancellation()
+            for byte in chunk {
+                guard let line = buffer.consume(byte) else { continue }
+                if line.isEmpty {
+                    try dispatch(eventName: eventName, payload: dataBuffer)
+                    if eventName == "timeline_snapshot" {
+                        opening.cancel()
+                        logger.info("timeline stream snapshot elapsed_ms=\(Int(Date().timeIntervalSince(started) * 1000), privacy: .public)")
+                    }
+                    eventName = ""
+                    dataBuffer = ""
+                    hasData = false
+                    continue
+                }
+                if line.hasPrefix(":") { continue }
+                if let sep = line.firstIndex(of: ":") {
+                    let field = String(line[..<sep])
+                    var value = String(line[line.index(after: sep)...])
+                    if value.hasPrefix(" ") { value.removeFirst() }
+                    switch field {
+                    case "event": eventName = value
+                    case "data":
+                        if hasData { dataBuffer.append("\n") }
+                        dataBuffer.append(value)
+                        hasData = true
+                    default: break
+                    }
                 }
             }
         }

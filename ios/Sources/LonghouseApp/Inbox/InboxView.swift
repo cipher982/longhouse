@@ -401,7 +401,9 @@ struct TimelineView: View {
                 // No prewarm here: WebView creation is ~0.5 s of main thread
                 // and ran before the cached timeline's first frame, ahead of
                 // the stream and a tapped push. The idle task below warms it.
-                if scenePhase == .active {
+                // A cold scene starts inactive. Subscribe alongside the first
+                // frame. Becoming active reuses this same stream.
+                if scenePhase != .background && !Task.isCancelled {
                     viewModel.startStream(using: appState)
                 }
                 consumePendingPushIfNeeded()

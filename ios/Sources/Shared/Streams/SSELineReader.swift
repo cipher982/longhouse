@@ -9,35 +9,41 @@ import Foundation
 /// events never surfaces and a parser waiting on it never dispatches.
 /// The server frames every event with CRLF.
 enum SSELineReader {
+    struct Buffer {
+        private var pending: [UInt8] = []
+        private var sawCR = false
+
+        mutating func consume(_ byte: UInt8) -> String? {
+            let afterCR = sawCR
+            sawCR = byte == 13
+            if afterCR && byte == 10 { return nil }
+            if sawCR || byte == 10 { return takeLine() }
+            pending.append(byte)
+            return nil
+        }
+
+        mutating func finish() -> String? {
+            pending.isEmpty ? nil : takeLine()
+        }
+
+        private mutating func takeLine() -> String {
+            defer { pending.removeAll(keepingCapacity: true) }
+            return String(decoding: pending, as: UTF8.self)
+        }
+    }
+
     static func lines<Bytes: AsyncSequence & Sendable>(
         from bytes: Bytes
     ) -> AsyncThrowingStream<String, Error> where Bytes.Element == UInt8 {
         AsyncThrowingStream { continuation in
             let task = Task {
-                var pending: [UInt8] = []
-                var sawCarriageReturn = false
+                var buffer = Buffer()
                 do {
                     for try await byte in bytes {
                         if Task.isCancelled { break }
-                        switch byte {
-                        case 0x0A: // LF, or the second half of CRLF
-                            if !sawCarriageReturn {
-                                continuation.yield(Self.decode(pending))
-                                pending.removeAll(keepingCapacity: true)
-                            }
-                            sawCarriageReturn = false
-                        case 0x0D: // CR ends the line on its own; a following LF is absorbed
-                            continuation.yield(Self.decode(pending))
-                            pending.removeAll(keepingCapacity: true)
-                            sawCarriageReturn = true
-                        default:
-                            sawCarriageReturn = false
-                            pending.append(byte)
-                        }
+                        if let line = buffer.consume(byte) { continuation.yield(line) }
                     }
-                    if !pending.isEmpty {
-                        continuation.yield(Self.decode(pending))
-                    }
+                    if let line = buffer.finish() { continuation.yield(line) }
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -45,9 +51,5 @@ enum SSELineReader {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
-    }
-
-    private static func decode(_ bytes: [UInt8]) -> String {
-        String(decoding: bytes, as: UTF8.self)
     }
 }

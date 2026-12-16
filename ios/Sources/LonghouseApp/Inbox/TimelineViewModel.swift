@@ -161,7 +161,7 @@ final class TimelineViewModel: ObservableObject {
             applySessions(sessions, source: "cache")
             applyConnectivity(.cacheLoaded(hasLoadedData: !sessions.isEmpty, savedAt: cached.savedAt))
         }
-        // InboxView starts the subscription only when the scene is active.
+        // InboxView starts the subscription when the scene is in the foreground.
         if !enableRealtime { await refresh(using: appState, reloadWidget: true) }
     }
 
