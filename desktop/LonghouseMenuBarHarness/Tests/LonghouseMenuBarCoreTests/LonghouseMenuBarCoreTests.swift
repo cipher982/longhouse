@@ -359,7 +359,7 @@ struct LonghouseMenuBarCoreTests {
         #expect(presentation.headline == expected.headline)
         #expect(presentation.promotion == expected.promotion)
         #expect(presentation.systemPromotion == expected.systemPromotion)
-        #expect(status?.value != "POST failed")
+        #expect(status?.value != "Not acknowledged")
         #expect(!panel(snapshot).showsTroubleCard)
     }
 
@@ -445,7 +445,7 @@ struct LonghouseMenuBarCoreTests {
 
             #expect(!presentation.hostUpdateClaimIsValid)
             #expect(presentation.headline == "Machine heartbeat failed")
-            #expect(status?.value == "POST failed")
+            #expect(status?.value == "Not acknowledged")
             #expect(panel(snapshot, presentationDate: referenceDate).showsTroubleCard)
         }
     }
@@ -472,7 +472,7 @@ struct LonghouseMenuBarCoreTests {
         #expect(!presentation.hostUpdateClaimIsValid)
         #expect(presentation.headline == "Machine heartbeat failed")
         #expect(presentation.promotion == .inspect)
-        #expect(status?.value == "POST failed")
+        #expect(status?.value == "Not acknowledged")
     }
 
 
@@ -1010,6 +1010,54 @@ struct LonghouseMenuBarCoreTests {
         #expect(facts.first(where: { $0.id == "transport" })?.detail?.contains("Longhouse server") == true)
     }
     @Test
+    func heartbeatFailureDetailLeadsWithAgeAndDropsPostPrefix() {
+        let heartbeat = NativeHeartbeatTransportSnapshot(
+            state: "degraded",
+            evidenceState: "applied",
+            lastAttemptAt: "1970-01-01T00:00:50Z",
+            lastSuccessAt: "1970-01-01T00:00:10Z",
+            lastFailureAt: "1970-01-01T00:00:50Z",
+            lastError: "POST failed: timed out: no response within 6s (david010.longhouse.ai/api/agents/heartbeat)",
+            evidenceRefusalSummary: nil
+        )
+        let detail = HealthSnapshot.heartbeatFailureDetail(heartbeat, relativeTo: Date(timeIntervalSince1970: 52))
+        #expect(detail == "last acknowledged 42s ago · timed out: no response within 6s (david010.longhouse.ai/api/agents/heartbeat)")
+    }
+
+    @Test
+    func projectionGuidanceNamesHostCauseAgeAndAutomaticRetry() {
+        let trust = DataTrust.lastKnown(
+            LastKnownContext(
+                lastSuccessAt: Date(timeIntervalSince1970: 0),
+                failure: ProducerRefreshFailure(
+                    message: "the server did not answer within 45s",
+                    command: "Longhouse server session view",
+                    observedAt: Date(timeIntervalSince1970: 50)
+                )
+            )
+        )
+        let text = MenuBarPanelView.projectionUnavailableGuidance(
+            host: "david010",
+            trust: trust,
+            relativeTo: Date(timeIntervalSince1970: 75)
+        )
+        #expect(text == "Lost the live session feed from david010: the server did not answer within 45s. Last update 1m ago. Retrying on its own; this Mac's uploads are reported separately below.")
+    }
+
+    @Test
+    func projectionStreamFailuresAreWordedForPeople() {
+        #expect(SessionProjectionStream.describeFailure(URLError(.timedOut), idleTimeout: 45) == "the server did not answer within 45s")
+        #expect(SessionProjectionStream.describeFailure(URLError(.cancelled), idleTimeout: 45) == "no data from the server for 45s")
+        #expect(SessionProjectionStream.describeFailure(URLError(.notConnectedToInternet), idleTimeout: 45) == "this Mac is offline")
+        let mismatch = DecodingError.typeMismatch(
+            String.self,
+            .init(codingPath: [AnyCodingKeyForTest("commitSeq")], debugDescription: "")
+        )
+        #expect(SessionProjectionStream.describeFailure(mismatch, idleTimeout: 45) == "this app could not read a session update from the server (commitSeq was not a String); it may need updating")
+        #expect(SessionProjectionStream.describeFailure(ProjectionStreamFailure(message: "the server answered HTTP 502"), idleTimeout: 45) == "the server answered HTTP 502")
+    }
+
+    @Test
     func expiredProjectionUsesInspectHeadlineWithoutLocalRepair() {
         let snapshot = presentationSnapshot(sessions: [])
         let projectionTrust = DataTrust.lastKnown(
@@ -1022,7 +1070,7 @@ struct LonghouseMenuBarCoreTests {
         )
 
         #expect(presentation.promotion == .inspect)
-        #expect(presentation.headline == "Remote session view unavailable")
+        #expect(presentation.headline == "Reconnecting to your Longhouse server")
         #expect(presentation.facts.first(where: { $0.id == "local-agent" })?.value == "Running")
         #expect(presentation.facts.first(where: { $0.id == "transport" })?.value == "Unknown")
         #expect(presentation.facts.first(where: { $0.id == "transport" })?.detail?.contains("Longhouse server") == true)
@@ -5612,4 +5660,12 @@ private func hostLinkSchemaCopy(_ key: String) throws -> String {
         throw NSError(domain: "HostLinkSchema", code: 1)
     }
     return String(line.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+private struct AnyCodingKeyForTest: CodingKey {
+    let stringValue: String
+    let intValue: Int? = nil
+    init(_ value: String) { stringValue = value }
+    init?(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { return nil }
 }

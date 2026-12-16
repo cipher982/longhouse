@@ -978,6 +978,37 @@ fn project_machine_delta_row(
     Some((sid, delta))
 }
 
+/// Whether two machine stream rows differ only in `commit_seq`.
+///
+/// Every catalog commit renumbers every row, top level and inside
+/// `session_state`, so comparing whole rows resent the full list on each commit:
+/// about 1.2 MB/s per open stream on dogfood, nearly all of it unchanged rows.
+fn same_apart_from_commit_seq(previous: &Value, next: &Value) -> bool {
+    fn same_object_apart_from_commit_seq(
+        previous: &Value,
+        next: &Value,
+        nested: Option<&str>,
+    ) -> bool {
+        let (Some(previous), Some(next)) = (previous.as_object(), next.as_object()) else {
+            return previous == next;
+        };
+        previous.len() == next.len()
+            && previous.iter().all(|(key, value)| {
+                let Some(other) = next.get(key) else {
+                    return false;
+                };
+                if key == "commit_seq" {
+                    return true;
+                }
+                if nested == Some(key.as_str()) {
+                    return same_object_apart_from_commit_seq(value, other, None);
+                }
+                value == other
+            })
+    }
+    same_object_apart_from_commit_seq(previous, next, Some("session_state"))
+}
+
 const MAX_SSE_STREAMS_GLOBAL: usize = 64;
 const MAX_SSE_STREAMS_PER_OWNER: usize = 16;
 
@@ -1255,7 +1286,10 @@ fn build_session_sse_stream(
                 let emit = !first || !skip_initial;
                 if emit {
                     for (sid, delta) in &next_seen {
-                        if seen.get(sid) != Some(delta) {
+                        if !seen
+                            .get(sid)
+                            .is_some_and(|previous| same_apart_from_commit_seq(previous, delta))
+                        {
                             let ev = Event::default()
                                 .event("session_delta")
                                 .data(delta.to_string());
@@ -1290,6 +1324,41 @@ fn tokio_stream_from_mpsc<T>(rx: mpsc::Receiver<T>) -> impl Stream<Item = T> {
     futures_util::stream::unfold(rx, |mut rx| async move {
         rx.recv().await.map(|item| (item, rx))
     })
+}
+
+#[cfg(test)]
+mod machine_delta_tests {
+    use super::same_apart_from_commit_seq;
+    use serde_json::json;
+
+    #[test]
+    fn a_row_whose_only_change_is_commit_seq_is_not_resent() {
+        let previous = json!({
+            "session_id": "s1",
+            "commit_seq": 10,
+            "runtime_phase": "idle",
+            "session_state": {"commit_seq": 10, "activity": {"state": "idle"}},
+        });
+        let renumbered = json!({
+            "session_id": "s1",
+            "commit_seq": 11,
+            "runtime_phase": "idle",
+            "session_state": {"commit_seq": 11, "activity": {"state": "idle"}},
+        });
+        assert!(same_apart_from_commit_seq(&previous, &renumbered));
+
+        let mut changed = renumbered.clone();
+        changed["session_state"]["activity"]["state"] = json!("running");
+        assert!(!same_apart_from_commit_seq(&previous, &changed));
+
+        let mut retitled = renumbered.clone();
+        retitled["runtime_phase"] = json!("running");
+        assert!(!same_apart_from_commit_seq(&previous, &retitled));
+
+        let mut extra = renumbered;
+        extra["timeline_title"] = json!("new");
+        assert!(!same_apart_from_commit_seq(&previous, &extra));
+    }
 }
 
 #[cfg(test)]

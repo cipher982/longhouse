@@ -98,6 +98,89 @@ struct PlaintextHTTPRefusal: Error, CustomStringConvertible {
     var description: String { message }
 }
 
+/// `commit_seq` as the Runtime Host sends it: a JSON number today, a string
+/// from older hosts. Decoding it strictly as a string made every delta fail
+/// and dropped the whole stream.
+struct CommitSeq: Decodable, Sendable {
+    let value: String
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let number = try? container.decode(Int64.self) {
+            value = String(number)
+        } else {
+            value = try container.decode(String.self)
+        }
+    }
+}
+
+/// A stream failure already worded for the panel.
+struct ProjectionStreamFailure: Error, CustomStringConvertible {
+    let message: String
+    var description: String { message }
+}
+
+extension SessionProjectionStream {
+    /// Plain words for why the session stream dropped.
+    ///
+    /// `String(describing:)` of a URLError is an NSError dump; what the user
+    /// needs is which of a handful of things went wrong.
+    static func describeFailure(_ error: Error, idleTimeout: TimeInterval) -> String {
+        if let decodingError = error as? DecodingError {
+            return "this app could not read a session update from the server (\(describe(decodingError))); it may need updating"
+        }
+        guard let urlError = error as? URLError else {
+            return String(describing: error)
+        }
+        switch urlError.code {
+        case .timedOut:
+            return "the server did not answer within \(Int(requestTimeoutSeconds))s"
+        case .cancelled:
+            // The idle watchdog cancels a stalled request. A consumer that
+            // stopped also lands here, but nobody is listening by then.
+            return "no data from the server for \(Int(idleTimeout))s"
+        case .networkConnectionLost:
+            return "the connection to the server dropped"
+        case .notConnectedToInternet:
+            return "this Mac is offline"
+        case .cannotFindHost, .dnsLookupFailed:
+            return "could not look up the server's address"
+        case .cannotConnectToHost:
+            return "could not connect to the server"
+        case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
+             .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot,
+             .clientCertificateRejected, .clientCertificateRequired:
+            return "the secure connection to the server failed"
+        case .userAuthenticationRequired:
+            return "this Mac's device token is empty"
+        case .badURL:
+            return "no server address is configured"
+        default:
+            return urlError.localizedDescription
+        }
+    }
+
+    private static func describe(_ error: DecodingError) -> String {
+        func path(_ context: DecodingError.Context) -> String {
+            let keys = context.codingPath.map { $0.intValue.map(String.init) ?? $0.stringValue }
+            return keys.isEmpty ? "the update" : keys.joined(separator: ".")
+        }
+        switch error {
+        case let .typeMismatch(type, context):
+            return "\(path(context)) was not a \(type)"
+        case let .valueNotFound(type, context):
+            return "\(path(context)) was missing a \(type)"
+        case let .keyNotFound(key, context):
+            let parent = context.codingPath.isEmpty ? "" : " in \(path(context))"
+            return "\(key.stringValue) was missing\(parent)"
+        case let .dataCorrupted(context):
+            return "\(path(context)) was not valid JSON"
+        @unknown default:
+            return "unexpected shape"
+        }
+    }
+}
+
 enum SessionProjectionEvent: Sendable {
     case delta(SessionProjection)
     case remove(sessionId: String)
@@ -235,7 +318,7 @@ enum SessionProjectionStream {
         let authority: String?
         let stateContractVersion: Int?
         let presentationPolicyVersion: Int?
-        let commitSeq: String?
+        let commitSeq: CommitSeq?
         let mode: String?
         let presentation: SessionPresentationSnapshot?
         let activity: SessionActivitySnapshot?
@@ -305,7 +388,7 @@ enum SessionProjectionStream {
                     } catch is CancellationError {
                         break
                     } catch {
-                        let description = String(describing: error)
+                        let description = describeFailure(error, idleTimeout: idleTimeout)
                         logger.error("Runtime Host session stream failed: \(description, privacy: .public)")
 
                         let decision = retryPolicy.recordDrop(
@@ -338,11 +421,13 @@ enum SessionProjectionStream {
         }
     }
 
+    static let requestTimeoutSeconds: TimeInterval = 45
+
     private static func makeStreamSession() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         // Runtime Host emits heartbeat frames well inside 45 seconds; matching
         // the iOS stream's deadline avoids firing on a healthy connection.
-        configuration.timeoutIntervalForRequest = 45
+        configuration.timeoutIntervalForRequest = requestTimeoutSeconds
         return URLSession(configuration: configuration)
     }
 
@@ -390,8 +475,11 @@ enum SessionProjectionStream {
         request.setValue(token, forHTTPHeaderField: "X-Agents-Token")
 
         let (bytes, response) = try await session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+        guard let http = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
+        }
+        guard http.statusCode == 200 else {
+            throw ProjectionStreamFailure(message: "the server answered HTTP \(http.statusCode)")
         }
         logger.info("Runtime Host session stream connected")
         // Only now is the stream genuinely established. Its bounded initial
@@ -457,7 +545,7 @@ enum SessionProjectionStream {
                             authority: delta.authority,
                             stateContractVersion: delta.stateContractVersion,
                             presentationPolicyVersion: delta.presentationPolicyVersion,
-                            commitSeq: delta.commitSeq,
+                            commitSeq: delta.commitSeq?.value,
                             mode: delta.mode,
                             presentation: delta.presentation,
                             activity: delta.activity,
@@ -490,7 +578,7 @@ enum SessionProjectionStream {
         // would let the retry loop reconnect and renew the authority lease on
         // every cycle, so a server that accepts and immediately hangs up would
         // look permanently healthy.
-        throw URLError(.networkConnectionLost)
+        throw ProjectionStreamFailure(message: "the server closed the stream")
     }
 
 }

@@ -111,6 +111,27 @@ extension HealthSnapshot {
         return age.isFinite && age >= TimeInterval(freshHorizonSecs)
     }
 
+    /// The engine's own words for the failure, without its "POST failed:"
+    /// prefix, plus how long the server has gone without acknowledging.
+    static func heartbeatFailureDetail(
+        _ heartbeat: NativeHeartbeatTransportSnapshot,
+        relativeTo referenceDate: Date
+    ) -> String {
+        var cause = heartbeat.lastError?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        for prefix in ["POST failed: ", "POST failed"] where cause.hasPrefix(prefix) {
+            cause = String(cause.dropFirst(prefix.count))
+            break
+        }
+        if cause.isEmpty {
+            cause = "Your Longhouse server has not acknowledged this machine's status"
+        }
+        guard let lastSuccessAt = heartbeat.lastSuccessAt,
+              let acknowledged = parseISO8601(lastSuccessAt)
+        else { return cause }
+        let age = max(0, referenceDate.timeIntervalSince(acknowledged))
+        return "last acknowledged \(SnapshotAgeFormatter.compact(age)) ago · \(cause)"
+    }
+
     private var heartbeatEvidenceRejected: Bool {
         reasons.contains("heartbeat_evidence_rejected")
             || ["disabled", "failed", "oversize_evidence", "rejected", "unsupported_schema"]
@@ -334,7 +355,7 @@ extension HealthSnapshot {
             case .needsUser:
                 return "\(needsUser) session\(needsUser == 1 ? "" : "s") need\(needsUser == 1 ? "s" : "") you"
             case .inspect where projectionUnavailable:
-                return "Remote session view unavailable"
+                return "Reconnecting to your Longhouse server"
             case .inspect where storageBlockIsRecovering:
                 return "Source upload reconciliation pending for \(storageBlockedCount) source\(storageBlockedCount == 1 ? "" : "s")"
             case .inspect where storageBlockProofUnknown:
@@ -508,7 +529,7 @@ extension HealthSnapshot {
         if !hasEngineEvidence || localEvidenceUnavailable || projectionUnavailable {
             transportValue = "Unknown"
             transportDetail = projectionUnavailable
-                ? "Longhouse server view is unavailable"
+                ? "unknown until the Longhouse server feed reconnects"
                 : localEvidenceUnavailable ? "local status evidence is unavailable" : "no engine evidence"
             transportPromotion = .unavailable
         } else if engineStatus?.fresh == false {
@@ -599,8 +620,8 @@ extension HealthSnapshot {
                 detail = "Local status evidence is unavailable"
                 promotion = .unavailable
             } else if heartbeatPostFailed {
-                value = "POST failed"
-                detail = heartbeat.lastError ?? "Your Longhouse server has not acknowledged this machine's heartbeat."
+                value = "Not acknowledged"
+                detail = Self.heartbeatFailureDetail(heartbeat, relativeTo: referenceDate)
                 promotion = .inspect
             } else if heartbeatEvidenceRejected {
                 value = "Evidence refused"

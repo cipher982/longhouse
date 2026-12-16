@@ -332,6 +332,56 @@ impl std::fmt::Display for JsonPostError {
 
 impl std::error::Error for JsonPostError {}
 
+/// Say what a request that never got an HTTP status actually ran into.
+///
+/// reqwest's own Display is "error sending request for url (...)" for a
+/// timeout, a refused connection, a DNS miss and a TLS failure alike, so it
+/// tells the reader nothing. The cause goes first and the destination last, so
+/// a status line truncated for display still keeps the cause.
+pub(crate) fn describe_transport_error(
+    error: &reqwest::Error,
+    request_timeout: Option<Duration>,
+) -> String {
+    let cause = if error.is_timeout() {
+        match request_timeout {
+            Some(limit) => format!("timed out: no response within {}", compact_duration(limit)),
+            None => "timed out: no response before the client timeout".to_string(),
+        }
+    } else {
+        let mut chain = Vec::new();
+        let mut source = std::error::Error::source(error);
+        while let Some(cause) = source {
+            let text = cause.to_string();
+            if chain.last() != Some(&text) {
+                chain.push(text);
+            }
+            source = cause.source();
+        }
+        let detail = if chain.is_empty() {
+            error.to_string()
+        } else {
+            chain.join(": ")
+        };
+        if error.is_connect() {
+            format!("could not connect: {detail}")
+        } else {
+            detail
+        }
+    };
+    match error.url() {
+        Some(url) => format!("{cause} ({}{})", url.host_str().unwrap_or(""), url.path()),
+        None => cause,
+    }
+}
+
+fn compact_duration(duration: Duration) -> String {
+    if duration.subsec_millis() == 0 {
+        format!("{}s", duration.as_secs())
+    } else {
+        format!("{}ms", duration.as_millis())
+    }
+}
+
 /// HTTP client with connection pooling and retry logic.
 #[derive(Clone)]
 pub struct ShipperClient {
@@ -800,10 +850,9 @@ impl ShipperClient {
             request = request.timeout(request_timeout);
         }
         request = crate::request_id::tag(request, &url);
-        let response = request
-            .send()
-            .await
-            .map_err(|error| JsonPostError::Transport(error.to_string()))?;
+        let response = request.send().await.map_err(|error| {
+            JsonPostError::Transport(describe_transport_error(&error, request_timeout))
+        })?;
         let status = response.status();
         let headers = response.headers().clone();
         let runtime_epoch = headers
@@ -1672,6 +1721,53 @@ mod tests {
         };
         ShipperClient::with_compression(&config, crate::pipeline::compressor::CompressionAlgo::Gzip)
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn heartbeat_timeout_names_the_timeout_and_its_limit() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        // Accept and hold the connection without ever answering.
+        let holder = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            drop(socket);
+        });
+        let client = heartbeat_client(format!("http://{address}"));
+        let error = client
+            .post_heartbeat_json(b"{}".to_vec(), Some(Duration::from_millis(300)))
+            .await
+            .unwrap_err()
+            .to_string();
+        holder.abort();
+        assert_eq!(
+            error,
+            format!(
+                "POST failed: timed out: no response within 300ms ({}/api/agents/heartbeat)",
+                address.ip()
+            )
+        );
+        assert!(crate::host_link::restart_shaped_failure(&error));
+    }
+
+    #[tokio::test]
+    async fn heartbeat_refused_connection_names_the_refusal() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let client = heartbeat_client(format!("http://{address}"));
+        let error = client
+            .post_heartbeat_json(b"{}".to_vec(), Some(Duration::from_secs(3)))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.starts_with("POST failed: could not connect: "),
+            "{error}"
+        );
+        assert!(error.to_ascii_lowercase().contains("refused"), "{error}");
+        assert!(!error.contains("error sending request"), "{error}");
+        assert!(crate::host_link::restart_shaped_failure(&error));
     }
 
     #[tokio::test]

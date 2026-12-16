@@ -1119,7 +1119,7 @@ public struct MenuBarPanelView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(tint)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(snapshot.isSetupRequired ? "Connect this Mac" : "Action required")
+                    Text(troubleTitle)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Color.primary)
                     Text(repairGuidance)
@@ -1163,6 +1163,35 @@ public struct MenuBarPanelView: View {
         )
     }
 
+    /// "Action required" only when the user has something to do. A server
+    /// stream that is retrying by itself is not that.
+    private var troubleTitle: String {
+        if snapshot.isSetupRequired { return "Connect this Mac" }
+        if dataTrust.isCurrent && !serviceStopped && !projectionTrust.isCurrent {
+            return "Reconnecting"
+        }
+        return "Action required"
+    }
+
+    /// What broke, how stale the view is, and that it retries by itself.
+    static func projectionUnavailableGuidance(
+        host: String,
+        trust: DataTrust,
+        relativeTo date: Date
+    ) -> String {
+        let server = host == "-" ? "your Longhouse server" : host
+        var text = "Lost the live session feed from \(server)"
+        if let message = trust.failure?.message, !message.isEmpty {
+            text += ": \(message)"
+        }
+        text += "."
+        if case let .lastKnown(context) = trust, let age = context.age(relativeTo: date) {
+            text += " Last update \(SnapshotAgeFormatter.compact(age)) ago."
+        }
+        text += " Retrying on its own; this Mac's uploads are reported separately below."
+        return text
+    }
+
     private var repairGuidance: String {
         if snapshot.isSetupRequired {
             return "Sign in with your Longhouse address (for example https://yourname.longhouse.ai). Terminal opens, your browser asks you to approve this Mac, then Longhouse starts syncing."
@@ -1174,7 +1203,11 @@ public struct MenuBarPanelView: View {
             return "The local Longhouse engine is \(snapshot.serviceStatusLabel), so this Mac is not shipping. Repair restarts it."
         }
         if !projectionTrust.isCurrent {
-            return "The session view from your Longhouse server is unavailable. The local agent and durable upload facts remain separate; refresh to retry the remote view."
+            return Self.projectionUnavailableGuidance(
+                host: snapshot.hostValueLabel,
+                trust: projectionTrust,
+                relativeTo: presentationDate
+            )
         }
         if shouldRetryLocalStatus {
             return "The local agent is running, but its status evidence is stale. Refresh to retry; repair is not indicated."
@@ -1211,7 +1244,7 @@ public struct MenuBarPanelView: View {
         } else if serviceStopped {
             (title, systemImage, action) = ("Repair local agent", "wrench.and.screwdriver", { perform(.repairInstall) })
         } else if !projectionTrust.isCurrent {
-            (title, systemImage, action) = ("Retry session view", "arrow.clockwise", { perform(.refresh) })
+            (title, systemImage, action) = ("Retry now", "arrow.clockwise", { perform(.refresh) })
         } else if snapshot.storageBlockRequiresRepair
                     || snapshot.storageBlockProofUnknown
                     || suggested.contains("inspect_storage_source") {

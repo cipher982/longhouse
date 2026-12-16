@@ -475,9 +475,12 @@ public final class SnapshotStore: ObservableObject {
                     self.feedback = nil
                 }
                 self.snapshot = snapshot
+                // A manual retry while the server stream is failing must actually
+                // reopen it; otherwise the button only re-reads local status.
                 self.connectRealtimeIfNeeded(
                     snapshot.realtime,
-                    sessionIds: (snapshot.managedSessions ?? []).compactMap(\.sessionId)
+                    sessionIds: (snapshot.managedSessions ?? []).compactMap(\.sessionId),
+                    forceReconnect: reason == .manual && !self.projectionTrust().isCurrent
                 )
                 self.monitorLocalStatusIfNeeded(snapshot.engineStatus?.path)
                 self.appendHistorySample(for: snapshot)
@@ -655,7 +658,8 @@ public final class SnapshotStore: ObservableObject {
 
     private func connectRealtimeIfNeeded(
         _ connection: RealtimeConnectionSnapshot?,
-        sessionIds: [String]
+        sessionIds: [String],
+        forceReconnect: Bool = false
     ) {
         guard source.supportsLiveMonitoring else {
             realtimeTask?.cancel()
@@ -666,7 +670,10 @@ public final class SnapshotStore: ObservableObject {
             return
         }
         let normalizedSessionIds = Array(Set(sessionIds)).sorted()
-        guard connection != realtimeConnection || normalizedSessionIds != realtimeSessionIds else { return }
+        guard forceReconnect
+                || connection != realtimeConnection
+                || normalizedSessionIds != realtimeSessionIds
+        else { return }
         realtimeTask?.cancel()
         realtimeTask = nil
         clearQueuedRealtimeEvents()

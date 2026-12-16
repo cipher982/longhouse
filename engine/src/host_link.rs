@@ -319,6 +319,7 @@ pub(crate) fn restart_shaped_failure(error: &str) -> bool {
     }
     let transport = [
         "error sending request",
+        "could not connect",
         "connection refused",
         "connection reset",
         "connection closed",

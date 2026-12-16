@@ -246,7 +246,7 @@ private final class ReplayStreamURLProtocol: URLProtocol, @unchecked Sendable {
             headerFields: ["Content-Type": "text/event-stream"]
         )!
         client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        let delta = #"{"session_id":"sess-remote","device_id":"workstation","provider":"codex","project":"longhouse","git_branch":"main","timeline_title":"Rebuild","source":"runtime_host","authority":"runtime_host","mode":"helm","run":{"id":"run-1","lifecycle":"running"}}"#
+        let delta = #"{"session_id":"sess-remote","device_id":"workstation","provider":"codex","project":"longhouse","git_branch":"main","timeline_title":"Rebuild","source":"runtime_host","authority":"runtime_host","commit_seq":42,"mode":"helm","run":{"id":"run-1","lifecycle":"running"}}"#
         client.urlProtocol(self, didLoad: Data("event: connected\ndata: {}\n\nevent: session_delta\ndata: \(delta)\n\n".utf8))
     }
 
