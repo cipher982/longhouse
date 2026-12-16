@@ -22,9 +22,9 @@
 [codex]
 kind = "npm"
 package = "@openai/codex"
-version = "0.177.4"
+version = "0.178.0"
 binary = "codex"
-reports = "codex-cli 0.177.4"
+reports = "codex-cli 0.178.0"
 
 [claude]
 kind = "npm"
