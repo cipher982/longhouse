@@ -698,6 +698,7 @@ export async function installSceneMocks(
   scene: SceneName,
   baseUrl: string,
   tone: SessionTone = "running",
+  showcase?: { session?: ReturnType<typeof buildLandingSessionFixture>; beforeFollowUp?: boolean },
 ): Promise<void> {
   if (!sceneUsesMockApi(scene)) {
     return;
@@ -710,7 +711,7 @@ export async function installSceneMocks(
   if (SESSION_DETAIL_SCENES.includes(scene)) {
     const fixture =
       scene === "landing-session"
-        ? buildLandingSessionFixture()
+        ? showcase?.session ?? buildLandingSessionFixture()
         : scene === "session-resume" || scene === "session-ended"
         ? buildSessionResumeFixture()
         : scene === "session-prose-idle" || scene === DEMO_SHELL_SCENE
@@ -1506,7 +1507,7 @@ export async function installSceneMocks(
 
     if (pathname === "/api/timeline/sessions") {
       const sessions = LANDING_TIMELINE_SCENES.includes(scene)
-        ? buildLandingTimelineFixture(requestUrl.searchParams.get("query") ?? "").sessions
+        ? buildLandingTimelineFixture(requestUrl.searchParams.get("query") ?? "", showcase?.beforeFollowUp).sessions
         : fixture.sessions;
       await route.fulfill({
         status: 200,

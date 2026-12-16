@@ -2281,6 +2281,20 @@
       ]
     },
     {
+      "path": "video/scripts/session.test.ts",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
+      "path": "video/scripts/session.ts",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "video/src/demo/script.ts",
       "providers": [
         "claude",

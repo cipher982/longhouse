@@ -21,7 +21,7 @@ struct ChatUITestFixture: Sendable {
 
     var usesRealtimeStream: Bool {
         name.hasPrefix("assistant-stream") || name == "console-reconcile" || name.hasPrefix("claude-fidelity")
-            || name == ChatUITestWorkspaceClient.pagingFloodName
+            || name == ChatUITestWorkspaceClient.pagingFloodName || name.hasPrefix("marketing-")
     }
 }
 
@@ -62,6 +62,28 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
             seedEvents = Self.toolFixtureEvents()
         } else if fixture.name == "provider-notification" {
             seedEvents = Self.providerNotificationFixtureEvents()
+        } else if fixture.name == "marketing-inventory" || fixture.name == "marketing-checkout" {
+            // The two campaigns share a turn structure. Capture each stage on a
+            // fresh launch so there is no race against a streaming response.
+            let messages = fixture.name == "marketing-checkout" ? [
+                ("user", "Why does the checkout test fail about one run in ten?"),
+                ("assistant", "Two tests share a cached cart. I’ll give each test a fresh cart."),
+                ("assistant", "The checkout test passed 10 runs in a row."),
+                ("user", "Try 100 runs in random order."),
+                ("assistant", "100 runs passed. No shared carts and no failures."),
+            ] : [
+                ("user", "Fix the off-by-one bug in count_items in inventory.py, then run the tests."),
+                ("assistant", "The loop starts at index 1, so it skips the first shelf. I’ll fix it and run the tests."),
+                ("assistant", "Fixed count_items. The loop now covers every shelf and all three tests pass."),
+                ("user", "Add a test for an empty shelf, then rerun the tests"),
+                ("assistant", "Added test_count_items_empty. All four inventory tests pass."),
+            ]
+            seedEvents = messages.prefix(fixture.eventCount).enumerated().map { index, message in
+                Self.makeEvent(
+                    id: index + 1, role: message.0, content: message.1,
+                    timestamp: Self.fixedTimestamp(offset: index * 30)
+                )
+            }
         } else if fixture.name == "marketing" {
             seedEvents = Self.marketingFixtureEvents()
         } else if fixture.name == "lite-bodies" {
@@ -681,6 +703,10 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
             return "Background Completion Receipts"
         case "narration":
             return "Flaky OAuth refresh test"
+        case "marketing-checkout":
+            return "Fix the flaky checkout test"
+        case "marketing-inventory":
+            return "Fix the inventory count"
         case "marketing":
             return "Wire up OAuth refresh flow"
         case "ended-codex-helm":
@@ -730,14 +756,16 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
         title: String = "Chat UI Fixture"
     ) -> SessionDetail {
         // Marketing captures must not leak test-harness copy into the chrome.
-        let isMarketing = title == titleForFixture("marketing")
+        let isInventory = title == titleForFixture("marketing-inventory")
+        let isCheckout = title == titleForFixture("marketing-checkout")
+        let isMarketing = isInventory || isCheckout || title == titleForFixture("marketing")
         let isEndedCodexHelm = title == titleForFixture("ended-codex-helm")
         let isHelmChannelReconcile = title == titleForFixture("helm-channel-reconcile")
         let isClaudeFidelity = title == titleForFixture("claude-fidelity")
         let isTimelineDelegation = title.contains("Background Tasks (timeline)")
         let isAttentionDelegation = title == titleForFixture("background-tasks-attention")
         let isBackgroundCompletionReceipts = title == titleForFixture("background-completion-receipts")
-        let isWorkingSession = isHelmChannelReconcile || isClaudeFidelity
+        let isWorkingSession = isHelmChannelReconcile || isClaudeFidelity || ((isInventory || isCheckout) && events.count == 4)
         let composerPlaceholder = isMarketing
             ? "Message"
             : "Steer this turn"
@@ -749,8 +777,8 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
         var detail = SessionDetail(
             id: sessionID,
             title: title,
-            provider: (isWorkingSession || title == titleForFixture("narration")) ? "claude" : "codex",
-            project: isClaudeFidelity ? "control-plane" : "longhouse",
+            provider: (isInventory || isCheckout || isWorkingSession || title == titleForFixture("narration")) ? "claude" : "codex",
+            project: isInventory ? "demo-repo" : (isCheckout ? "shop-api" : (isClaudeFidelity ? "control-plane" : "longhouse")),
             cwd: isClaudeFidelity ? "/Users/davidrose/git/zerg/control-plane" : "/Users/example/git/zerg/longhouse",
             gitBranch: "main",
             summary: title,

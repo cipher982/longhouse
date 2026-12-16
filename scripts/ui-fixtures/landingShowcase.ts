@@ -196,14 +196,19 @@ const CARDS: LandingCard[] = [
 export const LANDING_SEARCH_QUERY = "flaky";
 
 /** Timeline, or search results when `query` is set (matched like a person reads them). */
-export function buildLandingTimelineFixture(query = ""): ReturnType<typeof buildTimelineCardStressFixture> {
+export function buildLandingTimelineFixture(query = "", beforeFollowUp = false): ReturnType<typeof buildTimelineCardStressFixture> {
   const needle = query.trim().toLowerCase();
   const chosen = CARDS.filter((c) => {
     if (!needle) return c.lastActivity >= daysAgo(3);
     return [c.title, c.prompt, c.summary].some((text) => text.toLowerCase().includes(needle));
   });
   const sessions = chosen.map((item) => {
-    const session = card(item);
+    const session = beforeFollowUp && item.id === "landing-claude-inventory"
+      ? card({
+          ...item, title: "Fix the inventory count", prompt: "Fix the off-by-one bug in count_items",
+          summary: "Fixed the loop. All three inventory tests pass.", activity: "idle", counts: [1, 4, 3],
+        })
+      : card(item);
     if (needle && item.prompt.toLowerCase().includes(needle)) {
       session.head.match_snippet = item.prompt;
       session.head.match_event_id = 1;
