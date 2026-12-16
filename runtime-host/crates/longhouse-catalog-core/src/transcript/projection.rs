@@ -1280,6 +1280,48 @@ fn attach_turn_usage(
     }
 }
 
+/// `input_origin` payloads keyed by the transcript event each Longhouse send
+/// became, from the session's input receipt summaries (`durable_event_id`).
+/// The first receipt linked to an event wins.
+pub fn input_origins_by_event(receipts: &[Value]) -> HashMap<String, Value> {
+    let mut origins: HashMap<String, Value> = HashMap::new();
+    for receipt in receipts {
+        let Some(event_id) = receipt
+            .get("durable_event_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if origins.contains_key(event_id) {
+            continue;
+        }
+        let attachments: Vec<Value> = receipt
+            .get("attachments")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let urls: Vec<Value> = attachments
+            .iter()
+            .filter_map(|a| a.get("url").filter(|u| u.is_string()).cloned())
+            .collect();
+        origins.insert(
+            event_id.to_string(),
+            json!({
+                "authored_via": "longhouse",
+                "origin": receipt.get("origin").and_then(Value::as_str).unwrap_or("user"),
+                "session_input_id": Value::Null,
+                "client_request_id": receipt.get("client_request_id").cloned().unwrap_or(Value::Null),
+                "attachment_count": attachments.len(),
+                "attachments": attachments,
+                "attachment_urls": urls,
+            }),
+        );
+    }
+    origins
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn project_page_items(
     session_id: Uuid,
     provider: Option<&str>,
@@ -1292,6 +1334,7 @@ pub fn project_page_items(
     media_refs: &[Value],
     machine_sleeps: &[(DateTime<Utc>, DateTime<Utc>)],
     machine_name: Option<&str>,
+    input_origins: &HashMap<String, Value>,
 ) -> (Vec<Value>, HashMap<String, Value>) {
     let empty_vec = Vec::new();
     let events = page.map(|p| p.events.as_slice()).unwrap_or(&empty_vec);
@@ -1390,18 +1433,33 @@ pub fn project_page_items(
         let (content_text, input_origin) = if role == "user" {
             if let Some(txt) = raw_content {
                 let (clean, img_count) = split_engine_suffixes(txt);
-                let origin = if img_count > 0 {
-                    Some(json!({
+                // The send this row is: its receipt names the request id, so
+                // every client retires its own copy of the send on this row.
+                let linked = event
+                    .get("event_id")
+                    .and_then(Value::as_str)
+                    .and_then(|id| input_origins.get(id))
+                    .or_else(|| input_origins.get(&ev_id))
+                    .cloned();
+                let origin = match (linked, img_count) {
+                    (Some(mut origin), n) if n > 0 => {
+                        let have = origin["attachment_count"].as_u64().unwrap_or(0);
+                        origin["attachment_count"] = json!(have.max(n as u64));
+                        Some(origin)
+                    }
+                    (Some(origin), _) => Some(origin),
+                    // Text that carried an attachment block was delivered by
+                    // Longhouse even when no receipt links it.
+                    (None, n) if n > 0 => Some(json!({
                         "authored_via": "longhouse",
                         "origin": "user",
                         "session_input_id": Value::Null,
                         "client_request_id": Value::Null,
                         "attachments": [],
                         "attachment_urls": [],
-                        "attachment_count": img_count,
-                    }))
-                } else {
-                    None
+                        "attachment_count": n,
+                    })),
+                    (None, _) => None,
                 };
                 (Some(Value::String(clean)), origin)
             } else {

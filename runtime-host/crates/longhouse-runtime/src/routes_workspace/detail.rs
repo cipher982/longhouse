@@ -23,10 +23,11 @@ use crate::agent_auth::{verify_agents_caller, AgentAuthError};
 use crate::http_util::{bool_field, i64_field, json_err, str_field};
 use crate::transcript_render::{
     build_projection_value, decode_raw_export_cursor_token, encode_jsonl_b64_gzip,
-    format_transcript_json_export, format_transcript_markdown, is_lower_sha256, lite_projection,
-    lite_workspace, project_goal, project_last_turn, project_page_items, project_recap,
-    project_turn_ends_by_event, raw_export_cursor_token, read_raw_object, read_verified_compressed,
-    served_event_id, strip_noise, ObjectReadError, RawExportCursor, DETAIL_LITE,
+    format_transcript_json_export, format_transcript_markdown, input_origins_by_event,
+    is_lower_sha256, lite_projection, lite_workspace, project_goal, project_last_turn,
+    project_page_items, project_recap, project_turn_ends_by_event, raw_export_cursor_token,
+    read_raw_object, read_verified_compressed, served_event_id, strip_noise, ObjectReadError,
+    RawExportCursor, DETAIL_LITE,
 };
 use crate::AppState;
 
@@ -287,6 +288,7 @@ async fn session_workspace_impl(
             &media_refs,
             &sleeps,
             machine_name,
+            &input_origins_by_event(&input_receipts),
         );
         let proj = build_projection_value(
             effective_uuid,
@@ -438,6 +440,7 @@ pub(crate) async fn read_session_projection(
     let (_storage, provider_facts, media_refs, _sync_warning) =
         load_session_hud_extras(&state, &resolved, owner_id, false).await;
     let sleeps = load_machine_sleeps(&state, &resolved, owner_id).await;
+    let input_receipts = load_session_input_receipts(&state, &resolved, owner_id).await;
     let provider = resolved
         .legacy_facts
         .pointer("/catalog/provider")
@@ -478,6 +481,7 @@ pub(crate) async fn read_session_projection(
         &media_refs,
         &sleeps,
         machine_name,
+        &input_origins_by_event(&input_receipts),
     );
     let full = build_projection_value(
         effective_uuid,
@@ -860,6 +864,7 @@ pub async fn timeline_session_mobile_tail_handler(
         &media_refs,
         &sleeps,
         machine_name,
+        &input_origins_by_event(&input_receipts),
     );
     let runtime_meta = resolved
         .legacy_facts

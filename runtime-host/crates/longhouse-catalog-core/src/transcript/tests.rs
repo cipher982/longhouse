@@ -2,6 +2,7 @@ use super::*;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 fn sample_render_spec(
@@ -419,6 +420,7 @@ fn project_page_items_preserves_compaction_task_notif_pending_turn_end_and_api_e
         &[],
         &[],
         None,
+        &HashMap::new(),
     );
     // 4 events + 1 spliced unattached api_error notice = 5 items
     assert_eq!(items.len(), 5);
@@ -469,4 +471,75 @@ fn tool_error_prefix_can_end_inside_a_utf8_character() {
     assert!(projection::has_structured_failure(Some(
         "[Tool Error] failed"
     )));
+}
+
+/// A Longhouse send's transcript row names the send's request id in the same
+/// read that serves the row, so a client retires its own copy of the send on
+/// that row instead of drawing the message twice until the receipt poll lands.
+#[test]
+fn project_page_items_stamps_linked_send_request_id_on_its_user_row() {
+    let sid = Uuid::new_v4();
+    let page = RenderPageResult {
+        session_id: sid.to_string(),
+        generation_id: Uuid::new_v4().to_string(),
+        branch_mode: "head".to_string(),
+        events: vec![
+            json!({
+                "event_id": "e-sent",
+                "served_id": "e-sent",
+                "cursor": "c1",
+                "timestamp": "2026-12-16T10:00:00Z",
+                "role": "user",
+                "content_text": "also try to remove backups",
+                "raw_locator": {"source_position": 0, "event_subordinal": 0}
+            }),
+            json!({
+                "event_id": "e-typed",
+                "served_id": "e-typed",
+                "cursor": "c2",
+                "timestamp": "2026-12-16T10:00:05Z",
+                "role": "user",
+                "content_text": "typed in the terminal",
+                "raw_locator": {"source_position": 10, "event_subordinal": 0}
+            }),
+        ],
+        total: 2,
+        has_more: false,
+        next_cursor: None,
+        abandoned_events: 0,
+    };
+    let receipts = vec![
+        json!({"client_request_id": "req-1", "durable_event_id": "e-sent", "origin": "user", "attachments": []}),
+        json!({"client_request_id": "req-unlinked", "durable_event_id": null, "origin": "user", "attachments": []}),
+    ];
+    let origins = input_origins_by_event(&receipts);
+    assert_eq!(origins.len(), 1);
+    let (items, _) = project_page_items(
+        sid,
+        Some("codex"),
+        false,
+        false,
+        Some(&page),
+        "tail",
+        None,
+        &[],
+        &[],
+        &[],
+        None,
+        &origins,
+    );
+    let sent = items.iter().find(|i| i["event"]["id"] == "e-sent").unwrap();
+    assert_eq!(
+        sent["event"]["input_origin"]["client_request_id"],
+        json!("req-1")
+    );
+    assert_eq!(
+        sent["event"]["input_origin"]["authored_via"],
+        json!("longhouse")
+    );
+    let typed = items
+        .iter()
+        .find(|i| i["event"]["id"] == "e-typed")
+        .unwrap();
+    assert!(typed["event"]["input_origin"].is_null());
 }
