@@ -105,10 +105,13 @@ function Message({
 
 export function Delivery({ id, source }: { id: Transfer; source: Source }) {
   const frame = useCurrentFrame();
-  const { elapsed, landed, time, result } = transferAt(id, frame);
+  const { elapsed, landed, time, result: finished } = transferAt(id, frame);
   const web = id === "WebRelay";
   const square = id === "Desk";
   const tall = id === "Signal";
+  // Signal cuts to a full-screen reply. Keep this shot on the send
+  // until the wipe instead of flashing the next caption for one frame.
+  const result = finished && !tall;
   const stacked = square || tall;
   const terminal = square ? { x: 70, y: 107, w: 940 } : tall ? { x: 48, y: 285, w: 984 } : { x: 60, y: 395, w: 1046 };
   const phoneW = tall ? 824 : square ? 635 : 675;
@@ -193,7 +196,7 @@ export function Delivery({ id, source }: { id: Transfer; source: Source }) {
         </>
       )}
       {stacked ? (
-        <Brand x={square ? 790 : 748} y={square ? 30 : 903} size={square ? 32 : 37} />
+        <Brand x={square ? 790 : 620} y={square ? 30 : 903} size={square ? 32 : 37} />
       ) : (
         <Brand x={60} y={54} size={46} />
       )}
