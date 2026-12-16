@@ -2253,6 +2253,47 @@ describe("TimelinePane outbox", () => {
     expect(order()).toEqual(["event-1", "delivered", "event-31"]);
   });
 
+  it("keeps a server-clock receipt above a reply that starts 2s before it", () => {
+    const durable = makeMessageItem("earlier turn");
+    const reply: TimelineItem = {
+      kind: "message",
+      event: {
+        ...messageItem.event,
+        id: -3,
+        role: "assistant",
+        content_text: "Now the tests. Each fixture matches its repo.",
+        timestamp: "2026-11-28T22:32:22Z",
+      },
+    };
+    const baseProps = {
+      totalEntries: 1,
+      loadedEntries: 1,
+      abandonedEvents: 0,
+      showAbandonedBranches: false,
+      onShowAbandonedBranchesChange: vi.fn(),
+      hasPreviousPage: false,
+      isFetchingPreviousPage: false,
+      onFetchPreviousPage: vi.fn(),
+      selectedKey: null,
+      onSelectKey: vi.fn(),
+    };
+    const send = {
+      key: "receipt:req-band",
+      clientRequestId: "req-band",
+      sentAt: "2026-11-28T22:32:24Z",
+      at: "2026-11-28T22:32:24Z",
+      text: "/goal keep going",
+      state: "delivered" as const,
+    };
+    const order = () =>
+      [...document.querySelectorAll('[data-testid="session-outbox-row"], #event--3, #event-1')].map(
+        (node) => node.getAttribute("data-outbox-state") ?? node.id,
+      );
+    const { rerender } = render(<TimelinePane {...baseProps} items={[durable]} outbox={[send]} />);
+    rerender(<TimelinePane {...baseProps} items={[durable, reply]} outbox={[send]} />);
+    expect(order()).toEqual(["event-1", "delivered", "event--3"]);
+  });
+
   it("keeps a skewed server-clock send behind its reply but a transcript-clock send above it", () => {
     const durable = makeMessageItem("earlier turn");
     const live: TimelineItem = {

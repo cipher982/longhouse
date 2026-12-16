@@ -119,6 +119,7 @@ describe("buildOutboxEntries receipt marks", () => {
       at: "2026-12-16T04:35:53Z",
       state: "delivered",
     });
+    expect(placed.transcriptAnchor).toBe(false);
 
     // A send queued behind an earlier Console turn belongs where that turn
     // actually began, after the earlier turn's saved rows.
@@ -136,6 +137,7 @@ describe("buildOutboxEntries receipt marks", () => {
       }),
     ]);
     expect(queuedThenStarted.at).toBe("2026-12-16T04:40:00Z");
+    expect(queuedThenStarted.transcriptAnchor).toBe(false);
 
     // The executing machine's clock is the one transcript rows carry: a
     // receipt stamped 20s ahead on the server must not move the send under
