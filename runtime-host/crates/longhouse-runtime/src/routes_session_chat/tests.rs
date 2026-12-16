@@ -414,6 +414,31 @@ fn command_ack_reports_whether_the_provider_answered() {
 }
 
 #[test]
+fn console_turn_receipt_carries_its_start_only_when_the_turn_began() {
+    let starting = console_turn_receipt_json(
+        &json!({
+            "turn_id": "turn-1",
+            "run_id": "run-1",
+            "state": "starting",
+            "created_at": "2026-12-16T04:35:53Z",
+        }),
+        Some("receipt-1"),
+    );
+    assert_eq!(starting["started_at"], "2026-12-16T04:35:53Z");
+
+    let queued = console_turn_receipt_json(
+        &json!({
+            "turn_id": "turn-2",
+            "run_id": null,
+            "state": "queued",
+            "created_at": "2026-12-16T04:30:00Z",
+        }),
+        Some("receipt-2"),
+    );
+    assert!(queued["started_at"].is_null());
+}
+
+#[test]
 fn session_lock_manager_is_isolated_per_instance() {
     let mgr_a = SessionLockManager::default();
     let mgr_b = SessionLockManager::default();

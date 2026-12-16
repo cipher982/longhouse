@@ -488,6 +488,18 @@ struct SessionInputReconciliationTests {
     }
 
     @Test
+    func receiptDecodesItsTurnStart() throws {
+        let data = try #require(
+            """
+            {"client_request_id":"web-1","intent":"auto","status":"delivered","created_at":"2026-12-16T04:30:00Z","turn":{"state":"active","started_at":"2026-12-16T04:40:00Z"}}
+            """.data(using: .utf8)
+        )
+        let receipt = try JSONDecoder.snakeCase.decode(SessionInputReceipt.self, from: data)
+        #expect(receipt.turnState == "active")
+        #expect(receipt.turnStartedAt == "2026-12-16T04:40:00Z")
+    }
+
+    @Test
     func ownRunningConsoleSendStandsAtItsTurnStartAboveSavedRows() {
         let sentAt = LonghouseDateParser.parse("2026-12-16T04:35:53Z")!
         var own = input("own", phase: .working, turnId: "turn-1", createdAt: sentAt)

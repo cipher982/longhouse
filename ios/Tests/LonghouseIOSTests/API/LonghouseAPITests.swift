@@ -416,7 +416,7 @@ struct LonghouseAPITests {
           "input_id": null,
           "live_input_id": "turn-1",
           "client_request_id": "request-1",
-          "turn": {"turn_id": "turn-1", "run_id": "run-1", "state": "active", "is_fresh": true},
+          "turn": {"turn_id": "turn-1", "run_id": "run-1", "state": "active", "is_fresh": true, "started_at": "2026-12-16T04:35:53Z"},
           "intent": "auto",
           "queued": []
         }
@@ -426,6 +426,7 @@ struct LonghouseAPITests {
         #expect(response.turn?.turnId == "turn-1")
         #expect(response.turn?.runId == "run-1")
         #expect(response.turn?.isFresh == true)
+        #expect(response.turn?.startedAt == "2026-12-16T04:35:53Z")
     }
 
     @Test

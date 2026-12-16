@@ -1157,6 +1157,22 @@ pub(super) fn project_receipt_summary(receipt: &Value, owner_id: i64, jwt_secret
 }
 
 pub(super) fn console_turn_receipt_json(turn: &Value, receipt_id: Option<&str>) -> Value {
+    // A turn created with no active owner starts at once: its run starts at
+    // the same committed instant as the turn, while a queued turn's start is
+    // only known once it is claimed.
+    let started_at = turn
+        .get("started_at")
+        .filter(|v| !v.is_null())
+        .cloned()
+        .unwrap_or_else(|| {
+            if matches!(turn.get("state").and_then(Value::as_str), Some("starting"))
+                && turn.get("run_id").and_then(Value::as_str).is_some()
+            {
+                turn.get("created_at").cloned().unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            }
+        });
     json!({
         "turn_id": turn.get("turn_id").and_then(Value::as_str).unwrap_or(""),
         "receipt_id": receipt_id.or_else(|| turn.get("receipt_id").and_then(Value::as_str)),
@@ -1164,6 +1180,7 @@ pub(super) fn console_turn_receipt_json(turn: &Value, receipt_id: Option<&str>) 
         "state": turn.get("state").and_then(Value::as_str).unwrap_or("queued"),
         "origin": turn.get("origin").and_then(Value::as_str).unwrap_or("user"),
         "is_fresh": turn.get("is_fresh").cloned().unwrap_or(json!(true)),
+        "started_at": started_at,
     })
 }
 

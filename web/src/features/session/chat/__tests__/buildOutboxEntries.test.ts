@@ -176,6 +176,49 @@ describe("buildOutboxEntries receipt marks", () => {
     });
   });
 
+  it("keeps the turn-start anchor as this page's own send settles", () => {
+    const [settledPending] = build(
+      [
+        receipt({
+          status: "delivered",
+          delivery_status: "delivered",
+          created_at: "2026-12-16T04:30:00Z",
+          turn: {
+            turn_id: "turn-1",
+            state: "completed",
+            started_at: "2026-12-16T04:40:00Z",
+            is_fresh: true,
+          },
+        }),
+      ],
+      [pendingSend({ phase: "delivered", sentAt: "2026-12-16T04:30:01Z" })],
+    );
+    expect(settledPending).toMatchObject({
+      state: "delivered",
+      at: "2026-12-16T04:40:00Z",
+    });
+  });
+
+  it("anchors a stale delivered Console send instead of dropping it to the tail", () => {
+    const [stale] = build([
+      receipt({
+        status: "delivered",
+        delivery_status: "delivered",
+        created_at: "2026-12-16T04:35:53Z",
+        turn: {
+          turn_id: "turn-1",
+          state: "active",
+          started_at: "2026-12-16T04:35:53Z",
+          is_fresh: false,
+        },
+      }),
+    ]);
+    expect(stale).toMatchObject({
+      state: "delivered",
+      at: "2026-12-16T04:35:53Z",
+    });
+  });
+
   it("keeps the turn-start anchor after a queued Console turn settles", () => {
     const [settled] = build(
       [

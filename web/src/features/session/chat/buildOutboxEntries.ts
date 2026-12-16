@@ -255,7 +255,13 @@ export function buildOutboxEntries({
         : row.status === "delivered"
           ? "delivered"
           : "saved";
-      inFlight.push({
+      // A lapsed heartbeat does not move a message the provider took back
+      // under the replies of its own turn.
+      const at =
+        stale && state === "delivered" && row.intent !== "steer"
+          ? placementTime(row.created_at, row.turn?.started_at)
+          : null;
+      const entry: OutboxEntry = {
         key,
         clientRequestId,
         sentAt: row.created_at ?? null,
@@ -264,7 +270,9 @@ export function buildOutboxEntries({
         state,
         label: labelFor(state),
         detail: stale ? STALE_CONSOLE_TURN_DETAIL : null,
-      });
+      };
+      if (at) placed.push({ ...entry, at });
+      else inFlight.push(entry);
     } else if (turnState === "queued") {
       queued.push({
         key,
@@ -433,10 +441,8 @@ export function buildOutboxEntries({
     // The intent the server applied (`steer` when an `auto` entered a
     // running turn) once its receipt is here, else the one this page sent.
     const appliedIntent = receipt?.intent ?? pending.intent;
-    const activeConsoleTurn =
-      receipt?.turn?.state != null && NONTERMINAL_CONSOLE_TURN_STATES.has(receipt.turn.state);
     const placementAt =
-      appliedIntent !== "steer" && receipt?.created_at && activeConsoleTurn
+      appliedIntent !== "steer" && receipt?.created_at
         ? placementTime(receipt.created_at, receipt.turn?.started_at)
         : null;
     if (pending.phase === "delivered") {
@@ -451,7 +457,9 @@ export function buildOutboxEntries({
       pending.deliveryStatus === "delivered" &&
       pending.detail === STALE_CONSOLE_TURN_DETAIL
     ) {
-      inFlight.push({ ...base, state: "delivered", detail: pending.detail });
+      const entry: OutboxEntry = { ...base, state: "delivered", detail: pending.detail };
+      if (placementAt) placed.push({ ...entry, at: placementAt });
+      else inFlight.push(entry);
     } else if (pending.phase === "unknown" && gaveUpWithoutAnswer(receipt)) {
       // The server waited for the machine past every budget and the
       // transcript never showed the message. It may still arrive (a late
