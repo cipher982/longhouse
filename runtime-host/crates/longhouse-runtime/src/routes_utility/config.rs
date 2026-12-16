@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::sync::watch;
@@ -811,99 +810,6 @@ impl OpsState {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct DailyUsageBucket {
-    pub(super) count: u64,
-    pub(super) first_at: String,
-    pub(super) last_at: String,
-}
-
-#[derive(Default)]
-pub(super) struct FunnelState {
-    pub(super) milestones: BTreeMap<String, String>,
-    pub(super) active_days: BTreeMap<String, Vec<String>>,
-    pub(super) daily_usage: BTreeMap<(String, String, String, String), DailyUsageBucket>,
-}
-
-impl FunnelState {
-    pub(super) fn note_usage(&mut self, surface: &str, action: &str, outcome: &str, now: DateTime<Utc>) {
-        let stamp = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
-        let day = stamp[..10].to_string();
-        let key = (
-            day.clone(),
-            surface.to_string(),
-            action.to_string(),
-            outcome.to_string(),
-        );
-        if let Some(existing) = self.daily_usage.get_mut(&key) {
-            existing.count = existing.count.saturating_add(1);
-            if stamp < existing.first_at {
-                existing.first_at = stamp.clone();
-            }
-            if stamp > existing.last_at {
-                existing.last_at = stamp.clone();
-            }
-        } else if self.daily_usage.len() < 4_096 {
-            self.daily_usage.insert(
-                key,
-                DailyUsageBucket {
-                    count: 1,
-                    first_at: stamp.clone(),
-                    last_at: stamp.clone(),
-                },
-            );
-        }
-        if outcome == "ok" && action.starts_with("open_") {
-            let days = self.active_days.entry(surface.to_string()).or_default();
-            if !days.contains(&day) && days.len() < 730 {
-                days.push(day);
-                days.sort();
-            }
-        }
-    }
-
-    pub(super) fn snapshot(&self, include_usage: bool) -> Value {
-        let mut milestones = Map::new();
-        for (name, first_at) in &self.milestones {
-            milestones.insert(name.clone(), json!({ "first_at": first_at }));
-        }
-        let web_days = self.active_days.get("web").cloned().unwrap_or_default();
-        let ios_days = self.active_days.get("ios").cloned().unwrap_or_default();
-        let mut out = json!({
-            "milestones": Value::Object(milestones),
-            "active_days": {
-                "web": web_days,
-                "ios": ios_days,
-            },
-        });
-        if include_usage {
-            let rows: Vec<Value> = self
-                .daily_usage
-                .iter()
-                .map(|((day, surface, action, outcome), b)| {
-                    json!({
-                        "day": day,
-                        "surface": surface,
-                        "action": action,
-                        "outcome": outcome,
-                        "count": b.count,
-                        "first_at": b.first_at,
-                        "last_at": b.last_at,
-                    })
-                })
-                .collect();
-            out["daily_usage"] = Value::Array(rows);
-        }
-        out
-    }
-
-    pub(super) fn clear_all(&mut self) {
-        self.milestones.clear();
-        self.active_days.clear();
-        self.daily_usage.clear();
-    }
-}
-
 #[derive(Default)]
 pub(super) struct AccountRateLimiter {
     pub(super) buckets: HashMap<String, VecDeque<Instant>>,
@@ -949,24 +855,28 @@ pub struct UtilityRuntimeState {
     pub(super) exports: Mutex<ExportManagerState>,
     pub(super) telemetry: Mutex<TelemetryState>,
     pub(super) ops: Mutex<OpsState>,
-    pub(super) funnel: Mutex<FunnelState>,
+    pub(crate) funnel: crate::funnel::Funnel,
     pub(super) account_limiter: Mutex<AccountRateLimiter>,
 }
 
 impl Default for UtilityRuntimeState {
     fn default() -> Self {
-        Self::new(UtilityConfig::default())
+        Self::new(UtilityConfig::default(), PathBuf::new())
     }
 }
 
 impl UtilityRuntimeState {
-    pub fn new(config: UtilityConfig) -> Self {
+    pub fn new(config: UtilityConfig, path: PathBuf) -> Self {
+        let funnel = crate::funnel::Funnel::new(
+            config.funnel_facts_enabled.then_some(path),
+            config.funnel_usage_enabled,
+        );
         Self {
             config,
             exports: Mutex::new(ExportManagerState::default()),
             telemetry: Mutex::new(TelemetryState::default()),
             ops: Mutex::new(OpsState::default()),
-            funnel: Mutex::new(FunnelState::default()),
+            funnel,
             account_limiter: Mutex::new(AccountRateLimiter::default()),
         }
     }
@@ -981,9 +891,7 @@ impl UtilityRuntimeState {
         if let Ok(mut g) = self.ops.lock() {
             g.clear_all();
         }
-        if let Ok(mut g) = self.funnel.lock() {
-            g.clear_all();
-        }
+        self.funnel.reset();
         if let Ok(mut g) = self.account_limiter.lock() {
             g.clear();
         }

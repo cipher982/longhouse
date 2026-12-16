@@ -1,3 +1,5 @@
+import { useEffect } from "react";
+
 type UmamiLike = {
   track?: (eventName: string, eventData?: Record<string, string | number | boolean | null>) => void;
 };
@@ -109,4 +111,49 @@ export function recordFirstTouch(): void {
   } catch {
     // Attribution must never interfere with the page.
   }
+}
+
+// A deep link can land halfway down the page. Count the actual sections seen,
+// once each, without inferring that someone read the ones above them.
+const landingSections = new Map([
+  ["sessions", "archive_view"],
+  ["execution", "setup_steps_view"],
+  ["steer-playground", "demo_view"],
+  ["providers", "providers_view"],
+  ["pricing", "hosting_view"],
+]);
+
+export function observeLandingSections() {
+  if (typeof IntersectionObserver === "undefined") return;
+  const observer = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      const event = landingSections.get(entry.target.id);
+      if (event && entry.isIntersecting && document.visibilityState === "visible" && window.umami?.track) {
+        trackAcquisitionEvent(event);
+        observer.unobserve(entry.target);
+      }
+    }
+  }, { rootMargin: "0px 0px -15% 0px" });
+
+  const observe = () => {
+    if (document.visibilityState !== "visible" || !window.umami?.track) return;
+    for (const id of landingSections.keys()) {
+      const section = document.getElementById(id);
+      if (section) observer.observe(section);
+    }
+    document.removeEventListener("visibilitychange", observe);
+  };
+  const tracker = document.querySelector("script[data-website-id]");
+  tracker?.addEventListener("load", observe, { once: true });
+  document.addEventListener("visibilitychange", observe);
+  observe();
+  return () => {
+    tracker?.removeEventListener("load", observe);
+    document.removeEventListener("visibilitychange", observe);
+    observer.disconnect();
+  };
+}
+
+export function useLandingAnalytics(enabled: boolean) {
+  useEffect(() => enabled ? observeLandingSections() : undefined, [enabled]);
 }

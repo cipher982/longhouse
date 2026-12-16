@@ -533,6 +533,10 @@ pub struct TenantContext {
 
 impl TenantContext {
     pub fn open(host: Arc<HostContext>, config: TenantConfig) -> Result<Self> {
+        let funnel_path = match &config.catalog {
+            CatalogConfig::InProcess { database_path, .. } => database_path.with_file_name("funnel-facts.sqlite3"),
+            _ => config.data_dir.join("funnel-facts.sqlite3"),
+        };
         let catalog = match config.catalog {
             CatalogConfig::InProcess {
                 database_path,
@@ -622,7 +626,7 @@ impl TenantContext {
                 config.storage.archive_tenant_id.clone(),
             )),
             projectors: Arc::new(ProjectorsRuntimeState::new(config.projectors)),
-            utility: Arc::new(UtilityRuntimeState::new(config.utility)),
+            utility: Arc::new(UtilityRuntimeState::new(config.utility, funnel_path)),
             lifecycle,
             internal_api_secret: config.internal_api_secret,
             public_origin_configured: config.public_origin_configured,

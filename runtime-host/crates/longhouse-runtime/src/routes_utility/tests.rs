@@ -125,9 +125,9 @@ fn open_test_tenant(
     }
     utility_cfg.e2e_reset_enabled = enable_e2e_reset;
 
+    tenant_cfg.utility = utility_cfg;
     let ctx = TenantContext::open(host, tenant_cfg).unwrap();
-    let mut state = ctx.app_state();
-    state.utility = Arc::new(UtilityRuntimeState::new(utility_cfg));
+    let state = ctx.app_state();
     let router = router().with_state(state.clone());
     TestTenant {
         _ctx: ctx,
@@ -187,11 +187,9 @@ fn parse_stored_zip(zip: &[u8]) -> BTreeMap<String, Vec<u8>> {
     let mut pos = cd_offset;
     for _ in 0..entry_count {
         assert_eq!(&zip[pos..pos + 4], &0x0201_4b50u32.to_le_bytes());
-        let crc =
-            u32::from_le_bytes([zip[pos + 16], zip[pos + 17], zip[pos + 18], zip[pos + 19]]);
-        let size =
-            u32::from_le_bytes([zip[pos + 24], zip[pos + 25], zip[pos + 26], zip[pos + 27]])
-                as usize;
+        let crc = u32::from_le_bytes([zip[pos + 16], zip[pos + 17], zip[pos + 18], zip[pos + 19]]);
+        let size = u32::from_le_bytes([zip[pos + 24], zip[pos + 25], zip[pos + 26], zip[pos + 27]])
+            as usize;
         let name_len = u16::from_le_bytes([zip[pos + 28], zip[pos + 29]]) as usize;
         let local_off =
             u32::from_le_bytes([zip[pos + 42], zip[pos + 43], zip[pos + 44], zip[pos + 45]])
@@ -485,8 +483,7 @@ async fn telemetry_ingestion_ring_buffers_canary_selfcheck_and_latency_summary()
 
     let tenant = open_test_tenant("telemetry", false, cfg, None, false);
     let owner_id = seed_owner(&tenant.state, "owner@test.local", "ADMIN").await;
-    let admin_jwt =
-        sign_session_jwt(&tenant.jwt_secret, owner_id, Some(Utc::now().timestamp()));
+    let admin_jwt = sign_session_jwt(&tenant.jwt_secret, owner_id, Some(Utc::now().timestamp()));
 
     let now_ms = Utc::now().timestamp_millis();
     // 1. Client render beacon (public, no auth)
@@ -880,7 +877,11 @@ async fn internal_endpoints_require_secret_and_mint_valid_zms_token() {
         (summary, invalid.as_str(), StatusCode::UNAUTHORIZED),
         ("/api/agents/machines/health", token, StatusCode::FORBIDDEN),
     ] {
-        let req = Request::builder().uri(path).header("x-agents-token", value).body(Body::empty()).unwrap();
+        let req = Request::builder()
+            .uri(path)
+            .header("x-agents-token", value)
+            .body(Body::empty())
+            .unwrap();
         let (status, _, _) = send_req(&router, req).await;
         assert_eq!(status, expected, "{path}");
     }
@@ -1309,4 +1310,139 @@ async fn observability_account_delete_guards_and_system_admin_routes_work() {
     let pushes: Value = serde_json::from_slice(&b_p).unwrap();
     assert_eq!(pushes["session_id"], sid);
     assert!(pushes["pushes"].is_array());
+}
+
+#[tokio::test]
+async fn consented_funnel_survives_reopen_and_records_only_committed_use() {
+    let cfg = UtilityConfig {
+        funnel_facts_enabled: true,
+        funnel_usage_enabled: true,
+        ..Default::default()
+    };
+    let secret = test_secret(&["test", "internal", "funnel"]);
+    let tenant = open_test_tenant("funnel", false, cfg, Some(secret.clone()), false);
+    let id = seed_owner(&tenant.state, "owner@test.local", "ADMIN").await;
+    let jwt = sign_session_jwt(&tenant.jwt_secret, id, Some(Utc::now().timestamp()));
+    let app = crate::build_router(tenant.state.clone(), false);
+    let web = |method, uri: &str, body: &'static str| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::COOKIE, format!("longhouse_session={jwt}"))
+            .header(header::USER_AGENT, "Mozilla/5.0")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let read = || {
+        Request::get("/api/internal/funnel")
+            .header("x-internal-token", &secret)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (_, _, js) = send_req(&app, web(Method::GET, "/config.js", "")).await;
+    assert!(String::from_utf8(js)
+        .unwrap()
+        .contains("__FUNNEL_USAGE__=true;"));
+    let (status, _, _) = send_req(
+        &app,
+        web(Method::POST, "/api/telemetry/usage", r#""mac_download""#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, body) = send_req(
+        &app,
+        web(
+            Method::POST,
+            "/api/devices/tokens",
+            r#"{"device_id":"private-machine"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let token = serde_json::from_slice::<Value>(&body).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let beat = |body: &'static str| {
+        Request::post("/api/agents/heartbeat")
+            .header("x-agents-token", &token)
+            .body(Body::from(body))
+            .unwrap()
+    };
+    assert!(send_req(&app, beat("[]")).await.0.is_client_error());
+    let (_, _, body) = send_req(&app, read()).await;
+    let before: Value = serde_json::from_slice(&body).unwrap();
+    assert!(before["machines"]["first_token_at"].is_string(), "{before}");
+    assert!(before["machines"]["first_connected_at"].is_null());
+    assert_eq!(before["active_days"]["web"], json!([]));
+    assert_eq!(send_req(&app, beat("{}")).await.0, StatusCode::NO_CONTENT);
+    let path = "/api/timeline/sessions?query=private-needle";
+    let mut anonymous = web(Method::GET, path, "");
+    anonymous
+        .headers_mut()
+        .insert(header::COOKIE, "longhouse_session=invalid".parse().unwrap());
+    assert!(send_req(&app, anonymous).await.0.is_client_error());
+    let (status, _, response) = send_req(&app, web(Method::GET, path, "")).await;
+    assert!(
+        status.is_success(),
+        "{status} {}",
+        String::from_utf8_lossy(&response)
+    );
+    let (_, _, body) = send_req(&app, read()).await;
+    let after: Value = serde_json::from_slice(&body).unwrap();
+    assert!(
+        after["machines"]["first_connected_at"].is_string(),
+        "{after}"
+    );
+    assert!(
+        after["milestones"]["search"]["first_at"].is_string(),
+        "{after}"
+    );
+    assert_eq!(after["active_days"]["web"].as_array().unwrap().len(), 1);
+    let rows = after["daily_usage"].as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{after}");
+    for action in ["mac_download", "create_token", "search"] {
+        assert!(rows
+            .iter()
+            .any(|r| r["action"] == action && r["count"] == 1 && r["outcome"] == "ok"));
+    }
+    assert!(!after.to_string().contains("private-"));
+    assert!(!after.to_string().contains(&token));
+    let path = tenant.root.join("funnel-facts.sqlite3");
+    let reopened = crate::funnel::Funnel::new(Some(path.clone()), true);
+    let facts = reopened.snapshot().await.unwrap();
+    assert_eq!(facts["daily_usage"], after["daily_usage"]);
+    assert_eq!(
+        facts["milestones"]["heartbeat"]["first_at"],
+        after["machines"]["first_connected_at"]
+    );
+    let legacy = crate::funnel::Funnel::new(Some(path), false);
+    assert!(legacy
+        .snapshot()
+        .await
+        .unwrap()
+        .get("daily_usage")
+        .is_none());
+}
+
+#[tokio::test]
+async fn no_consent_means_no_funnel_file_or_beacons() {
+    let secret = test_secret(&["test", "internal", "disabled"]);
+    let tenant = open_test_tenant("disabled", false, UtilityConfig::default(), Some(secret.clone()), false);
+    let app = crate::build_router(tenant.state.clone(), false);
+    let (_, _, js) = send_req(&app, Request::get("/config.js").body(Body::empty()).unwrap()).await;
+    assert!(String::from_utf8(js).unwrap().contains("__FUNNEL_USAGE__=false;"));
+    tenant.state.utility.funnel.heartbeat();
+    tenant.state.utility.funnel.web("mac_download");
+    assert!(tenant.state.utility.funnel.snapshot().await.is_none());
+    let (status, _, _) = send_req(
+        &app,
+        Request::get("/api/internal/funnel")
+            .header("x-internal-token", secret)
+            .body(Body::empty())
+            .unwrap(),
+    ).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(!tenant.root.join("funnel-facts.sqlite3").exists());
 }

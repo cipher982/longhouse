@@ -1,3 +1,4 @@
+import { trackAcquisitionEvent } from "../analytics";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -64,6 +65,7 @@ export function LiveDemo({ active }: { active: boolean }) {
 
   const markDone = useCallback(() => {
     if (phaseRef.current !== "running") return;
+    trackAcquisitionEvent("sandbox_complete");
     setPhase("done");
   }, [setPhase]);
 
@@ -204,6 +206,7 @@ export function LiveDemo({ active }: { active: boolean }) {
     if (!session || !instruction || phaseRef.current !== "ready") return;
     setPhase("running");
     session.send(instruction);
+    trackAcquisitionEvent("sandbox_send");
   }, [setPhase]);
 
   const run = useCallback(() => {

@@ -1967,7 +1967,11 @@ pub async fn authenticate_user(
             })?
         }
     };
-    authenticate_token_value(&token, state, touch_last_login).await
+    let caller = authenticate_token_value(&token, state, touch_last_login).await?;
+    if caller.device_credential.is_none() {
+        crate::funnel::authenticated();
+    }
+    Ok(caller)
 }
 
 /// Browser-session authentication matching `get_optional_browser_user` in `browser_auth.py`.

@@ -17,6 +17,7 @@ mod control_dispatch;
 mod cp_jwks;
 mod embedder;
 mod env_config;
+mod funnel;
 mod host_guard;
 mod http_util;
 mod live_preview;
@@ -220,7 +221,7 @@ pub(crate) fn build_router(state: AppState, enforce_local_host: bool) -> Router 
     let projectors_state = state.projectors.clone();
     let lifecycle = state.lifecycle.clone();
 
-    Router::new()
+    let mut router = Router::new()
         .route(
             "/api/timeline/sessions/summary",
             get(routes_read::timeline_sessions_summary_handler),
@@ -325,8 +326,13 @@ pub(crate) fn build_router(state: AppState, enforce_local_host: bool) -> Router 
         .merge(routes_utility::router())
         .merge(routes_workspace::router())
         .merge(routes_frontend::frontend_routes())
-        .fallback(routes_frontend::spa_fallback_handler)
-        .with_state(state)
+        .fallback(routes_frontend::spa_fallback_handler);
+    if state.utility.config.funnel_facts_enabled {
+        router = router.layer(axum::middleware::from_fn_with_state(
+            state.utility.funnel.clone(), funnel::observe,
+        ));
+    }
+    router.with_state(state)
         .layer(axum::middleware::from_fn_with_state(
             (metrics, projectors_state, lifecycle),
             request_metrics_middleware,

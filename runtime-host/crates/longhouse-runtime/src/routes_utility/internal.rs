@@ -57,13 +57,8 @@ pub(super) async fn internal_funnel_handler(State(state): State<AppState>, heade
     };
 
     let usage_enabled = state.utility.config.funnel_usage_enabled;
-    let side = {
-        let guard = state
-            .utility
-            .funnel
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        guard.snapshot(usage_enabled)
+    let Some(side) = state.utility.funnel.snapshot().await else {
+        return json_err(StatusCode::SERVICE_UNAVAILABLE, "funnel storage unavailable");
     };
 
     let devices = catalog_facts

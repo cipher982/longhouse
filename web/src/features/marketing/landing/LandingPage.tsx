@@ -1,3 +1,4 @@
+import { useLandingAnalytics } from "../analytics";
 import { Navigate, useLocation } from "react-router";
 import { useAuth } from "@/features/auth/auth";
 import { config } from "@/shared/lib/config";
@@ -24,6 +25,7 @@ export default function LandingPage() {
 
   // Enable normal document scrolling (app shell locks root by default)
   usePublicPageScroll();
+  useLandingAnalytics(config.demoMode);
   useRootUiEffects(false);
   usePageMeta({
     title: "Longhouse | Search and control coding sessions across machines",

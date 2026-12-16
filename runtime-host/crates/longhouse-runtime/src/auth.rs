@@ -71,7 +71,10 @@ pub fn authenticate_headers(headers: &HeaderMap, cfg: &AuthConfig) -> AuthOutcom
     };
 
     match verify_session_jwt(&token, secret, Utc::now().timestamp()) {
-        Ok(owner_id) => AuthOutcome::Authenticated { owner_id },
+        Ok(owner_id) => {
+            crate::funnel::authenticated();
+            AuthOutcome::Authenticated { owner_id }
+        },
         Err(reason) => AuthOutcome::Unauthorized(reason),
     }
 }

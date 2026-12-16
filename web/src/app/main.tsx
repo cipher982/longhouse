@@ -32,7 +32,7 @@ const umamiTag = config.umamiTag;
 
 // Both halves are required: a website id with no script URL would inject
 // <script src="">, which re-requests the page itself instead of a tracker.
-if (!isLocalhost && umamiWebsiteId && umamiScriptSrc) {
+if (config.demoMode && !isLocalhost && umamiWebsiteId && umamiScriptSrc) {
   const script = document.createElement("script");
   script.defer = true;
   script.src = umamiScriptSrc;

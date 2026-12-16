@@ -877,9 +877,9 @@ pub(super) async fn usage_beacon_handler(
         UsageBeaconBody::Plain(s) => s,
         UsageBeaconBody::Wrapped { action } => action,
     };
-    if !WEB_ACTIONS.contains(&action.as_str()) {
+    let Some(&action) = WEB_ACTIONS.iter().find(|&&item| item == action) else {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
-    }
+    };
     let ip = get_client_ip(
         &headers,
         peer_from_extensions(&ext),
@@ -893,10 +893,8 @@ pub(super) async fn usage_beacon_handler(
             .unwrap_or_else(|e| e.into_inner());
         guard.take_token(&ip, Instant::now())
     };
-    if allowed {
-        if let Ok(mut funnel) = state.utility.funnel.lock() {
-            funnel.note_usage("web", &action, "ok", Utc::now());
-        }
+    if allowed && crate::funnel::is_browser(&headers) {
+        state.utility.funnel.web(action);
     }
     StatusCode::NO_CONTENT.into_response()
 }

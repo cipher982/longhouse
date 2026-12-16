@@ -2081,6 +2081,7 @@ async fn heartbeat_handler_inner(state: AppState, req: Request) -> Response {
         .await
     {
         Ok(result) => {
+            state.utility.funnel.heartbeat();
             let catalog_disp = result
                 .pointer("/shadow_reducer/status")
                 .and_then(Value::as_str)

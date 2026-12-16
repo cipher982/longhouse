@@ -319,11 +319,12 @@ pub fn render_config_js(cfg: &FrontendConfig) -> String {
 
 /// `GET /config.js` -> dynamic runtime configuration script for the SPA.
 pub async fn config_js_handler(State(state): State<AppState>) -> Response {
-    config_js_response(&state.frontend_config)
+    config_js_response(&state.frontend_config, state.utility.config.funnel_usage_enabled)
 }
 
-fn config_js_response(cfg: &FrontendConfig) -> Response {
-    let body = render_config_js(cfg);
+fn config_js_response(cfg: &FrontendConfig, usage: bool) -> Response {
+    let mut body = render_config_js(cfg);
+    body.push_str(&format!("window.__FUNNEL_USAGE__={usage};\n"));
     Response::builder()
         .status(StatusCode::OK)
         .header(
@@ -1522,7 +1523,7 @@ mod tests {
         assert!(js2.contains("window.__GOOGLE_CLIENT_ID__=\"\";\n"));
 
         // Verify response headers.
-        let resp = config_js_response(&cfg);
+        let resp = config_js_response(&cfg, false);
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(
             resp.headers().get(CONTENT_TYPE).unwrap(),

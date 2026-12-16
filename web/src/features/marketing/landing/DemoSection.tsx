@@ -1,3 +1,4 @@
+import { trackAcquisitionEvent } from "../analytics";
 import { lazy, useState } from "react";
 import { AfterHydration } from "../AfterHydration";
 import { HeroDemoFallback } from "../hero-demo/HeroDemoFallback";
@@ -31,15 +32,21 @@ export function DemoSection() {
             </AfterHydration>
           </div>
         </div>
-        <details onToggle={(event) => setLive(event.currentTarget.open)}>
+        <details onToggle={(event) => {
+          setLive(event.currentTarget.open);
+          if (event.currentTarget.open) trackAcquisitionEvent("sandbox_open");
+        }}>
           <summary>Try a real Claude Code session in a sandbox</summary>
           {live && <AfterHydration fallback={<p>Loading the sandbox…</p>}><SteerPlayground /></AfterHydration>}
         </details>
-        <details>
+        <details onToggle={(event) => { if (event.currentTarget.open) trackAcquisitionEvent("screenshots_open"); }}>
           <summary>View screenshots of the web app</summary>
           <ProductShowcase />
         </details>
-        <details onToggle={(event) => setScene(event.currentTarget.open)}>
+        <details onToggle={(event) => {
+          setScene(event.currentTarget.open);
+          if (event.currentTarget.open) trackAcquisitionEvent("recording_open");
+        }}>
           <summary>Watch a session continue from another room</summary>
           {scene && <AfterHydration fallback={<p>Loading the recording…</p>}><RemoteWorkSceneSection /></AfterHydration>}
         </details>

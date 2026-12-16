@@ -87,7 +87,10 @@ export function SampleArchive() {
             <div className="sample-list">
               {matches.map((row) => (
                 <button type="button" key={row.title} aria-pressed={current === row}
-                  onClick={() => setSelection(row)}>
+                  onClick={() => {
+                    setSelection(row);
+                    trackAcquisitionEvent("sample_open", { provider: row.provider });
+                  }}>
                   <ProviderGlyph provider={row.provider} size={21} variant="bare" />
                   <span>
                     <strong>{highlight(row.title)}</strong>
