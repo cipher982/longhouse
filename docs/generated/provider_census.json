@@ -1241,6 +1241,13 @@
       ]
     },
     {
+      "path": "runtime-host/crates/longhouse-runtime/src/projectors/tests.rs",
+      "providers": [
+        "codex",
+        "cursor"
+      ]
+    },
+    {
       "path": "runtime-host/crates/longhouse-runtime/src/routes_ingest.rs",
       "providers": [
         "antigravity",

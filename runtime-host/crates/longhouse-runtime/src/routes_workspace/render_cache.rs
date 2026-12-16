@@ -151,8 +151,7 @@ pub(super) async fn read_storage_v2_events_page(
         .unwrap_or(Uuid::nil());
 
     let catalog_total = manifest
-        .pointer("/generation/total_events")
-        .or_else(|| manifest.get("total_events"))
+        .pointer("/generation/event_count")
         .and_then(Value::as_u64)
         .unwrap_or(0) as usize;
     let first_order_key = manifest

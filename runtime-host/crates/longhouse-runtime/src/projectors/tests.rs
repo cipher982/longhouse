@@ -400,6 +400,55 @@ pub(crate) async fn seed_storage_v2_session_with_render(
 }
 
 #[tokio::test]
+async fn mobile_tail_pages_back_by_default_and_forward_only_on_request() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let tmp = TempDir::new("mobile-tail");
+    let host = Arc::new(HostContext::from_env().unwrap());
+    let tenant = open_test_tenant(host, &tmp.path, "tenant-mobile");
+    let state = tenant.app_state();
+    let id = Uuid::new_v4();
+    seed_storage_v2_session_with_render(&state, id, "question", "answer").await;
+    let app = crate::build_router(state.clone(), false);
+    let page = |params: String| {
+        let app = app.clone();
+        async move {
+            let uri =
+                format!("/api/timeline/sessions/{id}/mobile-tail?limit=1&detail=lite{params}");
+            let response = app
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+            let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            serde_json::from_slice::<Value>(&body).unwrap()
+        }
+    };
+
+    let latest = page(String::new()).await;
+    let projection = &latest["projection"];
+    assert_eq!(projection["items"][0]["event"]["content_text"], "answer");
+    assert_eq!(projection["has_more"], true);
+    let cursor = projection["next_cursor"].as_str().unwrap();
+    let older = page(format!("&cursor={cursor}")).await;
+    assert_eq!(older["page_anchor"], "tail");
+    let first = &older["projection"]["items"][0]["event"];
+    assert_eq!(first["content_text"], "question");
+    assert_eq!(older["projection"]["has_more"], false);
+    let cursor = first["cursor"].as_str().unwrap();
+    let newer = page(format!("&cursor={cursor}&anchor=start")).await;
+    assert_eq!(newer["page_anchor"], "start");
+    assert_eq!(newer["projection"]["items"], projection["items"]);
+    assert_eq!(projection["total"], 2);
+    assert_eq!(projection["page_offset"], 1);
+    state.lifecycle.cancel.cancel();
+}
+
+#[tokio::test]
 async fn task_count_guard_and_tenant_cancel_clean_drop_across_two_tenants() {
     let tmp = TempDir::new("two-tenants-cancel");
     let host = Arc::new(HostContext::from_env().unwrap());

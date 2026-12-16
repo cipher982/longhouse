@@ -87,6 +87,7 @@ pub struct MobileTailQuery {
     pub limit: Option<usize>,
     pub branch_mode: Option<String>,
     pub cursor: Option<String>,
+    pub anchor: Option<String>,
     pub detail: Option<String>,
 }
 
@@ -797,14 +798,10 @@ pub async fn timeline_session_mobile_tail_handler(
         Ok(d) => d,
         Err(r) => return r,
     };
-    let page_anchor = if query
-        .cursor
-        .as_deref()
-        .is_some_and(|c| !c.trim().is_empty())
-    {
-        "start"
-    } else {
-        "tail"
+    // A cursor is exclusive in both directions. Only a delta asks for "start".
+    let page_anchor = match parse_anchor(query.anchor.as_deref(), "tail") {
+        Ok(anchor) => anchor,
+        Err(resp) => return resp,
     };
 
     let resolved = match resolve_live_session(&state, &session_id, owner_id, true).await {
@@ -842,7 +839,7 @@ pub async fn timeline_session_mobile_tail_handler(
         effective_uuid,
         owner_id,
         query.cursor.as_deref(),
-        page_anchor,
+        &page_anchor,
         limit,
         &branch_mode,
     )
@@ -858,7 +855,7 @@ pub async fn timeline_session_mobile_tail_handler(
         closed,
         false,
         Some(&loaded.page),
-        page_anchor,
+        &page_anchor,
         query.cursor.as_deref(),
         &provider_facts,
         &media_refs,
@@ -895,7 +892,7 @@ pub async fn timeline_session_mobile_tail_handler(
     let full_proj = build_projection_value(
         effective_uuid,
         &branch_mode,
-        page_anchor,
+        &page_anchor,
         query.cursor.as_deref(),
         Some(&loaded.page),
         items,
