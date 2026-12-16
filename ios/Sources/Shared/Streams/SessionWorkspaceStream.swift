@@ -124,7 +124,6 @@ actor SessionWorkspaceStream {
         struct StatePayload: Decodable, Sendable {
             let session: APISessionResponse
             let transcriptRevision: Int?
-            let workspaceRevision: String?
         }
 
         let sessionId: String

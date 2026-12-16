@@ -42,6 +42,36 @@ struct TranscriptPagingTests {
         return model
     }
 
+    @Test
+    func shortViewportBeforeTheTailArrivesDoesNotStallCursorPaging() async throws {
+        let server = try PagedTranscriptServer(rows: 400, reportTotal: false)
+        await server.holdNextLatestRead()
+        let model = makeModel(server)
+        let opened = Task { await model.start(sessionId: "session-1", appState: appState) }
+        await waitFor("the latest read is held") { await server.heldLatestReads > 0 }
+        // WebKit can paint a receipt before the first network page.
+        model.recordTranscriptFrameRendered(WebTranscriptRenderReceipt(
+            contentRevision: model.transcriptRevision,
+            transcriptReadThrough: model.transcriptReadThrough,
+            payloadFingerprint: "receipt",
+            latestItemId: nil
+        ))
+        await model.fillHistoryForShortViewport(sessionId: "session-1", appState: appState)
+        await server.releaseLatestReads()
+        await opened.value
+        #expect(model.items.map(\.id) == ids(351...400))
+        #expect(model.loadedProjectionItemCount == 50)
+        await model.fillHistoryForShortViewport(sessionId: "session-1", appState: appState)
+        #expect(model.items.map(\.id) == ids(151...400))
+        #expect(model.loadedProjectionItemCount == 250)
+        await server.append(1)
+        await model.reload(sessionId: "session-1", appState: appState)
+        #expect(model.items.map(\.id) == ids(151...401))
+        await model.fillHistoryForShortViewport(sessionId: "session-1", appState: appState)
+        #expect(model.items.map(\.id) == ids(1...401))
+        #expect(!model.hasOlderHistory)
+    }
+
     // MARK: A1, a flood bigger than one round of reads
 
     /// 1,500 rows arrive while the reader holds 151...400: more than the five
@@ -256,11 +286,13 @@ private actor PagedTranscriptServer: SessionWorkspaceClient {
     private var holdLatest = false
     private var heldContinuations: [CheckedContinuation<Void, Never>] = []
     private let base: SessionWorkspaceResponse
+    private let reportTotal: Bool
     private(set) var latestReads = 0
 
     var heldLatestReads: Int { heldContinuations.count }
 
-    init(rows count: Int, runningCallAt runningCall: Int? = nil) throws {
+    init(rows count: Int, runningCallAt runningCall: Int? = nil, reportTotal: Bool = true) throws {
+        self.reportTotal = reportTotal
         base = try TestWorkspaceFactory.make(eventId: 1, content: "seed")
         rows = (1...count).map { index in
             index == runningCall
@@ -392,8 +424,8 @@ private actor PagedTranscriptServer: SessionWorkspaceClient {
                 headSessionId: "session-1",
                 pathSessionIds: ["session-1"],
                 items: Array(rows[range]),
-                total: rows.count,
-                pageOffset: range.lowerBound,
+                total: reportTotal ? rows.count : 0,
+                pageOffset: reportTotal ? range.lowerBound : 0,
                 branchMode: "head",
                 abandonedEvents: 0,
                 generationId: generation,

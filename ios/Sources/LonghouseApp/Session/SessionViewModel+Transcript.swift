@@ -83,7 +83,9 @@ extension SessionViewModel {
         historyFillPendingFirstFrame = false
         // WebKit reconciles twice per render; the second ask must not read
         // the first page's in-flight state as "added nothing" and stall.
-        guard !isLoadingOlder else { return }
+        // A receipt or cached frame can paint before the first page gives
+        // us a cursor. Only a page we actually read can stall the next fill.
+        guard !isLoadingOlder, hasOlderHistory else { return }
         guard historyFillStalledAtLoadedCount != loadedProjectionItemCount else { return }
         let before = loadedProjectionItemCount
         let generation = routeLoadGeneration
@@ -400,7 +402,11 @@ extension SessionViewModel {
                 events: &mergedEvents
             )
             let refreshedLoadedCount: Int
-            if read.isDelta {
+            if tail.projection.total == 0 {
+                // A cursor can still page through a transcript without a
+                // usable total. Track progress by the rows we actually hold.
+                refreshedLoadedCount = mergedProjectionItems.count
+            } else if read.isDelta {
                 // A delta replaces only rows after its anchor; every older
                 // page already loaded stays loaded.
                 refreshedLoadedCount = min(
@@ -1198,10 +1204,9 @@ extension SessionViewModel {
         tailNextCursor = tail.projection.nextCursor
         tailHasMore = tail.projection.hasMore
         lastWorkspaceRevisionFingerprint = tail.workspaceRevision?.fingerprint ?? lastWorkspaceRevisionFingerprint
-        loadedProjectionItemCount = min(
-            totalProjectionItemCount,
-            loadedProjectionItemCount + olderProjectionItems.count
-        )
+        loadedProjectionItemCount = totalProjectionItemCount == 0
+            ? combinedProjectionItems.count
+            : min(totalProjectionItemCount, loadedProjectionItemCount + olderProjectionItems.count)
         advanceTranscriptInputRevision()
         lastWorkspaceEvents = combinedEvents
         lastWorkspaceProjectionItems = combinedProjectionItems

@@ -744,7 +744,7 @@ struct SessionModelsTests {
           "state": {
             "session": \(sessionJSON),
             "transcript_revision": 7,
-            "workspace_revision": "rev-7"
+            "workspace_revision": {"fingerprint": "rev-7", "latest_event_id": 0}
           }
         }
         """

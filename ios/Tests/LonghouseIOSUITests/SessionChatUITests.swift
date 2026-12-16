@@ -590,7 +590,7 @@ final class SessionChatUITests: SessionChatUITestCase {
     /// stops saying "1 running", and every row the reader held stays.
     func testCallRunningAboveTheLatestWindowFinishesAfterAFlood() {
         let trigger = makeTrigger()
-        let app = launchChatFixture(name: "paging-flood", eventCount: 0, triggerPath: trigger.path)
+        let app = launchChatFixture(name: "paging-flood", eventCount: 0, tailDelayMs: 750, triggerPath: trigger.path)
         waitForRenderedTranscript(app)
         // The short transcript pulls in the older pages, the running call among them.
         let running = app.descendants(matching: .any)
