@@ -270,7 +270,10 @@ fn runtime_display_matches_openapi_contract_for_managed_idle_without_activity() 
     assert_eq!(display["is_managed_local_truth"], json!(true));
     assert_eq!(display["is_live"], json!(false));
 
-    let caps = build_session_capabilities_json(&json!({"provider": "codex"}), &ss);
+    let caps = build_session_capabilities_json(
+        &json!({"catalog": {"provider": "codex"}}),
+        &ss,
+    );
     assert_eq!(caps["live_control_available"], json!(false));
     assert_eq!(caps["composer_enabled"], json!(false));
 }
@@ -600,4 +603,137 @@ fn summary_projects_the_update_report_from_catalog_heartbeat_json() {
     assert_eq!(h.update_status["installed_version"], "0.1.105");
     assert!(h.update_status.get("private_field").is_none());
     assert!(derive_machine_health(&json!({}), 180, Utc::now()).update_status.is_null());
+}
+
+fn openapi_property_keys(component: &str) -> std::collections::BTreeSet<String> {
+    let raw = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../schemas/openapi.json"
+    ));
+    let schema: Value = serde_json::from_str(raw).expect("openapi schema parses");
+    schema["components"]["schemas"][component]["properties"]
+        .as_object()
+        .unwrap_or_else(|| panic!("missing OpenAPI component {component}"))
+        .keys()
+        .cloned()
+        .collect()
+}
+
+fn object_keys(value: &Value) -> std::collections::BTreeSet<String> {
+    value
+        .as_object()
+        .unwrap_or_else(|| panic!("expected object, got {value}"))
+        .keys()
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn session_capabilities_and_response_match_openapi_contract() {
+    let facts = json!({
+        "catalog": {
+            "provider": "claude",
+            "device_id": "cinder",
+            "started_at": "2026-11-14T10:00:00Z",
+        },
+        "card": {
+            "user_messages": 1,
+        },
+    });
+    let ss = dummy_session_state(false);
+    let caps = build_session_capabilities_json(&facts, &ss);
+    assert_eq!(
+        object_keys(&caps),
+        openapi_property_keys("SessionCapabilitiesResponse")
+    );
+
+    let resolved = ResolvedSession {
+        effective_session_id: "11111111-1111-4111-8111-111111111111".to_string(),
+        commit_seq: 9,
+        observed_at: "2026-11-14T10:00:00Z".to_string(),
+        snapshot: Value::Null,
+        legacy_facts: facts,
+        session_state: ss,
+        last_activity_at: Some("2026-11-14T10:00:00Z".to_string()),
+        timeline_anchor_at: Some("2026-11-14T10:00:00Z".to_string()),
+    };
+    let session = build_session_response_json(
+        &resolved,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &SessionHudProjection::default(),
+        Vec::new(),
+        None,
+    );
+    assert_eq!(
+        object_keys(&session),
+        openapi_property_keys("SessionResponse")
+    );
+    assert_eq!(
+        object_keys(&session["capabilities"]),
+        openapi_property_keys("SessionCapabilitiesResponse")
+    );
+    let machine = build_machine_session_response(&session);
+    assert_eq!(
+        object_keys(&machine),
+        openapi_property_keys("MachineSessionResponse")
+    );
+}
+
+#[test]
+fn attach_images_capability_follows_send_mode_and_provider() {
+    let facts = json!({"catalog": {"provider": "claude", "device_id": "cinder"}});
+    let mut helm = dummy_session_state(false);
+    helm.disposition.state = "open".to_string();
+    helm.disposition.close_reason = None;
+    helm.mode = "helm".to_string();
+    helm.host.state = "online".to_string();
+    helm.activity.state = "quiescent".to_string();
+    if let Some(ctrl) = helm.control.as_mut() {
+        ctrl.ownership = "owned".to_string();
+        ctrl.connection = "connected".to_string();
+        ctrl.actions.send_input = SessionActionAvailability::available();
+    }
+    let caps = build_session_capabilities_json(&facts, &helm);
+    assert_eq!(caps["attach_images"], json!(true));
+    assert_eq!(caps["composer_enabled"], json!(true));
+    assert_eq!(caps["input_mode"], json!("live"));
+    assert_eq!(caps["live_control_available"], json!(true));
+    assert_eq!(caps["default_input_intent"], json!("auto"));
+
+    let mut console = helm.clone();
+    console.mode = "console".to_string();
+    if let Some(ctrl) = console.control.as_mut() {
+        ctrl.actions.send_input = SessionActionAvailability::unavailable("use_start_turn");
+        ctrl.actions.start_turn = SessionActionAvailability::available();
+    }
+    let caps = build_session_capabilities_json(&facts, &console);
+    assert_eq!(caps["attach_images"], json!(true));
+    assert_eq!(caps["input_mode"], json!("console"));
+    assert_eq!(caps["live_control_available"], json!(false));
+    assert_eq!(caps["can_start_turn"], json!(true));
+
+    let mut offline = console.clone();
+    offline.host.state = "offline".to_string();
+    if let Some(ctrl) = offline.control.as_mut() {
+        ctrl.connection = "disconnected".to_string();
+        ctrl.actions.start_turn = SessionActionAvailability::unavailable("machine_offline");
+    }
+    let caps = build_session_capabilities_json(&facts, &offline);
+    assert_eq!(caps["attach_images"], json!(false));
+    assert_eq!(caps["composer_enabled"], json!(false));
+    assert_eq!(caps["input_mode"], json!("offline"));
+
+    let closed = dummy_session_state(false);
+    let caps = build_session_capabilities_json(&facts, &closed);
+    assert_eq!(caps["attach_images"], json!(false));
+    assert_eq!(caps["input_mode"], json!("read_only"));
+    assert_eq!(caps["default_input_intent"], json!("none"));
+
+    let unknown_provider = json!({"catalog": {"provider": "not-a-provider"}});
+    let caps = build_session_capabilities_json(&unknown_provider, &helm);
+    assert_eq!(caps["attach_images"], json!(false));
 }

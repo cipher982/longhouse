@@ -50,7 +50,7 @@ use futures_util::stream::Stream;
 use longhouse_catalogd::events::{
     CatalogChangeEvent, CatalogEventKind, CatalogEventStream, CatalogStreamItem, CatalogTryRecv,
 };
-use longhouse_core::state_contract::SessionStateFacts;
+
 use longhouse_core::state_projector::{format_utc, parse_dt, project_catalog_session_facts};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -65,8 +65,8 @@ use crate::env_config::env_nonempty;
 use crate::http_util::{bool_field, json_err, str_field};
 use crate::routes_auth::authenticate_user;
 use crate::routes_workspace::projection::{
-    build_runtime_display_json, connected_machines_map_for_facts, inject_console_control_facts,
-    timeline_card,
+    build_runtime_display_json, build_session_capabilities_json, connected_machines_map_for_facts,
+    inject_console_control_facts, project_session_hud_json, timeline_card,
 };
 use crate::transcript_render::strip_noise;
 use crate::AppState;
@@ -976,20 +976,6 @@ async fn lookup_owned_session(
     }))
 }
 
-fn provider_display_name(provider: &str) -> &'static str {
-    match provider.trim().to_ascii_lowercase().as_str() {
-        "claude" => "Claude",
-        "codex" => "Codex",
-        "gemini" => "Gemini",
-        "opencode" => "OpenCode",
-        "omp" => "OMP",
-        "pi" => "Pi",
-        "cursor" => "Cursor",
-        "antigravity" => "Antigravity",
-        _ => "Agent",
-    }
-}
-
 fn extract_first_user_message<'a>(card: &'a Value, catalog: &'a Value) -> Option<&'a str> {
     str_field(card, "first_user_message_preview")
         .or_else(|| str_field(catalog, "first_user_message_preview"))
@@ -1100,142 +1086,6 @@ fn project_pause_request_display(pending_interaction: Option<&Value>) -> Value {
     Value::Object(proj)
 }
 
-fn build_session_capabilities_json(catalog: &Value, state: &SessionStateFacts) -> Value {
-    let provider = str_field(catalog, "provider").unwrap_or("claude");
-    let provider_label = provider_display_name(provider);
-    let host_label = str_field(catalog, "device_name")
-        .or_else(|| str_field(catalog, "device_id"))
-        .map(String::from);
-    let host_state = state.host.state.as_str();
-    let lifecycle = state.disposition.state.as_str();
-    let mode = state.mode.as_str();
-    let launch_state = state.launch.as_ref().map(|l| l.state.as_str());
-    let launch_failed = matches!(
-        launch_state,
-        Some("failed" | "abandoned" | "launch_failed" | "launch_orphaned")
-    );
-    let runtime_offline = matches!(host_state, "offline" | "stale" | "lost");
-    let lifecycle_closed = lifecycle == "closed";
-    let control = state.control.as_ref();
-
-    let can_send = control.is_some_and(|c| c.actions.send_input.state == "available");
-    let can_start = control.is_some_and(|c| c.actions.start_turn.state == "available");
-    let can_reattach = control.is_some_and(|c| c.actions.reattach.state == "available");
-    let can_interrupt = control.is_some_and(|c| c.actions.interrupt.state == "available");
-    let can_terminate = control.is_some_and(|c| c.actions.terminate.state == "available");
-    let can_resume = control.is_some_and(|c| c.actions.resume.state == "available");
-    let is_executing = matches!(
-        state.activity.state.as_str(),
-        "thinking" | "executing" | "waiting_input"
-    );
-
-    let live_control_available =
-        !launch_failed && !runtime_offline && !lifecycle_closed && (can_send || can_start);
-    let reply_available = live_control_available && can_send;
-    let can_follow_up = live_control_available && (can_send || can_start);
-    let can_steer = live_control_available && can_send && is_executing;
-
-    let input_mode = if mode == "console" {
-        "console"
-    } else if mode == "helm" && live_control_available {
-        "steer"
-    } else {
-        "read_only"
-    };
-
-    let composer_enabled = !launch_failed && (can_send || can_start);
-    let send_disabled_reason: Option<&str> = if launch_failed {
-        Some("read_only")
-    } else if composer_enabled {
-        None
-    } else if lifecycle_closed {
-        Some("session_closed")
-    } else if runtime_offline {
-        Some("machine_offline")
-    } else {
-        Some("read_only")
-    };
-
-    let (display_label, display_detail, display_tone) = if launch_failed {
-        let msg = state
-            .launch
-            .as_ref()
-            .and_then(|l| l.error_message.as_deref())
-            .unwrap_or("The session did not start.");
-        ("Launch failed", msg.to_string(), "accent")
-    } else if mode == "console" && composer_enabled {
-        (
-            "Console",
-            host_label
-                .as_deref()
-                .map(|h| format!("Managed by Longhouse on {h}."))
-                .unwrap_or_else(|| "Managed by Longhouse.".to_string()),
-            "live",
-        )
-    } else if mode == "helm" && live_control_available {
-        (
-            "Helm",
-            host_label
-                .as_deref()
-                .map(|h| format!("Live terminal control on {h}."))
-                .unwrap_or_else(|| "Live terminal control.".to_string()),
-            "live",
-        )
-    } else {
-        (
-            "Shadow",
-            format!("Read-only {provider_label} transcript."),
-            "neutral",
-        )
-    };
-
-    let composer_placeholder = if composer_enabled {
-        if is_executing {
-            format!("Steer {provider_label}...")
-        } else {
-            format!("Message {provider_label}...")
-        }
-    } else if lifecycle_closed {
-        "Session ended".to_string()
-    } else if runtime_offline {
-        "Machine offline".to_string()
-    } else {
-        "Read-only session".to_string()
-    };
-
-    let machine_online: Value = match host_state {
-        "online" => json!(true),
-        "offline" | "stale" | "lost" => json!(false),
-        _ => Value::Null,
-    };
-
-    json!({
-        "live_control_available": live_control_available,
-        "host_reattach_available": can_reattach && !lifecycle_closed,
-        "reply_to_live_session_available": reply_available,
-        "can_follow_up": can_follow_up,
-        "can_steer_active_turn": can_steer,
-        "can_send_input": can_send,
-        "can_start_turn": can_start,
-        "can_interrupt": can_interrupt,
-        "can_terminate": can_terminate,
-        "can_resume": can_resume,
-        "display_label": display_label,
-        "display_detail": display_detail,
-        "display_tone": display_tone,
-        "input_mode": input_mode,
-        "default_input_intent": if is_executing { "steer" } else { "follow_up" },
-        "composer_enabled": composer_enabled,
-        "composer_placeholder": composer_placeholder,
-        "target_machine_name": if matches!(mode, "helm" | "console") || composer_enabled { host_label } else { None },
-        "target_machine_online": machine_online,
-        "composer_disabled_reason": if composer_enabled { Value::Null } else { json!(display_detail) },
-        "send_disabled_reason": send_disabled_reason,
-        "machine_online": machine_online,
-        "attachments_supported": mode == "console" && matches!(provider, "claude" | "codex"),
-    })
-}
-
 fn build_session_json(
     sid: &str,
     legacy_facts: &Value,
@@ -1299,7 +1149,19 @@ fn build_session_json(
     };
 
     let state = &proj.session_state;
-    let capabilities = build_session_capabilities_json(catalog, state);
+    let capabilities = build_session_capabilities_json(legacy_facts, state);
+    let provider_facts = legacy_facts
+        .get("provider_facts")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let runtime_meta = legacy_facts.get("runtime_meta").unwrap_or(&Value::Null);
+    let hud = project_session_hud_json(
+        provider_facts,
+        runtime_meta,
+        Some(provider),
+        &state.delegation,
+    );
     let pause_request = state
         .pending_interaction
         .as_ref()
@@ -1496,8 +1358,23 @@ fn build_session_json(
     out.insert("checklist".to_string(), Value::Null);
     out.insert("selected_model".to_string(), json!(selected_model));
     out.insert("selected_effort".to_string(), json!(selected_effort));
-    out.insert("usage_latest".to_string(), Value::Null);
+    out.insert("usage_latest".to_string(), json!(hud.usage_latest));
     out.insert("permission_mode".to_string(), json!(permission_mode));
+    out.insert(
+        "execution_lifetime".to_string(),
+        json!(
+            legacy_facts
+                .get("readiness")
+                .and_then(|r| str_field(r, "execution_lifetime"))
+        ),
+    );
+    out.insert("provider_title".to_string(), json!(hud.provider_title));
+    out.insert("worktree".to_string(), json!(hud.worktree));
+    out.insert("session_crons".to_string(), json!(hud.session_crons));
+    out.insert(
+        "pending_background_agent_count".to_string(),
+        json!(hud.pending_background_agent_count),
+    );
     Value::Object(out)
 }
 
@@ -5631,6 +5508,40 @@ mod tests {
             .is_some());
 
         let sess = &delta["session"];
+        let schema_raw = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../schemas/openapi.json"
+
+        ));
+        let schema: Value = serde_json::from_str(schema_raw).expect("openapi schema parses");
+        let expected_session_keys: std::collections::BTreeSet<String> =
+            schema["components"]["schemas"]["SessionResponse"]["properties"]
+                .as_object()
+                .expect("SessionResponse properties")
+                .keys()
+                .cloned()
+                .collect();
+        let actual_session_keys: std::collections::BTreeSet<String> = sess
+            .as_object()
+            .expect("state delta session object")
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(actual_session_keys, expected_session_keys);
+        let expected_capability_keys: std::collections::BTreeSet<String> =
+            schema["components"]["schemas"]["SessionCapabilitiesResponse"]["properties"]
+                .as_object()
+                .expect("SessionCapabilitiesResponse properties")
+                .keys()
+                .cloned()
+                .collect();
+        let actual_capability_keys: std::collections::BTreeSet<String> = sess["capabilities"]
+            .as_object()
+            .expect("state delta capabilities object")
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(actual_capability_keys, expected_capability_keys);
         assert!(
             sess["capabilities"].is_object(),
             "state_delta.session must always carry capabilities to avoid crashing SessionDetailPage"

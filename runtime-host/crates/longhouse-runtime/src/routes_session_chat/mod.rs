@@ -455,7 +455,7 @@ pub(super) fn shlex_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\"'\"'"))
 }
 
-pub(super) fn attachments_supported(provider: &str, mode: &str) -> bool {
+pub(crate) fn attachments_supported(provider: &str, mode: &str) -> bool {
     matches!(
         (
             provider.trim().to_ascii_lowercase().as_str(),
@@ -468,14 +468,14 @@ pub(super) fn attachments_supported(provider: &str, mode: &str) -> bool {
     )
 }
 
-pub(super) fn provider_supports_helm_steer(provider: &str) -> bool {
+pub(crate) fn provider_supports_helm_steer(provider: &str) -> bool {
     matches!(
         provider.trim().to_ascii_lowercase().as_str(),
         "claude" | "codex" | "opencode" | "antigravity" | "pi" | "omp"
     )
 }
 
-pub(super) fn console_provider_supports_steer(provider: &str) -> bool {
+pub(crate) fn console_provider_supports_steer(provider: &str) -> bool {
     matches!(
         provider.trim().to_ascii_lowercase().as_str(),
         "claude" | "codex" | "opencode" | "pi" | "omp" | "antigravity"

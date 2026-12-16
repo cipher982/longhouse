@@ -397,20 +397,6 @@ pub(super) fn normalize_iso_dt(val: Option<&Value>) -> Option<String> {
     parse_dt(v, true).map(format_utc)
 }
 
-pub(super) fn provider_display_name(provider: &str) -> &'static str {
-    match provider.trim().to_ascii_lowercase().as_str() {
-        "claude" => "Claude",
-        "codex" => "Codex",
-        "gemini" => "Gemini",
-        "opencode" => "OpenCode",
-        "omp" => "OMP",
-        "pi" => "Pi",
-        "cursor" => "Cursor",
-        "antigravity" => "Antigravity",
-        _ => "Agent",
-    }
-}
-
 pub(super) fn format_age(dt: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let secs = (now - dt).num_seconds().max(0);
     if secs < 60 {

@@ -14,11 +14,14 @@ use sha2::{Digest, Sha256};
 
 use crate::control_channel::ConnectedMachine;
 use crate::http_util::{bool_field, i64_field, json_err, str_field};
+use crate::routes_session_chat::{
+    attachments_supported, console_provider_supports_steer, provider_supports_helm_steer,
+};
 use crate::transcript_render::{project_usage_latest, strip_noise};
 use crate::AppState;
 
 use super::machines::derive_machine_health;
-use super::{normalize_iso_dt, provider_display_name, DEFAULT_HEARTBEAT_STALE_SECS};
+use super::{normalize_iso_dt, DEFAULT_HEARTBEAT_STALE_SECS};
 
 // ---------------------------------------------------------------------------
 // Canonical Session Detail Projection (SessionResponse & MachineSession)
@@ -304,13 +307,13 @@ pub(crate) fn inject_console_control_facts(
 }
 
 #[derive(Debug, Clone, Default)]
-pub(super) struct SessionHudProjection {
-    pub(super) usage_latest: Option<Value>,
-    pub(super) permission_mode: Option<String>,
-    pub(super) provider_title: Option<String>,
-    pub(super) worktree: Option<Value>,
-    pub(super) session_crons: Vec<Value>,
-    pub(super) pending_background_agent_count: i64,
+pub(crate) struct SessionHudProjection {
+    pub(crate) usage_latest: Option<Value>,
+    pub(crate) permission_mode: Option<String>,
+    pub(crate) provider_title: Option<String>,
+    pub(crate) worktree: Option<Value>,
+    pub(crate) session_crons: Vec<Value>,
+    pub(crate) pending_background_agent_count: i64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -402,7 +405,7 @@ pub(super) fn newest_provider_fact<'a>(
     best
 }
 
-pub(super) fn project_session_hud_json(
+pub(crate) fn project_session_hud_json(
     provider_facts: &[Value],
     runtime_meta: &Value,
     provider: Option<&str>,
@@ -768,128 +771,388 @@ pub(super) fn project_session_hud_json(
     }
 }
 
-pub(super) fn build_session_capabilities_json(catalog: &Value, state: &SessionStateFacts) -> Value {
+fn control_unavailable_sentence(state: &SessionStateFacts) -> String {
+    let actions = state.control.as_ref().map(|c| &c.actions);
+    let start_reason = actions.and_then(|a| a.start_turn.reason.as_deref());
+    let resume_available = actions.is_some_and(|a| a.resume.state == "available");
+    let reattach_available = actions.is_some_and(|a| a.reattach.state == "available");
+    let connection = state
+        .control
+        .as_ref()
+        .map(|c| c.connection.as_str())
+        .unwrap_or("unknown");
+    if state.disposition.state == "closed" {
+        return "This session is closed.".to_string();
+    }
+    let run_ended = state.mode == "helm"
+        && state.run.as_ref().is_some_and(|r| r.lifecycle == "ended");
+    if run_ended && !matches!(state.host.state.as_str(), "offline" | "stale") {
+        if resume_available {
+            return "This session's run has ended. Resume it to keep going.".to_string();
+        }
+        return "This session's run has ended.".to_string();
+    }
+    if matches!(state.mode.as_str(), "console" | "shadow") {
+        return match start_reason {
+            Some("native_thread_ambiguous") => {
+                "Several sessions point to this conversation. Longhouse can’t tell which one to continue.".to_string()
+            }
+            Some("execution_owner_conflict") => {
+                "Longhouse can’t confirm exclusive access to this conversation. Close the original terminal session before sending.".to_string()
+            }
+            Some("native_thread_missing") if state.mode == "shadow" => {
+                "Longhouse needs the original conversation ID and any required session file to continue this import.".to_string()
+            }
+            Some("machine_offline") => {
+                "The machine running this session is offline. Sending resumes when it reconnects.".to_string()
+            }
+            Some("adapter_unavailable") => {
+                "This session's machine isn't accepting new turns.".to_string()
+            }
+            Some("execution_target_missing") => {
+                "Longhouse has no machine and folder recorded to run this in.".to_string()
+            }
+            Some("native_thread_missing") => {
+                "Longhouse has no native conversation ID recorded to resume this session.".to_string()
+            }
+            _ => "Longhouse cannot start a new turn on this session right now.".to_string(),
+        };
+    }
+    if matches!(state.host.state.as_str(), "offline" | "stale") {
+        return "The machine running this session is offline. Sending resumes when it reconnects.".to_string();
+    }
+    if reattach_available {
+        return "Longhouse isn't attached to this session. Reattach to steer it from here.".to_string();
+    }
+    if connection == "degraded" {
+        return "Longhouse's control link to this session stopped answering.".to_string();
+    }
+    if connection == "disconnected" {
+        return "Longhouse's control path to this session is closed.".to_string();
+    }
+    "Longhouse can't confirm the control link to this session right now.".to_string()
+}
+
+fn attach_images_capability(provider: &str, input_mode: &str, composer_enabled: bool) -> bool {
+    if !composer_enabled {
+        return false;
+    }
+    let mode = match input_mode {
+        "console" => "console",
+        "live" => "helm",
+        _ => return false,
+    };
+    attachments_supported(provider, mode)
+}
+
+fn continuation_escalates_approval(
+    permission_mode: Option<&str>,
+    permission_mode_source: Option<&str>,
+    state: &SessionStateFacts,
+    console_send: bool,
+    send_available: bool,
+) -> bool {
+    if !(send_available && console_send && matches!(state.mode.as_str(), "helm" | "shadow")) {
+        return false;
+    }
+    let mode = permission_mode.unwrap_or("").trim().to_ascii_lowercase();
+    let source = permission_mode_source.unwrap_or("").trim();
+    !(mode == "bypass" && !source.is_empty())
+}
+
+pub(crate) fn build_session_capabilities_json(
+    legacy_facts: &Value,
+    state: &SessionStateFacts,
+) -> Value {
+    let catalog = legacy_facts.get("catalog").unwrap_or(&Value::Null);
+    let console_control = legacy_facts
+        .get("console_control")
+        .filter(|v| v.is_object());
     let provider = str_field(catalog, "provider").unwrap_or("claude");
-    let provider_label = provider_display_name(provider);
-    let host_label = str_field(catalog, "device_name")
+    let host_label = console_control
+        .and_then(|v| str_field(v, "machine_name"))
+        .or_else(|| str_field(catalog, "device_name"))
         .or_else(|| str_field(catalog, "device_id"))
         .map(String::from);
     let host_state = state.host.state.as_str();
     let lifecycle = state.disposition.state.as_str();
     let mode = state.mode.as_str();
+    let closed = lifecycle == "closed";
     let launch_state = state.launch.as_ref().map(|l| l.state.as_str());
-    let launch_failed = matches!(launch_state, Some("launch_failed" | "launch_orphaned"));
-    let runtime_offline = matches!(host_state, "offline" | "stale" | "lost");
-    let lifecycle_closed = lifecycle == "closed";
-    let control = state.control.as_ref();
-
-    let can_send = control.is_some_and(|c| c.actions.send_input.state == "available");
-    let can_start = control.is_some_and(|c| c.actions.start_turn.state == "available");
-    let can_reattach = control.is_some_and(|c| c.actions.reattach.state == "available");
-    let is_executing = matches!(
-        state.activity.state.as_str(),
-        "thinking" | "executing" | "waiting_input"
+    let launch_blocked = matches!(
+        launch_state,
+        Some("pending" | "dispatched" | "failed" | "abandoned")
     );
+    let launch_failed = matches!(launch_state, Some("failed" | "abandoned"));
+    let access = state.presentation.access.as_ref();
+    let access_key = access.map(|a| a.key.as_str());
+    let primary = state.presentation.primary.as_ref();
+    let actions = state.control.as_ref().map(|c| &c.actions);
+    let owned = state
+        .control
+        .as_ref()
+        .is_some_and(|c| c.ownership == "owned");
+    let connection = state
+        .control
+        .as_ref()
+        .map(|c| c.connection.as_str())
+        .unwrap_or("unknown");
 
-    let live_control_available =
-        !launch_failed && !runtime_offline && !lifecycle_closed && (can_send || can_start);
-    let reply_available = live_control_available && can_send;
-    let can_follow_up = live_control_available && (can_send || can_start);
-    let can_steer = live_control_available && can_send && is_executing;
+    let live_send_available = actions.is_some_and(|a| a.send_input.state == "available");
+    let start_turn_available = actions.is_some_and(|a| a.start_turn.state == "available");
+    let can_reattach = actions.is_some_and(|a| a.reattach.state == "available") && !closed;
+    let is_executing = matches!(state.activity.state.as_str(), "thinking" | "executing");
+    let console = mode == "console";
+    let console_send = console || (!live_send_available && start_turn_available);
+    let mut send_available = if console {
+        start_turn_available
+    } else {
+        live_send_available || start_turn_available
+    };
+    if launch_blocked || closed {
+        send_available = false;
+    }
+    let control_offline = owned
+        && !closed
+        && !launch_blocked
+        && (connection != "connected" || (console && !start_turn_available));
+    let start_turn_reason = actions.and_then(|a| a.start_turn.reason.as_deref());
+    let send_input_reason = actions.and_then(|a| a.send_input.reason.as_deref());
+    let shadow_import = mode == "shadow"
+        && matches!(
+            start_turn_reason,
+            Some(
+                "machine_offline"
+                    | "execution_target_missing"
+                    | "adapter_unavailable"
+                    | "native_thread_missing"
+                    | "execution_owner_conflict"
+                    | "native_thread_ambiguous"
+            )
+        );
 
-    let input_mode = if mode == "console" {
+    let mut start_turn_blocked_by: Option<&str> = None;
+    if (console
+        || (mode == "helm"
+            && state
+                .run
+                .as_ref()
+                .is_some_and(|r| r.lifecycle == "ended")))
+        && !start_turn_available
+    {
+        start_turn_blocked_by = Some(match start_turn_reason {
+            Some(
+                candidate @ ("session_closed" | "machine_offline" | "adapter_unavailable"
+                | "execution_target_missing" | "native_thread_missing"),
+            ) => candidate,
+            _ => "adapter_unavailable",
+        });
+    }
+    if console && closed {
+        start_turn_blocked_by = Some("session_closed");
+    }
+
+    let disabled_reason: Option<&str> = if send_available {
+        None
+    } else if closed {
+        Some("session_closed")
+    } else if control_offline {
+        Some("control_offline")
+    } else if owned {
+        Some("input_not_supported")
+    } else {
+        Some("read_only")
+    };
+    let composer_disabled_reason: Option<String> = if send_available {
+        None
+    } else if closed {
+        Some("This session is closed.".to_string())
+    } else if launch_failed {
+        Some("Launch failed.".to_string())
+    } else if launch_blocked {
+        Some("The session is starting.".to_string())
+    } else if control_offline || shadow_import {
+        Some(control_unavailable_sentence(state))
+    } else if owned {
+        Some("This control path cannot accept typed input.".to_string())
+    } else {
+        Some("This imported session is searchable, but Longhouse cannot steer it.".to_string())
+    };
+
+    let resolved_input_mode = if closed || launch_blocked {
+        "read_only"
+    } else if console_send && send_available {
         "console"
-    } else if mode == "helm" && live_control_available {
-        "steer"
+    } else if send_available {
+        "live"
+    } else if control_offline {
+        "offline"
     } else {
         "read_only"
     };
 
-    let composer_enabled =
-        !launch_failed && !runtime_offline && !lifecycle_closed && (can_send || can_start);
-    let send_disabled_reason: Option<&str> = if launch_failed {
-        Some("read_only")
-    } else if composer_enabled {
-        None
-    } else if lifecycle_closed {
-        Some("session_closed")
-    } else if runtime_offline {
-        Some("machine_offline")
-    } else {
-        Some("read_only")
-    };
+    let mut display_label = access
+        .map(|a| a.label.clone())
+        .unwrap_or_else(|| "Read only".to_string());
+    let mut display_tone = access
+        .map(|a| a.tone.clone())
+        .unwrap_or_else(|| "neutral".to_string());
+    if launch_blocked {
+        if let Some(primary) = primary {
+            display_label = primary.label.clone();
+            display_tone = primary.tone.clone();
+        }
+    } else if access.is_none() {
+        if let Some(primary) = primary {
+            if matches!(primary.key.as_str(), "starting" | "launch_failed" | "ended") {
+                display_label = primary.label.clone();
+            }
+        }
+    }
+    if console_send && send_available {
+        display_label = "Send".to_string();
+        display_tone = "success".to_string();
+    }
 
-    let (display_label, display_detail, display_tone) = if launch_failed {
-        let msg = state
+    let host_runtime_offline = matches!(host_state, "stale" | "offline" | "lost" | "unknown");
+    let mut display_detail = if launch_failed {
+        state
             .launch
             .as_ref()
-            .and_then(|l| l.error_message.as_deref())
-            .unwrap_or("The session did not start.");
-        ("Launch failed", msg.to_string(), "accent")
-    } else if mode == "console" && composer_enabled {
-        (
-            "Console",
-            host_label
-                .as_deref()
-                .map(|h| format!("Managed by Longhouse on {h}."))
-                .unwrap_or_else(|| "Managed by Longhouse.".to_string()),
-            "live",
-        )
-    } else if mode == "helm" && live_control_available {
-        (
-            "Helm",
-            host_label
-                .as_deref()
-                .map(|h| format!("Live terminal control on {h}."))
-                .unwrap_or_else(|| "Live terminal control.".to_string()),
-            "live",
-        )
+            .and_then(|l| l.error_message.clone())
+            .unwrap_or_else(|| "The session did not start.".to_string())
+    } else if closed {
+        "This session has ended.".to_string()
+    } else if !console_send && send_available && !host_runtime_offline {
+        "Longhouse can send prompts into this live session.".to_string()
+    } else if can_reattach || (send_available && host_runtime_offline) {
+        "Reattach on the host to resume control.".to_string()
     } else {
-        (
-            "Shadow",
-            format!("Read-only {provider_label} transcript."),
-            "neutral",
-        )
+        "This imported session is searchable, but Longhouse cannot steer it.".to_string()
     };
+    if console_send && send_available {
+        display_detail = "Messages start or queue a turn on the selected machine.".to_string();
+    }
 
-    let composer_placeholder = if composer_enabled {
-        if is_executing {
-            format!("Steer {provider_label}...")
+    let can_steer = send_available
+        && is_executing
+        && if console_send {
+            console_provider_supports_steer(provider)
         } else {
-            format!("Message {provider_label}...")
+            provider_supports_helm_steer(provider)
+        };
+    let composer_placeholder = if send_available {
+        if console_send {
+            if console {
+                "Message".to_string()
+            } else {
+                "Continue in Console".to_string()
+            }
+        } else if can_steer {
+            "Steer this turn".to_string()
+        } else if is_executing {
+            "Follow up after this turn".to_string()
+        } else {
+            "Message".to_string()
         }
-    } else if lifecycle_closed {
-        "Session ended".to_string()
-    } else if runtime_offline {
-        "Machine offline".to_string()
     } else {
-        "Read-only session".to_string()
+        "Type a message...".to_string()
     };
-
-    let machine_online: Value = match host_state {
-        "online" => json!(true),
-        "offline" | "stale" | "lost" => json!(false),
-        _ => Value::Null,
+    let machine_online: Option<bool> = console_control
+        .and_then(|v| v.get("machine_online"))
+        .and_then(Value::as_bool)
+        .or_else(|| match host_state {
+            "online" => Some(true),
+            "offline" | "stale" | "lost" => Some(false),
+            _ => None,
+        });
+    let target_machine_name = if owned || send_available {
+        host_label
+    } else {
+        None
     };
+    let target_machine_online = if owned || send_available {
+        machine_online.map(Value::Bool).unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+    let permission_mode = str_field(catalog, "permission_mode");
+    let permission_mode_source = str_field(catalog, "permission_mode_source");
+    let escalates = continuation_escalates_approval(
+        permission_mode,
+        permission_mode_source,
+        state,
+        console_send,
+        send_available,
+    );
+    let control_label = if console_send {
+        "console"
+    } else {
+        match access_key {
+            Some("live_control") => "live",
+            Some("reattach") => "reattach",
+            Some("observe_only") => "search-only",
+            _ => "imported",
+        }
+    };
+    let staleness_reason: Option<&str> = if launch_blocked {
+        Some("launch_pending")
+    } else if send_available {
+        None
+    } else if console {
+        start_turn_reason
+    } else {
+        send_input_reason
+    };
+    let turn_state = console_control
+        .and_then(|v| str_field(v, "turn_state"))
+        .or_else(|| {
+            legacy_facts
+                .pointer("/latest_console_turn/state")
+                .and_then(Value::as_str)
+        })
+        .filter(|s| matches!(*s, "idle" | "queued" | "starting" | "active" | "draining"))
+        .unwrap_or("idle");
+    let can_start_turn = start_turn_available && !launch_blocked && !closed;
+    let can_interrupt = actions.is_some_and(|a| a.interrupt.state == "available") && !closed;
+    let can_terminate = actions.is_some_and(|a| a.terminate.state == "available") && !closed;
+    let can_resume =
+        (actions.is_some_and(|a| a.resume.state == "available") || can_reattach) && !closed;
+    let can_tail_output = state.transcript.live_observation;
+    let attach_images = attach_images_capability(provider, resolved_input_mode, send_available);
 
     json!({
-        "live_control_available": live_control_available,
-        "host_reattach_available": can_reattach && !lifecycle_closed,
-        "reply_to_live_session_available": reply_available,
-        "can_follow_up": can_follow_up,
+        "live_control_available": !console_send && send_available,
+        "host_reattach_available": can_reattach,
+        "reply_to_live_session_available": send_available,
+        "can_follow_up": send_available,
         "can_steer_active_turn": can_steer,
         "display_label": display_label,
         "display_detail": display_detail,
         "display_tone": display_tone,
-        "input_mode": input_mode,
-        "default_input_intent": if is_executing { "steer" } else { "follow_up" },
-        "composer_enabled": composer_enabled,
+        "input_mode": resolved_input_mode,
+        "default_input_intent": if send_available { "auto" } else { "none" },
+        "composer_enabled": send_available,
         "composer_placeholder": composer_placeholder,
-        "target_machine_name": if matches!(mode, "helm" | "console") || composer_enabled { host_label } else { None },
-        "composer_disabled_reason": if composer_enabled { Value::Null } else { json!(display_detail) },
-        "send_disabled_reason": send_disabled_reason,
-        "machine_online": machine_online,
-        "attachments_supported": mode == "console" && matches!(provider, "claude" | "codex"),
+        "target_machine_name": target_machine_name,
+        "target_machine_online": target_machine_online,
+        "continuation_escalates_approval": escalates,
+        "composer_disabled_reason": composer_disabled_reason,
+        "send_disabled_reason": disabled_reason,
+        "control_label": control_label,
+        "observe_only": access_key == Some("observe_only"),
+        "search_only": access_key == Some("search_only"),
+        "staleness_reason": staleness_reason,
+        "can_send_input": send_available,
+        "can_interrupt": can_interrupt,
+        "can_terminate": can_terminate,
+        "can_tail_output": can_tail_output,
+        "can_resume": can_resume,
+        "turn_state": turn_state,
+        "can_start_turn": can_start_turn,
+        "start_turn_blocked_by": start_turn_blocked_by,
+        "can_interrupt_active_turn": can_interrupt,
+        "attach_images": attach_images,
     })
 }
 
@@ -1164,7 +1427,7 @@ pub(super) fn build_session_response_json(
         .legacy_facts
         .get("pending_interaction")
         .filter(|v| v.is_object());
-    let capabilities = build_session_capabilities_json(catalog, state);
+    let capabilities = build_session_capabilities_json(&resolved.legacy_facts, state);
     let runtime_display = build_runtime_display_json(state, pause_request, observed_now);
     let display_state = runtime_display.get("state").cloned().unwrap_or(Value::Null);
     let status_val = if state.disposition.state == "closed" {
@@ -1379,6 +1642,15 @@ pub(super) fn build_session_response_json(
     out.insert("selected_effort".to_string(), json!(selected_effort));
     out.insert("usage_latest".to_string(), json!(hud.usage_latest));
     out.insert("permission_mode".to_string(), json!(permission_mode));
+    out.insert(
+        "execution_lifetime".to_string(),
+        json!(
+            resolved
+                .legacy_facts
+                .get("readiness")
+                .and_then(|r| str_field(r, "execution_lifetime"))
+        ),
+    );
     out.insert("provider_title".to_string(), json!(hud.provider_title));
     out.insert("worktree".to_string(), json!(hud.worktree));
     out.insert("session_crons".to_string(), json!(hud.session_crons));
@@ -1390,10 +1662,24 @@ pub(super) fn build_session_response_json(
 }
 
 pub(super) fn build_machine_session_response(session_resp: &Value) -> Value {
+    let title = ["timeline_title", "anchor_title", "summary_title"]
+        .into_iter()
+        .find_map(|key| {
+            session_resp
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(String::from)
+        });
+    let searchable = session_resp
+        .pointer("/session_state/transcript/searchable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     json!({
         "id": session_resp.get("id").cloned().unwrap_or(Value::Null),
         "provider": session_resp.get("provider").cloned().unwrap_or(Value::Null),
         "provider_session_id": session_resp.get("provider_session_id").cloned().unwrap_or(Value::Null),
+        "origin_kind": session_resp.get("origin_kind").cloned().unwrap_or(Value::Null),
         "project": session_resp.get("project").cloned().unwrap_or(Value::Null),
         "device_id": session_resp.get("device_id").cloned().unwrap_or(Value::Null),
         "environment": session_resp.get("environment").cloned().unwrap_or(Value::Null),
@@ -1403,25 +1689,27 @@ pub(super) fn build_machine_session_response(session_resp: &Value) -> Value {
         "started_at": session_resp.get("started_at").cloned().unwrap_or(Value::Null),
         "ended_at": session_resp.get("ended_at").cloned().unwrap_or(Value::Null),
         "last_activity_at": session_resp.get("last_activity_at").cloned().unwrap_or(Value::Null),
-        "timeline_anchor_at": session_resp.get("timeline_anchor_at").cloned().unwrap_or(Value::Null),
         "user_messages": session_resp.get("user_messages").cloned().unwrap_or(json!(0)),
         "assistant_messages": session_resp.get("assistant_messages").cloned().unwrap_or(json!(0)),
         "tool_calls": session_resp.get("tool_calls").cloned().unwrap_or(json!(0)),
-        "summary": session_resp.get("summary").cloned().unwrap_or(Value::Null),
-        "summary_title": session_resp.get("summary_title").cloned().unwrap_or(Value::Null),
+        "title": title.map(Value::String).unwrap_or(Value::Null),
         "anchor_title": session_resp.get("anchor_title").cloned().unwrap_or(Value::Null),
-        "timeline_title": session_resp.get("timeline_title").cloned().unwrap_or(Value::Null),
+        "title_state": session_resp.get("title_state").cloned().unwrap_or(Value::Null),
+        "title_source": session_resp.get("title_source").cloned().unwrap_or(Value::Null),
+        "hidden_from_default_timeline": session_resp.get("hidden_from_default_timeline").cloned().unwrap_or(json!(false)),
+        "launch_actor": session_resp.get("launch_actor").cloned().unwrap_or(Value::Null),
+        "launch_surface": session_resp.get("launch_surface").cloned().unwrap_or(Value::Null),
+        "summary": session_resp.get("summary").cloned().unwrap_or(Value::Null),
         "first_user_message": session_resp.get("first_user_message").cloned().unwrap_or(Value::Null),
+        "is_sidechain": session_resp.get("is_sidechain").cloned().unwrap_or(json!(false)),
+        "searchable": searchable,
         "thread_root_session_id": session_resp.get("thread_root_session_id").cloned().unwrap_or(Value::Null),
         "thread_head_session_id": session_resp.get("thread_head_session_id").cloned().unwrap_or(Value::Null),
-        "thread_continuation_count": session_resp.get("thread_continuation_count").cloned().unwrap_or(json!(1)),
         "continued_from_session_id": session_resp.get("continued_from_session_id").cloned().unwrap_or(Value::Null),
-        "continuation_kind": session_resp.get("continuation_kind").cloned().unwrap_or(Value::Null),
-        "origin_label": session_resp.get("origin_label").cloned().unwrap_or(Value::Null),
-        "is_sidechain": session_resp.get("is_sidechain").cloned().unwrap_or(json!(false)),
-        "status": session_resp.get("status").cloned().unwrap_or(Value::Null),
-        "presence_state": session_resp.get("presence_state").cloned().unwrap_or(Value::Null),
-        "session_state": session_resp.get("session_state").cloned().unwrap_or(Value::Null),
+        "match_event_id": session_resp.get("match_event_id").cloned().unwrap_or(Value::Null),
+        "match_snippet": session_resp.get("match_snippet").cloned().unwrap_or(Value::Null),
+        "match_role": session_resp.get("match_role").cloned().unwrap_or(Value::Null),
+        "match_score": session_resp.get("match_score").cloned().unwrap_or(Value::Null),
     })
 }
 
