@@ -75,20 +75,17 @@ enum SessionComposerControlState {
         case stopError
         case failed(count: Int)
         case queued(total: Int, elsewhere: Int)
-        case sent
     }
 
     static func statusNotice(
         stopError: String?,
         failedCount: Int,
         queuedCount: Int,
-        queuedElsewhereCount: Int,
-        sent: Bool
+        queuedElsewhereCount: Int
     ) -> StatusNotice? {
         if stopError != nil { return .stopError }
         if failedCount > 0 { return .failed(count: failedCount) }
         if queuedCount > 0 { return .queued(total: queuedCount, elsewhere: queuedElsewhereCount) }
-        if sent { return .sent }
         return nil
     }
 
@@ -238,7 +235,6 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     let failedInputCount: Int
     let queuedInputCount: Int
     let queuedElsewhereCount: Int
-    let lastSendOutcome: SessionInputOutcome?
     let isSending: Bool
     let isStopping: Bool
     let stopErrorMessage: String?
@@ -282,7 +278,6 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         failedInputCount: Int = 0,
         queuedInputCount: Int = 0,
         queuedElsewhereCount: Int = 0,
-        lastSendOutcome: SessionInputOutcome? = nil,
         isSending: Bool = false,
         isStopping: Bool = false,
         stopErrorMessage: String? = nil,
@@ -325,7 +320,6 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         self.failedInputCount = failedInputCount
         self.queuedInputCount = queuedInputCount
         self.queuedElsewhereCount = queuedElsewhereCount
-        self.lastSendOutcome = lastSendOutcome
         self.isStopping = isStopping
         self.stopErrorMessage = stopErrorMessage
         self.isSending = isSending
@@ -364,8 +358,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             stopError: stopErrorMessage,
             failedCount: failedInputCount,
             queuedCount: queuedInputCount,
-            queuedElsewhereCount: queuedElsewhereCount,
-            sent: lastSendOutcome == .sent
+            queuedElsewhereCount: queuedElsewhereCount
         )
         VStack(alignment: .leading, spacing: 6) {
             // One status line, most urgent first. While a pause hides the input
@@ -552,10 +545,6 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("session-chat-queued-indicator")
-        case .sent:
-            Text("Delivered.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         case nil:
             EmptyView()
         }

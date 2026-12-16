@@ -501,7 +501,6 @@ extension SessionViewModel {
                     "Longhouse returned a different operation identity."
                 )
             }
-            incrementSendCounter()
             if let command = response.command,
                let index = submittedInputs.firstIndex(where: { $0.clientRequestId == pending.clientRequestId }) {
                 submittedInputs[index].commandReply = command

@@ -22,21 +22,18 @@ struct SessionComposerStopSlotTests {
     }
 
     @Test
-    func noticePrefersStopErrorThenFailedThenQueuedThenSent() {
+    func noticePrefersStopErrorThenFailedThenQueued() {
         #expect(SessionComposerControlState.statusNotice(
-            stopError: "Could not stop", failedCount: 2, queuedCount: 1, queuedElsewhereCount: 0, sent: true
+            stopError: "Could not stop", failedCount: 2, queuedCount: 1, queuedElsewhereCount: 0
         ) == .stopError)
         #expect(SessionComposerControlState.statusNotice(
-            stopError: nil, failedCount: 2, queuedCount: 1, queuedElsewhereCount: 0, sent: true
+            stopError: nil, failedCount: 2, queuedCount: 1, queuedElsewhereCount: 0
         ) == .failed(count: 2))
         #expect(SessionComposerControlState.statusNotice(
-            stopError: nil, failedCount: 0, queuedCount: 1, queuedElsewhereCount: 1, sent: true
+            stopError: nil, failedCount: 0, queuedCount: 1, queuedElsewhereCount: 1
         ) == .queued(total: 1, elsewhere: 1))
         #expect(SessionComposerControlState.statusNotice(
-            stopError: nil, failedCount: 0, queuedCount: 0, queuedElsewhereCount: 0, sent: true
-        ) == .sent)
-        #expect(SessionComposerControlState.statusNotice(
-            stopError: nil, failedCount: 0, queuedCount: 0, queuedElsewhereCount: 0, sent: false
+            stopError: nil, failedCount: 0, queuedCount: 0, queuedElsewhereCount: 0
         ) == nil)
     }
 

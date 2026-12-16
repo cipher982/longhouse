@@ -210,7 +210,7 @@ final class HTTPOutboxUITests: XCTestCase {
         }
         XCTAssertTrue(
             waitForWebViewText(reopenedWebView, containing: "Delivered", timeout: Self.timeout),
-            "completed Console receipt should show Delivered briefly even without a transcript echo"
+            "a completed Console receipt shows the Delivered mark even without a transcript echo"
         )
         XCTAssertFalse(reopenedWebView.buttons["Retry"].exists)
         let completedFrame = XCTAttachment(screenshot: app.screenshot())

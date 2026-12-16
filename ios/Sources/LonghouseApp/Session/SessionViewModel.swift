@@ -138,9 +138,6 @@ final class SessionViewModel: ObservableObject {
     /// Follow up instead decision. Its transcript row is hidden while this prompt
     /// is visible, so one operation has one visible owner.
     @Published var turnEndedDraft: TurnEndedInput?
-    /// Monotonic counter; each send increments it. Used so a delayed "Delivered."
-    /// auto-dismiss task only clears the label it owns.
-    private(set) var sendCounter: UInt64 = 0
     /// Sends with a POST in flight or an automatic resend scheduled. A receipt
     /// fetch that finds no record of one of these proves nothing yet.
     private var sendsInFlight: Set<String> = []
@@ -1079,10 +1076,6 @@ final class SessionViewModel: ObservableObject {
 
     func setPauseResponseErrorRequestId(_ requestId: String?) {
         pauseResponseErrorRequestId = requestId
-    }
-
-    func incrementSendCounter() {
-        sendCounter &+= 1
     }
 
     func isSendInFlight(_ clientRequestId: String) -> Bool {

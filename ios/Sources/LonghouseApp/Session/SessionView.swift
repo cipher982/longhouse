@@ -1068,7 +1068,6 @@ struct SessionView: View {
             failedInputCount: viewModel.failedInputCount,
             queuedInputCount: viewModel.queuedInputCount,
             queuedElsewhereCount: viewModel.queuedElsewhereCount,
-            lastSendOutcome: viewModel.lastSendOutcome,
             isSending: viewModel.isSending || viewModel.isContinuing,
             isStopping: viewModel.isStoppingConsoleWork,
             stopErrorMessage: viewModel.stopErrorMessage,
@@ -1453,18 +1452,6 @@ struct SessionView: View {
             composerText = trimmed
             attachmentStore.restore(pendingAttachments)
             composerFocused = true
-        } else if result.isSuccessfulHandoff {
-            let token = viewModel.sendCounter
-            Task { [weak viewModel] in
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                await MainActor.run {
-                    guard let vm = viewModel else { return }
-                    if vm.sendCounter == token, vm.lastSendOutcome == .sent {
-                        vm.lastSendOutcome = nil
-                    }
-                }
-            }
-            editingClientRequestId = nil
         } else {
             editingClientRequestId = nil
         }
