@@ -18,13 +18,14 @@ import {
   PrivateFrames,
   Brand,
   CabinArt,
-  Field,
-  fire,
+  blue,
   glide,
-  gold,
   ink,
   ivory,
-  Label,
+  ochre,
+  sage,
+  phoneHeight,
+  Text,
   mono,
   paper,
   Phone,
@@ -33,7 +34,6 @@ import {
   Terminal,
   unit,
   Web,
-  Words,
   type Source,
 } from "./Art";
 import { edits, fps, isBanner, type Edit } from "./edits";
@@ -58,79 +58,163 @@ function Fonts() {
   return null;
 }
 
-const h = (source: Source, w: number) => w * (source.native ? 2622 / 1206 : 660 / 402);
 const handoff = (t: number) => HANDOFF.replayStartSec + unit(t) * (HANDOFF.replayEndSec - HANDOFF.replayStartSec);
 const first = (t: number) =>
   HERO_SESSIONS[0].window.startSec + unit(t) * (HANDOFF.holdSec - HERO_SESSIONS[0].window.startSec);
 
 function Banner({ t, id, source }: Scene) {
   const phase = (t * 2 * Math.PI) / 5;
-  const light = id === "Cabin";
-  const n = t < 1.55 || t >= 4.65 ? 3 : t < 3 ? 4 : 5;
-  const scroll = glide(t - 1, 1.5) - glide(t - 3.4, 1.5);
-  if (light)
+  if (id === "Cabin") {
+    const drift = 49 * (1 - Math.cos(phase));
     return (
       <AbsoluteFill style={{ background: paper }}>
-        <CabinArt x={590 - 12 * Math.sin(phase)} y={81} w={960 + 15 * Math.sin(phase)} t={t} />
-        <Brand x={58} y={47} size={40} dark url />
-        <Words x={52} y={143} size={76} dark lines={["Find that one", "*coding session."]} />
-        <div style={{ ...at(61, 365), fontSize: 30, color: ink }}>Search across agents and machines.</div>
+        <CabinArt x={555 - drift * 0.52} y={43 - drift * 0.18} w={1052 + drift} />
+        <Brand x={62} y={159} size={79} />
+        <Text x={69} y={286} w={535} size={33} weight={430}>
+          Search your coding sessions
+        </Text>
       </AbsoluteFill>
     );
-  const w = 492 + 12 * scroll;
+  }
+  const n = t < 1.95 || t >= 4.65 ? 3 : t < 3 ? 4 : 5;
+  const w = n === 3 ? 438 : 488;
   return (
-    <AbsoluteFill>
-      <Field t={t} />
-      <Brand x={64} y={48} size={40} url />
-      <Words
-        x={60}
-        y={144}
-        size={76}
-        lines={source.real ? ["Your session", "*on your phone."] : ["Steer Claude Code", "*from your phone."]}
-      />
-      <Label x={66} y={395} text="Longhouse  /  iOS" size={23} />
+    <AbsoluteFill style={{ background: sage }}>
+      <Brand x={72} y={63} size={45} />
+      <Text x={68} y={176} w={742} size={68} font={serif}>
+        {source.real ? "A saved session on iOS" : "Continue a Claude Code session on iOS"}
+      </Text>
       <Phone
-        x={875 + 9 * Math.sin(phase)}
-        y={494 - h(source, w) * 0.804 + 5 * Math.cos(phase)}
+        x={893 + 8 * Math.sin(phase)}
+        y={source.native && n !== 3 ? 487 - phoneHeight(source, w) * 0.804 : 451 - phoneHeight(source, w)}
+        tap={t - 1.76}
         w={w}
         n={n}
         light
         source={source}
-        angle={-4 + 1.5 * Math.sin(phase)}
+        angle={-3}
       />
     </AbsoluteFill>
   );
 }
 
-function End({ t, w, height, source }: Scene) {
-  const small = w === 1080;
-  const tall = height > w;
-  const y = tall ? 525 : small ? 210 : 172;
-  const size = small ? 124 : 200;
+type Scene = { source: Source; id: Edit; t: number };
+
+function Colophon({ t, square = false }: { t: number; square?: boolean }) {
   return (
-    <AbsoluteFill style={{ background: paper, color: ink, textAlign: "center" }}>
-      <div style={{ ...at(0, y - 100, w), fontSize: small ? 32 : 44, letterSpacing: "-.03em", fontWeight: 510 }}>
-        {source.real ? "Follow a coding session across screens." : "Try the free alpha or self-host."}
-      </div>
-      <div
-        style={{
-          ...at(0, y, w),
-          fontFamily: serif,
-          fontSize: size,
-          letterSpacing: "-.05em",
-          lineHeight: 1.1,
-          fontWeight: 600,
-          transform: `scale(${0.94 + 0.06 * rise(t)})`,
-        }}
-      >
-        longhouse<span style={{ color: "#ab4011" }}>.ai</span>
-      </div>
-      <CabinArt x={small ? -165 : 90} y={tall ? 765 : small ? 444 : 438} w={small ? 1410 : 1740} t={t} />
+    <AbsoluteFill style={{ background: paper }}>
+      <Brand x={square ? 193 : 564} y={square ? 232 : 147} size={square ? 119 : 135} />
+      <CabinArt x={square ? -147 : 106} y={square ? 447 : 340} w={(square ? 1390 : 1730) + 26 * glide(t, 4)} />
     </AbsoluteFill>
   );
 }
 
-type Scene = { source: Source; id: Edit; t: number; w: number; height: number };
+function Opener({ t, source }: Scene) {
+  const w = 444;
+  return (
+    <AbsoluteFill style={{ background: ochre }}>
+      <Brand x={101} y={69} size={49} url={false} />
+      <Text x={94} y={184} w={1020} size={98} weight={550} font={serif}>
+        {source.real ? "Reading a session on your iPhone" : "How to use Claude Code from your iPhone"}
+      </Text>
+      {source.real ? (
+        <Web x={104} y={523} w={1110} name="request" />
+      ) : (
+        <Terminal x={102} y={479 - 12 * glide(t, 4)} w={1042} time={first(t / 4)} />
+      )}
+      <Phone source={source} x={1338} y={57 + 55 * (1 - rise(t, 1.2))} w={w} n={3} />
+    </AbsoluteFill>
+  );
+}
+
+function Walk(scene: Scene) {
+  const { t, source } = scene;
+  if (t < 4) return <Opener {...scene} />;
+  if (t >= 42) return <Colophon t={t - 42} />;
+  if (t >= 34) return <Find {...scene} t={t - 34} />;
+  if (t < 9) {
+    return (
+      <AbsoluteFill style={{ background: paper }}>
+        <Text x={103} y={82} w={1630} size={67}>
+          {source.real ? "The original message on the web" : "Start the session on your Mac with Longhouse."}
+        </Text>
+        {!source.real && (
+          <Text x={108} y={199} size={48} w={855} font={mono}>
+            $ longhouse claude
+          </Text>
+        )}
+        {source.real ? (
+          <Web name="request" x={190} y={202} w={1540} />
+        ) : (
+          <Terminal x={260} y={309} w={1400} time={first((t - 4.3) / 3.4)} />
+        )}
+      </AbsoluteFill>
+    );
+  }
+  const phone = t >= 14 && (t < 24 || t >= 30);
+  if (phone) {
+    const result = t >= 30;
+    const zoom = result ? 1 : glide(t - 15.7, 2.1);
+    const w = 418 + 328 * zoom;
+    const line = source.real
+      ? result
+        ? "The reply in the iOS app"
+        : "Open the conversation on your phone."
+      : result
+        ? "The new test passes on the Mac."
+        : t < 18
+          ? "Claude fixed the bug in the inventory count."
+          : "Ask Claude to check an empty shelf.";
+    return (
+      <AbsoluteFill style={{ background: sage }}>
+        <Brand x={104} y={77} size={48} />
+        <Text x={96} y={340} w={825} size={94} font={serif}>
+          {line}
+        </Text>
+        <Phone
+          source={source}
+          x={1396 - w / 2}
+          y={530 - phoneHeight(source, w) * (0.5 + 0.164 * zoom)}
+          w={w}
+          n={result ? 5 : t < 20 ? 3 : 4}
+          tap={t - 19.82}
+        />
+      </AbsoluteFill>
+    );
+  }
+  const timeline = t < 14;
+  const terminal = t >= 27.5 && !source.real;
+  const z = glide(t - (timeline ? 9.6 : 24), 2.8);
+  const caption = source.real
+    ? timeline
+      ? "The reply appears in the same thread."
+      : "Here’s the exchange on the web."
+    : timeline
+      ? "The session appears in your Longhouse timeline."
+      : terminal
+        ? "Claude reruns the tests on the Mac."
+        : "The message from iOS arrives in the original session.";
+  return (
+    <AbsoluteFill style={{ background: paper }}>
+      <Text x={94} y={64} w={1770} size={62}>
+        {caption}
+      </Text>
+      {terminal ? (
+        <Terminal x={210} y={216} w={1500} time={handoff((t - 27.5) / 1.45)} />
+      ) : (
+        <Web
+          name={source.real ? "detail" : timeline ? "timeline" : "detail"}
+          x={96 - 40 * z}
+          y={190}
+          w={1728 + 80 * z}
+          pointer={timeline && !source.real ? [0.47 - 0.28 * z, 0.29 - 0.115 * z] : undefined}
+          click={t - 13.58}
+        />
+      )}
+    </AbsoluteFill>
+  );
+}
+
 function Find({ t, source }: Scene) {
   const zoom = glide(t - 4.6, 1.2);
   const width = 1660 + 48 * zoom;
@@ -138,22 +222,11 @@ function Find({ t, source }: Scene) {
   const move = glide(t - 2.6, 1.38);
   const x = 0.065 + move * 0.88;
   return (
-    <AbsoluteFill>
-      <Field t={t} />
-      <Brand x={119} y={60} size={42} url />
-      <Words
-        x={115}
-        y={145}
-        size={82}
-        t={t + 0.35}
-        lines={[
-          source.real
-            ? "Read the saved exchange."
-            : t < 4.5
-              ? "Search for a word you remember."
-              : "Preview the matching message.",
-        ]}
-      />
+    <AbsoluteFill style={{ background: blue }}>
+      <Brand x={119} y={55} size={43} />
+      <Text x={115} y={150} w={1740} size={71}>
+        {source.real ? "Reading a saved conversation" : "Search across Claude Code and Codex sessions"}
+      </Text>
       <Web
         name={webName}
         w={width}
@@ -171,7 +244,7 @@ function Find({ t, source }: Scene) {
             transformOrigin: "top left",
             overflow: "hidden",
             borderRadius: 29,
-            boxShadow: "0 18px 60px #000c,0 0 0 2px #f7bc67",
+            boxShadow: "0 18px 60px #000c,0 0 0 2px #18150d",
             transform: `scale(${(2 + zoom) / 3})`,
           }}
         >
@@ -189,309 +262,115 @@ function Find({ t, source }: Scene) {
   );
 }
 
-function Opener({ t, source }: Scene) {
-  const slide = rise(t + 0.35, 1);
-  return (
-    <AbsoluteFill style={{ background: paper }}>
-      <CabinArt x={70 - 40 * glide(t, 4)} y={411} w={1750 + 75 * glide(t, 4)} t={t} />
-      <Brand x={110} y={65} size={46} dark />
-      <Words
-        x={103}
-        y={170}
-        size={122}
-        dark
-        t={t + 0.5}
-        lines={source.real ? ["A coding session", "*on two screens."] : ["You left your desk.", "*Claude is still coding."]}
-      />
-      <Phone x={1318 + 230 * (1 - slide)} y={78 - 12 * t} w={450} n={3} source={source} angle={8 - 3 * slide} />
-    </AbsoluteFill>
-  );
-}
-
-function Walk(scene: Scene) {
-  const { t, source } = scene;
-  if (t < 4) return <Opener {...scene} />;
-  if (t >= 42) return <End {...scene} t={t - 42} />;
-  if (t >= 34) return <Find {...scene} t={t - 34} />;
-  if (t < 9) {
-    const z = glide(t - 4.5, 3);
+function Desk({ t, source }: Scene) {
+  if (t >= 17) return <Colophon t={t - 17} square />;
+  if (t < 6)
     return (
-      <AbsoluteFill>
-        <Field t={t} />
-        <Brand x={115} y={68} size={42} />
-        <Label x={116} y={255} text={source.real ? "01  /  Web" : "01  /  Terminal"} />
-        <Words
-          x={111}
-          y={317}
-          size={77}
-          t={t - 3.87}
-          lines={source.real ? ["Open a saved", "*conversation."] : ["Start Claude", "Code with", "*Longhouse."]}
-        />
-        {!source.real && (
-          <div style={{ ...at(118, 650), fontFamily: mono, fontSize: 41, color: ivory }}>
-            <span style={{ color: fire }}>$ </span>
-            {"longhouse claude".slice(0, Math.floor((t - 4) * 16))}
-          </div>
-        )}
+      <AbsoluteFill style={{ background: blue }}>
+        <Brand x={66} y={62} size={51} />
+        <Text x={837} y={78} w={240} size={29} font={mono}>
+          {source.real ? "Web" : "Mac"}
+        </Text>
+        <Text x={57} y={193} w={737} size={96} font={serif}>
+          {source.real ? "Session history on the web" : "Did we test the empty shelf?"}
+        </Text>
         {source.real ? (
-          <Web name="request" w={1120} x={714} y={212} />
+          <Web name="request" x={54} y={458} w={972} />
         ) : (
-          <Terminal x={725 - 32 * z} y={255 - 42 * z} w={1120 + 52 * z} time={first((t - 4.5) / 3.3)} />
+          <Terminal x={46} y={468 - 18 * glide(t, 6)} w={988} time={first(t / 4.6)} />
         )}
       </AbsoluteFill>
     );
-  }
-  if (t < 14) {
-    const z = glide(t - 9.6, 2.7);
-    return (
-      <AbsoluteFill>
-        <Field t={t} />
-        <Label x={105} y={65} text="02  /  Web" />
-        <Words
-          x={100}
-          y={125}
-          size={80}
-          t={t - 9}
-          lines={[source.real ? "See the reply in context." : "Check your agents in one timeline."]}
-        />
-        <Web
-          name={source.real ? "detail" : "timeline"}
-          x={100 - 46 * z}
-          y={282 - 14 * z}
-          w={1710 + 92 * z}
-          pointer={source.real ? undefined : [0.47 - 0.28 * z, 0.29 - 0.115 * z]}
-          click={t - 13.58}
-        />
-      </AbsoluteFill>
-    );
-  }
-  if (t < 24 || t >= 30) {
-    const result = t >= 30;
-    const local = result ? t - 30 : t - 14;
-    const zoom = result ? 1 : glide(local - 2.7, 1.65);
-    const w = 426 + 350 * zoom + 10 * Math.sin(local * 1.1);
-    const n = result ? 5 : t < 20 ? 3 : 4;
-    const line = source.real
-      ? result
-        ? ["Pick up the", "*same thread."]
-        : t < 18
-          ? ["Open it", "*on iOS."]
-          : ["Read the", "*reply."]
-      : result
-        ? ["All four", "*tests pass."]
-        : t < 18
-          ? ["Three tests", "*passed."]
-          : ["What if the", "*shelf is empty?"];
-    const help = source.real
-      ? "Longhouse on iOS"
-      : result
-        ? "The result comes back to your phone."
-        : t < 18
-          ? "Check the fix on your phone."
-          : "Send Claude a follow-up from iOS.";
-    return (
-      <AbsoluteFill>
-        <Field t={t} light />
-        <Brand x={111} y={75} size={46} dark />
-        <Label x={115} y={304} text={result ? "05  /  Result" : "03  /  iOS"} dark />
-        <Words x={105} y={367} size={107} t={t >= 18 && !result ? t - 18 : local} lines={line} dark />
-        <div style={{ ...at(115, 670, 780), color: ink, fontSize: 45, letterSpacing: "-.035em" }}>{help}</div>
-        <Phone
-          x={1380 - w / 2}
-          y={533 - h(source, w) * (0.5 + 0.164 * zoom)}
-          w={w}
-          n={n}
-          angle={5 * (1 - zoom)}
-          source={source}
-          tap={t - 19.82}
-        />
-      </AbsoluteFill>
-    );
-  }
-  const local = t - 24;
-  const end = local >= 3.5 && !source.real;
+  const w = 706 - 54 * glide(t - 9, 4);
   return (
-    <AbsoluteFill>
-      <Field t={t} />
-      <Label x={105} y={58} text={end ? "04  /  Terminal" : "04  /  Web"} />
-      <Words
-        x={99}
-        y={118}
-        size={79}
-        t={local}
-        lines={[
-          source.real
-            ? "The same words on the web."
-            : end
-              ? "Claude runs the tests on your Mac."
-              : "The follow-up lands in the same session.",
-        ]}
+    <AbsoluteFill style={{ background: blue }}>
+      <Phone
+        source={source}
+        light
+        x={(1080 - w) / 2}
+        y={1003 - phoneHeight(source, w)}
+        w={w}
+        tap={t - 9.8}
+        n={t < 10 ? 3 : t < 13 ? 4 : 5}
       />
-      {end ? (
-        <Terminal x={225} y={247} w={1470} time={handoff((local - 3.5) / 2.2)} />
-      ) : (
-        <Web name="detail" x={111 - 65 * glide(local, 3)} y={275} w={1690 + 145 * glide(local, 3)} />
-      )}
-    </AbsoluteFill>
-  );
-}
-
-function Desk(scene: Scene) {
-  const { t, source } = scene;
-  if (t >= 17) return <End {...scene} t={t - 17} />;
-  const firstBeat = t < 4,
-    terminal = t >= 4 && t < 8,
-    follow = t >= 8 && t < 13;
-  const local = t - (firstBeat ? 0 : terminal ? 4 : follow ? 8 : 13);
-  const words = source.real
-    ? firstBeat
-      ? ["One session.", "*Two screens."]
-      : terminal
-        ? ["Read it", "*on the web."]
-        : follow
-          ? ["Open it", "*on iOS."]
-          : ["There’s", "*the reply."]
-    : firstBeat
-      ? ["Away from", "*your desk?"]
-      : terminal
-        ? ["Claude fixed", "*the bug."]
-        : follow
-          ? ["Ask for", "*one more test."]
-          : ["Four tests.", "*All passing."];
-  const w = firstBeat ? 358 : 815 + 23 * glide(local, 4);
-  const n = t < 10 ? 3 : follow ? 4 : 5;
-  return (
-    <AbsoluteFill>
-      <Field t={t} light={firstBeat} />
-      {firstBeat && <CabinArt x={-250} y={535} w={1350} t={t} />}
-      <Brand x={65} y={53} size={40} dark={firstBeat} url />
-      <Words x={56} y={153} size={firstBeat ? 124 : 102} t={local + (firstBeat ? 0.5 : 0)} dark={firstBeat} lines={words} />
-      {terminal ? (
-        source.real ? (
-          <Web x={48} y={424} w={984} name="request" />
-        ) : (
-          <Terminal x={40} y={452} w={1000} time={first(local / 3)} />
-        )
-      ) : (
-        <div
-          style={{
-            ...at(0, firstBeat ? 345 : 424, 1080, 720),
-            overflow: "hidden",
-            maskImage: firstBeat ? undefined : "linear-gradient(transparent,black 12%)",
-          }}
-        >
-          <Phone
-            source={source}
-            x={firstBeat ? 641 - 13 * local : (1080 - w) / 2}
-            y={firstBeat ? 100 - 9 * local : 422 - h(source, w) * 0.81}
-            w={w}
-            n={n}
-            light
-            angle={firstBeat ? 8 - 0.9 * local : 0}
-            tap={t - 9.8}
-          />
-        </div>
-      )}
-    </AbsoluteFill>
-  );
-}
-
-function Pocket(scene: Scene) {
-  const { t, source } = scene;
-  if (t >= 13) return <End {...scene} t={t - 13} />;
-  const local = t < 4 ? t : t < 9 ? t - 4 : t - 9;
-  const n = t < 5.5 ? 3 : t < 9 ? 4 : 5;
-  const words = source.real
-    ? t < 4
-      ? ["Your session", "*on iOS."]
-      : t < 9
-        ? ["Read your", "*message."]
-        : ["See the", "*reply."]
-    : t < 4
-      ? ["Flaky test", "*fixed?"]
-      : t < 9
-        ? ["Try it", "*100 times."]
-        : ["100 runs.", "*No failures."];
-  const z = glide(t - 2.8, 1.7);
-  const w = 550 + 344 * z + 14 * Math.sin(t);
-  return (
-    <AbsoluteFill>
-      <Field t={t} center={0.54} />
-      <Brand x={85} y={142} size={49} url />
-      <Words x={80} y={255} size={143} t={local + 0.24} lines={words} />
-      <div style={{ ...at(0, 632, 1080, 1288), overflow: "hidden", maskImage: "linear-gradient(transparent,black 8%)" }}>
-        <Phone
-          source={source}
-          x={(1080 - w) / 2}
-          y={619 - h(source, w) * (0.5 + z * 0.125)}
-          w={w}
-          n={n}
-          checkout
-          light
-          angle={(1 - z) * (-6 + 1.4 * t)}
-          tap={t - 5.3}
-        />
+      <div style={{ ...at(0, 0, 1080, 158), background: blue }}>
+        <Brand x={58} y={43} size={48} />
+        <Text x={837} y={60} w={320} size={29} font={mono}>
+          iPhone
+        </Text>
       </div>
     </AbsoluteFill>
   );
 }
 
-function Relay(scene: Scene) {
-  const { t, source } = scene;
-  if (t >= 8) return <End {...scene} t={t - 8} />;
-  const start = t < 2,
-    middle = t >= 2 && t < 6;
-  const local = t - (start ? 0 : middle ? 2 : 6);
-  const w = 716 + 22 * rise(local, 1.4);
+function Pocket({ t, source }: Scene) {
+  const zoom = glide(t - 2, 1.65);
+  const w = 602 + 344 * zoom - 140 * glide(t - 10, 4);
+  const n = t < 5.5 ? 3 : t < 9 ? 4 : 5;
   return (
-    <AbsoluteFill style={{ background: ink }}>
-      <Field t={t * 2} />
-      <Brand x={95} y={67} size={48} url />
-      {middle ? (
-        <Words
-          x={84}
-          y={310}
-          size={123}
-          t={local}
-          lines={source.real ? ["Back to", "*the thread."] : ["One more", "*test case."]}
-        />
-      ) : (
-        <div
-          style={{
-            ...at(82, 100),
-            fontSize: 620,
-            fontWeight: 700,
-            letterSpacing: "-.1em",
-            color: ivory,
-            transform: `scale(${1.1 - 0.1 * rise(local)})`,
-          }}
-        >
-          {source.real ? (start ? "01" : "02") : start ? "3" : "4"}
+    <AbsoluteFill style={{ background: "#e9ac8d" }}>
+      <Phone
+        source={source}
+        x={(1080 - w) / 2}
+        y={1710 - phoneHeight(source, w)}
+        w={w}
+        n={n}
+        checkout
+        light
+        tap={t - 5.31}
+      />
+      <div style={{ ...at(0, 0, 1080, 330 + 150 * zoom), background: "#e9ac8d" }}>
+        <Brand x={72} y={135} size={60} />
+        <div style={{ opacity: 1 - glide(t - 11.2, 0.5) + glide(t - 11.7, 0.5) }}>
+          <Text x={73} y={246} w={940} size={55}>
+            {source.real
+              ? "Session history on iOS"
+              : t < 11.7
+                ? "Rerunning a flaky test"
+                : "The Mac ran the test 100 times."}
+          </Text>
         </div>
-      )}
-      {!middle && <Label x={112} y={869} size={40} text={source.real ? (start ? "Web" : "iOS") : "Tests passed"} />}
-      {start && !source.real ? (
-        <Terminal time={HANDOFF.holdSec} x={691} y={232} w={1180} angle={-2 + local} />
-      ) : start || (middle && t >= 4) ? (
-        <Web name={start ? "request" : "detail"} x={start ? 745 : 842} y={266} w={start ? 1100 : 1050} />
+      </div>
+    </AbsoluteFill>
+  );
+}
+
+function Relay({ t, source }: Scene) {
+  const w = 635;
+  return (
+    <AbsoluteFill style={{ background: paper }}>
+      <Brand x={64} y={65} size={51} />
+      <Text x={73} y={254} size={32} w={900} font={mono}>
+        {source.real ? "Web" : "Claude Code on Mac"}
+      </Text>
+      {source.real ? (
+        <Web name={t < 4 ? "request" : "detail"} x={66} y={326} w={1060} />
       ) : (
-        <Phone
-          source={source}
-          x={1065}
-          y={555 - h(source, w) * 0.642}
-          w={w}
-          n={middle ? 4 : 5}
-          angle={2 - local * 1.3}
-          light
-        />
+        <Terminal x={63} y={326} w={1060} time={t < 3.8 ? HANDOFF.holdSec : handoff((t - 3.8) / 3.2)} />
       )}
+      <div style={{ ...at(1170, 0, 750, 1080), background: sage }}>
+        <Phone
+          light
+          source={source}
+          x={57}
+          y={1010 - phoneHeight(source, w)}
+          w={w}
+          tap={t - 2.82}
+          n={t < 3 ? 3 : t < 7.3 ? 4 : 5}
+        />
+        <div style={{ ...at(0, 0, 750, 145), background: sage }}>
+          <Text x={66} y={62} size={32} w={660} font={mono}>
+            Longhouse on iPhone
+          </Text>
+        </div>
+      </div>
     </AbsoluteFill>
   );
 }
 
 function Film(source: Source) {
   const frame = useCurrentFrame();
-  const { id: raw, width: w, height } = useVideoConfig();
+  const { id: raw } = useVideoConfig();
   const id = raw as Edit;
   const card = cards.find((name) => name === raw);
   if (card)
@@ -504,34 +383,23 @@ function Film(source: Source) {
       </AbsoluteFill>
     );
   const t = frame / fps;
-  const scene = { source, id, t, w, height };
+  const scene = { source, id, t };
   const shots = { Walkthrough: Walk, Relay, Signal, Desk, Pocket, Strip: Banner, Cabin: Banner, Recall: Find };
   const Shot = shots[id];
-  const cuts = {
-    Signal: [2, 4, 6, 8, 10],
-    Walkthrough: [4, 9, 14, 24, 30, 34, 42],
-    Desk: [4, 8, 13, 17],
-    Pocket: [4, 9, 13],
-    Relay: [2, 4, 6, 8],
-    Recall: [9.5],
-    Strip: [],
-    Cabin: [],
-  };
-  const cut = cuts[id].find((a) => Math.abs(t - a) < 0.33);
-  const phase = cut === undefined ? 0 : glide(t - cut + 0.33, 0.66);
-  const end = id === "Recall" && t >= 9.5;
+  const turn = id === "Signal" && [2, 4, 6, 8, 10].find((a) => Math.abs(t - a) < 0.18);
+  const wipe = turn ? glide(t - turn + 0.18, 0.36) : 0;
   return (
     <AbsoluteFill style={{ fontFamily: "Inter", background: ink, overflow: "hidden" }}>
       <Fonts />
       {!isBanner(id) && <Audio src={staticFile(id + ".wav")} />}
       <PrivateFrames.Provider value={source.pictures}>
-        {end ? <End {...scene} t={t - 9.5} /> : <Shot {...scene} />}
+        <Shot {...scene} />
       </PrivateFrames.Provider>
-      {cut !== undefined && (
+      {turn && (
         <AbsoluteFill
           style={{
-            background: `linear-gradient(118deg, ${fire} 6%, ${gold} 70%, ${ivory})`,
-            transform: `translateX(${(phase - 0.5) * 275}%) skewX(-12deg) scaleX(1.39)`,
+            background: paper,
+            transform: "translateY(" + (wipe * 202 - 101) + "%)",
           }}
         />
       )}

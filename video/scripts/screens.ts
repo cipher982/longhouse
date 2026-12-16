@@ -31,6 +31,12 @@ export async function screens(out: string, session?: Session, native?: string) {
           beforeFollowUp: true,
           session: screen(session, name === "request"),
         });
+        if (!timeline) {
+          // The detail fixture has no machine directory. The deferred nav
+          // request must get the same empty directory on slow captures.
+          await ctx.route("**/api/timeline/machines", (route) => route.fulfill({ json: { machines: [] } }));
+          await ctx.route("**/api/timeline/machines/stream", (route) => route.fulfill({ status: 204 }));
+        }
         const page = await ctx.newPage();
         await page.addInitScript(
           ({ now, timeline }) => {
@@ -42,6 +48,8 @@ export async function screens(out: string, session?: Session, native?: string) {
         await page.goto(url + PAGE_DEFINITIONS[timeline ? "timeline" : "session-detail"].path);
         async function take(label: string) {
           await page.evaluate(() => document.fonts.ready);
+          if (await page.getByTestId("nav-status").filter({ hasText: "unavailable" }).count())
+            throw Error("Machine directory unavailable in " + label);
           const content = await page.locator("body").innerText();
           if (!session && /\/Users\/(?!you\b)|@|\b(?:stress|fixture|example)\b/i.test(content))
             throw Error("Unexpected identifying text in " + label);

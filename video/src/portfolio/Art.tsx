@@ -30,193 +30,74 @@ function usePicture(name: string) {
   return pictures ? pictures[name] : staticFile(name + ".png");
 }
 
-export function Brand({
-  x,
-  y,
-  size = 40,
-  dark = false,
-  url = false,
-}: {
-  x: number;
-  y: number;
-  size?: number;
-  dark?: boolean;
-  url?: boolean;
-}) {
+export function Brand({ x, y, size = 40, url = true }: { x: number; y: number; size?: number; url?: boolean }) {
   return (
     <div
       style={{
         ...at(x, y),
         display: "flex",
         alignItems: "center",
-        gap: size * 0.32,
-        color: dark ? ink : ivory,
+        gap: size * 0.28,
+        color: ink,
         fontFamily: serif,
-        fontWeight: 650,
+        fontWeight: 620,
         fontSize: size,
         letterSpacing: "-.045em",
+        whiteSpace: "nowrap",
       }}
     >
-      <Img src={staticFile("mark.svg")} style={{ width: size * 1.06 }} />
+      <Img src={staticFile("mark.svg")} style={{ width: size * 1.08 }} />
       {url ? "longhouse.ai" : "Longhouse"}
     </div>
   );
 }
 
-// One closed five-second cycle. Each line is a travelling contour, so the
-// shape and its velocity agree on either side of a banner loop.
-export function Field({ t, light = false, center = 0.78 }: { t: number; light?: boolean; center?: number }) {
-  const p = (t * 2 * Math.PI) / 5;
-  return (
-    <AbsoluteFill
-      style={{
-        background: light
-          ? paper
-          : `radial-gradient(ellipse 60% 76% at ${center * 100}% 59%, #a33914, #401608 46%, transparent 88%),#100c0c`,
-      }}
-    >
-      <svg width="100%" height="100%" viewBox="0 0 1600 900" preserveAspectRatio="none">
-        {Array.from({ length: 32 }, (_, i) => {
-          const v = i / 32;
-          const wave = Math.sin(p + v * 3);
-          const d = `M -80 ${840 - 215 * v + 42 * wave} C 420 ${670 + 380 * v}, 682 ${1000 - 315 * v + 55 * wave}, 960 ${530 + 250 * v} S 1340 ${80 + 420 * v + 80 * wave}, 1680 ${50 + 596 * v}`;
-          return (
-            <path
-              key={i}
-              d={d}
-              fill="none"
-              stroke={light ? "#aa481e" : i % 4 === 0 ? "#ffcf79" : "#ff6927"}
-              strokeOpacity={(light ? 0.16 : 0.38) * (0.66 + 0.33 * Math.sin(p + i * 0.34))}
-              strokeWidth={i % 4 === 0 ? 1.7 : 1.15}
-            />
-          );
-        })}
-      </svg>
-      {Array.from({ length: 30 }, (_, i) => {
-        const k = (t / 5 + 0.618 * i) % 1;
-        return (
-          <div
-            key={i}
-            style={{
-              position: "absolute",
-              left: 6 + ((i * 53) % 84) + 5 * k + "%",
-              top: 100 * (1 - k) + "%",
-              width: 2 + (i % 4),
-              height: 2 + (i % 4),
-              borderRadius: "50%",
-              background: light ? "#c45824" : gold,
-              opacity: Math.sin(k * Math.PI) ** 2 * 0.7,
-            }}
-          />
-        );
-      })}
-    </AbsoluteFill>
-  );
-}
-
-export function Words({
+// Each caption is one continuous piece of text. Let the available measure
+// determine the line breaks, including when the private replay changes it.
+export function Text({
   x,
   y,
-  lines,
+  w,
   size,
-  t = 1,
-  dark = false,
+  children,
+  font = "Inter",
+  weight = 510,
 }: {
   x: number;
   y: number;
-  lines: string[];
+  w: number;
   size: number;
-  t?: number;
-  dark?: boolean;
+  children: string;
+  font?: string;
+  weight?: number;
 }) {
   return (
     <div
       style={{
-        ...at(x, y),
+        ...at(x, y, w),
+        fontFamily: font,
         fontSize: size,
-        whiteSpace: "nowrap",
-        lineHeight: 1.06,
-        letterSpacing: "-.064em",
-        fontWeight: 650,
-        color: dark ? ink : ivory,
+        fontWeight: weight,
+        color: ink,
+        lineHeight: 1.09,
+        letterSpacing: font === serif ? "-.018em" : font === mono ? "-.025em" : "-.035em",
+        wordSpacing: font === serif ? ".075em" : undefined,
+        textWrap: "pretty",
       }}
     >
-      {lines.map((line, i) => {
-        const accent = line.startsWith("*");
-        const enter = rise(t - i * 0.085, 0.52);
-        return (
-          <div key={i} style={{ overflow: "hidden", paddingBottom: ".1em", marginBottom: "-.1em" }}>
-            <div
-              style={{
-                transform: `translateY(${110 * (1 - enter)}%)`,
-                paddingRight: ".1em",
-                fontFamily: accent ? serif : "Inter",
-                wordSpacing: accent ? ".09em" : ".04em",
-                letterSpacing: accent ? "-.034em" : "-.052em",
-                fontWeight: accent ? 550 : 670,
-                color: accent ? (dark ? "#aa3d10" : gold) : undefined,
-              }}
-            >
-              {accent ? line.slice(1) : line}
-            </div>
-          </div>
-        );
-      })}
+      {children}
     </div>
   );
 }
 
-export function Label({
-  x,
-  y,
-  text,
-  dark = false,
-  size = 25,
-}: {
-  x: number;
-  y: number;
-  text: string;
-  dark?: boolean;
-  size?: number;
-}) {
-  return (
-    <div
-      style={{
-        ...at(x, y),
-        color: dark ? "#8d3716" : gold,
-        fontFamily: mono,
-        letterSpacing: ".095em",
-        fontSize: size,
-        whiteSpace: "nowrap",
-        textTransform: "uppercase",
-      }}
-    >
-      {text}
-    </div>
-  );
+export function CabinArt({ x, y, w }: { x: number; y: number; w: number }) {
+  return <Img src={staticFile("cabin.webp")} style={{ ...at(x, y, w), mixBlendMode: "multiply" }} />;
 }
 
-export function CabinArt({ x, y, w, t }: { x: number; y: number; w: number; t: number }) {
-  return (
-    <div style={{ ...at(x, y, w, w * 0.4), mixBlendMode: "multiply" }}>
-      <Img src={staticFile("cabin.webp")} style={{ width: w }} />
-      {[1, 2, 3].map((i) => (
-        <div
-          key={i}
-          style={{
-            ...at(w * 0.13, w * 0.165),
-            width: w * 0.036,
-            height: w * 0.036,
-            borderRadius: "50%",
-            border: `2px solid #eb7a23`,
-            transform: `translate(-50%,-50%) scale(${1 + i * 0.4 + 0.16 * Math.sin((t * 2 * Math.PI) / 5)})`,
-            opacity: 0.62 - i * 0.14,
-          }}
-        />
-      ))}
-    </div>
-  );
-}
+export const ochre = "#ffbd48";
+export const sage = "#becdb8";
+export const blue = "#b7cfe2";
+export const phoneHeight = (source: Source, w: number) => w * (source.native ? 2622 / 1206 : 660 / 402);
 
 const terminal = {
   ...claudeHandoff,
@@ -239,7 +120,7 @@ export function Terminal({ time, x, y, w, angle = 0 }: { time: number; x: number
         borderRadius: 32,
         border: "2px solid #927366",
         background: "#141112",
-        boxShadow: "0 38px 90px #0008",
+        boxShadow: "0 14px 38px #271d1229",
       }}
     >
       <div
@@ -283,7 +164,7 @@ export function Phone({
   checkout?: boolean;
   tap?: number;
 }) {
-  const h = w * (source.native ? 2622 / 1206 : 660 / 402);
+  const h = phoneHeight(source, w);
   const radius = w * 0.143;
   const a = unit(tap / 0.48);
   const followUp = checkout ? "Try 100 runs in random order." : HANDOFF.prompt;
@@ -294,7 +175,7 @@ export function Phone({
         transform: `rotate(${angle}deg)`,
         borderRadius: radius,
         background: "#090807",
-        boxShadow: `0 0 0 ${w * 0.013}px #070707,0 0 0 ${w * 0.017}px #887461,0 0 0 ${w * 0.02}px #28231f,0 38px 108px #1a090875`,
+        boxShadow: `0 0 0 ${w * 0.013}px #070707,0 0 0 ${w * 0.017}px #887461,0 0 0 ${w * 0.02}px #28231f,0 22px 44px #1a09082b`,
         overflow: "hidden",
       }}
     >
@@ -374,7 +255,7 @@ export function Web({
         ...at(x, y, w, (w * 9) / 16),
         borderRadius: w * 0.019,
         overflow: "hidden",
-        boxShadow: "0 24px 95px #130400a0, 0 0 0 2px #ffce9477",
+        boxShadow: "0 14px 38px #271d1229",
       }}
     >
       <Img src={usePicture(name)} style={{ width: w }} />

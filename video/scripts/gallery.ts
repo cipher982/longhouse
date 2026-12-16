@@ -5,56 +5,61 @@ import { cards } from "../src/portfolio/Signal";
 
 const captions: Record<Edit | (typeof cards)[number], string[]> = {
   Walkthrough: [
-    "Three tests passed. Then you remember the edge case you missed. Send Claude Code one more test from your phone and watch it run on your Mac.",
-    "Start Claude Code with longhouse claude. Walk away. Open the same session on iOS and tell Claude what to try next. Your Mac still runs the code.",
+    "Here’s how to continue a Claude Code session from an iPhone while the code runs on your Mac.",
+    "Longhouse keeps the session on your Mac open to follow-up messages from your phone.",
   ],
   Desk: [
-    "The best time to remember a missing test is apparently right after you leave your desk. Longhouse lets you send it from your phone.",
-    "Leave your Mac running. Ask Claude Code for one more test from your phone. Read the result on the way back.",
+    "The inventory tests passed without ever checking an empty shelf. The next message asks Claude to add that case.",
+    "Longhouse lets you send a follow-up to the Claude Code session you left running at your desk.",
   ],
   Pocket: [
-    "Ten green runs. Still suspicious? Ask Claude Code to run the flaky checkout test 100 times in random order. You can do it from your phone.",
-    "That checkout test fails about once in ten runs. Ask for a hundred from iOS. Your phone sends the message. Your machine runs the tests.",
+    "The checkout test used to fail about once in ten runs. Claude tried it 100 times with a fresh cart for each test.",
+    "A message from an iPhone asks Claude Code to rerun the flaky checkout test 100 times in random order.",
   ],
   Recall: [
-    "You remember the word “flaky.” Was it Claude Code or Codex? Which machine? Search once in Longhouse and open the matching message.",
-    "Somewhere in last week’s coding sessions is the reason that checkout test failed. Find the conversation by searching for a word you remember.",
+    "You can search for a word you remember from a conversation even if you’ve forgotten which coding agent you were using.",
+    "Searching for “flaky” turns up an old conversation about a coupon test that failed in CI.",
   ],
   Relay: [
-    "Three tests passed when you left the desk. Four by the time you got back. The extra test came from your phone.",
-    "Send the next instruction from iOS. See it land in the same Claude Code session on your Mac.",
+    "Watch the terminal on the left when the message goes out from the phone.",
+    "Longhouse sends the message from iOS straight to the running Claude Code session.",
   ],
   Signal: [
-    "Halfway down the stairs, you remember one more thing. Send it to Claude Code from your phone.",
-    "One more test. Zero trips back upstairs. Start Claude Code with Longhouse and keep the session within reach on iOS.",
+    "Run “longhouse claude” on your Mac to start a session you can message from iOS.",
+    "Claude adds the test requested from the phone to the project that’s already open on the Mac.",
   ],
   Strip: [
-    "Your Mac is still running Claude Code. Send the next instruction from iOS.",
-    "Start a session in your terminal with longhouse claude. Follow up from your phone.",
+    "Longhouse for iOS lets you ask Claude Code to rerun a test while you’re away from your computer.",
+    "You can read the latest reply on your phone and send the next instruction from there.",
   ],
   Cabin: [
-    "Which machine had that session? Search your coding history across machines with Longhouse.",
-    "Find the exact message you remember from Claude Code or Codex. Try Longhouse free during the hosted alpha.",
+    "Longhouse keeps a searchable history of coding sessions across your computers.",
+    "You can look up an old Claude Code or Codex conversation in Longhouse even after the terminal window is gone.",
   ],
   InFlight: [
-    "One more test before dinner. Ask Claude Code from your phone while the work stays on your Mac.",
-    "The fix passed the suite. Send the edge case you just thought of from iOS.",
+    "You can ask Claude Code for another test while you’re away from your keyboard.",
+    "“Add a test for an empty shelf” went straight from the phone to Claude Code on the Mac.",
   ],
   Takeaway: [
-    "Out of the office. Still in the session. Send the next prompt from your phone with Longhouse.",
-    "Leave the keyboard behind. Keep your coding session open on iOS.",
+    "Two tests were sharing a cached cart. Claude gave each test its own cart and reran the suite in random order.",
+    "The conversation on this iPhone is with Claude Code running on a Mac.",
   ],
   Index: [
-    "Was it Claude Code or Codex that fixed the flaky test? Search both in Longhouse.",
-    "You remember the bug. Longhouse remembers the conversation.",
+    "A search for “flaky” finds the checkout test and the original question about why it failed.",
+    "Longhouse shows the matching message so you can tell which session to reopen.",
   ],
   Source: [
-    "Your coding agents run on your computers. Longhouse gives you a timeline you can search from the web or iOS.",
-    "Run Longhouse yourself or try the free hosted alpha. Either way, your agents use the tools and accounts on your machines.",
+    "Longhouse is an open source app for finding and continuing your coding sessions.",
+    "You can run Longhouse on your own server or try the free hosted alpha.",
   ],
 };
 
-const names = { Takeaway: "Out of office", Index: "Who fixed it?", InFlight: "Before dinner", Source: "Your machines" };
+const names = {
+  Takeaway: "Checkout conversation",
+  Index: "Search results",
+  InFlight: "Claude Code on iOS",
+  Source: "Cabin print",
+};
 
 export function gallery(out: string) {
   const copy: string[] = [];
@@ -67,13 +72,13 @@ export function gallery(out: string) {
       const title = video?.title ?? names[id as keyof typeof names];
       const group = video ? (loop ? "Loops" : "Films") : "Posters";
       const meta = video ? video.width + " × " + video.height + " · " + video.seconds + " s" : "1080 × 1350";
-      const options = captions[id].map((line) => line + " https://longhouse.ai");
+      const options = captions[id].map((line) => line + "\nhttps://longhouse.ai");
       copy.push([file, ...options].join("\n\n"));
       const gif = existsSync(join(out, id + ".gif"));
       return `<article data-group="${group}" id="${id}">
-      <div class="art">${video ? `<video controls playsinline preload="none" poster="${id}.png" ${loop ? "loop muted" : ""} src="${file}"></video>` : `<img src="${file}" alt="${title}">`}</div>
+      <div class="art">${video ? `<video aria-label="${title}" playsinline preload="none" poster="${id}.png" ${loop ? "loop muted" : ""} src="${file}"></video>` : `<img src="${file}" alt="${title}">`}</div>
       <div class="info"><small>${meta}</small><h2>${title}</h2>
-      <div class="actions"><a download href="${file}">↓ ${video ? "MP4" : "PNG"}</a>${video ? `<a download href="${id}.png">Cover</a>` : ""}${gif ? `<a download href="${id}.gif">GIF</a>` : ""}</div>
+      <div class="actions">${video ? `<button data-action="play">Play</button>` : ""}<a download href="${file}">↓ ${video ? "MP4" : "PNG"}</a>${video ? `<a download href="${id}.png">Cover</a>` : ""}${gif ? `<a download href="${id}.gif">GIF</a>` : ""}</div>
       <p>${options[0]}</p><p hidden>${options[1]}</p>
       <div class="actions"><button data-action="swap">Other caption</button><button data-action="copy">Copy caption</button></div></div>
     </article>`;
@@ -86,25 +91,30 @@ export function gallery(out: string) {
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Longhouse | Films and artwork</title>
   <style>
-    *{box-sizing:border-box}body{margin:0;background:#15110e;color:#fff5e1;font:17px/1.5 system-ui,sans-serif}
-    header{background:#faf6eb;color:#1e1510;padding:48px max(5vw,(100vw - 1300px)/2)}
-    h1,h2{font:normal 72px/1 Georgia,serif;letter-spacing:-.055em;margin:0 0 20px}
-    header span{color:#a13710} header p{max-width:720px;margin:0}
-    nav,main{width:min(90vw,1300px);margin:auto}nav,.actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-    nav{padding:22px 0}nav a{margin-left:auto}
-    a,button{border:1px solid #685039;background:transparent;color:#ffcd7c;text-decoration:none;cursor:pointer;
-      font:600 14px system-ui;padding:10px 16px;border-radius:24px}
-    a:focus-visible,button:focus-visible{outline:2px solid white}
-    button:hover,a:hover,button[aria-pressed=true],.actions a:first-child{background:#ffc46c;color:#19120b}
-    article{display:grid;grid-template-columns:1.75fr 1fr;gap:42px;padding:32px 0;border-top:1px solid #483526;align-items:center}
-    .art{background:#0d0a09;display:grid;place-items:center;border-radius:14px;overflow:hidden}
-    video,img{display:block;width:100%;max-height:67vh;object-fit:contain}
-    small{color:#eaba73;letter-spacing:.12em;font:15px monospace}
-    h2{font-size:42px;margin:14px 0 24px}p{overflow-wrap:anywhere}article[hidden]{display:none}
-    @media(max-width:800px){article{grid-template-columns:1fr;gap:18px}nav a{margin-left:0}h1{font-size:48px}h2{font-size:32px}header{padding-block:32px}}
+    *{box-sizing:border-box}
+    body{width:min(90vw,1350px);margin:0 auto 70px;background:#f9f7ef;color:#211e18;font:17px/1.5 system-ui,sans-serif}
+    header,nav,.actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+    header{padding:44px 0 32px;justify-content:space-between;border-bottom:2px solid}
+    h1,h2{font:normal 63px/1.05 Georgia,serif;letter-spacing:-.04em;margin:0}
+    header p{font-size:15px;max-width:420px;margin:0}
+    nav{padding:19px 0}nav a{margin-left:auto}
+    a,button{border:1px solid #aea99b;color:inherit;background:transparent;text-decoration:none;cursor:pointer;
+      font:550 14px system-ui;padding:10px 14px;border-radius:5px}
+    a:focus-visible,button:focus-visible{outline:3px solid #885c0d;outline-offset:3px}
+    button[aria-pressed=true],.actions a:first-child,[data-action=play]{background:#211e18;color:#f9f7ef;border-color:#211e18}
+    button:hover,a:hover{background:#ffbd48;color:#211e18}
+    article{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(0,1fr);gap:52px;padding:44px 0;border-top:1px solid #bbb5a3;align-items:center}
+    .art{display:grid;place-items:center}
+    video:not([controls]){cursor:pointer}video,img{display:block;max-width:100%;max-height:70vh;object-fit:contain}
+    small{font:15px monospace}
+    h2{font-size:42px;margin:13px 0 20px}p{overflow-wrap:anywhere;white-space:pre-line}
+    .info p{margin:24px 0 16px}
+    article[hidden]{display:none}
+    @media(max-width:800px){article{grid-template-columns:minmax(0,1fr);gap:24px;padding:30px 0}
+    nav a{margin-left:0}h1{font-size:49px}h2{font-size:34px}header{padding-block:28px}video,img{max-height:58vh}}
   </style>
-  <header><h1>Longhouse<span>.</span></h1>
-    <p>Start with <b>One more test</b> for the full demo or <b>Away from your desk</b> for X. Each piece has two captions. The examples use scripted conversations and recorded interface states.</p></header>
+  <header><h1>Longhouse</h1>
+    <p>These examples use scripted conversations in the Longhouse web and iOS apps.</p></header>
   <nav>${["All", "Films", "Loops", "Posters"].map((item, i) => `<button aria-pressed="${!i}">${item}</button>`).join("")}
     <a download href="Captions.txt">↓ All captions</a></nav>
   <main>${panels}</main>
@@ -114,7 +124,18 @@ export function gallery(out: string) {
     each('nav button',b=>b.setAttribute('aria-pressed',String(tab===b)));
     each('article',a=>{a.hidden=tab.textContent!=='All'&&tab.textContent!==a.dataset.group;if(a.hidden)a.querySelector('video')?.pause()});
   });
-  each('video',v=>v.onplay=()=>each('video',u=>{if(u!==v)u.pause()}));
+  each('video',v=>{
+    const play=v.closest('article').querySelector('[data-action=play]');
+    play.onclick=()=>v.paused?v.play():v.pause();
+    v.onclick=()=>{if(!v.controls)v.play()};
+    v.onplay=()=>{
+      each('video',u=>{if(u!==v)u.pause()});
+      v.controls=true;
+      play.textContent='Pause';
+    };
+    v.onpause=()=>{play.textContent='Play'};
+    v.onended=()=>{v.controls=false;v.load()};
+  });
   each('[data-action=swap]',b=>b.onclick=()=>b.closest('article').querySelectorAll('p').forEach(p=>p.hidden=!p.hidden));
   each('[data-action=copy]',b=>b.onclick=async()=>{
     const p=b.closest('article').querySelector('p:not([hidden])');
