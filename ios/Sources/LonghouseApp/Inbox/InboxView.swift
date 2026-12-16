@@ -129,9 +129,11 @@ struct TimelineView: View {
         self.initialDeviceId = initialDeviceId
         _viewModel = StateObject(wrappedValue: TimelineViewModel(deviceId: initialDeviceId))
     }
+    private var showsFixtureRoute = false
 #if DEBUG
     init(gallery: TimelineSessionsClient) {
         initialDeviceId = nil
+        showsFixtureRoute = true
         _viewModel = StateObject(wrappedValue: TimelineViewModel(
             apiFactory: { _ in gallery },
             enableRealtime: false,
@@ -233,7 +235,7 @@ struct TimelineView: View {
             .navigationTitle("Timeline")
             .searchable(text: $searchText, prompt: "Filter sessions")
             .navigationDestination(for: SessionRoute.self) { route in
-                if UITestHooks.shouldUseInboxGalleryFixture {
+                if showsFixtureRoute {
                     Text(route.sessionId)
                 } else {
                     SessionView(
@@ -377,7 +379,6 @@ struct TimelineView: View {
                     .padding(.horizontal, 16)
                     .padding(.bottom, 16)
                     .safeAreaPadding(.bottom, 8)
-                    .accessibilityIdentifier("timeline-done-undo-toast")
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }

@@ -25,6 +25,7 @@ final class TimelineUITests: FixtureUITestCase {
         XCTAssertTrue(undo.waitToExist(timeout: 3))
         let unread = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Evaluate candidate' AND label CONTAINS 'unread'")).firstMatch
         XCTAssertFalse(unread.exists)
+        capture(app, name: "timeline-history")
         undo.tap()
         XCTAssertTrue(unread.waitToExist(timeout: 5))
     }
@@ -34,10 +35,11 @@ final class TimelineUITests: FixtureUITestCase {
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitToExist(timeout: 10))
         search.tap()
-        search.typeText("registry cleanup")
+        search.typeText("registry cleanup\n")
         app.buttons["timeline-search-all"].tap()
         let second = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Managed CLI registry cleanup'")).firstMatch
         XCTAssertTrue(second.waitToExist(timeout: 5))
+        capture(app, name: "timeline-search")
         second.tap()
         XCTAssertTrue(app.staticTexts["search-2"].waitToExist(timeout: 5))
     }
