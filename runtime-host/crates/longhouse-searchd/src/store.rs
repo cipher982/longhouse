@@ -97,6 +97,11 @@ pub struct SearchStore {
 
 const EVENT_IS_PUBLISHED: &str = "o.oid = e.oid AND o.generation_id = s.generation_id AND o.added_revision <= s.indexed_through AND (o.removed_revision IS NULL OR o.removed_revision > s.indexed_through)";
 
+const COVERAGE_RANGE: &str = "SELECT COUNT(*), MIN(started_at), MAX(started_at)
+    FROM sessions WHERE owner_id = ?1";
+const COVERAGE_PROVIDERS: &str = "SELECT DISTINCT provider FROM sessions
+    WHERE owner_id = ?1 AND provider IS NOT NULL ORDER BY provider";
+
 impl SearchStore {
     pub fn new(conn: Connection, objects_root: PathBuf) -> Self {
         Self {
@@ -198,17 +203,12 @@ impl SearchStore {
         let (indexed_sessions, oldest, newest): (i64, Option<String>, Option<String>) = self
             .conn
             .query_row(
-                "SELECT COUNT(*), MIN(started_at), MAX(started_at)
-                 FROM sessions WHERE owner_id = ?1",
+                COVERAGE_RANGE,
                 params![owner_id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .map_err(StoreError::from_sqlite)?;
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT DISTINCT provider FROM sessions
-             WHERE owner_id = ?1 AND provider IS NOT NULL
-             ORDER BY provider",
-        )?;
+        let mut stmt = self.conn.prepare_cached(COVERAGE_PROVIDERS)?;
         let providers: Vec<String> = stmt
             .query_map(params![owner_id], |r| r.get::<_, String>(0))
             .map_err(StoreError::from_sqlite)?
@@ -2309,6 +2309,28 @@ mod tests {
     use crate::db::open_writer_database;
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn coverage_uses_only_the_owner_index_without_sorting() {
+        let dir = std::env::temp_dir().join(format!("searchd-coverage-{}", uuid::Uuid::new_v4()));
+        let db = dir.join("search.db");
+        let conn = open_writer_database(&db).unwrap();
+        for query in [COVERAGE_RANGE, COVERAGE_PROVIDERS] {
+            let mut plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {query}")).unwrap();
+            let steps: Vec<String> = plan
+                .query_map(["1"], |r| r.get(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert!(
+                steps.iter().any(|s| s.contains("COVERING INDEX"))
+                    && !steps.iter().any(|s| s.contains("TEMP B-TREE")),
+                "{query}: {steps:?}"
+            );
+        }
+        drop(conn);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// The supervisor pings every 5 s (every 0.25 s while searchd boots) and both
     /// projectors ping to check their store binding, so ping must stay a constant-cost

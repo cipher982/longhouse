@@ -55,6 +55,10 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS ix_sessions_owner_revision
     ON sessions(owner_id, indexed_through, session_id);
+-- Coverage accompanies every search. Keep provider order and the time range
+-- together so neither query has to fetch the full session rows.
+CREATE INDEX IF NOT EXISTS ix_sessions_coverage
+    ON sessions(owner_id, provider, started_at);
 CREATE TABLE IF NOT EXISTS objects (
     oid INTEGER PRIMARY KEY,
     object_id TEXT NOT NULL UNIQUE,
