@@ -15,9 +15,11 @@ struct TimelineSessionList: View {
 
     var body: some View {
         let layout = buildTimelineInboxLayout(sessions)
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                ConnectionStatusStrip(banner: connectivityBanner)
+        List {
+            Group {
+                if connectivityBanner != .none {
+                    ConnectionStatusStrip(banner: connectivityBanner)
+                }
 
                 if let search {
                     searchCountLine(search)
@@ -30,10 +32,14 @@ struct TimelineSessionList: View {
                     searchFooter(search)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 18)
+            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
         }
+        .listStyle(.plain)
+        .hideTimelineIndicators()
+        .scrollContentBackground(.hidden)
+        .accessibilityIdentifier("timeline-list")
     }
 
     /// What the filter currently shows, stated before the rows rather than
@@ -190,36 +196,19 @@ struct TimelineSessionList: View {
                         session: session,
                         role: role,
                         connectivityBanner: connectivityBanner,
-                        revalidating: revalidating,
-                        reservesDoneAction: showDone
+                        revalidating: revalidating
                     )
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("timeline-session-row")
-                .overlay(alignment: .bottomTrailing) {
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                     if showDone, let onMarkDone {
                         Button {
                             onMarkDone(session)
                         } label: {
-                            Text("Done")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(Ember.text)
-                                .frame(width: 52, height: 28)
-                                .background(Ember.raised, in: Capsule())
-                                .overlay {
-                                    Capsule()
-                                        .stroke(Ember.hairline, lineWidth: 0.8)
-                                }
-                                .frame(
-                                    width: TimelineRowMetrics.doneActionWidth,
-                                    height: 44
-                                )
-                                .contentShape(Rectangle())
+                            Label("Done", systemImage: "checkmark.circle")
                         }
-                        .buttonStyle(.plain)
-                        .padding(.trailing, TimelineRowMetrics.contentTrailingInset)
-                        .padding(.bottom, -2)
-                        .accessibilityLabel("Mark done")
+                        .tint(Ember.sage)
                         .accessibilityHint("Move this session to History")
                         .accessibilityIdentifier("timeline-row-done-button")
                     }
@@ -269,5 +258,16 @@ struct SessionRoute: Hashable {
         self.sessionId = sessionId
         self.fallbackTitle = fallbackTitle
         self.fallbackSubtitle = fallbackSubtitle
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func hideTimelineIndicators() -> some View {
+        if #available(iOS 26.0, *) {
+            navigationLinkIndicatorVisibility(.hidden)
+        } else {
+            self
+        }
     }
 }

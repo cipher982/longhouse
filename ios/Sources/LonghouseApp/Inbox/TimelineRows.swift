@@ -2,53 +2,22 @@ import OSLog
 import SwiftUI
 import WidgetKit
 
-/// Fixed geometry shared by the card row and the list's trailing action overlay.
-/// The hearth lamp keeps one rail in every row regardless of row state or whether
-/// the row offers a trailing action.
-enum TimelineRowMetrics {
-    static let cardHorizontalPadding: CGFloat = 12
-    static let columnSpacing: CGFloat = 11
-    /// Matches `TimelineHearthLamp.cell.width`; kept literal so this nonisolated
-    /// layout table does not read a main-actor-isolated view property.
-    static let lampRailWidth: CGFloat = 34
-    static let doneActionWidth: CGFloat = 56
-    static let doneActionReserve: CGFloat = 60
-
-    /// Trailing edge of the text column inside the card.
-    static var contentTrailingInset: CGFloat {
-        cardHorizontalPadding + lampRailWidth + columnSpacing
-    }
-}
-
 struct TimelineSessionCardRow: View {
     let session: SessionSummary
     let role: TimelineRowRole
     var connectivityBanner: TimelineConnectivityBanner = .none
     var revalidating: Bool = false
-    var reservesDoneAction: Bool = false
 
     var body: some View {
         let signal = TimelineSignal.resolve(for: session, suppressed: connectivityBanner != .none)
         let isAttention = role == .open && session.needsAttention && connectivityBanner == .none
         let isUnread = role == .open && session.stateFacts.unread
-        let showUnreadOutcome = isUnread && signal != .working && !isAttention
         let isReceded = role == .history && (signal == .closed || session.isReceded)
-        let dotColor = signal.dotColor
-        // Only rows needing the user carry an amber edge. Unread is its own
-        // badge, and the leading dot stays on the lifecycle signal axis so one
-        // color never means both "needs attention" and "new result".
         let edgeColor: Color? = isAttention ? signal.dotColor : nil
-        let dotPulses = signal.pulses
-        let titleWeight: Font.Weight = isUnread ? .bold : (isReceded ? .medium : .semibold)
+        let isIdle = session.stateFacts.primary?.key == "idle" && !session.stateFacts.workClaimExpired(asOf: Date())
+        let titleWeight: Font.Weight = isUnread ? .bold : .regular
 
-        // Three-line row built for glanceability:
-        //  - kicker: project · machine · branch ............... when
-        //  - headline: ● <frozen server-resolved title>
-        //  - status: demoted runtime state, colored by signal
-        // The frozen `title` (server timeline_title) is the muscle-memory anchor;
-        // the leading dot + status carry "is it active / waiting on me / done".
-        // No Managed badge, no turns/tools — that was the dead right half.
-        HStack(alignment: .top, spacing: TimelineRowMetrics.columnSpacing) {
+        HStack(alignment: .top, spacing: 11) {
             ProviderGlyph(provider: session.provider, size: 30)
                 .saturation(isReceded ? 0 : 1)
                 .opacity(isReceded ? 0.6 : 1.0)
@@ -81,62 +50,42 @@ struct TimelineSessionCardRow: View {
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(Ember.textMuted)
                             .monospacedDigit()
-                            // The status badge's label already speaks the age.
-                            .accessibilityHidden(true)
                     }
                 }
 
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    LivenessDot(color: dotColor, pulsing: dotPulses, flattened: isReceded)
-                        .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + 4 }
+                    if isUnread {
+                        Circle()
+                            .fill(Ember.sage)
+                            .frame(width: 8, height: 8)
+                            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+                    }
                     Text(session.title)
                         .font(.subheadline.weight(titleWeight))
                         .foregroundStyle(isReceded ? Ember.textSecondary : Ember.text)
-                        .lineLimit(1)
+                        .lineLimit(2)
                 }
-                // The dot is color-only; fold its meaning into the headline so
-                // VoiceOver announces "Waiting on you" / "Working" rather than
-                // leaving amber as the sole, invisible-to-VoiceOver code.
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel(rowAccessibilityLabel(session: session, role: role))
 
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if isUnread {
-                        UnreadBadge(color: newResultStatusColor(for: session))
-                    }
-                    if showUnreadOutcome {
-                        NewResultLine(session: session)
-                    } else {
-                        CompactRuntimeLine(session: session, signal: signal)
-                    }
-                }
-                .padding(.trailing, reservesDoneAction ? TimelineRowMetrics.doneActionReserve : 0)
-
-                // B-lite drift line: the live, drifting summary title parked on a
-                // demoted, low-contrast line where movement is legitimate. The
-                // frozen headline above stays put (muscle memory); this is the
-                // "what is it doing now" channel, shown only while actively
-                // working so it never churns under a resting row.
-                if role == .open, signal == .working, let drift = session.driftTitle {
-                    Text("now: \(drift)")
-                        .font(.caption2)
-                        .italic()
-                        .foregroundStyle(Ember.textMuted)
-                        .lineLimit(1)
+                if isUnread && signal != .working && !isAttention &&
+                    ["failed", "cancelled"].contains(session.stateFacts.lastResultOutcome?.lowercased() ?? "") {
+                    NewResultLine(session: session)
+                } else if signal == .working || isAttention || session.goal?.trimmedObjective != nil ||
+                            session.shouldAnnotateTimelineStatusAsStale || !isIdle {
+                    CompactRuntimeLine(session: session, signal: signal)
                 }
             }
-            TimelineHearthLamp(
-                session: session,
-                suppressed: connectivityBanner != .none,
-                revalidating: revalidating,
-                resting: role == .history
-            )
-                .padding(.top, 5)
-                .frame(maxHeight: .infinity, alignment: .top)
+            if role == .open && (signal == .working || isAttention || session.stateFacts.primary?.key == "delegated_work") {
+                TimelineHearthLamp(
+                    session: session,
+                    suppressed: connectivityBanner != .none,
+                    revalidating: revalidating
+                )
+            }
         }
         .padding(.vertical, 11)
-        .padding(.leading, TimelineRowMetrics.cardHorizontalPadding)
-        .padding(.trailing, TimelineRowMetrics.cardHorizontalPadding)
+        .padding(.horizontal, 12)
         .background(
             Ember.card.opacity(isReceded ? 0.5 : 1.0),
             in: RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -169,23 +118,6 @@ private struct NewResultLine: View {
             .foregroundStyle(newResultStatusColor(for: session))
             .lineLimit(1)
             .accessibilityLabel(newResultStatusText(for: session))
-    }
-}
-
-/// Explicit unread marker on the status line. The leading dot stays on the
-/// lifecycle signal axis; unread is a word, not a font-weight difference.
-private struct UnreadBadge: View {
-    let color: Color
-
-    var body: some View {
-        Text("Unread")
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(color)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(color.opacity(0.16), in: Capsule())
-            .fixedSize()
-            .accessibilityHidden(true)
     }
 }
 
@@ -244,9 +176,6 @@ struct TimelineSearchResultRow: View {
     }
 }
 
-/// Demoted runtime status line under the headline: the state label, colored by
-/// the row signal, with an inline "stale" flag. The dot moved up to the
-/// headline, so this line is text-only and subordinate.
 private struct CompactRuntimeLine: View {
     let session: SessionSummary
     let signal: TimelineSignal
@@ -366,49 +295,6 @@ struct ConnectionStatusStrip: View {
 }
 
 
-private struct LivenessDot: View {
-    let color: Color
-    let pulsing: Bool
-    var flattened: Bool = false
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var animate = false
-
-    var body: some View {
-        let shouldPulse = pulsing && !flattened && !reduceMotion
-
-        ZStack {
-            if flattened {
-                Capsule()
-                    .fill(color)
-                    .frame(width: 8, height: 2)
-            } else {
-                if shouldPulse {
-                    Circle()
-                        .stroke(color, lineWidth: 1.4)
-                        .scaleEffect(animate ? 2.0 : 1.0)
-                        .opacity(animate ? 0.0 : 0.55)
-                        .frame(width: 8, height: 8)
-                        .animation(.easeOut(duration: 1.2).repeatForever(autoreverses: false), value: animate)
-                }
-                Circle()
-                    .fill(color)
-                    .frame(width: 8, height: 8)
-            }
-        }
-        .frame(width: 12, height: 12)
-        // Drive `animate` from the `pulsing` prop directly so LazyVStack
-        // recycling (which can swap pulsing on without firing onAppear)
-        // still kicks the animation back on.
-        .onAppear { animate = shouldPulse }
-        .onChange(of: shouldPulse) { _, isPulsing in
-            animate = isPulsing
-        }
-    }
-}
-
-
-
 private func nonEmpty(_ value: String?) -> String? {
     guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
         return nil
@@ -452,8 +338,10 @@ private func rowAccessibilityLabel(
     session: SessionSummary,
     role: TimelineRowRole
 ) -> String {
+    let unread = role == .open && session.stateFacts.unread
     if role == .open && session.needsAttention {
-        return "\(session.title), needs you, \(session.spokenStatusLabel())"
+        let prefix = unread ? "unread, needs you" : "needs you"
+        return "\(session.title), \(prefix), \(session.spokenStatusLabel())"
     }
     if role == .open && session.stateFacts.unread {
         return "\(session.title), unread, \(newResultStatusText(for: session))"
