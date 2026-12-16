@@ -383,10 +383,8 @@ impl RpcFrameDecoder {
             );
         };
         if index >= count
-            || count < 2
-            || count > RPC_MAX_CHUNKS
-            || byte_length < RPC_FRAME_LIMIT_BYTES
-            || byte_length > RPC_MAX_REASSEMBLED_FRAME_BYTES
+            || !(2..=RPC_MAX_CHUNKS).contains(&count)
+            || !(RPC_FRAME_LIMIT_BYTES..=RPC_MAX_REASSEMBLED_FRAME_BYTES).contains(&byte_length)
         {
             return malformed_chunk(
                 &mut self.chunks,
