@@ -148,19 +148,18 @@ pub(crate) async fn connected_machines_map_for_facts(
         .pointer("/resume/shadow_import")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let catalog_device = facts
-        .pointer("/catalog/device_id")
-        .and_then(Value::as_str);
+    let catalog_device = facts.pointer("/catalog/device_id").and_then(Value::as_str);
     let primary_thread_device = facts
         .pointer("/primary_thread/device_id")
         .and_then(Value::as_str);
-    let candidate_device = if shadow_import || !facts.get("primary_thread").is_some_and(Value::is_object) {
-        catalog_device.or(primary_thread_device)
-    } else {
-        primary_thread_device.or(catalog_device)
-    }
-    .map(str::trim)
-    .filter(|s| !s.is_empty());
+    let candidate_device =
+        if shadow_import || !facts.get("primary_thread").is_some_and(Value::is_object) {
+            catalog_device.or(primary_thread_device)
+        } else {
+            primary_thread_device.or(catalog_device)
+        }
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     if let Some(dev) = candidate_device {
         if let Some(conn) = state.control_registry.get_machine(owner_id, dev).await {
             out.insert(conn.device_id.clone(), conn);
@@ -894,7 +893,26 @@ pub(super) fn build_session_capabilities_json(catalog: &Value, state: &SessionSt
     })
 }
 
-pub(super) fn build_runtime_display_json(
+pub(crate) fn timeline_card(state: &SessionStateFacts) -> Value {
+    let primary = state.presentation.primary.as_ref();
+    let tone = primary.map_or("inactive", |p| p.tone.as_str());
+    let owned = state
+        .control
+        .as_ref()
+        .is_some_and(|c| c.ownership == "owned");
+    json!({
+        "ownership": {"label": if owned { "Managed" } else { "Unmanaged" }, "tone": "neutral"},
+        "status": {
+            "label": primary.map_or("Activity unknown", |p| p.label.as_str()),
+            "tone": tone,
+            "seen_at": primary.and_then(|p| p.observed_at.as_deref()),
+            "seen_at_prefix": if primary.is_some_and(|p| p.key == "closed") { "Closed" } else { "Updated" },
+        },
+        "border_tone": tone,
+    })
+}
+
+pub(crate) fn build_runtime_display_json(
     state: &SessionStateFacts,
     pause_request: Option<&Value>,
     now: DateTime<Utc>,
@@ -1342,6 +1360,7 @@ pub(super) fn build_session_response_json(
     out.insert("control".to_string(), json!(control_obj));
     out.insert("capabilities".to_string(), capabilities);
     out.insert("session_state".to_string(), json!(state));
+    out.insert("timeline_card".to_string(), timeline_card(state));
     out.insert("runtime_display".to_string(), runtime_display);
     let transcript_preview = crate::live_preview::transcript_preview_from_facts(
         &resolved.legacy_facts,
@@ -1427,7 +1446,6 @@ pub(super) fn attach_session_headers(resp: &mut Response, resolved: &ResolvedSes
         }
     }
 }
-
 
 pub(super) fn build_workspace_revision(
     resolved: &ResolvedSession,

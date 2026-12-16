@@ -65,7 +65,8 @@ use crate::env_config::env_nonempty;
 use crate::http_util::{bool_field, json_err, str_field};
 use crate::routes_auth::authenticate_user;
 use crate::routes_workspace::projection::{
-    connected_machines_map_for_facts, inject_console_control_facts,
+    build_runtime_display_json, connected_machines_map_for_facts, inject_console_control_facts,
+    timeline_card,
 };
 use crate::transcript_render::strip_noise;
 use crate::AppState;
@@ -938,8 +939,7 @@ async fn lookup_owned_session(
     // them before snapshotting so streamed state deltas match the initial
     // workspace GET instead of regressing a connected session to disconnected.
     if let Some(facts) = snap.get_mut("legacy_facts") {
-        let connected_by_id =
-            connected_machines_map_for_facts(state, owner_id, facts).await;
+        let connected_by_id = connected_machines_map_for_facts(state, owner_id, facts).await;
         inject_console_control_facts(facts, &connected_by_id);
     }
 
@@ -1236,71 +1236,6 @@ fn build_session_capabilities_json(catalog: &Value, state: &SessionStateFacts) -
     })
 }
 
-fn build_runtime_display_json(
-    state: &SessionStateFacts,
-    pending_interaction: Option<&Value>,
-) -> Value {
-    let primary = state.presentation.primary.as_ref();
-    let label = primary.map(|p| p.label.as_str()).unwrap_or("Completed");
-    let tone = primary.map(|p| p.tone.as_str()).unwrap_or("neutral");
-    let phase = primary.map(|p| p.key.as_str()).unwrap_or("completed");
-    let presence_state = match state.activity.state.as_str() {
-        "thinking" => Some("thinking"),
-        "executing" => Some("running"),
-        "waiting_input" | "blocked" => Some("needs_user"),
-        "idle" | "quiescent" if state.disposition.state == "open" => Some("idle"),
-        _ => None,
-    };
-    let is_executing = matches!(state.activity.state.as_str(), "thinking" | "executing");
-    let is_idle = matches!(state.activity.state.as_str(), "idle" | "quiescent")
-        && state.disposition.state == "open";
-    let is_stalled = state.activity.state == "stalled";
-    let is_live = state.presentation.signal.state == "working";
-    let needs_attention = state.presentation.signal.state == "attention"
-        || state
-            .pending_interaction
-            .as_ref()
-            .is_some_and(|p| p.can_respond);
-    let pause_request = if state.pending_interaction.is_some() {
-        project_pause_request_display(pending_interaction)
-    } else {
-        Value::Null
-    };
-    let is_managed = state
-        .control
-        .as_ref()
-        .is_some_and(|c| c.ownership == "owned");
-    json!({
-        "phase": phase,
-        "phase_label": label,
-        "headline": label,
-        "detail": Value::Null,
-        "label": label,
-        "tone": tone,
-        "lifecycle": state.disposition.state,
-        "host_state": state.host.state,
-        "state": presence_state,
-        "presence_state": presence_state,
-        "active_tool": state.activity.tool,
-        "compact_tool_label": state.activity.tool,
-        "is_executing": is_executing,
-        "is_idle": is_idle,
-        "is_live": is_live,
-        "is_stalled": is_stalled,
-        "is_managed_local_truth": is_managed,
-        "needs_attention": needs_attention,
-        "has_signal": state.presentation.signal.state != "unknown",
-        "control_path": if is_managed { "managed" } else { "unmanaged" },
-        "activity_recency": if is_live { "live" } else { "stale" },
-        "signal_tier": if is_managed { "managed" } else { "archive" },
-        "truth_tier": if is_managed { "managed_local" } else { "archive" },
-        "terminal_reason": state.disposition.close_reason,
-        "pause_request": pause_request,
-        "confidence": if is_live { "live" } else { "stale" },
-        "signal_state": state.presentation.signal.state,
-    })
-}
-
 fn build_session_json(
     sid: &str,
     legacy_facts: &Value,
@@ -1365,11 +1300,13 @@ fn build_session_json(
 
     let state = &proj.session_state;
     let capabilities = build_session_capabilities_json(catalog, state);
-    let runtime_display = build_runtime_display_json(state, pending_interaction);
-    let presence_state = runtime_display
-        .get("presence_state")
-        .cloned()
-        .unwrap_or(Value::Null);
+    let pause_request = state
+        .pending_interaction
+        .as_ref()
+        .map(|_| project_pause_request_display(pending_interaction));
+    let now = observed_at.parse().unwrap_or_else(|_| Utc::now());
+    let runtime_display = build_runtime_display_json(state, pause_request.as_ref(), now);
+    let presence_state = runtime_display.get("state").cloned().unwrap_or(Value::Null);
     let status_str = match state.activity.state.as_str() {
         "thinking" | "executing" => "working",
         "waiting_input" | "blocked" => "active",
@@ -1490,7 +1427,10 @@ fn build_session_json(
     );
     out.insert(
         "display_phase".to_string(),
-        runtime_display.get("label").cloned().unwrap_or(Value::Null),
+        runtime_display
+            .get("headline")
+            .cloned()
+            .unwrap_or(Value::Null),
     );
     out.insert("active_tool".to_string(), json!(state.activity.tool));
     out.insert(
@@ -1545,6 +1485,7 @@ fn build_session_json(
     out.insert("control".to_string(), json!(control_obj));
     out.insert("capabilities".to_string(), capabilities);
     out.insert("session_state".to_string(), json!(state));
+    out.insert("timeline_card".to_string(), timeline_card(state));
     out.insert("runtime_display".to_string(), runtime_display);
     out.insert("transcript_preview".to_string(), Value::Null);
     out.insert("input_receipts".to_string(), json!([]));
@@ -2836,8 +2777,9 @@ fn build_workspace_sse_stream(
             None,
             chrono::Utc::now(),
         );
-        let mut last_preview_sig =
-            initial_preview.as_ref().and_then(crate::live_preview::preview_signature);
+        let mut last_preview_sig = initial_preview
+            .as_ref()
+            .and_then(crate::live_preview::preview_signature);
         let mut last_commit_seq = initial_snap.commit_seq;
         let mut transcript_revision = initial_snap.transcript_revision;
         let (mut last_state_sig, _) = project_owned_session_state_delta_with_sig(&initial_snap);
@@ -5712,7 +5654,17 @@ mod tests {
         );
         assert_eq!(card["head"]["title_source"], json!("prompt"));
         assert!(card["head"]["capabilities"].is_object());
-        assert!(card["head"]["runtime_display"].is_object());
+        let head = &card["head"];
+        assert!(head["timeline_card"]["status"]["seen_at_prefix"].is_string());
+        assert!(head["timeline_card"]["ownership"]["label"].is_string());
+        assert!(matches!(
+            head["runtime_display"]["signal_tier"].as_str(),
+            Some("phase_signal" | "none" | "process_binding" | "transcript_progress")
+        ));
+        assert!(matches!(
+            head["runtime_display"]["truth_tier"].as_str(),
+            Some("managed-local" | "none" | "fresh" | "stale")
+        ));
     }
 
     #[tokio::test]
@@ -5950,11 +5902,10 @@ mod tests {
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
-        let (mut ws, _) = tokio_tungstenite::connect_async(format!(
-            "ws://{addr}/api/agents/control/ws"
-        ))
-        .await
-        .unwrap();
+        let (mut ws, _) =
+            tokio_tungstenite::connect_async(format!("ws://{addr}/api/agents/control/ws"))
+                .await
+                .unwrap();
         ws.send(TungMessage::Text(
             json!({"type": "hello", "device_id": "control-preview"})
                 .to_string()

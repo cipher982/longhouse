@@ -447,6 +447,8 @@ fn session_response_reads_first_user_message_preview_and_search_match() {
         resp["timeline_title"],
         json!("Find krypton-needle in this session")
     );
+    assert!(resp["timeline_card"]["status"]["label"].is_string());
+    assert!(resp["timeline_card"]["ownership"]["tone"].is_string());
     assert_eq!(resp["selected_model"], json!("gemini-4-hydrogen-xhigh"));
     assert_eq!(resp["selected_effort"], json!("high"));
     assert_eq!(resp["match_event_id"], json!("evt-123"));
