@@ -894,61 +894,46 @@ pub(super) async fn read_speed_handler(
         })
         .unwrap_or(false);
 
-    let ledger = speed_snap.get("ledger").cloned().unwrap_or_else(|| {
-        json!({
-            "available": speed_snap.get("available").and_then(Value::as_bool).unwrap_or(false),
-            "start_id": Value::Null,
-            "oldest_minute": Value::Null,
-            "newest_minute": Value::Null,
-            "minutes": 0,
-            "window_minutes": 0,
-        })
-    });
+    let mut write_path = vec![machine_ship];
+    write_path.extend(speed_snap["write_path"].as_array().into_iter().flatten().cloned());
 
-    let read_path = speed_snap.get("read_path").cloned().unwrap_or_else(|| {
+    let read_path = json!([
+        make_hop(
+            "server_paint",
+            "Server write to paint",
+            "timeline_paint_seconds{hop=server}",
+            &server_paint,
+            Some("network and browser, clock skew corrected"),
+        ),
+        make_hop(
+            "arrival_paint",
+            "Arrival to paint",
+            "timeline_paint_seconds{hop=arrival}",
+            &arrival_paint,
+            Some("browser clock only"),
+        ),
+    ]);
+
+    let transcript_path = if wake_to_rows.is_empty() && commit_to_paint.is_empty() {
+        json!([])
+    } else {
         json!([
             make_hop(
-                "server_paint",
-                "Server write to paint",
-                "timeline_paint_seconds{hop=server}",
-                &server_paint,
-                Some("network and browser, clock skew corrected"),
+                "wake_to_rows",
+                "Wake to rows",
+                "transcript_latency_seconds{hop=wake_to_rows}",
+                &wake_to_rows,
+                Some("browser clock"),
             ),
             make_hop(
-                "arrival_paint",
-                "Arrival to paint",
-                "timeline_paint_seconds{hop=arrival}",
-                &arrival_paint,
-                Some("browser clock only"),
+                "commit_to_paint",
+                "Commit to paint",
+                "transcript_latency_seconds{hop=commit_to_paint}",
+                &commit_to_paint,
+                Some("browser clock"),
             ),
         ])
-    });
-
-    let transcript_path = speed_snap
-        .get("transcript_path")
-        .cloned()
-        .unwrap_or_else(|| {
-            if wake_to_rows.is_empty() && commit_to_paint.is_empty() {
-                json!([])
-            } else {
-                json!([
-                    make_hop(
-                        "wake_to_rows",
-                        "Wake to rows",
-                        "transcript_latency_seconds{hop=wake_to_rows}",
-                        &wake_to_rows,
-                        Some("browser clock"),
-                    ),
-                    make_hop(
-                        "commit_to_paint",
-                        "Commit to paint",
-                        "transcript_latency_seconds{hop=commit_to_paint}",
-                        &commit_to_paint,
-                        Some("browser clock"),
-                    ),
-                ])
-            }
-        });
+    };
 
     (
         StatusCode::OK,
@@ -956,27 +941,16 @@ pub(super) async fn read_speed_handler(
             "window": window,
             "window_seconds": window_seconds,
             "generated_at_ms": now.timestamp_millis(),
-            "ledger": ledger,
+            "ledger": speed_snap["ledger"],
             "slos": state.projectors.speed_slos(window_seconds),
-            "write_path": speed_snap.get("write_path").cloned().unwrap_or_else(|| json!([machine_ship])),
+            "write_path": write_path,
             "read_path": read_path,
             "transcript_path": transcript_path,
-            "route_groups": speed_snap.get("route_groups").cloned().unwrap_or_else(|| json!([])),
-            "catalog_rpcs": speed_snap.get("catalog_rpcs").cloned().unwrap_or_else(|| json!({
-                "n": 0,
-                "total_s": 0.0,
-                "seconds_per_min": 0.0,
-                "methods": [],
-            })),
-            "event_loop": speed_snap.get("event_loop").cloned().unwrap_or_else(|| json!({
-                "n": 0,
-                "p50_ms": Value::Null,
-                "p95_ms": Value::Null,
-                "p99_ms": Value::Null,
-                "stalls": 0,
-                "stall_ms": 112,
-            })),
-            "exemplars": speed_snap.get("exemplars").cloned().unwrap_or_else(|| json!([])),
+            "route_groups": speed_snap["route_groups"],
+            // The runtime does not time catalog RPCs by method.
+            "catalog_rpcs": {"n": 0, "total_s": 0.0, "seconds_per_min": 0.0, "methods": []},
+            "event_loop": speed_snap["event_loop"],
+            "exemplars": speed_snap["exemplars"],
             "web_vitals": web_vitals,
             "catalog_writer": catalog_writer,
             "canary": {

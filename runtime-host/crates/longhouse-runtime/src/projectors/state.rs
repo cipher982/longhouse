@@ -504,7 +504,10 @@ impl ProjectorsRuntimeState {
         io.wire_bytes = io.wire_bytes.saturating_add(wire_bytes);
     }
 
-    /// Snapshot matching `GET /api/speed` (`SpeedResponse`) for the default `"1h"` window.
+    /// The in-process half of `GET /api/speed`: the ledger, request routes, the
+    /// ingest hop, the event loop, exemplars and catalog writer timings. The
+    /// route adds what it measures elsewhere (browser paint, machine ship, web
+    /// vitals, the canary). Default `"1h"` window.
     pub fn speed_snapshot(&self) -> Value {
         self.speed_snapshot_for_window("1h")
     }
@@ -655,8 +658,6 @@ impl ProjectorsRuntimeState {
                 "window_minutes": minutes,
             },
             "write_path": write_path,
-            "read_path": [],
-            "transcript_path": [],
             "route_groups": [{
                 "id": "runtime",
                 "title": "Runtime requests",
@@ -666,27 +667,9 @@ impl ProjectorsRuntimeState {
                 "total_s": round1(total_req_s),
                 "routes": all_routes,
             }],
-            "catalog_rpcs": {
-                "n": 0,
-                "total_s": 0.0,
-                "seconds_per_min": 0.0,
-                "methods": [],
-            },
             "event_loop": event_loop,
             "exemplars": exemplars,
-            "web_vitals": [
-                { "name": "LCP", "unit": "ms", "n": 0, "p50": Value::Null, "p75": Value::Null, "p95": Value::Null },
-                { "name": "INP", "unit": "ms", "n": 0, "p50": Value::Null, "p75": Value::Null, "p95": Value::Null },
-                { "name": "TTFB", "unit": "ms", "n": 0, "p50": Value::Null, "p75": Value::Null, "p95": Value::Null },
-                { "name": "CLS", "unit": "score", "n": 0, "p50": Value::Null, "p75": Value::Null, "p95": Value::Null },
-            ],
             "catalog_writer": catalog_writer,
-            "canary": {
-                "ok": true,
-                "required_hops_alive": true,
-                "sse_p95_ms": Value::Null,
-                "sse_sample_count": 0,
-            },
         })
     }
 

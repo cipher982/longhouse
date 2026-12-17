@@ -586,11 +586,18 @@ pub(super) async fn telemetry_selfcheck_handler(
         guard.canary_selfcheck(window_s, Instant::now())
     };
 
-    let speed_snap = state.projectors.speed_snapshot();
-    let writer_after_open = speed_snap
-        .get("writer_after_open")
-        .cloned()
-        .unwrap_or_else(|| json!({"available": false}));
+    // The longest catalog write in the minutes after this process opened
+    // admission, keyed by runtime epoch; longhouse-deploy-calm joins it to the
+    // deploy attempt that started this process.
+    let stats = state.catalog.call("writer.stats.v2", json!({})).await.ok();
+    let writer_after_open = match stats.as_ref().and_then(|s| s.pointer("/writer/after_open")) {
+        Some(Value::Object(current)) => {
+            let mut row = current.clone();
+            row.insert("runtime_epoch".into(), json!(state.admission.runtime_epoch));
+            json!({"available": true, "current": current, "recent": [row]})
+        }
+        _ => json!({"available": false}),
+    };
 
     let unserved_rows = match state
         .catalog

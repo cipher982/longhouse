@@ -716,7 +716,16 @@ async fn speed_slos_count_requests_by_route_template_in_the_selfcheck_and_speed_
             .unwrap()
     };
 
-    let verdict = get_json("/api/telemetry/selfcheck").await["speed"].clone();
+    let selfcheck = get_json("/api/telemetry/selfcheck").await;
+    // longhouse-deploy-calm joins the writer's post-open window to the deploy
+    // attempt by runtime epoch.
+    let after_open = &selfcheck["writer_after_open"];
+    assert_eq!(after_open["available"], true, "{after_open}");
+    assert_eq!(
+        after_open["recent"][0]["runtime_epoch"],
+        json!(tenant.state.admission.runtime_epoch)
+    );
+    let verdict = selfcheck["speed"].clone();
     assert_eq!(verdict["available"], true);
     assert_eq!(verdict["ok"], true, "{verdict}");
     let detail = row(&verdict["slos"], "session_detail");
@@ -729,6 +738,17 @@ async fn speed_slos_count_requests_by_route_template_in_the_selfcheck_and_speed_
     assert_eq!(detail["n"], 20);
     assert_eq!(detail["target_ms"], 500.0);
     assert!(row(&speed["slos"], "hot_api")["n"].as_u64() >= Some(20));
+    // The page carries the hops measured outside the request ledger too.
+    let hops = |path: &str| -> Vec<String> {
+        speed[path]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hop| hop["hop"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(hops("write_path"), ["machine_ship", "ingest_request"]);
+    assert_eq!(hops("read_path"), ["server_paint", "arrival_paint"]);
 }
 
 #[tokio::test]
