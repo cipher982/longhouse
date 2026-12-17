@@ -1539,7 +1539,8 @@ pub fn dispatch_reader_request(
             let valid_keys = required.iter().all(|k| map.contains_key(*k))
                 && map
                     .keys()
-                    .all(|k| required.contains(&k.as_str()) || k == "object_cursor");
+                    .all(|k| required.contains(&k.as_str()) || k == "object_cursor" || k == "paths_only")
+                && map.get("paths_only").is_none_or(Value::is_boolean);
             if !valid_keys {
                 return error_response(
                     request.id.clone(),
@@ -1623,6 +1624,7 @@ pub fn dispatch_reader_request(
                 before_order_key.as_ref(),
                 limit,
                 object_cursor.as_ref(),
+                map.get("paths_only").and_then(Value::as_bool).unwrap_or(false),
                 deadline_mono_ns,
             )
         }

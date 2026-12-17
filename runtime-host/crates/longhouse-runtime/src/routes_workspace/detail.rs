@@ -24,7 +24,7 @@ use crate::http_util::{bool_field, i64_field, json_err, str_field};
 use crate::transcript_render::{
     build_projection_value, decode_raw_export_cursor_token, encode_jsonl_b64_gzip,
     format_transcript_json_export, format_transcript_markdown, input_origins_by_event,
-    is_lower_sha256, lite_projection, lite_workspace, project_goal, project_last_turn,
+    is_lower_sha256, lite_workspace, project_goal, project_last_turn,
     project_page_items, project_recap, project_turn_ends_by_event, raw_export_cursor_token,
     read_raw_object, read_verified_compressed, served_event_id, strip_noise, ObjectReadError,
     RawExportCursor, DETAIL_LITE,
@@ -32,6 +32,7 @@ use crate::transcript_render::{
 use crate::AppState;
 
 use super::machines::is_known_effort;
+use super::prepared_page::PageRequest;
 use super::projection::{
     attach_session_headers, build_machine_session_response, build_session_response_json,
     build_workspace_revision, load_machine_sleeps, load_session_hud_extras,
@@ -438,69 +439,32 @@ pub(crate) async fn read_session_projection(
 
     let resolved = resolve_live_session(&state, &session_id, owner_id, true).await?;
     let effective_uuid = parse_uuid_or_422(&resolved.effective_session_id, "session_id")?;
-    let (_storage, provider_facts, media_refs, _sync_warning) =
-        load_session_hud_extras(&state, &resolved, owner_id, false).await;
-    let sleeps = load_machine_sleeps(&state, &resolved, owner_id).await;
-    let input_receipts = load_session_input_receipts(&state, &resolved, owner_id).await;
-    let provider = resolved
-        .legacy_facts
-        .pointer("/catalog/provider")
-        .and_then(Value::as_str);
-    let closed = resolved.session_state.disposition.state == "closed";
-    let machine_name = resolved
-        .legacy_facts
-        .pointer("/catalog/device_name")
-        .or_else(|| resolved.legacy_facts.pointer("/catalog/device_id"))
-        .and_then(Value::as_str);
-    let root_id = resolved
-        .legacy_facts
-        .pointer("/catalog/thread_root_session_id")
-        .and_then(Value::as_str)
-        .unwrap_or(&resolved.effective_session_id);
-    let transcript_rev = Some(resolved.session_state.transcript.transcript_revision);
-
-    let loaded = read_storage_v2_events_page(
-        &state,
-        effective_uuid,
-        owner_id,
-        query.cursor.as_deref(),
-        &anchor,
+    let ((storage, provider_facts, media_refs, _), sleeps, input_receipts) = tokio::join!(
+        load_session_hud_extras(&state, &resolved, owner_id, false),
+        load_machine_sleeps(&state, &resolved, owner_id),
+        load_session_input_receipts(&state, &resolved, owner_id),
+    );
+    let page = PageRequest {
+        anchor: &anchor,
+        cursor: query.cursor.as_deref(),
         limit,
-        &branch_mode,
-    )
-    .await?;
-
-    let (items, _turn_ends) = project_page_items(
+        branch: &branch_mode,
+        detail: &detail,
+        adaptive: false,
+    }
+    .read(
+        &state,
+        owner_id,
         effective_uuid,
-        provider,
-        closed,
-        false,
-        Some(&loaded.page),
-        &anchor,
-        query.cursor.as_deref(),
+        &resolved,
+        storage.as_ref(),
         &provider_facts,
         &media_refs,
         &sleeps,
-        machine_name,
-        &input_origins_by_event(&input_receipts),
-    );
-    let full = build_projection_value(
-        effective_uuid,
-        &branch_mode,
-        &anchor,
-        query.cursor.as_deref(),
-        Some(&loaded.page),
-        items,
-        root_id,
-        &resolved.effective_session_id,
-        transcript_rev,
-    );
-    let body = if detail == DETAIL_LITE {
-        lite_projection(&full)
-    } else {
-        full
-    };
-    Ok(body)
+        &input_receipts,
+    )
+    .await?;
+    Ok(page.projection)
 }
 
 async fn session_projection_impl(
@@ -785,6 +749,7 @@ pub async fn timeline_session_mobile_tail_handler(
     Query(query): Query<MobileTailQuery>,
     req: Request,
 ) -> Response {
+    let started = std::time::Instant::now();
     let owner_id = match authorize_browser(req.headers(), &state).await {
         BrowserAuthResult::Owner(id) => id,
         BrowserAuthResult::Http(resp) => return resp,
@@ -813,61 +778,48 @@ pub async fn timeline_session_mobile_tail_handler(
         Err(r) => return r,
     };
 
-    let (storage, provider_facts, media_refs, sync_warning) =
-        load_session_hud_extras(&state, &resolved, owner_id, true).await;
-    let input_receipts = load_session_input_receipts(&state, &resolved, owner_id).await;
-    let sleeps = load_machine_sleeps(&state, &resolved, owner_id).await;
+    let ((storage, provider_facts, media_refs, sync_warning), sleeps, input_receipts) = tokio::join!(
+        load_session_hud_extras(&state, &resolved, owner_id, true),
+        load_machine_sleeps(&state, &resolved, owner_id),
+        load_session_input_receipts(&state, &resolved, owner_id),
+    );
+    let request = PageRequest {
+        anchor: &page_anchor,
+        cursor: query.cursor.as_deref(),
+        limit,
+        branch: &branch_mode,
+        detail: &detail,
+        adaptive: detail == DETAIL_LITE
+            && limit == 200
+            && page_anchor == "tail"
+            && query.cursor.is_none(),
+    };
+    let page = match request
+        .read(
+            &state,
+            owner_id,
+            effective_uuid,
+            &resolved,
+            storage.as_ref(),
+            &provider_facts,
+            &media_refs,
+            &sleeps,
+            &input_receipts,
+        )
+        .await
+    {
+        Ok(page) => page,
+        Err(resp) => return resp,
+    };
     let provider = resolved
         .legacy_facts
         .pointer("/catalog/provider")
         .and_then(Value::as_str);
-    let closed = resolved.session_state.disposition.state == "closed";
-    let machine_name = resolved
-        .legacy_facts
-        .pointer("/catalog/device_name")
-        .or_else(|| resolved.legacy_facts.pointer("/catalog/device_id"))
-        .and_then(Value::as_str);
-    let root_id = resolved
-        .legacy_facts
-        .pointer("/catalog/thread_root_session_id")
-        .and_then(Value::as_str)
-        .unwrap_or(&resolved.effective_session_id);
-    let transcript_rev = Some(resolved.session_state.transcript.transcript_revision);
-
-    let loaded = match read_storage_v2_events_page(
-        &state,
-        effective_uuid,
-        owner_id,
-        query.cursor.as_deref(),
-        &page_anchor,
-        limit,
-        &branch_mode,
-    )
-    .await
-    {
-        Ok(l) => l,
-        Err(resp) => return resp,
-    };
-
-    let (items, turn_ends) = project_page_items(
-        effective_uuid,
-        provider,
-        closed,
-        false,
-        Some(&loaded.page),
-        &page_anchor,
-        query.cursor.as_deref(),
-        &provider_facts,
-        &media_refs,
-        &sleeps,
-        machine_name,
-        &input_origins_by_event(&input_receipts),
-    );
     let runtime_meta = resolved
         .legacy_facts
         .get("runtime_meta")
         .unwrap_or(&Value::Null);
-    let last_turn = project_last_turn(&provider_facts, &turn_ends);
+    let last_turn = page.last_turn;
     let recap = project_recap(&provider_facts);
     let goal = project_goal(&provider_facts);
     let hud = project_session_hud_json(
@@ -889,34 +841,9 @@ pub async fn timeline_session_mobile_tail_handler(
         None,
     );
 
-    let full_proj = build_projection_value(
-        effective_uuid,
-        &branch_mode,
-        &page_anchor,
-        query.cursor.as_deref(),
-        Some(&loaded.page),
-        items,
-        root_id,
-        &resolved.effective_session_id,
-        transcript_rev,
-    );
-    let projection = if detail == DETAIL_LITE {
-        lite_projection(&full_proj)
-    } else {
-        full_proj
-    };
-    let snapshot_event_id = loaded
-        .page
-        .events
-        .first()
-        .map(served_event_id)
-        .filter(|s| !s.is_empty());
-    let latest_event_id = loaded
-        .page
-        .events
-        .last()
-        .map(served_event_id)
-        .filter(|s| !s.is_empty());
+    let projection = page.projection;
+    let snapshot_event_id = page.snapshot_event_id;
+    let latest_event_id = page.latest_event_id;
     let workspace_revision = build_workspace_revision(&resolved, latest_event_id.as_deref(), 1);
 
     let mut resp = (
@@ -931,6 +858,14 @@ pub async fn timeline_session_mobile_tail_handler(
     )
         .into_response();
     attach_session_headers(&mut resp, &resolved);
+    let source = if page.reused { "hit" } else { "build" };
+    let timing = format!(
+        "transcript;dur={:.1};desc={source}",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    if let Ok(value) = HeaderValue::from_str(&timing) {
+        resp.headers_mut().append("server-timing", value);
+    }
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp

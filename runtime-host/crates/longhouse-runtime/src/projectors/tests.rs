@@ -412,7 +412,7 @@ async fn mobile_tail_pages_back_by_default_and_forward_only_on_request() {
     let id = Uuid::new_v4();
     seed_storage_v2_session_with_render(&state, id, "question", "answer").await;
     let app = crate::build_router(state.clone(), false);
-    let page = |params: String| {
+    let page = |params: String, cached: bool| {
         let app = app.clone();
         async move {
             let uri =
@@ -422,6 +422,8 @@ async fn mobile_tail_pages_back_by_default_and_forward_only_on_request() {
                 .await
                 .unwrap();
             assert_eq!(response.status(), 200);
+            let timing = response.headers()["server-timing"].to_str().unwrap();
+            assert_eq!(timing.contains("desc=hit"), cached, "{timing}");
             let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
                 .await
                 .unwrap();
@@ -429,22 +431,32 @@ async fn mobile_tail_pages_back_by_default_and_forward_only_on_request() {
         }
     };
 
-    let latest = page(String::new()).await;
+    let latest = page(String::new(), false).await;
     let projection = &latest["projection"];
+    assert_eq!(&page(String::new(), true).await["projection"], projection);
     assert_eq!(projection["items"][0]["event"]["content_text"], "answer");
     assert_eq!(projection["has_more"], true);
     let cursor = projection["next_cursor"].as_str().unwrap();
-    let older = page(format!("&cursor={cursor}")).await;
+    let older = page(format!("&cursor={cursor}"), false).await;
     assert_eq!(older["page_anchor"], "tail");
     let first = &older["projection"]["items"][0]["event"];
     assert_eq!(first["content_text"], "question");
     assert_eq!(older["projection"]["has_more"], false);
     let cursor = first["cursor"].as_str().unwrap();
-    let newer = page(format!("&cursor={cursor}&anchor=start")).await;
+    let newer = page(format!("&cursor={cursor}&anchor=start"), false).await;
     assert_eq!(newer["page_anchor"], "start");
     assert_eq!(newer["projection"]["items"], projection["items"]);
     assert_eq!(projection["total"], 2);
     assert_eq!(projection["page_offset"], 1);
+    // A revision change makes every prepared page for the old revision unusable.
+    let db = rusqlite::Connection::open(tmp.path.join("tenant-mobile/live.db")).unwrap();
+    db.execute(
+        "UPDATE sessions SET transcript_revision = transcript_revision + 1 WHERE session_id = ?",
+        [id.to_string()],
+    )
+    .unwrap();
+    let changed = page(String::new(), false).await;
+    assert_ne!(changed["projection"]["transcript_revision"], projection["transcript_revision"]);
     state.lifecycle.cancel.cancel();
 }
 

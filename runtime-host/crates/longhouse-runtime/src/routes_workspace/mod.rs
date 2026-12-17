@@ -10,6 +10,7 @@ pub(crate) use detail::read_session_projection;
 mod import;
 mod machines;
 pub(crate) mod projection;
+mod prepared_page;
 mod render_cache;
 mod timeline;
 pub(crate) use timeline::build_timeline_card_from_catalog_row;

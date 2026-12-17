@@ -51,32 +51,6 @@ pub fn is_tool_start(item: Option<&Value>) -> bool {
     item.and_then(|v| v.get("kind")).and_then(Value::as_str) == Some("tool_start")
 }
 
-fn superseded_tool_start_ids(events: &[Value]) -> HashSet<String> {
-    let mut completed_ids: HashSet<&str> = HashSet::new();
-    for ev in events {
-        if !is_tool_start(ev.get("item")) {
-            if let Some(tcid) = ev.get("tool_call_id").and_then(Value::as_str) {
-                if ev.get("tool_name").is_some() {
-                    completed_ids.insert(tcid);
-                }
-            }
-        }
-    }
-    let mut out = HashSet::new();
-    for ev in events {
-        if is_tool_start(ev.get("item")) {
-            if let Some(tcid) = ev.get("tool_call_id").and_then(Value::as_str) {
-                if completed_ids.contains(tcid) {
-                    if let Some(eid) = ev.get("event_id").and_then(Value::as_str) {
-                        out.insert(eid.to_string());
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
 fn running_tool_start_call_ids(events: &[Value]) -> HashSet<String> {
     let mut active = HashSet::new();
     for ev in events {
@@ -150,7 +124,16 @@ pub fn project_render_events_page<T: std::borrow::Borrow<DecodedRenderObject>>(
         Vec::new();
     let mut claude_semantic_ids: HashSet<String> = HashSet::new();
     let mut primary_seen: HashSet<(String, i64)> = HashSet::new();
-    let mut ordered: Vec<(OrderKey, Value)> = Vec::new();
+    // Keep the ordering pass lightweight. Only rows on the requested page
+    // need an encoded cursor, a cloned tool body and a JSON wire object.
+    struct Candidate<'a> {
+        key: OrderKey,
+        spec: &'a RenderObjectSpec,
+        rec: &'a RenderRecord,
+        served_id: String,
+        abandoned: bool,
+    }
+    let mut ordered = Vec::new();
 
     for decoded in decoded_objects {
         let spec = &decoded.borrow().spec;
@@ -195,51 +178,16 @@ pub fn project_render_events_page<T: std::borrow::Borrow<DecodedRenderObject>>(
                 continue;
             }
 
-            let cur_obj = RenderDetailCursor {
-                session_id,
-                render_generation: generation_id,
-                order_time_us: rec.order_time_us,
-                machine_id: spec.machine_id.clone(),
-                provider: spec.provider.clone(),
-                opaque_source_id: spec.opaque_source_id.clone(),
-                source_epoch: spec.source_epoch,
-                source_position: rec.source_position,
-                event_subordinal: rec.event_subordinal,
-                event_tag: Some(render_event_tag(&rec.event_id)),
-            };
-            let cursor_tok = render_detail_cursor_token(&cur_obj).unwrap_or_default();
-            let role = if ik == Some("provider_notification") {
-                "system"
-            } else {
-                rec.role.as_str()
-            };
-            let wire = json!({
-                "event_id": rec.event_id,
-                "served_id": served_id,
-                "cursor": cursor_tok,
-                "timestamp": format_timestamp_us(rec.order_time_us),
-                "role": role,
-                "content_text": rec.content_text,
-                "interaction_kind": rec.interaction_kind,
-                "item": rec.item,
-                "tool_name": rec.tool_name,
-                "tool_input_json": rec.tool_input_json,
-                "tool_output_text": rec.tool_output_text,
-                "tool_call_id": rec.tool_call_id,
-                "thread_id": rec.thread_id,
-                "branch_kind": rec.branch_kind,
-                "raw_locator": {
-                    "source_envelope_id": spec.source_envelope_id,
-                    "raw_record_ordinal": rec.raw_record_ordinal,
-                    "source_position": rec.source_position,
-                    "event_subordinal": rec.event_subordinal,
-                },
+            ordered.push(Candidate {
+                key,
+                spec,
+                rec,
+                served_id,
+                abandoned: false,
             });
-            ordered.push((key, wire));
         }
     }
-
-    ordered.sort_by(|a, b| a.0.cmp(&b.0));
+    ordered.sort_by(|a, b| a.key.cmp(&b.key));
 
     // Infer abandoned sibling branches for Claude
     let mut abandoned_events = catalog_abandoned;
@@ -259,69 +207,97 @@ pub fn project_render_events_page<T: std::borrow::Borrow<DecodedRenderObject>>(
             .filter(|eid| claude_semantic_ids.contains(*eid) && !explicit.contains(eid.as_str()))
             .count();
         abandoned_events += newly_abandoned;
-        for (_, wire) in &mut ordered {
-            if let Some(eid) = wire.get("event_id").and_then(Value::as_str) {
-                if superseded.contains(eid) {
-                    if let Some(obj) = wire.as_object_mut() {
-                        obj.insert("branch_kind".into(), json!("abandoned"));
-                    }
-                }
-            }
+        for row in &mut ordered {
+            row.abandoned = superseded.contains(&row.rec.event_id);
         }
         if branch_mode == "head" {
-            ordered.retain(|(_, wire)| {
-                wire.get("event_id")
-                    .and_then(Value::as_str)
-                    .is_none_or(|eid| !superseded.contains(eid))
-            });
+            ordered.retain(|row| !row.abandoned);
         }
     }
-
-    // Drop copies of primary rows (same event_id + order_time_us from a secondary source)
-    ordered.retain(|(key, wire)| {
-        let eid = wire.get("event_id").and_then(Value::as_str).unwrap_or("");
-        let sid = wire.get("served_id").and_then(Value::as_str).unwrap_or("");
-        if sid != eid && primary_seen.contains(&(eid.to_string(), key.0)) {
-            return false;
-        }
-        true
+    ordered.retain(|row| {
+        row.served_id == row.rec.event_id
+            || !primary_seen.contains(&(row.rec.event_id.clone(), row.key.0))
     });
 
-    // Drop superseded tool_start rows
-    let raw_wires: Vec<Value> = ordered.iter().map(|(_, w)| w.clone()).collect();
-    let sup_starts = superseded_tool_start_ids(&raw_wires);
-    if !sup_starts.is_empty() {
-        ordered.retain(|(_, wire)| {
-            wire.get("event_id")
-                .and_then(Value::as_str)
-                .is_none_or(|eid| !sup_starts.contains(eid))
-        });
-    }
+    let completed: HashSet<_> = ordered
+        .iter()
+        .filter(|row| !is_tool_start(row.rec.item.as_ref()))
+        .filter_map(|row| row.rec.tool_call_id.as_deref())
+        .collect();
+    let superseded: HashSet<_> = ordered
+        .iter()
+        .filter(|row| {
+            is_tool_start(row.rec.item.as_ref())
+                && row
+                    .rec
+                    .tool_call_id
+                    .as_deref()
+                    .is_some_and(|id| completed.contains(id))
+        })
+        .map(|row| row.rec.event_id.as_str())
+        .collect();
+    ordered.retain(|row| !superseded.contains(row.rec.event_id.as_str()));
 
-    // Disambiguate repeated served_ids
+    // Count duplicates before slicing, including siblings outside this page.
     let mut seen_ids: HashMap<String, usize> = HashMap::new();
-    for (_, wire) in &mut ordered {
-        let base_id = served_event_id(wire);
-        let count = seen_ids.entry(base_id.clone()).or_insert(0);
-        *count += 1;
-        if *count > 1 {
-            if let Some(obj) = wire.as_object_mut() {
-                obj.insert(
-                    "served_id".into(),
-                    json!(format!("{base_id}~{}", *count - 1)),
-                );
-            }
+    for row in &mut ordered {
+        let count = seen_ids.entry(row.served_id.clone()).or_insert(0);
+        if *count > 0 {
+            row.served_id = format!("{}~{count}", row.served_id);
         }
+        *count += 1;
     }
 
-    let total_kept = ordered.len();
-    let has_more = total_kept > limit || more_objects_unloaded;
-    let slice: Vec<Value> = if anchor == "start" {
-        ordered.into_iter().take(limit).map(|(_, w)| w).collect()
+    let has_more = ordered.len() > limit || more_objects_unloaded;
+    let start = if anchor == "start" {
+        0
     } else {
-        let start = total_kept.saturating_sub(limit);
-        ordered.into_iter().skip(start).map(|(_, w)| w).collect()
+        ordered.len().saturating_sub(limit)
     };
+    let slice: Vec<Value> = ordered.into_iter().skip(start).take(limit)
+        .map(|Candidate { spec, rec, served_id, abandoned, .. }| {
+            let ik = rec.interaction_kind.as_deref();
+            let cur_obj = RenderDetailCursor {
+                session_id,
+                render_generation: generation_id,
+                order_time_us: rec.order_time_us,
+                machine_id: spec.machine_id.clone(),
+                provider: spec.provider.clone(),
+                opaque_source_id: spec.opaque_source_id.clone(),
+                source_epoch: spec.source_epoch,
+                source_position: rec.source_position,
+                event_subordinal: rec.event_subordinal,
+                event_tag: Some(render_event_tag(&rec.event_id)),
+            };
+            let cursor_tok = render_detail_cursor_token(&cur_obj).unwrap_or_default();
+            let role = if ik == Some("provider_notification") {
+                "system"
+            } else {
+                rec.role.as_str()
+            };
+            json!({
+                "event_id": rec.event_id,
+                "served_id": served_id,
+                "cursor": cursor_tok,
+                "timestamp": format_timestamp_us(rec.order_time_us),
+                "role": role,
+                "content_text": rec.content_text,
+                "interaction_kind": rec.interaction_kind,
+                "item": rec.item,
+                "tool_name": rec.tool_name,
+                "tool_input_json": rec.tool_input_json,
+                "tool_output_text": rec.tool_output_text,
+                "tool_call_id": rec.tool_call_id,
+                "thread_id": rec.thread_id,
+                "branch_kind": if abandoned { Some("abandoned") } else { rec.branch_kind.as_deref() },
+                "raw_locator": {
+                    "source_envelope_id": spec.source_envelope_id,
+                    "raw_record_ordinal": rec.raw_record_ordinal,
+                    "source_position": rec.source_position,
+                    "event_subordinal": rec.event_subordinal,
+                },
+            })
+        }).collect();
 
     let next_cursor = if has_more {
         if anchor == "start" {

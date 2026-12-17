@@ -31,6 +31,7 @@ impl CatalogReadStore {
         before_order_key: Option<&RenderOrderKey>,
         limit: i64,
         object_cursor: Option<&RenderObjectCursor>,
+        paths_only: bool,
         deadline: Option<u128>,
     ) -> Result<Value, StoreError> {
         let observed_at_iso = format_python_utc_iso(Utc::now());
@@ -86,8 +87,15 @@ impl CatalogReadStore {
                         }
                     }
 
+                    // A page reader needs only two fields per immutable object.
+                    // Avoid copying previews and metadata across the catalog socket.
+                    let columns = if paths_only {
+                        "object_hash, object_path"
+                    } else {
+                        RENDER_OBJECT_SELECT_COLS
+                    };
                     let mut sql = format!(
-                        "SELECT {RENDER_OBJECT_SELECT_COLS} FROM render_objects \
+                        "SELECT {columns} FROM render_objects \
                          WHERE generation_id = ?1 AND retired_at IS NULL AND event_count > 0"
                     );
                     let mut binds: Vec<rusqlite::types::Value> =
@@ -176,10 +184,16 @@ impl CatalogReadStore {
 
                     let mut stmt = conn.prepare(&sql)?;
                     let bind_refs: Vec<&dyn ToSql> = binds.iter().map(|v| v as &dyn ToSql).collect();
-                    let mapped = stmt.query_map(
-                        params_from_iter(bind_refs),
-                        render_object_manifest_dto,
-                    )?;
+                    let mapped = stmt.query_map(params_from_iter(bind_refs), |row| {
+                        if paths_only {
+                            Ok(json!({
+                                "object_hash": row.get::<_, String>(0)?,
+                                "object_path": row.get::<_, String>(1)?,
+                            }))
+                        } else {
+                            render_object_manifest_dto(row)
+                        }
+                    })?;
                     for item in mapped {
                         objects.push(item?);
                     }

@@ -86,6 +86,7 @@ pub(super) async fn read_storage_v2_events_page(
                 "anchor": anchor,
                 "after_order_key": after_order_key,
                 "before_order_key": before_order_key,
+                "paths_only": true,
                 "limit": RENDER_MANIFEST_PAGE_LIMIT,
             }),
         )
@@ -166,7 +167,7 @@ pub(super) async fn read_storage_v2_events_page(
     let descriptors = manifest
         .get("objects")
         .and_then(Value::as_array)
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default();
 
     const MAX_AGGREGATE_RENDER_EVENTS: usize = 250_000;
@@ -395,7 +396,9 @@ pub(super) async fn read_storage_v2_event_bodies(
 }
 
 /// Per-tenant bounded LRU cache of immutable decoded render objects (zero global state).
-pub const DEFAULT_RENDER_OBJECT_CACHE_MAX_ENTRIES: usize = 128;
+// Keep two small-object manifest windows so an append or an older read
+// can reuse the last open. Large objects hit the same byte cap as before.
+pub const DEFAULT_RENDER_OBJECT_CACHE_MAX_ENTRIES: usize = 2 * RENDER_MANIFEST_PAGE_LIMIT;
 pub const DEFAULT_RENDER_OBJECT_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 fn estimate_json_bytes(val: &Value) -> usize {
@@ -460,6 +463,7 @@ struct RenderObjectCacheInner {
 ///
 /// Owned by `TenantContext` via `AppState` so dropping a tenant immediately releases its cache.
 pub struct RenderObjectCache {
+    pub(super) pages: super::prepared_page::PreparedPages,
     max_entries: usize,
     max_bytes: usize,
     inner: Mutex<RenderObjectCacheInner>,
@@ -480,6 +484,7 @@ impl RenderObjectCache {
             max_entries,
             max_bytes,
             inner: Mutex::new(RenderObjectCacheInner::default()),
+            pages: Default::default(),
         }
     }
 
