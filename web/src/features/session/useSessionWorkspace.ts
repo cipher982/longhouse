@@ -418,6 +418,10 @@ export function useSessionWorkspace(
       // Input rows were asked for while this round ran: it may have read
       // before the change that asked, so landing does not settle them.
       inputsAskedLate: false,
+      // The next round reads the whole tail for input rows: they changed
+      // while no stream was attached, and an input the page never held may
+      // stand anywhere in it, before a delta's rows. Kept until one lands.
+      inputsWhole: false,
     };
     let disposed = false;
     let latestReported = 0;
@@ -428,9 +432,12 @@ export function useSessionWorkspace(
     // does not excuse the read (it means unchanged since the last push, which
     // this page declined or never held), and the backoff retries a failed one.
     let inputsOwed = false;
-    // `covered`: a round this frame started reads them already.
-    const oweInputs = ({ covered = false }: { covered?: boolean } = {}) => {
+    // `covered`: a round this frame started reads them already. `whole`: the
+    // round reads the whole tail (set before a frame's own round starts, so
+    // that one does).
+    const oweInputs = ({ covered = false, whole = false }: { covered?: boolean; whole?: boolean } = {}) => {
       inputsOwed = true;
+      if (whole && !covered) transcript.inputsWhole = true;
       // Inputs above the tail read before now are read again.
       markInputsAboveTailStale(queryClient, sessionId);
       if (covered) return;
@@ -707,8 +714,10 @@ export function useSessionWorkspace(
       transcript.inFlight = true;
       transcript.covers = latestReported;
       transcript.inputsAskedLate = false;
-      const whole = transcript.readWhole;
+      const inputsWhole = transcript.inputsWhole;
+      const whole = transcript.readWhole || inputsWhole;
       transcript.readWhole = false;
+      transcript.inputsWhole = false;
       // The subagent list is read beside the transcript, not as part of the
       // round: the round holds pushed rows that wait on it, and that read has
       // no deadline of its own.
@@ -720,6 +729,7 @@ export function useSessionWorkspace(
         .then((tailRead) => {
           transcript.inFlight = false;
           if (disposed) return;
+          if (!tailRead && inputsWhole) transcript.inputsWhole = true;
           // Rows that arrived during the read continue what it brought; rows
           // it left unable to continue are read next, at once.
           if (drainWaitingRows()) transcript.queued = true;
@@ -855,7 +865,7 @@ export function useSessionWorkspace(
       if (match) return;
       // Not inside the cache's own notification.
       queueMicrotask(() => {
-        if (!disposed) oweInputs();
+        if (!disposed) oweInputs({ whole: true });
       });
     });
 
@@ -866,19 +876,32 @@ export function useSessionWorkspace(
           streamEpochRef.current = data?.stream_epoch ?? null;
           recordServerClockSkew(data?.server_now_ms);
           armFreshnessDeadline();
-          // A fresh attachment (a reconnect, a tab shown again, a new server
-          // process) learns where the transcript is here, whatever it missed.
-          const readingBefore = transcript.inFlight;
-          observeTranscriptRevision(data?.transcript_revision);
           // Input rows change at the held revision, so the revision cannot
           // say what changed while no stream was attached (a receipt or turn
           // change, or the pushed rows after a frame a gap cut off; the new
           // connection's pushes start over). The attach names the receipts it
-          // starts from: held rows drawn from others are read once. With
-          // nothing held, the first read is compared once it lands.
+          // starts from: held rows drawn from others are read once, the whole
+          // tail, since an input the page never held may stand before a
+          // delta's rows. (One anchored above even the whole tail page needs
+          // a lost push and more new rows than a page holds while away; the
+          // page does not look for it.) With nothing held, the first read is
+          // compared once it lands.
           const match = heldInputsMatch(queryClient, sessionId, data?.inputs_sig);
           attachSig = match === null ? { sig: data?.inputs_sig } : null;
-          if (match === false) oweInputs({ covered: !readingBefore && transcript.inFlight });
+          // Input work a page left unfinished (an older page's read that
+          // failed, a tail that owes its inputs a read) is in the cache, not
+          // in this stream: it outlives a remount, which loses its retry.
+          const unfinished =
+            match !== null && (inputsAboveTailUnread(queryClient, sessionId) || heldInputsBehind(queryClient, sessionId));
+          // Before the revision is observed, so a round that starts reads whole.
+          if (match === false) transcript.inputsWhole = true;
+          // A fresh attachment (a reconnect, a tab shown again, a new server
+          // process) learns where the transcript is here, whatever it missed.
+          const readingBefore = transcript.inFlight;
+          observeTranscriptRevision(data?.transcript_revision);
+          if (match === false || unfinished) {
+            oweInputs({ covered: !readingBefore && transcript.inFlight, whole: match === false });
+          }
         },
         onHeartbeat: () => {
           activityFeed.markHeartbeat();

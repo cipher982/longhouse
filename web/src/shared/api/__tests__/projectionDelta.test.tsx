@@ -574,6 +574,41 @@ describe("input rows", () => {
       apiMocks.fetchAgentSessionProjection.mockReset();
     });
 
+    it("places an input the page never held, standing before a delta's rows, only with a whole-tail read", async () => {
+      // Away: another client's steer, taken mid-turn after row 30, whose push
+      // was lost; then twenty more rows.
+      const sessionId = "attach-unseen";
+      const queryClient = new QueryClient();
+      const key = ["agent-session-projection-infinite", sessionId, { limit: 1000, branch_mode: "head" }];
+      const heldTail = { ...page(range(1, 60), { revision: 12 }), inputs_sig: "aaaa", inputs_seq: 5 };
+      queryClient.setQueryData(key, held(heldTail));
+      apiMocks.fetchAgentSessionProjection.mockResolvedValueOnce(heldTail);
+      await refreshAgentSessionProjectionTail(queryClient, sessionId);
+      const steer = inputItem("web-9", { status: "delivered", intent: "steer", turn: { turn_id: "t-9", state: "active", is_fresh: true } }, "anchored");
+      apiMocks.fetchAgentSessionProjection.mockImplementation(async (_sid: string, params: { cursor?: string }) => {
+        const from = params.cursor ? Number(params.cursor.slice(2)) + 1 : 1;
+        const rows = page(range(from, 80), { revision: 13 });
+        const at = rows.items.findIndex((item) => item.event?.id === 30) + 1;
+        const items = at > 0 ? [...rows.items.slice(0, at), steer, ...rows.items.slice(at)] : rows.items;
+        return { ...rows, items, inputs_sig: "bbbb", inputs_seq: 9 };
+      });
+      const placed = () =>
+        queryClient
+          .getQueryData<{ pages: AgentSessionProjectionResponse[] }>(key)
+          ?.pages.at(-1)
+          ?.items.flatMap((item, index, items) => (item.kind === "input" ? [[items[index - 1]?.event?.id, item.input?.client_request_id]] : []));
+
+      // A delta from the last twenty rows never meets it, and the page takes
+      // the new fingerprint all the same.
+      await refreshAgentSessionProjectionTail(queryClient, sessionId);
+      expect(apiMocks.fetchAgentSessionProjection.mock.calls.at(-1)?.[1]).toMatchObject({ anchor: "start", cursor: "c-40" });
+      expect(placed()).toEqual([]);
+      expect(heldInputsMatch(queryClient, sessionId, "bbbb")).toBe(true);
+      // The whole tail places it.
+      await refreshAgentSessionProjectionTail(queryClient, sessionId, { whole: true });
+      expect(placed()).toEqual([[30, "web-9"]]);
+    });
+
     it("matches held input rows to the receipts an attach names, and keeps each read's fingerprint on the tail", async () => {
       const sessionId = "attach-sig";
       const queryClient = new QueryClient();
@@ -625,6 +660,7 @@ describe("input rows", () => {
       /** The inputs the tail ends with, and the inputs_seq it reads them at. */
       tailInputs?: () => Item[];
       tailSeq?: () => number;
+      tailSig?: () => string;
       tailFails?: () => boolean;
     };
     const stamped = (base: AgentSessionProjectionResponse, seq: number | undefined) =>
@@ -650,7 +686,11 @@ describe("input rows", () => {
         // The tail, whole or from a delta's cursor.
         if (server.tailFails?.()) throw new Error("503: the receipts could not be read");
         const rows = page(range(sinceRow(params.cursor), 50), { revision: 12 });
-        return stamped({ ...rows, items: [...rows.items, ...(server.tailInputs?.() ?? [])] }, server.tailSeq?.());
+        const sig = server.tailSig?.();
+        return stamped(
+          { ...rows, items: [...rows.items, ...(server.tailInputs?.() ?? [])], ...(sig === undefined ? {} : { inputs_sig: sig }) },
+          server.tailSeq?.(),
+        );
       });
       const pages = () => queryClient.getQueryData<{ pages: AgentSessionProjectionResponse[] }>(key)?.pages;
       const olderInputs = () =>
@@ -725,10 +765,15 @@ describe("input rows", () => {
       const { queryClient, olderInputs } = await olderPageHolding("older-503", sending, {
         history: () => [delivered, ...page(range(6, 25)).items],
         historyFails: () => down,
+        tailSig: () => "aaaa",
       });
       // The tail lands; the read for the input above it does not.
       await expect(refreshAgentSessionProjectionTail(queryClient, "older-503")).resolves.toBe(false);
       expect(olderInputs()).toEqual([[5, "delivering", null]]);
+      // What a page mounting now sees: a tail whose receipts are current,
+      // and in the cache, an input above it the pass has not read.
+      expect(heldInputsMatch(queryClient, "older-503", "aaaa")).toBe(true);
+      expect(inputsAboveTailUnread(queryClient, "older-503")).toBe(true);
       down = false;
       await expect(refreshAgentSessionProjectionTail(queryClient, "older-503")).resolves.toBe(true);
       expect(olderInputs()).toEqual([[5, "delivered", null]]);

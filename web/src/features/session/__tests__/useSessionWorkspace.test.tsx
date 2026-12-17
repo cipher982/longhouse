@@ -1234,8 +1234,11 @@ describe("useSessionWorkspace", () => {
       act(() => handlers()?.onConnected?.({ transcript_revision: 10, inputs_sig: "bbbb" }));
       await flush();
       expect(agentSessionMocks.heldInputsMatch).toHaveBeenCalledWith(expect.anything(), baseSession.id, "bbbb");
+      // The whole tail: an input the page never held may stand before a
+      // delta's rows.
       expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
-      // Behind as well: the one round reads both.
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenLastCalledWith(expect.anything(), baseSession.id, { whole: true });
+      // Behind as well: the one round reads both, whole.
       agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementation(() => {
         held = 12;
         return Promise.resolve(true);
@@ -1243,6 +1246,46 @@ describe("useSessionWorkspace", () => {
       agentSessionMocks.heldInputsMatch.mockReturnValueOnce(false);
       act(() => handlers()?.onConnected?.({ transcript_revision: 12, inputs_sig: "cccc" }));
       await flush();
+      await wait(1_100);
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenLastCalledWith(expect.anything(), baseSession.id, { whole: true });
+      // The next round is a delta again.
+      agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementation(() => {
+        held = 13;
+        return Promise.resolve(true);
+      });
+      act(() => handlers()?.onWorkspaceChanged?.(ingest(13)));
+      await flush();
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenLastCalledWith(expect.anything(), baseSession.id, { whole: false });
+    });
+
+    it("reads on an attach whose receipts match while input work is unfinished in the cache, after a remount too", async () => {
+      // An older page's read failed, or the tail owes its inputs a read: the
+      // retry went with the page that unmounted; the cache still says so.
+      let handlers: Handlers | undefined;
+      streamMocks.connectSessionWorkspaceStream.mockImplementation((_sessionId, nextHandlers) => {
+        handlers = nextHandlers as Handlers;
+        return vi.fn();
+      });
+      const first = renderHook(() => useSessionWorkspace(baseSession.id));
+      act(() => handlers?.onConnected?.({ transcript_revision: 10, inputs_sig: "aaaa" }));
+      await flush();
+      first.unmount();
+      agentSessionMocks.refreshAgentSessionProjectionTail.mockClear();
+
+      renderHook(() => useSessionWorkspace(baseSession.id));
+      agentSessionMocks.refreshAgentSessionProjectionTail.mockClear();
+      for (const unfinished of ["older page", "tail"] as const) {
+        if (unfinished === "older page") agentSessionMocks.inputsAboveTailUnread.mockReturnValueOnce(true);
+        else agentSessionMocks.heldInputsBehind.mockReturnValueOnce(true);
+        act(() => handlers?.onConnected?.({ transcript_revision: 10, inputs_sig: "aaaa" }));
+        await flush();
+      }
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+      // A round, not the whole tail: the fingerprint matched.
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenLastCalledWith(expect.anything(), baseSession.id, { whole: false });
+      // Nothing unfinished and receipts that match: nothing to read.
+      act(() => handlers?.onConnected?.({ transcript_revision: 10, inputs_sig: "aaaa" }));
       await wait(1_100);
       expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
     });
@@ -1284,6 +1327,9 @@ describe("useSessionWorkspace", () => {
           await flush();
           expect(agentSessionMocks.heldInputsMatch).toHaveBeenLastCalledWith(expect.anything(), baseSession.id, "bbbb");
           expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(changed ? 1 : 0);
+          if (changed) {
+            expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenLastCalledWith(expect.anything(), baseSession.id, { whole: true });
+          }
           // Compared once.
           act(() => cacheListeners.forEach((listener) => listener()));
           await wait(1_100);
