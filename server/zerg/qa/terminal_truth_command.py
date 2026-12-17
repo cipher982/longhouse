@@ -1128,6 +1128,15 @@ def run_command_cell_in(
                             f"turn_still_held={still_held}",
                         )
                     )
+                    # Every reader (a reload, another device) sees the answer the sender saw: the receipt keeps it.
+                    stored = (sent.get("receipt") or {}).get("command") or {}
+                    checks.append(
+                        (
+                            f"{text}'s receipt keeps the provider's answer",
+                            bool(reply) and stored == reply,
+                            f"receipt command={json.dumps(stored)}",
+                        )
+                    )
                     ok, detail = release_the_turn(pas, plan)
                     checks.append(("the held turn ends once the model answers", ok, detail))
                 effect: str | None = None
