@@ -14,8 +14,8 @@ use uuid::Uuid;
 use super::projection::ResolvedSession;
 use super::render_cache::read_storage_v2_events_page;
 use crate::transcript_render::{
-    build_projection_value, input_origins_by_event, lite_projection, project_last_turn,
-    project_page_items, served_event_id, RenderPageResult, DETAIL_LITE,
+    build_projection_value, lite_projection, project_last_turn, project_page_items,
+    served_event_id, RenderPageResult, DETAIL_LITE,
 };
 use crate::AppState;
 
@@ -132,7 +132,11 @@ impl PageRequest<'_> {
         // The revision covers render writes and repairs. Receipts, sleeps,
         // facts and attachment availability can change independently. Rows
         // contain content-addressed paths. Access to the bytes is checked
-        // separately on every request to the media route.
+        // separately on every request to the media route. The recent input
+        // list stands in for the page's send origins, which are read after
+        // the page: a send is linked to its row, or changes state, only while
+        // that list still holds it, and it changes again when the send ages
+        // out, so a cached page never keeps an origin that moved.
         let key = storage.and_then(|s| {
             let session = &s["session"];
             let generation = session["current_render_generation"].as_str()?;
@@ -184,7 +188,13 @@ impl PageRequest<'_> {
         )
         .await?
         .page;
-        let origins = input_origins_by_event(receipts);
+        let origins = crate::routes_session_chat::input_origins_for_events(
+            state,
+            &resolved.effective_session_id,
+            owner_id,
+            &page.events,
+        )
+        .await;
         let prepare = |page: &RenderPageResult| {
             let (items, ends) = project_page_items(
                 id,

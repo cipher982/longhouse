@@ -23,11 +23,10 @@ use crate::agent_auth::{verify_agents_caller, AgentAuthError};
 use crate::http_util::{bool_field, i64_field, json_err, str_field};
 use crate::transcript_render::{
     build_projection_value, decode_raw_export_cursor_token, encode_jsonl_b64_gzip,
-    format_transcript_json_export, format_transcript_markdown, input_origins_by_event,
-    is_lower_sha256, lite_workspace, project_goal, project_last_turn,
-    project_page_items, project_recap, project_turn_ends_by_event, raw_export_cursor_token,
-    read_raw_object, read_verified_compressed, served_event_id, strip_noise, ObjectReadError,
-    RawExportCursor, DETAIL_LITE,
+    format_transcript_json_export, format_transcript_markdown, is_lower_sha256, lite_workspace,
+    project_goal, project_last_turn, project_page_items, project_recap, project_turn_ends_by_event,
+    raw_export_cursor_token, read_raw_object, read_verified_compressed, served_event_id,
+    strip_noise, ObjectReadError, RawExportCursor, DETAIL_LITE,
 };
 use crate::AppState;
 
@@ -277,6 +276,13 @@ async fn session_workspace_impl(
             Ok(l) => l,
             Err(resp) => return resp,
         };
+        let origins = crate::routes_session_chat::input_origins_for_events(
+            &state,
+            &resolved.effective_session_id,
+            owner_id,
+            &loaded.page.events,
+        )
+        .await;
         let (items, turn_ends) = project_page_items(
             effective_uuid,
             provider,
@@ -289,7 +295,7 @@ async fn session_workspace_impl(
             &media_refs,
             &sleeps,
             machine_name,
-            &input_origins_by_event(&input_receipts),
+            &origins,
         );
         let proj = build_projection_value(
             effective_uuid,

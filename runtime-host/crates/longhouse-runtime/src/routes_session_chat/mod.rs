@@ -54,7 +54,6 @@ pub use console::{
     ConsoleTurnCreateRequest, ManagedLocalThisDeviceLaunchRequest,
 };
 pub use input_drain::spawn_queued_input_recovery;
-pub(crate) use inputs::list_recent_input_summaries;
 #[allow(unused_imports)]
 pub use inputs::{
     cancel_live_session_input_handler, cancel_session_input_handler,
@@ -65,6 +64,7 @@ pub use inputs::{
     terminate_live_session_agents_handler, terminate_live_session_handler, ListInputsQuery,
     SessionInputRequest, SessionMessageRequest,
 };
+pub(crate) use inputs::{input_origins_for_events, list_recent_input_summaries};
 #[allow(unused_imports)]
 pub use interactions::{
     create_directed_input_handler, describe_directed_input_delivery,

@@ -679,6 +679,116 @@ async fn semantic_repair_settles_to_the_current_version_and_leaves_newer_objects
     tenant.shutdown();
 }
 
+/// Where a send came from is a lasting fact about the row it became. Hours
+/// after delivery the page still says Longhouse sent it and still carries its
+/// photo, whether the page is built fresh or comes from the prepared cache.
+#[tokio::test]
+async fn a_delivered_send_keeps_its_origin_and_photo_past_the_recent_window() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let tmp = TempDir::new("input-origin");
+    let host = Arc::new(HostContext::from_env().unwrap());
+    let tenant = open_test_tenant(host, &tmp.path, "tenant-origin");
+    let state = tenant.app_state();
+    let id = Uuid::new_v4();
+    seed_storage_v2_session_with_render(&state, id, "look at this", "nice photo").await;
+    let app = crate::build_router(state.clone(), false);
+    let get = |uri: String| {
+        let app = app.clone();
+        async move {
+            let response = app
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+            let timing = response
+                .headers()
+                .get("server-timing")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_string();
+            let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            (serde_json::from_slice::<Value>(&body).unwrap(), timing)
+        }
+    };
+    // `/projection` answers with the projection itself; the others wrap it.
+    let user_row = |page: &Value| {
+        page.get("projection").unwrap_or(page)["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["event"].clone())
+            .find(|event| event["role"] == "user")
+            .unwrap()
+    };
+
+    // A full page is never prepared ahead, so reading it first caches nothing.
+    let (full, _) = get(format!("/api/timeline/sessions/{id}/projection?limit=10")).await;
+    let row = user_row(&full);
+    assert!(row["input_origin"].is_null(), "{row}");
+    let event_id = row["id"].as_str().unwrap().to_string();
+
+    // Sent from the phone with a photo, delivered and linked three hours ago.
+    let db = rusqlite::Connection::open(tmp.path.join("tenant-origin/live.db")).unwrap();
+    let long_ago = (Utc::now() - chrono::Duration::hours(3))
+        .format("%Y-%m-%d %H:%M:%S%.6f")
+        .to_string();
+    db.execute(
+        "INSERT INTO live_session_input_receipts \
+         (id, owner_id, session_id, provider, text, intent, status, client_request_id, \
+          durable_event_id, origin, created_at, updated_at) \
+         VALUES ('receipt-1', 1, ?1, 'codex', 'look at this', 'auto', 'delivered', \
+                 'phone-send-1', ?2, 'user', ?3, ?3)",
+        rusqlite::params![id.to_string(), event_id, long_ago],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO live_session_input_attachments \
+         (id, input_receipt_id, owner_id, session_id, mime_type, byte_size, sha256, \
+          blob_path, original_filename, created_at, expires_at) \
+         VALUES ('attachment-1', 'receipt-1', 1, ?1, 'image/jpeg', 2048, ?2, 'blobs/photo', \
+                 'photo.jpg', ?3, ?3)",
+        rusqlite::params![id.to_string(), "b".repeat(64), long_ago],
+    )
+    .unwrap();
+
+    for (uri, cached) in [
+        (
+            format!("/api/timeline/sessions/{id}/workspace?limit=10"),
+            false,
+        ),
+        (
+            format!("/api/timeline/sessions/{id}/projection?limit=10"),
+            false,
+        ),
+        (
+            format!("/api/timeline/sessions/{id}/mobile-tail?limit=10&detail=lite"),
+            false,
+        ),
+        (
+            format!("/api/timeline/sessions/{id}/mobile-tail?limit=10&detail=lite"),
+            true,
+        ),
+    ] {
+        let (page, timing) = get(uri.clone()).await;
+        assert_eq!(timing.contains("desc=hit"), cached, "{uri}: {timing}");
+        let origin = user_row(&page)["input_origin"].clone();
+        assert_eq!(origin["authored_via"], "longhouse", "{uri}: {page}");
+        assert_eq!(origin["client_request_id"], "phone-send-1", "{uri}");
+        assert_eq!(origin["attachment_count"], 1, "{uri}");
+        assert_eq!(
+            origin["attachments"][0]["url"],
+            format!("/api/sessions/{id}/input-attachments/phone-send-1/0"),
+            "{uri}"
+        );
+    }
+    tenant.shutdown();
+}
+
 #[tokio::test]
 async fn mobile_tail_pages_back_by_default_and_forward_only_on_request() {
     use axum::body::Body;

@@ -1,6 +1,7 @@
 //! Unified session input path (`POST /input`, `POST /inputs-multipart`),
 //! input listing/cancellation, and explicit live send/interrupt/terminate handlers.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use axum::extract::{Path as AxumPath, Query, Request, State};
@@ -16,6 +17,7 @@ use uuid::Uuid;
 
 use crate::http_util::{json_err, peer_from_extensions, str_field};
 use crate::routes_auth::{authenticate_user, reject_cross_origin_form_post};
+use crate::transcript_render::{input_origins_by_event, served_event_id};
 use crate::AppState;
 
 use super::attachments::{
@@ -1763,6 +1765,59 @@ pub(crate) async fn list_recent_input_summaries(
         })
         .unwrap_or_default();
     Ok(rows)
+}
+
+/// Where each Longhouse send among `events` came from, keyed by the transcript
+/// event it became. Read for the user rows on the page, not from the recent
+/// list: that one lets a delivered send go after five minutes, while the row it
+/// became, and the photos on it, last.
+pub(crate) async fn input_origins_for_events(
+    state: &AppState,
+    session_id: &str,
+    owner_id: i64,
+    events: &[Value],
+) -> HashMap<String, Value> {
+    let mut event_ids: Vec<String> = events
+        .iter()
+        .filter(|event| event.get("role").and_then(Value::as_str).unwrap_or("user") == "user")
+        .flat_map(|event| {
+            [
+                event
+                    .get("event_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                Some(served_event_id(event)),
+            ]
+        })
+        .flatten()
+        .filter(|id| !id.is_empty())
+        .collect();
+    event_ids.sort_unstable();
+    event_ids.dedup();
+    if event_ids.is_empty() {
+        return HashMap::new();
+    }
+    let Ok(val) = state
+        .catalog
+        .call(
+            "session.input.origins.list.v2",
+            json!({ "session_id": session_id, "event_ids": event_ids }),
+        )
+        .await
+    else {
+        return HashMap::new();
+    };
+    let jwt_secret = state.auth.jwt_secret.as_deref();
+    let receipts: Vec<Value> = val
+        .get("receipts")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|r| project_receipt_summary(r, owner_id, jwt_secret))
+                .collect()
+        })
+        .unwrap_or_default();
+    input_origins_by_event(&receipts)
 }
 
 /// `GET /api/sessions/{session_id}/inputs`

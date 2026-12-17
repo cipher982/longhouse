@@ -53,7 +53,7 @@ pub const SYNTHETIC_BENCH_PROJECTS: &[&str] = &["longhouse-bench"];
 /// Mirrors `zerg.provider_contract.session_title.RESUME_SEED_TOKEN`.
 pub const RESUME_SEED_TOKEN: &str = "_RESUME_SEED_";
 
-/// Mirrors `zerg.catalogd.routing.READER_METHODS` (66 read-only methods).
+/// Mirrors `zerg.catalogd.routing.READER_METHODS` (67 read-only methods).
 pub const READER_METHODS: &[&str] = &[
     "auth.device.list.v2",
     "auth.device.validate.v2",
@@ -78,6 +78,7 @@ pub const READER_METHODS: &[&str] = &[
     "session.console.turn.starting_for_device.v2",
     "session.continuation.lookup.v2",
     "session.input.activity.read.v2",
+    "session.input.origins.list.v2",
     "session.input.queued.list.v2",
     "session.input.receipt.read.v2",
     "session.input.recent.list.v2",
@@ -165,7 +166,7 @@ mod tests {
 
     #[test]
     fn reader_methods_are_sorted_and_complete() {
-        assert_eq!(READER_METHODS.len(), 66);
+        assert_eq!(READER_METHODS.len(), 67);
         for window in READER_METHODS.windows(2) {
             assert!(
                 window[0] < window[1],

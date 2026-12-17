@@ -2101,11 +2101,127 @@ impl CatalogReadStore {
             }))
         })
     }
+
+    /// The receipts linked to these transcript events: where each Longhouse
+    /// send on a page of the transcript came from, with its attachments. That
+    /// is a lasting fact about the row, so unlike the recent list this has no
+    /// time window. Per event, receipts come oldest first.
+    pub fn list_input_receipts_for_events(
+        &self,
+        session_id: &str,
+        event_ids: &[String],
+        deadline_mono_ns: Option<u128>,
+    ) -> Result<Value, StoreError> {
+        self.with_snapshot(deadline_mono_ns, |conn| {
+            let mut rows: Vec<(String, i64, Value)> = Vec::new();
+            for chunk in event_ids.chunks(500) {
+                let ph: String = (0..chunk.len())
+                    .map(|i| format!("?{}", i + 2))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let q = format!(
+                    "SELECT {RECEIPT_COLS} FROM live_session_input_receipts r \
+                     WHERE r.session_id = ?1 AND r.durable_event_id IN ({ph}) \
+                     ORDER BY r.created_at ASC, r.id ASC"
+                );
+                let mut binds: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
+                binds.push(&session_id);
+                for event_id in chunk {
+                    binds.push(event_id);
+                }
+                let mut stmt = conn.prepare(&q).map_err(StoreError::from)?;
+                let found = stmt
+                    .query_map(rusqlite::params_from_iter(binds), |r| {
+                        Ok((
+                            r.get::<_, String>("id")?,
+                            r.get::<_, i64>("owner_id")?,
+                            receipt_dto(r, Value::Null, json!([]))?,
+                        ))
+                    })
+                    .map_err(StoreError::from)?;
+                for row in found {
+                    rows.push(row.map_err(StoreError::from)?);
+                }
+            }
+            let owners: Vec<(String, i64)> = rows
+                .iter()
+                .map(|(rid, oid, _)| (rid.clone(), *oid))
+                .collect();
+            let mut attachments = load_attachment_summaries_by_receipt(conn, session_id, &owners)?;
+            let receipts: Vec<Value> = rows
+                .into_iter()
+                .map(|(rid, _, mut dto)| {
+                    dto["attachments"] = Value::Array(attachments.remove(&rid).unwrap_or_default());
+                    dto
+                })
+                .collect();
+            Ok(json!({ "receipts": receipts }))
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn origins_for_events_reach_back_past_the_recent_window() {
+        let dir = std::env::temp_dir().join(format!("lh-input-origins-{}", Uuid::new_v4()));
+        let db = dir.join("live.db");
+        crate::schema::initialize_catalog_schema(&db).unwrap();
+        let session = Uuid::new_v4().to_string();
+        let other_session = Uuid::new_v4().to_string();
+        let long_ago = format_sqlite_naive_utc(Utc::now() - Duration::hours(3));
+        {
+            let conn = Connection::open(&db).unwrap();
+            let receipt = |id: &str, session: &str, event: Option<&str>| {
+                conn.execute(
+                    "INSERT INTO live_session_input_receipts \
+                     (id, owner_id, session_id, provider, text, intent, status, \
+                      client_request_id, durable_event_id, origin, created_at, updated_at) \
+                     VALUES (?1, 1, ?2, 'codex', 'look at this', 'auto', 'delivered', \
+                             ?3, ?4, 'user', ?5, ?5)",
+                    params![id, session, format!("req-{id}"), event, long_ago],
+                )
+                .unwrap();
+            };
+            receipt("linked", &session, Some("event-1"));
+            receipt("unlinked", &session, None);
+            receipt("elsewhere", &other_session, Some("event-1"));
+            conn.execute(
+                "INSERT INTO live_session_input_attachments \
+                 (id, input_receipt_id, owner_id, session_id, mime_type, byte_size, sha256, \
+                  blob_path, original_filename, created_at, expires_at) \
+                 VALUES ('att-1', 'linked', 1, ?1, 'image/png', 42, ?2, 'blobs/a', 'photo.png', ?3, ?3)",
+                params![session, "a".repeat(64), long_ago],
+            )
+            .unwrap();
+        }
+        let store = CatalogReadStore::open_readonly(db).unwrap();
+
+        // Three hours after delivery the recent list has let it go...
+        let recent = store.list_recent_input_receipts(&session, None).unwrap();
+        assert!(recent["receipts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["id"] != "linked"));
+
+        // ...but the row it became still knows where it came from.
+        let found = store
+            .list_input_receipts_for_events(
+                &session,
+                &["event-1".to_string(), "event-2".to_string()],
+                None,
+            )
+            .unwrap();
+        let receipts = found["receipts"].as_array().unwrap();
+        assert_eq!(receipts.len(), 1, "{found}");
+        assert_eq!(receipts[0]["id"], "linked");
+        assert_eq!(receipts[0]["client_request_id"], "req-linked");
+        assert_eq!(receipts[0]["attachments"][0]["mime_type"], "image/png");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn receipt_turn_identity_carries_its_own_start_time() {

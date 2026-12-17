@@ -2181,6 +2181,15 @@ pub fn dispatch_reader_request(
             store.list_recent_input_receipts(&session_id, deadline_mono_ns)
         }
 
+        "session.input.origins.list.v2" => {
+            let (session_id, event_ids) =
+                match crate::dispatch_inputs::input_origin_params(&request.params) {
+                    Ok(params) => params,
+                    Err(e) => return map_validation_err(request.id.clone(), e),
+                };
+            store.list_input_receipts_for_events(&session_id, &event_ids, deadline_mono_ns)
+        }
+
         "control.grant.read.v2" => {
             let map = match require_exact_keys(
                 &request.params,

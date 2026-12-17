@@ -2,7 +2,8 @@
 
 use longhouse_catalog_core::time::parse_sqlite_utc;
 use longhouse_catalog_core::validation::{
-    is_bounded_nonempty_str, is_lower_sha256, require_exact_keys, strict_i64,
+    canonical_uuid, is_bounded_nonempty_str, is_lower_sha256, require_exact_keys, strict_i64,
+    ValidationError,
 };
 use longhouse_catalog_core::writer_policy::WriterLane;
 use longhouse_core::catalog_rpc::{CatalogRpcRequest, CatalogRpcResponse};
@@ -69,6 +70,9 @@ pub async fn try_dispatch_inputs_request(
         }
         "session.input.recent.list.v2" => {
             handle_list_recent_input_receipts(ctx, request, deadline_mono_ns).await
+        }
+        "session.input.origins.list.v2" => {
+            handle_list_input_receipts_for_events(ctx, request, deadline_mono_ns).await
         }
         "session.input.link_events.v2" => {
             handle_link_input_receipts(ctx, request, deadline_mono_ns).await
@@ -1045,6 +1049,54 @@ async fn handle_read_input_receipt(
         ctx_c
             .read_store
             .read_input_receipt(owner_id, &session_id, &client_request_id, deadline_mono_ns)
+    })
+    .await
+    {
+        Ok(Ok(val)) => ok_response(id, val),
+        Ok(Err(err)) => map_read_err(id, err),
+        Err(join_err) => error_response(id, "internal", join_err.to_string(), false, None),
+    }
+}
+
+/// One transcript page names each of its user rows by up to two event ids.
+const MAX_INPUT_ORIGIN_EVENT_IDS: usize = 1000;
+
+/// `session.input.origins.list.v2` takes a canonical session id and the event
+/// ids of one transcript page.
+pub(crate) fn input_origin_params(
+    params: &Value,
+) -> Result<(String, Vec<String>), ValidationError> {
+    const MESSAGE: &str =
+        "session.input.origins.list.v2 requires a canonical session_id and at most 1000 event_ids";
+    let map = require_exact_keys(params, &["event_ids", "session_id"], MESSAGE)?;
+    let session_id = canonical_uuid(&map["session_id"], "session_id")?;
+    map["event_ids"]
+        .as_array()
+        .filter(|ids| ids.len() <= MAX_INPUT_ORIGIN_EVENT_IDS)
+        .and_then(|ids| {
+            ids.iter()
+                .map(|id| is_bounded_nonempty_str(id, 128).map(str::to_string))
+                .collect::<Option<Vec<_>>>()
+        })
+        .map(|event_ids| (session_id, event_ids))
+        .ok_or_else(|| ValidationError::invalid_request(MESSAGE))
+}
+
+async fn handle_list_input_receipts_for_events(
+    ctx: Arc<WriterContext>,
+    request: &CatalogRpcRequest,
+    deadline_mono_ns: Option<u128>,
+) -> CatalogRpcResponse {
+    let id = request.id.clone();
+    let (session_id, event_ids) = match input_origin_params(&request.params) {
+        Ok(params) => params,
+        Err(e) => return error_response(id, e.code, e.message, false, None),
+    };
+    let ctx_c = Arc::clone(&ctx);
+    match tokio::task::spawn_blocking(move || {
+        ctx_c
+            .read_store
+            .list_input_receipts_for_events(&session_id, &event_ids, deadline_mono_ns)
     })
     .await
     {
