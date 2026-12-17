@@ -866,7 +866,7 @@ def _validate_upstream_watches(item: dict[str, Any]) -> None:
             raise ValueError(f"{prefix}.surface must map each probed object to its list of function names")
 
 
-_SLASH_CASE_KEYS = frozenset({"command", "args", "literal", "expect", "note"})
+_SLASH_CASE_KEYS = frozenset({"command", "args", "literal", "expect", "mid_turn", "note"})
 _SLASH_CASE_EXPECTS = frozenset({"ran", "refused", "text"})
 
 
@@ -882,9 +882,15 @@ def _validate_slash_commands(item: dict[str, Any]) -> None:
     the modes whose input the provider reads for a leading slash itself (typed
     into its terminal, or a headless prompt that expands commands): there a
     ``//`` message whose text after the dropped slash is a command is refused.
+    ``runs_mid_turn`` lists the commands the provider runs at once while a
+    turn is running, without starting a model turn of its own; a Helm send of
+    one is delivered then instead of waiting for the turn boundary. An entry
+    ``name`` matches any arguments, ``name args`` only those arguments.
     ``cases`` is the list the Terminal Truth ``slash_command`` scenario sends
     through the app route; a ``literal`` case is sent as ``//command args``,
     and ``expect: text`` means the model receives it with one slash dropped.
+    A ``mid_turn`` case is sent while a turn is held running, and must be one
+    of ``runs_mid_turn``.
     """
 
     provider = str(item.get("provider") or "<unknown>")
@@ -901,6 +907,7 @@ def _validate_slash_commands(item: dict[str, Any]) -> None:
         "unwatched_because",
         "pickers",
         "reads_leading_slash",
+        "runs_mid_turn",
         "cases",
         "confirmation",
     }
@@ -940,6 +947,13 @@ def _validate_slash_commands(item: dict[str, Any]) -> None:
     reads = section.get("reads_leading_slash", [])
     if not isinstance(reads, list) or set(reads) - {"helm", "console"}:
         raise ValueError(f"{prefix}.reads_leading_slash must list modes from ['console', 'helm']")
+    mid_turn = section.get("runs_mid_turn", [])
+    if not isinstance(mid_turn, list) or not all(
+        isinstance(entry, str) and entry.strip() == entry and entry and not entry.startswith("/") for entry in mid_turn
+    ):
+        raise ValueError(f"{prefix}.runs_mid_turn must be a list of `name` or `name args` entries without the slash")
+    if mid_turn and section.get("helm") != "run":
+        raise ValueError(f"{prefix}.runs_mid_turn names commands Helm sends at once, and Helm refuses every command")
     cases = section.get("cases")
     if not isinstance(cases, list) or not cases:
         raise ValueError(f"{prefix}.cases must be a non-empty list")
@@ -952,6 +966,10 @@ def _validate_slash_commands(item: dict[str, Any]) -> None:
             raise ValueError(f"{prefix}.cases[{index}].expect must be one of {sorted(_SLASH_CASE_EXPECTS)}")
         if (case.get("expect") == "text") != bool(case.get("literal")) and case.get("expect") != "refused":
             raise ValueError(f"{prefix}.cases[{index}]: expect text is for a literal case, and a literal never runs")
+        if case.get("mid_turn"):
+            form = f"{case['command']} {case.get('args') or ''}".strip()
+            if case.get("expect") != "ran" or not any(entry in (case["command"], form) for entry in mid_turn):
+                raise ValueError(f"{prefix}.cases[{index}]: a mid_turn case is a command in runs_mid_turn that runs")
 
 
 def _validate_interaction_probes(item: dict[str, Any]) -> None:

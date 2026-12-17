@@ -10,6 +10,10 @@ finally one more message. For each case:
   once, or the next case would wait), it took effect, and its text never reached the model as an ordinary message.
 - ``literal: true``: the case is sent as ``//command args``, a message that starts with a slash. ``expect: text``: it is
   delivered and the model receives ``/command args``, exactly one slash dropped.
+- ``mid_turn: true``: the case is sent while a turn is running. The harness first starts a turn the scripted model holds
+  behind a gate, waits until the served state says the turn is running, then sends the command through the app's input
+  route (in a Console cell too, where the app's Send enters a running turn); it must be delivered while the turn is still
+  held, as the provider's own terminal runs it, not left queued for the turn's end.
 
 "Took effect" is judged per case:
 
@@ -145,6 +149,10 @@ LINK_WAIT_S = 60.0  # a delivered send to its receipt naming the event it became
 SLOW_PROMPT_MARKER = "TTSLOW"
 SLOW_PROMPT_S = 8
 LATE_LINK_WAIT_S = 120.0  # two slow-opening turns, one after the other, to both receipts naming their rows
+# mid_turn cases: the held turn's gate outlasts CASE_WAIT_S, so a command left queued for the turn's end reads queued.
+HOLD_TURN_S = 120.0
+RUNNING_WAIT_S = 30.0  # the held message to the served state saying its turn is running
+RUNNING_STATES = ("thinking", "executing")
 
 
 @dataclass
@@ -182,6 +190,14 @@ class CommandPlan:
     @property
     def literal_marker(self) -> str:
         return f"TTLIT{self.nonce}"
+
+    @property
+    def hold(self) -> str:
+        return f"TTHOLD{self.nonce} hold this turn"
+
+    @property
+    def hold_gate(self) -> str:
+        return f"hold-{self.nonce}"
 
     def text_for(self, case: dict[str, Any]) -> str:
         args = str(case.get("args") or "").replace("TTNAME", f"TTNAME{self.nonce}").replace("TTGOAL", f"TTGOAL{self.nonce}")
@@ -225,6 +241,16 @@ def plan_command_cell(spec: CellSpec) -> CommandPlan:
         {"id": f"{spec.key}:cmd", "match": plan.custom_marker, "match_scope": "any_user", "reply": f"TTCMDOK{nonce} done"},
         {"id": f"{spec.key}:warm", "match": f"TTRUTH{nonce}", "match_scope": scope, "reply": f"TTWARMOK{nonce} ready"},
     ]
+    if any(case.get("mid_turn") for case in plan.cases):
+        hold = {
+            "id": f"{spec.key}:hold",
+            "match": f"TTHOLD{nonce}",
+            "match_scope": scope,
+            "wait_gate": plan.hold_gate,
+            "gate_timeout_s": HOLD_TURN_S,
+            "reply": f"TTHOLDOK{nonce} done",
+        }
+        plan.turns.insert(len(plan.turns) - 1, hold)
     return plan
 
 
@@ -326,11 +352,7 @@ def compact_checks(api: RuntimeApi, sid: str, plan: CommandPlan, pas: Any, sends
             f"{held or 'no receipt'}{'' if still_held else ' (the summary was already served)'}",
         )
     )
-    opened = 0
-    with contextlib.suppress(OSError):
-        request = urllib.request.Request(f"{pas.model.endpoint}/_scripted_model/gates/{plan.compact_gate}/open", data=b"{}", method="POST")
-        with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310 - loopback scripted model
-            opened = response.status
+    opened = open_gate(pas, plan.compact_gate)
     checks.append(("the harness releases the summary", opened == 200, f"http {opened}"))
     deadline = time.monotonic() + REPLY_WAIT_S
     while time.monotonic() < deadline and pas.model.served_requests([turn]) < 1:
@@ -377,6 +399,47 @@ def compact_checks(api: RuntimeApi, sid: str, plan: CommandPlan, pas: Any, sends
         )
     )
     return checks
+
+
+def served_activity(api: RuntimeApi, sid: str) -> str:
+    state = (served_view(api, sid).get("session") or {}).get("session_state") or {}
+    return str((state.get("activity") or {}).get("state") or "")
+
+
+def open_gate(pas: Any, gate: str) -> int:
+    with contextlib.suppress(OSError):
+        request = urllib.request.Request(f"{pas.model.endpoint}/_scripted_model/gates/{gate}/open", data=b"{}", method="POST")
+        with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310 - loopback scripted model
+            return response.status
+    return 0
+
+
+def hold_a_turn(api: RuntimeApi, sid: str, plan: CommandPlan, sends: list[dict[str, Any]], *, console: bool) -> tuple[bool, str]:
+    """Start a turn the scripted model holds at its gate, and wait until the served state says it is running."""
+
+    held = send_console_turn(api, sid, plan.hold) if console else send_input(api, sid, plan.hold)
+    sends.append(held)
+    activity = ""
+    deadline = time.monotonic() + RUNNING_WAIT_S
+    while time.monotonic() < deadline:
+        activity = served_activity(api, sid)
+        if activity in RUNNING_STATES:
+            break
+        time.sleep(0.5)
+    return activity in RUNNING_STATES, f"send={held.get('status')} activity={activity or 'none'}"
+
+
+def release_the_turn(pas: Any, plan: CommandPlan) -> tuple[bool, str]:
+    """Open the held turn's gate and wait for its reply, so the next case starts at an idle session."""
+
+    opened = open_gate(pas, plan.hold_gate)
+    turn = f"{plan.spec.key}:hold"
+    deadline = time.monotonic() + REPLY_WAIT_S
+    while time.monotonic() < deadline and pas.model.served_requests([turn]) < 1:
+        time.sleep(0.5)
+    served = pas.model.served_requests([turn])
+    time.sleep(3)  # let the held turn end
+    return opened == 200 and served >= 1, f"gate http {opened}, {served} reply(s)"
 
 
 def compact_receipt(api: RuntimeApi, sid: str, request_id: str) -> str:
@@ -1029,8 +1092,25 @@ def run_command_cell_in(
 
             for case in plan.cases:
                 text = plan.text_for(case)
-                sent = send(sid, text)
+                mid_turn = bool(case.get("mid_turn"))
+                if mid_turn:
+                    ok, detail = hold_a_turn(api, sid, plan, sends, console=console)
+                    checks.append(("a message from the app starts a turn the model holds", ok, detail))
+                # The app's Send, which enters a running Console turn; a Console turn start would wait for it to end.
+                sent = send_input(api, sid, text) if mid_turn else send(sid, text)
                 sends.append(sent)
+                if mid_turn:
+                    # The held turn has not been answered, so a delivered command ran inside it.
+                    still_held = pas.model.served_requests([f"{spec.key}:hold"]) < 1
+                    checks.append(
+                        (
+                            f"{text} is delivered while the turn runs, not queued for its end",
+                            sent.get("status") == "delivered" and still_held,
+                            f"status={sent.get('status')} outcome={sent.get('outcome')} turn_still_held={still_held}",
+                        )
+                    )
+                    ok, detail = release_the_turn(pas, plan)
+                    checks.append(("the held turn ends once the model answers", ok, detail))
                 effect: str | None = None
                 if sent.get("status") == "delivered" and case.get("expect") == "text":
                     deadline = time.monotonic() + REPLY_WAIT_S
