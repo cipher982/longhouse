@@ -131,10 +131,7 @@ export function agentSessionWorkspaceQueryOptions(
       }
       const workspace = await fetchAgentSessionWorkspace(sessionId!, { ...params, signal });
       // Its projection seeds the transcript pages: a full tail read.
-      if (workspace.projection) {
-        tailReadFromNetworkAt.set(workspace.projection, Date.now());
-        tailInputsReadAt.set(sessionId!, Date.now());
-      }
+      if (workspace.projection) tailReadFromNetworkAt.set(workspace.projection, Date.now());
       return workspace;
     },
     staleTime: 10_000,
@@ -266,10 +263,7 @@ export function agentSessionProjectionPagesOptions(
         page = await read(renewed);
       }
       // Reading the newest page is a full tail read: deltas may build on it.
-      if (pageParam.anchor === "tail" && !pageParam.cursor) {
-        lastFullTailRefreshAt.set(sessionId!, Date.now());
-        tailInputsReadAt.set(sessionId!, Date.now());
-      }
+      if (pageParam.anchor === "tail" && !pageParam.cursor) lastFullTailRefreshAt.set(sessionId!, Date.now());
       return page;
     },
     initialPageParam: { anchor: "tail" },
@@ -619,11 +613,12 @@ export function applyProjectionDelta(
     // An anchor the page does not hold: the caller reads the tail instead.
     if (anchorAt < 0) return null;
     const sameInputs = inputSignature(tail.items.slice(anchorAt + 1)) === inputSignature(delta.items);
-    if (sameInputs && inputsSeqOf(delta) === inputsSeqOf(tail)) return data;
+    if (sameInputs && inputsSeqOf(delta) === inputsSeqOf(tail) && delta.inputs_sig === tail.inputs_sig) return data;
     const freshTail = withInputsOwed(tail, {
       ...tail,
       items: sameInputs ? tail.items : settleInputItems([...tail.items.slice(0, anchorAt + 1), ...delta.items]),
       inputs_seq: inputsSeqOf(delta),
+      inputs_sig: delta.inputs_sig,
     });
     return { pages: [...data.pages.slice(0, -1), freshTail], pageParams: data.pageParams };
   }
@@ -652,6 +647,7 @@ export function applyProjectionDelta(
     abandoned_events: delta.abandoned_events,
     transcript_revision: deltaRevision ?? tailRevision,
     inputs_seq: inputsSeqOf(delta),
+    inputs_sig: delta.inputs_sig,
   });
   return { pages: [...data.pages.slice(0, -1), freshTail], pageParams: data.pageParams };
 }
@@ -1222,37 +1218,25 @@ export async function refreshAgentSessionProjectionTail(
   sessionId: string,
   { whole = false }: { whole?: boolean } = {},
 ): Promise<boolean> {
-  let landed = await refreshTailOnce(queryClient, sessionId, whole);
-  if (heldInputsBehind(queryClient, sessionId)) landed = (await refreshTailOnce(queryClient, sessionId, false)) && landed;
-  if (landed) tailInputsReadAt.set(sessionId, Date.now());
-  return landed;
+  const landed = await refreshTailOnce(queryClient, sessionId, whole);
+  if (!heldInputsBehind(queryClient, sessionId)) return landed;
+  return (await refreshTailOnce(queryClient, sessionId, false)) && landed;
 }
 
-/** When a read that brought each session's tail input rows last landed in this tab. */
-const tailInputsReadAt = new Map<string, number>();
-/** Sessions a workspace stream in this tab attached to while their transcript was held. */
-const attachedSessions = new Set<string>();
-/** A tail read this recent, when a stream attaches, counts as current: the attach that follows a page's first read. */
-const ATTACH_FRESH_READ_MS = 5_000;
-
 /**
- * Records a workspace stream attaching to a session, and says whether the
- * input rows held for it may be stale: input rows change at the held
- * revision, so the revision the attach reports cannot say. They may be when
- * a stream attached before while they were held (a reconnect, a remount, the
- * tab shown again: the gap may have cut off a pushed delta or a receipt
- * change), or when no tail read landed just now (pages from the cache, or
- * read long ago). With nothing held, the page's first read brings them.
+ * Whether the input rows held for a session were drawn from the receipts a
+ * fingerprint names (`inputs_sig`, as every read stamps it and the stream
+ * reports it when it attaches): input rows change at the held revision, so
+ * this, not the revision, says whether a change came between the read and
+ * the attach. Null while nothing is held. A tail without a fingerprint, or no
+ * fingerprint to compare, does not match: the caller reads.
  */
-export function inputsStaleOnAttach(queryClient: QueryClient, sessionId: string, now = Date.now()): boolean {
-  const holds = projectionInfiniteQueries(queryClient, sessionId).some(
-    (query) => tailPage(query.state.data as ProjectionPages | undefined) !== undefined,
-  );
-  if (!holds) return false;
-  const attachedBefore = attachedSessions.has(sessionId);
-  attachedSessions.add(sessionId);
-  const readAt = tailInputsReadAt.get(sessionId);
-  return attachedBefore || readAt === undefined || now - readAt > ATTACH_FRESH_READ_MS;
+export function heldInputsMatch(queryClient: QueryClient, sessionId: string, sig: string | null | undefined): boolean | null {
+  const tails = projectionInfiniteQueries(queryClient, sessionId)
+    .map((query) => tailPage(query.state.data as ProjectionPages | undefined))
+    .filter((tail): tail is AgentSessionProjectionResponse => tail !== undefined);
+  if (tails.length === 0) return null;
+  return typeof sig === "string" && tails.every((tail) => tail.inputs_sig === sig);
 }
 
 async function refreshTailOnce(queryClient: QueryClient, sessionId: string, whole: boolean): Promise<boolean> {

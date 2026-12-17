@@ -2454,15 +2454,12 @@ async fn workspace_delta(
 
 /// A cheap fingerprint of a session's recent receipts (`GET /inputs`), which
 /// every input row is drawn from.
-async fn receipts_signature(state: &AppState, session_id: &str, owner_id: i64) -> Option<u64> {
-    use std::hash::{Hash, Hasher};
+async fn receipts_signature(state: &AppState, session_id: &str, owner_id: i64) -> Option<String> {
     let (rows, _) =
         crate::routes_session_chat::list_recent_input_summaries_at(state, session_id, owner_id)
             .await
             .ok()?;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    serde_json::to_string(&rows).ok()?.hash(&mut hasher);
-    Some(hasher.finish())
+    Some(crate::routes_session_chat::receipts_signature(&rows))
 }
 
 fn delta_from_tail(mut page: Value, session_id: &str, revision: i64) -> Option<Value> {
@@ -2653,23 +2650,29 @@ fn build_workspace_sse_stream(
         // (`transcript_latency`).
         // The receipts behind the input rows this stream last read: a receipt
         // or runtime write that changed none of them needs no read or push.
-        let mut last_receipts_sig: Option<u64> = None;
+        let mut last_receipts_sig: Option<String> = None;
         let mut transcript_revision = initial_snap.transcript_revision;
         let (mut last_state_sig, _) = project_owned_session_state_delta_with_sig(&initial_snap);
         let mut pubsub_seq: i64 = last_event_id.unwrap_or(0);
 
-        // 1. Emit `connected` + `host_lifecycle`.
-        let connected = Event::default().event("connected").data(
-            json!({
-                "session_id": session_id,
-                "stream_epoch": stream_epoch,
-                "server_now_ms": now_ms(),
-                "runtime_epoch": state.admission.runtime_epoch,
-                "admission": state.admission.admission_str(),
-                "transcript_revision": transcript_revision,
-            })
-            .to_string(),
-        );
+        // 1. Emit `connected` + `host_lifecycle`. A stream serving input rows
+        // says which receipts it starts from (`inputs_sig`, as reads stamp
+        // it): a change between the client's read and this attach reaches no
+        // event, so a client holding another fingerprint reads again.
+        let mut connected = json!({
+            "session_id": session_id,
+            "stream_epoch": stream_epoch,
+            "server_now_ms": now_ms(),
+            "runtime_epoch": state.admission.runtime_epoch,
+            "admission": state.admission.admission_str(),
+            "transcript_revision": transcript_revision,
+        });
+        if query.inputs.as_deref() == Some("rows") {
+            if let Some(sig) = receipts_signature(&state, &session_id, owner_id).await {
+                connected["inputs_sig"] = json!(sig);
+            }
+        }
+        let connected = Event::default().event("connected").data(connected.to_string());
         if tx.send(Ok(connected)).await.is_err() {
             return;
         }
@@ -5983,6 +5986,20 @@ mod tests {
                 && frames[3].contains("inputs_seq"),
             "{frames:?}"
         );
+        // The stream says which receipts it attached at, in the fingerprint a
+        // read of the same receipts carries.
+        let sig = |frame: &str| -> Option<String> {
+            let at = frame.find("inputs_sig")? + "inputs_sig".len();
+            let hex: String = frame[at..]
+                .chars()
+                .skip_while(|c| !c.is_ascii_hexdigit())
+                .take_while(char::is_ascii_hexdigit)
+                .collect();
+            (hex.len() == 16).then_some(hex)
+        };
+        assert!(frames[0].contains("connected"), "{frames:?}");
+        assert!(sig(&frames[0]).is_some(), "{frames:?}");
+        assert_eq!(sig(&frames[0]), sig(&frames[3]), "{frames:?}");
     }
 
     #[tokio::test]

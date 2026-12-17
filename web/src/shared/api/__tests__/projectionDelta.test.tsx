@@ -7,10 +7,10 @@ import {
   applyPushedInputRows,
   applyPushedProjectionDelta,
   heldInputsBehind,
+  heldInputsMatch,
   heldInputsMayMove,
   heldTranscriptRevision,
   inputsAboveTailUnread,
-  inputsStaleOnAttach,
   markInputsAboveTailStale,
   projectionDeltaAnchor,
   refreshAgentSessionProjectionTail,
@@ -573,34 +573,32 @@ describe("input rows", () => {
       vi.clearAllMocks();
       apiMocks.fetchAgentSessionProjection.mockReset();
     });
-    const viewOf = (sessionId: string) => ["agent-session-projection-infinite", sessionId, { limit: 1000, branch_mode: "head" }];
-    const holding = (sessionId: string, queryClient = new QueryClient()) => {
-      queryClient.setQueryData(viewOf(sessionId), held(page(range(1, 5), { revision: 12 })));
-      return queryClient;
-    };
-    const readTail = async (queryClient: QueryClient, sessionId: string) => {
-      apiMocks.fetchAgentSessionProjection.mockResolvedValueOnce(page(range(1, 5), { revision: 12 }));
-      await expect(refreshAgentSessionProjectionTail(queryClient, sessionId)).resolves.toBe(true);
-    };
 
-    it("counts held input rows stale after a reconnect or remount, or from the cache, never on the attach after a read", async () => {
-      // Pages from the cache: never read in this tab.
-      expect(inputsStaleOnAttach(holding("attach-cached"), "attach-cached")).toBe(true);
+    it("matches held input rows to the receipts an attach names, and keeps each read's fingerprint on the tail", async () => {
+      const sessionId = "attach-sig";
+      const queryClient = new QueryClient();
+      const key = ["agent-session-projection-infinite", sessionId, { limit: 1000, branch_mode: "head" }];
+      const signed = (base: AgentSessionProjectionResponse, sig: string, seq: number) => ({ ...base, inputs_sig: sig, inputs_seq: seq });
+      // Nothing held: the caller compares the first read once it lands.
+      expect(heldInputsMatch(queryClient, sessionId, "aaaa")).toBeNull();
+      queryClient.setQueryData(key, held(page(range(1, 25), { revision: 12 })));
+      // A tail without a fingerprint, or none to compare, does not match.
+      expect(heldInputsMatch(queryClient, sessionId, "aaaa")).toBe(false);
 
-      // A first open: the stream attaches before the first read lands and
-      // again after it (the page re-subscribes once it holds its rows).
-      const cold = new QueryClient();
-      expect(inputsStaleOnAttach(cold, "attach-cold")).toBe(false);
-      holding("attach-cold", cold);
-      await readTail(cold, "attach-cold");
-      expect(inputsStaleOnAttach(cold, "attach-cold")).toBe(false);
-      // Any attach after that follows a gap, however recent the read.
-      expect(inputsStaleOnAttach(cold, "attach-cold")).toBe(true);
+      apiMocks.fetchAgentSessionProjection.mockResolvedValueOnce(signed(page(range(1, 25), { revision: 12 }), "aaaa", 5));
+      await refreshAgentSessionProjectionTail(queryClient, sessionId);
+      expect(heldInputsMatch(queryClient, sessionId, "aaaa")).toBe(true);
+      expect(heldInputsMatch(queryClient, sessionId, "bbbb")).toBe(false);
+      expect(heldInputsMatch(queryClient, sessionId, undefined)).toBe(false);
 
-      // Read long before the stream attached.
-      const old = holding("attach-old");
-      await readTail(old, "attach-old");
-      expect(inputsStaleOnAttach(old, "attach-old", Date.now() + 60_000)).toBe(true);
+      // A read at the held revision whose receipts changed and whose rows
+      // did not, then a newer revision: each leaves its fingerprint.
+      apiMocks.fetchAgentSessionProjection.mockResolvedValueOnce(signed(page(range(6, 25), { revision: 12 }), "bbbb", 6));
+      await refreshAgentSessionProjectionTail(queryClient, sessionId);
+      expect(heldInputsMatch(queryClient, sessionId, "bbbb")).toBe(true);
+      apiMocks.fetchAgentSessionProjection.mockResolvedValueOnce(signed(page(range(6, 26), { revision: 13 }), "cccc", 7));
+      await refreshAgentSessionProjectionTail(queryClient, sessionId);
+      expect(heldInputsMatch(queryClient, sessionId, "cccc")).toBe(true);
     });
   });
 

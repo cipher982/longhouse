@@ -21,7 +21,7 @@ const agentSessionMocks = vi.hoisted(() => ({
   inputsAboveTailMayMove: vi.fn(() => false),
   markInputsAboveTailStale: vi.fn(),
   inputsAboveTailUnread: vi.fn(() => false),
-  inputsStaleOnAttach: vi.fn(() => false),
+  heldInputsMatch: vi.fn((): boolean | null => true),
 }));
 const visibilityMocks = vi.hoisted(() => ({
   useDocumentVisible: vi.fn(),
@@ -1225,30 +1225,73 @@ describe("useSessionWorkspace", () => {
       agentSessionMocks.heldInputsBehind.mockImplementation(() => false);
     }, 10_000);
 
-    it("reads input rows once on an attach whose held rows may be stale, never twice", async () => {
-      // A reconnect or remount follows a gap that can cut off the pushed rows
-      // after a frame that said they follow, and a receipt or turn change
-      // leaves the revision where it was; rows from the cache were never
-      // current. inputsStaleOnAttach says which attach that is.
+    it("reads input rows once on an attach whose receipts differ from the held page's", async () => {
+      // A reconnect, a remount or a page from the cache: a receipt or turn
+      // change in the gap leaves the revision where it was, and so does a
+      // pushed delta the gap cut off. The attach names its receipts.
       const handlers = capture();
-      act(() => handlers()?.onConnected?.({ transcript_revision: 10 }));
+      agentSessionMocks.heldInputsMatch.mockReturnValueOnce(false);
+      act(() => handlers()?.onConnected?.({ transcript_revision: 10, inputs_sig: "bbbb" }));
       await flush();
-      expect(agentSessionMocks.inputsStaleOnAttach).toHaveBeenCalledWith(expect.anything(), baseSession.id);
-      expect(agentSessionMocks.refreshAgentSessionProjectionTail).not.toHaveBeenCalled();
-      agentSessionMocks.inputsStaleOnAttach.mockReturnValueOnce(true);
-      act(() => handlers()?.onConnected?.({ transcript_revision: 10 }));
-      await flush();
+      expect(agentSessionMocks.heldInputsMatch).toHaveBeenCalledWith(expect.anything(), baseSession.id, "bbbb");
       expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
       // Behind as well: the one round reads both.
       agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementation(() => {
         held = 12;
         return Promise.resolve(true);
       });
-      agentSessionMocks.inputsStaleOnAttach.mockReturnValueOnce(true);
-      act(() => handlers()?.onConnected?.({ transcript_revision: 12 }));
+      agentSessionMocks.heldInputsMatch.mockReturnValueOnce(false);
+      act(() => handlers()?.onConnected?.({ transcript_revision: 12, inputs_sig: "cccc" }));
       await flush();
       await wait(1_100);
       expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not read on an attach whose receipts match the held page's", async () => {
+      const handlers = capture();
+      agentSessionMocks.heldInputsMatch.mockReturnValueOnce(true);
+      act(() => handlers()?.onConnected?.({ transcript_revision: 10, inputs_sig: "aaaa" }));
+      await wait(1_100);
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).not.toHaveBeenCalled();
+    });
+
+    it("compares the first read with an attach that came before it, and reads once if the receipts changed between", async () => {
+      // The stream attaches before the page holds anything; a send is
+      // cancelled elsewhere; then the first read lands, from before the cancel.
+      const cacheListeners: Array<() => void> = [];
+      queryClientMocks.getQueryCache.mockReturnValue({
+        subscribe: (listener: () => void) => {
+          cacheListeners.push(listener);
+          return () => {};
+        },
+      });
+      try {
+        for (const changed of [true, false]) {
+          cacheListeners.length = 0;
+          const handlers = capture();
+          agentSessionMocks.heldInputsMatch.mockReturnValueOnce(null);
+          act(() => handlers()?.onConnected?.({ transcript_revision: 10, inputs_sig: "bbbb" }));
+          await flush();
+          expect(agentSessionMocks.refreshAgentSessionProjectionTail).not.toHaveBeenCalled();
+          // Cache changes before the first read lands compare nothing yet.
+          agentSessionMocks.heldInputsMatch.mockReturnValueOnce(null);
+          act(() => cacheListeners.forEach((listener) => listener()));
+          await flush();
+          expect(agentSessionMocks.refreshAgentSessionProjectionTail).not.toHaveBeenCalled();
+          // The first read lands.
+          agentSessionMocks.heldInputsMatch.mockReturnValueOnce(!changed);
+          act(() => cacheListeners.forEach((listener) => listener()));
+          await flush();
+          expect(agentSessionMocks.heldInputsMatch).toHaveBeenLastCalledWith(expect.anything(), baseSession.id, "bbbb");
+          expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(changed ? 1 : 0);
+          // Compared once.
+          act(() => cacheListeners.forEach((listener) => listener()));
+          await wait(1_100);
+          expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(changed ? 1 : 0);
+        }
+      } finally {
+        queryClientMocks.getQueryCache.mockReturnValue({ subscribe: () => () => {} });
+      }
     });
 
     it("reads when a pushed newer revision holds older inputs than the page had", async () => {

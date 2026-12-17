@@ -200,13 +200,16 @@ impl PageRequest<'_> {
         .await?;
         let input_anchors = loaded.input_anchors;
         let mut page = loaded.page;
-        let origins = crate::routes_session_chat::input_origins_for_events(
+        let Some(origins) = crate::routes_session_chat::input_origins_for_events(
             state,
             &resolved.effective_session_id,
             owner_id,
             &page.events,
         )
-        .await;
+        .await
+        else {
+            return Err(super::projection::input_origins_unavailable());
+        };
         let prepare = |page: &RenderPageResult| {
             let (items, ends) = project_page_items(
                 id,

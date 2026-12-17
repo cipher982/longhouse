@@ -1916,6 +1916,16 @@ pub(super) fn input_receipts_unavailable() -> axum::response::Response {
     )
 }
 
+/// The response for a page whose sends' origins could not be read
+/// (`input_origins_for_events`): the client keeps what it holds and reads
+/// again, and nothing caches a page that shows a send without them.
+pub(super) fn input_origins_unavailable() -> axum::response::Response {
+    crate::http_util::json_err(
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        "input origins unavailable; read again",
+    )
+}
+
 pub(super) async fn load_machine_sleeps(
     state: &AppState,
     resolved: &ResolvedSession,

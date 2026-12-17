@@ -1783,16 +1783,32 @@ pub(crate) async fn list_recent_input_summaries_at(
     Ok((rows, commit_seq))
 }
 
+/// A fingerprint of a session's recent receipts as `list_recent_input_summaries_at`
+/// serves them, which every input row is drawn from. Reads stamp it
+/// (`inputs_sig`) and the workspace stream sends it when it attaches, so a
+/// client can tell whether the receipts changed between its read and the
+/// stream's start, a gap no stream event covers.
+pub(crate) fn receipts_signature(rows: &[Value]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(rows)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
 /// Where each Longhouse send among `events` came from, keyed by the transcript
 /// event it became. Read for the user rows on the page, not from the recent
 /// list: that one lets a delivered send go after five minutes, while the row it
-/// became, and the photos on it, last.
+/// became, and the photos on it, last. `None` when the read failed: a page
+/// served without them would show a send as an anonymous row with no photos,
+/// and the prepared-page cache would keep it so.
 pub(crate) async fn input_origins_for_events(
     state: &AppState,
     session_id: &str,
     owner_id: i64,
     events: &[Value],
-) -> HashMap<String, Value> {
+) -> Option<HashMap<String, Value>> {
     let mut event_ids: Vec<String> = events
         .iter()
         .filter(|event| event.get("role").and_then(Value::as_str).unwrap_or("user") == "user")
@@ -1811,18 +1827,16 @@ pub(crate) async fn input_origins_for_events(
     event_ids.sort_unstable();
     event_ids.dedup();
     if event_ids.is_empty() {
-        return HashMap::new();
+        return Some(HashMap::new());
     }
-    let Ok(val) = state
+    let val = state
         .catalog
         .call(
             "session.input.origins.list.v2",
             json!({ "session_id": session_id, "event_ids": event_ids }),
         )
         .await
-    else {
-        return HashMap::new();
-    };
+        .ok()?;
     let jwt_secret = state.auth.jwt_secret.as_deref();
     let receipts: Vec<Value> = val
         .get("receipts")
@@ -1833,7 +1847,7 @@ pub(crate) async fn input_origins_for_events(
                 .collect()
         })
         .unwrap_or_default();
-    input_origins_by_event(&receipts)
+    Some(input_origins_by_event(&receipts))
 }
 
 /// `GET /api/sessions/{session_id}/inputs`

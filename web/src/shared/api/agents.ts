@@ -434,6 +434,12 @@ export interface AgentSessionProjectionResponse {
    */
   inputs_seq?: number | null;
   /**
+   * A fingerprint of the receipts this page's input rows were drawn from
+   * (`inputs=rows`). Equal fingerprints mean unchanged receipts; the
+   * workspace stream's attach reports the current one.
+   */
+  inputs_sig?: string;
+  /**
    * Client-only, never served: the inputs_seq this page's inputs must reach.
    * Set when a newer transcript read brought inputs read before ones the page
    * showed; the client reads again until a page reaches it.
@@ -1132,6 +1138,12 @@ export interface SessionWorkspaceStreamConnected {
   stream_epoch?: string;
   /** Where the transcript is as this stream opens. */
   transcript_revision?: number | null;
+  /**
+   * The fingerprint of the receipts input rows are drawn from as this stream
+   * opens (with `inputs=rows`), as reads stamp it: a page holding another
+   * fingerprint missed a change no frame will carry.
+   */
+  inputs_sig?: string;
   server_now_ms?: number;
   runtime_epoch?: string;
   admission?: RuntimeAdmission;

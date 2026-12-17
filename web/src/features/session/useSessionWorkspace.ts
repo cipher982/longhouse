@@ -16,8 +16,8 @@ import {
   heldInputsBehind,
   heldInputsMayMove,
   inputsAboveTailMayMove,
+  heldInputsMatch,
   inputsAboveTailUnread,
-  inputsStaleOnAttach,
   markInputsAboveTailStale,
   heldTranscriptRevision,
   pushedProjectionDeltaMayApply,
@@ -843,6 +843,22 @@ export function useSessionWorkspace(
       }
     }
 
+    // An attach that found nothing held, by the receipts it named: the first
+    // read to land is compared with them (a change between the attach and
+    // that read reaches no frame).
+    let attachSig: { sig: string | undefined } | null = null;
+    const stopWatchingFirstRead = queryClient.getQueryCache().subscribe(() => {
+      if (attachSig === null || disposed) return;
+      const match = heldInputsMatch(queryClient, sessionId, attachSig.sig);
+      if (match === null) return;
+      attachSig = null;
+      if (match) return;
+      // Not inside the cache's own notification.
+      queueMicrotask(() => {
+        if (!disposed) oweInputs();
+      });
+    });
+
     const cleanup = connectSessionWorkspaceStream(
       sessionId,
       {
@@ -857,12 +873,12 @@ export function useSessionWorkspace(
           // Input rows change at the held revision, so the revision cannot
           // say what changed while no stream was attached (a receipt or turn
           // change, or the pushed rows after a frame a gap cut off; the new
-          // connection's pushes start over). Held rows the page did not just
-          // read are read once: after a reconnect or a remount, or from the
-          // cache.
-          if (inputsStaleOnAttach(queryClient, sessionId)) {
-            oweInputs({ covered: !readingBefore && transcript.inFlight });
-          }
+          // connection's pushes start over). The attach names the receipts it
+          // starts from: held rows drawn from others are read once. With
+          // nothing held, the first read is compared once it lands.
+          const match = heldInputsMatch(queryClient, sessionId, data?.inputs_sig);
+          attachSig = match === null ? { sig: data?.inputs_sig } : null;
+          if (match === false) oweInputs({ covered: !readingBefore && transcript.inFlight });
         },
         onHeartbeat: () => {
           activityFeed.markHeartbeat();
@@ -1107,6 +1123,7 @@ export function useSessionWorkspace(
 
     return () => {
       disposed = true;
+      stopWatchingFirstRead();
       observeTranscriptRevisionRef.current = null;
       if (freshnessTimer !== null) window.clearTimeout(freshnessTimer);
       if (retryTimer !== null) window.clearTimeout(retryTimer);

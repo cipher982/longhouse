@@ -37,7 +37,8 @@ use super::prepared_page::PageRequest;
 use super::projection::{
     attach_session_headers, build_machine_session_response, build_session_response_json,
     build_workspace_revision, load_machine_sleeps, load_session_hud_extras,
-    input_receipts_unavailable, load_session_input_receipts, load_session_input_receipts_at,
+    input_origins_unavailable, input_receipts_unavailable, load_session_input_receipts,
+    load_session_input_receipts_at,
     project_session_hud_json,
     resolve_live_session,
 };
@@ -333,13 +334,16 @@ async fn session_workspace_impl(
             Ok(l) => l,
             Err(resp) => return resp,
         };
-        let origins = crate::routes_session_chat::input_origins_for_events(
+        let Some(origins) = crate::routes_session_chat::input_origins_for_events(
             &state,
             &resolved.effective_session_id,
             owner_id,
             &loaded.page.events,
         )
-        .await;
+        .await
+        else {
+            return input_origins_unavailable();
+        };
         let (items, turn_ends) = project_page_items(
             effective_uuid,
             provider,
@@ -375,7 +379,7 @@ async fn session_workspace_impl(
             transcript_rev,
         );
         if rows.is_some() {
-            stamp_inputs_seq(&mut proj, inputs_seq);
+            stamp_inputs(&mut proj, inputs_seq, &input_receipts);
         }
         let last_eid = loaded
             .page
@@ -547,18 +551,27 @@ pub(crate) async fn read_session_projection(
     .await?;
     let mut projection = page.projection;
     if inputs {
-        stamp_inputs_seq(&mut projection, inputs_seq);
+        stamp_inputs(&mut projection, inputs_seq, &input_receipts);
     }
     Ok(projection)
 }
 
 /// Input rows carry the catalog commit their receipts were read at. A receipt
 /// or turn change does not move the transcript revision, so this is what
-/// tells a client which of two reads at one revision is newer.
-fn stamp_inputs_seq(projection: &mut Value, inputs_seq: Option<i64>) {
-    if let (Some(obj), Some(seq)) = (projection.as_object_mut(), inputs_seq) {
+/// tells a client which of two reads at one revision is newer. They also
+/// carry the receipts' fingerprint (`inputs_sig`), which the workspace stream
+/// sends when it attaches: a client whose page has another reads again.
+fn stamp_inputs(projection: &mut Value, inputs_seq: Option<i64>, receipts: &[Value]) {
+    let Some(obj) = projection.as_object_mut() else {
+        return;
+    };
+    if let Some(seq) = inputs_seq {
         obj.insert("inputs_seq".to_string(), json!(seq));
     }
+    obj.insert(
+        "inputs_sig".to_string(),
+        json!(crate::routes_session_chat::receipts_signature(receipts)),
+    );
 }
 
 async fn session_projection_impl(
