@@ -322,7 +322,7 @@ async fn project_semantic_v2_session(
     ))
 }
 
-fn build_semantic_repair_row(object_id: &str, spec: &RenderObjectSpec) -> Value {
+pub(crate) fn build_semantic_repair_row(object_id: &str, spec: &RenderObjectSpec) -> Value {
     // Turn previews have a separate character limit from the manifest byte limit.
     const TURN_PREVIEW_MAX_CHARS: usize = 2_000;
     let mut user_messages: i64 = 0;

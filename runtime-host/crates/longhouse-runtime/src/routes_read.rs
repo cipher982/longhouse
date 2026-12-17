@@ -21,7 +21,10 @@ use longhouse_catalog_core::turn_index::{
 use longhouse_core::state_projector::project_catalog_session_facts;
 
 use crate::agent_auth::{verify_agents_caller, AgentAuthError};
+use crate::projectors::build_semantic_repair_row;
 use crate::routes_auth::authenticate_user;
+use crate::routes_workspace::{load_cached_render_objects, resolve_objects_root};
+use crate::transcript_render::ObjectReadError;
 use crate::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -343,7 +346,7 @@ pub async fn archive_manifest_handler(
         .into_response()
 }
 
-async fn turn_index_impl(
+pub(crate) async fn turn_index_impl(
     state: AppState,
     owner_id: i64,
     session_id: String,
@@ -481,27 +484,26 @@ async fn turn_index_impl(
             .into_response();
     }
 
-    let objects = index
+    let mut objects = index
         .get("objects")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let has_pending = objects
-        .iter()
-        .any(|o| o.get("user_turns").map(Value::is_null).unwrap_or(true));
-    if has_pending {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"detail": "Turn index objects are awaiting semantic decode"})),
-        )
-            .into_response();
-    }
+    let objects_decoded = match decode_pending_user_turns(&state, &mut objects).await {
+        Ok(decoded) => decoded,
+        Err(err) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"detail": format!("render read failed: {err}")})),
+            )
+                .into_response();
+        }
+    };
+    let objects_indexed = objects.len() - objects_decoded;
 
     let mut entries: Vec<Value> = Vec::new();
-    let mut objects_indexed: usize = 0;
     for obj in &objects {
         if let Some(arr) = obj.get("user_turns").and_then(Value::as_array) {
-            objects_indexed += 1;
             entries.extend(arr.iter().cloned());
         }
     }
@@ -535,10 +537,45 @@ async fn turn_index_impl(
             "total_turns": total_turns,
             "turns": &turns[slice_start..],
             "objects_indexed": objects_indexed,
-            "objects_decoded": 0,
+            "objects_decoded": objects_decoded,
         })),
     )
         .into_response()
+}
+
+/// Fill in `user_turns` for objects the semantic projector has not reached
+/// yet (a turn that just arrived), decoding each through the shared render
+/// object cache the way the projector would. Returns how many it decoded.
+async fn decode_pending_user_turns(
+    state: &AppState,
+    objects: &mut [Value],
+) -> Result<usize, ObjectReadError> {
+    let pending: Vec<usize> = (0..objects.len())
+        .filter(|&i| objects[i].get("user_turns").is_none_or(Value::is_null))
+        .collect();
+    if pending.is_empty() {
+        return Ok(0);
+    }
+    let field = |object: &Value, key: &str| object[key].as_str().unwrap_or_default().to_string();
+    let targets = pending
+        .iter()
+        .map(|&i| (field(&objects[i], "object_path"), field(&objects[i], "object_hash")))
+        .collect();
+    let decoded = load_cached_render_objects(
+        &state.render_object_cache,
+        resolve_objects_root(state),
+        targets,
+        None,
+        None,
+        "turn index decode exceeds its memory budget",
+    )
+    .await?;
+    for (&i, object) in pending.iter().zip(&decoded) {
+        let object_id = field(&objects[i], "object_id");
+        objects[i]["user_turns"] =
+            build_semantic_repair_row(&object_id, &object.spec)["user_turns"].take();
+    }
+    Ok(pending.len())
 }
 
 pub async fn agents_turn_index_handler(

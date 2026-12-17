@@ -595,6 +595,45 @@ async fn session_semantic_version(state: &AppState, session_id: Uuid) -> i64 {
         .unwrap_or(0)
 }
 
+/// A turn that just arrived is in the turn index before the semantic projector
+/// settles its object: the route decodes the object itself instead of
+/// answering 503 while the projector catches up.
+#[tokio::test]
+async fn the_turn_index_lists_a_turn_the_semantic_projector_has_not_settled() {
+    let dir = TempDir::new("turn-index-unsettled");
+    let host = Arc::new(HostContext::from_env().unwrap());
+    let tenant = open_test_tenant(host, &dir.path, "turn-index-unsettled");
+    let state = tenant.app_state();
+    let session_id = Uuid::new_v4();
+    let (epoch, generation) = (Uuid::new_v4(), Uuid::new_v4());
+    let (_, end) =
+        commit_claude_render_object(&state, session_id, epoch, generation, 0, "first").await;
+    assert_eq!(step_semantic_v2_once(&state, 10).await.unwrap(), 1);
+    commit_claude_render_object(&state, session_id, epoch, generation, end, "second").await;
+
+    let query = crate::routes_read::TurnIndexQuery {
+        branch_mode: None,
+        limit: None,
+    };
+    let response =
+        crate::routes_read::turn_index_impl(state.clone(), 1, session_id.to_string(), query).await;
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let previews: Vec<&str> = body["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|turn| turn["preview"].as_str().unwrap())
+        .collect();
+    assert_eq!(previews, ["first", "second"]);
+    assert!(body["objects_decoded"].as_u64().unwrap() >= 1, "{body}");
+    tenant.shutdown();
+}
+
 /// A settled Claude session reads as current, so the projector does not list
 /// its objects again, and an object that lands after a claim's snapshot is the
 /// next claim's work, not a failed repair.
