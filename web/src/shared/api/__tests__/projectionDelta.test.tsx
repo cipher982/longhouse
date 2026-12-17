@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { InfiniteQueryObserver, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -12,9 +12,11 @@ import {
   heldTranscriptRevision,
   inputsAboveTailUnread,
   markInputsAboveTailStale,
+  agentSessionProjectionPagesOptions,
   projectionDeltaAnchor,
   refreshAgentSessionProjectionTail,
   useAgentSessionProjectionInfinite,
+  watchScrollBack,
 } from "../useAgentSessions";
 import type { AgentSessionProjectionResponse } from "../index";
 import type { QueuedInputSummary } from "../sessionChat";
@@ -1183,5 +1185,53 @@ describe("input rows", () => {
     const anchored = inputItem("web-2", {}, "anchored");
     const settled = settleInputItems([...page([24]).items, inputItem("web-1"), anchored, inputItem("web-3"), ...page([25]).items, echo]);
     expect(settled.map((item) => item.event?.id ?? item.input?.client_request_id)).toEqual([24, "web-2", 25, 26, "web-3"]);
+  });
+
+  it("says when a page read by scrolling back undid a write that landed meanwhile, or holds an input that may move", async () => {
+    vi.clearAllMocks();
+    const sessionId = "scroll-back";
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const options = agentSessionProjectionPagesOptions(sessionId, {
+      limit: 25,
+      initialPage: page(range(76, 100), { revision: 12, hasMore: true, nextCursor: "c-76" }),
+    });
+    const observer = new InfiniteQueryObserver(queryClient, options);
+    const unsubscribe = observer.subscribe(() => {});
+    const told: boolean[] = [];
+    const stop = watchScrollBack(queryClient, sessionId, (undone) => told.push(undone));
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    try {
+      // An older page with nothing that may move, and nothing landed meanwhile.
+      apiMocks.fetchAgentSessionProjection.mockResolvedValueOnce(page(range(51, 75), { hasMore: true, nextCursor: "c-51" }));
+      await observer.fetchPreviousPage();
+      await settle();
+      expect(told).toEqual([]);
+
+      // A push lands on the tail while the next older page is read: the
+      // read's result puts the tail it began with back.
+      let land: (value: AgentSessionProjectionResponse) => void = () => {};
+      apiMocks.fetchAgentSessionProjection.mockImplementationOnce(() => new Promise((resolve) => (land = resolve)));
+      const reading = observer.fetchPreviousPage();
+      await waitFor(() => expect(apiMocks.fetchAgentSessionProjection).toHaveBeenCalledTimes(2));
+      queryClient.setQueryData<{ pages: AgentSessionProjectionResponse[]; pageParams: unknown[] }>(options.queryKey, (current) =>
+        current ? { ...current, pages: [...current.pages.slice(0, -1), { ...current.pages.at(-1)!, transcript_revision: 13 }] } : current,
+      );
+      land(page(range(26, 50), { hasMore: true, nextCursor: "c-26" }));
+      await reading;
+      await settle();
+      expect(told).toEqual([true]);
+      expect(heldTranscriptRevision(queryClient, sessionId)).toBe(12);
+
+      // An older page holding an input a turn change may have passed while
+      // it was read.
+      const running = inputItem("web-1", { status: "delivered", turn: { turn_id: "t-1", state: "active", is_fresh: true } }, "anchored");
+      apiMocks.fetchAgentSessionProjection.mockResolvedValueOnce(withItems(page(range(1, 25)), [running]));
+      await observer.fetchPreviousPage();
+      await settle();
+      expect(told).toEqual([true, false]);
+    } finally {
+      stop();
+      unsubscribe();
+    }
   });
 });

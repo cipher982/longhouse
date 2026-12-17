@@ -23,6 +23,7 @@ const agentSessionMocks = vi.hoisted(() => ({
   inputsAboveTailUnread: vi.fn(() => false),
   heldInputsMatch: vi.fn((): boolean | null => true),
   watchOlderPagesRestored: vi.fn((_sessionId: string, _listener: () => void) => () => {}),
+  watchScrollBack: vi.fn((_queryClient: unknown, _sessionId: string, _listener: (undone: boolean) => void) => () => {}),
 }));
 const visibilityMocks = vi.hoisted(() => ({
   useDocumentVisible: vi.fn(),
@@ -1122,6 +1123,34 @@ describe("useSessionWorkspace", () => {
       } finally {
         agentSessionMocks.inputsAboveTailMayMove.mockReturnValue(false);
         agentSessionMocks.inputsAboveTailUnread.mockReturnValue(false);
+      }
+    });
+
+    it("reads after a page read by scrolling back lands: the whole tail when it undid a write", async () => {
+      let landed: ((undone: boolean) => void) | undefined;
+      agentSessionMocks.watchScrollBack.mockImplementation(
+        (_queryClient: unknown, _sessionId: string, listener: (undone: boolean) => void) => {
+          landed = listener;
+          return () => {
+            landed = undefined;
+          };
+        },
+      );
+      try {
+        capture();
+        await flush();
+        expect(agentSessionMocks.watchScrollBack).toHaveBeenCalledWith(expect.anything(), baseSession.id, expect.any(Function));
+        act(() => landed?.(false));
+        await flush();
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenLastCalledWith(expect.anything(), baseSession.id, { whole: false });
+        expect(agentSessionMocks.markInputsAboveTailStale).toHaveBeenCalledTimes(1);
+        act(() => landed?.(true));
+        await flush();
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenLastCalledWith(expect.anything(), baseSession.id, { whole: true });
+      } finally {
+        agentSessionMocks.watchScrollBack.mockImplementation(() => () => {});
       }
     });
 

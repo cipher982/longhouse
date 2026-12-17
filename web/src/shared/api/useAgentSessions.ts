@@ -1062,6 +1062,54 @@ export function markInputsAboveTailStale(queryClient: QueryClient, sessionId: st
   }
 }
 
+/**
+ * Calls `listener` when an older page read by scrolling back lands in one of
+ * the session's views and leaves something to read. TanStack builds that
+ * result from the pages held when the read began, so a write that landed
+ * meanwhile (a pushed delta, a tail read, a re-read above the tail) is undone
+ * (`undone`: read the whole tail again). And the page's own input rows are as
+ * old as its read, which a turn change may have passed before it landed:
+ * while an input above the tail may move, read them.
+ */
+export function watchScrollBack(
+  queryClient: QueryClient,
+  sessionId: string,
+  listener: (undone: boolean) => void,
+): () => void {
+  // Each view's data as of its last change, whether a read back is running,
+  // and whether a write changed the data since it began, by query.
+  const views = new WeakMap<object, { data: unknown; reading: boolean; wrote: boolean }>();
+  return queryClient.getQueryCache().subscribe((event) => {
+    if (event.type !== "updated") return;
+    const { query, action } = event;
+    if (query.queryKey[0] !== "agent-session-projection-infinite" || query.queryKey[1] !== sessionId) return;
+    const view = views.get(query) ?? { data: query.state.data, reading: false, wrote: false };
+    views.set(query, view);
+    const changed = query.state.data !== view.data;
+    view.data = query.state.data;
+    const backward = query.state.fetchMeta?.fetchMore?.direction === "backward";
+    if (action.type === "fetch") {
+      view.reading = backward;
+      view.wrote = false;
+      return;
+    }
+    if (action.type === "error") view.reading = false;
+    if (action.type !== "success") return;
+    if (action.manual) {
+      if (view.reading && changed) view.wrote = true;
+      return;
+    }
+    if (!backward || !view.reading) return;
+    const undone = view.wrote;
+    view.reading = false;
+    view.wrote = false;
+    const pages = (query.state.data as ProjectionPages | undefined)?.pages ?? [];
+    if (!undone && !pages.slice(0, -1).some((page) => page.items.some(inputMayMove))) return;
+    // Not inside the cache's own notification.
+    queueMicrotask(() => listener(undone));
+  });
+}
+
 /** Listeners for older pages put back above a session's tail from the device's cache. */
 const olderPagesRestoredListeners = new Map<string, Set<() => void>>();
 

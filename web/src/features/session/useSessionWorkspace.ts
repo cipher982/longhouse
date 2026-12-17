@@ -20,6 +20,7 @@ import {
   inputsAboveTailUnread,
   markInputsAboveTailStale,
   watchOlderPagesRestored,
+  watchScrollBack,
   heldTranscriptRevision,
   pushedProjectionDeltaMayApply,
   refreshAgentSessionProjectionTail,
@@ -872,6 +873,12 @@ export function useSessionWorkspace(
     const stopWatchingRestores = watchOlderPagesRestored(sessionId, () => {
       if (!disposed && inputsAboveTailUnread(queryClient, sessionId)) oweInputs();
     });
+    // An older page read by scrolling back may hold input rows a turn change
+    // passed while it was read, and may undo what landed meanwhile: no frame
+    // will say so, since the change's frame came first.
+    const stopWatchingScrollBack = watchScrollBack(queryClient, sessionId, (undone) => {
+      if (!disposed) oweInputs({ whole: undone });
+    });
     const stopWatchingFirstRead = queryClient.getQueryCache().subscribe(() => {
       if (attachSig === null || disposed) return;
       const match = heldInputsMatch(queryClient, sessionId, attachSig.sig);
@@ -1167,6 +1174,7 @@ export function useSessionWorkspace(
       disposed = true;
       stopWatchingFirstRead();
       stopWatchingRestores();
+      stopWatchingScrollBack();
       observeTranscriptRevisionRef.current = null;
       if (freshnessTimer !== null) window.clearTimeout(freshnessTimer);
       if (retryTimer !== null) window.clearTimeout(retryTimer);
