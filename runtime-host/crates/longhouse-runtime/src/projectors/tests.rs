@@ -676,14 +676,22 @@ async fn the_turn_index_lists_a_turn_the_semantic_projector_has_not_settled() {
     tenant.shutdown();
 }
 
-/// A Claude session whose second envelope landed raw-only, swept once by the
-/// render shadow against a normalizer that renders that envelope into
-/// `answered` (the generation it names for the session). Returns the tenant
-/// directory, the generation the timeline serves and the raw-only envelope.
-async fn shadow_a_raw_only_envelope(
+struct RawOnlyShadowFixture {
+    // Declared before `dir`, so the tenant closes before its directory goes.
+    tenant: TenantContext,
+    dir: TempDir,
+    session_id: Uuid,
+    served: Uuid,
+    raw_only: String,
+}
+
+/// A Claude session whose second envelope landed raw-only, and a normalizer
+/// that renders that envelope into `answered` (the generation it names for
+/// the session). Nothing has swept it yet.
+async fn raw_only_shadow_fixture(
     label: &str,
     answered: impl FnOnce(Uuid) -> Uuid,
-) -> (TempDir, Uuid, String) {
+) -> RawOnlyShadowFixture {
     let dir = TempDir::new(label);
     let normalizer = dir.path.join("normalizer.sh");
     let host = Arc::new(
@@ -743,13 +751,58 @@ async fn shadow_a_raw_only_envelope(
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&normalizer, fs::Permissions::from_mode(0o755)).unwrap();
 
+    RawOnlyShadowFixture {
+        tenant,
+        dir,
+        session_id,
+        served,
+        raw_only,
+    }
+}
+
+/// The fixture above, swept once by the render shadow. Returns the tenant
+/// directory, the generation the timeline serves and the raw-only envelope.
+async fn shadow_a_raw_only_envelope(
+    label: &str,
+    answered: impl FnOnce(Uuid) -> Uuid,
+) -> (TempDir, Uuid, String) {
+    let fixture = raw_only_shadow_fixture(label, answered).await;
+    let state = fixture.tenant.app_state();
     let mut backoff = std::collections::HashMap::new();
     assert_eq!(
         step_render_shadow_once(&state, &mut backoff).await.unwrap(),
         1
     );
-    tenant.shutdown();
-    (dir, served, raw_only)
+    fixture.tenant.shutdown();
+    (fixture.dir, fixture.served, fixture.raw_only)
+}
+
+/// A session ingest asks for is swept ahead of the candidate list, which
+/// skips a session checked in the last half hour. After a normalizer revision
+/// change that is what keeps new turns on the timeline: they wait in a
+/// generation the shadow must fill before it can be served.
+#[tokio::test]
+async fn the_render_shadow_takes_a_session_ingest_asks_for_ahead_of_its_sweep() {
+    let fixture = raw_only_shadow_fixture("render-shadow-urgent", |served| served).await;
+    let state = fixture.tenant.app_state();
+    let mut backoff = std::collections::HashMap::new();
+    assert_eq!(
+        step_render_shadow_once(&state, &mut backoff).await.unwrap(),
+        1
+    );
+    assert_eq!(
+        step_render_shadow_once(&state, &mut backoff).await.unwrap(),
+        0,
+        "a session swept a moment ago is not listed again"
+    );
+    state
+        .projectors
+        .request_render_shadow(&fixture.session_id.to_string());
+    assert_eq!(
+        step_render_shadow_once(&state, &mut backoff).await.unwrap(),
+        1
+    );
+    fixture.tenant.shutdown();
 }
 
 /// An envelope ingest could not render inline (its media was not readable yet)

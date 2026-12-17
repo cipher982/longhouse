@@ -287,27 +287,24 @@ pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfi
             }
             let mut backoff: HashMap<String, Instant> = HashMap::new();
             while !cancel.is_cancelled() {
-                match step_render_shadow_once(&st, &mut backoff).await {
-                    Ok(n) => {
-                        let wait = if n > 0 {
-                            Duration::from_secs(2)
-                        } else {
-                            idle_wait
-                        };
-                        if cancel_sleep(&cancel, wait).await {
-                            break;
-                        }
-                    }
+                let wait = match step_render_shadow_once(&st, &mut backoff).await {
+                    Ok(n) if n > 0 => Duration::from_secs(2),
+                    Ok(_) => idle_wait,
                     Err(err) => {
                         tracing::debug!(
                             tenant = %st.lifecycle.tenant_id,
                             error = %err,
                             "render shadow tick failed"
                         );
-                        if cancel_sleep(&cancel, idle_wait).await {
-                            break;
-                        }
+                        idle_wait
                     }
+                };
+                // Ingest wakes the loop for a session the timeline does not serve yet.
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break,
+                    _ = st.projectors.shadow_wake.notified() => {}
+                    _ = tokio::time::sleep(wait) => {}
                 }
             }
         });

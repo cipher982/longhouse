@@ -123,13 +123,19 @@ pub async fn step_render_shadow_once(
         .cloned()
         .unwrap_or_default();
 
-    let candidates: Vec<String> = listed
+    // Sessions ingest asked for go first, ahead of the sweep and its cooldown.
+    let mut candidates = state
+        .projectors
+        .take_urgent_shadow_sessions(RENDER_SHADOW_SWEEP_BATCH);
+    candidates.retain(|sid| !backoff.contains_key(sid));
+    let swept: Vec<String> = listed
         .iter()
         .filter_map(|c| c.get("session_id").and_then(Value::as_str))
-        .filter(|sid| !backoff.contains_key(*sid))
-        .take(RENDER_SHADOW_SWEEP_BATCH)
+        .filter(|sid| !backoff.contains_key(*sid) && !candidates.iter().any(|c| c == sid))
+        .take(RENDER_SHADOW_SWEEP_BATCH - candidates.len())
         .map(str::to_string)
         .collect();
+    candidates.extend(swept);
 
     let mut processed = 0usize;
     for session_id in candidates {

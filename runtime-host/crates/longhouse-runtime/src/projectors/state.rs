@@ -1,7 +1,7 @@
 //! Per-tenant `ProjectorsRuntimeState`, RAII task lifecycle guard, latency/lag
 //! ring buffers, push ring, and health/telemetry snapshots.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,6 +24,8 @@ use super::{
 };
 
 const TITLE_MAX_CONCURRENCY: usize = 4;
+/// Sessions waiting for the render shadow ahead of its sweep; past this the sweep finds them.
+const MAX_URGENT_SHADOW_SESSIONS: usize = 1_024;
 const MAX_TRACKED_ROUTES: usize = 256;
 const MAX_LAG_SAMPLES: usize = 4_096;
 const MAX_EXEMPLARS: usize = 20;
@@ -223,6 +225,8 @@ pub struct ProjectorsRuntimeState {
     pushes: Mutex<SessionPushRing>,
     pub(super) titles: Mutex<TitleRuntimeState>,
     pub(super) title_wake: Notify,
+    urgent_shadow: Mutex<BTreeSet<String>>,
+    pub(super) shadow_wake: Notify,
     pub(super) storage_telemetry: Mutex<Option<StorageTelemetryState>>,
     pub(super) io_ledger: Mutex<IoLedgerState>,
     apns_tx: mpsc::Sender<ApnsPushRequest>,
@@ -247,6 +251,8 @@ impl ProjectorsRuntimeState {
             pushes: Mutex::new(SessionPushRing::default()),
             titles: Mutex::new(TitleRuntimeState::default()),
             title_wake: Notify::new(),
+            urgent_shadow: Mutex::new(BTreeSet::new()),
+            shadow_wake: Notify::new(),
             storage_telemetry: Mutex::new(None),
             io_ledger: Mutex::new(IoLedgerState::default()),
             apns_tx,
@@ -493,6 +499,28 @@ impl ProjectorsRuntimeState {
             }
         }
         self.title_wake.notify_one();
+    }
+
+    /// Ask the render shadow to take a session ahead of its sweep: ingest
+    /// committed a witnessed envelope the timeline does not serve yet.
+    pub fn request_render_shadow(&self, session_id: &str) {
+        {
+            let mut urgent = self.urgent_shadow.lock().unwrap_or_else(|e| e.into_inner());
+            if urgent.len() < MAX_URGENT_SHADOW_SESSIONS {
+                urgent.insert(session_id.to_string());
+            }
+        }
+        self.shadow_wake.notify_one();
+    }
+
+    /// Take up to `limit` sessions ingest asked the render shadow for.
+    pub(crate) fn take_urgent_shadow_sessions(&self, limit: usize) -> Vec<String> {
+        let mut urgent = self.urgent_shadow.lock().unwrap_or_else(|e| e.into_inner());
+        let taken: Vec<String> = urgent.iter().take(limit).cloned().collect();
+        for session_id in &taken {
+            urgent.remove(session_id);
+        }
+        taken
     }
 
     /// Record committed transcript envelope IO counters for the per-tenant IO ledger.

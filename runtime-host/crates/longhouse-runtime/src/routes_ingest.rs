@@ -1888,6 +1888,22 @@ impl Drop for TempSpoolGuard {
     }
 }
 
+/// The host renders a witnessed Claude byte-range envelope itself: inline at
+/// ingest, or through the render shadow when ingest could not.
+fn host_render_eligible(parsed: &ParsedEnvelope) -> bool {
+    parsed.provider == "claude"
+        && parsed.range_kind == "byte_offset"
+        && parsed
+            .provider_facts
+            .iter()
+            .any(|f| is_envelope_witness(parsed, f))
+}
+
+fn is_envelope_witness(parsed: &ParsedEnvelope, fact: &Value) -> bool {
+    fact.get("kind").and_then(Value::as_str) == Some(CAPTURE_WITNESS_KIND)
+        && fact.get("source_position").and_then(Value::as_u64) == Some(parsed.range_start)
+}
+
 /// Attempt inline host normalization when eligible (`claude` + `byte_offset` + `capture.witness`)
 /// and `state.host.normalizer` is available. Falls back cleanly (`None`) if unavailable,
 /// not eligible, or timed out (so ingest falls back to laptop render or raw-only commit).
@@ -1903,23 +1919,16 @@ async fn try_inline_host_normalize(
         return None;
     }
 
-    let witness_facts: Vec<Value> = parsed
-        .provider_facts
-        .iter()
-        .filter(|f| {
-            f.get("kind").and_then(Value::as_str) == Some(CAPTURE_WITNESS_KIND)
-                && f.get("source_position").and_then(Value::as_u64) == Some(parsed.range_start)
-        })
-        .cloned()
-        .collect();
-    let eligible_host_render = !witness_facts.is_empty()
-        && parsed.range_kind == "byte_offset"
-        && parsed.provider == "claude";
-
-    if !eligible_host_render {
+    if !host_render_eligible(parsed) {
         // Not eligible for single-envelope host rendering; preserve laptop render if supplied.
         return None;
     }
+    let witness_facts: Vec<Value> = parsed
+        .provider_facts
+        .iter()
+        .filter(|f| is_envelope_witness(parsed, f))
+        .cloned()
+        .collect();
 
     // `parse_media_refs_wire` validated every reference; the normalizer reads
     // the hash under its wire name.
@@ -2770,6 +2779,19 @@ pub async fn commit_storage_v2_envelope_handler(
             None
         },
     );
+
+    // A witnessed envelope the timeline does not serve yet: ingest could not
+    // render it, or rendered it into a generation that does not cover the
+    // served one (a new normalizer revision). The render shadow takes the
+    // session now instead of on its sweep.
+    if created
+        && host_render_eligible(&parsed)
+        && committed.get("render_served") == Some(&Value::Bool(false))
+    {
+        state
+            .projectors
+            .request_render_shadow(&parsed.session_id.to_string());
+    }
 
     if let Some((title, src)) = select_provider_title(&parsed.provider_facts) {
         apply_provider_title_best_effort(&state, parsed.session_id, &title, src).await;
@@ -5371,6 +5393,67 @@ mod tests {
             )
             .unwrap();
         assert_eq!(rendered, ("ready".to_string(), "host".to_string()));
+        assert!(
+            state.projectors.take_urgent_shadow_sessions(10).is_empty(),
+            "a served render asks the render shadow for nothing"
+        );
+
+        drop(state);
+        drop(tenant);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A witnessed Claude envelope that commits without a served render (here
+    /// no normalizer could render it) asks the render shadow for its session,
+    /// so the shadow renders it now rather than on its next sweep.
+    #[tokio::test]
+    async fn an_unserved_witnessed_envelope_asks_the_render_shadow_for_its_session() {
+        use crate::context::{HostContext, HostContextConfig};
+        use crate::normalizer_pool::NormalizerPoolConfig;
+        use tower::ServiceExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "longhouse-unserved-witness-{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let host = HostContext::new(HostContextConfig {
+            normalizer: NormalizerPoolConfig {
+                binary_path: None,
+                ..Default::default()
+            },
+            ..HostContextConfig::from_env()
+        })
+        .unwrap();
+        let tenant = open_test_tenant(&root, Arc::new(host));
+        let state = tenant.app_state();
+        let app = router().with_state(state.clone());
+
+        let line = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n";
+        let mut envelope = transcript_envelope(&state.ingest.archive_tenant_id, "claude", line);
+        envelope["facts"] = json!([{
+            "kind": "capture.witness",
+            "at": "2026-12-14T17:00:00Z",
+            "source_position": 0,
+            "payload": {},
+        }]);
+        let committed = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/agents/storage/v2/envelopes")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-longhouse-storage-lane", "live")
+                    .body(Body::from(envelope.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(committed.status(), StatusCode::OK);
+        assert_eq!(
+            state.projectors.take_urgent_shadow_sessions(10),
+            [envelope["session_id"].as_str().unwrap().to_string()]
+        );
 
         drop(state);
         drop(tenant);
