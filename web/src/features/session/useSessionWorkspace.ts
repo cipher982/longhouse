@@ -15,6 +15,7 @@ import {
   applyWakeRows,
   heldInputsBehind,
   heldInputsMayMove,
+  inputsAboveTailMayMove,
   heldTranscriptRevision,
   pushedProjectionDeltaMayApply,
   refreshAgentSessionProjectionTail,
@@ -940,6 +941,7 @@ export function useSessionWorkspace(
             data,
             "transcript_revision",
           );
+          const readingBefore = transcript.inFlight;
           if (carriesRevision || data.change_kind === "ingest") {
             observeTranscriptRevision(data.transcript_revision, {
               follows: data.projection_delta === "follows",
@@ -952,16 +954,27 @@ export function useSessionWorkspace(
           // the pushed rows), read: always for a receipt or turn change, which
           // may be another client's new send, and for a runtime change while
           // a held input can still change. "Unchanged" counts only once the
-          // page holds that last push.
+          // page holds that last push. Ingest frames and the rows they carry
+          // change no input.
+          const movesInputs = data.change_kind === "console_turn" || data.change_kind === "runtime";
           if (
-            data.projection_delta !== "follows" &&
-            (data.input_rows !== "unchanged" || inputsOwed) &&
+            movesInputs &&
             typeof data.transcript_revision === "number" &&
-            !behind(data.transcript_revision) &&
-            (data.change_kind === "console_turn" ||
-              (data.change_kind === "runtime" && heldInputsMayMove(queryClient, sessionId)))
+            (data.input_rows !== "unchanged" || inputsOwed)
           ) {
-            oweInputs();
+            if (inputsAboveTailMayMove(queryClient, sessionId)) {
+              // A push carries the tail only, so an input held above it that
+              // this change settled is read over HTTP, pushed rows or not.
+              // A round this frame started reads it already.
+              if (!readingBefore && transcript.inFlight) inputsOwed = true;
+              else oweInputs();
+            } else if (
+              data.projection_delta !== "follows" &&
+              !behind(data.transcript_revision) &&
+              (data.change_kind === "console_turn" || heldInputsMayMove(queryClient, sessionId))
+            ) {
+              oweInputs();
+            }
           }
         },
         onProjectionDelta: (data) => {

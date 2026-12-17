@@ -18,6 +18,7 @@ const agentSessionMocks = vi.hoisted(() => ({
   heldTailHasRunningTool: vi.fn(() => false),
   heldInputsMayMove: vi.fn(() => false),
   heldInputsBehind: vi.fn(() => false),
+  inputsAboveTailMayMove: vi.fn(() => false),
 }));
 const visibilityMocks = vi.hoisted(() => ({
   useDocumentVisible: vi.fn(),
@@ -1027,6 +1028,44 @@ describe("useSessionWorkspace", () => {
       await flush();
       expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
       agentSessionMocks.heldInputsMayMove.mockReturnValue(false);
+    });
+
+    it("reads the pages above the tail on a console_turn or runtime change while an input there may move, pushed rows or not", async () => {
+      // A push carries the tail only: a change that settles an input held
+      // above it (its turn ends, a wake's turn starts) reaches that page only
+      // through the round's re-read.
+      const handlers = capture();
+      agentSessionMocks.inputsAboveTailMayMove.mockReturnValue(true);
+      const wake = (change_kind: string, extra: Record<string, unknown> = {}) => ({
+        ...ingest(10),
+        change_kind,
+        ...extra,
+      });
+      // Ingest frames change no input; "unchanged" says none changed.
+      act(() => handlers()?.onWorkspaceChanged?.(ingest(10, { projection_delta: "follows" })));
+      act(() => handlers()?.onWorkspaceChanged?.(wake("console_turn", { input_rows: "unchanged" })));
+      act(() => handlers()?.onWorkspaceChanged?.(wake("runtime", { input_rows: "unchanged" })));
+      await flush();
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).not.toHaveBeenCalled();
+
+      act(() => handlers()?.onWorkspaceChanged?.(wake("console_turn", { projection_delta: "follows" })));
+      act(() => handlers()?.onProjectionDelta?.(delta(10)));
+      await flush();
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+      act(() => handlers()?.onWorkspaceChanged?.(wake("runtime", { projection_delta: "follows" })));
+      await flush();
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+
+      // A frame whose newer revision starts a round reads once: that round re-reads too.
+      agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementation(() => {
+        held = 11;
+        return Promise.resolve(true);
+      });
+      act(() => handlers()?.onWorkspaceChanged?.(wake("console_turn", { transcript_revision: 11 })));
+      await flush();
+      await wait(1_100);
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(3);
+      agentSessionMocks.inputsAboveTailMayMove.mockReturnValue(false);
     });
 
     it("still reads input rows a declined push or a bare frame asked for after the read fails, through unchanged frames", async () => {

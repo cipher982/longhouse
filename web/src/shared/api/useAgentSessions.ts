@@ -508,8 +508,10 @@ function withInputsOwed(
   next: AgentSessionProjectionResponse,
 ): AgentSessionProjectionResponse {
   const owed = Math.max(previous.inputs_owed_seq ?? Number.NEGATIVE_INFINITY, inputsSeqOf(previous) ?? Number.NEGATIVE_INFINITY);
+  // A page that does not say when it read its inputs proves nothing: the
+  // mark stays (the server stamps every read that serves input rows).
   const seq = inputsSeqOf(next);
-  const due = seq !== null && Number.isFinite(owed) && seq < owed ? owed : undefined;
+  const due = Number.isFinite(owed) && (seq === null || seq < owed) ? owed : undefined;
   if (next.inputs_owed_seq === due) return next;
   const marked = { ...next, inputs_owed_seq: due };
   if (due === undefined) delete marked.inputs_owed_seq;
@@ -842,8 +844,7 @@ async function refreshTailInFull(
     return marked === nextTail ? next : { ...next, pages: [...next.pages.slice(0, -1), marked] };
   });
   if (!landed) return false;
-  await rereadAboveTail(queryClient, sessionId, queryKey, null);
-  return true;
+  return rereadAboveTail(queryClient, sessionId, queryKey, null);
 }
 
 /**
@@ -854,13 +855,15 @@ async function refreshTailInFull(
  * kept its spinner, and an input its old state, until a reload. Re-reads each
  * (every running call, or those a new row names by tool_call_id, and every
  * moving input) and puts what the read serves in place, a few reads per round.
+ * False when a read for a moving input failed: the round has not landed for
+ * inputs, and the caller reads again.
  */
 async function rereadAboveTail(
   queryClient: QueryClient,
   sessionId: string,
   queryKey: ProjectionInfiniteKey,
   only: Set<string> | null,
-): Promise<void> {
+): Promise<boolean> {
   const { branch_mode } = queryKey[2];
   const tried = new Set<string>();
   const wanted = (item: ProjectionPages["pages"][number]["items"][number]) => {
@@ -873,10 +876,10 @@ async function rereadAboveTail(
   for (let read = 0; read < MAX_HISTORY_REREADS; read += 1) {
     const data = queryClient.getQueryData<ProjectionPages>(queryKey);
     const tail = tailPage(data);
-    if (!data || !tail || data.pages.length < 2) return;
+    if (!data || !tail || data.pages.length < 2) return true;
     const above = data.pages.slice(0, -1).flatMap((page) => page.items);
     const at = above.findIndex(wanted);
-    if (at < 0) return;
+    if (at < 0) return true;
     let before = at - 1;
     while (before >= 0 && !above[before].event?.cursor) before -= 1;
     let after = at + 1;
@@ -902,16 +905,18 @@ async function rereadAboveTail(
           branch_mode,
         });
       } else {
-        return;
+        return true;
       }
     } catch {
-      return;
+      // A running call waits for the next round; a moving input is owed.
+      return !inputMayMove(above[at]);
     }
     // A row this read covered and that may still change is not read again this round.
     tried.add(projectionItemKey(above[at]));
     for (const item of page.items) tried.add(projectionItemKey(item));
     queryClient.setQueryData<ProjectionPages>(queryKey, (current) => replaceAboveTail(current, page, from));
   }
+  return true;
 }
 
 /** Where a re-read above the tail read from: forward after a cursor row, or back before one. */
@@ -923,7 +928,10 @@ type ReadFrom = { after: string } | { before: string };
  * the row it read after (or up to the row it read before) to the last row it
  * returned, the inputs become exactly the ones the read served there: one it
  * no longer serves (linked to its row, or moved) goes, and one it now serves
- * comes in, after the row it follows.
+ * comes in, after the row it follows. One that went and that no row in the
+ * read carries moved (a wake goes to where its turn started, the newest rows):
+ * unless the tail was read as late as this read, its inputs are owed a read
+ * at this read's inputs_seq (withInputsOwed), which places it.
  */
 function replaceAboveTail(
   current: ProjectionPages | undefined,
@@ -999,6 +1007,22 @@ function replaceAboveTail(
   }
 
   const swap = (item: Item) => (isInputItem(item) ? item : (newer.get(projectionItemKey(item)) ?? item));
+  const placed = new Set<string>();
+  for (const inputs of served.values()) for (const item of inputs) if (item.input) placed.add(inputItemIdentity(item.input));
+  const linked = new Set(read.items.map((item) => item.event?.input_origin?.client_request_id).filter(Boolean));
+  const moved = held
+    .slice(start, end)
+    .some(
+      (item) =>
+        isInputItem(item) &&
+        item.input &&
+        !placed.has(inputItemIdentity(item.input)) &&
+        !(item.input.client_request_id && linked.has(item.input.client_request_id)),
+    );
+  const readSeq = inputsSeqOf(read);
+  // Inputs the tail holds, or is owed, as of this commit.
+  const tailAt = Math.max(inputsSeqOf(tail) ?? Number.NEGATIVE_INFINITY, tail.inputs_owed_seq ?? Number.NEGATIVE_INFINITY);
+  const owedTail = moved && readSeq !== null && tailAt < readSeq ? { ...tail, inputs_owed_seq: readSeq } : tail;
   const out: Item[] = held.slice(0, start).map(swap);
   out.push(...(served.get(OPEN) ?? []));
   for (const item of held.slice(start, end)) {
@@ -1020,9 +1044,9 @@ function replaceAboveTail(
     if (!isInputItem(item)) on = pageOf.get(projectionItemKey(item)) ?? on;
     items[on].push(item);
   }
-  let changed = false;
+  let changed = owedTail !== tail;
   const pages = current.pages.map((page, index) => {
-    if (index === current.pages.length - 1) return page;
+    if (index === current.pages.length - 1) return owedTail;
     const next = settleInputItems(items[index]);
     if (next.length === page.items.length && next.every((item, at) => item === page.items[at])) return page;
     changed = true;
@@ -1034,6 +1058,17 @@ function replaceAboveTail(
 /** Whether a page above the tail holds an input that may move (rereadAboveTail reads it). */
 function movingInputAboveTail(data: ProjectionPages | undefined): boolean {
   return (data?.pages.slice(0, -1) ?? []).some((page) => page.items.some(inputMayMove));
+}
+
+/**
+ * Whether a held page above the tail holds an input that may move. A push
+ * carries the tail only, so a change that settles such an input (its turn
+ * ends, a wake's turn starts) reaches that page only through a read.
+ */
+export function inputsAboveTailMayMove(queryClient: QueryClient, sessionId: string): boolean {
+  return projectionInfiniteQueries(queryClient, sessionId).some((query) =>
+    movingInputAboveTail(query.state.data as ProjectionPages | undefined),
+  );
 }
 
 /** The tool calls new rows name, when one of them is held above the tail as still running. */
@@ -1115,7 +1150,7 @@ export async function refreshAgentSessionProjectionTail(
       if (!applied) return refreshTailInFull(queryClient, sessionId, queryKey);
       const held = queryClient.getQueryData<ProjectionPages>(queryKey);
       const named = runningAboveTailNamedBy(held, delta.items);
-      if (named || movingInputAboveTail(held)) await rereadAboveTail(queryClient, sessionId, queryKey, named ?? new Set());
+      if (named || movingInputAboveTail(held)) return rereadAboveTail(queryClient, sessionId, queryKey, named ?? new Set());
       return true;
     }),
   );

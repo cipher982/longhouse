@@ -206,7 +206,7 @@ impl CatalogReadStore {
             objects.truncate(limit as usize);
             let anchor_keys = match (&requested_generation, stale_generation || deleted.is_some()) {
                 (Some(req_gen), false) => {
-                    self.input_anchor_keys(conn, req_gen, input_anchor_requests)?
+                    self.input_anchor_keys(conn, session_id, req_gen, input_anchor_requests)?
                 }
                 _ => vec![Value::Null; input_anchor_requests.len()],
             };

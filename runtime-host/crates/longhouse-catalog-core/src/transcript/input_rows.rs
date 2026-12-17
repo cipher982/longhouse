@@ -243,6 +243,14 @@ impl PageEdges {
     fn closes(&self, anchor: &OrderKey) -> bool {
         self.newest || self.before.as_ref().is_some_and(|c| anchor < c)
     }
+
+    /// A page with no rows holds the inputs between its cursor and the end it
+    /// read toward: after the cursor for a forward read, before it for a
+    /// backward one, every input for a session with no rows.
+    fn holds_without_rows(&self, anchor: &OrderKey) -> bool {
+        self.after.as_ref().is_none_or(|c| anchor >= c)
+            && self.before.as_ref().is_none_or(|c| anchor < c)
+    }
 }
 
 fn parse_anchor_key(value: &Value) -> Option<OrderKey> {
@@ -329,7 +337,7 @@ pub fn splice_input_rows(
                     (None, _, _) => edges.opens(None).then_some(0),
                     // An empty page: no rows on this side of its cursor.
                     (Some(a), None, _) | (Some(a), _, None) => {
-                        (edges.opens(Some(a)) || edges.closes(a)).then_some(items.len())
+                        edges.holds_without_rows(a).then_some(items.len())
                     }
                     (Some(a), Some(first), Some(last)) => {
                         if a < first {
@@ -631,6 +639,34 @@ mod tests {
         assert_eq!(
             ids(&splice_input_rows(items(), &rows, &after, SID, middle)),
             ["e1", "e2"]
+        );
+    }
+
+    #[test]
+    fn a_page_with_no_rows_holds_only_the_inputs_on_its_side_of_the_cursor() {
+        let rows = input_rows(&[
+            receipt("old", json!({})),
+            receipt("at-cursor", json!({})),
+            receipt("before-all", json!({})),
+        ]);
+        let anchors = [key_json(1), key_json(9), Value::Null];
+        // Read forward from the last row, position 9: nothing newer.
+        let forward = PageEdges::of("start", Some(key(9)), false);
+        assert_eq!(
+            ids(&splice_input_rows(Vec::new(), &rows, &anchors, SID, forward)),
+            ["in:at-cursor"]
+        );
+        // Read back from the first row, position 1: nothing older.
+        let backward = PageEdges::of("tail", Some(key(1)), false);
+        assert_eq!(
+            ids(&splice_input_rows(Vec::new(), &rows, &anchors, SID, backward)),
+            ["in:before-all"]
+        );
+        // A session with no rows holds them all.
+        let empty = PageEdges::of("tail", None, false);
+        assert_eq!(
+            ids(&splice_input_rows(Vec::new(), &rows, &anchors, SID, empty)).len(),
+            3
         );
     }
 

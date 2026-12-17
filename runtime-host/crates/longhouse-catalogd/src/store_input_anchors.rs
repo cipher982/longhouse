@@ -2,18 +2,20 @@
 //!
 //! An input stands right after the newest transcript row the server had
 //! committed when it accepted it: the greatest `last_order_key` among the
-//! generation's render objects committed at or before that server time. A
-//! steer (`next_step`) stands after the newest row as of the first commit
-//! after it, the step it arrived during. Both clocks are the server's own (a
-//! render object's `created_at` is its commit's time), so no machine or
-//! provider clock decides where an input sits.
+//! generation's render objects whose raw envelope was committed at or before
+//! that server time. A steer (`next_step`) stands after the newest row as of
+//! the first commit after it, the step it arrived during. Both clocks are the
+//! server's own (`raw_objects.created_at`, the input's `created_at`), so no
+//! machine or provider clock decides where an input sits. The raw commit is
+//! the one that counts: a render rebuild writes its rows into a new
+//! generation long after their bytes arrived.
 //!
 //! The anchor is one key for the whole session, the same on every page a
 //! client reads, so exactly one page holds the input. Rows can commit out of
 //! transcript order (a subagent's file or a resumed import ships rows older
 //! than ones already shown), so the newest row as of a commit is a running
 //! maximum over the commit log, not the row that commit wrote. [`AnchorIndex`]
-//! keeps that maximum for each commit of a generation and extends it as
+//! keeps that maximum for each raw commit of a generation and extends it as
 //! commits land, so a read costs a binary search per input, not a walk.
 
 use std::collections::HashMap;
@@ -36,23 +38,36 @@ pub struct InputAnchorRequest {
 
 type KeyTuple = (i64, String, String, String, String, i64, i64);
 
-const KEY_COLS: &str = "last_order_time_us, last_machine_id, last_provider, \
-     last_opaque_source_id, last_source_epoch, last_source_position, last_event_subordinal";
+const KEY_COLS: &str = "ro.last_order_time_us, ro.last_machine_id, ro.last_provider, \
+     ro.last_opaque_source_id, ro.last_source_epoch, ro.last_source_position, \
+     ro.last_event_subordinal";
+
+/// A generation's rendered rows, by the raw commit that brought their bytes.
+/// `CROSS JOIN` keeps SQLite on the `(session_id, commit_seq)` index with one
+/// unique lookup per row; its own choice (render rows by key, then a sort)
+/// took 1.8 s cold on the dogfood host's longest session, this about 0.2 s.
+const RENDERED_BY_COMMIT: &str = "FROM raw_objects r CROSS JOIN render_objects ro \
+       ON ro.generation_id = ?2 AND ro.source_envelope_id = r.envelope_id \
+     WHERE r.session_id = ?1 AND ro.event_count > 0 AND ro.last_order_time_us IS NOT NULL";
 
 /// Commits the cache holds across generations before it drops the least
 /// recently read (16 bytes each; the longest session on the dogfood host has
 /// about 23,500).
 const MAX_CACHED_COMMITS: usize = 1_000_000;
 
-/// One render generation's commits that hold rows, in commit order.
+/// One render generation's raw commits that hold rows, in commit order.
 #[derive(Debug, Default)]
 struct AnchorIndex {
-    /// The highest commit walked.
+    /// The highest raw commit walked.
     through_seq: i64,
-    /// The newest row so far, and the commit that holds it.
-    newest: Option<(KeyTuple, i64)>,
-    /// Each commit: its server time (microseconds, never decreasing) and the
-    /// commit that holds the newest row as of it.
+    /// The highest `render_objects.commit_seq` of the generation when walked:
+    /// a render row written later for a raw commit already walked (a deferred
+    /// render, a repair) means walking again from the start.
+    render_seq: i64,
+    /// The newest row so far.
+    newest: Option<KeyTuple>,
+    /// Each raw commit: its server time (microseconds, never decreasing) and
+    /// the raw commit that holds the newest row as of it.
     commits: Vec<(i64, i64)>,
     /// When it was last read, for eviction.
     used: u64,
@@ -79,67 +94,86 @@ fn micros(at: &str) -> Option<i64> {
 }
 
 impl AnchorIndex {
-    /// Walk the commits after `through_seq`. Retired rows count: they were on
-    /// screen when they were committed, and counting them keeps the log
+    /// Walk the raw commits after `through_seq`. Retired rows count: they were
+    /// on screen when they were committed, and counting them keeps the log
     /// append-only.
     fn extend(
         &mut self,
         conn: &rusqlite::Connection,
+        session_id: &str,
         generation_id: &str,
     ) -> Result<(), StoreError> {
+        let render_seq: i64 = conn
+            .prepare_cached("SELECT MAX(commit_seq) FROM render_objects WHERE generation_id = ?1")?
+            .query_row([generation_id], |row| row.get::<_, Option<i64>>(0))?
+            .unwrap_or(0);
+        if render_seq > self.render_seq && self.through_seq > 0 {
+            let late: Option<i64> = conn
+                .prepare_cached(
+                    "SELECT MIN(r.commit_seq) FROM render_objects ro CROSS JOIN raw_objects r \
+                       ON r.envelope_id = ro.source_envelope_id \
+                     WHERE ro.generation_id = ?1 AND ro.commit_seq > ?2",
+                )?
+                .query_row(params![generation_id, self.render_seq], |row| row.get(0))?;
+            if late.is_some_and(|seq| seq <= self.through_seq) {
+                *self = AnchorIndex::default();
+            }
+        }
         let mut stmt = conn.prepare_cached(&format!(
-            "SELECT commit_seq, created_at, {KEY_COLS} FROM render_objects \
-             WHERE generation_id = ?1 AND commit_seq > ?2 AND event_count > 0 \
-               AND last_order_time_us IS NOT NULL \
-             ORDER BY commit_seq"
+            "SELECT r.commit_seq, r.created_at, {KEY_COLS} {RENDERED_BY_COMMIT} \
+               AND r.commit_seq > ?3 \
+             ORDER BY r.commit_seq"
         ))?;
-        let mut rows = stmt.query(params![generation_id, self.through_seq])?;
+        let mut rows = stmt.query(params![session_id, generation_id, self.through_seq])?;
         while let Some(row) = rows.next()? {
             let seq: i64 = row.get(0)?;
             let at: String = row.get(1)?;
             let key = key_from_row(row, 2)?;
-            if self.newest.as_ref().is_none_or(|(newest, _)| key > *newest) {
-                self.newest = Some((key, seq));
-            }
-            let newest_seq = self.newest.as_ref().map_or(seq, |(_, s)| *s);
-            match self.commits.last_mut() {
-                // Another row of the same commit.
-                Some(last) if seq == self.through_seq => last.1 = newest_seq,
-                last => {
-                    // A repair can move a row to a later commit with its old
-                    // time; keep times in commit order for the search.
-                    let floor = last.map_or(i64::MIN, |l| l.0);
-                    let at = micros(&at).unwrap_or(floor).max(floor);
-                    self.commits.push((at, newest_seq));
+            let same_commit = !self.commits.is_empty() && seq == self.through_seq;
+            if self.newest.as_ref().is_none_or(|newest| key > *newest) {
+                self.newest = Some(key);
+                if same_commit {
+                    if let Some(last) = self.commits.last_mut() {
+                        last.1 = seq;
+                    }
+                } else {
+                    self.push(&at, seq);
                 }
+            } else if !same_commit {
+                let newest_seq = self.commits.last().map_or(seq, |last| last.1);
+                self.push(&at, newest_seq);
             }
             self.through_seq = seq;
         }
+        self.render_seq = render_seq;
         Ok(())
     }
 
-    /// The newest row in commit `seq`, which is the newest as of it whenever
-    /// the index points there. `None` once a repair or reclaim moved it.
+    fn push(&mut self, at: &str, newest_seq: i64) {
+        // Keep times in commit order for the search, whatever a clock did.
+        let floor = self.commits.last().map_or(i64::MIN, |last| last.0);
+        let at = micros(at).unwrap_or(floor).max(floor);
+        self.commits.push((at, newest_seq));
+    }
+
+    /// The newest row of raw commit `seq`, which is the newest as of it
+    /// whenever the index points there. `None` once reclaim removed it.
     fn key_at(
         &self,
         conn: &rusqlite::Connection,
+        session_id: &str,
         generation_id: &str,
         seq: i64,
     ) -> Result<Option<KeyTuple>, StoreError> {
-        if let Some((key, newest_seq)) = &self.newest {
-            if *newest_seq == seq {
-                return Ok(Some(key.clone()));
-            }
-        }
         let desc = KEY_COLS.replace(',', " DESC,") + " DESC";
         Ok(conn
             .prepare_cached(&format!(
-                "SELECT {KEY_COLS} FROM render_objects \
-                 WHERE generation_id = ?1 AND commit_seq = ?2 AND event_count > 0 \
-                   AND last_order_time_us IS NOT NULL \
+                "SELECT {KEY_COLS} {RENDERED_BY_COMMIT} AND r.commit_seq = ?3 \
                  ORDER BY {desc} LIMIT 1"
             ))?
-            .query_row(params![generation_id, seq], |row| key_from_row(row, 0))
+            .query_row(params![session_id, generation_id, seq], |row| {
+                key_from_row(row, 0)
+            })
             .optional()?)
     }
 
@@ -149,6 +183,7 @@ impl AnchorIndex {
     fn resolve(
         &self,
         conn: &rusqlite::Connection,
+        session_id: &str,
         generation_id: &str,
         requests: &[InputAnchorRequest],
     ) -> Result<Option<Vec<Value>>, StoreError> {
@@ -180,7 +215,7 @@ impl AnchorIndex {
                 out.push(key.clone());
                 continue;
             }
-            let Some(key) = self.key_at(conn, generation_id, seq)? else {
+            let Some(key) = self.key_at(conn, session_id, generation_id, seq)? else {
                 return Ok(None);
             };
             let key = key_json(&key);
@@ -189,9 +224,32 @@ impl AnchorIndex {
         }
         Ok(Some(out))
     }
+
+    /// Extend, then resolve; walk again from the start when a commit the
+    /// index points at no longer holds a row.
+    fn anchors(
+        &mut self,
+        conn: &rusqlite::Connection,
+        session_id: &str,
+        generation_id: &str,
+        requests: &[InputAnchorRequest],
+    ) -> Result<Vec<Value>, StoreError> {
+        self.extend(conn, session_id, generation_id)?;
+        if let Some(anchors) = self.resolve(conn, session_id, generation_id, requests)? {
+            return Ok(anchors);
+        }
+        *self = AnchorIndex::default();
+        self.extend(conn, session_id, generation_id)?;
+        Ok(self
+            .resolve(conn, session_id, generation_id, requests)?
+            .unwrap_or_else(|| vec![Value::Null; requests.len()]))
+    }
 }
 
 /// [`AnchorIndex`] per render generation, least recently read dropped first.
+/// A read takes its generation's index out, extends and resolves it without
+/// the lock (a cold walk of a long session holds no other session up), and
+/// puts it back; a failed read drops it rather than keep a half-walked commit.
 #[derive(Debug, Default)]
 pub(crate) struct InputAnchorCache {
     by_generation: HashMap<String, AnchorIndex>,
@@ -200,28 +258,23 @@ pub(crate) struct InputAnchorCache {
 }
 
 impl InputAnchorCache {
-    fn anchors(
-        &mut self,
-        conn: &rusqlite::Connection,
-        generation_id: &str,
-        requests: &[InputAnchorRequest],
-    ) -> Result<Vec<Value>, StoreError> {
-        self.tick += 1;
-        // Out of the map while it changes: a failed read leaves no half-walked
-        // commit behind.
-        let mut index = self.by_generation.remove(generation_id).unwrap_or_default();
+    fn take(&mut self, generation_id: &str) -> AnchorIndex {
+        let index = self.by_generation.remove(generation_id).unwrap_or_default();
         self.commits -= index.commits.len();
-        index.extend(conn, generation_id)?;
-        let anchors = match index.resolve(conn, generation_id, requests)? {
-            Some(anchors) => anchors,
-            None => {
-                index = AnchorIndex::default();
-                index.extend(conn, generation_id)?;
-                index
-                    .resolve(conn, generation_id, requests)?
-                    .unwrap_or_else(|| vec![Value::Null; requests.len()])
+        index
+    }
+
+    fn put(&mut self, generation_id: &str, mut index: AnchorIndex) {
+        self.tick += 1;
+        // Another read of this generation may have put one back meanwhile:
+        // keep whichever walked further.
+        if let Some(other) = self.by_generation.get_mut(generation_id) {
+            if (other.through_seq, other.render_seq) >= (index.through_seq, index.render_seq) {
+                other.used = self.tick;
+                return;
             }
-        };
+            self.commits -= other.commits.len();
+        }
         index.used = self.tick;
         self.commits += index.commits.len();
         self.by_generation.insert(generation_id.to_string(), index);
@@ -238,26 +291,27 @@ impl InputAnchorCache {
                 self.commits -= index.commits.len();
             }
         }
-        Ok(anchors)
     }
 }
 
 impl CatalogReadStore {
-    /// Where each anchored input stands in render generation `generation_id`,
-    /// in request order (see the module docs).
+    /// Where each anchored input stands in `session_id`'s render generation
+    /// `generation_id`, in request order (see the module docs).
     pub(crate) fn input_anchor_keys(
         &self,
         conn: &rusqlite::Connection,
+        session_id: &str,
         generation_id: &str,
         requests: &[InputAnchorRequest],
     ) -> Result<Vec<Value>, StoreError> {
         if requests.is_empty() {
             return Ok(Vec::new());
         }
-        self.input_anchors
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .anchors(conn, generation_id, requests)
+        let cache = || self.input_anchors.lock().unwrap_or_else(|e| e.into_inner());
+        let mut index = cache().take(generation_id);
+        let anchors = index.anchors(conn, session_id, generation_id, requests)?;
+        cache().put(generation_id, index);
+        Ok(anchors)
     }
 }
 
@@ -268,29 +322,55 @@ mod tests {
     fn conn() -> rusqlite::Connection {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.execute_batch(
-            "CREATE TABLE render_objects ( \
-                generation_id TEXT, commit_seq INTEGER, created_at TEXT, event_count INTEGER, \
+            "CREATE TABLE raw_objects ( \
+                envelope_id TEXT PRIMARY KEY, session_id TEXT, commit_seq INTEGER, created_at TEXT); \
+             CREATE TABLE render_objects ( \
+                generation_id TEXT, source_envelope_id TEXT, commit_seq INTEGER, \
+                created_at TEXT, event_count INTEGER, \
                 last_order_time_us INTEGER, last_machine_id TEXT, last_provider TEXT, \
                 last_opaque_source_id TEXT, last_source_epoch TEXT, last_source_position INTEGER, \
-                last_event_subordinal INTEGER)",
+                last_event_subordinal INTEGER, \
+                UNIQUE (generation_id, source_envelope_id))",
         )
         .unwrap();
         conn
     }
 
-    /// Commit a row at transcript position `position` as commit `seq`, at
-    /// server second `second`.
+    fn time(second: u32) -> String {
+        format!("2026-12-16 21:00:{second:02}.000000")
+    }
+
+    /// Raw commit `seq` brings a row at transcript position `position` at
+    /// server second `second`, rendered into generation `g` at once.
     fn commit(conn: &rusqlite::Connection, seq: i64, second: u32, position: i64) {
+        let envelope = format!("env-{seq}-{position}");
         conn.execute(
-            "INSERT INTO render_objects VALUES ('g', ?1, ?2, 1, ?3, 'm', 'claude', 'src', 'e', ?3, 0)",
-            params![seq, format!("2026-12-16 21:00:{second:02}.000000"), position],
+            "INSERT INTO raw_objects VALUES (?1, 's', ?2, ?3)",
+            params![envelope, seq, time(second)],
+        )
+        .unwrap();
+        render(conn, "g", &envelope, seq, second, position);
+    }
+
+    fn render(
+        conn: &rusqlite::Connection,
+        generation: &str,
+        envelope: &str,
+        seq: i64,
+        second: u32,
+        position: i64,
+    ) {
+        conn.execute(
+            "INSERT INTO render_objects VALUES \
+             (?1, ?2, ?3, ?4, 1, ?5, 'm', 'claude', 'src', 'e', ?5, 0)",
+            params![generation, envelope, seq, time(second), position],
         )
         .unwrap();
     }
 
     fn at(second: u32) -> InputAnchorRequest {
         InputAnchorRequest {
-            at: format!("2026-12-16 21:00:{second:02}.000000"),
+            at: time(second),
             next_step: false,
         }
     }
@@ -306,6 +386,20 @@ mod tests {
         anchor.get(5).and_then(Value::as_i64)
     }
 
+    impl InputAnchorCache {
+        fn anchors(
+            &mut self,
+            conn: &rusqlite::Connection,
+            generation_id: &str,
+            requests: &[InputAnchorRequest],
+        ) -> Result<Vec<Value>, StoreError> {
+            let mut index = self.take(generation_id);
+            let anchors = index.anchors(conn, "s", generation_id, requests)?;
+            self.put(generation_id, index);
+            Ok(anchors)
+        }
+    }
+
     #[test]
     fn an_input_stands_after_the_newest_row_even_when_rows_commit_out_of_order() {
         let conn = conn();
@@ -315,7 +409,9 @@ mod tests {
         commit(&conn, 2, 2, 10);
         commit(&conn, 3, 4, 20);
         let mut cache = InputAnchorCache::default();
-        let anchors = cache.anchors(&conn, "g", &[at(3), at(0), steer(3), steer(5)]).unwrap();
+        let anchors = cache
+            .anchors(&conn, "g", &[at(3), at(0), steer(3), steer(5)])
+            .unwrap();
         assert_eq!(position(&anchors[0]), Some(30));
         assert_eq!(anchors[1], Value::Null);
         assert_eq!(position(&anchors[2]), Some(30));
@@ -345,11 +441,62 @@ mod tests {
     }
 
     #[test]
-    fn rows_of_one_commit_share_its_newest() {
+    fn a_rebuilt_generation_keeps_the_time_each_row_arrived() {
         let conn = conn();
         commit(&conn, 1, 1, 10);
-        commit(&conn, 1, 1, 40);
-        commit(&conn, 1, 1, 30);
+        commit(&conn, 2, 3, 20);
+        // A rebuild renders both envelopes into g2 much later, as commits 8
+        // and 9.
+        render(&conn, "g2", "env-1-10", 8, 50, 10);
+        render(&conn, "g2", "env-2-20", 9, 50, 20);
+        let mut cache = InputAnchorCache::default();
+        let anchors = cache.anchors(&conn, "g2", &[at(2), at(4)]).unwrap();
+        assert_eq!(anchors.iter().map(position).collect::<Vec<_>>(), [Some(10), Some(20)]);
+    }
+
+    #[test]
+    fn a_row_rendered_late_into_a_walked_commit_is_counted() {
+        let conn = conn();
+        commit(&conn, 1, 1, 10);
+        // Commit 2's bytes arrive at 2s with no render yet.
+        conn.execute(
+            "INSERT INTO raw_objects VALUES ('env-2-40', 's', 2, ?1)",
+            [time(2)],
+        )
+        .unwrap();
+        commit(&conn, 3, 3, 20);
+        let mut cache = InputAnchorCache::default();
+        assert_eq!(position(&cache.anchors(&conn, "g", &[at(4)]).unwrap()[0]), Some(20));
+        // Its render lands later, as commit 5.
+        render(&conn, "g", "env-2-40", 5, 9, 40);
+        assert_eq!(position(&cache.anchors(&conn, "g", &[at(2)]).unwrap()[0]), Some(40));
+    }
+
+    #[test]
+    fn a_read_that_raced_another_keeps_the_index_that_walked_further() {
+        let conn = conn();
+        commit(&conn, 1, 1, 10);
+        let mut cache = InputAnchorCache::default();
+        let mut stale = cache.take("g");
+        stale.anchors(&conn, "s", "g", &[at(9)]).unwrap();
+        commit(&conn, 2, 2, 20);
+        cache.anchors(&conn, "g", &[at(9)]).unwrap();
+        cache.put("g", stale);
+        assert_eq!(cache.by_generation["g"].through_seq, 2);
+        assert_eq!(cache.commits, 2);
+    }
+
+    #[test]
+    fn rows_of_one_commit_share_its_newest() {
+        let conn = conn();
+        for (envelope, position) in [("a", 10), ("b", 40), ("c", 30)] {
+            conn.execute(
+                "INSERT INTO raw_objects VALUES (?1, 's', 1, ?2)",
+                params![envelope, time(1)],
+            )
+            .unwrap();
+            render(&conn, "g", envelope, 1, 1, position);
+        }
         let mut cache = InputAnchorCache::default();
         assert_eq!(position(&cache.anchors(&conn, "g", &[at(1)]).unwrap()[0]), Some(40));
         assert_eq!(cache.commits, 1);
