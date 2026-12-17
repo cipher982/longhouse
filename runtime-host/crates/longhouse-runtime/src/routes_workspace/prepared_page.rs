@@ -129,14 +129,15 @@ impl PageRequest<'_> {
             .unwrap_or(&resolved.effective_session_id);
         let revision = resolved.session_state.transcript.transcript_revision;
         let lite = self.detail == DETAIL_LITE;
-        // The revision covers render writes and repairs. Receipts, sleeps
-        // and facts can also change a row without appending an event.
-        // Never keep signed media or cache a missing generation.
+        // The revision covers render writes and repairs. Receipts, sleeps,
+        // facts and attachment availability can change independently. Rows
+        // contain content-addressed paths. Access to the bytes is checked
+        // separately on every request to the media route.
         let key = storage.and_then(|s| {
             let session = &s["session"];
             let generation = session["current_render_generation"].as_str()?;
             let rev = crate::http_util::i64_field(session, "transcript_revision")?;
-            if !lite || !media.is_empty() || rev != revision || rev <= 0 {
+            if !lite || rev != revision || rev <= 0 {
                 return None;
             }
             let inputs = (
@@ -158,6 +159,7 @@ impl PageRequest<'_> {
                     self.adaptive,
                 ),
                 facts,
+                media,
                 sleeps,
                 receipts,
             );

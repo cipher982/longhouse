@@ -456,7 +456,41 @@ async fn mobile_tail_pages_back_by_default_and_forward_only_on_request() {
     )
     .unwrap();
     let changed = page(String::new(), false).await;
-    assert_ne!(changed["projection"]["transcript_revision"], projection["transcript_revision"]);
+    assert_ne!(
+        changed["projection"]["transcript_revision"],
+        projection["transcript_revision"]
+    );
+    // A media reference can appear or retire without a transcript revision.
+    // Both the page with the attachment and the latest page stay cacheable.
+    let inserted = db
+        .execute(
+            "INSERT INTO session_media_refs
+         (session_id, media_hash, envelope_id, ref_key, commit_seq, created_at)
+         SELECT session_id, ?1, envelope_id, 'inline_data_url:0:0:0', 1, CURRENT_TIMESTAMP
+         FROM raw_objects WHERE session_id = ?2 LIMIT 1",
+            [&"a".repeat(64), &id.to_string()],
+        )
+        .unwrap();
+    assert_eq!(inserted, 1);
+    let prior = format!("&cursor={}", projection["next_cursor"].as_str().unwrap());
+    let with_media = page(prior.clone(), false).await;
+    assert_eq!(
+        with_media["projection"]["items"][0]["event"]["media_refs"][0]["media_state"],
+        "missing"
+    );
+    assert_eq!(
+        page(prior.clone(), true).await["projection"],
+        with_media["projection"]
+    );
+    page(String::new(), false).await;
+    page(String::new(), true).await;
+    db.execute(
+        "UPDATE session_media_refs SET state = 'retired' WHERE session_id = ?",
+        [id.to_string()],
+    )
+    .unwrap();
+    let without_media = page(prior, false).await;
+    assert!(without_media["projection"]["items"][0]["event"]["media_refs"].is_null());
     state.lifecycle.cancel.cancel();
 }
 
