@@ -1573,6 +1573,39 @@ pub async fn authenticate_user(
     Ok(caller)
 }
 
+/// How often a long-lived stream checks that the credential it opened with still
+/// signs someone in.
+const STREAM_CREDENTIAL_RECHECK: Duration = Duration::from_secs(60);
+
+/// Resolves once `credential` no longer signs anyone in: logout or
+/// sign-out-everywhere deleted its session, it expired, or its device token was
+/// revoked. A stream ends on it, so it never outlives the sign-in that opened it.
+/// No credential (auth disabled) never resolves, and a catalog that does not
+/// answer is not a revocation.
+pub async fn credential_revoked(state: AppState, credential: Option<String>) {
+    credential_revoked_every(state, credential, STREAM_CREDENTIAL_RECHECK).await
+}
+
+pub(crate) async fn credential_revoked_every(
+    state: AppState,
+    credential: Option<String>,
+    every: Duration,
+) {
+    let Some(credential) = credential else {
+        return std::future::pending().await;
+    };
+    let mut check = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    loop {
+        check.tick().await;
+        if authenticate_token_value(&credential, &state)
+            .await
+            .is_err_and(|resp| resp.status() == StatusCode::UNAUTHORIZED)
+        {
+            return;
+        }
+    }
+}
+
 /// Like [`authenticate_user`], but a missing or rejected credential is `Ok(None)`.
 async fn authenticate_optional(
     headers: &HeaderMap,

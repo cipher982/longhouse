@@ -44,7 +44,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::Utc;
-use futures_util::stream::Stream;
+use futures_util::stream::{Stream, StreamExt};
 use longhouse_catalogd::events::{
     CatalogChangeEvent, CatalogEventKind, CatalogEventStream, CatalogStreamItem, CatalogTryRecv,
 };
@@ -60,7 +60,7 @@ use crate::agent_auth::{verify_agents_caller, AgentAuthError};
 use crate::control_channel::{ConnectedMachine, SseStreamGuard};
 use crate::env_config::env_nonempty;
 use crate::http_util::{bool_field, json_err, str_field};
-use crate::routes_auth::authenticate_user;
+use crate::routes_auth::{authenticate_user, credential_revoked, presented_credential};
 use crate::routes_workspace::projection::{
     build_runtime_display_json, build_session_capabilities_json, connected_machines_map_for_facts,
     inject_console_control_facts, project_session_hud_json, timeline_card,
@@ -89,6 +89,7 @@ const SSE_CHANNEL_CAPACITY: usize = 64;
 const CLOSE_PROTOCOL_ERROR: u16 = 1002;
 const CLOSE_SERVICE_RESTART: u16 = 1012;
 const CLOSE_TRY_AGAIN_LATER: u16 = 1013;
+const CLOSE_UNAUTHORIZED: u16 = 4401;
 const CLOSE_HEARTBEAT_TIMEOUT: u16 = 4408;
 
 // ---------------------------------------------------------------------------
@@ -621,6 +622,8 @@ enum BrowserAuthResult {
         owner_id: i64,
         is_admin: bool,
         user: Option<Value>,
+        /// What the caller signed in with; a stream ends when it stops resolving.
+        credential: Option<String>,
     },
     Http(Response),
 }
@@ -665,6 +668,9 @@ async fn authorize_browser_caller(
                 owner_id: caller.owner_id,
                 is_admin,
                 user: Some(caller.user),
+                credential: (!caller.auth_disabled)
+                    .then(|| presented_credential(hdrs))
+                    .flatten(),
             }
         }
         Err(resp) => BrowserAuthResult::Http(resp),
@@ -1618,8 +1624,12 @@ pub async fn timeline_sessions_stream_handler(
     Query(query): Query<TimelineStreamQuery>,
     req: Request,
 ) -> Response {
-    let owner_id = match authorize_browser_caller(req.headers(), None, &state).await {
-        BrowserAuthResult::Authenticated { owner_id, .. } => owner_id,
+    let (owner_id, credential) = match authorize_browser_caller(req.headers(), None, &state).await {
+        BrowserAuthResult::Authenticated {
+            owner_id,
+            credential,
+            ..
+        } => (owner_id, credential),
         BrowserAuthResult::Http(resp) => return resp,
     };
 
@@ -1662,6 +1672,7 @@ pub async fn timeline_sessions_stream_handler(
 
     let wake = CatalogWakeSource::from_state(&state);
     let connect_rx = state.control_registry.subscribe_connect_events();
+    let revoked = credential_revoked(state.clone(), credential);
     let stream = build_timeline_sessions_sse_stream(
         state,
         owner_id,
@@ -1673,7 +1684,8 @@ pub async fn timeline_sessions_stream_handler(
         wake,
         connect_rx,
         sse_guard,
-    );
+    )
+    .take_until(revoked);
 
     let sse = Sse::new(stream).keep_alive(
         KeepAlive::new()
@@ -2206,8 +2218,12 @@ pub async fn timeline_machines_stream_handler(
     State(state): State<AppState>,
     req: Request,
 ) -> Response {
-    let owner_id = match authorize_browser_caller(req.headers(), None, &state).await {
-        BrowserAuthResult::Authenticated { owner_id, .. } => owner_id,
+    let (owner_id, credential) = match authorize_browser_caller(req.headers(), None, &state).await {
+        BrowserAuthResult::Authenticated {
+            owner_id,
+            credential,
+            ..
+        } => (owner_id, credential),
         BrowserAuthResult::Http(resp) => return resp,
     };
 
@@ -2224,7 +2240,9 @@ pub async fn timeline_machines_stream_handler(
     // BEFORE taking the initial snapshot!
     let catalog_wake = CatalogWakeSource::from_state(&state);
     let connect_rx = state.control_registry.subscribe_connect_events();
-    let stream = build_machines_sse_stream(state, owner_id, catalog_wake, connect_rx, sse_guard);
+    let revoked = credential_revoked(state.clone(), credential);
+    let stream = build_machines_sse_stream(state, owner_id, catalog_wake, connect_rx, sse_guard)
+        .take_until(revoked);
 
     Sse::new(stream)
         .keep_alive(
@@ -2469,8 +2487,12 @@ pub async fn timeline_session_workspace_stream_handler(
     Query(query): Query<WorkspaceStreamQuery>,
     req: Request,
 ) -> Response {
-    let owner_id = match authorize_browser_caller(req.headers(), None, &state).await {
-        BrowserAuthResult::Authenticated { owner_id, .. } => owner_id,
+    let (owner_id, credential) = match authorize_browser_caller(req.headers(), None, &state).await {
+        BrowserAuthResult::Authenticated {
+            owner_id,
+            credential,
+            ..
+        } => (owner_id, credential),
         BrowserAuthResult::Http(resp) => return resp,
     };
 
@@ -2515,6 +2537,7 @@ pub async fn timeline_session_workspace_stream_handler(
         .and_then(|s| s.trim().parse::<i64>().ok())
         .filter(|&n| n >= 0);
 
+    let revoked = credential_revoked(state.clone(), credential);
     let stream = build_workspace_sse_stream(
         state,
         owner_id,
@@ -2525,7 +2548,8 @@ pub async fn timeline_session_workspace_stream_handler(
         connect_rx,
         preview_rx,
         sse_guard,
-    );
+    )
+    .take_until(revoked);
 
     Sse::new(stream)
         .keep_alive(
@@ -3315,13 +3339,14 @@ pub async fn client_ws_handler(
     }
 
     // 2. Pre-upgrade browser/device authentication (fail closed with 401/503).
-    let (owner_id, is_admin, user_snapshot) =
+    let (owner_id, is_admin, user_snapshot, credential) =
         match authorize_browser_caller(req.headers(), query.token.as_deref(), &state).await {
             BrowserAuthResult::Authenticated {
                 owner_id,
                 is_admin,
                 user,
-            } => (owner_id, is_admin, user),
+                credential,
+            } => (owner_id, is_admin, user, credential),
             BrowserAuthResult::Http(resp) => return resp,
         };
 
@@ -3374,6 +3399,7 @@ pub async fn client_ws_handler(
             client_id,
             owner_id,
             user_snapshot,
+            credential,
             initial_topics,
             outbound_rx,
         )
@@ -3388,6 +3414,7 @@ async fn handle_client_ws_socket(
     client_id: String,
     owner_id: i64,
     user_snapshot: Option<Value>,
+    credential: Option<String>,
     initial_topics: Vec<String>,
     mut outbound_rx: mpsc::Receiver<WsOutbound>,
 ) {
@@ -3396,6 +3423,8 @@ async fn handle_client_ws_socket(
     let mut connect_rx = state.control_registry.subscribe_connect_events();
     let mut drain_rx = state.admission.subscribe_drain();
     let cancel = state.lifecycle.cancel.clone();
+    let revoked = credential_revoked(state.clone(), credential);
+    tokio::pin!(revoked);
 
     // Auto-subscribe to personal user topic & global system topic (matching TopicConnectionManager).
     state
@@ -3465,6 +3494,10 @@ async fn handle_client_ws_socket(
                     close_ws(&mut socket, CLOSE_SERVICE_RESTART, "host.lifecycle").await;
                     break;
                 }
+            }
+            _ = &mut revoked => {
+                close_ws(&mut socket, CLOSE_UNAUTHORIZED, "Unauthorized").await;
+                break;
             }
             outbound = outbound_rx.recv() => {
                 match outbound {
@@ -4894,6 +4927,61 @@ mod tests {
             "canary SSE must close immediately on TenantCancel"
         );
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn a_stream_credential_is_revoked_when_its_session_is_deleted() {
+        let tmp = std::env::temp_dir().join(format!(
+            "longhouse-streams-revoke-{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let (_tenant, state, db_path) = make_tenant(
+            &tmp,
+            "revoke",
+            AuthConfig {
+                auth_disabled: false,
+                jwt_secret: None,
+                default_owner_id: 1,
+                control_plane_auth: false,
+            },
+            None,
+        );
+        seed_session(&db_path, 1, &Uuid::new_v4().to_string(), "claude", "revoke");
+        let token = crate::routes_auth::test_session_token(&state, 1).await;
+        let every = Duration::from_millis(20);
+        let revoked =
+            crate::routes_auth::credential_revoked_every(state.clone(), Some(token.clone()), every);
+        tokio::pin!(revoked);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut revoked)
+                .await
+                .is_err(),
+            "a stream stays open while its session signs someone in"
+        );
+
+        // What logout does to the presented session.
+        state
+            .catalog
+            .call(
+                "auth.session.delete.v2",
+                json!({"token_hash": crate::routes_auth::sha256_hex(&token), "owner_id": null}),
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), &mut revoked)
+            .await
+            .expect("a stream ends once its session is deleted");
+
+        // Auth disabled: there is no credential to revoke.
+        let unauthenticated =
+            crate::routes_auth::credential_revoked_every(state.clone(), None, every);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), unauthenticated)
+                .await
+                .is_err()
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
