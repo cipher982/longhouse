@@ -8,7 +8,9 @@ plane's own (UTC, no offset) and the runs' recorded windows.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -292,6 +294,8 @@ class DeploymentEvidenceTests(unittest.TestCase):
 
 class CommandLineTests(unittest.TestCase):
     def invoke(self, *, served: dict | None, steps: list[str], control: Control) -> tuple[int, dict[str, str]]:
+        # The CLI prints GitHub workflow commands; captured here, they are
+        # checked instead of becoming real annotations on the CI run.
         with tempfile.TemporaryDirectory() as tmp:
             output, summary = Path(tmp, "output"), Path(tmp, "summary")
             argv = [
@@ -312,11 +316,13 @@ class CommandLineTests(unittest.TestCase):
                 mock.patch.object(verdict, "read_health", return_value=served),
                 mock.patch.object(verdict, "control_plane_readers", return_value=(control.list_deployments, control.get_deployment)),
                 mock.patch.object(verdict, "datetime", wraps=datetime) as clock,
+                contextlib.redirect_stdout(io.StringIO()) as printed,
             ):
                 clock.now.return_value = utc("2026-09-29T17:41:21Z")
                 code = verdict.main(argv)
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             outputs["summary"] = summary.read_text()
+            outputs["printed"] = printed.getvalue()
             return code, outputs
 
     def test_superseded_exits_zero_and_records_the_replacing_deployment(self) -> None:
@@ -339,6 +345,7 @@ class CommandLineTests(unittest.TestCase):
         )
         self.assertEqual(code, 1)
         self.assertEqual(out["verdict"], "failed")
+        self.assertIn("::error title=Hosted Live QA failed::", out["printed"])
 
     def test_passed_exits_zero(self) -> None:
         code, out = self.invoke(
@@ -348,6 +355,7 @@ class CommandLineTests(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         self.assertEqual(out["verdict"], "passed")
+        self.assertIn("::notice title=Hosted Live QA passed::", out["printed"])
 
 
 class ReceiptTests(unittest.TestCase):
@@ -379,6 +387,7 @@ class ReceiptTests(unittest.TestCase):
                 mock.patch.object(verdict, "read_health", return_value=served),
                 mock.patch.object(verdict, "control_plane_readers", return_value=(control.list_deployments, control.get_deployment)),
                 mock.patch.object(verdict, "datetime", wraps=datetime) as clock,
+                contextlib.redirect_stdout(io.StringIO()),
             ):
                 clock.now.return_value = utc("2026-09-29T17:41:21Z")
                 code = verdict.main(argv)
