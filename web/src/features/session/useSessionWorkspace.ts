@@ -429,9 +429,9 @@ export function useSessionWorkspace(
     let retryTimer: number | null = null;
     // The page owes a read for input rows: a frame or a declined push sent it
     // to read, and no round has landed since. Input rows change at the held
-    // revision, so "behind" never says so. While owed, an "unchanged" frame
-    // does not excuse the read (it means unchanged since the last push, which
-    // this page declined or never held), and the backoff retries a failed one.
+    // revision, so "behind" never says so. An "unchanged" frame does not
+    // excuse the read (it means unchanged since the last push, which this page
+    // declined or never held): the round or its backoff retry still reads.
     let inputsOwed = false;
     // `covered`: a round this frame started reads them already. `whole`: the
     // round reads the whole tail (set before a frame's own round starts, so
@@ -448,9 +448,8 @@ export function useSessionWorkspace(
     /**
      * A receipt, turn or runtime change moves an input row without a new
      * revision. A push carries the tail only, so an input held above it that
-     * may move is read over HTTP, pushed rows or not; on an "unchanged" frame
-     * (the receipts match the last push, which reached only the tail) only
-     * one the current read pass has not read. Otherwise the server pushes the tail for the change, or says no
+     * may move is read over HTTP, pushed rows or not; an "unchanged" frame
+     * (the receipts match the last push) reads nothing. Otherwise the server pushes the tail for the change, or says no
      * input row changed since its last push ("unchanged", which counts only
      * once the page holds that push). Otherwise
      * the page reads when the server did neither (the push ran out its time,
@@ -468,20 +467,19 @@ export function useSessionWorkspace(
       const flagged = data.inputs_moved === true;
       if (!flagged && data.change_kind !== "console_turn" && data.change_kind !== "runtime") return;
       if (typeof data.transcript_revision !== "number") return;
-      // "unchanged": the receipts match the last push, so an input above the
-      // tail is stale only if this page's current read pass never read it (a
-      // re-read that failed or was lost, a page put back from disk). Reading
-      // it on every such frame would read once per runtime change for as long
-      // as a steer from earlier in a long turn stays unlinked.
-      const unchanged = data.input_rows === "unchanged" && !inputsOwed;
-      const aboveTail = unchanged
-        ? inputsAboveTailUnread(queryClient, sessionId)
-        : inputsAboveTailMayMove(queryClient, sessionId);
-      if (aboveTail) {
+      // "unchanged": no receipt changed since the last push, so nothing read
+      // since needs reading again, above the tail or in it. Work already owed
+      // (a read that failed or ran out, a pass not finished) has its round or
+      // backoff driving it; restarting it here would re-read the older pages
+      // on every runtime frame for as long as a steer from early in a long
+      // turn stays unlinked. What a frame cannot tell (a page put back from
+      // disk, a re-read a remount cut off) is read when the page is restored
+      // or the stream attaches.
+      if (data.input_rows === "unchanged") return;
+      if (inputsAboveTailMayMove(queryClient, sessionId)) {
         oweInputs({ covered: !readingBefore && transcript.inFlight });
         return;
       }
-      if (unchanged) return;
       if (data.projection_delta === "follows" || behind(data.transcript_revision)) return;
       if (flagged || data.change_kind === "console_turn" || heldInputsMayMove(queryClient, sessionId)) oweInputs();
     };

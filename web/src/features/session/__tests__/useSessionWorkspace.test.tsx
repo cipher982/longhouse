@@ -1098,41 +1098,31 @@ describe("useSessionWorkspace", () => {
       agentSessionMocks.inputsAboveTailMayMove.mockReturnValue(false);
     });
 
-    it("reads the pages above the tail on an unchanged frame only for an input the current pass has not read", async () => {
-      // "Unchanged" says the receipts match the last push, which reached the
-      // tail only: an input held above it is stale only if the page's
-      // current read pass never read it (a failed re-read, a restored page).
+    it("reads the pages above the tail on a frame whose receipts changed, and nothing on an unchanged one", async () => {
+      // "Unchanged" says no receipt changed since the last push: an input
+      // above the tail read since is current, however long its turn runs.
       const handlers = capture();
       agentSessionMocks.inputsAboveTailMayMove.mockReturnValue(true);
       agentSessionMocks.inputsAboveTailUnread.mockReturnValue(true);
       try {
-        for (const change_kind of ["console_turn", "runtime"]) {
-          act(() =>
-            handlers()?.onWorkspaceChanged?.({ ...ingest(10), change_kind, inputs_moved: true, input_rows: "unchanged" }),
-          );
-          await flush();
-        }
-        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
-        // The pass read it: a long turn's runtime frames read nothing more,
-        // though the input may still move.
-        agentSessionMocks.inputsAboveTailUnread.mockReturnValue(false);
         for (let frame = 0; frame < 3; frame += 1) {
           act(() =>
             handlers()?.onWorkspaceChanged?.({ ...ingest(10), change_kind: "runtime", inputs_moved: true, input_rows: "unchanged" }),
           );
           await flush();
         }
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).not.toHaveBeenCalled();
+        expect(agentSessionMocks.markInputsAboveTailStale).not.toHaveBeenCalled();
+        for (const change_kind of ["console_turn", "runtime"]) {
+          act(() => handlers()?.onWorkspaceChanged?.({ ...ingest(10), change_kind, inputs_moved: true }));
+          await flush();
+        }
         expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+        expect(agentSessionMocks.markInputsAboveTailStale).toHaveBeenCalledTimes(2);
       } finally {
         agentSessionMocks.inputsAboveTailMayMove.mockReturnValue(false);
         agentSessionMocks.inputsAboveTailUnread.mockReturnValue(false);
       }
-      // Nothing above the tail may move: "unchanged" means nothing to read.
-      act(() =>
-        handlers()?.onWorkspaceChanged?.({ ...ingest(10), change_kind: "console_turn", inputs_moved: true, input_rows: "unchanged" }),
-      );
-      await flush();
-      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
     });
 
     it("reads the older pages put back from the device's cache when an input on them may move", async () => {
@@ -1218,18 +1208,19 @@ describe("useSessionWorkspace", () => {
         }
         await flush();
         expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+        // "Unchanged" neither ends the debt nor reads past the backoff.
         act(() => handlers()?.onWorkspaceChanged?.(wake("console_turn", { input_rows: "unchanged" })));
         await flush();
-        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
-        // No frame at all: the backoff retries though the page is not
-        // behind, and this time the round lands.
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+        // The backoff retries though the page is not behind, and this time
+        // the round lands.
         agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementation(() => Promise.resolve(true));
         await wait(1_100);
-        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(3);
-        // The rows are settled: "unchanged" counts again, and nothing retries.
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+        // The rows are settled: nothing retries.
         act(() => handlers()?.onWorkspaceChanged?.(wake("console_turn", { input_rows: "unchanged" })));
         await wait(2_100);
-        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(3);
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
       }
     }, 15_000);
 
