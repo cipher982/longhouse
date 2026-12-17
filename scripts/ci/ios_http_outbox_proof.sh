@@ -49,6 +49,26 @@ import secrets
 print(secrets.token_hex(16))
 PY
 )"
+# Fine text and contrasting bands expose blank, blurry or rotated images.
+SEED="$OUT/photos-proof.png"
+swift - "$SEED" <<'SWIFT'
+import AppKit
+let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1200, pixelsHigh: 1600,
+    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+    colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+for (index, color) in [NSColor.systemBlue, .systemOrange, .systemTeal, .systemIndigo].enumerated() {
+    color.setFill()
+    NSRect(x: 0, y: index * 400, width: 1200, height: 400).fill()
+    for (line, size) in [96, 48, 24, 12].enumerated() {
+        ("Photo 0" + String(4 - index) + "  ABC 123" as NSString).draw(
+            at: NSPoint(x: 60, y: index * 400 + 268 - line * 80),
+            withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: CGFloat(size), weight: .bold),
+                             .foregroundColor: NSColor.white])
+    }
+}
+try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
+SWIFT
 READY="$OUT/fixture-ready.json"
 STATE="$OUT/fixture-state.json"
 python3 "$ROOT/scripts/qa/ios_http_outbox_fixture.py" \
@@ -106,16 +126,6 @@ SIM_UDID="$(xcrun simctl create "Longhouse HTTP Outbox Proof ${SESSION_ID:0:8}" 
 xcrun simctl boot "$SIM_UDID"
 xcrun simctl bootstatus "$SIM_UDID" -b
 
-SEED="$OUT/photos-proof.png"
-python3 - "$SEED" <<'PY'
-import base64, sys
-# A disposable 1x1 PNG; simctl addmedia imports it through the real Photos
-# library, and PHPicker subsequently supplies the bytes to the app.
-data = base64.b64decode(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-)
-open(sys.argv[1], "wb").write(data)
-PY
 xcrun simctl addmedia "$SIM_UDID" "$SEED"
 
 export TEST_RUNNER_LONGHOUSE_HEADLESS_SERVER_URL="$SERVER_URL"

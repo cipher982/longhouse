@@ -35,6 +35,9 @@ class ProofState:
         self.state_path = state_path
         self.lock = threading.RLock()
         self.posts: list[dict[str, Any]] = []
+        self.archive = (state_path.parent / "photos-proof.png").read_bytes()
+        self.digest = hashlib.sha256(self.archive).hexdigest()
+        self.archive_reads = 0
         self.photo = b""
         self.receipt_enabled = False
         self.turn_state = "active"
@@ -52,6 +55,7 @@ class ProofState:
                 "session_id": self.session_id,
                 "posts": posts,
                 "receipt_enabled": self.receipt_enabled,
+                "archive_reads": self.archive_reads,
                 "turn_state": self.turn_state,
                 "receipt_requests": self.receipt_requests,
                 "served_receipts": self.served_receipts,
@@ -173,6 +177,18 @@ class FixtureHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path
+        if path == f"/api/media/{self.proof.digest}/blob":
+            if not self.require_auth():
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(self.proof.archive)))
+            self.end_headers()
+            self.wfile.write(self.proof.archive)
+            with self.proof.lock:
+                self.proof.archive_reads += 1
+                self.proof.persist()
+            return
         if self.proof.posts and path == (
             f"/api/sessions/{self.proof.session_id}/input-attachments/{self.proof.posts[0]['client_request_id']}/0"
         ):
@@ -219,10 +235,10 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 self.send_json(200, {"subagents": []})
             elif suffix == "workspace":
                 self.proof.record_workspace_read()
-                self.send_json(200, workspace(self.proof.session_id, self.proof.receipt()))
+                self.send_json(200, workspace(self.proof.session_id, self.proof.receipt(), self.proof.digest))
             elif suffix == "mobile-tail":
                 self.proof.record_workspace_read()
-                self.send_json(200, mobile_tail(self.proof.session_id, self.proof.receipt()))
+                self.send_json(200, mobile_tail(self.proof.session_id, self.proof.receipt(), self.proof.digest))
             else:
                 self.proof.record_workspace_read()
                 self.send_json(200, session_detail(self.proof.session_id, self.proof.receipt()))
@@ -607,7 +623,7 @@ def runtime_display() -> dict[str, Any]:
     }
 
 
-def event_item(session_id: str) -> dict[str, Any]:
+def event_item(session_id: str, digest: str) -> dict[str, Any]:
     return {
         "kind": "event",
         "session_id": session_id,
@@ -637,7 +653,17 @@ def event_item(session_id: str) -> dict[str, Any]:
             "provisional_complete": None,
             "reconciled_event_id": None,
             "tool_call_state": None,
-            "media_refs": [],
+            # A missing thumbnail must fall back to the authenticated original.
+            "media_refs": [{
+                "sha256": digest,
+                "media_state": "present",
+                "mime_type": "image/png",
+                "original_kind": "inline_data_url",
+                "width": 1200,
+                "height": 1600,
+                "thumb_url": "/api/media/" + "0" * 64 + "/blob",
+                "blob_url": f"/api/media/{digest}/blob",
+            }],
         },
         "action": None,
         "continued_from_session_id": None,
@@ -649,7 +675,7 @@ def event_item(session_id: str) -> dict[str, Any]:
     }
 
 
-def workspace(session_id: str, receipt: dict[str, Any] | None) -> dict[str, Any]:
+def workspace(session_id: str, receipt: dict[str, Any] | None, digest: str) -> dict[str, Any]:
     return {
         "session": base_session(session_id, receipt),
         "thread": {"root_session_id": session_id, "head_session_id": session_id, "sessions": [base_session(session_id, receipt)]},
@@ -658,7 +684,7 @@ def workspace(session_id: str, receipt: dict[str, Any] | None) -> dict[str, Any]
             "focus_session_id": session_id,
             "head_session_id": session_id,
             "path_session_ids": [session_id],
-            "items": [event_item(session_id)],
+            "items": [event_item(session_id, digest)],
             "total": 1,
             "page_offset": 0,
             "branch_mode": "head",
@@ -684,8 +710,8 @@ def workspace(session_id: str, receipt: dict[str, Any] | None) -> dict[str, Any]
     }
 
 
-def mobile_tail(session_id: str, receipt: dict[str, Any] | None) -> dict[str, Any]:
-    value = workspace(session_id, receipt)
+def mobile_tail(session_id: str, receipt: dict[str, Any] | None, digest: str) -> dict[str, Any]:
+    value = workspace(session_id, receipt, digest)
     return {
         "session": value["session"],
         "projection": value["projection"],

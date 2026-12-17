@@ -54,6 +54,7 @@ final class HTTPOutboxUITests: XCTestCase {
         let posts: [FixturePost]
         let receiptEnabled: Bool
         let turnState: String
+        let archiveReads: Int
         let receiptRequests: Int
         let servedReceipts: Int
         let lastServedReceipt: FixtureReceipt?
@@ -96,6 +97,12 @@ final class HTTPOutboxUITests: XCTestCase {
         let actions = app.buttons["session-chat-compose-actions"]
         XCTAssertTrue(composer.waitToExist(timeout: Self.timeout), "real composer did not load")
         XCTAssertTrue(actions.waitToExist(timeout: Self.timeout), "real composer action menu did not load")
+
+        _ = try await waitForState(configuration, timeout: Self.timeout) { $0.archiveReads > 0 }
+        let archiveFrame = XCTAttachment(screenshot: app.screenshot())
+        archiveFrame.name = "http-outbox-archive-after-thumbnail-failure"
+        archiveFrame.lifetime = .keepAlways
+        add(archiveFrame)
 
         // The model is a chip above the input, named by the machine's row
         // when it lists the id.
