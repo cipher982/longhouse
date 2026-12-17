@@ -1894,7 +1894,6 @@ impl Drop for TempSpoolGuard {
 async fn try_inline_host_normalize(
     state: &AppState,
     parsed: &ParsedEnvelope,
-    owner_id: i64,
 ) -> Option<(RenderObjectSpec, &'static str, String, bool)> {
     let normalizer = &state.host.normalizer;
     if !normalizer.is_available() {
@@ -1922,41 +1921,33 @@ async fn try_inline_host_normalize(
         return None;
     }
 
-    // Load any referenced available media bytes for the normalizer spool.
-    let mut wire_media_refs: Vec<Value> = Vec::with_capacity(parsed.media_refs.len());
-    let mut media_blobs: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut seen_media: HashSet<String> = HashSet::new();
-    for mref in &parsed.media_refs {
-        let Some(mh) = mref.get("media_hash").and_then(Value::as_str) else {
-            return None;
-        };
-        let Some(sp) = mref.get("source_position").and_then(Value::as_u64) else {
-            return None;
-        };
-        let Some(rk) = mref.get("ref_key").and_then(Value::as_str) else {
-            return None;
-        };
-        let Some(av) = mref.get("availability").and_then(Value::as_str) else {
-            return None;
-        };
-        wire_media_refs.push(json!({
-            "sha256": mh,
-            "source_position": sp,
-            "ref_key": rk,
-            "availability": av,
-        }));
-        if av == "available" && seen_media.insert(mh.to_string()) {
-            match read_verified_media_bytes_internal(state, mh, owner_id).await {
-                Ok((_, _, bytes)) => media_blobs.push((mh.to_string(), bytes)),
-                Err(_) => {
-                    // Media unreadable: fall back to laptop render / raw-only commit.
-                    return None;
-                }
-            }
-        }
-    }
+    // `parse_media_refs_wire` validated every reference; the normalizer reads
+    // the hash under its wire name.
+    let wire_media_refs: Vec<Value> = parsed
+        .media_refs
+        .iter()
+        .map(|mref| {
+            json!({
+                "sha256": mref["media_hash"],
+                "source_position": mref["source_position"],
+                "ref_key": mref["ref_key"],
+                "availability": mref["availability"],
+            })
+        })
+        .collect();
+    // The envelope names its own media, and its commit grants exactly these
+    // references, so the bytes come straight from the content-addressed store.
+    // The catalog's owner check reads reference rows, and an image this
+    // envelope introduces has none until that commit.
+    let available_media: HashSet<String> = parsed
+        .media_refs
+        .iter()
+        .filter(|mref| mref["availability"] == "available")
+        .filter_map(|mref| mref["media_hash"].as_str().map(str::to_string))
+        .collect();
 
     // Build spool file in `spawn_blocking` under `state.data_dir/normalizer-spool`.
+    let objects_root = state.objects_root.clone();
     let spool_dir = state.data_dir.join("normalizer-spool");
     let raw_records: Vec<(u64, Vec<u8>)> = parsed
         .records
@@ -1985,12 +1976,16 @@ async fn try_inline_host_normalize(
                 }));
                 offset = offset.saturating_add(len);
             }
+            let store = ImmutableObjectStore::new(objects_root);
             let mut media_map = Map::new();
-            for (mh, bytes) in &media_blobs {
-                file.write_all(bytes)?;
+            for mh in available_media {
+                let bytes = store
+                    .read_media_blob(&mh, MAX_MEDIA_BYTES)
+                    .map_err(std::io::Error::other)?;
+                file.write_all(&bytes)?;
                 let len = bytes.len() as u64;
                 media_map.insert(
-                    mh.clone(),
+                    mh,
                     json!({
                         "offset": offset,
                         "length": len,
@@ -2527,7 +2522,7 @@ pub async fn commit_storage_v2_envelope_handler(
     }
 
     // Inline host normalization if eligible and available; fallback to laptop render or raw-only.
-    let host_normalized = try_inline_host_normalize(&state, &parsed, principal.owner_id).await;
+    let host_normalized = try_inline_host_normalize(&state, &parsed).await;
     let (mut final_render_spec, render_source, object_parser_rev, host_generation) =
         match host_normalized {
             Some((spec, src, rev, hg)) => (Some(spec), src, Some(rev), hg),
@@ -5075,9 +5070,12 @@ mod tests {
     }
 
     /// An auth-disabled tenant with its catalog in-process under `root`.
-    fn open_test_tenant(root: &Path) -> crate::context::TenantContext {
+    fn open_test_tenant(
+        root: &Path,
+        host: Arc<crate::context::HostContext>,
+    ) -> crate::context::TenantContext {
         use crate::auth::AuthConfig;
-        use crate::context::{HostContext, TenantConfig, TenantContext};
+        use crate::context::{TenantConfig, TenantContext};
 
         let objects_root = root.join("objects-v2");
         std::fs::create_dir_all(&objects_root).unwrap();
@@ -5099,7 +5097,7 @@ mod tests {
         .unwrap();
         cfg.data_dir = root.join("data");
         std::fs::create_dir_all(&cfg.data_dir).unwrap();
-        let tenant = TenantContext::open(Arc::new(HostContext::from_env().unwrap()), cfg).unwrap();
+        let tenant = TenantContext::open(host, cfg).unwrap();
         rusqlite::Connection::open(root.join("live.db"))
             .unwrap()
             .execute(
@@ -5181,7 +5179,8 @@ mod tests {
             "longhouse-shape-canary-{}",
             Uuid::new_v4().simple()
         ));
-        let tenant = open_test_tenant(&root);
+        let host = Arc::new(crate::context::HostContext::from_env().unwrap());
+        let tenant = open_test_tenant(&root, host);
         let state = tenant.app_state();
         let app = router().with_state(state.clone());
 
@@ -5252,6 +5251,126 @@ mod tests {
             )]
         );
         assert!(rows[0]["first_seen_at"].as_str().unwrap().ends_with('Z'));
+
+        drop(state);
+        drop(tenant);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Ingest renders a witnessed Claude envelope even when the image it cites
+    /// was uploaded just before it. No reference row names that image until
+    /// this envelope commits, so the render reads the uploaded bytes from the
+    /// store; asking the catalog who may read them sent every new image
+    /// raw-only, off the timeline.
+    #[tokio::test]
+    async fn ingest_renders_an_envelope_that_introduces_a_new_image() {
+        use crate::context::{HostContext, HostContextConfig};
+        use crate::normalizer_pool::NormalizerPoolConfig;
+        use std::os::unix::fs::PermissionsExt;
+        use tower::ServiceExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "longhouse-inline-media-{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let line = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"look\"}}\n";
+        let generation = json!({
+            "generation_id": Uuid::new_v4().to_string(),
+            "parser_revision": "engine-parser-v5",
+            "ordering_revision": "order-v1",
+        });
+        let answer = |value: Value| format!("printf '%s\\n' '{value}'");
+        let normalizer = root.join("normalizer.sh");
+        std::fs::write(
+            &normalizer,
+            format!(
+                "#!/bin/sh\nwhile IFS= read -r line; do\n  {}\n  {}\n  {}\ndone\n",
+                answer(json!({"id": "ingest", "begin": true, "revision": "engine-parser-v5+test", "generation": generation})),
+                answer(json!({"envelope": {"range_start": 0, "range_end": line.len(), "render": {"records": [{
+                    "event_id": "ev-look",
+                    "order_time_us": 1_765_731_600_000_000_i64,
+                    "source_position": 0,
+                    "event_subordinal": 0,
+                    "role": "user",
+                    "content_text": "look",
+                    "raw_record_ordinal": 0,
+                }]}}})),
+                answer(json!({"id": "ingest", "envelope_count": 1, "elapsed_us": 1, "done": true, "revision": "engine-parser-v5+test", "generation": generation})),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&normalizer, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let host = HostContext::new(HostContextConfig {
+            normalizer: NormalizerPoolConfig {
+                binary_path: Some(normalizer),
+                ..Default::default()
+            },
+            ..HostContextConfig::from_env()
+        })
+        .unwrap();
+        let tenant = open_test_tenant(&root, Arc::new(host));
+        let state = tenant.app_state();
+        let app = router().with_state(state.clone());
+
+        let image = b"a screenshot pasted into the prompt";
+        let image_hash = sha256_hex_bytes(image);
+        let uploaded = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/agents/storage/v2/media/{image_hash}"))
+                    .header(header::CONTENT_TYPE, "image/png")
+                    .header("x-longhouse-storage-lane", "live")
+                    .body(Body::from(image.to_vec()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(uploaded.status(), StatusCode::OK);
+
+        let mut envelope = transcript_envelope(&state.ingest.archive_tenant_id, "claude", line);
+        envelope["media"] = json!([{
+            "sha256": image_hash,
+            "source_position": 0,
+            "ref_key": format!("inline_data_url:0:{image_hash}:0"),
+            "availability": "available",
+        }]);
+        envelope["facts"] = json!([{
+            "kind": "capture.witness",
+            "at": "2026-12-14T17:00:00Z",
+            "source_position": 0,
+            "payload": {},
+        }]);
+        let committed = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/agents/storage/v2/envelopes")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-longhouse-storage-lane", "live")
+                    .body(Body::from(envelope.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = committed.status();
+        let body = axum::body::to_bytes(committed.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+
+        let db = rusqlite::Connection::open(root.join("live.db")).unwrap();
+        let rendered: (String, String) = db
+            .query_row(
+                "SELECT raw.render_state, render.render_source FROM raw_objects raw \
+                 JOIN render_objects render ON render.source_envelope_id = raw.envelope_id",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(rendered, ("ready".to_string(), "host".to_string()));
 
         drop(state);
         drop(tenant);
