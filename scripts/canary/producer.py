@@ -132,12 +132,12 @@ def _next_seq() -> int:
     return nxt
 
 
-def _runtime_event(session_id: str, seq: int, machine_name: str, now: datetime) -> dict:
+def _runtime_event(session_id: str, seq: int, machine_id: str, now: datetime) -> dict:
     return {
         "runtime_key": f"canary:{session_id}",
         "session_id": session_id,
         "provider": "canary",
-        "device_id": machine_name,
+        "device_id": machine_id,
         "source": "canary_producer",
         "kind": "progress_signal",
         "phase": None,
@@ -151,12 +151,12 @@ def _runtime_event(session_id: str, seq: int, machine_name: str, now: datetime) 
     }
 
 
-def _binding_event(session_id: str, machine_name: str, now: datetime) -> dict:
+def _binding_event(session_id: str, machine_id: str, now: datetime) -> dict:
     return {
         "runtime_key": f"canary:{session_id}",
         "session_id": session_id,
         "provider": "canary",
-        "device_id": machine_name,
+        "device_id": machine_id,
         "source": "canary_producer",
         "kind": "binding_signal",
         "phase": None,
@@ -225,7 +225,8 @@ def _bootstrap_storage_v2(
     """Create/replay the durable canary StorageSession via storage-v2.
 
     Fail closed: never call legacy /api/agents/ingest and never warn-and-continue.
-    Returns the durable envelope_id on success.
+    Returns the machine id the agents token belongs to. The Runtime Host refuses
+    a runtime event that names any other machine.
     """
 
     try:
@@ -345,14 +346,13 @@ def _bootstrap_storage_v2(
         f"storage-v2 bootstrap ok: session_id={session_id} envelope_id={expected_id[:12]}… "
         f"commit_seq={commit_seq}"
     )
-    return expected_id
+    return machine_id
 
 
 def main() -> int:
     base_url = _require_env("LONGHOUSE_CANARY_URL").rstrip("/")
     agents_token = _require_env("LONGHOUSE_AGENTS_TOKEN")
     canary_token = _require_env("LONGHOUSE_CANARY_TOKEN")
-    machine_name = os.environ.get("LONGHOUSE_CANARY_MACHINE", socket.gethostname())
 
     stopping = False
 
@@ -371,7 +371,7 @@ def main() -> int:
         return 0
 
     with httpx.Client(http2=False, limits=client_limits()) as client:
-        _bootstrap_storage_v2(
+        machine_id = _bootstrap_storage_v2(
             client,
             base_url=base_url,
             agents_token=agents_token,
@@ -381,7 +381,7 @@ def main() -> int:
             return 0
 
         now = datetime.now(timezone.utc)
-        bootstrap = {"events": [_binding_event(session_id, machine_name, now)]}
+        bootstrap = {"events": [_binding_event(session_id, machine_id, now)]}
         try:
             resp = client.post(
                 f"{base_url}/api/agents/runtime/events/batch",
@@ -404,7 +404,7 @@ def main() -> int:
         while not stopping:
             seq = _next_seq()
             emitted_at = datetime.now(timezone.utc)
-            event = _runtime_event(session_id, seq, machine_name, emitted_at)
+            event = _runtime_event(session_id, seq, machine_id, emitted_at)
             try:
                 sent_at = time.monotonic()
                 resp = client.post(

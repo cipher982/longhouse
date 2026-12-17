@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+from datetime import UTC
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -134,13 +136,15 @@ def test_canary_producer_bootstrap_posts_live_lane_and_validates_receipt(monkeyp
                 },
             )
 
-    envelope_id = producer._bootstrap_storage_v2(
+    machine_id = producer._bootstrap_storage_v2(
         _Client(),
         base_url="https://example.test",
         agents_token="token",
         session_id=session_id,
     )
-    assert envelope_id == envelope["expected_envelope_id"]
+    # Runtime events must name the machine the token belongs to, not a local label.
+    assert machine_id == "canary-host"
+    assert producer._binding_event(session_id, machine_id, datetime.now(UTC))["device_id"] == "canary-host"
     assert len(posts) == 1
     assert posts[0]["url"] == "https://example.test/api/agents/storage/v2/envelopes"
     assert posts[0]["headers"]["X-Longhouse-Storage-Lane"] == "live"
