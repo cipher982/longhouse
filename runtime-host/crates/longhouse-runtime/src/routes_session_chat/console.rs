@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{Extensions, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use crate::catalog_backend::MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS;
 use crate::control_dispatch::MACHINE_OFFLINE_CODE;
-use crate::http_util::{json_err, peer_from_extensions, str_field};
+use crate::http_util::{json_err, str_field};
 use crate::routes_auth::authenticate_user;
 use crate::AppState;
 
@@ -67,10 +67,9 @@ pub(super) fn default_web_surface() -> String {
 pub async fn create_console_session_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
-    ext: Extensions,
     Json(body): Json<ConsoleSessionCreateRequest>,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -1200,9 +1199,8 @@ pub async fn interrupt_current_console_turn_handler(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };

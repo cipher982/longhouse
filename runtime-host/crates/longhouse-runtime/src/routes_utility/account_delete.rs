@@ -4,7 +4,7 @@ use std::fs;
 use std::time::Duration;
 
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{Extensions, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::http_util::{json_err, peer_from_extensions};
+use crate::http_util::json_err;
 use crate::object_store::ImmutableObjectStore;
 use crate::routes_auth::{authenticate_user, refuse_device_credential, require_recent_login};
 use crate::AppState;
@@ -392,12 +392,11 @@ pub(super) async fn delete_user_session_handler(
     State(state): State<AppState>,
     AxumPath(session_id_raw): AxumPath<String>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
     if let Err(resp) = require_single_tenant_cfg(&state.utility.config) {
         return resp;
     }
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -516,13 +515,12 @@ pub(super) struct AccountDeletionRequest {
 pub(super) async fn delete_user_account_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
-    ext: Extensions,
     Json(body): Json<AccountDeletionRequest>,
 ) -> Response {
     if let Err(resp) = require_single_tenant_cfg(&state.utility.config) {
         return resp;
     }
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };

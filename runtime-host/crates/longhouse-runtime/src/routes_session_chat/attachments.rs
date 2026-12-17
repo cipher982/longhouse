@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{header, Extensions, HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::http_util::{json_err, peer_from_extensions, str_field};
+use crate::http_util::{json_err, str_field};
 use crate::routes_auth::authenticate_user;
 use crate::routes_ingest::{media_safety_headers, parse_media_url_token};
 use crate::AppState;
@@ -663,7 +663,6 @@ pub async fn fetch_input_attachment_preview_handler(
     AxumPath((session_id, client_request_id, index)): AxumPath<(String, String, i64)>,
     Query(query): Query<AttachmentPreviewQuery>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
     let session_uuid = match parse_uuid_404(&session_id) {
         Ok(u) => u.hyphenated().to_string(),
@@ -684,7 +683,7 @@ pub async fn fetch_input_attachment_preview_handler(
     let owner_id = if let Some(oid) = signed_owner {
         oid
     } else {
-        match authenticate_user(&headers, peer_from_extensions(&ext), &state, false).await {
+        match authenticate_user(&headers, &state).await {
             Ok(c) => c.owner_id,
             Err(_) => return json_err(StatusCode::UNAUTHORIZED, "Not authenticated"),
         }

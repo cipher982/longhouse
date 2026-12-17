@@ -592,12 +592,6 @@ pub async fn download_macos_handler() -> Response {
 // Short session links (/s/{prefix} and /s/{prefix}/preview)
 // ---------------------------------------------------------------------------
 
-fn peer_addr(req: &Request) -> Option<std::net::SocketAddr> {
-    req.extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|ci| ci.0)
-}
-
 fn clean_short_prefix(prefix: &str) -> Option<String> {
     let cleaned = prefix.trim().to_ascii_lowercase();
     if cleaned.len() < SHORT_LINK_MIN_PREFIX || cleaned.len() > SHORT_LINK_MAX_PREFIX {
@@ -636,7 +630,7 @@ pub async fn short_session_link_handler(
     AxumPath(prefix): AxumPath<String>,
     req: Request,
 ) -> Response {
-    let owner_id = match authenticate_user(req.headers(), peer_addr(&req), &state, false).await {
+    let owner_id = match authenticate_user(req.headers(), &state).await {
         Ok(caller) => caller.owner_id,
         Err(resp) => return resp,
     };
@@ -688,7 +682,7 @@ pub async fn short_session_link_preview_handler(
     AxumPath(prefix): AxumPath<String>,
     req: Request,
 ) -> Response {
-    let owner_id = match authenticate_user(req.headers(), peer_addr(&req), &state, false).await {
+    let owner_id = match authenticate_user(req.headers(), &state).await {
         Ok(caller) => caller.owner_id,
         Err(resp) => return resp,
     };

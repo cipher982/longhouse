@@ -14,7 +14,7 @@ import {
 } from "@/shared/ui";
 
 import { parseUTC } from "@/shared/lib/dateUtils";
-import { fetchWithRefresh } from "@/shared/auth/auth-refresh";
+import { fetchWithAuth } from "@/shared/auth/authFetch";
 import "./profile-admin.css";
 
 interface UserUpdatePayload {
@@ -25,7 +25,7 @@ interface UserUpdatePayload {
 
 // API function for updating user profile
 async function updateUserProfile(data: UserUpdatePayload): Promise<{ id: number; email: string; display_name?: string; avatar_url?: string }> {
-  const response = await fetchWithRefresh("/api/users/me", {
+  const response = await fetchWithAuth("/api/users/me", {
     method: "PUT",
     headers: {
       "Content-Type": "application/json",
@@ -47,7 +47,7 @@ async function uploadAvatar(file: File): Promise<{ id: number; email: string; di
   const formData = new FormData();
   formData.append("file", file);
 
-  const response = await fetchWithRefresh("/api/users/me/avatar", {
+  const response = await fetchWithAuth("/api/users/me/avatar", {
     method: "POST",
     credentials: 'include', // Cookie auth
     body: formData,

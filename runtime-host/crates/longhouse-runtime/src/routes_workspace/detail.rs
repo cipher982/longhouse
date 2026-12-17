@@ -43,8 +43,7 @@ use super::render_cache::{
 };
 use super::{
     authorize_browser, extract_repeated_query_param, normalize_iso_dt, parse_anchor,
-    parse_branch_mode, parse_detail_mode, parse_uuid_or_422, BrowserAuthResult,
-    RAW_MANIFEST_PAGE_LIMIT,
+    parse_branch_mode, parse_detail_mode, parse_uuid_or_422, RAW_MANIFEST_PAGE_LIMIT,
 };
 
 // ---------------------------------------------------------------------------
@@ -190,8 +189,8 @@ pub async fn timeline_session_detail_handler(
     req: Request,
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::Http(resp) => return resp,
+        Ok(id) => id,
+        Err(resp) => return resp,
     };
     session_detail_impl(state, owner_id, session_id, false).await
 }
@@ -396,8 +395,8 @@ pub async fn timeline_session_workspace_handler(
     req: Request,
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::Http(resp) => return resp,
+        Ok(id) => id,
+        Err(resp) => return resp,
     };
     session_workspace_impl(state, owner_id, session_id, query).await
 }
@@ -487,8 +486,8 @@ pub async fn timeline_session_projection_handler(
     req: Request,
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::Http(resp) => return resp,
+        Ok(id) => id,
+        Err(resp) => return resp,
     };
     session_projection_impl(state, owner_id, session_id, query, false).await
 }
@@ -670,8 +669,8 @@ pub async fn timeline_session_events_handler(
     req: Request,
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::Http(resp) => return resp,
+        Ok(id) => id,
+        Err(resp) => return resp,
     };
     session_events_impl(state, owner_id, session_id, query).await
 }
@@ -719,8 +718,8 @@ pub async fn timeline_session_event_bodies_handler(
     req: Request,
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::Http(resp) => return resp,
+        Ok(id) => id,
+        Err(resp) => return resp,
     };
     let cursors = extract_repeated_query_param(req.uri().query(), "cursor");
     session_event_bodies_impl(state, owner_id, session_id, cursors).await
@@ -751,8 +750,8 @@ pub async fn timeline_session_mobile_tail_handler(
 ) -> Response {
     let started = std::time::Instant::now();
     let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::Http(resp) => return resp,
+        Ok(id) => id,
+        Err(resp) => return resp,
     };
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let branch_mode = match parse_branch_mode(query.branch_mode.as_deref()) {
@@ -1024,8 +1023,8 @@ pub async fn timeline_session_thread_handler(
     req: Request,
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::Http(resp) => return resp,
+        Ok(id) => id,
+        Err(resp) => return resp,
     };
     session_thread_impl(state, owner_id, session_id).await
 }
@@ -1049,8 +1048,8 @@ pub async fn timeline_session_subagents_handler(
     req: Request,
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::Http(resp) => return resp,
+        Ok(id) => id,
+        Err(resp) => return resp,
     };
     let parsed_id = match parse_uuid_or_422(&session_id, "session_id") {
         Ok(u) => u,
@@ -1376,8 +1375,8 @@ pub async fn timeline_session_export_handler(
     req: Request,
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::Http(resp) => return resp,
+        Ok(id) => id,
+        Err(resp) => return resp,
     };
     session_export_impl(state, owner_id, session_id, query, false).await
 }
@@ -1878,8 +1877,8 @@ pub async fn timeline_session_preview_handler(
     req: Request,
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::Http(resp) => return resp,
+        Ok(id) => id,
+        Err(resp) => return resp,
     };
     let last_n = query.last_n.unwrap_or(6);
     if !(2..=20).contains(&last_n) {
@@ -1988,8 +1987,8 @@ pub async fn timeline_file_sandbox_handler(
     req: Request,
 ) -> Response {
     match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(_) => build_file_sandbox_response(),
-        BrowserAuthResult::Http(resp) => resp,
+        Ok(_) => build_file_sandbox_response(),
+        Err(resp) => resp,
     }
 }
 
@@ -2125,8 +2124,8 @@ pub async fn timeline_patch_session_config_handler(
     req: Request,
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::Http(resp) => return resp,
+        Ok(id) => id,
+        Err(resp) => return resp,
     };
     let body = match parse_json_body(req, 64 * 1024).await {
         Ok(v) => v,
@@ -2280,8 +2279,8 @@ pub async fn timeline_patch_session_preferences_handler(
     req: Request,
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::Http(resp) => return resp,
+        Ok(id) => id,
+        Err(resp) => return resp,
     };
     let body = match parse_json_body(req, 64 * 1024).await {
         Ok(v) => v,
@@ -2424,8 +2423,8 @@ pub async fn timeline_post_session_resume_intent_handler(
     req: Request,
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::Http(resp) => return resp,
+        Ok(id) => id,
+        Err(resp) => return resp,
     };
     post_session_resume_intent_impl(state, owner_id, session_id).await
 }

@@ -8,10 +8,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::Router;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine;
 use chrono::{Duration as ChronoDuration, Utc};
-use ring::hmac;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -43,7 +40,6 @@ struct TestTenant {
     _ctx: TenantContext,
     state: AppState,
     router: Router,
-    jwt_secret: String,
     root: PathBuf,
 }
 
@@ -53,23 +49,8 @@ impl Drop for TestTenant {
     }
 }
 
-fn sign_session_jwt(secret: &str, owner_id: i64, auth_time: Option<i64>) -> String {
-    let now = Utc::now().timestamp();
-    let header_b64 = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
-    let mut payload = json!({
-        "sub": owner_id.to_string(),
-        "typ": "session",
-        "exp": now + 600,
-    });
-    if let Some(at) = auth_time {
-        payload["auth_time"] = json!(at);
-    }
-    let payload_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap());
-    let signing_input = format!("{header_b64}.{payload_b64}");
-    let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
-    let tag = hmac::sign(&key, signing_input.as_bytes());
-    let sig_b64 = URL_SAFE_NO_PAD.encode(tag.as_ref());
-    format!("{signing_input}.{sig_b64}")
+async fn sign_session_jwt(state: &AppState, owner_id: i64) -> String {
+    crate::routes_auth::test_session_token(state, owner_id).await
 }
 
 fn open_test_tenant(
@@ -133,7 +114,6 @@ fn open_test_tenant(
         _ctx: ctx,
         state,
         router,
-        jwt_secret,
         root,
     }
 }
@@ -483,7 +463,7 @@ async fn telemetry_ingestion_ring_buffers_canary_selfcheck_and_latency_summary()
 
     let tenant = open_test_tenant("telemetry", false, cfg, None, false);
     let owner_id = seed_owner(&tenant.state, "owner@test.local", "ADMIN").await;
-    let admin_jwt = sign_session_jwt(&tenant.jwt_secret, owner_id, Some(Utc::now().timestamp()));
+    let admin_jwt = sign_session_jwt(&tenant.state, owner_id).await;
 
     let now_ms = Utc::now().timestamp_millis();
     // 1. Client render beacon (public, no auth)
@@ -710,11 +690,7 @@ async fn admin_reset_is_gated_and_super_admin_status_checks_allowlist() {
     // e2e_reset_enabled = false -> must refuse reset with 403
     let tenant_prod = open_test_tenant("admin-prod", false, cfg.clone(), None, false);
     let admin_id = seed_owner(&tenant_prod.state, "boss@test.local", "ADMIN").await;
-    let admin_jwt = sign_session_jwt(
-        &tenant_prod.jwt_secret,
-        admin_id,
-        Some(Utc::now().timestamp()),
-    );
+    let admin_jwt = sign_session_jwt(&tenant_prod.state, admin_id).await;
 
     // Unauthenticated -> 401
     let (st_unauth, _, _) = send_req(
@@ -759,11 +735,7 @@ async fn admin_reset_is_gated_and_super_admin_status_checks_allowlist() {
     // e2e_reset_enabled = true -> allowed
     let tenant_e2e = open_test_tenant("admin-e2e", false, cfg, None, true);
     let e2e_admin_id = seed_owner(&tenant_e2e.state, "boss@test.local", "ADMIN").await;
-    let e2e_jwt = sign_session_jwt(
-        &tenant_e2e.jwt_secret,
-        e2e_admin_id,
-        Some(Utc::now().timestamp()),
-    );
+    let e2e_jwt = sign_session_jwt(&tenant_e2e.state, e2e_admin_id).await;
 
     // Configure test session runtime in test:e2e
     let test_sid = Uuid::new_v4().hyphenated().to_string();
@@ -931,6 +903,7 @@ async fn metrics_endpoint_enforces_access_gate_and_returns_prometheus_text() {
     assert!(text.contains("build_identity_info{"));
     assert!(text.contains("telemetry_health{component=\"metrics_export\"} 1"));
     assert!(text.contains("longhouse_runtime_requests_total{lane=\"rust\"}"));
+    assert!(text.contains("longhouse_runtime_responses_total{class=\"5xx\"}"));
 
     // Bearer metrics token works even without loopback peer
     let (st_tok, _, _) = send_req(
@@ -1044,9 +1017,8 @@ async fn two_tenant_isolation_telemetry_ops_and_exports_never_leak() {
     let tenant_b = open_test_tenant("iso-b", false, UtilityConfig::default(), None, false);
     let id_a = seed_owner(&tenant_a.state, "a@test.local", "ADMIN").await;
     let id_b = seed_owner(&tenant_b.state, "b@test.local", "ADMIN").await;
-    let now = Utc::now().timestamp();
-    let jwt_a = sign_session_jwt(&tenant_a.jwt_secret, id_a, Some(now));
-    let jwt_b = sign_session_jwt(&tenant_b.jwt_secret, id_b, Some(now));
+    let jwt_a = sign_session_jwt(&tenant_a.state, id_a).await;
+    let jwt_b = sign_session_jwt(&tenant_b.state, id_b).await;
 
     // Post frontend error beacon + render beacon + export ONLY into tenant A
     let _ = send_req(
@@ -1181,9 +1153,16 @@ async fn two_tenant_isolation_telemetry_ops_and_exports_never_leak() {
 async fn observability_account_delete_guards_and_system_admin_routes_work() {
     let tenant = open_test_tenant("obs-sys", false, UtilityConfig::default(), None, false);
     let admin_id = seed_owner(&tenant.state, "admin@test.local", "ADMIN").await;
-    let now = Utc::now().timestamp();
-    let fresh_jwt = sign_session_jwt(&tenant.jwt_secret, admin_id, Some(now));
-    let stale_jwt = sign_session_jwt(&tenant.jwt_secret, admin_id, Some(now - 3600));
+    let fresh_jwt = sign_session_jwt(&tenant.state, admin_id).await;
+    let stale_jwt = sign_session_jwt(&tenant.state, admin_id).await;
+    // Backdate the second sign-in past the recent-login window.
+    rusqlite::Connection::open(tenant.root.join("live.db"))
+        .unwrap()
+        .execute(
+            "UPDATE auth_sessions SET created_at = datetime('now', '-1 hour') WHERE token_hash = ?1",
+            [crate::routes_auth::sha256_hex(&stale_jwt)],
+        )
+        .unwrap();
 
     // 1. Account deletion requires recent login & exact email confirmation
     let (st_stale, _, _) = send_req(
@@ -1322,7 +1301,7 @@ async fn consented_funnel_survives_reopen_and_records_only_committed_use() {
     let secret = test_secret(&["test", "internal", "funnel"]);
     let tenant = open_test_tenant("funnel", false, cfg, Some(secret.clone()), false);
     let id = seed_owner(&tenant.state, "owner@test.local", "ADMIN").await;
-    let jwt = sign_session_jwt(&tenant.jwt_secret, id, Some(Utc::now().timestamp()));
+    let jwt = sign_session_jwt(&tenant.state, id).await;
     let app = crate::build_router(tenant.state.clone(), false);
     let web = |method, uri: &str, body: &'static str| {
         Request::builder()
@@ -1445,4 +1424,165 @@ async fn no_consent_means_no_funnel_file_or_beacons() {
     ).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(!tenant.root.join("funnel-facts.sqlite3").exists());
+}
+
+#[tokio::test]
+async fn tenant_sessions_sign_in_read_only_probe_and_sign_out() {
+    let secret = test_secret(&["internal", "sessions", "0123456789"]);
+    let tenant = open_test_tenant(
+        "sessions",
+        false,
+        UtilityConfig::default(),
+        Some(secret.clone()),
+        false,
+    );
+    let app = crate::build_router(tenant.state.clone(), false);
+    let owner_id = seed_owner(&tenant.state, "owner@test.local", "ADMIN").await;
+
+    let get = |path: &str, token: &str| {
+        Request::builder()
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let post = |path: &str, headers: &[(&str, &str)], body: Value| {
+        let mut b = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header(header::CONTENT_TYPE, "application/json");
+        for (k, v) in headers {
+            b = b.header(*k, *v);
+        }
+        b.body(Body::from(body.to_string())).unwrap()
+    };
+
+    // The internal mint refuses a caller without the control plane's secret.
+    let (st, _, _) = send_req(
+        &app,
+        post("/api/internal/auth/sessions", &[], json!({"kind": "web"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _, _) = send_req(
+        &app,
+        post(
+            "/api/internal/auth/sessions",
+            &[("x-internal-token", &secret)],
+            json!({"kind": "ios"}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "ios sessions come only from the native handoff"
+    );
+
+    let mint = |kind: &'static str| {
+        let app = app.clone();
+        let secret = secret.clone();
+        async move {
+            let (st, _, body) = send_req(
+                &app,
+                post(
+                    "/api/internal/auth/sessions",
+                    &[("x-internal-token", &secret)],
+                    json!({"kind": kind}),
+                ),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            body["token"].as_str().unwrap().to_string()
+        }
+    };
+    let web = mint("web").await;
+    let probe = mint("probe").await;
+    assert!(web.starts_with("lhs_") && probe.starts_with("lhp_"));
+
+    // Both read; the probe may not write.
+    for token in [&web, &probe] {
+        let (st, _, body) = send_req(&app, get("/api/auth/status", token)).await;
+        assert_eq!(st, StatusCode::OK);
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["authenticated"], true);
+        assert_eq!(body["user"]["id"], owner_id);
+        let (st, _, _) = send_req(&app, get("/api/timeline/sessions", token)).await;
+        assert_eq!(st, StatusCode::OK);
+    }
+    let (st, _, body) = send_req(
+        &app,
+        post(
+            "/api/auth/logout",
+            &[("authorization", &format!("Bearer {probe}"))],
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["detail"]["code"],
+        "read_only_credential"
+    );
+
+    // A cookie works the same as a bearer.
+    let (st, _, body) = send_req(
+        &app,
+        Request::builder()
+            .uri("/api/auth/status")
+            .header(header::COOKIE, format!("longhouse_session={web}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["authenticated"],
+        true
+    );
+
+    // Sign out everywhere ends web sessions and leaves the probe alone.
+    let second_web = mint("web").await;
+    let (st, _, _) = send_req(
+        &app,
+        post(
+            "/api/internal/auth/sign-out-everywhere",
+            &[("x-internal-token", &secret)],
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    for token in [&web, &second_web] {
+        let (st, _, _) = send_req(&app, get("/api/timeline/sessions", token)).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+    }
+    let (st, _, _) = send_req(&app, get("/api/timeline/sessions", &probe)).await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Logout deletes the one presented session and clears the cookie.
+    let third_web = mint("web").await;
+    let (st, headers, _) = send_req(
+        &app,
+        post(
+            "/api/auth/logout",
+            &[("authorization", &format!("Bearer {third_web}"))],
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert!(headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .any(|v| v.to_str().unwrap().starts_with("longhouse_session=;")));
+    let (st, _, body) = send_req(&app, get("/api/auth/status", &third_web)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["authenticated"],
+        false
+    );
+    let (st, _, _) = send_req(&app, get("/api/timeline/sessions", "lhs_not-a-session")).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
 }

@@ -1,5 +1,5 @@
 import { buildUrl } from "@/shared/api/base";
-import { fetchWithRefresh } from "@/shared/auth/auth-refresh";
+import { fetchWithAuth } from "@/shared/auth/authFetch";
 import { createRoot } from "react-dom/client";
 import { SyntaxHighlighter, emberPrismTheme, resolveHighlightLanguage } from "./syntaxHighlighter";
 import { useParams } from "react-router";
@@ -214,7 +214,7 @@ function MarkdownImage({ src, alt }: { src: string; alt: string }) {
 }
 
 async function loadPreview(session: string, path: string, signal: AbortSignal) {
-  const response = await fetchWithRefresh(
+  const response = await fetchWithAuth(
     buildUrl(`/timeline/sessions/${encodeURIComponent(session)}/preview-file`),
     { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path }), signal },
   );

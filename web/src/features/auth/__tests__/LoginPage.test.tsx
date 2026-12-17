@@ -46,7 +46,7 @@ describe("LoginPage", () => {
     authMocks.useAuth.mockReturnValue({
       user: null,
       isLoading: false,
-      authUnavailable: false,
+      authError: null,
       login: authMocks.login,
       loginPassword: authMocks.loginPassword,
       refreshAuth: authMocks.refreshAuth,

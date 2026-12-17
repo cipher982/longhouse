@@ -180,8 +180,6 @@ actor TimelineSessionsStream {
         req.addValue("no-cache", forHTTPHeaderField: "Cache-Control")
         if let authorizationHeader = SharedAuthStore.authorizationHeader(for: baseURL.absoluteString) {
             req.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
-        } else if let cookieHeader = SharedAuthStore.cookieHeader(for: baseURL.absoluteString) {
-            req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
         }
         let config = URLSessionConfiguration.default
         config.waitsForConnectivity = true

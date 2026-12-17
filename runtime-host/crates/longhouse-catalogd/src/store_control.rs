@@ -11,9 +11,8 @@ use uuid::Uuid;
 
 use crate::dto::{
     media_object_dto, media_ref_dto, raw_object_manifest_dto, raw_object_receipt_dto,
-    read_int_or_decimal_text, source_epoch_dto, user_dto, LIVE_USER_SELECT_COLS,
-    MEDIA_OBJECT_SELECT_COLS, MEDIA_REF_SELECT_COLS, RAW_OBJECT_SELECT_COLS,
-    SOURCE_EPOCH_SELECT_COLS,
+    read_int_or_decimal_text, source_epoch_dto, MEDIA_OBJECT_SELECT_COLS, MEDIA_REF_SELECT_COLS,
+    RAW_OBJECT_SELECT_COLS, SOURCE_EPOCH_SELECT_COLS,
 };
 use crate::store::{CatalogReadStore, StoreError};
 
@@ -43,66 +42,6 @@ impl CatalogReadStore {
             Ok(json!({
                 "found": owner_id.is_some(),
                 "owner_id": owner_id,
-                "commit_seq": commit_seq.to_string(),
-            }))
-        })
-    }
-
-    // -------------------------------------------------------------------------
-    // 18. auth.user.get_cp.v2
-    // -------------------------------------------------------------------------
-    pub fn get_cp_user(
-        &self,
-        cp_user_id: i64,
-        email: &str,
-        email_verified: bool,
-        display_name: Option<&str>,
-        avatar_url: Option<&str>,
-        deadline: Option<u128>,
-    ) -> Result<Value, StoreError> {
-        self.with_snapshot(deadline, |conn| {
-            let sql =
-                format!("SELECT {LIVE_USER_SELECT_COLS} FROM users WHERE cp_user_id = ?1 LIMIT 1");
-            let user_opt: Option<Value> =
-                conn.query_row(&sql, [cp_user_id], user_dto).optional()?;
-            let commit_seq = Self::current_commit_seq(conn)?;
-            let Some(user) = user_opt else {
-                return Ok(json!({
-                    "found": false,
-                    "sync_due": true,
-                    "commit_seq": commit_seq.to_string(),
-                }));
-            };
-
-            let user_id = user["id"].as_i64().unwrap_or(0);
-            let cur_display = user["display_name"].as_str();
-            let cur_avatar = user["avatar_url"].as_str();
-            let desired_display = display_name.filter(|s| !s.is_empty()).or(cur_display);
-            let desired_avatar = avatar_url.filter(|s| !s.is_empty()).or(cur_avatar);
-
-            let email_collision: bool = conn
-                .query_row(
-                    "SELECT id FROM users WHERE email = ?1 AND id != ?2 LIMIT 1",
-                    params![email, user_id],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()?
-                .is_some();
-
-            let expected_puid = format!("cp:{cp_user_id}");
-            let sync_due = user["provider"].as_str() != Some("control-plane")
-                || user["provider_user_id"].as_str() != Some(expected_puid.as_str())
-                || (user["email"].as_str() != Some(email) && !email_collision)
-                || cur_display != desired_display
-                || cur_avatar != desired_avatar
-                || user["email_verified"].as_bool() != Some(email_verified)
-                || user["is_active"].as_bool() != Some(true)
-                || user["last_login"].is_null();
-
-            Ok(json!({
-                "found": true,
-                "sync_due": sync_due,
-                "user": user,
                 "commit_seq": commit_seq.to_string(),
             }))
         })

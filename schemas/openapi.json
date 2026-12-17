@@ -639,19 +639,6 @@
         "title": "BugReportResponse",
         "type": "object"
       },
-      "CLILoginRequest": {
-        "properties": {
-          "password": {
-            "title": "Password",
-            "type": "string"
-          }
-        },
-        "required": [
-          "password"
-        ],
-        "title": "CLILoginRequest",
-        "type": "object"
-      },
       "CompactionResponse": {
         "description": "One context compaction record, as the provider wrote it.\n\nRows that share ``key`` are parts of one compaction; a marker's ``covers``\nlists the other keys its summary may carry. Every count is one the\nprovider recorded, except those named in ``derived``. Spec:\ncontrol-plane/docs/specs/context-compaction.md.",
         "properties": {
@@ -5995,42 +5982,6 @@
         "title": "NativeHandoffRequest",
         "type": "object"
       },
-      "NativeRefreshRequest": {
-        "properties": {
-          "refresh_token": {
-            "maxLength": 512,
-            "minLength": 1,
-            "title": "Refresh Token",
-            "type": "string"
-          }
-        },
-        "required": [
-          "refresh_token"
-        ],
-        "title": "NativeRefreshRequest",
-        "type": "object"
-      },
-      "NativeRevokeRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "refresh_token": {
-            "maxLength": 512,
-            "minLength": 1,
-            "title": "Refresh Token",
-            "type": "string"
-          },
-          "revoke_authority": {
-            "default": false,
-            "title": "Revoke Authority",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "refresh_token"
-        ],
-        "title": "NativeRevokeRequest",
-        "type": "object"
-      },
       "PasswordLoginRequest": {
         "properties": {
           "password": {
@@ -7706,24 +7657,6 @@
           "matched_by"
         ],
         "title": "RecallSearchResult",
-        "type": "object"
-      },
-      "RefreshOut": {
-        "properties": {
-          "expires_in": {
-            "title": "Expires In",
-            "type": "integer"
-          },
-          "token_type": {
-            "default": "bearer",
-            "title": "Token Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "expires_in"
-        ],
-        "title": "RefreshOut",
         "type": "object"
       },
       "RevokeAllResponse": {
@@ -16558,13 +16491,9 @@
       },
       "TokenOut": {
         "properties": {
-          "access_token": {
-            "title": "Access Token",
+          "token": {
+            "title": "Token",
             "type": "string"
-          },
-          "expires_in": {
-            "title": "Expires In",
-            "type": "integer"
           },
           "token_type": {
             "default": "bearer",
@@ -16573,8 +16502,7 @@
           }
         },
         "required": [
-          "access_token",
-          "expires_in"
+          "token"
         ],
         "title": "TokenOut",
         "type": "object"
@@ -24521,7 +24449,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/TokenOut"
+                }
               }
             },
             "description": "Successful Response"
@@ -24538,72 +24468,6 @@
           }
         },
         "summary": "Accept Native Handoff",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
-    "/api/auth/cli-login": {
-      "post": {
-        "operationId": "cli_login_auth_cli_login_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CLILoginRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Cli Login Auth Cli Login Post",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Cli Login",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
-    "/api/auth/dev-login": {
-      "post": {
-        "operationId": "dev_login_auth_dev_login_post",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TokenOut"
-                }
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Dev Login",
         "tags": [
           "auth"
         ]
@@ -24750,106 +24614,6 @@
         ]
       }
     },
-    "/api/auth/refresh": {
-      "post": {
-        "description": "Rotate the hosted CP refresh family or the local catalog family.",
-        "operationId": "refresh_session_auth_refresh_post",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RefreshOut"
-                }
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Refresh Session",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
-    "/api/auth/refresh-native-session": {
-      "post": {
-        "operationId": "refresh_native_session_auth_refresh_native_session_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/NativeRefreshRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Refresh Native Session",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
-    "/api/auth/revoke-native-session": {
-      "post": {
-        "operationId": "revoke_native_session_auth_revoke_native_session_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/NativeRevokeRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Revoke Native Session",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
     "/api/auth/start-handoff": {
       "get": {
         "description": "Machine half of hosted login, for a browser signed in to the control plane.\n\nSets a tenant-side CSRF cookie and 302s to the control plane\n`/auth/start?tenant=...&return_to=...&tenant_state=...`, which mints a\none-use code and 302s to the tenant's `/api/auth/accept-handoff`. A browser\nthat is not signed in gets the login page there, and the control plane sends\nit back here afterwards for a fresh state.\n\nSelf-host tenants (no CONTROL_PLANE_URL) get a redirect to the\nlocal `/login` React route instead, which renders the tenant's\nown login form.",
@@ -24928,20 +24692,6 @@
           }
         },
         "summary": "Auth Status",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
-    "/api/auth/verify": {
-      "get": {
-        "operationId": "verify_session_auth_verify_get",
-        "responses": {
-          "204": {
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Verify Session",
         "tags": [
           "auth"
         ]

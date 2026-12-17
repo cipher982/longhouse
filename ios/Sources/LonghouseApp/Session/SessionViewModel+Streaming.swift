@@ -188,7 +188,6 @@ extension SessionViewModel {
                 observeHostServingEvidence(sessionId: sessionId)
             }
             setRealtimeConnection(.connected)
-            streamAuthRefreshAttempted = false
             openWaterfall?.mark(
                 "stream_connected",
                 "epoch=\(connected.stream_epoch ?? "unknown")"
@@ -411,36 +410,15 @@ extension SessionViewModel {
         pendingProjection = nil
     }
 
-    /// The SSE stream got a 401 and stopped its own retry loop. Refresh auth
-    /// once, then restart the stream with the rotated cookies. A REST call
-    /// drives `LonghouseAPI.data()`, whose built-in 401→/api/auth/refresh→retry
-    /// rotates and persists the session cookie as a side effect; the restarted
-    /// stream then reads the fresh cookie from `SharedAuthStore`. We attempt
-    /// this at most once per stream session to avoid a refresh→401 loop.
+    /// The SSE stream got a 401 and stopped its own retry loop. The token is
+    /// gone: drop the dead stream and sign out. No retry.
     private func handleStreamUnauthorized(sessionId: String, appState: AppState) async {
-        // This runs inside the stream's own consuming task. If the scene
-        // paused (pauseRealtime cancels that task) bail out — Task.isCancelled
-        // is the precise signal that we must not resurrect the stream.
         guard activeSessionId == sessionId, !Task.isCancelled else { return }
-        // Second 401 with no successful connect in between: don't refresh-loop.
-        // The actor has already stopped its retry loop, so drop our handles to
-        // the now-dead stream; a later foreground start() will reattach since
-        // it gates on streamTask == nil.
-        guard !streamAuthRefreshAttempted else {
-            let deadStream = stream
-            streamTask = nil
-            stream = nil
-            await deadStream?.stop()
-            return
-        }
-        streamAuthRefreshAttempted = true
-        guard let api = apiFactory(appState.serverURL) else { return }
-        // Best-effort: success refreshes cookies; failure leaves content intact
-        // and surfaces via refreshErrorMessage on the next reconcile.
-        try? await refreshTail(api: api, sessionId: sessionId, allowFailure: true)
-        // Re-check after the await: the scene may have paused mid-refresh.
-        guard activeSessionId == sessionId, !Task.isCancelled else { return }
-        startStream(sessionId: sessionId, appState: appState)
+        let deadStream = stream
+        streamTask = nil
+        stream = nil
+        await deadStream?.stop()
+        appState.handleExpiredSession()
     }
 
     private func pollTick(sessionId: String, appState: AppState) async {

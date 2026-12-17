@@ -29,7 +29,8 @@ pub const RETIRED_AT_TRAP_INDEXES: &[&str] = &[
     "ix_render_objects_retired_at",
 ];
 
-pub const RETIRED_RUNNER_TABLES: &[&str] = &[
+pub const RETIRED_TABLES: &[&str] = &[
+    "refresh_sessions",
     "runner_health_incidents",
     "runner_jobs",
     "runner_enroll_tokens",
@@ -104,18 +105,14 @@ pub const SCHEMA_TABLES: &[TableSpec] = &[
 )",
     },
     TableSpec {
-        name: "refresh_sessions",
-        create_sql: r"CREATE TABLE refresh_sessions (
-	id INTEGER NOT NULL,
+        name: "auth_sessions",
+        create_sql: r"CREATE TABLE auth_sessions (
+	id VARCHAR(36) NOT NULL,
+	owner_id INTEGER NOT NULL,
 	token_hash VARCHAR(64) NOT NULL,
-	user_id INTEGER NOT NULL,
-	family_id VARCHAR(36) NOT NULL,
-	parent_id INTEGER,
+	kind VARCHAR(16) NOT NULL,
 	created_at DATETIME NOT NULL,
-	absolute_expires_at DATETIME NOT NULL,
-	idle_expires_at DATETIME NOT NULL,
-	used_at DATETIME,
-	revoked_at DATETIME,
+	last_used_at DATETIME NOT NULL,
 	PRIMARY KEY (id)
 )",
     },
@@ -1255,24 +1252,14 @@ pub const SCHEMA_INDEXES: &[IndexSpec] = &[
         create_sql: r"CREATE INDEX ix_users_provider_user_id ON users (provider_user_id)",
     },
     IndexSpec {
-        table: "refresh_sessions",
-        name: "ix_refresh_sessions_family_id",
-        create_sql: r"CREATE INDEX ix_refresh_sessions_family_id ON refresh_sessions (family_id)",
+        table: "auth_sessions",
+        name: "ix_auth_sessions_token_hash",
+        create_sql: r"CREATE UNIQUE INDEX ix_auth_sessions_token_hash ON auth_sessions (token_hash)",
     },
     IndexSpec {
-        table: "refresh_sessions",
-        name: "ix_refresh_sessions_parent_id",
-        create_sql: r"CREATE INDEX ix_refresh_sessions_parent_id ON refresh_sessions (parent_id)",
-    },
-    IndexSpec {
-        table: "refresh_sessions",
-        name: "ix_refresh_sessions_token_hash",
-        create_sql: r"CREATE UNIQUE INDEX ix_refresh_sessions_token_hash ON refresh_sessions (token_hash)",
-    },
-    IndexSpec {
-        table: "refresh_sessions",
-        name: "ix_refresh_sessions_user_id",
-        create_sql: r"CREATE INDEX ix_refresh_sessions_user_id ON refresh_sessions (user_id)",
+        table: "auth_sessions",
+        name: "ix_auth_sessions_owner_id",
+        create_sql: r"CREATE INDEX ix_auth_sessions_owner_id ON auth_sessions (owner_id)",
     },
     IndexSpec {
         table: "device_tokens",
@@ -2756,7 +2743,7 @@ pub fn initialize_catalog_schema_on_conn(
         mirror_user_hides_from_catalog(conn)?;
         create_missing_declared_indexes(conn)?;
         drop_retired_at_trap_indexes(conn)?;
-        drop_retired_runner_tables(conn)?;
+        drop_retired_tables(conn)?;
         drop_retired_fact_reducer_tables(conn)?;
 
         if !has_meta_table && live_tables.contains("catalog_meta") {
@@ -3454,9 +3441,9 @@ fn drop_retired_at_trap_indexes(conn: &Connection) -> Result<(), StoreError> {
     })
 }
 
-fn drop_retired_runner_tables(conn: &Connection) -> Result<(), StoreError> {
+fn drop_retired_tables(conn: &Connection) -> Result<(), StoreError> {
     let existing = list_user_tables(conn)?;
-    let to_drop: Vec<&str> = RETIRED_RUNNER_TABLES
+    let to_drop: Vec<&str> = RETIRED_TABLES
         .iter()
         .copied()
         .filter(|name| existing.contains(*name))

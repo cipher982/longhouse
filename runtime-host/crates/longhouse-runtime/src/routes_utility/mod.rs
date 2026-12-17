@@ -257,10 +257,10 @@ pub(super) fn require_single_tenant_cfg(cfg: &UtilityConfig) -> Result<(), Respo
 
 pub(super) async fn require_admin_caller(
     headers: &HeaderMap,
-    peer: Option<SocketAddr>,
+    _peer: Option<SocketAddr>,
     state: &AppState,
 ) -> Result<AuthenticatedCaller, Response> {
-    let caller = authenticate_user(headers, peer, state, true).await?;
+    let caller = authenticate_user(headers, state).await?;
     refuse_device_credential(&caller, "use admin endpoints")?;
     let role = caller
         .user
@@ -289,7 +289,7 @@ pub(super) fn require_canary_token(headers: &HeaderMap, cfg: &UtilityConfig) -> 
     Ok(())
 }
 
-pub(super) fn require_internal_token(headers: &HeaderMap, state: &AppState) -> Result<(), Response> {
+pub(crate) fn require_internal_token(headers: &HeaderMap, state: &AppState) -> Result<(), Response> {
     let presented = headers
         .get("x-internal-token")
         .and_then(|v| v.to_str().ok());

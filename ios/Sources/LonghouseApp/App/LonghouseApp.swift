@@ -148,17 +148,6 @@ private struct UITestAppearanceOverrideModifier: ViewModifier {
 
 @MainActor
 final class AppState: ObservableObject {
-    private struct LocalCredentialSnapshot: Sendable {
-        let hasRefreshCookie: Bool
-        let hasSessionCookie: Bool
-        let hasRuntimeToken: Bool
-        let hasNativeRefreshToken: Bool
-
-        var hasCandidate: Bool {
-            hasRuntimeToken || hasNativeRefreshToken || hasSessionCookie || hasRefreshCookie
-        }
-    }
-
     private let logger = Logger(subsystem: "ai.longhouse.ios", category: "Startup")
 
     @Published var serverURL: String
@@ -168,7 +157,7 @@ final class AppState: ObservableObject {
     @Published var authError: String?
     @Published var hostedAuthAttemptURL: String?
     private var apnsSyncInFlightSignature: String?
-    private var runtimeTokenRefreshTask: Task<Void, Never>?
+    private var signedOutObserver: NSObjectProtocol?
 
     init() {
         // App-group defaults are the fast launch source. Keychain reads can
@@ -184,6 +173,18 @@ final class AppState: ObservableObject {
         self.hasLocalSessionCandidate = hasCandidate
         self.isAuthenticated = false
         self.isValidating = hasCandidate
+        signedOutObserver = NotificationCenter.default.addObserver(
+            forName: LonghouseAPI.signedOutNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            // An API call got a 401 and already cleared the token for that host.
+            let host = note.object as? String
+            MainActor.assumeIsolated {
+                guard let self, host == self.serverURL else { return }
+                self.handleExpiredSession()
+            }
+        }
         logger.info("local session candidate loaded has_server=\((!trimmedServerURL.isEmpty), privacy: .public) candidate=\(hasCandidate, privacy: .public)")
     }
 
@@ -192,7 +193,7 @@ final class AppState: ObservableObject {
     }
 
     /// Headless sign-in for the simulator lane: a Debug launch can carry the
-    /// server URL and a runtime token in its environment, so an agent gets an
+    /// server URL and a session token in its environment, so an agent gets an
     /// authenticated app without tapping through sign-in. The credential is
     /// stored exactly where the hosted sign-in stores it; `restoreSession`
     /// then treats it like any other locally trusted token.
@@ -219,20 +220,10 @@ final class AppState: ObservableObject {
         // A relaunch repeats the same headless credentials. Keep the
         // generation stable so durable pending inputs can reconcile after
         // process death; rotate it only when the credential actually changes.
-        let previousRuntimeToken = SharedAuthStore.runtimeToken(for: url)
-        let previousNativeRefreshToken = SharedAuthStore.nativeRefreshToken(for: url)
-        if previousRuntimeToken != token || previousNativeRefreshToken != token {
+        if SharedAuthStore.sessionToken(for: url) != token {
             SharedAuthStore.advanceAuthGeneration(for: url)
         }
-        SharedAuthStore.clearManagedCookies(for: url)
-        SharedAuthStore.removeSharedCookieStorage(for: url)
-        SharedAuthStore.saveRuntimeToken(token, for: url)
-        // restoreSession accepts a runtime token only as half of a complete
-        // credential pair, so a launch seeded with the token alone resolved to
-        // unauthenticated and rendered nothing. The harness seeds this pair
-        // against a scratch runtime that accepts the token by itself, and no
-        // refresh is scheduled because no expiry is stored.
-        SharedAuthStore.saveNativeRefreshToken(token, for: url)
+        SharedAuthStore.saveSessionToken(token, for: url)
         logger.info("headless credentials adopted server=\(url, privacy: .public)")
         #endif
     }
@@ -256,55 +247,21 @@ final class AppState: ObservableObject {
             return
         }
 
-        await retryPendingNativeRevocation(for: trimmedServerURL)
-        guard serverURL == capturedServerURL,
-              SharedAuthStore.isAuthGenerationCurrent(expectedGeneration, for: capturedServerURL) else {
-            return
-        }
         // Security.framework calls are synchronous and occasionally take
-        // several seconds on a freshly-unlocked physical device. Load all
-        // credential state off the main actor so the cached timeline remains
-        // scrollable while authentication restores.
-        let credentialLoadStartedAt = Date()
-        let credentials = await Self.loadCredentialSnapshot(serverURL: trimmedServerURL)
+        // several seconds on a freshly-unlocked physical device. Read the
+        // token off the main actor so the cached timeline stays scrollable.
+        let token = await Task.detached(priority: .userInitiated) {
+            SharedAuthStore.sessionToken(for: trimmedServerURL)
+        }.value
         guard serverURL == capturedServerURL,
               SharedAuthStore.isAuthGenerationCurrent(expectedGeneration, for: capturedServerURL) else {
             return
         }
-        logger.info("auth credentials loaded elapsed_ms=\(Int(Date().timeIntervalSince(credentialLoadStartedAt) * 1000), privacy: .public) runtime_token=\(credentials.hasRuntimeToken, privacy: .public) session_cookie=\(credentials.hasSessionCookie, privacy: .public)")
-        let hasRefresh = credentials.hasRefreshCookie
-        let hasSession = credentials.hasSessionCookie
-        let hasRuntimeToken = credentials.hasRuntimeToken
-        let hasNativeRefreshToken = credentials.hasNativeRefreshToken
-        hasLocalSessionCandidate = credentials.hasCandidate
+        hasLocalSessionCandidate = token != nil
 
         let result: SessionRestoreResult
-        if hasSession || (hasRuntimeToken && hasNativeRefreshToken) {
-            // The cached timeline is already useful and every real API request
-            // handles 401 + token/cookie refresh. A separate cold-start verify
-            // duplicated the first network round trip and, on physical devices,
-            // could spend 5-8 seconds bringing up CFNetwork before the app felt
-            // interactive. Trust only a complete hosted credential pair.
-            result = .authenticated
-            logger.info("auth restore accepted local credential network_verify=false")
-        } else if hasNativeRefreshToken {
-            switch await refreshHostedSessionProactively(
-                host: capturedServerURL,
-                expectedGeneration: expectedGeneration,
-                requireExistingRuntimeToken: false
-            ) {
-            case .refreshed:
-                result = .authenticated
-            case .rejected:
-                result = .unauthenticated
-            case .deferred:
-                result = .indeterminate
-            }
-        } else if hasRefresh {
-            result = await refreshBrowserSession(
-                serverURL: capturedServerURL,
-                expectedGeneration: expectedGeneration
-            )
+        if let token {
+            result = await checkSessionStatus(serverURL: capturedServerURL, token: token)
         } else {
             result = .unauthenticated
         }
@@ -318,57 +275,49 @@ final class AppState: ObservableObject {
             isAuthenticated = true
             hasLocalSessionCandidate = true
             authError = nil
-            if hasRuntimeToken && hasNativeRefreshToken {
-                scheduleRuntimeTokenRefresh()
-            }
             Task { [weak self] in
                 await self?.syncStoredAPNSTokenIfPossible()
             }
         case .indeterminate:
-            isAuthenticated = hasRuntimeToken || hasNativeRefreshToken || hasSession || hasRefresh
-            hasLocalSessionCandidate = hasRuntimeToken || hasNativeRefreshToken || hasSession || hasRefresh
+            // Offline or the server is down: the token may still be good, so
+            // keep it and the cached shell. Never sign out on this.
+            isAuthenticated = token != nil
         case .unauthenticated:
-            await clearLocalSession(preservePendingNativeRevocation: true)
+            await clearLocalSession()
         }
         isValidating = false
         WidgetCenter.shared.reloadAllTimelines()
         logger.info("restore session finished result=\(String(describing: result), privacy: .public) authenticated=\(self.isAuthenticated, privacy: .public) elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public)")
     }
 
-    func finishLoginFromSharedCookies() async -> Bool {
+    /// Stores a freshly minted session token and enters the app. Hosted
+    /// handoff and self-host password sign-in both end here.
+    func finishSignIn(token: String, expectedGeneration: String? = nil) async -> Bool {
         let capturedServerURL = serverURL
-        let generation = SharedAuthStore.authGeneration(for: capturedServerURL)
-        SharedAuthStore.saveServerURL(capturedServerURL)
-        if capturedServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            authError = "Set your Longhouse server first"
+        let generation = expectedGeneration ?? SharedAuthStore.authGeneration(for: capturedServerURL)
+        guard URL(string: capturedServerURL) != nil else {
+            authError = "Invalid server URL"
+            return false
+        }
+        guard serverURL == capturedServerURL,
+              SharedAuthStore.isAuthGenerationCurrent(generation, for: capturedServerURL) else {
+            return false
+        }
+        guard SharedAuthStore.saveSessionToken(token, for: capturedServerURL, expectedGeneration: generation) else {
+            authError = "Signed in, but failed to store the session"
             isAuthenticated = false
             hasLocalSessionCandidate = false
             isValidating = false
             return false
         }
-
-        await Task.detached(priority: .userInitiated) {
-            SharedAuthStore.captureCookiesFromSharedStorage(for: capturedServerURL)
-        }.value
-        guard serverURL == capturedServerURL,
-              SharedAuthStore.isAuthGenerationCurrent(generation, for: capturedServerURL) else {
-            return false
-        }
-        let isSignedIn = SharedAuthStore.hasManagedCookies(for: capturedServerURL)
-
-        if isSignedIn {
-            authError = nil
-            await syncStoredAPNSTokenIfPossible()
-        } else {
-            KeychainHelper.deleteAuthToken()
-            authError = "Signed in, but failed to restore the session"
-        }
-
-        isAuthenticated = isSignedIn
-        hasLocalSessionCandidate = isSignedIn
+        SharedAuthStore.saveServerURL(capturedServerURL)
+        authError = nil
+        isAuthenticated = true
+        hasLocalSessionCandidate = true
         isValidating = false
+        await syncStoredAPNSTokenIfPossible()
         WidgetCenter.shared.reloadAllTimelines()
-        return isSignedIn
+        return true
     }
 
     func prepareServerForHostedLogin(_ url: String) async {
@@ -386,20 +335,14 @@ final class AppState: ObservableObject {
         isAuthenticated = false
         hasLocalSessionCandidate = false
         authError = nil
-        runtimeTokenRefreshTask?.cancel()
-        runtimeTokenRefreshTask = nil
 
         if previousURL != trimmed, !previousURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            SharedAuthStore.clearManagedCookies(for: previousURL)
-            SharedAuthStore.removeSharedCookieStorage(for: previousURL)
             TimelineCacheStore.clear(serverURL: previousURL)
             TranscriptSnapshotStore.shared.clear(serverURL: previousURL)
             PushNotificationStore.clearAPNSDeviceSyncState()
-            SharedAuthStore.clearRuntimeToken(for: previousURL)
-            SharedAuthStore.clearNativeRefreshToken(for: previousURL)
+            SharedAuthStore.clearSessionToken(for: previousURL)
             KeychainHelper.deleteAuthToken()
         }
-        SharedAuthStore.primeSharedCookieStorage(for: trimmed)
     }
 
     func exchangeHostedHandoffCode(
@@ -452,28 +395,12 @@ final class AppState: ObservableObject {
                 return false
             }
             guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let runtimeToken = (json["runtime_token"] as? String)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines),
-                  !runtimeToken.isEmpty,
-                  let expiresIn = json["expires_in"] as? Int,
-                  expiresIn > 0,
-                  let refreshToken = (json["refresh_token"] as? String)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines),
-                  !refreshToken.isEmpty,
-                  let refreshExpiry = json["refresh_token_expires_at"] as? String,
-                  let refreshExpiresAt = LonghouseAPI.parseServerDate(refreshExpiry),
-                  refreshExpiresAt > Date() else {
-                authError = "Hosted sign-in returned incomplete session credentials"
+                  let token = json["token"] as? String,
+                  !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                authError = "Hosted sign-in returned no session token"
                 return false
             }
-            let expiresAt = Date().addingTimeInterval(TimeInterval(expiresIn))
-            return await finishHostedRuntimeToken(
-                runtimeToken,
-                expiresAt: expiresAt,
-                refreshToken: refreshToken,
-                refreshExpiresAt: refreshExpiresAt,
-                expectedGeneration: generation
-            )
+            return await finishSignIn(token: token, expectedGeneration: generation)
         } catch {
             guard serverURL == capturedServerURL,
                   SharedAuthStore.isAuthGenerationCurrent(generation, for: capturedServerURL) else {
@@ -482,72 +409,6 @@ final class AppState: ObservableObject {
             authError = "Network error: \(error.localizedDescription)"
             return false
         }
-    }
-
-    func finishHostedRuntimeToken(
-        _ runtimeToken: String,
-        expiresAt: Date? = nil,
-        refreshToken: String,
-        refreshExpiresAt: Date? = nil,
-        expectedGeneration: String? = nil
-    ) async -> Bool {
-        let capturedServerURL = serverURL
-        let generation = expectedGeneration ?? SharedAuthStore.authGeneration(for: capturedServerURL)
-        let token = runtimeToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        let refresh = refreshToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !token.isEmpty, !refresh.isEmpty else {
-            authError = "Hosted sign-in returned incomplete session credentials"
-            return false
-        }
-        guard URL(string: capturedServerURL) != nil else {
-            authError = "Invalid server URL"
-            return false
-        }
-        guard serverURL == capturedServerURL,
-              SharedAuthStore.isAuthGenerationCurrent(generation, for: capturedServerURL) else {
-            return false
-        }
-
-        SharedAuthStore.clearManagedCookies(for: capturedServerURL)
-        SharedAuthStore.removeSharedCookieStorage(for: capturedServerURL)
-        guard SharedAuthStore.saveHostedTokens(
-            runtimeToken: token,
-            runtimeExpiresAt: expiresAt,
-            refreshToken: refresh,
-            refreshExpiresAt: refreshExpiresAt,
-            for: capturedServerURL,
-            expectedGeneration: generation
-        ) else {
-            return false
-        }
-
-        let result = await verifyBrowserSession(serverURL: capturedServerURL)
-        guard serverURL == capturedServerURL,
-              SharedAuthStore.isAuthGenerationCurrent(generation, for: capturedServerURL) else {
-            return false
-        }
-        guard result == .authenticated else {
-            if result == .unauthenticated {
-                SharedAuthStore.clearRuntimeToken(for: capturedServerURL)
-                SharedAuthStore.clearNativeRefreshToken(for: capturedServerURL)
-            }
-            authError = result == .indeterminate
-                ? "Hosted sign-in could not be verified. Try again when the instance is available."
-                : "Hosted sign-in failed"
-            isAuthenticated = false
-            hasLocalSessionCandidate = result == .indeterminate
-            isValidating = false
-            return false
-        }
-
-        authError = nil
-        isAuthenticated = true
-        hasLocalSessionCandidate = true
-        isValidating = false
-        scheduleRuntimeTokenRefresh()
-        await syncStoredAPNSTokenIfPossible()
-        WidgetCenter.shared.reloadAllTimelines()
-        return true
     }
 
     func clearAuthError() {
@@ -571,14 +432,9 @@ final class AppState: ObservableObject {
         isValidating = false
         authError = nil
         hostedAuthAttemptURL = nil
-        runtimeTokenRefreshTask?.cancel()
-        runtimeTokenRefreshTask = nil
 
         if !previousURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            SharedAuthStore.clearManagedCookies(for: previousURL)
-            SharedAuthStore.removeSharedCookieStorage(for: previousURL)
-            SharedAuthStore.clearRuntimeToken(for: previousURL)
-            SharedAuthStore.clearNativeRefreshToken(for: previousURL)
+            SharedAuthStore.clearSessionToken(for: previousURL)
         }
 
         KeychainHelper.deleteAuthToken()
@@ -616,24 +472,15 @@ final class AppState: ObservableObject {
         isAuthenticated = false
         hasLocalSessionCandidate = false
         authError = nil
-        // Cancel any in-flight proactive refresh for the previous server before
-        // switching — its post-await guard checks serverURL equality, but
-        // cancelling avoids a wasted network call and a stale reschedule.
-        runtimeTokenRefreshTask?.cancel()
-        runtimeTokenRefreshTask = nil
 
         Task {
             if previousURL != trimmed {
-                SharedAuthStore.clearManagedCookies(for: previousURL)
-                SharedAuthStore.removeSharedCookieStorage(for: previousURL)
                 TimelineCacheStore.clear(serverURL: previousURL)
                 TranscriptSnapshotStore.shared.clear(serverURL: previousURL)
                 PushNotificationStore.clearAPNSDeviceSyncState()
-                SharedAuthStore.clearRuntimeToken(for: previousURL)
-                SharedAuthStore.clearNativeRefreshToken(for: previousURL)
+                SharedAuthStore.clearSessionToken(for: previousURL)
                 KeychainHelper.deleteAuthToken()
             }
-            SharedAuthStore.primeSharedCookieStorage(for: trimmed)
             await restoreSession()
         }
     }
@@ -705,321 +552,61 @@ final class AppState: ObservableObject {
         case indeterminate
     }
 
-    private enum RuntimeTokenRefreshResult: Equatable {
-        case refreshed
-        case rejected
-        case deferred
-    }
-
-    private func refreshBrowserSession(
-        serverURL: String,
-        expectedGeneration: String
-    ) async -> SessionRestoreResult {
-        let startedAt = Date()
-        guard let url = URL(string: "\(serverURL)/api/auth/refresh") else {
+    /// Asks the server whether the stored token is still signed in. Only a
+    /// definite answer signs out: `authenticated:false` or a 401. A network
+    /// error or a 5xx leaves the token alone.
+    private func checkSessionStatus(serverURL: String, token: String) async -> SessionRestoreResult {
+        guard let url = URL(string: "\(serverURL)/api/auth/status") else {
             return .unauthenticated
         }
-
         var request = URLRequest(url: url)
-        request.httpMethod = "POST"
         request.timeoutInterval = 8
-
+        request.httpShouldHandleCookies = false
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         do {
-            guard let statusCode = try await Self.performAuthRequest(request) else {
-                logger.info("auth refresh finished result=indeterminate elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public)")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let statusCode = (response as? HTTPURLResponse)?.statusCode else {
                 return .indeterminate
             }
-            guard self.serverURL == serverURL,
-                  SharedAuthStore.isAuthGenerationCurrent(expectedGeneration, for: serverURL) else {
+            if statusCode == 401 { return .unauthenticated }
+            guard statusCode == 200,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let authenticated = json["authenticated"] as? Bool else {
                 return .indeterminate
             }
-
-            if statusCode == 200 {
-                await Task.detached(priority: .userInitiated) {
-                    SharedAuthStore.captureCookiesFromSharedStorage(for: serverURL)
-                }.value
-                logger.info("auth refresh finished result=authenticated status=200 elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public)")
-                return .authenticated
-            }
-            logger.info("auth refresh finished result=\(statusCode == 401 ? "unauthenticated" : "indeterminate", privacy: .public) status=\(statusCode, privacy: .public) elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public)")
-            return statusCode == 401 ? .unauthenticated : .indeterminate
+            return authenticated ? .authenticated : .unauthenticated
         } catch {
-            logger.info("auth refresh finished result=indeterminate transport_error=true elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public)")
+            logger.info("auth status check unreachable error=\(error.localizedDescription, privacy: .public)")
             return .indeterminate
         }
     }
 
-    private func verifyBrowserSession(serverURL: String) async -> SessionRestoreResult {
-        let startedAt = Date()
-        guard let url = URL(string: "\(serverURL)/api/auth/verify") else {
-            return .unauthenticated
-        }
-
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 5
-        let authorizationHeader = await Task.detached(priority: .userInitiated) {
-            SharedAuthStore.authorizationHeader(for: serverURL)
-        }.value
-        if let authorizationHeader {
-            request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
-        }
-
-        do {
-            guard let statusCode = try await Self.performAuthRequest(request) else {
-                logger.info("auth verify finished result=indeterminate elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public)")
-                return .indeterminate
-            }
-
-            if statusCode == 204 {
-                logger.info("auth verify finished result=authenticated status=204 elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public)")
-                return .authenticated
-            }
-            logger.info("auth verify finished result=\(statusCode == 401 ? "unauthenticated" : "indeterminate", privacy: .public) status=\(statusCode, privacy: .public) elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public)")
-            return statusCode == 401 ? .unauthenticated : .indeterminate
-        } catch {
-            logger.info("auth verify finished result=indeterminate transport_error=true elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public)")
-            return .indeterminate
-        }
-    }
-
-    private nonisolated static func performAuthRequest(_ request: URLRequest) async throws -> Int? {
-        let (_, response) = try await URLSession.shared.data(for: request)
-        return (response as? HTTPURLResponse)?.statusCode
-    }
-
-    private nonisolated static func loadCredentialSnapshot(serverURL: String) async -> LocalCredentialSnapshot {
-        await Task.detached(priority: .userInitiated) {
-            let cookies = SharedAuthStore.managedCookies(for: serverURL)
-            let runtimeToken = SharedAuthStore.runtimeToken(for: serverURL)
-            let nativeRefreshToken = SharedAuthStore.nativeRefreshToken(for: serverURL)
-            for cookie in cookies {
-                HTTPCookieStorage.shared.setCookie(cookie)
-            }
-            return LocalCredentialSnapshot(
-                hasRefreshCookie: cookies.contains {
-                    $0.name == SharedAuthStore.activeRefreshCookieName(for: serverURL)
-                },
-                hasSessionCookie: cookies.contains {
-                    $0.name == SharedAuthStore.activeSessionCookieName(for: serverURL)
-                },
-                hasRuntimeToken: runtimeToken != nil,
-                hasNativeRefreshToken: nativeRefreshToken != nil
-            )
-        }.value
-    }
-
-    /// Schedule a proactive hosted-session refresh ~60s before the stored
-    /// access-token expiry. If expiry is unavailable, the authenticated API
-    /// path still refreshes after a 401.
-    private func scheduleRuntimeTokenRefresh() {
-        runtimeTokenRefreshTask?.cancel()
-        guard let expiresAt = SharedAuthStore.runtimeTokenExpiresAt(for: serverURL) else {
-            return
-        }
-        let leadTime: TimeInterval = 60
-        let delay = max(expiresAt.timeIntervalSinceNow - leadTime, 5)
-        runtimeTokenRefreshTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            // Don't refresh after signout — the guard prevents resurrecting a
-            // cleared session if the task fired before cancellation landed.
-            // restoreSession calls refreshHostedSessionProactively directly
-            // and does not go through this task path.
-            guard self?.isAuthenticated == true else { return }
-            // A request may already have refreshed (pre-flight or after a
-            // 401); then follow the new expiry instead of refreshing again.
-            // Scheduled against an expired token at launch, this fired 5 s
-            // after the request path had refreshed.
-            if let self,
-               let current = SharedAuthStore.runtimeTokenExpiresAt(for: self.serverURL),
-               current.timeIntervalSinceNow > leadTime {
-                self.scheduleRuntimeTokenRefresh()
-                return
-            }
-            _ = await self?.refreshHostedSessionProactively()
-        }
-    }
-    private func refreshHostedSessionProactively(
-        host: String? = nil,
-        expectedGeneration: String? = nil,
-        requireExistingRuntimeToken: Bool = true
-    ) async -> RuntimeTokenRefreshResult {
-        let startedAt = Date()
-        // Snapshot the server URL and generation: signout/server-switch may
-        // land during the await and must fence the response.
-        let capturedServerURL = host ?? serverURL
-        let generation = expectedGeneration ?? SharedAuthStore.authGeneration(for: capturedServerURL)
-        guard serverURL == capturedServerURL,
-              SharedAuthStore.isAuthGenerationCurrent(generation, for: capturedServerURL),
-              let api = LonghouseAPI(host: capturedServerURL) else {
-            return .deferred
-        }
-        do {
-            try await api.refreshHostedSession()
-            guard serverURL == capturedServerURL,
-                  SharedAuthStore.isAuthGenerationCurrent(generation, for: capturedServerURL) else {
-                return .deferred
-            }
-            guard !requireExistingRuntimeToken || SharedAuthStore.hasRuntimeToken(for: capturedServerURL) else {
-                return .deferred
-            }
-            scheduleRuntimeTokenRefresh()
-            logger.info("hosted session refresh finished result=refreshed elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public)")
-            return .refreshed
-        } catch LonghouseAPIError.notAuthenticated {
-            // ``LonghouseAPI`` fences and clears a definitive 401/403. Do
-            // not let an older refresh response restore the app shell after
-            // that invalidation, but also do not overwrite a newly-established
-            // session that won the race.
-            if serverURL == capturedServerURL,
-               !SharedAuthStore.hasRuntimeToken(for: capturedServerURL),
-               !SharedAuthStore.hasNativeRefreshToken(for: capturedServerURL) {
-                isAuthenticated = false
-                hasLocalSessionCandidate = false
-                isValidating = false
-            }
-            logger.info("hosted session refresh finished result=rejected elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public)")
-            return .rejected
-        } catch {
-            // Leave the existing pair in place; a network/deploy blip should
-            // not erase a usable cached shell.
-            logger.error("proactive hosted session refresh failed error=\(error.localizedDescription, privacy: .public)")
-            logger.info("hosted session refresh finished result=deferred elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public)")
-            return .deferred
-        }
-    }
-
-    private func retryPendingNativeRevocation(for serverURL: String) async {
-        guard let url = URL(string: "\(serverURL)/api/auth/revoke-native-session") else {
-            return
-        }
-        for token in SharedAuthStore.pendingNativeRevocationTokens(for: serverURL) {
-            var request = URLRequest(url: url)
-            request.httpMethod = "POST"
-            request.timeoutInterval = 5
-            request.addValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try? JSONSerialization.data(withJSONObject: ["refresh_token": token])
-            do {
-                let (_, response) = try await URLSession.shared.data(for: request)
-                guard let httpResponse = response as? HTTPURLResponse else {
-                    return
-                }
-                if httpResponse.statusCode == 409 {
-                    // The CP has definitively rejected this family member
-                    // rather than reporting an outage. It cannot authorize a
-                    // different family, so discard only this obligation and
-                    // continue draining independent pending logouts.
-                    SharedAuthStore.clearPendingNativeRevocationToken(token, for: serverURL)
-                    continue
-                }
-                guard (200..<300).contains(httpResponse.statusCode) else {
-                    return
-                }
-                // A newer logout may have added another family while this
-                // request was in flight. Remove only the family just proved
-                // revoked.
-                guard SharedAuthStore.pendingNativeRevocationTokens(for: serverURL).contains(token) else {
-                    continue
-                }
-                SharedAuthStore.clearPendingNativeRevocationToken(token, for: serverURL)
-                if SharedAuthStore.nativeRefreshToken(for: serverURL) == token {
-                    SharedAuthStore.clearNativeRefreshToken(for: serverURL)
-                }
-            } catch {
-                logger.warning("pending native revocation retry deferred error=\(error.localizedDescription, privacy: .public)")
-                return
-            }
-        }
-    }
-
+    /// Best-effort server logout. The local token is cleared first and
+    /// regardless of what the server says.
     private func signOutLocallyAndRemotely() async {
         let capturedServerURL = serverURL
-        let nativeRefreshToken = SharedAuthStore.nativeRefreshToken(for: capturedServerURL)
         let authorizationHeader = SharedAuthStore.authorizationHeader(for: capturedServerURL)
-        let cookieHeader = SharedAuthStore.cookieHeader(for: capturedServerURL)
-        // Fence this generation and clear active credentials before any network
-        // await. A new sign-in on the same server must not be erased by this
-        // logout's late response.
-        await clearLocalSession(
-            clearNativeRefreshToken: false,
-            preservePendingNativeRevocation: true
-        )
-
-        var nativeRevocationConfirmed = nativeRefreshToken == nil
-        if let nativeRefreshToken,
-           let url = URL(string: "\(capturedServerURL)/api/auth/revoke-native-session") {
-            var request = URLRequest(url: url)
-            request.httpMethod = "POST"
-            request.timeoutInterval = 5
-            request.addValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try? JSONSerialization.data(withJSONObject: ["refresh_token": nativeRefreshToken])
-            do {
-                let (_, response) = try await URLSession.shared.data(for: request)
-                nativeRevocationConfirmed = (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
-            } catch {
-                logger.error("native signout revocation failed error=\(error.localizedDescription, privacy: .public)")
-            }
-        }
-
-        var browserLogoutConfirmed = authorizationHeader == nil && cookieHeader == nil
-        if !browserLogoutConfirmed,
-           let url = URL(string: "\(capturedServerURL)/api/auth/logout") {
+        await clearLocalSession()
+        if let authorizationHeader, let url = URL(string: "\(capturedServerURL)/api/auth/logout") {
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
             request.timeoutInterval = 5
             request.httpShouldHandleCookies = false
-            if let authorizationHeader {
-                request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
-            }
-            if let cookieHeader {
-                request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
-            }
+            request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
             do {
-                let (_, response) = try await URLSession.shared.data(for: request)
-                let statusCode = (response as? HTTPURLResponse)?.statusCode
-                // 401 means the browser session is already absent; it is an
-                // idempotent logout result, unlike a network/5xx failure.
-                browserLogoutConfirmed = statusCode == 401 || (statusCode.map { (200..<300).contains($0) } ?? false)
+                _ = try await URLSession.shared.data(for: request)
             } catch {
-                logger.error("browser signout failed error=\(error.localizedDescription, privacy: .public)")
+                logger.error("signout request failed error=\(error.localizedDescription, privacy: .public)")
             }
         }
-        nativeRevocationConfirmed = nativeRevocationConfirmed && browserLogoutConfirmed
-
-        if let nativeRefreshToken, nativeRevocationConfirmed {
-            SharedAuthStore.clearPendingNativeRevocationToken(nativeRefreshToken, for: capturedServerURL)
-        }
-        guard serverURL == capturedServerURL else {
-            return
-        }
-        authError = nativeRevocationConfirmed
-            ? nil
-            : "Sign-out could not be confirmed. Try again when the account service is available."
         isValidating = false
         WidgetCenter.shared.reloadAllTimelines()
     }
 
-    private func clearLocalSession(
-        clearNativeRefreshToken: Bool = true,
-        preservePendingNativeRevocation: Bool = false
-    ) async {
+    private func clearLocalSession() async {
         let capturedServerURL = serverURL
-        let retainedRefreshToken = SharedAuthStore.nativeRefreshToken(for: capturedServerURL)
-        let pendingRefreshToken = SharedAuthStore.pendingNativeRevocationToken(for: capturedServerURL)
         SharedAuthStore.advanceAuthGeneration(for: capturedServerURL)
-        runtimeTokenRefreshTask?.cancel()
-        runtimeTokenRefreshTask = nil
-        SharedAuthStore.clearManagedCookies(for: capturedServerURL)
-        SharedAuthStore.removeSharedCookieStorage(for: capturedServerURL)
-        SharedAuthStore.clearRuntimeToken(for: capturedServerURL)
-        // Never retain a failed-revocation token in the active credential slot.
-        // It is retry-only state and is deliberately unreadable by restore.
-        SharedAuthStore.clearNativeRefreshToken(for: capturedServerURL)
-        if clearNativeRefreshToken && !preservePendingNativeRevocation {
-            SharedAuthStore.clearPendingNativeRevocationToken(for: capturedServerURL)
-        } else if let token = retainedRefreshToken ?? pendingRefreshToken {
-            SharedAuthStore.savePendingNativeRevocationToken(token, for: capturedServerURL)
-        }
+        SharedAuthStore.clearSessionToken(for: capturedServerURL)
         WidgetSessionSnapshotStore.clear()
         WidgetCenter.shared.reloadAllTimelines()
         TimelineCacheStore.clear(serverURL: capturedServerURL)

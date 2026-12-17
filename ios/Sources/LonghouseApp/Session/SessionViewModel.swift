@@ -171,7 +171,6 @@ final class SessionViewModel: ObservableObject {
 
     /// Guards against an auth-refresh→reconnect→401 loop: we attempt at most
     /// one refresh per stream session, reset once a connection succeeds.
-    var streamAuthRefreshAttempted = false
     var hasRealtimeStreamTaskForTesting: Bool { streamTask != nil }
     /// True while a durable tail refresh is in flight. The realtime wake loop
     /// reads this as "a refresh is still running" and re-arms on it, so a
@@ -437,7 +436,6 @@ final class SessionViewModel: ObservableObject {
             lastPubsubSeq = nil
             lastWorkspaceRevisionFingerprint = nil
             streamEpoch = nil
-            streamAuthRefreshAttempted = false
             realtimeWakeSnapshotEventId = nil
             realtimeWakeNeedsFollowUp = false
             tailObservedEventId = nil

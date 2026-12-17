@@ -4,14 +4,13 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{Extensions, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::http_util::peer_from_extensions;
 use crate::routes_auth::authenticate_user;
 use crate::AppState;
 
@@ -103,9 +102,8 @@ pub async fn get_session_lock_handler(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -144,9 +142,8 @@ pub async fn release_session_lock_handler(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };

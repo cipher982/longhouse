@@ -862,8 +862,7 @@ pub(super) async fn usage_beacon_handler(
     ext: Extensions,
     Json(body): Json<UsageBeaconBody>,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, false).await
-    {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };

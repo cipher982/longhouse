@@ -1,23 +1,15 @@
-//! Browser, CLI, service, and hosted SSO authentication routes (`/api/auth/*`)
-//! plus shared authentication, cookie, rate-limit, and origin-guard primitives.
+//! Sign-in routes (`/api/auth/*`), the one credential resolver every route uses,
+//! and the cookie, origin and rate-limit guards around them.
 //!
-//! Parity with:
-//! - `server/zerg/routers/auth_browser.py`
-//! - `server/zerg/routers/auth_sso.py`
-//! - `server/zerg/auth/session_tokens.py`
-//! - `server/zerg/auth/hosted.py`
-//! - `server/zerg/auth/refresh_tokens.py`
-//! - `server/zerg/auth/recent_login.py`
-//! - `server/zerg/auth/device_scope.py`
-//! - `server/zerg/auth/redirects.py`
-//! - `server/zerg/dependencies/browser_auth.py`
-//! - `server/zerg/dependencies/form_post_origin.py`
-//! - `server/zerg/dependencies/rate_limit.py`
+//! Contract: control-plane `docs/specs/hosted-identity.md`. Every credential is an
+//! opaque token whose SHA-256 hash is a catalog row: `lhs_` sign-in sessions and
+//! read-only `lhp_` probe sessions in `auth_sessions`, `zdt_` machine tokens in
+//! `device_tokens`. No request depends on the control plane; it is consulted only to
+//! exchange a one-use sign-in code for the person's identity.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroU32;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -29,7 +21,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
-use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
+use chrono::DateTime;
 use ring::hmac;
 use ring::pbkdf2;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -38,32 +30,31 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::auth::AuthConfig;
-use crate::cp_jwks::{
-    normalize_instance_id, now_epoch_f64, now_epoch_i64, resolve_data_dir, CpJwksVerifier,
-    CpTokenClaims, CpTokenError, GoogleJwksVerifier, GoogleTokenError,
-};
 use crate::env_config::{lookup_is_falsey, lookup_is_truthy, lookup_nonempty, lookup_parse};
+use crate::google_jwks::{
+    normalize_instance_id, now_epoch_f64, now_epoch_i64, GoogleJwksVerifier, GoogleTokenError,
+};
 use crate::http_util::peer_from_extensions;
 use crate::AppState;
 
 // ---------------------------------------------------------------------------
-// Constants (exact parity with Python auth modules)
+// Constants
 // ---------------------------------------------------------------------------
 
-pub const SESSION_TOKEN_KIND: &str = "session";
-pub const ACCESS_TOKEN_LIFETIME_SECS: i64 = 10 * 60;
-pub const CLI_TOKEN_LIFETIME_SECS: i64 = 5 * 60;
-pub const LOCAL_REFRESH_COOKIE_MAX_AGE: i64 = 90 * 24 * 60 * 60;
-pub const HOSTED_REFRESH_COOKIE_MAX_AGE: i64 = 30 * 24 * 60 * 60;
-pub const REFRESH_ABSOLUTE_LIFETIME_DAYS: i64 = 90;
-pub const REFRESH_IDLE_LIFETIME_DAYS: i64 = 30;
-pub const REFRESH_REUSE_GRACE_SECONDS: i64 = 10;
+/// Sign-in session tokens (`web` and `ios`).
+pub const SESSION_TOKEN_PREFIX: &str = "lhs_";
+/// Read-only monitoring session tokens (`probe`).
+pub const PROBE_TOKEN_PREFIX: &str = "lhp_";
+/// Machine tokens.
+pub const DEVICE_TOKEN_PREFIX: &str = "zdt_";
+
+/// The cookie outlives any session; the catalog's idle rule decides validity.
+const SESSION_COOKIE_MAX_AGE: i64 = 400 * 24 * 60 * 60;
 pub const RECENT_LOGIN_MAX_AGE_SECONDS: i64 = 600;
 pub const DEVICE_TOKEN_TOUCH_INTERVAL_SECONDS: i64 = 3600;
 
-pub const LEGACY_SESSION_COOKIE_NAME: &str = "longhouse_session";
-pub const LEGACY_REFRESH_COOKIE_NAME: &str = "longhouse_refresh";
-pub const LEGACY_ZERG_SESSION_COOKIE_NAME: &str = "zerg_session";
+const SECURE_SESSION_COOKIE_NAME: &str = "__Host-lh_session";
+const LOCAL_SESSION_COOKIE_NAME: &str = "longhouse_session";
 
 pub const TENANT_LOGIN_STATE_MAX_AGE: i64 = 10 * 60;
 pub const MAX_TENANT_LOGIN_ATTEMPTS: usize = 4;
@@ -71,7 +62,6 @@ pub const MAX_TENANT_LOGIN_STATE_LENGTH: usize = 128;
 const ATTEMPT_ID_LENGTH: usize = 26;
 const HANDOFF_ATTEMPT_MAX_AGE: f64 = 60.0;
 const HANDOFF_ATTEMPT_MAX_COUNT: u32 = 4;
-const MAX_NATIVE_REFRESH_TOKEN_LENGTH: usize = 512;
 
 pub const OSS_DEFAULT_EMAIL: &str = "local@zerg";
 pub const PASSWORD_AUTH_DEFAULT_EMAIL: &str = "owner@longhouse.local";
@@ -89,14 +79,12 @@ const WEB_HANDOFF_IP_MAX_ATTEMPTS: usize = 60;
 const WEB_HANDOFF_TENANT_MAX_ATTEMPTS: usize = 300;
 const NATIVE_HANDOFF_IP_MAX_ATTEMPTS: usize = 60;
 const NATIVE_HANDOFF_TENANT_MAX_ATTEMPTS: usize = 300;
-const NATIVE_REFRESH_IP_MAX_ATTEMPTS: usize = 120;
-const NATIVE_REVOKE_IP_MAX_ATTEMPTS: usize = 300;
 const HANDOFF_RATE_MAX_KEYS: usize = 2048;
 
 const ROUTE_RATE_MAX_KEYS: usize = 4096;
 
 // ---------------------------------------------------------------------------
-// AuthRuntimeConfig & AuthRuntimeState (embedded into AppState by coordinator)
+// AuthRuntimeConfig & AuthRuntimeState
 // ---------------------------------------------------------------------------
 
 /// Typed startup configuration for auth & device routes.
@@ -121,7 +109,6 @@ pub struct AuthRuntimeConfig {
     pub google_client_id: Option<String>,
     pub admin_emails: Vec<String>,
     pub max_users: i64,
-    pub smoke_test_secret: String,
 }
 
 impl Default for AuthRuntimeConfig {
@@ -143,7 +130,6 @@ impl Default for AuthRuntimeConfig {
             google_client_id: None,
             admin_emails: Vec::new(),
             max_users: 20,
-            smoke_test_secret: String::new(),
         }
     }
 }
@@ -180,7 +166,6 @@ impl AuthRuntimeConfig {
             .filter(|s| !s.is_empty())
             .collect();
         let max_users = lookup_parse::<_, i64>(&mut lookup, "MAX_USERS").unwrap_or(20);
-        let smoke_test_secret = lookup("SMOKE_TEST_SECRET").unwrap_or_default();
 
         Self {
             control_plane_url,
@@ -199,7 +184,6 @@ impl AuthRuntimeConfig {
             google_client_id,
             admin_emails,
             max_users,
-            smoke_test_secret,
         }
     }
 
@@ -213,11 +197,9 @@ impl AuthRuntimeConfig {
     }
 }
 
-/// Runtime state owned by auth & device routes. Embed in `AppState` as
-/// `pub auth_runtime: Arc<routes_auth::AuthRuntimeState>`.
+/// Runtime state owned by auth & device routes, embedded in `AppState`.
 pub struct AuthRuntimeState {
     pub config: AuthRuntimeConfig,
-    pub cp_jwks: Arc<CpJwksVerifier>,
     pub google_jwks: Arc<GoogleJwksVerifier>,
     pub password_limiter: Arc<PasswordRateLimiter>,
     pub handoff_limiter: Arc<HandoffRateLimiter>,
@@ -227,32 +209,17 @@ pub struct AuthRuntimeState {
 
 impl Default for AuthRuntimeState {
     fn default() -> Self {
-        Self::with_data_dir(resolve_data_dir())
-    }
-}
-
-impl AuthRuntimeState {
-    pub fn with_data_dir(data_dir: PathBuf) -> Self {
-        Self::with_config(
-            data_dir,
+        Self::new(
             Arc::new(GoogleJwksVerifier::default()),
             AuthRuntimeConfig::default(),
         )
     }
+}
 
-    #[allow(dead_code)]
-    pub fn with_shared_verifiers(data_dir: PathBuf, google_jwks: Arc<GoogleJwksVerifier>) -> Self {
-        Self::with_config(data_dir, google_jwks, AuthRuntimeConfig::default())
-    }
-
-    pub fn with_config(
-        data_dir: PathBuf,
-        google_jwks: Arc<GoogleJwksVerifier>,
-        config: AuthRuntimeConfig,
-    ) -> Self {
+impl AuthRuntimeState {
+    pub fn new(google_jwks: Arc<GoogleJwksVerifier>, config: AuthRuntimeConfig) -> Self {
         Self {
             config,
-            cp_jwks: Arc::new(CpJwksVerifier::new(data_dir)),
             google_jwks,
             password_limiter: Arc::new(PasswordRateLimiter::default()),
             handoff_limiter: Arc::new(HandoffRateLimiter::default()),
@@ -482,18 +449,6 @@ impl HandoffRateLimiter {
                     NATIVE_HANDOFF_TENANT_MAX_ATTEMPTS,
                 ));
             }
-            "native-refresh" => {
-                checks.push((
-                    format!("native-refresh-ip:{tenant}:{}", rate_limit_digest(ip_key)),
-                    NATIVE_REFRESH_IP_MAX_ATTEMPTS,
-                ));
-            }
-            "native-revoke" => {
-                checks.push((
-                    format!("native-revoke-ip:{tenant}:{}", rate_limit_digest(ip_key)),
-                    NATIVE_REVOKE_IP_MAX_ATTEMPTS,
-                ));
-            }
             _ => {}
         }
 
@@ -646,148 +601,6 @@ pub fn percent_encode(input: &str) -> String {
         }
     }
     out
-}
-
-/// HS256 JWT issuance matching `server/zerg/auth/session_tokens.py::_issue_access_token`.
-pub fn issue_access_token(
-    secret: &str,
-    user_id: i64,
-    email: &str,
-    display_name: Option<&str>,
-    avatar_url: Option<&str>,
-    expires_secs: i64,
-    login: bool,
-) -> String {
-    let now = now_epoch_i64();
-    let mut payload = serde_json::Map::new();
-    payload.insert("sub".into(), json!(user_id.to_string()));
-    payload.insert("email".into(), json!(email));
-    payload.insert("typ".into(), json!(SESSION_TOKEN_KIND));
-    payload.insert("exp".into(), json!(now + expires_secs));
-    if login {
-        payload.insert("auth_time".into(), json!(now));
-    }
-    if let Some(dn) = display_name {
-        payload.insert("display_name".into(), json!(dn));
-    }
-    if let Some(av) = avatar_url {
-        payload.insert("avatar_url".into(), json!(av));
-    }
-    encode_hs256_jwt(&Value::Object(payload), secret)
-}
-
-pub fn encode_hs256_jwt(payload: &Value, secret: &str) -> String {
-    let header_b64 = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
-    let payload_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(payload).unwrap_or_default());
-    let signing_input = format!("{header_b64}.{payload_b64}");
-    let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
-    let tag = hmac::sign(&key, signing_input.as_bytes());
-    let sig_b64 = URL_SAFE_NO_PAD.encode(tag.as_ref());
-    format!("{signing_input}.{sig_b64}")
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionJwtClaims {
-    pub owner_id: i64,
-    pub exp: i64,
-    pub auth_time: Option<i64>,
-}
-
-/// Verify an HS256 browser session JWT and extract `owner_id`, `exp`, and optional `auth_time`.
-pub fn verify_session_jwt_full(
-    token: &str,
-    secret: &str,
-    now_epoch: i64,
-) -> Result<SessionJwtClaims, &'static str> {
-    let mut parts = token.split('.');
-    let header_b64 = parts.next().ok_or("malformed_jwt")?;
-    let payload_b64 = parts.next().ok_or("malformed_jwt")?;
-    let sig_b64 = parts.next().ok_or("malformed_jwt")?;
-    if parts.next().is_some() {
-        return Err("malformed_jwt");
-    }
-
-    let header_bytes = URL_SAFE_NO_PAD
-        .decode(header_b64.trim_end_matches('='))
-        .map_err(|_| "invalid_header_b64")?;
-    let header: Value = serde_json::from_slice(&header_bytes).map_err(|_| "invalid_header_json")?;
-    if header.get("alg").and_then(Value::as_str) != Some("HS256") {
-        return Err("unsupported_alg");
-    }
-
-    let sig_bytes = URL_SAFE_NO_PAD
-        .decode(sig_b64.trim_end_matches('='))
-        .map_err(|_| "invalid_sig_b64")?;
-    let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
-    let signing_input = format!("{header_b64}.{payload_b64}");
-    hmac::verify(&key, signing_input.as_bytes(), &sig_bytes).map_err(|_| "invalid_signature")?;
-
-    let payload_bytes = URL_SAFE_NO_PAD
-        .decode(payload_b64.trim_end_matches('='))
-        .map_err(|_| "invalid_payload_b64")?;
-    let claims: Value =
-        serde_json::from_slice(&payload_bytes).map_err(|_| "invalid_payload_json")?;
-    if claims.get("typ").and_then(Value::as_str) != Some(SESSION_TOKEN_KIND) {
-        return Err("invalid_token_type");
-    }
-    let exp = claims
-        .get("exp")
-        .filter(|v| !v.is_boolean())
-        .and_then(Value::as_i64)
-        .ok_or("invalid_exp")?;
-    if exp <= now_epoch {
-        return Err("token_expired");
-    }
-    let sub_str = claims
-        .get("sub")
-        .and_then(Value::as_str)
-        .ok_or("invalid_subject_id")?;
-    let owner_id = sub_str.parse::<i64>().map_err(|_| "invalid_subject_id")?;
-    if owner_id <= 0 {
-        return Err("invalid_subject_id");
-    }
-    let auth_time = claims
-        .get("auth_time")
-        .filter(|v| !v.is_boolean())
-        .and_then(Value::as_i64);
-
-    Ok(SessionJwtClaims {
-        owner_id,
-        exp,
-        auth_time,
-    })
-}
-
-/// Unverified `exp` extraction for `GET /api/auth/status` timer hint (matches `unverified_token_expiry`).
-pub fn unverified_token_expiry(token: &str) -> Option<i64> {
-    let mut parts = token.split('.');
-    let _header = parts.next()?;
-    let payload_b64 = parts.next()?;
-    let _sig = parts.next()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    let bytes = URL_SAFE_NO_PAD
-        .decode(payload_b64.trim_end_matches('='))
-        .ok()?;
-    let payload: Value = serde_json::from_slice(&bytes).ok()?;
-    let exp_val = payload.get("exp")?;
-    if exp_val.is_boolean() {
-        return None;
-    }
-    exp_val
-        .as_i64()
-        .or_else(|| exp_val.as_f64().map(|f| f as i64))
-}
-
-/// Deterministic HMAC refresh-rotation successor matching `refresh_tokens._derive_rotation_token`.
-pub fn derive_rotation_token(jwt_secret: &str, raw_token: &str) -> String {
-    let key = hmac::Key::new(hmac::HMAC_SHA256, jwt_secret.as_bytes());
-    let mut msg = Vec::with_capacity("refresh-rotation:".len() + raw_token.len());
-    msg.extend_from_slice(b"refresh-rotation:");
-    msg.extend_from_slice(raw_token.as_bytes());
-    let tag = hmac::sign(&key, &msg);
-    format!("lhr_{}", URL_SAFE_NO_PAD.encode(tag.as_ref()))
 }
 
 /// Default PBKDF2-HMAC-SHA256 iteration count (matches `server/zerg/cli/server_service.py`).
@@ -1228,25 +1041,9 @@ pub fn request_cookie_secure(
 
 pub fn session_cookie_name(secure: bool) -> &'static str {
     if secure {
-        "__Host-lh_session"
+        SECURE_SESSION_COOKIE_NAME
     } else {
-        LEGACY_SESSION_COOKIE_NAME
-    }
-}
-
-pub fn refresh_cookie_name(secure: bool) -> &'static str {
-    if secure {
-        "__Host-lh_refresh"
-    } else {
-        LEGACY_REFRESH_COOKIE_NAME
-    }
-}
-
-pub fn refresh_cookie_path(secure: bool) -> &'static str {
-    if secure {
-        "/"
-    } else {
-        "/api/auth"
+        LOCAL_SESSION_COOKIE_NAME
     }
 }
 
@@ -1346,33 +1143,19 @@ fn append_cookie_header(headers: &mut HeaderMap, cookie_str: String) {
     }
 }
 
-fn append_clear_legacy_cookies(headers: &mut HeaderMap, secure: bool) {
-    if !secure {
-        return;
-    }
-    append_cookie_header(
-        headers,
-        format_delete_cookie(LEGACY_SESSION_COOKIE_NAME, "/", true, true),
-    );
-    append_cookie_header(
-        headers,
-        format_delete_cookie(LEGACY_REFRESH_COOKIE_NAME, "/api/auth", true, true),
-    );
-}
-
-pub fn append_set_session_cookie(headers: &mut HeaderMap, token: &str, max_age: i64, secure: bool) {
+/// Set the session cookie (`__Host-lh_session` over HTTPS, `longhouse_session` on plain-HTTP local).
+pub fn append_set_session_cookie(headers: &mut HeaderMap, token: &str, secure: bool) {
     append_cookie_header(
         headers,
         format_set_cookie(
             session_cookie_name(secure),
             token,
-            max_age,
+            SESSION_COOKIE_MAX_AGE,
             "/",
             true,
             secure,
         ),
     );
-    append_clear_legacy_cookies(headers, secure);
 }
 
 pub fn append_clear_session_cookie(headers: &mut HeaderMap, secure: bool) {
@@ -1380,35 +1163,12 @@ pub fn append_clear_session_cookie(headers: &mut HeaderMap, secure: bool) {
         headers,
         format_delete_cookie(session_cookie_name(secure), "/", true, secure),
     );
-    append_clear_legacy_cookies(headers, secure);
 }
 
-pub fn append_set_refresh_cookie(headers: &mut HeaderMap, token: &str, max_age: i64, secure: bool) {
-    append_cookie_header(
-        headers,
-        format_set_cookie(
-            refresh_cookie_name(secure),
-            token,
-            max_age,
-            refresh_cookie_path(secure),
-            true,
-            secure,
-        ),
-    );
-    append_clear_legacy_cookies(headers, secure);
-}
-
-pub fn append_clear_refresh_cookie(headers: &mut HeaderMap, secure: bool) {
-    append_cookie_header(
-        headers,
-        format_delete_cookie(
-            refresh_cookie_name(secure),
-            refresh_cookie_path(secure),
-            true,
-            secure,
-        ),
-    );
-    append_clear_legacy_cookies(headers, secure);
+/// The session cookie under either name; the server decides validity, not the name.
+fn session_cookie(headers: &HeaderMap) -> Option<String> {
+    extract_cookie(headers, SECURE_SESSION_COOKIE_NAME)
+        .or_else(|| extract_cookie(headers, LOCAL_SESSION_COOKIE_NAME))
 }
 
 pub fn set_no_store_headers(headers: &mut HeaderMap, include_vary_cookie: bool) {
@@ -1529,13 +1289,6 @@ fn handoff_attempt_count(raw: Option<&str>) -> u32 {
         return 0;
     }
     count.min(HANDOFF_ATTEMPT_MAX_COUNT)
-}
-
-fn handoff_transaction_id(tenant_state: Option<&str>) -> String {
-    match tenant_state.filter(|s| !s.is_empty()) {
-        Some(s) => sha256_hex(s),
-        None => uuid::Uuid::new_v4().simple().to_string(),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1739,74 +1492,42 @@ async fn resolve_device_caller(
     })
 }
 
-async fn resolve_cp_claims_user(
-    claims: &CpTokenClaims,
+fn unauthorized(detail: &str) -> Response {
+    (StatusCode::UNAUTHORIZED, Json(json!({"detail": detail}))).into_response()
+}
+
+async fn resolve_session_caller(
+    token: &str,
     state: &AppState,
 ) -> Result<AuthenticatedCaller, Response> {
-    let params = json!({
-        "cp_user_id": claims.cp_user_id,
-        "email": claims.email,
-        "email_verified": claims.email_verified,
-        "display_name": claims.display_name,
-        "avatar_url": claims.avatar_url,
-    });
-    // Fast-path read check (`auth.user.get_cp.v2`).
-    let fast = state
+    let res = state
         .catalog
-        .call("auth.user.get_cp.v2", params.clone())
-        .await;
-    if let Ok(ref res) = fast {
-        if res.get("found").and_then(Value::as_bool) == Some(true)
-            && res.get("sync_due").and_then(Value::as_bool) != Some(true)
-        {
-            if let Some(user) = res.get("user").cloned().filter(|v| v.is_object()) {
-                if let Some(owner_id) = user.get("id").and_then(Value::as_i64) {
-                    return Ok(AuthenticatedCaller {
-                        user,
-                        owner_id,
-                        auth_time: claims.auth_time,
-                        device_credential: None,
-                        auth_disabled: false,
-                    });
-                }
-            }
-        }
-    }
-
-    let resolved = state
-        .catalog
-        .call("auth.user.resolve_cp.v2", params)
+        .call(
+            "auth.session.resolve.v2",
+            json!({"token_hash": sha256_hex(token)}),
+        )
         .await
-        .map_err(|err| {
-            if err.code == "conflict" {
-                let reason = err
-                    .details
-                    .as_ref()
-                    .and_then(|d| d.get("reason"))
-                    .and_then(Value::as_str);
-                let msg = if reason == Some("email_unverified_link") {
-                    "Email must be verified"
-                } else {
-                    "Account link conflict"
-                };
-                return (StatusCode::FORBIDDEN, Json(json!({"detail": msg}))).into_response();
-            }
-            catalog_auth_unavailable()
-        })?;
-
-    let user = resolved
+        .map_err(|_| catalog_auth_unavailable())?;
+    if res.get("valid").and_then(Value::as_bool) != Some(true) {
+        return Err(unauthorized("Invalid or expired session"));
+    }
+    let user = res
         .get("user")
         .cloned()
-        .filter(|v| v.is_object())
+        .filter(Value::is_object)
         .ok_or_else(catalog_auth_unavailable)?;
     let owner_id = user
         .get("id")
         .and_then(Value::as_i64)
         .ok_or_else(catalog_auth_unavailable)?;
+    let auth_time = res["session"]["created_at"]
+        .as_str()
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.timestamp());
     Ok(AuthenticatedCaller {
         user,
         owner_id,
-        auth_time: claims.auth_time,
+        auth_time,
         device_credential: None,
         auth_disabled: false,
     })
@@ -1815,201 +1536,49 @@ async fn resolve_cp_claims_user(
 async fn authenticate_token_value(
     token: &str,
     state: &AppState,
-    touch_last_login: bool,
 ) -> Result<AuthenticatedCaller, Response> {
-    if token.starts_with("zdt_") {
-        return resolve_device_caller(token, state, touch_last_login).await;
+    if token.starts_with(DEVICE_TOKEN_PREFIX) {
+        resolve_device_caller(token, state, true).await
+    } else if token.starts_with(SESSION_TOKEN_PREFIX) || token.starts_with(PROBE_TOKEN_PREFIX) {
+        resolve_session_caller(token, state).await
+    } else {
+        Err(unauthorized("Invalid or expired token"))
     }
-
-    let cfg = &state.auth_runtime.config;
-    if is_hosted(&state.auth, cfg) {
-        let cp_url = cfg.control_plane_url.as_deref().ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({
-                    "detail": {
-                        "code": "cp_unavailable",
-                        "message": "Control plane authentication is temporarily unavailable.",
-                    }
-                })),
-            )
-                .into_response()
-        })?;
-        let audience = hosted_instance_id(cfg)?;
-        let claims = match state
-            .auth_runtime
-            .cp_jwks
-            .verify_runtime_token(token, cp_url, &audience, &state.http)
-            .await
-        {
-            Ok(c) => c,
-            Err(CpTokenError::AuthorityUnavailable(_)) => {
-                return Err((
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({
-                        "detail": {
-                            "code": "cp_unavailable",
-                            "message": "Control plane authentication is temporarily unavailable.",
-                        }
-                    })),
-                )
-                    .into_response());
-            }
-            Err(CpTokenError::Expired(c)) => {
-                if !state.auth_runtime.cp_jwks.continuation.grant_allows(
-                    &c.device_session_id,
-                    &c.token_id,
-                    c.cp_user_id,
-                    None,
-                ) {
-                    return Err((
-                        StatusCode::UNAUTHORIZED,
-                        Json(json!({"detail": "Invalid or expired token"})),
-                    )
-                        .into_response());
-                }
-                c
-            }
-            Err(CpTokenError::Invalid(_)) => {
-                return Err((
-                    StatusCode::UNAUTHORIZED,
-                    Json(json!({"detail": "Invalid or expired token"})),
-                )
-                    .into_response());
-            }
-        };
-        return resolve_cp_claims_user(&claims, state).await;
-    }
-
-    let Some(secret) = state.auth.jwt_secret.as_deref().filter(|s| !s.is_empty()) else {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"detail": "Invalid or expired token"})),
-        )
-            .into_response());
-    };
-    let jwt_claims = verify_session_jwt_full(token, secret, now_epoch_i64()).map_err(|_| {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"detail": "Invalid or expired token"})),
-        )
-            .into_response()
-    })?;
-
-    let res = state
-        .catalog
-        .call(
-            "auth.user.get.v2",
-            json!({
-                "user_id": jwt_claims.owner_id,
-                "touch_last_login": touch_last_login,
-            }),
-        )
-        .await
-        .map_err(|_| catalog_auth_unavailable())?;
-    if res.get("found").and_then(Value::as_bool) != Some(true) {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"detail": "User not found or inactive"})),
-        )
-            .into_response());
-    }
-    let user = res
-        .get("user")
-        .cloned()
-        .filter(|v| v.is_object())
-        .ok_or_else(catalog_auth_unavailable)?;
-    if user.get("is_active").and_then(Value::as_bool) == Some(false) {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"detail": "User not found or inactive"})),
-        )
-            .into_response());
-    }
-    Ok(AuthenticatedCaller {
-        user,
-        owner_id: jwt_claims.owner_id,
-        auth_time: jwt_claims.auth_time,
-        device_credential: None,
-        auth_disabled: false,
-    })
 }
 
-/// Full user authentication matching FastAPI `get_current_user` (accepts Bearer JWT,
-/// `Bearer zdt_...`, browser session cookie, or `AUTH_DISABLED`).
+/// The credential a request presents: `Authorization: Bearer` (terminal; a malformed
+/// header never falls back to a cookie) or the session cookie.
+pub fn presented_credential(headers: &HeaderMap) -> Option<String> {
+    match extract_bearer_header(headers) {
+        Some(bearer) => bearer,
+        None => session_cookie(headers),
+    }
+}
+
+/// Resolve the caller of any authenticated route. 401 means sign in again; 503 means
+/// only that the tenant's own catalog did not answer.
 pub async fn authenticate_user(
     headers: &HeaderMap,
-    peer: Option<SocketAddr>,
     state: &AppState,
-    touch_last_login: bool,
 ) -> Result<AuthenticatedCaller, Response> {
     if state.auth.auth_disabled {
         return resolve_dev_user(state).await;
     }
-    let token = match extract_bearer_header(headers) {
-        Some(Some(tok)) => tok,
-        Some(None) => {
-            return Err((
-                StatusCode::UNAUTHORIZED,
-                Json(json!({"detail": "Missing bearer token or session cookie"})),
-            )
-                .into_response());
-        }
-        None => {
-            let secure =
-                request_cookie_secure(headers, peer, &state.auth, &state.auth_runtime.config);
-            extract_cookie(headers, session_cookie_name(secure)).ok_or_else(|| {
-                (
-                    StatusCode::UNAUTHORIZED,
-                    Json(json!({"detail": "Missing bearer token or session cookie"})),
-                )
-                    .into_response()
-            })?
-        }
-    };
-    let caller = authenticate_token_value(&token, state, touch_last_login).await?;
+    let token = presented_credential(headers)
+        .ok_or_else(|| unauthorized("Missing bearer token or session cookie"))?;
+    let caller = authenticate_token_value(&token, state).await?;
     if caller.device_credential.is_none() {
         crate::funnel::authenticated();
     }
     Ok(caller)
 }
 
-/// Browser-session authentication matching `get_optional_browser_user` in `browser_auth.py`.
-///
-/// Key subtle behavior mirrored from `browser_auth.py`:
-/// - `Authorization` header is terminal (no fallback to cookies).
-/// - In self-hosted mode, `Authorization: Bearer <hs256>` is NOT accepted on `/api/auth/verify`
-///   and `/api/auth/status` (only `zdt_` device tokens or the session cookie); in hosted mode
-///   CP RS256 bearer tokens ARE accepted.
-/// - Propagates 503 (`cp_unavailable` / `catalog_unavailable`) rather than swallowing into unauth.
-async fn authenticate_browser_optional(
+/// Like [`authenticate_user`], but a missing or rejected credential is `Ok(None)`.
+async fn authenticate_optional(
     headers: &HeaderMap,
-    peer: Option<SocketAddr>,
     state: &AppState,
 ) -> Result<Option<AuthenticatedCaller>, Response> {
-    if state.auth.auth_disabled {
-        return resolve_dev_user(state).await.map(Some);
-    }
-
-    if let Some(maybe_bearer) = extract_bearer_header(headers) {
-        let Some(bearer) = maybe_bearer else {
-            return Ok(None);
-        };
-        if !bearer.starts_with("zdt_") && !is_hosted(&state.auth, &state.auth_runtime.config) {
-            return Ok(None);
-        }
-        return match authenticate_token_value(&bearer, state, false).await {
-            Ok(caller) => Ok(Some(caller)),
-            Err(resp) if resp.status() == StatusCode::SERVICE_UNAVAILABLE => Err(resp),
-            Err(_) => Ok(None),
-        };
-    }
-
-    let secure = request_cookie_secure(headers, peer, &state.auth, &state.auth_runtime.config);
-    let Some(session_cookie) = extract_cookie(headers, session_cookie_name(secure)) else {
-        return Ok(None);
-    };
-    match authenticate_token_value(&session_cookie, state, false).await {
+    match authenticate_user(headers, state).await {
         Ok(caller) => Ok(Some(caller)),
         Err(resp) if resp.status() == StatusCode::SERVICE_UNAVAILABLE => Err(resp),
         Err(_) => Ok(None),
@@ -2029,109 +1598,58 @@ fn catalog_auth_unavailable() -> Response {
         .into_response()
 }
 
-// ---------------------------------------------------------------------------
-// Local session issuance (access + refresh cookies + TokenOut)
-// ---------------------------------------------------------------------------
+/// Create a session row for `owner_id` and return its raw token (shown exactly once).
+async fn mint_session(state: &AppState, owner_id: i64, kind: &str) -> Result<String, Response> {
+    let prefix = if kind == "probe" {
+        PROBE_TOKEN_PREFIX
+    } else {
+        SESSION_TOKEN_PREFIX
+    };
+    let token = format!("{prefix}{}", random_urlsafe_token(32));
+    let res = state
+        .catalog
+        .call(
+            "auth.session.create.v2",
+            json!({"owner_id": owner_id, "token_hash": sha256_hex(&token), "kind": kind}),
+        )
+        .await
+        .map_err(|_| catalog_auth_unavailable())?;
+    if res.get("created").and_then(Value::as_bool) != Some(true) {
+        return Err(unauthorized("User not found or inactive"));
+    }
+    Ok(token)
+}
 
-async fn issue_local_session(
+fn user_owner_id(user: &Value) -> Result<i64, Response> {
+    user.get("id")
+        .and_then(Value::as_i64)
+        .ok_or_else(catalog_auth_unavailable)
+}
+
+/// Sign `user` in: a `web` session in the cookie, and the same token in the body for
+/// clients that send it as a bearer.
+async fn sign_in_response(
     headers: &HeaderMap,
     peer: Option<SocketAddr>,
     state: &AppState,
     user: &Value,
-    display_name_override: Option<&str>,
-    avatar_url_override: Option<&str>,
-) -> Result<Response, Response> {
-    let secret = state
-        .auth
-        .jwt_secret
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"detail": "JWT_SECRET is not configured"})),
-            )
-                .into_response()
-        })?;
-    let user_id = user
-        .get("id")
-        .and_then(Value::as_i64)
-        .ok_or_else(catalog_auth_unavailable)?;
-    let email = user
-        .get("email")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let display_name =
-        display_name_override.or_else(|| user.get("display_name").and_then(Value::as_str));
-    let avatar_url = avatar_url_override.or_else(|| user.get("avatar_url").and_then(Value::as_str));
-
-    let access_token = issue_access_token(
-        secret,
-        user_id,
-        email,
-        display_name,
-        avatar_url,
-        ACCESS_TOKEN_LIFETIME_SECS,
-        true,
-    );
-
-    let raw_rt = random_urlsafe_token(32);
-    let now = Utc::now();
-    let family_id = uuid::Uuid::new_v4().simple().to_string();
-    let abs_exp = now + ChronoDuration::days(REFRESH_ABSOLUTE_LIFETIME_DAYS);
-    let idle_exp = now + ChronoDuration::days(REFRESH_IDLE_LIFETIME_DAYS);
-
-    let created = state
-        .catalog
-        .call(
-            "auth.refresh.create.v2",
-            json!({
-                "user_id": user_id,
-                "token_hash": sha256_hex(&raw_rt),
-                "family_id": family_id,
-                "parent_id": Value::Null,
-                "created_at": now.to_rfc3339(),
-                "absolute_expires_at": abs_exp.to_rfc3339(),
-                "idle_expires_at": idle_exp.to_rfc3339(),
-            }),
-        )
-        .await
-        .map_err(|_| catalog_auth_unavailable())?;
-
-    let ok = created.get("created").and_then(Value::as_bool) == Some(true)
-        || created.get("exact_replay").and_then(Value::as_bool) == Some(true);
-    if !ok {
-        return Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"detail": "Catalog refresh issuance failed"})),
-        )
-            .into_response());
-    }
-
+) -> Response {
+    let token = match user_owner_id(user) {
+        Ok(owner_id) => match mint_session(state, owner_id, "web").await {
+            Ok(t) => t,
+            Err(resp) => return resp,
+        },
+        Err(resp) => return resp,
+    };
     let secure = request_cookie_secure(headers, peer, &state.auth, &state.auth_runtime.config);
     let mut resp = (
         StatusCode::OK,
-        Json(json!({
-            "access_token": access_token,
-            "token_type": "bearer",
-            "expires_in": ACCESS_TOKEN_LIFETIME_SECS,
-        })),
+        Json(json!({"token": token, "token_type": "bearer"})),
     )
         .into_response();
-    append_set_session_cookie(
-        resp.headers_mut(),
-        &access_token,
-        ACCESS_TOKEN_LIFETIME_SECS,
-        secure,
-    );
-    append_set_refresh_cookie(
-        resp.headers_mut(),
-        &raw_rt,
-        LOCAL_REFRESH_COOKIE_MAX_AGE,
-        secure,
-    );
+    append_set_session_cookie(resp.headers_mut(), &token, secure);
     set_no_store_headers(resp.headers_mut(), true);
-    Ok(resp)
+    resp
 }
 
 // ---------------------------------------------------------------------------
@@ -2192,7 +1710,9 @@ async fn verify_password_attempt(
 async fn resolve_password_user(state: &AppState) -> Result<Value, Response> {
     let cfg = &state.auth_runtime.config;
     if cfg.single_tenant && !cfg.testing {
-        let owner_email = get_owner_email(&state.auth, cfg)?.trim().to_ascii_lowercase();
+        let owner_email = get_owner_email(&state.auth, cfg)?
+            .trim()
+            .to_ascii_lowercase();
         let owner_email_explicit = cfg.owner_email.is_some();
         let res = state
             .catalog
@@ -2252,581 +1772,130 @@ async fn resolve_password_user(state: &AppState) -> Result<Value, Response> {
 }
 
 // ---------------------------------------------------------------------------
-// Hosted Control-Plane HTTP relay helpers (exact parity with auth_sso.py)
+// Control-plane code exchange (the only control-plane call)
 // ---------------------------------------------------------------------------
 
+/// Why an exchange failed: the control plane's status (0 when it could not be
+/// reached or answered nonsense) and any `Retry-After`.
 #[derive(Debug)]
-struct CpCallError {
-    status: StatusCode,
-    detail: Value,
+struct ExchangeError {
+    status: u16,
     retry_after: Option<String>,
 }
 
-impl CpCallError {
-    fn contract(msg: &str) -> Self {
-        Self {
-            status: StatusCode::SERVICE_UNAVAILABLE,
-            detail: json!({"code": "cp_contract_invalid", "message": msg}),
-            retry_after: None,
-        }
-    }
-
-    fn unavailable(msg: &str) -> Self {
-        Self {
-            status: StatusCode::SERVICE_UNAVAILABLE,
-            detail: json!({"code": "cp_unavailable", "message": msg}),
-            retry_after: None,
-        }
-    }
-
-    fn code(&self) -> Option<&str> {
-        self.detail.get("code").and_then(Value::as_str)
-    }
-
-    fn is_transient_handoff(&self) -> bool {
-        self.status == StatusCode::SERVICE_UNAVAILABLE
-            || matches!(
-                self.code(),
-                Some("cp_unavailable" | "cp_contract_invalid" | "tenant_internal_auth_failed")
-            )
-    }
-
-    fn is_cp_outage(&self) -> bool {
-        if self.code() == Some("cp_contract_invalid") {
-            return false;
-        }
-        self.status.as_u16() >= 500 || self.code() == Some("cp_unavailable")
-    }
-
-    fn into_response(self) -> Response {
-        let mut resp = (self.status, Json(json!({"detail": self.detail}))).into_response();
-        if let Some(ra) = self.retry_after {
-            if let Ok(v) = HeaderValue::from_str(&ra) {
-                resp.headers_mut().insert(header::RETRY_AFTER, v);
-            }
-        }
-        resp
-    }
-}
-
-fn parse_rfc3339_utc(raw: &str) -> Option<DateTime<Utc>> {
-    if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
-        return Some(dt.with_timezone(&Utc));
-    }
-    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.f") {
-        return Some(Utc.from_utc_datetime(&naive));
-    }
-    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S") {
-        return Some(Utc.from_utc_datetime(&naive));
-    }
-    None
-}
-
-fn hosted_refresh_cookie_max_age(payload: &Value) -> Result<i64, CpCallError> {
-    let raw_expiry = payload
-        .get("refresh_token_expires_at")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| CpCallError::contract("Control plane returned no refresh expiry."))?;
-    let expires_at = parse_rfc3339_utc(raw_expiry).ok_or_else(|| {
-        CpCallError::contract("Control plane returned an invalid refresh expiry.")
-    })?;
-    let remaining = (expires_at - Utc::now()).num_seconds();
-    if remaining <= 0 {
-        return Err(CpCallError::contract(
-            "Control plane returned an elapsed refresh expiry.",
-        ));
-    }
-    Ok(remaining.min(HOSTED_REFRESH_COOKIE_MAX_AGE))
-}
-
-fn normalize_runtime_payload(data: &Value) -> Result<Value, CpCallError> {
-    let obj = data
-        .as_object()
-        .ok_or_else(|| CpCallError::contract("Control plane response was not a JSON object"))?;
-    let raw_exp = obj
-        .get("expires_in")
-        .filter(|v| !v.is_boolean() && !v.is_null())
-        .ok_or_else(|| CpCallError::contract("Control plane response missing expiry"))?;
-    let expires_in = raw_exp
-        .as_i64()
-        .or_else(|| raw_exp.as_f64().map(|f| f as i64))
-        .or_else(|| raw_exp.as_str().and_then(|s| s.parse::<i64>().ok()))
-        .ok_or_else(|| CpCallError::contract("Control plane response has an invalid expiry"))?;
-    if expires_in <= 0 {
-        return Err(CpCallError::contract(
-            "Control plane response has an invalid expiry",
-        ));
-    }
-    let runtime_token = obj
-        .get("runtime_token")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty() && s.len() <= 16_384)
-        .ok_or_else(|| CpCallError::contract("Control plane response missing token"))?;
-    let refresh_token = obj
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty() && s.len() <= MAX_NATIVE_REFRESH_TOKEN_LENGTH)
-        .ok_or_else(|| CpCallError::contract("Control plane response missing refresh token"))?;
-    let refresh_expires_at = obj
-        .get("refresh_token_expires_at")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty() && s.len() <= 128)
-        .ok_or_else(|| CpCallError::contract("Control plane response missing refresh expiry"))?;
-    let parsed_refresh = parse_rfc3339_utc(refresh_expires_at).ok_or_else(|| {
-        CpCallError::contract("Control plane response has an invalid refresh expiry")
-    })?;
-    if parsed_refresh <= Utc::now() {
-        return Err(CpCallError::contract(
-            "Control plane response has an elapsed refresh expiry",
-        ));
-    }
-    let token_type = obj
-        .get("token_type")
-        .and_then(Value::as_str)
-        .unwrap_or("bearer");
-    if !token_type.eq_ignore_ascii_case("bearer") {
-        return Err(CpCallError::contract(
-            "Control plane response has an invalid token type",
-        ));
-    }
-    let mut out = json!({
-        "runtime_token": runtime_token,
-        "expires_in": expires_in,
-        "refresh_token": refresh_token,
-        "refresh_token_expires_at": refresh_expires_at,
-    });
-    if let Some(dsid) = obj
-        .get("device_session_id")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
-        out["device_session_id"] = json!(dsid);
-    }
-    Ok(out)
-}
-
-async fn validate_runtime_payload(
-    mut payload: Value,
-    cp_url: &str,
-    audience: &str,
-    state: &AppState,
-) -> Result<Value, CpCallError> {
-    let runtime_token = payload
-        .get("runtime_token")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let claims = state
-        .auth_runtime
-        .cp_jwks
-        .verify_runtime_token(&runtime_token, cp_url, audience, &state.http)
-        .await
-        .map_err(|err| match err {
-            CpTokenError::AuthorityUnavailable(_) => {
-                CpCallError::unavailable("Control plane authentication is temporarily unavailable.")
-            }
-            CpTokenError::Expired(_) | CpTokenError::Invalid(_) => {
-                CpCallError::contract("Control plane returned an invalid runtime token.")
-            }
-        })?;
-
-    if let Some(expected_sid) = payload.get("device_session_id").and_then(Value::as_str) {
-        if expected_sid != claims.device_session_id {
-            return Err(CpCallError::contract(
-                "Control plane runtime session binding changed.",
-            ));
-        }
-    }
-    let remaining = claims.expires_at - now_epoch_i64();
-    let payload_exp = payload
-        .get("expires_in")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
-    if remaining <= 0 || payload_exp <= 0 {
-        return Err(CpCallError::contract(
-            "Control plane returned an expired runtime token.",
-        ));
-    }
-    payload["expires_in"] = json!(payload_exp.min(remaining));
-    payload["device_session_id"] = json!(claims.device_session_id);
-
-    if let Some(rt) = payload.get("refresh_token").and_then(Value::as_str) {
-        let rt_exp = payload
-            .get("refresh_token_expires_at")
-            .and_then(Value::as_str);
-        state.auth_runtime.cp_jwks.continuation.remember(
-            rt,
-            &runtime_token,
-            &claims.device_session_id,
-            &claims.token_id,
-            claims.cp_user_id,
-            rt_exp,
-            None,
-        );
-    }
-    Ok(payload)
-}
-
-async fn map_cp_error_response(resp: reqwest::Response, default_msg: &str) -> CpCallError {
-    let raw_status = resp.status().as_u16();
-    let retry_after = resp
-        .headers()
-        .get(header::RETRY_AFTER)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    let body = resp.json::<Value>().await.ok();
-    let detail = body.as_ref().and_then(|b| b.get("detail")).cloned();
-    if detail
-        .as_ref()
-        .and_then(|d| d.get("code"))
-        .and_then(Value::as_str)
-        == Some("tenant_internal_auth_failed")
-    {
-        return CpCallError::unavailable("Control plane authentication is unavailable.");
-    }
-    let mapped_status = match raw_status {
-        502 | 504 => StatusCode::SERVICE_UNAVAILABLE,
-        other => StatusCode::from_u16(other).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
-    };
-    CpCallError {
-        status: mapped_status,
-        detail: detail.unwrap_or_else(|| json!(default_msg)),
-        retry_after,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
+/// Trade a one-use sign-in code for the person's identity.
 async fn exchange_handoff_code(
     state: &AppState,
     cp_url: &str,
     code: &str,
     tenant: &str,
-    tenant_state: Option<&str>,
+    tenant_state: &str,
     code_verifier: Option<&str>,
-    client: Option<&str>,
-    transaction_id: Option<&str>,
-) -> Result<Value, CpCallError> {
+    client: &str,
+) -> Result<Value, ExchangeError> {
+    let unreachable = ExchangeError {
+        status: 0,
+        retry_after: None,
+    };
     if code.is_empty()
         || code.len() > 256
         || !code
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     {
-        return Err(CpCallError {
-            status: StatusCode::BAD_REQUEST,
-            detail: json!("Invalid handoff code"),
+        return Err(ExchangeError {
+            status: 400,
             retry_after: None,
         });
     }
-    let mut body = json!({"code": code, "tenant": tenant});
-    if let Some(ts) = tenant_state.filter(|s| !s.is_empty()) {
-        body["tenant_state"] = json!(ts);
-    }
-    if let Some(cv) = code_verifier.filter(|s| !s.is_empty()) {
+    let Some(secret) = internal_api_secret(state) else {
+        tracing::error!("hosted sign-in needs INTERNAL_API_SECRET");
+        return Err(unreachable);
+    };
+    let mut body =
+        json!({"code": code, "tenant": tenant, "tenant_state": tenant_state, "client": client});
+    if let Some(cv) = code_verifier {
         body["code_verifier"] = json!(cv);
     }
-    if let Some(c) = client.filter(|s| !s.is_empty()) {
-        body["client"] = json!(c);
-    }
-
-    let Some(secret) = internal_api_secret(state) else {
-        return Err(CpCallError {
-            status: StatusCode::SERVICE_UNAVAILABLE,
-            detail: json!("INTERNAL_API_SECRET is not configured"),
-            retry_after: None,
-        });
-    };
-    let url = format!(
-        "{}/api/identity/exchange-handoff",
-        cp_url.trim_end_matches('/')
-    );
-    let mut req = state
-        .http
-        .post(&url)
-        .header("X-Internal-Token", secret)
-        .json(&body)
-        .timeout(Duration::from_secs(10));
-    if let Some(tx) = transaction_id {
-        req = req.header("X-Longhouse-Auth-Transaction", tx);
-    }
-    let resp = req.send().await.map_err(|_| CpCallError {
-        status: StatusCode::SERVICE_UNAVAILABLE,
-        detail: json!("Control plane handoff exchange failed"),
-        retry_after: None,
-    })?;
-    if resp.status().as_u16() >= 400 {
-        return Err(map_cp_error_response(resp, "Control plane rejected handoff").await);
-    }
-    let raw_json: Value = resp
-        .json()
-        .await
-        .map_err(|_| CpCallError::contract("Control plane response was not valid JSON"))?;
-    let normalized = normalize_runtime_payload(&raw_json)?;
-    validate_runtime_payload(normalized, cp_url, tenant, state).await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn exchange_handoff_with_retry(
-    state: &AppState,
-    cp_url: &str,
-    code: &str,
-    tenant: &str,
-    tenant_state: Option<&str>,
-    code_verifier: Option<&str>,
-    client: Option<&str>,
-    transaction_id: Option<&str>,
-) -> Result<Value, CpCallError> {
-    for attempt in 0..2 {
-        match exchange_handoff_code(
-            state,
-            cp_url,
-            code,
-            tenant,
-            tenant_state,
-            code_verifier,
-            client,
-            transaction_id,
-        )
-        .await
-        {
-            Ok(v) => return Ok(v),
-            Err(err) if attempt == 0 && err.is_transient_handoff() => {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-            Err(err) => return Err(err),
-        }
-    }
-    Err(CpCallError::unavailable("handoff exchange retry exhausted"))
-}
-
-async fn refresh_through_control_plane(
-    state: &AppState,
-    cp_url: &str,
-    tenant: &str,
-    refresh_token: &str,
-) -> Result<Value, CpCallError> {
-    let tx_id = uuid::Uuid::new_v4().simple().to_string();
-    let url = format!(
-        "{}/api/identity/refresh-native-session",
-        cp_url.trim_end_matches('/')
-    );
-    let Some(secret) = internal_api_secret(state) else {
-        return Err(CpCallError::unavailable(
-            "INTERNAL_API_SECRET is not configured",
-        ));
-    };
     let resp = state
         .http
-        .post(&url)
+        .post(format!(
+            "{}/api/identity/exchange-handoff",
+            cp_url.trim_end_matches('/')
+        ))
         .header("X-Internal-Token", secret)
-        .header("X-Longhouse-Auth-Transaction", &tx_id)
-        .json(&json!({"refresh_token": refresh_token, "tenant": tenant}))
+        .json(&body)
         .timeout(Duration::from_secs(10))
         .send()
         .await
-        .map_err(|_| CpCallError::unavailable("Control plane native session refresh failed."))?;
-    if resp.status().as_u16() >= 400 {
-        return Err(map_cp_error_response(resp, "Control plane rejected native refresh").await);
+        .map_err(|err| {
+            tracing::warn!(error = %err, "control plane sign-in exchange failed");
+            ExchangeError {
+                status: 0,
+                retry_after: None,
+            }
+        })?;
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        let retry_after = resp
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        tracing::warn!(status, "control plane rejected sign-in code");
+        return Err(ExchangeError {
+            status,
+            retry_after,
+        });
     }
-    let raw_json: Value = resp
-        .json()
-        .await
-        .map_err(|_| CpCallError::contract("Control plane response was not valid JSON"))?;
-    let normalized = normalize_runtime_payload(&raw_json)?;
-    validate_runtime_payload(normalized, cp_url, tenant, state).await
+    let payload: Value = resp.json().await.map_err(|_| ExchangeError {
+        status: 0,
+        retry_after: None,
+    })?;
+    let user = payload.get("user").cloned().filter(Value::is_object);
+    match user {
+        Some(u) if u.get("cp_user_id").and_then(Value::as_i64).is_some() => Ok(u),
+        _ => {
+            tracing::error!("control plane sign-in answer has no user identity");
+            Err(unreachable)
+        }
+    }
 }
 
-async fn refresh_native_session_payload(
-    state: &AppState,
-    cp_url: &str,
-    tenant: &str,
-    refresh_token: &str,
-) -> Result<Value, CpCallError> {
-    match refresh_through_control_plane(state, cp_url, tenant, refresh_token).await {
-        Ok(v) => Ok(v),
-        Err(err) => {
-            if err.is_cp_outage() {
-                if let Some(continued) = state
-                    .auth_runtime
-                    .cp_jwks
-                    .continuation
-                    .continue_session(refresh_token, None)
+/// Link the control-plane person to this tenant's user (by `cp_user_id`, verified-email
+/// fallback on first sign-in), creating or refreshing the row.
+async fn resolve_cp_identity(state: &AppState, identity: &Value) -> Result<Value, Response> {
+    let params = json!({
+        "cp_user_id": identity.get("cp_user_id"),
+        "email": identity.get("email"),
+        "email_verified": identity.get("email_verified").and_then(Value::as_bool).unwrap_or(false),
+        "display_name": identity.get("display_name"),
+        "avatar_url": identity.get("avatar_url"),
+    });
+    let resolved = state
+        .catalog
+        .call("auth.user.resolve_cp.v2", params)
+        .await
+        .map_err(|err| {
+            if err.code == "conflict" {
+                let msg = match err
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.get("reason"))
+                    .and_then(Value::as_str)
                 {
-                    return Ok(continued);
-                }
-            } else if (400..500).contains(&err.status.as_u16())
-                && err.status != StatusCode::NOT_FOUND
-            {
-                state
-                    .auth_runtime
-                    .cp_jwks
-                    .continuation
-                    .forget(Some(refresh_token), None, true);
+                    Some("email_unverified_link") => "Email must be verified",
+                    _ => "Account link conflict",
+                };
+                return (StatusCode::FORBIDDEN, Json(json!({"detail": msg}))).into_response();
             }
-            Err(err)
-        }
-    }
-}
-
-async fn revoke_native_session_payload(
-    state: &AppState,
-    cp_url: Option<&str>,
-    tenant: &str,
-    refresh_token: Option<&str>,
-    revoke_authority: bool,
-    orphan_cleanup: bool,
-    strict: bool,
-) -> Result<bool, CpCallError> {
-    if let Some(rt) = refresh_token.filter(|s| !s.is_empty()) {
-        // Logout ends outage continuation immediately, even while CP is down.
-        state
-            .auth_runtime
-            .cp_jwks
-            .continuation
-            .forget(Some(rt), None, false);
-    }
-    let (Some(cp_url), Some(rt)) = (cp_url, refresh_token.filter(|s| !s.is_empty())) else {
-        if strict && cp_url.is_none() {
-            return Err(CpCallError {
-                status: StatusCode::NOT_FOUND,
-                detail: json!({"code": "cp_unavailable"}),
-                retry_after: None,
-            });
-        }
-        return Ok(false);
-    };
-    let tx_id = uuid::Uuid::new_v4().simple().to_string();
-    let mut payload = json!({"tenant": tenant, "refresh_token": rt});
-    if orphan_cleanup {
-        payload["orphan_cleanup"] = json!(true);
-    }
-    if revoke_authority {
-        payload["revoke_authority"] = json!(true);
-    }
-    let url = format!(
-        "{}/api/identity/revoke-native-session",
-        cp_url.trim_end_matches('/')
-    );
-    let Some(secret) = internal_api_secret(state) else {
-        if strict {
-            return Err(CpCallError {
-                status: StatusCode::SERVICE_UNAVAILABLE,
-                detail: json!({"code": "auth_misconfigured"}),
-                retry_after: None,
-            });
-        }
-        return Ok(false);
-    };
-    let resp = match state
-        .http
-        .post(&url)
-        .header("X-Internal-Token", secret)
-        .header("X-Longhouse-Auth-Transaction", &tx_id)
-        .json(&payload)
-        .timeout(Duration::from_secs(5))
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(_) => {
-            if strict {
-                return Err(CpCallError {
-                    status: StatusCode::SERVICE_UNAVAILABLE,
-                    detail: json!({"code": "cp_unavailable"}),
-                    retry_after: None,
-                });
-            }
-            return Ok(false);
-        }
-    };
-
-    if resp.status() != StatusCode::OK {
-        if strict && resp.status() == StatusCode::CONFLICT {
-            if let Ok(body) = resp.json::<Value>().await {
-                if let Some(detail) = body.get("detail") {
-                    if detail.get("code").and_then(Value::as_str)
-                        == Some("revocation_not_authorized")
-                    {
-                        return Err(CpCallError {
-                            status: StatusCode::CONFLICT,
-                            detail: detail.clone(),
-                            retry_after: None,
-                        });
-                    }
-                }
-            }
-        }
-        if strict {
-            return Err(CpCallError {
-                status: StatusCode::SERVICE_UNAVAILABLE,
-                detail: json!({"code": "cp_unavailable"}),
-                retry_after: None,
-            });
-        }
-        return Ok(false);
-    }
-
-    let ok = resp
-        .json::<Value>()
-        .await
-        .ok()
-        .and_then(|b| b.get("status").and_then(Value::as_str).map(|s| s == "ok"))
-        .unwrap_or(false);
-    if !ok {
-        if strict {
-            return Err(CpCallError {
-                status: StatusCode::SERVICE_UNAVAILABLE,
-                detail: json!({"code": "cp_unavailable"}),
-                retry_after: None,
-            });
-        }
-        return Ok(false);
-    }
-    Ok(true)
-}
-
-async fn best_effort_revoke_handoff(
-    state: &AppState,
-    cp_url: &str,
-    tenant: &str,
-    refresh_token: Option<&str>,
-    orphan_cleanup: bool,
-    transaction_id: Option<&str>,
-) {
-    let revoked = revoke_native_session_payload(
-        state,
-        Some(cp_url),
-        tenant,
-        refresh_token,
-        false,
-        orphan_cleanup,
-        false,
-    )
-    .await
-    .unwrap_or(false);
-    if revoked {
-        return;
-    }
-    let Some(tx) = transaction_id.map(str::trim).filter(|s| !s.is_empty()) else {
-        return;
-    };
-    let url = format!(
-        "{}/api/identity/revoke-handoff-session",
-        cp_url.trim_end_matches('/')
-    );
-    let Some(secret) = internal_api_secret(state) else {
-        return;
-    };
-    let _ = state
-        .http
-        .post(&url)
-        .header("X-Internal-Token", secret)
-        .header("X-Longhouse-Auth-Transaction", tx)
-        .json(&json!({"tenant": tenant, "transaction_id": tx}))
-        .timeout(Duration::from_secs(5))
-        .send()
-        .await;
+            catalog_auth_unavailable()
+        })?;
+    resolved
+        .get("user")
+        .cloned()
+        .filter(Value::is_object)
+        .ok_or_else(catalog_auth_unavailable)
 }
 
 fn redirect_response(location: &str, status: StatusCode) -> Response {
@@ -2835,6 +1904,12 @@ fn redirect_response(location: &str, status: StatusCode) -> Response {
     if let Ok(val) = HeaderValue::from_str(location) {
         resp.headers_mut().insert(header::LOCATION, val);
     }
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp.headers_mut().insert(
+        HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("no-referrer"),
+    );
     resp
 }
 
@@ -2852,15 +1927,9 @@ fn handoff_failure_redirect(
         percent_encode(error)
     );
     let mut resp = redirect_response(&loc, StatusCode::SEE_OTHER);
-    resp.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp.headers_mut().insert(
         HeaderName::from_static("content-security-policy"),
         HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
-    );
-    resp.headers_mut().insert(
-        HeaderName::from_static("referrer-policy"),
-        HeaderValue::from_static("no-referrer"),
     );
     if let Some(ra) = retry_after {
         if let Ok(v) = HeaderValue::from_str(ra) {
@@ -2868,13 +1937,11 @@ fn handoff_failure_redirect(
         }
     }
     if clear_login_state {
-        if let Some(ts) = tenant_state {
-            if let Some(cookie_name) = tenant_login_cookie_name(ts, true) {
-                append_cookie_header(
-                    resp.headers_mut(),
-                    format_delete_cookie(&cookie_name, "/", true, true),
-                );
-            }
+        if let Some(cookie_name) = tenant_state.and_then(|ts| tenant_login_cookie_name(ts, true)) {
+            append_cookie_header(
+                resp.headers_mut(),
+                format_delete_cookie(&cookie_name, "/", true, true),
+            );
         }
     }
     append_cookie_header(
@@ -2884,16 +1951,20 @@ fn handoff_failure_redirect(
     resp
 }
 
-fn refresh_failure_response(secure: bool, status: StatusCode, detail: Value) -> Response {
-    let mut resp = (status, Json(json!({"detail": detail}))).into_response();
-    append_clear_session_cookie(resp.headers_mut(), secure);
-    append_clear_refresh_cookie(resp.headers_mut(), secure);
-    set_no_store_headers(resp.headers_mut(), true);
+fn rate_limited_handoff(retry_after: u64) -> Response {
+    let mut resp = (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(json!({"detail": "Too many handoff attempts. Try again later."})),
+    )
+        .into_response();
+    if let Ok(v) = HeaderValue::from_str(&retry_after.to_string()) {
+        resp.headers_mut().insert(header::RETRY_AFTER, v);
+    }
     resp
 }
 
 // ---------------------------------------------------------------------------
-// Request / Query DTOs
+// Request DTOs
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize)]
@@ -2933,16 +2004,9 @@ pub struct NativeHandoffRequest {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct NativeRefreshRequest {
-    pub refresh_token: String,
-}
-
-#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NativeRevokeRequest {
-    pub refresh_token: String,
-    #[serde(default)]
-    pub revoke_authority: bool,
+pub struct InternalSessionRequest {
+    pub kind: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -2979,45 +2043,26 @@ pub async fn get_auth_methods_handler(State(state): State<AppState>) -> Response
     resp
 }
 
-/// `GET /api/auth/status`
-pub async fn auth_status_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    ext: Extensions,
-) -> Response {
-    let peer = peer_from_extensions(&ext);
-    let caller = match authenticate_browser_optional(&headers, peer, &state).await {
-        Ok(c) => c,
+/// `GET /api/auth/status`: always 200 when the catalog answers.
+pub async fn auth_status_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let body = match authenticate_optional(&headers, &state).await {
         Err(resp) => return resp,
-    };
-
-    let body = match caller {
-        None => json!({"authenticated": false, "user": Value::Null}),
-        Some(c) => {
-            let access_expires_in = if headers.contains_key(header::AUTHORIZATION) {
-                Value::Null
-            } else {
-                let secure =
-                    request_cookie_secure(&headers, peer, &state.auth, &state.auth_runtime.config);
-                extract_cookie(&headers, session_cookie_name(secure))
-                    .and_then(|tok| unverified_token_expiry(&tok))
-                    .map(|exp| json!((exp - now_epoch_i64()).max(0)))
-                    .unwrap_or(Value::Null)
-            };
+        Ok(None) => json!({"authenticated": false, "user": Value::Null}),
+        Ok(Some(c)) => {
+            let field = |k: &str, default: Value| c.user.get(k).cloned().unwrap_or(default);
             json!({
                 "authenticated": true,
-                "access_expires_in": access_expires_in,
                 "user": {
-                    "id": c.user.get("id").cloned().unwrap_or(Value::Null),
-                    "email": c.user.get("email").cloned().unwrap_or(Value::Null),
-                    "display_name": c.user.get("display_name").cloned().unwrap_or(Value::Null),
-                    "avatar_url": c.user.get("avatar_url").cloned().unwrap_or(Value::Null),
-                    "is_active": c.user.get("is_active").cloned().unwrap_or(json!(true)),
-                    "email_verified": c.user.get("email_verified").cloned().unwrap_or(json!(true)),
-                    "created_at": c.user.get("created_at").cloned().unwrap_or(Value::Null),
-                    "last_login": c.user.get("last_login").cloned().unwrap_or(Value::Null),
-                    "prefs": c.user.get("prefs").cloned().unwrap_or(Value::Null),
-                    "role": c.user.get("role").cloned().unwrap_or(json!("USER")),
+                    "id": field("id", Value::Null),
+                    "email": field("email", Value::Null),
+                    "display_name": field("display_name", Value::Null),
+                    "avatar_url": field("avatar_url", Value::Null),
+                    "is_active": field("is_active", json!(true)),
+                    "email_verified": field("email_verified", json!(true)),
+                    "created_at": field("created_at", Value::Null),
+                    "last_login": field("last_login", Value::Null),
+                    "prefs": field("prefs", Value::Null),
+                    "role": field("role", json!("USER")),
                 }
             })
         }
@@ -3025,32 +2070,6 @@ pub async fn auth_status_handler(
     let mut resp = (StatusCode::OK, Json(body)).into_response();
     set_no_store_headers(resp.headers_mut(), true);
     resp
-}
-
-/// `GET /api/auth/verify`
-pub async fn verify_session_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    ext: Extensions,
-) -> Response {
-    let peer = peer_from_extensions(&ext);
-    let has_auth_hdr = headers.contains_key(header::AUTHORIZATION);
-    match authenticate_browser_optional(&headers, peer, &state).await {
-        Ok(Some(_)) => {
-            let mut resp = StatusCode::NO_CONTENT.into_response();
-            set_no_store_headers(resp.headers_mut(), true);
-            resp
-        }
-        Ok(None) => {
-            let detail = if !state.auth.auth_disabled && has_auth_hdr {
-                "Invalid or expired authorization credential"
-            } else {
-                "Not authenticated"
-            };
-            (StatusCode::UNAUTHORIZED, Json(json!({"detail": detail}))).into_response()
-        }
-        Err(resp) => resp,
-    }
 }
 
 /// `POST /api/auth/password`
@@ -3133,116 +2152,7 @@ pub async fn password_login_handler(
         Ok(u) => u,
         Err(resp) => return resp,
     };
-    let dn = user
-        .get("display_name")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Local User");
-    match issue_local_session(&headers, peer, &state, &user, Some(dn), None).await {
-        Ok(resp) => resp,
-        Err(resp) => resp,
-    }
-}
-
-/// `POST /api/auth/cli-login`
-pub async fn cli_login_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    ext: Extensions,
-    Json(body): Json<PasswordLoginRequest>,
-) -> Response {
-    let peer = peer_from_extensions(&ext);
-    let cfg = &state.auth_runtime.config;
-    if is_hosted(&state.auth, cfg) {
-        return (
-            StatusCode::GONE,
-            Json(json!({"detail": "Hosted local CLI login is disabled"})),
-        )
-            .into_response();
-    }
-    let plain = cfg.longhouse_password.clone();
-    let hash = cfg.longhouse_password_hash.clone();
-    if plain.is_empty() && hash.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"detail": "Password auth not configured"})),
-        )
-            .into_response();
-    }
-
-    let client_ip = get_client_ip(&headers, peer, cfg.trusted_proxy_hops);
-    if let Some(retry_after) = state
-        .auth_runtime
-        .password_limiter
-        .check_and_reserve(&client_ip)
-    {
-        let mut resp = (
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(json!({"detail": "Too many password attempts. Try again later."})),
-        )
-            .into_response();
-        if let Ok(v) = HeaderValue::from_str(&retry_after.to_string()) {
-            resp.headers_mut().insert(header::RETRY_AFTER, v);
-        }
-        return resp;
-    }
-
-    let password_ok = match verify_password_attempt(body.password, plain, hash).await {
-        Ok(ok) => ok,
-        Err(resp) => {
-            state
-                .auth_runtime
-                .password_limiter
-                .release_attempt(&client_ip);
-            return resp;
-        }
-    };
-    if !password_ok {
-        state
-            .auth_runtime
-            .password_limiter
-            .record_failure(&client_ip);
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"detail": "Invalid password"})),
-        )
-            .into_response();
-    }
-    state
-        .auth_runtime
-        .password_limiter
-        .release_attempt(&client_ip);
-    state
-        .auth_runtime
-        .password_limiter
-        .clear_failures(&client_ip);
-
-    let user = match resolve_password_user(&state).await {
-        Ok(u) => u,
-        Err(resp) => return resp,
-    };
-    let Some(secret) = state.auth.jwt_secret.as_deref().filter(|s| !s.is_empty()) else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"detail": "JWT_SECRET is not configured"})),
-        )
-            .into_response();
-    };
-    let user_id = user.get("id").and_then(Value::as_i64).unwrap_or(0);
-    let email = user
-        .get("email")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let token = issue_access_token(
-        secret,
-        user_id,
-        email,
-        None,
-        None,
-        CLI_TOKEN_LIFETIME_SECS,
-        true,
-    );
-    (StatusCode::OK, Json(json!({"token": token}))).into_response()
+    sign_in_response(&headers, peer, &state, &user).await
 }
 
 /// `POST /api/auth/google`
@@ -3387,357 +2297,11 @@ pub async fn google_sign_in_handler(
     let Some(user) = resolved.get("user").filter(|v| v.is_object()) else {
         return catalog_auth_unavailable();
     };
-    match issue_local_session(&headers, peer, &state, user, None, None).await {
-        Ok(resp) => resp,
-        Err(resp) => resp,
-    }
+    sign_in_response(&headers, peer, &state, user).await
 }
 
-/// `POST /api/auth/dev-login`
-pub async fn dev_login_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    ext: Extensions,
-) -> Response {
-    let peer = peer_from_extensions(&ext);
-    if !state.auth.auth_disabled {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({"detail": "Dev login only available when AUTH_DISABLED=1"})),
-        )
-            .into_response();
-    }
-    let resolved = match state
-        .catalog
-        .call(
-            "auth.user.resolve_local.v2",
-            json!({
-                "email": "dev@local",
-                "provider": "dev",
-                "provider_user_id": "dev-user-1",
-                "role": "ADMIN",
-                "adopt_existing": false,
-                "require_email_match": false,
-                "max_users": Value::Null,
-                "promote_role": true,
-            }),
-        )
-        .await
-    {
-        Ok(v) => v,
-        Err(_) => return catalog_auth_unavailable(),
-    };
-    let Some(user) = resolved.get("user").filter(|v| v.is_object()) else {
-        return catalog_auth_unavailable();
-    };
-    let dn = user
-        .get("display_name")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Dev User");
-    match issue_local_session(&headers, peer, &state, user, Some(dn), None).await {
-        Ok(resp) => resp,
-        Err(resp) => resp,
-    }
-}
-
-/// `POST /api/auth/service-login`
-pub async fn service_login_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    ext: Extensions,
-) -> Response {
-    let peer = peer_from_extensions(&ext);
-    let cfg = &state.auth_runtime.config;
-    if is_hosted(&state.auth, cfg) {
-        return (
-            StatusCode::GONE,
-            Json(json!({"detail": "Hosted local service login is disabled"})),
-        )
-            .into_response();
-    }
-    let provided = headers
-        .get("x-service-secret")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let expected = cfg.smoke_test_secret.as_str();
-    if expected.is_empty() || !constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
-        return (StatusCode::FORBIDDEN, Json(json!({"detail": "Forbidden"}))).into_response();
-    }
-    let run_id = headers
-        .get("x-smoke-run-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .unwrap_or("");
-    let display_name = if run_id.is_empty() {
-        "Smoke Test".to_string()
-    } else {
-        let truncated: String = run_id.chars().take(20).collect();
-        format!("Smoke Test ({truncated})")
-    };
-
-    let resolved = match state
-        .catalog
-        .call(
-            "auth.user.resolve_local.v2",
-            json!({
-                "email": "smoke@service.local",
-                "provider": "service",
-                "provider_user_id": "smoke-test",
-                "role": "USER",
-                "adopt_existing": false,
-                "require_email_match": false,
-                "max_users": Value::Null,
-                "promote_role": false,
-            }),
-        )
-        .await
-    {
-        Ok(v) => v,
-        Err(_) => return catalog_auth_unavailable(),
-    };
-    let Some(user) = resolved.get("user").filter(|v| v.is_object()) else {
-        return catalog_auth_unavailable();
-    };
-    match issue_local_session(&headers, peer, &state, user, Some(&display_name), None).await {
-        Ok(resp) => resp,
-        Err(resp) => resp,
-    }
-}
-
-/// `POST /api/auth/refresh`
-pub async fn refresh_session_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    ext: Extensions,
-) -> Response {
-    let peer = peer_from_extensions(&ext);
-    // Per-cookie rate limit matching `limit_per_cookie("auth-refresh", 120, 60)`.
-    let cookie_key = extract_cookie(&headers, "__Host-lh_refresh")
-        .or_else(|| extract_cookie(&headers, LEGACY_REFRESH_COOKIE_NAME))
-        .map(|v| format!("auth-refresh:cookie:{}", &sha256_hex(&v)[..24]))
-        .unwrap_or_else(|| "auth-refresh:cookie:none".to_string());
-    if let Some(ra) =
-        state
-            .auth_runtime
-            .route_limiter
-            .check(&cookie_key, 120, 60, state.auth.auth_disabled)
-    {
-        return rate_limited_response(ra);
-    }
-    let cfg = &state.auth_runtime.config;
-    if let Err(resp) = require_browser_auth_header(&headers, peer, &state.auth, cfg) {
-        return resp;
-    }
-
-    let secure = request_cookie_secure(&headers, peer, &state.auth, cfg);
-    let raw_rt = extract_cookie(&headers, refresh_cookie_name(secure));
-
-    if let Some(cp_url) = cfg.control_plane_url.as_deref() {
-        let Some(raw_rt) = raw_rt else {
-            return refresh_failure_response(
-                secure,
-                StatusCode::UNAUTHORIZED,
-                json!("No refresh token"),
-            );
-        };
-        let tenant = match hosted_instance_id(cfg) {
-            Ok(t) => t,
-            Err(resp) => return resp,
-        };
-        let payload = match refresh_native_session_payload(&state, cp_url, &tenant, &raw_rt).await
-        {
-            Ok(p) => p,
-            Err(err) => {
-                if err.code() == Some("cp_contract_invalid") {
-                    return (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        Json(json!({
-                            "detail": {
-                                "code": "cp_contract_invalid",
-                                "message": "The control plane sent an unreadable sign-in reply. Try again shortly.",
-                            }
-                        })),
-                    )
-                        .into_response();
-                }
-                if matches!(
-                    err.code(),
-                    Some("cp_unavailable" | "tenant_internal_auth_failed")
-                ) || err.status.as_u16() >= 500
-                {
-                    return (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        Json(json!({"detail": {"code": "cp_unavailable"}})),
-                    )
-                        .into_response();
-                }
-                if matches!(err.status.as_u16(), 400 | 401 | 403 | 410 | 422) {
-                    return refresh_failure_response(
-                        secure,
-                        StatusCode::UNAUTHORIZED,
-                        json!("Refresh token expired or revoked"),
-                    );
-                }
-                return err.into_response();
-            }
-        };
-
-        let Some(next_raw) = payload
-            .get("refresh_token")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        else {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"detail": {"code": "cp_unavailable"}})),
-            )
-                .into_response();
-        };
-        let Some(runtime_token) = payload.get("runtime_token").and_then(Value::as_str) else {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"detail": {"code": "cp_unavailable"}})),
-            )
-                .into_response();
-        };
-        let at_seconds = payload
-            .get("expires_in")
-            .and_then(Value::as_i64)
-            .unwrap_or(ACCESS_TOKEN_LIFETIME_SECS);
-        let refresh_max_age = match hosted_refresh_cookie_max_age(&payload) {
-            Ok(ma) => ma,
-            Err(err) => return err.into_response(),
-        };
-
-        let mut resp = (
-            StatusCode::OK,
-            Json(json!({"expires_in": at_seconds, "token_type": "bearer"})),
-        )
-            .into_response();
-        append_set_session_cookie(resp.headers_mut(), runtime_token, at_seconds, secure);
-        append_set_refresh_cookie(resp.headers_mut(), next_raw, refresh_max_age, secure);
-        set_no_store_headers(resp.headers_mut(), true);
-        return resp;
-    }
-
-    // Local self-hosted catalog refresh rotation.
-    let Some(raw_rt) = raw_rt else {
-        return refresh_failure_response(
-            secure,
-            StatusCode::UNAUTHORIZED,
-            json!("No refresh token"),
-        );
-    };
-    let Some(secret) = state.auth.jwt_secret.as_deref().filter(|s| !s.is_empty()) else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"detail": "JWT_SECRET is not configured"})),
-        )
-            .into_response();
-    };
-
-    let mut next_raw = derive_rotation_token(secret, &raw_rt);
-    let now = Utc::now();
-    let idle_exp = now + ChronoDuration::days(REFRESH_IDLE_LIFETIME_DAYS);
-    let result = match state
-        .catalog
-        .call(
-            "auth.refresh.rotate.v2",
-            json!({
-                "token_hash": sha256_hex(&raw_rt),
-                "next_token_hash": sha256_hex(&next_raw),
-                "now": now.to_rfc3339(),
-                "idle_expires_at": idle_exp.to_rfc3339(),
-                "reuse_grace_seconds": REFRESH_REUSE_GRACE_SECONDS,
-            }),
-        )
-        .await
-    {
-        Ok(v) => v,
-        Err(_) => return catalog_auth_unavailable(),
-    };
-
-    let result_status = result.get("status").and_then(Value::as_str).unwrap_or("");
-    if result_status == "stale_replay" {
-        let current_hash = result
-            .get("current_token_hash")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let mut candidate = raw_rt.clone();
-        let mut found = false;
-        for _ in 0..32 {
-            candidate = derive_rotation_token(secret, &candidate);
-            if !current_hash.is_empty()
-                && constant_time_eq(sha256_hex(&candidate).as_bytes(), current_hash.as_bytes())
-            {
-                next_raw = candidate;
-                found = true;
-                break;
-            }
-        }
-        if !found {
-            let mut resp = (
-                StatusCode::CONFLICT,
-                Json(json!({"detail": "Refresh retry superseded"})),
-            )
-                .into_response();
-            resp.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            resp.headers_mut()
-                .insert(header::VARY, HeaderValue::from_static("Cookie"));
-            return resp;
-        }
-    } else if result_status != "rotated" && result_status != "exact_replay" {
-        return refresh_failure_response(
-            secure,
-            StatusCode::UNAUTHORIZED,
-            json!("Refresh token expired or revoked"),
-        );
-    }
-
-    let Some(user) = result.get("user").filter(|v| v.is_object()) else {
-        return catalog_auth_unavailable();
-    };
-    let user_id = user.get("id").and_then(Value::as_i64).unwrap_or(0);
-    let email = user
-        .get("email")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let display_name = user.get("display_name").and_then(Value::as_str);
-    let avatar_url = user.get("avatar_url").and_then(Value::as_str);
-
-    let access_token = issue_access_token(
-        secret,
-        user_id,
-        email,
-        display_name,
-        avatar_url,
-        ACCESS_TOKEN_LIFETIME_SECS,
-        false,
-    );
-    let mut resp = (
-        StatusCode::OK,
-        Json(json!({"expires_in": ACCESS_TOKEN_LIFETIME_SECS, "token_type": "bearer"})),
-    )
-        .into_response();
-    append_set_session_cookie(
-        resp.headers_mut(),
-        &access_token,
-        ACCESS_TOKEN_LIFETIME_SECS,
-        secure,
-    );
-    append_set_refresh_cookie(
-        resp.headers_mut(),
-        &next_raw,
-        LOCAL_REFRESH_COOKIE_MAX_AGE,
-        secure,
-    );
-    set_no_store_headers(resp.headers_mut(), true);
-    resp
-}
-
-/// `POST /api/auth/logout`
+/// `POST /api/auth/logout[?everywhere=1]`: delete the presented session, or every
+/// `web` and `ios` session of its owner, and clear the cookie.
 pub async fn logout_handler(
     State(state): State<AppState>,
     Query(query): Query<LogoutQuery>,
@@ -3749,86 +2313,45 @@ pub async fn logout_handler(
     if let Err(resp) = require_browser_auth_header(&headers, peer, &state.auth, cfg) {
         return resp;
     }
-
     let secure = request_cookie_secure(&headers, peer, &state.auth, cfg);
-    let raw_rt = extract_cookie(&headers, refresh_cookie_name(secure));
-    let mut revocation_failed = false;
-    let mut revocation_rejected = false;
-    let mut authority_missing = false;
+    let token = presented_credential(&headers)
+        .filter(|t| t.starts_with(SESSION_TOKEN_PREFIX) || t.starts_with(PROBE_TOKEN_PREFIX));
 
-    if let Some(ref rt) = raw_rt {
-        if let Some(cp_url) = cfg.control_plane_url.as_deref() {
-            match hosted_instance_id(cfg) {
-                Ok(tenant) => {
-                    if let Err(err) = revoke_native_session_payload(
-                        &state,
-                        Some(cp_url),
-                        &tenant,
-                        Some(rt),
-                        query.everywhere,
-                        false,
-                        true,
-                    )
-                    .await
-                    {
-                        if query.everywhere && err.status == StatusCode::CONFLICT {
-                            revocation_rejected = true;
-                        } else {
-                            revocation_failed = true;
-                        }
-                    }
-                }
-                Err(_) => revocation_failed = true,
+    let mut status = StatusCode::NO_CONTENT;
+    let params = if query.everywhere {
+        match authenticate_user(&headers, &state).await {
+            Ok(caller) if caller.device_credential.is_none() => {
+                Some(json!({"owner_id": caller.owner_id, "token_hash": Value::Null}))
             }
-        } else if state
+            Ok(_) => {
+                status = StatusCode::FORBIDDEN;
+                None
+            }
+            Err(resp) => {
+                status = resp.status();
+                None
+            }
+        }
+    } else {
+        token.map(|t| json!({"owner_id": Value::Null, "token_hash": sha256_hex(&t)}))
+    };
+    if let Some(params) = params {
+        if state
             .catalog
-            .call(
-                "auth.refresh.revoke_family.v2",
-                json!({
-                    "token_hash": sha256_hex(rt),
-                    "now": Utc::now().to_rfc3339(),
-                }),
-            )
+            .call("auth.session.delete.v2", params)
             .await
             .is_err()
         {
-            revocation_failed = true;
+            status = StatusCode::SERVICE_UNAVAILABLE;
         }
-    } else if query.everywhere {
-        authority_missing = true;
     }
 
-    let mut resp = StatusCode::NO_CONTENT.into_response();
-    if authority_missing {
-        *resp.status_mut() = StatusCode::UNAUTHORIZED;
-        resp.headers_mut().insert(
-            HeaderName::from_static("x-longhouse-error-code"),
-            HeaderValue::from_static("missing_authority"),
-        );
-    } else if revocation_rejected {
-        *resp.status_mut() = StatusCode::CONFLICT;
-        resp.headers_mut().insert(
-            HeaderName::from_static("x-longhouse-error-code"),
-            HeaderValue::from_static("revocation_not_authorized"),
-        );
-    } else if revocation_failed {
-        *resp.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
-        resp.headers_mut()
-            .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
-    }
-
+    let mut resp = status.into_response();
     append_clear_session_cookie(resp.headers_mut(), secure);
-    append_clear_refresh_cookie(resp.headers_mut(), secure);
-    // Also clear legacy `zerg_session` cookie if present.
-    append_cookie_header(
-        resp.headers_mut(),
-        format_delete_cookie(LEGACY_ZERG_SESSION_COOKIE_NAME, "/", true, secure),
-    );
     resp.headers_mut().insert(
         HeaderName::from_static("x-longhouse-signed-out"),
         HeaderValue::from_static("1"),
     );
-
     let attempt_cookie = tenant_handoff_attempt_cookie_name(secure);
     for name in all_cookie_names(&headers) {
         if is_tenant_login_cookie_name(&name, secure) || name == attempt_cookie {
@@ -4018,7 +2541,8 @@ pub async fn start_handoff_handler(
     resp
 }
 
-/// `GET /api/auth/accept-handoff`
+/// `GET /api/auth/accept-handoff`: the browser returns from the control plane with a
+/// one-use code. Exchange it for identity, sign the person in, go to `return_to`.
 pub async fn accept_handoff_handler(
     State(state): State<AppState>,
     Query(query): Query<AcceptHandoffQuery>,
@@ -4035,8 +2559,6 @@ pub async fn accept_handoff_handler(
             .into_response();
     };
     let return_to = query.return_to.as_deref();
-    let transaction_id = handoff_transaction_id(query.tenant_state.as_deref());
-
     let Some(code) = query.code.as_deref().filter(|s| !s.is_empty()) else {
         return handoff_failure_redirect(return_to, "handoff_missing", false, None, None);
     };
@@ -4045,74 +2567,49 @@ pub async fn accept_handoff_handler(
     }
 
     // Ignore browser prefetchers so they never spend a one-use handoff code.
-    let purpose = format!(
-        "{},{}",
+    let header_str = |name: &str| {
         headers
-            .get("purpose")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or(""),
-        headers
-            .get("sec-purpose")
+            .get(name)
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
-    )
-    .to_ascii_lowercase();
-    let fetch_dest = headers
-        .get("sec-fetch-dest")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if purpose.contains("prefetch") || (!fetch_dest.is_empty() && fetch_dest != "document") {
+            .trim()
+            .to_ascii_lowercase()
+    };
+    let fetch_dest = header_str("sec-fetch-dest");
+    if header_str("purpose").contains("prefetch")
+        || header_str("sec-purpose").contains("prefetch")
+        || (!fetch_dest.is_empty() && fetch_dest != "document")
+    {
         let mut resp = StatusCode::NO_CONTENT.into_response();
-        resp.headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        resp.headers_mut().insert(
-            HeaderName::from_static("referrer-policy"),
-            HeaderValue::from_static("no-referrer"),
-        );
+        set_no_store_headers(resp.headers_mut(), false);
         return resp;
     }
 
-    let cookie_secure = true;
     let Some(tenant_state) = query.tenant_state.as_deref().filter(|s| !s.is_empty()) else {
         return handoff_failure_redirect(return_to, "login_state_not_returned", false, None, None);
     };
-    let login_cookie_name = tenant_login_cookie_name(tenant_state, cookie_secure);
-    let expected_secret =
-        match tenant_login_cookie_secret(internal_api_secret(&state), tenant_state) {
-            Ok(s) => s,
-            Err(_) => {
-                return handoff_failure_redirect(
-                    return_to,
-                    "auth_misconfigured",
-                    false,
-                    None,
-                    None,
-                );
-            }
-        };
-    let (Some(login_cookie_name), Some(expected_secret)) = (login_cookie_name, expected_secret)
+    let Ok(expected_secret) = tenant_login_cookie_secret(internal_api_secret(&state), tenant_state)
     else {
+        return handoff_failure_redirect(return_to, "auth_misconfigured", false, None, None);
+    };
+    let (Some(login_cookie_name), Some(expected_secret)) = (
+        tenant_login_cookie_name(tenant_state, true),
+        expected_secret,
+    ) else {
         return handoff_failure_redirect(return_to, "login_state_malformed", false, None, None);
     };
-
     let actual_secret = extract_cookie(&headers, &login_cookie_name);
     if actual_secret.is_none() && tenant_login_state_has_expired(tenant_state) {
+        // A restored tab: start a fresh sign-in instead of showing an error.
         let safe_return =
             normalize_local_return_to(return_to).unwrap_or_else(|| "/timeline".into());
-        let loc = format!(
-            "/api/auth/start-handoff?return_to={}",
-            percent_encode(&safe_return)
+        return redirect_response(
+            &format!(
+                "/api/auth/start-handoff?return_to={}",
+                percent_encode(&safe_return)
+            ),
+            StatusCode::SEE_OTHER,
         );
-        let mut resp = redirect_response(&loc, StatusCode::SEE_OTHER);
-        resp.headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        resp.headers_mut().insert(
-            HeaderName::from_static("referrer-policy"),
-            HeaderValue::from_static("no-referrer"),
-        );
-        return resp;
     }
     let Some(actual_secret) = actual_secret else {
         return handoff_failure_redirect(
@@ -4148,154 +2645,78 @@ pub async fn accept_handoff_handler(
         return handoff_failure_redirect(return_to, "rate_limited", false, None, Some(&ra));
     }
 
-    let payload = match exchange_handoff_with_retry(
-        &state,
-        cp_url,
-        code,
-        &tenant,
-        Some(tenant_state),
-        None,
-        Some("web"),
-        Some(&transaction_id),
-    )
-    .await
-    {
-        Ok(p) => p,
-        Err(err) => {
-            if err.code() == Some("cp_contract_invalid") {
-                best_effort_revoke_handoff(
-                    &state,
-                    &cp_url,
-                    &tenant,
-                    None,
-                    true,
-                    Some(&transaction_id),
-                )
-                .await;
+    let identity =
+        match exchange_handoff_code(&state, cp_url, code, &tenant, tenant_state, None, "web").await
+        {
+            Ok(identity) => identity,
+            Err(err) => {
+                let error_code = match err.status {
+                    404 | 410 => "handoff_expired",
+                    403 => "login_state_mismatch",
+                    0 | 500.. => "cp_unavailable",
+                    _ => "handoff_failed",
+                };
+                let keep_state = error_code == "cp_unavailable";
+                return handoff_failure_redirect(
+                    return_to,
+                    error_code,
+                    !keep_state,
+                    Some(tenant_state),
+                    err.retry_after.as_deref(),
+                );
             }
-            let error_code = match err.status.as_u16() {
-                404 | 410 => "handoff_expired",
-                403 => "login_state_mismatch",
-                _ if err.code() == Some("cp_contract_invalid") => "auth_misconfigured",
-                s if s >= 500 => "cp_unavailable",
-                _ => "handoff_failed",
+        };
+    let user = match resolve_cp_identity(&state, &identity).await {
+        Ok(u) => u,
+        Err(resp) => {
+            let unavailable = resp.status() == StatusCode::SERVICE_UNAVAILABLE;
+            let code = if unavailable {
+                "catalog_unavailable"
+            } else {
+                "handoff_failed"
             };
-            let preserve_state = matches!(error_code, "cp_unavailable" | "auth_misconfigured");
             return handoff_failure_redirect(
                 return_to,
-                error_code,
-                !preserve_state,
+                code,
+                !unavailable,
                 Some(tenant_state),
-                err.retry_after.as_deref(),
+                None,
             );
         }
     };
-
-    let runtime_token = payload
-        .get("runtime_token")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let expires_in = payload
-        .get("expires_in")
-        .and_then(Value::as_i64)
-        .unwrap_or(ACCESS_TOKEN_LIFETIME_SECS);
-    let Some(refresh_token) = payload
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    else {
-        best_effort_revoke_handoff(&state, &cp_url, &tenant, None, true, Some(&transaction_id))
-            .await;
-        return handoff_failure_redirect(
-            return_to,
-            "auth_misconfigured",
-            false,
-            Some(tenant_state),
-            None,
-        );
+    let token = match user_owner_id(&user) {
+        Ok(owner_id) => mint_session(&state, owner_id, "web").await,
+        Err(resp) => Err(resp),
     };
-
-    let refresh_max_age = match hosted_refresh_cookie_max_age(&payload) {
-        Ok(ma) => ma,
-        Err(err) => {
-            best_effort_revoke_handoff(
-                &state,
-                &cp_url,
-                &tenant,
-                Some(refresh_token),
-                true,
-                Some(&transaction_id),
+    let token = match token {
+        Ok(t) => t,
+        Err(_) => {
+            return handoff_failure_redirect(
+                return_to,
+                "catalog_unavailable",
+                false,
+                Some(tenant_state),
+                None,
             )
-            .await;
-            let e = if err.code() == Some("cp_contract_invalid") {
-                "auth_misconfigured"
-            } else {
-                "cp_unavailable"
-            };
-            return handoff_failure_redirect(return_to, e, false, Some(tenant_state), None);
         }
     };
-
-    // Validate runtime token resolves to an active catalog user.
-    if let Err(err_resp) = authenticate_token_value(runtime_token, &state, false).await {
-        let is_5xx = err_resp.status().as_u16() >= 500;
-        let validation_error = if is_5xx {
-            "catalog_unavailable"
-        } else {
-            "handoff_failed"
-        };
-        if !is_5xx {
-            best_effort_revoke_handoff(
-                &state,
-                &cp_url,
-                &tenant,
-                Some(refresh_token),
-                true,
-                Some(&transaction_id),
-            )
-            .await;
-        }
-        return handoff_failure_redirect(
-            return_to,
-            validation_error,
-            !is_5xx,
-            Some(tenant_state),
-            None,
-        );
-    }
 
     let safe_return = normalize_local_return_to(return_to).unwrap_or_else(|| "/timeline".into());
     let mut resp = redirect_response(&safe_return, StatusCode::SEE_OTHER);
-    append_set_session_cookie(resp.headers_mut(), runtime_token, expires_in, cookie_secure);
-    append_set_refresh_cookie(
+    append_set_session_cookie(resp.headers_mut(), &token, true);
+    append_cookie_header(
         resp.headers_mut(),
-        refresh_token,
-        refresh_max_age,
-        cookie_secure,
+        format_delete_cookie(&login_cookie_name, "/", true, true),
     );
     append_cookie_header(
         resp.headers_mut(),
-        format_delete_cookie(&login_cookie_name, "/", true, cookie_secure),
-    );
-    append_cookie_header(
-        resp.headers_mut(),
-        format_delete_cookie(
-            tenant_handoff_attempt_cookie_name(cookie_secure),
-            "/",
-            true,
-            cookie_secure,
-        ),
-    );
-    resp.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    resp.headers_mut().insert(
-        HeaderName::from_static("referrer-policy"),
-        HeaderValue::from_static("no-referrer"),
+        format_delete_cookie(tenant_handoff_attempt_cookie_name(true), "/", true, true),
     );
     resp
 }
 
-/// `POST /api/auth/accept-native-handoff`
+/// `POST /api/auth/accept-native-handoff`: the iOS app exchanges its code (with the
+/// PKCE verifier) for a bearer session token.
 pub async fn accept_native_handoff_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -4330,7 +2751,6 @@ pub async fn accept_native_handoff_handler(
         Ok(t) => t,
         Err(resp) => return resp,
     };
-    let transaction_id = handoff_transaction_id(Some(&body.tenant_state));
     let client_ip = get_client_ip(&headers, peer, cfg.trusted_proxy_hops);
     if let Err(retry_after) = state.auth_runtime.handoff_limiter.enforce(
         &tenant,
@@ -4338,236 +2758,148 @@ pub async fn accept_native_handoff_handler(
         Some(&body.tenant_state),
         Some(&client_ip),
     ) {
-        let mut resp = (
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(json!({"detail": "Too many handoff attempts. Try again later."})),
-        )
-            .into_response();
-        if let Ok(v) = HeaderValue::from_str(&retry_after.to_string()) {
-            resp.headers_mut().insert(header::RETRY_AFTER, v);
-        }
-        return resp;
+        return rate_limited_handoff(retry_after);
     }
 
-    let payload = match exchange_handoff_with_retry(
+    let identity = match exchange_handoff_code(
         &state,
-        &cp_url,
+        cp_url,
         &body.code,
         &tenant,
-        Some(&body.tenant_state),
+        &body.tenant_state,
         Some(&body.code_verifier),
-        Some("ios"),
-        Some(&transaction_id),
+        "ios",
     )
     .await
     {
-        Ok(p) => p,
+        Ok(identity) => identity,
         Err(err) => {
-            if err.code() == Some("cp_contract_invalid") {
-                best_effort_revoke_handoff(
-                    &state,
-                    &cp_url,
-                    &tenant,
-                    None,
-                    true,
-                    Some(&transaction_id),
-                )
-                .await;
-            }
-            return err.into_response();
+            let (status, code) = match err.status {
+                0 | 500.. => (StatusCode::SERVICE_UNAVAILABLE, "cp_unavailable"),
+                404 | 410 => (StatusCode::GONE, "handoff_expired"),
+                403 => (StatusCode::FORBIDDEN, "login_state_mismatch"),
+                _ => (StatusCode::BAD_REQUEST, "handoff_failed"),
+            };
+            return (status, Json(json!({"detail": {"code": code}}))).into_response();
         }
     };
-
-    let normalized = match normalize_runtime_payload(&payload) {
-        Ok(p) => p,
-        Err(err) => {
-            best_effort_revoke_handoff(&state, &cp_url, &tenant, None, true, Some(&transaction_id))
-                .await;
-            return err.into_response();
-        }
+    let token = match resolve_cp_identity(&state, &identity).await {
+        Ok(user) => match user_owner_id(&user) {
+            Ok(owner_id) => mint_session(&state, owner_id, "ios").await,
+            Err(resp) => Err(resp),
+        },
+        Err(resp) => Err(resp),
     };
-    let runtime_token = normalized
-        .get("runtime_token")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let Some(refresh_token) = normalized
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    else {
-        best_effort_revoke_handoff(&state, &cp_url, &tenant, None, true, Some(&transaction_id))
-            .await;
-        return CpCallError::contract("Control plane response missing native refresh token.")
-            .into_response();
-    };
-
-    if let Err(err_resp) = authenticate_token_value(runtime_token, &state, false).await {
-        if err_resp.status().as_u16() < 500 {
-            best_effort_revoke_handoff(&state, &cp_url, &tenant, Some(refresh_token), false, None)
-                .await;
-        }
-        return err_resp;
-    }
-
-    let mut resp = (StatusCode::OK, Json(normalized)).into_response();
-    set_no_store_headers(resp.headers_mut(), false);
-    resp
-}
-
-/// `POST /api/auth/refresh-native-session`
-pub async fn refresh_native_session_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    ext: Extensions,
-    Json(body): Json<NativeRefreshRequest>,
-) -> Response {
-    let peer = peer_from_extensions(&ext);
-    let cfg = &state.auth_runtime.config;
-    if let Err(resp) = reject_cross_origin_form_post(&headers, peer, &state.auth, cfg) {
-        return resp;
-    }
-    if body.refresh_token.len() > MAX_NATIVE_REFRESH_TOKEN_LENGTH {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"detail": "Invalid refresh token length"})),
-        )
-            .into_response();
-    }
-    let refresh_token = body.refresh_token.trim();
-    if refresh_token.is_empty() {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"detail": "Missing refresh token"})),
-        )
-            .into_response();
-    }
-    let Some(cp_url) = cfg.control_plane_url.as_deref() else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({"detail": "Hosted native session refresh is not configured"})),
-        )
-            .into_response();
-    };
-    let tenant = match hosted_instance_id(cfg) {
-        Ok(t) => t,
-        Err(resp) => return resp,
-    };
-    let client_ip = get_client_ip(&headers, peer, cfg.trusted_proxy_hops);
-    if let Err(retry_after) = state.auth_runtime.handoff_limiter.enforce(
-        &tenant,
-        "native-refresh",
-        Some(refresh_token),
-        Some(&client_ip),
-    ) {
-        let mut resp = (
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(json!({"detail": "Too many handoff attempts. Try again later."})),
-        )
-            .into_response();
-        if let Ok(v) = HeaderValue::from_str(&retry_after.to_string()) {
-            resp.headers_mut().insert(header::RETRY_AFTER, v);
-        }
-        return resp;
-    }
-
-    match refresh_native_session_payload(&state, &cp_url, &tenant, refresh_token).await {
-        Ok(payload) => {
-            let mut resp = (StatusCode::OK, Json(payload)).into_response();
+    match token {
+        Ok(token) => {
+            let mut resp = (
+                StatusCode::OK,
+                Json(json!({"token": token, "token_type": "bearer"})),
+            )
+                .into_response();
             set_no_store_headers(resp.headers_mut(), false);
             resp
         }
-        Err(err) => err.into_response(),
+        Err(resp) => resp,
     }
 }
 
-/// `POST /api/auth/revoke-native-session`
-pub async fn revoke_native_session_handler(
+async fn tenant_owner_id(state: &AppState) -> Result<i64, Response> {
+    let owner = state
+        .catalog
+        .call("auth.owner.get.v2", json!({}))
+        .await
+        .map_err(|_| catalog_auth_unavailable())?;
+    owner
+        .get("owner_id")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({"detail": "This tenant has no owner yet"})),
+            )
+                .into_response()
+        })
+}
+
+/// `POST /api/internal/auth/sessions` (control plane only): mint a `web` session for
+/// canary QA or a read-only `probe` session for monitoring.
+pub async fn internal_mint_session_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
-    ext: Extensions,
-    Json(body): Json<NativeRevokeRequest>,
+    Json(body): Json<InternalSessionRequest>,
 ) -> Response {
-    let peer = peer_from_extensions(&ext);
-    let cfg = &state.auth_runtime.config;
-    if let Err(resp) = reject_cross_origin_form_post(&headers, peer, &state.auth, cfg) {
+    if let Err(resp) = crate::routes_utility::require_internal_token(&headers, &state) {
         return resp;
     }
-    if body.refresh_token.len() > MAX_NATIVE_REFRESH_TOKEN_LENGTH {
+    if body.kind != "web" && body.kind != "probe" {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"detail": "Invalid refresh token length"})),
+            Json(json!({"detail": "kind must be web or probe"})),
         )
             .into_response();
     }
-    let refresh_token = body.refresh_token.trim();
-    if refresh_token.is_empty() {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"detail": "Missing refresh token"})),
-        )
-            .into_response();
-    }
-    let Some(cp_url) = cfg.control_plane_url.as_deref() else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({"detail": "Hosted native session revoke is not configured"})),
-        )
-            .into_response();
+    let token = match tenant_owner_id(&state).await {
+        Ok(owner_id) => mint_session(&state, owner_id, &body.kind).await,
+        Err(resp) => Err(resp),
     };
-    let tenant = match hosted_instance_id(cfg) {
-        Ok(t) => t,
-        Err(resp) => return resp,
-    };
-    let client_ip = get_client_ip(&headers, peer, cfg.trusted_proxy_hops);
-    if let Err(retry_after) = state.auth_runtime.handoff_limiter.enforce(
-        &tenant,
-        "native-revoke",
-        Some(refresh_token),
-        Some(&client_ip),
-    ) {
-        let mut resp = (
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(json!({"detail": "Too many handoff attempts. Try again later."})),
-        )
-            .into_response();
-        if let Ok(v) = HeaderValue::from_str(&retry_after.to_string()) {
-            resp.headers_mut().insert(header::RETRY_AFTER, v);
+    match token {
+        Ok(token) => {
+            let mut resp = (
+                StatusCode::OK,
+                Json(json!({"token": token, "kind": body.kind})),
+            )
+                .into_response();
+            set_no_store_headers(resp.headers_mut(), false);
+            resp
         }
+        Err(resp) => resp,
+    }
+}
+
+/// `POST /api/internal/auth/sign-out-everywhere` (control plane only): end every
+/// `web` and `ios` session, for example after a password reset.
+pub async fn internal_sign_out_everywhere_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = crate::routes_utility::require_internal_token(&headers, &state) {
         return resp;
     }
-
-    match revoke_native_session_payload(
-        &state,
-        Some(&cp_url),
-        &tenant,
-        Some(refresh_token),
-        body.revoke_authority,
-        false,
-        true,
-    )
-    .await
+    let owner_id = match tenant_owner_id(&state).await {
+        Ok(id) => id,
+        Err(resp) if resp.status() == StatusCode::NOT_FOUND => {
+            return StatusCode::NO_CONTENT.into_response()
+        }
+        Err(resp) => return resp,
+    };
+    match state
+        .catalog
+        .call(
+            "auth.session.delete.v2",
+            json!({"owner_id": owner_id, "token_hash": Value::Null}),
+        )
+        .await
     {
-        Ok(_) => {
-            let mut resp = (StatusCode::OK, Json(json!({"status": "ok"}))).into_response();
-            set_no_store_headers(resp.headers_mut(), false);
-            resp
-        }
-        Err(err) => err.into_response(),
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(_) => catalog_auth_unavailable(),
     }
 }
 
-/// All 15 `/api/auth/*` endpoints ready to merge into `main.rs`.
+/// Mint a real `web` session for tests that need a signed-in caller.
+#[cfg(test)]
+pub async fn test_session_token(state: &AppState, owner_id: i64) -> String {
+    mint_session(state, owner_id, "web")
+        .await
+        .unwrap_or_else(|resp| panic!("test session for owner {owner_id}: {}", resp.status()))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/auth/methods", get(get_auth_methods_handler))
         .route("/api/auth/status", get(auth_status_handler))
-        .route("/api/auth/verify", get(verify_session_handler))
         .route("/api/auth/password", post(password_login_handler))
         .route("/api/auth/google", post(google_sign_in_handler))
-        .route("/api/auth/dev-login", post(dev_login_handler))
-        .route("/api/auth/cli-login", post(cli_login_handler))
-        .route("/api/auth/service-login", post(service_login_handler))
-        .route("/api/auth/refresh", post(refresh_session_handler))
         .route("/api/auth/logout", post(logout_handler))
         .route("/api/auth/start-handoff", get(start_handoff_handler))
         .route("/api/auth/accept-handoff", get(accept_handoff_handler))
@@ -4576,12 +2908,12 @@ pub fn router() -> Router<AppState> {
             post(accept_native_handoff_handler),
         )
         .route(
-            "/api/auth/refresh-native-session",
-            post(refresh_native_session_handler),
+            "/api/internal/auth/sessions",
+            post(internal_mint_session_handler),
         )
         .route(
-            "/api/auth/revoke-native-session",
-            post(revoke_native_session_handler),
+            "/api/internal/auth/sign-out-everywhere",
+            post(internal_sign_out_everywhere_handler),
         )
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
 }
@@ -4617,84 +2949,32 @@ mod tests {
     }
 
     #[test]
-    fn hs256_access_token_issuance_and_verification_roundtrip() {
-        let secret = "super-secret-jwt-key-for-tests";
-        let now = now_epoch_i64();
-        let login_tok = issue_access_token(
-            secret,
-            7,
-            "alice@example.com",
-            Some("Alice"),
-            Some("/static/avatars/a.png"),
-            600,
-            true,
-        );
-        let claims = verify_session_jwt_full(&login_tok, secret, now).expect("valid login JWT");
-        assert_eq!(claims.owner_id, 7);
-        assert!(claims.auth_time.is_some());
-        assert!(unverified_token_expiry(&login_tok).is_some_and(|e| e >= now + 590));
-
-        // Refresh tokens do NOT carry auth_time.
-        let refresh_tok =
-            issue_access_token(secret, 7, "alice@example.com", None, None, 600, false);
-        let r_claims =
-            verify_session_jwt_full(&refresh_tok, secret, now).expect("valid refresh JWT");
-        assert_eq!(r_claims.owner_id, 7);
-        assert_eq!(r_claims.auth_time, None);
-
-        // Wrong secret and expired timestamps fail closed.
-        assert_eq!(
-            verify_session_jwt_full(&login_tok, "wrong-secret", now),
-            Err("invalid_signature")
-        );
-        assert_eq!(
-            verify_session_jwt_full(&login_tok, secret, now + 601),
-            Err("token_expired")
-        );
-
-        // Managed-session token signed with same secret must be rejected.
-        let zst = encode_hs256_jwt(
-            &json!({"sub": "7", "typ": "managed_session", "exp": now + 600}),
-            secret,
-        );
-        assert_eq!(
-            verify_session_jwt_full(&zst, secret, now),
-            Err("invalid_token_type")
-        );
-    }
-
-    #[test]
-    fn cookie_formatting_and_secure_names_match_python() {
+    fn session_cookie_names_follow_the_scheme() {
         let mut h_http = HeaderMap::new();
-        append_set_session_cookie(&mut h_http, "tok1", 600, false);
-        append_set_refresh_cookie(&mut h_http, "rt1", 3600, false);
-        let cookies_http: Vec<String> = h_http
-            .get_all(header::SET_COOKIE)
-            .iter()
-            .map(|v| v.to_str().unwrap().to_string())
-            .collect();
-        assert_eq!(cookies_http.len(), 2);
-        assert!(cookies_http[0].starts_with("longhouse_session=tok1;"));
-        assert!(cookies_http[0].contains("HttpOnly"));
-        assert!(cookies_http[0].contains("SameSite=Lax"));
-        assert!(!cookies_http[0].contains("Secure"));
-        assert!(cookies_http[1].starts_with("longhouse_refresh=rt1;"));
-        assert!(cookies_http[1].contains("Path=/api/auth"));
+        append_set_session_cookie(&mut h_http, "lhs_a", false);
+        let c = h_http.get(header::SET_COOKIE).unwrap().to_str().unwrap();
+        assert!(c.starts_with("longhouse_session=lhs_a;"));
+        assert!(c.contains("HttpOnly") && c.contains("SameSite=Lax") && !c.contains("Secure"));
 
         let mut h_https = HeaderMap::new();
-        append_set_session_cookie(&mut h_https, "tok2", 600, true);
-        let cookies_https: Vec<String> = h_https
-            .get_all(header::SET_COOKIE)
-            .iter()
-            .map(|v| v.to_str().unwrap().to_string())
-            .collect();
-        // Sets __Host-lh_session AND retires legacy longhouse_session + longhouse_refresh.
-        assert_eq!(cookies_https.len(), 3);
-        assert!(cookies_https[0].starts_with("__Host-lh_session=tok2;"));
-        assert!(cookies_https[0].contains("Secure"));
-        assert!(cookies_https[0].contains("Path=/"));
-        assert!(cookies_https[1].starts_with("longhouse_session=;"));
-        assert!(cookies_https[2].starts_with("longhouse_refresh=;"));
+        append_set_session_cookie(&mut h_https, "lhs_b", true);
+        let c = h_https.get(header::SET_COOKIE).unwrap().to_str().unwrap();
+        assert!(c.starts_with("__Host-lh_session=lhs_b;"));
+        assert!(c.contains("Secure") && c.contains("Path=/"));
+
+        let mut req = HeaderMap::new();
+        req.insert(
+            header::COOKIE,
+            HeaderValue::from_static("a=1; longhouse_session=lhs_c"),
+        );
+        assert_eq!(presented_credential(&req).as_deref(), Some("lhs_c"));
+        req.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer zdt_d"),
+        );
+        assert_eq!(presented_credential(&req).as_deref(), Some("zdt_d"));
+        req.insert(header::AUTHORIZATION, HeaderValue::from_static("Basic x"));
+        assert_eq!(presented_credential(&req), None);
     }
 
     #[test]
@@ -4752,29 +3032,6 @@ mod tests {
             auth_disabled: true,
         };
         assert!(require_recent_login(&dev_caller, "create a device token").is_ok());
-    }
-
-    #[test]
-    fn rotation_token_derivation_is_deterministic_and_prefixed() {
-        let next1 = derive_rotation_token("secret-a", "raw-token-1");
-        let next2 = derive_rotation_token("secret-a", "raw-token-1");
-        let diff = derive_rotation_token("secret-b", "raw-token-1");
-        assert_eq!(next1, next2);
-        assert_ne!(next1, diff);
-        assert!(next1.starts_with("lhr_"));
-    }
-
-    #[test]
-    fn native_revoke_request_forbids_unknown_fields() {
-        let bad = serde_json::from_str::<NativeRevokeRequest>(
-            r#"{"refresh_token":"rt","session_id":"sid-not-allowed"}"#,
-        );
-        assert!(bad.is_err());
-        let good = serde_json::from_str::<NativeRevokeRequest>(
-            r#"{"refresh_token":"rt","revoke_authority":true}"#,
-        )
-        .expect("valid revoke request");
-        assert!(good.revoke_authority);
     }
 
     #[test]
@@ -4838,7 +3095,10 @@ mod tests {
         vars.insert("LONGHOUSE_COOKIE_SECURE", "true");
 
         let rt = AuthRuntimeConfig::from_lookup(|k| vars.get(k).map(|v| (*v).to_string()));
-        assert_eq!(rt.control_plane_url.as_deref(), Some("https://cp.example.com"));
+        assert_eq!(
+            rt.control_plane_url.as_deref(),
+            Some("https://cp.example.com")
+        );
         assert_eq!(rt.instance_id.as_deref(), Some("my-tenant-1"));
         assert_eq!(rt.trusted_proxy_hops, 2);
         assert_eq!(

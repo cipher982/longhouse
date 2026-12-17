@@ -43,8 +43,6 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine;
 use chrono::Utc;
 use futures_util::stream::Stream;
 use longhouse_catalogd::events::{
@@ -58,8 +56,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, mpsc};
 use uuid::Uuid;
 
-use crate::agent_auth::{resolve_device_token_raw, verify_agents_caller, AgentAuthError};
-use crate::auth::{authenticate_headers, AuthOutcome};
+use crate::agent_auth::{verify_agents_caller, AgentAuthError};
 use crate::control_channel::{ConnectedMachine, SseStreamGuard};
 use crate::env_config::env_nonempty;
 use crate::http_util::{bool_field, json_err, str_field};
@@ -92,7 +89,6 @@ const SSE_CHANNEL_CAPACITY: usize = 64;
 const CLOSE_PROTOCOL_ERROR: u16 = 1002;
 const CLOSE_SERVICE_RESTART: u16 = 1012;
 const CLOSE_TRY_AGAIN_LATER: u16 = 1013;
-const CLOSE_UNAUTHORIZED: u16 = 4401;
 const CLOSE_HEARTBEAT_TIMEOUT: u16 = 4408;
 
 // ---------------------------------------------------------------------------
@@ -626,7 +622,6 @@ enum BrowserAuthResult {
         owner_id: i64,
         is_admin: bool,
         user: Option<Value>,
-        token_exp: Option<i64>,
     },
     Http(Response),
 }
@@ -659,105 +654,22 @@ async fn authorize_browser_caller(
         &effective_headers
     };
 
-    let raw_token = extract_raw_bearer_or_cookie(hdrs);
-    let token_exp = raw_token.as_deref().and_then(extract_unverified_jwt_exp);
-
-    match authenticate_headers(hdrs, &state.auth) {
-        AuthOutcome::Authenticated { owner_id } => BrowserAuthResult::Authenticated {
-            owner_id,
-            is_admin: state.auth.auth_disabled,
-            user: None,
-            token_exp,
-        },
-        AuthOutcome::DeviceToken(raw_tok) => {
-            match resolve_device_token_raw(&raw_tok, state).await {
-                Ok(principal) => BrowserAuthResult::Authenticated {
-                    owner_id: principal.owner_id,
-                    is_admin: false,
-                    user: None,
-                    token_exp: None,
-                },
-                Err((code, body)) => BrowserAuthResult::Http((code, Json(body)).into_response()),
+    match authenticate_user(hdrs, state).await {
+        Ok(caller) => {
+            let is_admin = caller.auth_disabled
+                || caller
+                    .user
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .is_some_and(|r| r.eq_ignore_ascii_case("ADMIN"));
+            BrowserAuthResult::Authenticated {
+                owner_id: caller.owner_id,
+                is_admin,
+                user: Some(caller.user),
             }
         }
-        AuthOutcome::ControlPlaneAuth => {
-            // Hosted CP RS256 cookies: run full `authenticate_user` verification which fails
-            // closed on missing/invalid auth.
-            match authenticate_user(hdrs, None, state, false).await {
-                Ok(caller) => {
-                    let is_admin = caller
-                        .user
-                        .get("role")
-                        .and_then(Value::as_str)
-                        .is_some_and(|r| r.eq_ignore_ascii_case("ADMIN"))
-                        || caller.auth_disabled;
-                    BrowserAuthResult::Authenticated {
-                        owner_id: caller.owner_id,
-                        is_admin,
-                        user: Some(caller.user),
-                        token_exp,
-                    }
-                }
-                Err(resp) => BrowserAuthResult::Http(resp),
-            }
-        }
-        AuthOutcome::Unauthorized(reason) => BrowserAuthResult::Http(
-            (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({"detail": format!("Not authenticated ({reason})")})),
-            )
-                .into_response(),
-        ),
+        Err(resp) => BrowserAuthResult::Http(resp),
     }
-}
-
-fn extract_raw_bearer_or_cookie(headers: &HeaderMap) -> Option<String> {
-    if let Some(auth_hdr) = headers.get("authorization") {
-        let raw = auth_hdr.to_str().ok()?.trim();
-        let rest = raw
-            .strip_prefix("Bearer ")
-            .or_else(|| raw.strip_prefix("bearer "))?;
-        let tok = rest.trim();
-        return if tok.is_empty() {
-            None
-        } else {
-            Some(tok.to_string())
-        };
-    }
-    for cookie_hdr in headers.get_all("cookie") {
-        let Ok(raw) = cookie_hdr.to_str() else {
-            continue;
-        };
-        for pair in raw.split(';') {
-            let Some((k, v)) = pair.split_once('=') else {
-                continue;
-            };
-            let name = k.trim();
-            if name == "__Host-lh_session" || name == "longhouse_session" {
-                let val = v.trim();
-                if !val.is_empty() {
-                    return Some(val.to_string());
-                }
-            }
-        }
-    }
-    None
-}
-
-fn extract_unverified_jwt_exp(token: &str) -> Option<i64> {
-    if token.starts_with("zdt_") {
-        return None;
-    }
-    let mut parts = token.split('.');
-    let _header = parts.next()?;
-    let payload_b64 = parts.next()?;
-    let _sig = parts.next()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    let payload_bytes = URL_SAFE_NO_PAD.decode(payload_b64).ok()?;
-    let payload: Value = serde_json::from_slice(&payload_bytes).ok()?;
-    payload.get("exp").and_then(Value::as_i64)
 }
 
 fn now_ms() -> i64 {
@@ -3397,14 +3309,13 @@ pub async fn client_ws_handler(
     }
 
     // 2. Pre-upgrade browser/device authentication (fail closed with 401/503).
-    let (owner_id, is_admin, user_snapshot, token_exp) =
+    let (owner_id, is_admin, user_snapshot) =
         match authorize_browser_caller(req.headers(), query.token.as_deref(), &state).await {
             BrowserAuthResult::Authenticated {
                 owner_id,
                 is_admin,
                 user,
-                token_exp,
-            } => (owner_id, is_admin, user, token_exp),
+            } => (owner_id, is_admin, user),
             BrowserAuthResult::Http(resp) => return resp,
         };
 
@@ -3457,7 +3368,6 @@ pub async fn client_ws_handler(
             client_id,
             owner_id,
             user_snapshot,
-            token_exp,
             initial_topics,
             outbound_rx,
         )
@@ -3472,7 +3382,6 @@ async fn handle_client_ws_socket(
     client_id: String,
     owner_id: i64,
     user_snapshot: Option<Value>,
-    token_exp: Option<i64>,
     initial_topics: Vec<String>,
     mut outbound_rx: mpsc::Receiver<WsOutbound>,
 ) {
@@ -3518,17 +3427,6 @@ async fn handle_client_ws_socket(
         .await;
     }
 
-    let expiry_sleep = async {
-        match token_exp {
-            Some(exp) => {
-                let remaining = exp.saturating_sub(Utc::now().timestamp()).max(0) as u64;
-                tokio::time::sleep(Duration::from_secs(remaining)).await;
-            }
-            None => std::future::pending::<()>().await,
-        }
-    };
-    tokio::pin!(expiry_sleep);
-
     let mut heartbeat = tokio::time::interval(Duration::from_secs(WS_HEARTBEAT_SECS));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     heartbeat.tick().await;
@@ -3561,10 +3459,6 @@ async fn handle_client_ws_socket(
                     close_ws(&mut socket, CLOSE_SERVICE_RESTART, "host.lifecycle").await;
                     break;
                 }
-            }
-            _ = &mut expiry_sleep => {
-                close_ws(&mut socket, CLOSE_UNAUTHORIZED, "Unauthorized").await;
-                break;
             }
             outbound = outbound_rx.recv() => {
                 match outbound {
@@ -4492,17 +4386,6 @@ mod tests {
         .unwrap();
     }
 
-    fn sign_hs256_session_jwt(secret: &str, owner_id: i64, exp: i64) -> String {
-        let header_b64 = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
-        let payload = json!({"sub": owner_id.to_string(), "typ": "session", "exp": exp});
-        let payload_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap());
-        let signing_input = format!("{header_b64}.{payload_b64}");
-        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
-        let tag = ring::hmac::sign(&key, signing_input.as_bytes());
-        let sig_b64 = URL_SAFE_NO_PAD.encode(tag.as_ref());
-        format!("{signing_input}.{sig_b64}")
-    }
-
     #[test]
     fn route_registration_merges_cleanly_with_workspace_and_read_routes_without_conflicts() {
         let merged: Router<AppState> = Router::new()
@@ -4841,9 +4724,18 @@ mod tests {
         seed_session(&db_path, 1, &owner1_canary, "canary", "canary");
 
         let app = router().with_state(state.clone());
-        let exp = Utc::now().timestamp() + 300;
-        let owner2_jwt = sign_hs256_session_jwt(secret, 2, exp);
-        let owner1_jwt = sign_hs256_session_jwt(secret, 1, exp);
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            for id in [1, 2] {
+                conn.execute(
+                    "INSERT OR IGNORE INTO users (id, email, created_at) VALUES (?1, ?2, CURRENT_TIMESTAMP)",
+                    rusqlite::params![id, format!("owner{id}@test.local")],
+                )
+                .unwrap();
+            }
+        }
+        let owner2_jwt = crate::routes_auth::test_session_token(&state, 2).await;
+        let owner1_jwt = crate::routes_auth::test_session_token(&state, 1).await;
 
         // Unauthenticated workspace stream -> 401.
         let unauth = app
@@ -5005,8 +4897,7 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let exp = Utc::now().timestamp() + 300;
-        let jwt = sign_hs256_session_jwt(&secret, 1, exp);
+        let jwt = crate::routes_auth::test_session_token(&state, 1).await;
 
         // 1. Bad Origin rejected pre-upgrade with 403 Forbidden.
         let mut bad_origin_req = format!("ws://{addr}/api/ws").into_client_request().unwrap();

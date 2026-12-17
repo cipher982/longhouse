@@ -14,7 +14,7 @@ use std::fs;
 use std::path::Path;
 
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
-use axum::http::{header, Extensions, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -377,9 +377,8 @@ pub async fn list_device_tokens_handler(
     State(state): State<AppState>,
     Query(query): Query<ListTokensQuery>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -402,10 +401,9 @@ pub async fn list_device_tokens_handler(
 pub async fn create_device_token_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
-    ext: Extensions,
     Json(body): Json<CreateTokenRequest>,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -442,9 +440,8 @@ pub async fn get_device_token_handler(
     State(state): State<AppState>,
     AxumPath(token_id): AxumPath<String>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -477,9 +474,8 @@ pub async fn revoke_device_token_handler(
     State(state): State<AppState>,
     AxumPath(token_id): AxumPath<String>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -509,9 +505,8 @@ pub async fn revoke_device_token_handler(
 pub async fn revoke_all_device_tokens_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -544,9 +539,8 @@ pub async fn revoke_machine_handler(
     State(state): State<AppState>,
     AxumPath(device_id): AxumPath<String>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -659,10 +653,9 @@ pub async fn revoke_own_device_token_handler(
 pub async fn create_connect_code_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
-    ext: Extensions,
     Json(body): Json<ConnectCodeRequest>,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -763,10 +756,9 @@ pub async fn redeem_connect_code_handler(
 pub async fn register_apns_device_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
-    ext: Extensions,
     Json(body): Json<ApnsRegisterRequest>,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -842,10 +834,9 @@ pub async fn register_apns_device_handler(
 pub async fn register_apns_live_activity_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
-    ext: Extensions,
     Json(body): Json<ApnsLiveActivityRegisterRequest>,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -929,10 +920,9 @@ pub async fn register_apns_live_activity_handler(
 pub async fn end_apns_live_activity_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
-    ext: Extensions,
     Json(body): Json<ApnsLiveActivityEndRequest>,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -987,9 +977,8 @@ fn format_user_out(user: &Value) -> Value {
 pub async fn read_current_user_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -1000,10 +989,9 @@ pub async fn read_current_user_handler(
 pub async fn update_current_user_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
-    ext: Extensions,
     Json(patch): Json<Value>,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -1143,9 +1131,8 @@ fn load_notification_prefs_json(user: &Value) -> Value {
 pub async fn read_current_user_notifications_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -1160,14 +1147,12 @@ pub async fn read_current_user_notifications_handler(
 pub async fn update_current_user_notifications_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
-    ext: Extensions,
     Json(patch): Json<Value>,
 ) -> Response {
-    let mut caller =
-        match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
-            Ok(c) => c,
-            Err(resp) => return resp,
-        };
+    let mut caller = match authenticate_user(&headers, &state).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
     let Some(obj) = patch.as_object() else {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1269,10 +1254,9 @@ pub async fn update_current_user_notifications_handler(
 pub async fn update_current_user_client_presence_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
-    ext: Extensions,
     Json(body): Json<ClientPresenceHeartbeatRequest>,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -1523,7 +1507,7 @@ pub async fn upload_current_user_avatar_handler(
 ) -> Response {
     let peer = peer_from_extensions(req.extensions());
     let headers = req.headers().clone();
-    let caller = match authenticate_user(&headers, peer, &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };

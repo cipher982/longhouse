@@ -72,8 +72,6 @@ use longhouse_core::state_projector::{format_utc, parse_dt};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::agent_auth::resolve_device_token_raw;
-use crate::auth::{authenticate_headers, AuthOutcome};
 use crate::http_util::json_err;
 use crate::transcript_render::{DETAIL_FULL, DETAIL_LITE};
 use crate::AppState;
@@ -254,34 +252,13 @@ pub fn router() -> Router<AppState> {
 // Auth & Objects Root Helpers
 // ---------------------------------------------------------------------------
 
-pub(super) enum BrowserAuthResult {
-    Owner(i64),
-    Http(Response),
-}
-
-pub(super) async fn authorize_browser(headers: &HeaderMap, state: &AppState) -> BrowserAuthResult {
-    match authenticate_headers(headers, &state.auth) {
-        AuthOutcome::Authenticated { owner_id } => BrowserAuthResult::Owner(owner_id),
-        AuthOutcome::DeviceToken(raw_token) => {
-            match resolve_device_token_raw(&raw_token, state).await {
-                Ok(principal) => BrowserAuthResult::Owner(principal.owner_id),
-                Err((code, body)) => BrowserAuthResult::Http((code, Json(body)).into_response()),
-            }
-        }
-        AuthOutcome::ControlPlaneAuth => {
-            match crate::routes_auth::authenticate_user(headers, None, state, false).await {
-                Ok(caller) => BrowserAuthResult::Owner(caller.owner_id),
-                Err(resp) => BrowserAuthResult::Http(resp),
-            }
-        }
-        AuthOutcome::Unauthorized(reason) => BrowserAuthResult::Http(
-            (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({"detail": format!("Unauthorized: {reason}")})),
-            )
-                .into_response(),
-        ),
-    }
+pub(super) async fn authorize_browser(
+    headers: &HeaderMap,
+    state: &AppState,
+) -> Result<i64, Response> {
+    crate::routes_auth::authenticate_user(headers, state)
+        .await
+        .map(|caller| caller.owner_id)
 }
 
 pub(super) fn parse_uuid_or_422(raw: &str, label: &str) -> Result<Uuid, Response> {

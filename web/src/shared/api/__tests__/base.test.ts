@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-const { fetchWithRefreshMock } = vi.hoisted(() => ({
-  fetchWithRefreshMock: vi.fn(),
+const { fetchWithAuthMock } = vi.hoisted(() => ({
+  fetchWithAuthMock: vi.fn(),
 }));
 
 
 // Mock the config module before importing buildUrl
-vi.mock("@/shared/auth/auth-refresh", () => ({
-  fetchWithRefresh: fetchWithRefreshMock,
+vi.mock("@/shared/auth/authFetch", () => ({
+  fetchWithAuth: fetchWithAuthMock,
 }));
 
 vi.mock('@/shared/lib/config', () => ({
@@ -80,7 +80,7 @@ describe('ApiError', () => {
 
 describe("host-link API observations", () => {
   it("records K1 restart refusals and accepts any successful write as serving evidence", async () => {
-    fetchWithRefreshMock.mockReset();
+    fetchWithAuthMock.mockReset();
     hostLinkStore.observeLifecycle({
       state: "serving",
       runtime_epoch: "runtime-before",
@@ -102,7 +102,7 @@ describe("host-link API observations", () => {
         cutoff: new Date(now + 90_000).toISOString(),
       },
     };
-    fetchWithRefreshMock.mockResolvedValueOnce(
+    fetchWithAuthMock.mockResolvedValueOnce(
       new Response(JSON.stringify(body), {
         status: 503,
         headers: { "Content-Type": "application/json" },
@@ -118,7 +118,7 @@ describe("host-link API observations", () => {
       claim: { attempt_id: "attempt-1" },
     });
 
-    fetchWithRefreshMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    fetchWithAuthMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
     await request("/sessions/session-1/input", { method: "POST" });
     expect(hostLinkStore.getSnapshot()).toMatchObject({
       state: "serving",
@@ -128,10 +128,10 @@ describe("host-link API observations", () => {
 });
 
 describe("request across a tenant restart", () => {
-  beforeEach(() => fetchWithRefreshMock.mockReset());
+  beforeEach(() => fetchWithAuthMock.mockReset());
   afterEach(() => {
     vi.useRealTimers();
-    fetchWithRefreshMock.mockReset();
+    fetchWithAuthMock.mockReset();
   });
 
   const restarting = () =>
@@ -147,7 +147,7 @@ describe("request across a tenant restart", () => {
 
   it("waits out a short 503 on a read and returns the real answer", async () => {
     vi.useFakeTimers();
-    fetchWithRefreshMock
+    fetchWithAuthMock
       .mockResolvedValueOnce(restarting())
       .mockResolvedValueOnce(new Response("bad gateway", { status: 502 }))
       .mockResolvedValueOnce(ok());
@@ -155,12 +155,12 @@ describe("request across a tenant restart", () => {
     const pending = request<{ sessions: unknown[] }>("/agents/sessions");
     await vi.advanceTimersByTimeAsync(10_000);
     await expect(pending).resolves.toEqual({ sessions: [] });
-    expect(fetchWithRefreshMock).toHaveBeenCalledTimes(3);
+    expect(fetchWithAuthMock).toHaveBeenCalledTimes(3);
   });
 
   it("rides out a dropped connection on a read", async () => {
     vi.useFakeTimers();
-    fetchWithRefreshMock
+    fetchWithAuthMock
       .mockRejectedValueOnce(new TypeError("Failed to fetch"))
       .mockResolvedValueOnce(ok());
 
@@ -171,31 +171,31 @@ describe("request across a tenant restart", () => {
 
   it("gives the 503 to the caller once the budget is spent", async () => {
     vi.useFakeTimers();
-    fetchWithRefreshMock.mockImplementation(async () => restarting());
+    fetchWithAuthMock.mockImplementation(async () => restarting());
 
     const pending = request("/agents/sessions");
     const settled = expect(pending).rejects.toMatchObject({ status: 503 });
     await vi.advanceTimersByTimeAsync(20_000);
     await settled;
-    const calls = fetchWithRefreshMock.mock.calls.length;
+    const calls = fetchWithAuthMock.mock.calls.length;
     expect(calls).toBeGreaterThan(2);
     expect(calls).toBeLessThan(12);
   });
 
   it("never repeats a write", async () => {
-    fetchWithRefreshMock.mockResolvedValueOnce(restarting());
+    fetchWithAuthMock.mockResolvedValueOnce(restarting());
     await expect(request("/sessions/s-1/input", { method: "POST" })).rejects.toMatchObject({ status: 503 });
-    expect(fetchWithRefreshMock).toHaveBeenCalledTimes(1);
+    expect(fetchWithAuthMock).toHaveBeenCalledTimes(1);
   });
 
   it("does not retry an app 503 without Retry-After", async () => {
-    fetchWithRefreshMock.mockResolvedValueOnce(
+    fetchWithAuthMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ detail: "embeddings unavailable" }), {
         status: 503,
         headers: { "Content-Type": "application/json" },
       }),
     );
     await expect(request("/agents/recall")).rejects.toMatchObject({ status: 503 });
-    expect(fetchWithRefreshMock).toHaveBeenCalledTimes(1);
+    expect(fetchWithAuthMock).toHaveBeenCalledTimes(1);
   });
 });

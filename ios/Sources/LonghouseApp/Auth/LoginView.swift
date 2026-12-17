@@ -572,9 +572,11 @@ struct LoginView: View {
             await MainActor.run { isSigningIn = false; localErrorMessage = "Invalid server URL" }
             return
         }
+        let generation = SharedAuthStore.authGeneration(for: appState.serverURL)
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.addValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpShouldHandleCookies = false
 
         do {
             request.httpBody = try JSONSerialization.data(withJSONObject: ["password": password])
@@ -590,7 +592,17 @@ struct LoginView: View {
                 return
             }
 
-            let sessionEstablished = await appState.finishLoginFromSharedCookies()
+            // The server also sets a browser cookie; the app ignores it and
+            // uses the token in the body as its bearer.
+            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let token = json["token"] as? String else {
+                await MainActor.run {
+                    isSigningIn = false
+                    localErrorMessage = "Sign in returned no session token"
+                }
+                return
+            }
+            let sessionEstablished = await appState.finishSignIn(token: token, expectedGeneration: generation)
 
             await MainActor.run {
                 if !sessionEstablished {

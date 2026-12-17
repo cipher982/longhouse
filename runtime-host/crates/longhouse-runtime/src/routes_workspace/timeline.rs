@@ -27,7 +27,7 @@ use super::projection::{
     build_session_response_json, f64_field, inject_console_control_facts, project_session_hud_json,
     ResolvedSession, SearchMatchMeta,
 };
-use super::{authorize_browser, format_age, normalize_iso_dt, BrowserAuthResult};
+use super::{authorize_browser, format_age, normalize_iso_dt};
 
 #[derive(Debug, Deserialize)]
 pub struct WallQuery {
@@ -450,8 +450,8 @@ pub async fn timeline_sessions_handler(
 ) -> Response {
     let started = Instant::now();
     let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::Http(resp) => return resp,
+        Ok(id) => id,
+        Err(resp) => return resp,
     };
 
     let raw_limit = query.limit.unwrap_or(20);

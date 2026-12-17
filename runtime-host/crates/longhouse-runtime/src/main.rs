@@ -14,10 +14,10 @@ mod cli;
 mod context;
 mod control_channel;
 mod control_dispatch;
-mod cp_jwks;
 mod embedder;
 mod env_config;
 mod funnel;
+mod google_jwks;
 mod host_guard;
 mod http_util;
 mod live_preview;
@@ -63,6 +63,8 @@ use std::time::Instant;
 #[derive(Default)]
 pub struct RuntimeMetrics {
     pub rust_requests_total: AtomicU64,
+    /// Responses by status class: index 0 = 1xx .. 4 = 5xx.
+    pub responses_by_class: [AtomicU64; 5],
     pub rust_timeline_calls: AtomicU64,
     pub rust_timeline_total_us: AtomicU64,
 }
@@ -186,13 +188,27 @@ async fn request_metrics_middleware(
 ) -> Response {
     let _in_flight = lifecycle.acquire_in_flight();
     let route_group = extract_api_route_group(req.uri().path()).map(RouteGroupBuf::from_slice);
-    let started = route_group.as_ref().map(|_| Instant::now());
+    let started = Instant::now();
+    let method = req.method().clone();
+    let path = route_group.as_ref().map(|g| g.as_str().to_owned());
     let resp = next.run(req).await;
-    if let (Some(group), Some(started)) = (route_group, started) {
-        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-        projectors.record_request_latency(group.as_str(), elapsed_ms, resp.status().as_u16());
+    let status = resp.status().as_u16();
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    if let Some(group) = &route_group {
+        projectors.record_request_latency(group.as_str(), elapsed_ms, status);
     }
     metrics.rust_requests_total.fetch_add(1, Ordering::Relaxed);
+    let class = usize::from(status / 100).clamp(1, 5) - 1;
+    metrics.responses_by_class[class].fetch_add(1, Ordering::Relaxed);
+    if status >= 500 {
+        tracing::warn!(
+            %method,
+            route = path.as_deref().unwrap_or("non-api"),
+            status,
+            elapsed_ms = elapsed_ms.round() as u64,
+            "request failed"
+        );
+    }
     resp
 }
 
@@ -326,7 +342,8 @@ pub(crate) fn build_router(state: AppState, enforce_local_host: bool) -> Router 
         .merge(routes_utility::router())
         .merge(routes_workspace::router())
         .merge(routes_frontend::frontend_routes())
-        .fallback(routes_frontend::spa_fallback_handler);
+        .fallback(routes_frontend::spa_fallback_handler)
+        .layer(axum::middleware::from_fn(auth::probe_read_only));
     if state.utility.config.funnel_facts_enabled {
         router = router.layer(axum::middleware::from_fn_with_state(
             state.utility.funnel.clone(), funnel::observe,

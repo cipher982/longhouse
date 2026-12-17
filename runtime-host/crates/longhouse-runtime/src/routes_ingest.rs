@@ -53,10 +53,7 @@ use longhouse_catalog_core::time::parse_sqlite_utc;
 use longhouse_catalog_core::title::sanitize_timeline_title;
 use longhouse_catalog_core::validation::{is_canonical_uuid, is_lower_sha256};
 
-use crate::agent_auth::{
-    resolve_device_token_raw, verify_agents_caller, AgentAuthError, AgentPrincipal,
-};
-use crate::auth::{authenticate_headers, AuthOutcome};
+use crate::agent_auth::{verify_agents_caller, AgentAuthError, AgentPrincipal};
 use crate::catalog_backend::CatalogBackendError;
 use crate::object_store::{
     decode_envelope_wire, encode_raw_object_payload, encode_render_object_payload,
@@ -728,36 +725,9 @@ async fn authorize_media_caller(
         };
     }
 
-    // Check fast HS256 / Bearer zdt_ path first (accepts either cookie name regardless of scheme).
-    match authenticate_headers(headers, &state.auth) {
-        AuthOutcome::Authenticated { owner_id } => MediaAuthResult::Owner(owner_id),
-        AuthOutcome::DeviceToken(raw_token) => {
-            match resolve_device_token_raw(&raw_token, state).await {
-                Ok(principal) => MediaAuthResult::Owner(principal.owner_id),
-                Err((code, body)) => MediaAuthResult::Http((code, Json(body)).into_response()),
-            }
-        }
-        AuthOutcome::ControlPlaneAuth => {
-            // Hosted RS256 Control-Plane JWKS: verify natively via `routes_auth::authenticate_user`
-            // (which checks JWKS + continuation grants).
-            match authenticate_user(headers, None, state, false).await {
-                Ok(caller) => MediaAuthResult::Owner(caller.owner_id),
-                Err(resp) => MediaAuthResult::Http(resp),
-            }
-        }
-        AuthOutcome::Unauthorized(_) => {
-            // Fallback to `authenticate_user` in case hosted continuation cookies/tokens apply.
-            match authenticate_user(headers, None, state, false).await {
-                Ok(caller) => MediaAuthResult::Owner(caller.owner_id),
-                Err(_) => MediaAuthResult::Http(
-                    (
-                        StatusCode::UNAUTHORIZED,
-                        Json(json!({"detail": "Not authenticated"})),
-                    )
-                        .into_response(),
-                ),
-            }
-        }
+    match authenticate_user(headers, state).await {
+        Ok(caller) => MediaAuthResult::Owner(caller.owner_id),
+        Err(resp) => MediaAuthResult::Http(resp),
     }
 }
 

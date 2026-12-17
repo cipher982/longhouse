@@ -39,7 +39,7 @@ export default function LoginPage() {
   const {
     user: authenticatedUser,
     isLoading: authLoading,
-    authUnavailable,
+    authError: statusError,
     login,
     loginPassword,
     refreshAuth,
@@ -107,7 +107,7 @@ export default function LoginPage() {
       methodsLoading ||
       !authMethods ||
       authLoading ||
-      authUnavailable ||
+      statusError ||
       authenticatedUser ||
       !authMethods.sso_login_url ||
       navigationStarted.current
@@ -123,7 +123,7 @@ export default function LoginPage() {
     authError,
     authLoading,
     authMethods,
-    authUnavailable,
+    statusError,
     authenticatedUser,
     methodsLoading,
     returnTo,
@@ -186,7 +186,7 @@ export default function LoginPage() {
               Sign in again
             </Button>
           </>
-        ) : authUnavailable ? (
+        ) : statusError ? (
           <>
             <p role="alert" className="login-message login-message--error">Authentication is temporarily unavailable.</p>
             <Button variant="primary" onClick={() => void refreshAuth()}>

@@ -1,4 +1,4 @@
-//! Accounts, device tokens, refresh sessions, notification presence, machine presence/sleeps, and APNs store methods.
+//! Accounts, device tokens, sign-in sessions, notification presence, machine presence/sleeps, and APNs store methods.
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use longhouse_catalog_core::time::{
@@ -13,6 +13,10 @@ use crate::store::{CatalogReadStore, StoreError};
 use crate::writer_runtime::CatalogWriteStore;
 
 const DEVICE_TOKEN_LIMIT_PER_OWNER: i64 = 1_000;
+/// A sign-in session ends after this many days without use.
+pub const SESSION_IDLE_DAYS: i64 = 30;
+/// `last_used_at` is written at most this often.
+const SESSION_TOUCH_INTERVAL_SECONDS: i64 = 3_600;
 const OSS_TRIAL_OWNER_EMAIL: &str = "local@zerg";
 
 /// Constant-time byte comparison mirroring `hmac.compare_digest`.
@@ -207,6 +211,59 @@ impl CatalogReadStore {
                     "revoked_at": Value::Null,
                 },
                 "user": u_dto,
+                "commit_seq": cseq.to_string(),
+            }))
+        })
+    }
+
+    /// Resolve a sign-in session token to its user. Idle-expired or unknown is `valid: false`.
+    pub fn resolve_session(
+        &self,
+        token_hash: &str,
+        deadline_mono_ns: Option<u128>,
+    ) -> Result<Value, StoreError> {
+        let now = Utc::now();
+        self.with_snapshot(deadline_mono_ns, |conn| {
+            let cseq = CatalogWriteStore::current_commit_seq(conn)?;
+            let row = conn
+                .query_row(
+                    "SELECT u.id, u.email, u.provider, u.provider_user_id, u.cp_user_id, \
+                            u.email_verified, u.is_active, u.role, u.display_name, u.avatar_url, \
+                            u.prefs, u.context, u.last_login, u.created_at, u.updated_at, \
+                            s.id AS session_id, s.kind AS session_kind, \
+                            s.created_at AS session_created_at, s.last_used_at AS session_last_used_at \
+                     FROM auth_sessions s INNER JOIN users u ON s.owner_id = u.id \
+                     WHERE s.token_hash = ?1 AND u.is_active = 1 LIMIT 1",
+                    [token_hash],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>("session_id")?,
+                            r.get::<_, String>("session_kind")?,
+                            r.get::<_, String>("session_created_at")?,
+                            r.get::<_, String>("session_last_used_at")?,
+                            user_dto(r)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(StoreError::from)?;
+            let live = row.and_then(|(id, kind, created, last_used, user)| {
+                let last_used = parse_sqlite_utc(&last_used)?;
+                (now - last_used < ChronoDuration::days(SESSION_IDLE_DAYS))
+                    .then_some((id, kind, created, last_used, user))
+            });
+            let Some((id, kind, created, last_used, user)) = live else {
+                return Ok(json!({ "valid": false, "commit_seq": cseq.to_string() }));
+            };
+            Ok(json!({
+                "valid": true,
+                "touch_due": now - last_used >= ChronoDuration::seconds(SESSION_TOUCH_INTERVAL_SECONDS),
+                "session": {
+                    "id": id,
+                    "kind": kind,
+                    "created_at": encode_sqlite_datetime(Some(&created)),
+                },
+                "user": user,
                 "commit_seq": cseq.to_string(),
             }))
         })
@@ -858,364 +915,98 @@ impl CatalogWriteStore {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_refresh_session(
+    /// Insert a sign-in session for `owner_id` and drop the owner's idle-expired ones.
+    pub fn create_session(
         &mut self,
-        user_id: i64,
+        owner_id: i64,
         token_hash: &str,
-        family_id: &str,
-        parent_id: Option<i64>,
-        created_at: DateTime<Utc>,
-        absolute_expires_at: DateTime<Utc>,
-        idle_expires_at: DateTime<Utc>,
+        kind: &str,
     ) -> Result<Value, StoreError> {
         let now = Utc::now();
-        let created_ts = format_sqlite_naive_utc(created_at);
-        let abs_ts = format_sqlite_naive_utc(absolute_expires_at);
-        let idle_ts = format_sqlite_naive_utc(idle_expires_at);
-
+        let now_ts = format_sqlite_naive_utc(now);
+        let cutoff_ts = format_sqlite_naive_utc(now - ChronoDuration::days(SESSION_IDLE_DAYS));
+        let id = uuid::Uuid::new_v4().to_string();
         self.with_write_tx(|conn| {
-            let existing = conn
+            let owner: Option<i64> = conn
                 .query_row(
-                    "SELECT id, user_id, family_id, parent_id, created_at, absolute_expires_at, idle_expires_at \
-                     FROM refresh_sessions WHERE token_hash = ?1 LIMIT 1",
-                    [token_hash],
-                    |r| {
-                        Ok((
-                            r.get::<_, i64>(0)?,
-                            r.get::<_, i64>(1)?,
-                            r.get::<_, String>(2)?,
-                            r.get::<_, Option<i64>>(3)?,
-                            r.get::<_, String>(4)?,
-                            r.get::<_, String>(5)?,
-                            r.get::<_, String>(6)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(StoreError::from)?;
-
-            if let Some((sid, ex_uid, ex_fam, ex_par, ex_cr, ex_abs, ex_idle)) = existing {
-                let exact = ex_uid == user_id
-                    && ex_fam == family_id
-                    && ex_par == parent_id
-                    && parse_sqlite_utc(&ex_cr) == Some(created_at)
-                    && parse_sqlite_utc(&ex_abs) == Some(absolute_expires_at)
-                    && parse_sqlite_utc(&ex_idle) == Some(idle_expires_at);
-                let cseq = Self::current_commit_seq(conn)?;
-                return Ok(json!({
-                    "created": false,
-                    "exact_replay": exact,
-                    "session_id": sid,
-                    "family_id": ex_fam,
-                    "commit_seq": cseq.to_string(),
-                }));
-            }
-
-            let user_exists: Option<i64> = conn
-                .query_row("SELECT id FROM users WHERE id = ?1 LIMIT 1", [user_id], |r| r.get(0))
-                .optional()
-                .map_err(StoreError::from)?;
-            if user_exists.is_none() {
-                let cseq = Self::current_commit_seq(conn)?;
-                return Ok(json!({ "not_found": "user", "commit_seq": cseq.to_string() }));
-            }
-
-            let sid: i64 = conn
-                .query_row(
-                    "INSERT INTO refresh_sessions \
-                     (token_hash, user_id, family_id, parent_id, created_at, absolute_expires_at, idle_expires_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id",
-                    params![token_hash, user_id, family_id, parent_id, created_ts, abs_ts, idle_ts],
+                    "SELECT id FROM users WHERE id = ?1 AND is_active = 1",
+                    [owner_id],
                     |r| r.get(0),
                 )
+                .optional()
                 .map_err(StoreError::from)?;
+            if owner.is_none() {
+                let cseq = Self::current_commit_seq(conn)?;
+                return Ok(json!({ "created": false, "commit_seq": cseq.to_string() }));
+            }
+            conn.execute(
+                "DELETE FROM auth_sessions WHERE owner_id = ?1 AND last_used_at < ?2",
+                params![owner_id, cutoff_ts],
+            )
+            .map_err(StoreError::from)?;
+            conn.execute(
+                "INSERT INTO auth_sessions (id, owner_id, token_hash, kind, created_at, last_used_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+                params![id, owner_id, token_hash, kind, now_ts],
+            )
+            .map_err(StoreError::from)?;
             let commit_seq = Self::advance_commit_seq(conn, now)?;
             Ok(json!({
                 "created": true,
-                "exact_replay": false,
-                "session_id": sid,
-                "family_id": family_id,
+                "session_id": id,
                 "commit_seq": commit_seq.to_string(),
             }))
         })
     }
 
-    pub fn rotate_refresh_session(
-        &mut self,
-        token_hash: &str,
-        next_token_hash: &str,
-        now: DateTime<Utc>,
-        idle_expires_at: DateTime<Utc>,
-        reuse_grace_seconds: i64,
-    ) -> Result<Value, StoreError> {
+    /// Stamp `last_used_at` when it is older than the touch interval.
+    pub fn touch_session(&mut self, session_id: &str) -> Result<Value, StoreError> {
+        let now = Utc::now();
         let now_ts = format_sqlite_naive_utc(now);
-        let idle_ts = format_sqlite_naive_utc(idle_expires_at);
+        let cutoff_ts =
+            format_sqlite_naive_utc(now - ChronoDuration::seconds(SESSION_TOUCH_INTERVAL_SECONDS));
         self.with_write_tx(|conn| {
-            let parent = conn
-                .query_row(
-                    "SELECT id, user_id, family_id, absolute_expires_at, idle_expires_at, used_at, revoked_at \
-                     FROM refresh_sessions WHERE token_hash = ?1 LIMIT 1",
-                    [token_hash],
-                    |r| {
-                        Ok((
-                            r.get::<_, i64>(0)?,
-                            r.get::<_, i64>(1)?,
-                            r.get::<_, String>(2)?,
-                            r.get::<_, String>(3)?,
-                            r.get::<_, String>(4)?,
-                            r.get::<_, Option<String>>(5)?,
-                            r.get::<_, Option<String>>(6)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(StoreError::from)?;
-
-            let Some((p_id, p_uid, p_fam, p_abs_s, p_idle_s, p_used_s, p_revoked_s)) = parent else {
-                let cseq = Self::current_commit_seq(conn)?;
-                return Ok(json!({ "status": "invalid", "commit_seq": cseq.to_string() }));
-            };
-            if p_revoked_s.is_some() {
-                let cseq = Self::current_commit_seq(conn)?;
-                return Ok(json!({ "status": "invalid", "commit_seq": cseq.to_string() }));
-            }
-            let p_abs = parse_sqlite_utc(&p_abs_s);
-            let p_idle = parse_sqlite_utc(&p_idle_s);
-            if p_abs.map(|dt| now > dt).unwrap_or(true) || p_idle.map(|dt| now > dt).unwrap_or(true) {
-                let cseq = Self::current_commit_seq(conn)?;
-                return Ok(json!({ "status": "invalid", "commit_seq": cseq.to_string() }));
-            }
-
-            let user_sql = format!("SELECT {USER_SELECT_COLS} FROM users WHERE id = ?1 LIMIT 1");
-            let user_row = conn
-                .query_row(&user_sql, [p_uid], |r| {
-                    Ok((r.get::<_, Option<i64>>("is_active")?.unwrap_or(0) != 0, user_dto(r)?))
-                })
-                .optional()
-                .map_err(StoreError::from)?;
-            let Some((is_active, u_dto)) = user_row else {
-                let count = conn
-                    .execute(
-                        "UPDATE refresh_sessions SET revoked_at = ?1 WHERE family_id = ?2 AND revoked_at IS NULL",
-                        params![now_ts, p_fam],
-                    )
-                    .map_err(StoreError::from)?;
-                let cseq = if count > 0 {
-                    Self::advance_commit_seq(conn, now)?
-                } else {
-                    Self::current_commit_seq(conn)?
-                };
-                return Ok(json!({
-                    "status": if count > 0 { "family_revoked" } else { "invalid" },
-                    "revoked_count": count as i64,
-                    "commit_seq": cseq.to_string(),
-                }));
-            };
-            if !is_active {
-                let count = conn
-                    .execute(
-                        "UPDATE refresh_sessions SET revoked_at = ?1 WHERE family_id = ?2 AND revoked_at IS NULL",
-                        params![now_ts, p_fam],
-                    )
-                    .map_err(StoreError::from)?;
-                let cseq = if count > 0 {
-                    Self::advance_commit_seq(conn, now)?
-                } else {
-                    Self::current_commit_seq(conn)?
-                };
-                return Ok(json!({
-                    "status": if count > 0 { "family_revoked" } else { "invalid" },
-                    "revoked_count": count as i64,
-                    "commit_seq": cseq.to_string(),
-                }));
-            }
-
-            if let Some(used_s) = p_used_s {
-                let elapsed_s = parse_sqlite_utc(&used_s)
-                    .map(|dt| (now - dt).num_microseconds().unwrap_or(i64::MAX) as f64 / 1_000_000.0)
-                    .unwrap_or(f64::INFINITY);
-                if elapsed_s > reuse_grace_seconds as f64 {
-                    let count = conn
-                        .execute(
-                            "UPDATE refresh_sessions SET revoked_at = ?1 WHERE family_id = ?2 AND revoked_at IS NULL",
-                            params![now_ts, p_fam],
-                        )
-                        .map_err(StoreError::from)?;
-                    let cseq = if count > 0 {
-                        Self::advance_commit_seq(conn, now)?
-                    } else {
-                        Self::current_commit_seq(conn)?
-                    };
-                    return Ok(json!({
-                        "status": "family_revoked",
-                        "revoked_count": count as i64,
-                        "commit_seq": cseq.to_string(),
-                    }));
-                }
-
-                let child = conn
-                    .query_row(
-                        "SELECT id, token_hash, used_at FROM refresh_sessions \
-                         WHERE parent_id = ?1 AND revoked_at IS NULL LIMIT 1",
-                        [p_id],
-                        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)),
-                    )
-                    .optional()
-                    .map_err(StoreError::from)?;
-
-                let Some((mut cur_id, mut cur_hash, mut cur_used)) = child else {
-                    let cseq = Self::current_commit_seq(conn)?;
-                    return Ok(json!({ "status": "invalid", "commit_seq": cseq.to_string() }));
-                };
-                if !ct_eq(&cur_hash, next_token_hash) {
-                    let cseq = Self::current_commit_seq(conn)?;
-                    return Ok(json!({ "status": "invalid", "commit_seq": cseq.to_string() }));
-                }
-                if cur_used.is_none() {
-                    let cseq = Self::current_commit_seq(conn)?;
-                    return Ok(json!({
-                        "status": "exact_replay",
-                        "session_id": cur_id,
-                        "user_id": p_uid,
-                        "family_id": p_fam,
-                        "user": u_dto,
-                        "commit_seq": cseq.to_string(),
-                    }));
-                }
-
-                while let Some(u_s) = cur_used {
-                    let c_elapsed = parse_sqlite_utc(&u_s)
-                        .map(|dt| (now - dt).num_microseconds().unwrap_or(i64::MAX) as f64 / 1_000_000.0)
-                        .unwrap_or(f64::INFINITY);
-                    if c_elapsed > reuse_grace_seconds as f64 {
-                        let count = conn
-                            .execute(
-                                "UPDATE refresh_sessions SET revoked_at = ?1 WHERE family_id = ?2 AND revoked_at IS NULL",
-                                params![now_ts, p_fam],
-                            )
-                            .map_err(StoreError::from)?;
-                        let cseq = if count > 0 {
-                            Self::advance_commit_seq(conn, now)?
-                        } else {
-                            Self::current_commit_seq(conn)?
-                        };
-                        return Ok(json!({
-                            "status": "family_revoked",
-                            "revoked_count": count as i64,
-                            "commit_seq": cseq.to_string(),
-                        }));
-                    }
-                    let desc = conn
-                        .query_row(
-                            "SELECT id, token_hash, used_at FROM refresh_sessions \
-                             WHERE parent_id = ?1 AND revoked_at IS NULL LIMIT 1",
-                            [cur_id],
-                            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)),
-                        )
-                        .optional()
-                        .map_err(StoreError::from)?;
-                    let Some((d_id, d_hash, d_used)) = desc else {
-                        let cseq = Self::current_commit_seq(conn)?;
-                        return Ok(json!({ "status": "invalid", "commit_seq": cseq.to_string() }));
-                    };
-                    cur_id = d_id;
-                    cur_hash = d_hash;
-                    cur_used = d_used;
-                }
-
-                let cseq = Self::current_commit_seq(conn)?;
-                return Ok(json!({
-                    "status": "stale_replay",
-                    "session_id": cur_id,
-                    "user_id": p_uid,
-                    "family_id": p_fam,
-                    "current_token_hash": cur_hash,
-                    "user": u_dto,
-                    "commit_seq": cseq.to_string(),
-                }));
-            }
-
-            let coll: Option<i64> = conn
-                .query_row(
-                    "SELECT id FROM refresh_sessions WHERE token_hash = ?1 LIMIT 1",
-                    [next_token_hash],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(StoreError::from)?;
-            if coll.is_some() {
-                let cseq = Self::current_commit_seq(conn)?;
-                return Ok(json!({ "conflict": "next_token_hash", "commit_seq": cseq.to_string() }));
-            }
-
-            conn.execute(
-                "UPDATE refresh_sessions SET used_at = ?1 WHERE id = ?2",
-                params![now_ts, p_id],
-            )
-            .map_err(StoreError::from)?;
-            let child_id: i64 = conn
-                .query_row(
-                    "INSERT INTO refresh_sessions \
-                     (token_hash, user_id, family_id, parent_id, created_at, absolute_expires_at, idle_expires_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id",
-                    params![next_token_hash, p_uid, p_fam, p_id, now_ts, p_abs_s, idle_ts],
-                    |r| r.get(0),
-                )
-                .map_err(StoreError::from)?;
-            let commit_seq = Self::advance_commit_seq(conn, now)?;
-            Ok(json!({
-                "status": "rotated",
-                "session_id": child_id,
-                "user_id": p_uid,
-                "family_id": p_fam,
-                "user": u_dto,
-                "commit_seq": commit_seq.to_string(),
-            }))
-        })
-    }
-
-    pub fn revoke_refresh_family(
-        &mut self,
-        token_hash: &str,
-        now: DateTime<Utc>,
-    ) -> Result<Value, StoreError> {
-        let now_ts = format_sqlite_naive_utc(now);
-        self.with_write_tx(|conn| {
-            let fam: Option<String> = conn
-                .query_row(
-                    "SELECT family_id FROM refresh_sessions WHERE token_hash = ?1 LIMIT 1",
-                    [token_hash],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(StoreError::from)?;
-            let Some(family_id) = fam else {
-                let cseq = Self::current_commit_seq(conn)?;
-                return Ok(json!({
-                    "found": false,
-                    "changed": false,
-                    "revoked_count": 0,
-                    "commit_seq": cseq.to_string(),
-                }));
-            };
-            let count = conn
+            let updated = conn
                 .execute(
-                    "UPDATE refresh_sessions SET revoked_at = ?1 WHERE family_id = ?2 AND revoked_at IS NULL",
-                    params![now_ts, family_id],
+                    "UPDATE auth_sessions SET last_used_at = ?1 WHERE id = ?2 AND last_used_at <= ?3",
+                    params![now_ts, session_id, cutoff_ts],
                 )
                 .map_err(StoreError::from)?;
-            let cseq = if count > 0 {
+            let cseq = if updated > 0 {
                 Self::advance_commit_seq(conn, now)?
             } else {
                 Self::current_commit_seq(conn)?
             };
-            Ok(json!({
-                "found": true,
-                "changed": count > 0,
-                "revoked_count": count as i64,
-                "commit_seq": cseq.to_string(),
-            }))
+            Ok(json!({ "changed": updated > 0, "commit_seq": cseq.to_string() }))
+        })
+    }
+
+    /// Delete one session by token hash, or every `web` and `ios` session of an owner.
+    pub fn delete_sessions(
+        &mut self,
+        token_hash: Option<&str>,
+        owner_id: Option<i64>,
+    ) -> Result<Value, StoreError> {
+        let now = Utc::now();
+        self.with_write_tx(|conn| {
+            let deleted = match (token_hash, owner_id) {
+                (Some(hash), _) => conn
+                    .execute("DELETE FROM auth_sessions WHERE token_hash = ?1", [hash])
+                    .map_err(StoreError::from)?,
+                (None, Some(owner)) => conn
+                    .execute(
+                        "DELETE FROM auth_sessions WHERE owner_id = ?1 AND kind IN ('web', 'ios')",
+                        [owner],
+                    )
+                    .map_err(StoreError::from)?,
+                (None, None) => 0,
+            };
+            let cseq = if deleted > 0 {
+                Self::advance_commit_seq(conn, now)?
+            } else {
+                Self::current_commit_seq(conn)?
+            };
+            Ok(json!({ "deleted": deleted as i64, "commit_seq": cseq.to_string() }))
         })
     }
 

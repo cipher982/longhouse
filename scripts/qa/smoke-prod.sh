@@ -15,7 +15,7 @@
 #   CONTROL_PLANE_URL           - Control-plane base URL for hosted instance resolution
 #   CONTROL_PLANE_ADMIN_TOKEN   - Admin token for hosted control-plane resolution (or set direct FRONTEND_URL/API_URL instead)
 #   FRONTEND_URL / API_URL      - Optional direct URL overrides when not resolving via control plane
-#   SMOKE_BROWSER_SESSION_TOKEN - Short-lived RS256 __Host-lh_session cookie minted by canary_tenant.py mint-browser-session
+#   SMOKE_BROWSER_SESSION_TOKEN - __Host-lh_session session cookie minted by canary_tenant.py mint-browser-session
 #   SMOKE_RUNTIME_TOKEN         - Short-lived zdt_ device token minted by canary_tenant.py mint
 
 set -e
@@ -588,7 +588,7 @@ run_cors_checks() {
 }
 
 run_auth_gate_checks() {
-    run_test test_http "Auth verify (no session)" "$API_URL/api/auth/verify" "401"
+    run_test test_http_header_json "Auth status (no session)" "$API_URL/api/auth/status" "200" "Accept: application/json" '.authenticated == false'
     run_test test_http "Users/me (no auth)" "$API_URL/api/users/me" "401"
 
     # Core browser timeline routes (including Rust-intercepted routes) and agent search must fail closed.
@@ -601,12 +601,11 @@ run_auth_gate_checks() {
 
 PROBE_DEVICE_ID="smoke-probe"
 
-# Exercise the exact hosted RS256 browser cookie (__Host-lh_session) across Python and
-# Rust-intercepted browser routes, including SSE.
+# Exercise the hosted browser session cookie (__Host-lh_session) across browser routes, including SSE.
 run_hosted_browser_cookie_checks() {
     local token="${SMOKE_BROWSER_SESSION_TOKEN:-}"
     if [[ -z "$token" ]]; then
-        info "SMOKE_BROWSER_SESSION_TOKEN not set - skipping hosted RS256 browser-cookie checks"
+        info "SMOKE_BROWSER_SESSION_TOKEN not set - skipping hosted browser-cookie checks"
         return 0
     fi
 
@@ -615,26 +614,26 @@ run_hosted_browser_cookie_checks() {
     sessions_file=$(mktemp)
     machines_file=$(mktemp)
 
-    run_test test_http_header_json "Browser auth verify (RS256 cookie)" "$API_URL/api/auth/verify" "204" "$cookie_header"
-    run_test test_http_header_json "Browser users/me (RS256 cookie)" "$API_URL/api/users/me" "200" "$cookie_header" '.id != null'
-    run_test test_http_header_json "Browser timeline sessions (RS256 cookie)" "$API_URL/api/timeline/sessions?limit=5" "200" "$cookie_header" '(.sessions | type == "array")' "$sessions_file"
-    run_test test_http_header_json "Browser timeline summary (RS256 cookie)" "$API_URL/api/timeline/sessions/summary" "200" "$cookie_header" '(type == "object")'
-    run_test test_http_header_json "Browser timeline filters (RS256 cookie)" "$API_URL/api/timeline/filters" "200" "$cookie_header" '(type == "object")'
-    run_test test_http_header_json "Browser machines list (RS256 cookie)" "$API_URL/api/timeline/machines" "200" "$cookie_header" '(.machines | type == "array")' "$machines_file"
+    run_test test_http_header_json "Browser auth status (session cookie)" "$API_URL/api/auth/status" "200" "$cookie_header" '.authenticated == true'
+    run_test test_http_header_json "Browser users/me (session cookie)" "$API_URL/api/users/me" "200" "$cookie_header" '.id != null'
+    run_test test_http_header_json "Browser timeline sessions (session cookie)" "$API_URL/api/timeline/sessions?limit=5" "200" "$cookie_header" '(.sessions | type == "array")' "$sessions_file"
+    run_test test_http_header_json "Browser timeline summary (session cookie)" "$API_URL/api/timeline/sessions/summary" "200" "$cookie_header" '(type == "object")'
+    run_test test_http_header_json "Browser timeline filters (session cookie)" "$API_URL/api/timeline/filters" "200" "$cookie_header" '(type == "object")'
+    run_test test_http_header_json "Browser machines list (session cookie)" "$API_URL/api/timeline/machines" "200" "$cookie_header" '(.machines | type == "array")' "$machines_file"
 
     first_device_id=$(jq -r '.machines[0].device_id // empty' "$machines_file" 2>/dev/null || true)
     if [[ -n "$first_device_id" ]]; then
         PROBE_DEVICE_ID="$first_device_id"
     fi
-    run_test test_http_header_json "Browser machine workspaces (RS256 cookie)" "$API_URL/api/timeline/machines/${PROBE_DEVICE_ID}/workspaces?limit=12" "200" "$cookie_header" '(.workspaces | type == "array")'
-    run_test test_http_header_json "Browser machine models (RS256 cookie)" "$API_URL/api/timeline/machines/${PROBE_DEVICE_ID}/models" "200" "$cookie_header" '(.providers | type == "array")'
-    run_test test_http_header_json "Browser recall lexical (RS256 cookie)" "$API_URL/api/timeline/recall?query=smoke&max_results=3&mode=lexical" "200" "$cookie_header" '(type == "object")'
-    run_test test_http_sse_cookie "Browser timeline SSE stream (RS256 cookie)" "$API_URL/api/timeline/sessions/stream" "$token"
+    run_test test_http_header_json "Browser machine workspaces (session cookie)" "$API_URL/api/timeline/machines/${PROBE_DEVICE_ID}/workspaces?limit=12" "200" "$cookie_header" '(.workspaces | type == "array")'
+    run_test test_http_header_json "Browser machine models (session cookie)" "$API_URL/api/timeline/machines/${PROBE_DEVICE_ID}/models" "200" "$cookie_header" '(.providers | type == "array")'
+    run_test test_http_header_json "Browser recall lexical (session cookie)" "$API_URL/api/timeline/recall?query=smoke&max_results=3&mode=lexical" "200" "$cookie_header" '(type == "object")'
+    run_test test_http_sse_cookie "Browser timeline SSE stream (session cookie)" "$API_URL/api/timeline/sessions/stream" "$token"
 
     first_session_id=$(jq -r '.sessions[0].id // empty' "$sessions_file" 2>/dev/null || true)
     if [[ -n "$first_session_id" ]]; then
-        run_test test_http_header_json "Browser session workspace (RS256 cookie)" "$API_URL/api/timeline/sessions/${first_session_id}/workspace?limit=5" "200" "$cookie_header" '(type == "object")'
-        run_test test_http_header_json "Browser session turn-index (RS256 cookie)" "$API_URL/api/timeline/sessions/${first_session_id}/turn-index" "200" "$cookie_header" '(type == "object")'
+        run_test test_http_header_json "Browser session workspace (session cookie)" "$API_URL/api/timeline/sessions/${first_session_id}/workspace?limit=5" "200" "$cookie_header" '(type == "object")'
+        run_test test_http_header_json "Browser session turn-index (session cookie)" "$API_URL/api/timeline/sessions/${first_session_id}/turn-index" "200" "$cookie_header" '(type == "object")'
     fi
 
     rm -f "$sessions_file" "$machines_file"
@@ -809,10 +808,10 @@ if [[ "$INSTANCE_AUTH_ENABLED" == "true" ]]; then
         section "Authenticated"
 
         if [[ -n "${SMOKE_BROWSER_SESSION_TOKEN:-}" ]]; then
-            pass "Hosted RS256 browser session cookie configured"
+            pass "Hosted browser session cookie configured"
             run_hosted_browser_cookie_checks
         else
-            info "SMOKE_BROWSER_SESSION_TOKEN unavailable - skipping hosted RS256 browser-cookie checks"
+            info "SMOKE_BROWSER_SESSION_TOKEN unavailable - skipping hosted browser-cookie checks"
         fi
 
         if [[ -n "${SMOKE_RUNTIME_TOKEN:-}" ]]; then

@@ -17,7 +17,7 @@ paths = [
   "runtime-host/crates/longhouse-runtime/src/auth.rs",
   "runtime-host/crates/longhouse-runtime/src/agent_auth.rs",
   "runtime-host/crates/longhouse-runtime/src/routes_auth.rs",
-  "runtime-host/crates/longhouse-runtime/src/cp_jwks.rs",
+  "runtime-host/crates/longhouse-runtime/src/google_jwks.rs",
   "runtime-host/crates/longhouse-runtime/src/main.rs",
 
   # Billing, provisioning, deploy, promotion, and release controls.

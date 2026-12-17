@@ -2611,7 +2611,7 @@ pub async fn start_sign_in_handler(
     Path((device_id, provider)): Path<(String, String)>,
     req: Request,
 ) -> Response {
-    let caller = match authenticate_user(req.headers(), None, &state, false).await {
+    let caller = match authenticate_user(req.headers(), &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -2656,7 +2656,7 @@ pub async fn submit_sign_in_code_handler(
     Path((device_id, attempt_id)): Path<(String, String)>,
     req: Request,
 ) -> Response {
-    let caller = match authenticate_user(req.headers(), None, &state, false).await {
+    let caller = match authenticate_user(req.headers(), &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -2694,7 +2694,7 @@ pub async fn cancel_sign_in_handler(
     Path((device_id, attempt_id)): Path<(String, String)>,
     req: Request,
 ) -> Response {
-    let caller = match authenticate_user(req.headers(), None, &state, false).await {
+    let caller = match authenticate_user(req.headers(), &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -2760,7 +2760,7 @@ pub async fn preview_session_file_handler(
     Path(session_id): Path<String>,
     req: Request,
 ) -> Response {
-    let caller = match authenticate_user(req.headers(), None, &state, false).await {
+    let caller = match authenticate_user(req.headers(), &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };

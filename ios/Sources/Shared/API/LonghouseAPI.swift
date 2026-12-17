@@ -16,42 +16,24 @@ private struct APIPauseRequestResponsePayload: Decodable {
     let pauseRequest: APISessionPauseRequestProjectionResponse
 }
 
-private actor RuntimeTokenRefreshCoordinator {
-    private var inFlight: [String: Task<Void, Error>] = [:]
-
-    func run(key: String, operation: @escaping @Sendable () async throws -> Void) async throws {
-        if let task = inFlight[key] {
-            return try await task.value
-        }
-
-        let task = Task {
-            try await operation()
-        }
-        inFlight[key] = task
-        defer {
-            inFlight[key] = nil
-        }
-        return try await task.value
-    }
-}
-
 struct LonghouseAPI: Sendable {
     private static let logger = Logger(subsystem: "ai.longhouse.ios", category: "SessionOpen")
-    private static let authRefreshCoordinator = RuntimeTokenRefreshCoordinator()
 
     let baseURL: URL
-    let allowsAuthRefresh: Bool
+    /// Widgets read the shared token but never own it: a read-only client
+    /// leaves the token alone on a 401.
+    let readOnly: Bool
     let urlSession: URLSession
 
-    init(baseURL: URL, allowsAuthRefresh: Bool = true, urlSession: URLSession = .shared) {
+    init(baseURL: URL, readOnly: Bool = false, urlSession: URLSession = .shared) {
         self.baseURL = baseURL
-        self.allowsAuthRefresh = allowsAuthRefresh
+        self.readOnly = readOnly
         self.urlSession = urlSession
     }
 
-    init?(host: String, allowsAuthRefresh: Bool = true, urlSession: URLSession = .shared) {
+    init?(host: String, readOnly: Bool = false, urlSession: URLSession = .shared) {
         guard let url = URL(string: host) else { return nil }
-        self.init(baseURL: url, allowsAuthRefresh: allowsAuthRefresh, urlSession: urlSession)
+        self.init(baseURL: url, readOnly: readOnly, urlSession: urlSession)
     }
 
     func recentSessions(limit: Int = 30, deviceId: String? = nil) async throws -> [SessionSummary] {
@@ -1459,161 +1441,33 @@ struct LonghouseAPI: Sendable {
         _ = try? await data(for: request)
     }
 
-    func refreshSession() async throws {
-        var request = URLRequest(url: baseURL.appendingPathComponent("/api/auth/refresh"))
-        request.httpMethod = "POST"
+    /// Posted (object: the server URL) when a request got a 401 and the stored
+    /// token was cleared. There is no refresh: 401 means sign in again.
+    static let signedOutNotification = Notification.Name("ai.longhouse.auth.signedOut")
 
-        let (_, httpResponse) = try await data(for: request, allowRetry: false)
-        guard httpResponse.statusCode == 200 else {
-            throw LonghouseAPIError.from(statusCode: httpResponse.statusCode)
-        }
-    }
-
-    /// Refresh a hosted CP session using the per-server native refresh token.
-    ///
-    /// Access tokens are never refresh credentials. A native refresh request
-    /// carries only the rotating refresh token and requires a replacement
-    /// refresh token in the response.
-    func refreshHostedSession() async throws {
-        try await Self.authRefreshCoordinator.run(key: baseURL.absoluteString) {
-            try await self.performRefreshHostedSession()
-        }
-    }
-
-    private func performRefreshHostedSession() async throws {
-        let serverURL = baseURL.absoluteString
-        let generation = SharedAuthStore.authGeneration(for: serverURL)
-        guard let refreshToken = SharedAuthStore.nativeRefreshToken(for: serverURL) else {
-            SharedAuthStore.clearRuntimeToken(for: serverURL)
-            throw LonghouseAPIError.notAuthenticated
-        }
-
-        var request = URLRequest(url: baseURL.appendingPathComponent("/api/auth/refresh-native-session"))
-        request.httpMethod = "POST"
-        request.timeoutInterval = 15
-        request.httpShouldHandleCookies = false
-        request.addValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["refresh_token": refreshToken])
-
-        let (data, httpResponse) = try await data(for: request, allowRetry: false)
-        guard httpResponse.statusCode == 200 else {
-            if httpResponse.statusCode == 401 || httpResponse.statusCode == 403 {
-                Self.invalidateNativeSessionIfCurrent(serverURL: serverURL, generation: generation)
-                throw LonghouseAPIError.notAuthenticated
-            }
-            throw LonghouseAPIError.from(statusCode: httpResponse.statusCode)
-        }
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let token = (json["runtime_token"] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-              !token.isEmpty,
-              let expiresIn = json["expires_in"] as? Int,
-              expiresIn > 0,
-              let nextRefreshToken = (json["refresh_token"] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-              !nextRefreshToken.isEmpty,
-              let refreshExpiry = json["refresh_token_expires_at"] as? String,
-              let refreshExpiresAt = Self.parseServerDate(refreshExpiry),
-              refreshExpiresAt > Date() else {
-            // A malformed 200 is an upstream contract failure, not proof that
-            // the locally held refresh credential was rejected. Preserve the
-            // pair so a retry can recover after a deploy or transient proxy bug.
-            throw LonghouseAPIError.upstreamFailed
-        }
-
-        let expiresAt = Date().addingTimeInterval(TimeInterval(expiresIn))
-        guard SharedAuthStore.saveHostedTokens(
-            runtimeToken: token,
-            runtimeExpiresAt: expiresAt,
-            refreshToken: nextRefreshToken,
-            refreshExpiresAt: refreshExpiresAt,
-            for: serverURL,
-            expectedGeneration: generation
-        ) else {
-            throw LonghouseAPIError.notAuthenticated
-        }
-    }
-
-    private nonisolated static func invalidateNativeSessionIfCurrent(
-        serverURL: String,
-        generation: String
-    ) {
-        guard SharedAuthStore.isAuthGenerationCurrent(generation, for: serverURL) else {
-            return
-        }
-        SharedAuthStore.advanceAuthGeneration(for: serverURL)
-        SharedAuthStore.clearRuntimeToken(for: serverURL)
-        SharedAuthStore.clearNativeRefreshToken(for: serverURL)
-    }
-
-    /// An access token past its stored expiry is refreshed before the request
-    /// rather than discovered by a 401: that cost every cold launch a rejected
-    /// round trip and a refresh before the timeline could update. The expiry
-    /// is a defaults read; the Keychain is touched only once it has passed.
-    /// A failed refresh changes nothing here: the request goes out as before
-    /// and the 401 path owns recovery.
-    private func refreshExpiredRuntimeTokenIfNeeded(allowRetry: Bool) async {
-        let serverURL = baseURL.absoluteString
-        guard allowRetry, allowsAuthRefresh,
-              let expiresAt = SharedAuthStore.runtimeTokenExpiresAt(for: serverURL),
-              expiresAt.timeIntervalSinceNow < 5,
-              SharedAuthStore.nativeRefreshToken(for: serverURL) != nil
-        else { return }
-        try? await refreshHostedSession()
-    }
-
-    private func isNativeRefreshRequest(_ request: URLRequest) -> Bool {
-        request.url?.path == "/api/auth/refresh-native-session"
-    }
-
-    private func isCookieRefreshRequest(_ request: URLRequest) -> Bool {
-        request.url?.path == "/api/auth/refresh"
-    }
-
-    private func data(for request: URLRequest, allowRetry: Bool = true) async throws -> (Data, HTTPURLResponse) {
+    private func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         var request = request
         request.timeoutInterval = 15
-        let isNativeRefresh = isNativeRefreshRequest(request)
-        if isNativeRefresh {
-            request.httpShouldHandleCookies = false
-        } else if isCookieRefreshRequest(request) {
-            if let cookieHeader = SharedAuthStore.cookieHeader(for: baseURL.absoluteString) {
-                request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
-            }
-        } else {
-            await refreshExpiredRuntimeTokenIfNeeded(allowRetry: allowRetry)
-            // Explicit cookie injection: widget extension runs in a separate
-            // process without shared HTTPCookieStorage.
-            let authorizationHeader = SharedAuthStore.authorizationHeader(for: baseURL.absoluteString)
-            if let authorizationHeader {
-                request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
-            } else if let cookieHeader = SharedAuthStore.cookieHeader(for: baseURL.absoluteString) {
-                request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
-            }
+        request.httpShouldHandleCookies = false
+        let serverURL = baseURL.absoluteString
+        let generation = SharedAuthStore.authGeneration(for: serverURL)
+        if let authorizationHeader = SharedAuthStore.authorizationHeader(for: serverURL) {
+            request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
         }
 
         let (data, response) = try await urlSession.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw LonghouseAPIError.requestFailed
         }
-        persistResponseCookies(from: httpResponse, requestURL: request.url)
 
-        if httpResponse.statusCode == 401 && allowRetry && allowsAuthRefresh {
-            do {
-                if SharedAuthStore.authorizationHeader(for: baseURL.absoluteString) != nil {
-                    try await refreshHostedSession()
-                } else {
-                    try await refreshSession()
-                }
-                return try await self.data(for: request, allowRetry: false)
-            } catch let refreshError as LonghouseAPIError {
-                if case .notAuthenticated = refreshError {
-                    throw LonghouseAPIError.notAuthenticated
-                }
-                throw refreshError
-            } catch {
-                throw error
+        if httpResponse.statusCode == 401 && !readOnly {
+            // A response from before a logout or account switch must not
+            // clear the newer credential.
+            if SharedAuthStore.isAuthGenerationCurrent(generation, for: serverURL) {
+                SharedAuthStore.clearSessionToken(for: serverURL)
+                NotificationCenter.default.post(name: Self.signedOutNotification, object: serverURL)
             }
+            throw LonghouseAPIError.notAuthenticated
         }
         if let restarting = Self.parseRuntimeRestartingError(
             statusCode: httpResponse.statusCode,
@@ -1625,7 +1479,6 @@ struct LonghouseAPI: Sendable {
         return (data, httpResponse)
     }
 
-
     static func parseServerDate(_ rawValue: String?) -> Date? {
         guard let rawValue, !rawValue.isEmpty else { return nil }
         let formatter = ISO8601DateFormatter()
@@ -1635,26 +1488,6 @@ struct LonghouseAPI: Sendable {
         }
         formatter.formatOptions = [.withInternetDateTime]
         return formatter.date(from: rawValue)
-    }
-
-    private func persistResponseCookies(from response: HTTPURLResponse, requestURL: URL?) {
-        guard let requestURL else { return }
-        let headerFields = response.allHeaderFields.reduce(into: [String: String]()) { result, entry in
-            guard let key = entry.key as? String else { return }
-            result[key] = String(describing: entry.value)
-        }
-        let cookies = HTTPCookie.cookies(withResponseHeaderFields: headerFields, for: requestURL)
-        guard !cookies.isEmpty else { return }
-        SharedAuthStore.setManagedCookies(cookies, for: baseURL.absoluteString)
-        // Mirror both active and legacy deletions so an older cookie cannot
-        // survive sign-out in the process-wide URLSession store.
-        for cookie in cookies where SharedAuthStore.managedCookieNames.contains(cookie.name) {
-            if let expiresDate = cookie.expiresDate, expiresDate <= Date() {
-                HTTPCookieStorage.shared.deleteCookie(cookie)
-            } else {
-                HTTPCookieStorage.shared.setCookie(cookie)
-            }
-        }
     }
 }
 

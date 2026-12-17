@@ -221,12 +221,7 @@ struct ServerConfigSheet: View {
                     .textSelection(.enabled)
             }
             LabeledContent("Shared Server", value: debugState.serverURL ?? "none")
-            LabeledContent("Shared Cookies", value: "\(debugState.cookieCount)")
-            if !debugState.cookieNames.isEmpty {
-                Text(debugState.cookieNames.joined(separator: ", "))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            LabeledContent("Shared Token", value: debugState.hasSessionToken ? "present" : "missing")
 
             Button {
                 Task {
@@ -250,7 +245,7 @@ struct ServerConfigSheet: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                LabeledContent("Probe Cookies", value: "\(widgetProbeResult.debugState.cookieCount)")
+                LabeledContent("Probe Token", value: widgetProbeResult.debugState.hasSessionToken ? "present" : "missing")
             }
         }
         .listRowBackground(Ember.card)

@@ -884,28 +884,6 @@
         "POST"
       ],
       "names": [
-        "cli_login"
-      ],
-      "path": "/api/auth/cli-login"
-    },
-    {
-      "include_in_schema": true,
-      "kind": "http",
-      "methods": [
-        "POST"
-      ],
-      "names": [
-        "dev_login"
-      ],
-      "path": "/api/auth/dev-login"
-    },
-    {
-      "include_in_schema": true,
-      "kind": "http",
-      "methods": [
-        "POST"
-      ],
-      "names": [
         "google_sign_in"
       ],
       "path": "/api/auth/google"
@@ -947,50 +925,6 @@
       "include_in_schema": true,
       "kind": "http",
       "methods": [
-        "POST"
-      ],
-      "names": [
-        "refresh_session"
-      ],
-      "path": "/api/auth/refresh"
-    },
-    {
-      "include_in_schema": true,
-      "kind": "http",
-      "methods": [
-        "POST"
-      ],
-      "names": [
-        "refresh_native_session"
-      ],
-      "path": "/api/auth/refresh-native-session"
-    },
-    {
-      "include_in_schema": true,
-      "kind": "http",
-      "methods": [
-        "POST"
-      ],
-      "names": [
-        "revoke_native_session"
-      ],
-      "path": "/api/auth/revoke-native-session"
-    },
-    {
-      "include_in_schema": false,
-      "kind": "http",
-      "methods": [
-        "POST"
-      ],
-      "names": [
-        "service_login"
-      ],
-      "path": "/api/auth/service-login"
-    },
-    {
-      "include_in_schema": true,
-      "kind": "http",
-      "methods": [
         "GET"
       ],
       "names": [
@@ -1008,17 +942,6 @@
         "auth_status"
       ],
       "path": "/api/auth/status"
-    },
-    {
-      "include_in_schema": true,
-      "kind": "http",
-      "methods": [
-        "GET"
-      ],
-      "names": [
-        "verify_session"
-      ],
-      "path": "/api/auth/verify"
     },
     {
       "include_in_schema": true,
@@ -1156,6 +1079,28 @@
         "health_served"
       ],
       "path": "/api/health/served"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "internal_mint_session"
+      ],
+      "path": "/api/internal/auth/sessions"
+    },
+    {
+      "include_in_schema": false,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "internal_sign_out_everywhere"
+      ],
+      "path": "/api/internal/auth/sign-out-everywhere"
     },
     {
       "include_in_schema": false,
@@ -2244,9 +2189,9 @@
   ],
   "schema_version": 1,
   "summary": {
-    "api_endpoint_count": 206,
-    "api_hidden_path_count": 20,
-    "api_path_count": 192,
+    "api_endpoint_count": 201,
+    "api_hidden_path_count": 22,
+    "api_path_count": 187,
     "root_endpoint_count": 11,
     "root_path_count": 8
   }

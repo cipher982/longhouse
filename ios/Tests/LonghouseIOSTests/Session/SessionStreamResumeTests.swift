@@ -146,12 +146,13 @@ struct SessionStreamResumeTests {
     }
 
     @Test
-    func unauthorizedTriggersSingleAuthRefreshAndRestart() async throws {
+    func unauthorizedStreamSignsOutWithoutRetry() async throws {
         let workspace = try TestWorkspaceFactory.make(eventId: 30, content: "Tail")
         let api = FakeStreamResumeClient(workspaces: [workspace])
         let recorder = StreamFactoryRecorder()
         let appState = AppState()
         appState.serverURL = serverURL
+        appState.isAuthenticated = true
         let model = SessionViewModel(
             apiFactory: { _ in api },
             streamFactory: { _, _, sinceSeq, fingerprint in
@@ -165,61 +166,15 @@ struct SessionStreamResumeTests {
         await waitForStartCount(recorder, atLeast: 1)
         let startsBefore = recorder.startCount
 
-        // The active stream reports a 401.
+        // The active stream reports a 401: the token is gone. No refresh, no
+        // restart; the dead stream is dropped and the app signs out.
         recorder.emitUnauthorized()
-        await waitForStartCount(recorder, atLeast: startsBefore + 1)
-
-        // Exactly one refresh REST call and one stream restart.
-        #expect(await api.tailRequestCount() >= 1)
-        #expect(recorder.startCount == startsBefore + 1)
-
-        // After a successful connect, the guard resets so a later 401 (e.g. a
-        // cookie that expires mid-session) can refresh again.
-        let startsAfterFirst = recorder.startCount
-        let tailRequestsAfterFirst = await api.tailRequestCount()
-        recorder.emitConnected()
-        try? await Task.sleep(nanoseconds: 30_000_000)
-        recorder.emitUnauthorized()
-        await waitForStartCount(recorder, atLeast: startsAfterFirst + 1)
-        #expect(await api.tailRequestCount() >= tailRequestsAfterFirst + 1)
-        #expect(recorder.startCount == startsAfterFirst + 1, "connect should re-arm refresh")
-
-        model.stop()
-    }
-
-    @Test
-    func suppressedSecondUnauthorizedLeavesStreamReattachable() async throws {
-        let workspace = try TestWorkspaceFactory.make(eventId: 30, content: "Tail")
-        let api = FakeStreamResumeClient(workspaces: [workspace])
-        let recorder = StreamFactoryRecorder()
-        let appState = AppState()
-        appState.serverURL = serverURL
-        let model = SessionViewModel(
-            apiFactory: { _ in api },
-            streamFactory: { _, _, sinceSeq, fingerprint in
-                recorder.make(sinceSeq: sinceSeq, knownWorkspaceFingerprint: fingerprint)
-            },
-            enableRealtime: true,
-            snapshotStore: Self.isolatedSnapshotStore()
-        )
-
-        await model.start(sessionId: "session-1", appState: appState)
-        await waitForStartCount(recorder, atLeast: 1)
-
-        // First 401 → one refresh + restart. Second 401 (no connect) is
-        // suppressed and must drop the dead stream handle.
-        let startsBeforeUnauthorized = recorder.startCount
-        recorder.emitUnauthorized()
-        await waitForStartCount(recorder, atLeast: startsBeforeUnauthorized + 1)
-        recorder.emitUnauthorized()
-        #expect(await waitForStreamDetached(model), "suppressed 401 should clear the dead stream")
-        let startsAfterSuppressed = recorder.startCount
-
-        // A foreground resume of the same session must reattach the stream,
-        // proving the dead handle was cleared (start() gates on streamTask==nil).
-        await model.start(sessionId: "session-1", appState: appState)
-        await waitForStartCount(recorder, atLeast: startsAfterSuppressed + 1)
-        #expect(recorder.startCount == startsAfterSuppressed + 1, "resume should reattach a dead stream")
+        #expect(await waitForStreamDetached(model), "a 401 should clear the dead stream")
+        for _ in 0..<100 where appState.isAuthenticated {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(!appState.isAuthenticated)
+        #expect(recorder.startCount == startsBefore)
 
         model.stop()
     }

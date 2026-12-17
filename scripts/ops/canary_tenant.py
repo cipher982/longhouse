@@ -9,7 +9,7 @@
                                                                --github-env it is masked and exported to the NEXT step as
                                                                NAME (and each --also name) and NAME_ID)
   canary_tenant.py mint-browser-session --subdomain S [--github-env NAME]
-                                                               mint a short-lived RS256 __Host-lh_session cookie for the
+                                                               mint a short-lived __Host-lh_session cookie for the
                                                                tenant owner (printed as "<cookie_name><TAB><token>"; with
                                                                --github-env it is masked and exported to the NEXT step as
                                                                NAME). Exits 0 without exporting if the canary control plane
@@ -245,7 +245,7 @@ def mint(subdomain: str, device_id: str) -> tuple[str, str]:
 
 
 def mint_browser_session(subdomain: str) -> tuple[str, str] | None:
-    """Mint a short-lived RS256 browser session cookie for a CI test tenant.
+    """Mint a short-lived browser session cookie for a CI test tenant.
 
     Returns ``(cookie_name, token)``. During rollout before the canary control plane serves
     ``POST /api/ci/browser-session``, FastAPI's missing-route 404 (``{"detail": "Not Found"}``)
@@ -258,7 +258,7 @@ def mint_browser_session(subdomain: str) -> tuple[str, str] | None:
         status, body = api("POST", "/api/ci/browser-session", {"subdomain": name}, timeout=90)
         token = str(body.get("token", "")) if isinstance(body, dict) else ""
         cookie_name = str(body.get("cookie_name", "__Host-lh_session")) if isinstance(body, dict) else "__Host-lh_session"
-        if status == 200 and token.count(".") == 2:
+        if status == 200 and token:
             return cookie_name, token
         if status == 404 and isinstance(body, dict) and body.get("detail") == "Not Found":
             print(

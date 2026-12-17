@@ -380,12 +380,11 @@ pub(super) async fn observability_machines_health_handler(
     State(state): State<AppState>,
     Query(query): Query<ObservabilityMachinesHealthQuery>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
     if let Err(resp) = require_single_tenant_cfg(&state.utility.config) {
         return resp;
     }
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -584,6 +583,15 @@ pub(super) async fn prometheus_metrics_handler(
         "longhouse_runtime_requests_total{{lane=\"rust\"}} {}\n",
         state.host.metrics.rust_requests_total.load(Ordering::Relaxed)
     ));
+    out.push_str("# HELP longhouse_runtime_responses_total HTTP responses by status class.\n");
+    out.push_str("# TYPE longhouse_runtime_responses_total counter\n");
+    for (i, count) in state.host.metrics.responses_by_class.iter().enumerate() {
+        out.push_str(&format!(
+            "longhouse_runtime_responses_total{{class=\"{}xx\"}} {}\n",
+            i + 1,
+            count.load(Ordering::Relaxed)
+        ));
+    }
 
     let tl_calls = state.host.metrics.rust_timeline_calls.load(Ordering::Relaxed);
     let tl_us = state.host.metrics.rust_timeline_total_us.load(Ordering::Relaxed);

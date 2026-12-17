@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use axum::extract::{Path as AxumPath, Query, Request, State};
-use axum::http::{header, Extensions, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -1527,10 +1527,9 @@ pub async fn create_session_input_handler(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
     headers: HeaderMap,
-    ext: Extensions,
     Json(raw): Json<Value>,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -1588,7 +1587,7 @@ pub async fn create_session_input_multipart_handler(
 ) -> Response {
     let peer = peer_from_extensions(req.extensions());
     let headers = req.headers().clone();
-    let caller = match authenticate_user(&headers, peer, &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -1772,9 +1771,8 @@ pub async fn list_session_inputs_handler(
     AxumPath(session_id): AxumPath<String>,
     Query(query): Query<ListInputsQuery>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -1866,9 +1864,8 @@ pub async fn cancel_live_session_input_handler(
     State(state): State<AppState>,
     AxumPath((session_id, live_input_id)): AxumPath<(String, String)>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -1922,9 +1919,8 @@ pub async fn cancel_session_input_handler(
     State(state): State<AppState>,
     AxumPath((session_id, input_id)): AxumPath<(String, i64)>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -2179,10 +2175,9 @@ pub async fn send_to_live_session_handler(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
     headers: HeaderMap,
-    ext: Extensions,
     Json(body): Json<SessionMessageRequest>,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -2294,9 +2289,8 @@ pub async fn interrupt_live_session_handler(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -2396,9 +2390,8 @@ pub async fn terminate_live_session_handler(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };

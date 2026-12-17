@@ -34,9 +34,9 @@ use crate::auth::AuthConfig;
 use crate::catalog_backend::CatalogBackend;
 use crate::control_channel::{ControlRegistry, RuntimeAdmission, SseStreamLimiter};
 use crate::control_dispatch::ConsoleTurnDispatcher;
-use crate::cp_jwks::{resolve_data_dir, GoogleJwksVerifier};
 use crate::embedder::{EmbedderConfig, HostEmbedder};
 use crate::env_config::{env_is_truthy, env_nonempty, env_parse_or, env_trimmed};
+use crate::google_jwks::{resolve_data_dir, GoogleJwksVerifier};
 use crate::normalizer_pool::{NormalizerPool, NormalizerPoolConfig};
 use crate::projectors::{ProjectorsConfig, ProjectorsRuntimeState};
 use crate::routes_auth::{AuthRuntimeConfig, AuthRuntimeState};
@@ -588,8 +588,7 @@ impl TenantContext {
             catalog: catalog.clone(),
             search: search.clone(),
         });
-        let auth_runtime = Arc::new(AuthRuntimeState::with_config(
-            config.data_dir.clone(),
+        let auth_runtime = Arc::new(AuthRuntimeState::new(
             Arc::clone(&host.google_jwks),
             config.auth_runtime,
         ));

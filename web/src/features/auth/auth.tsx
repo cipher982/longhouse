@@ -3,17 +3,9 @@ import { config } from '@/shared/lib/config';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate, useLocation } from 'react-router';
 import { toast } from 'react-hot-toast';
-import {
-  AUTH_REQUEST_TIMEOUT_MS,
-  noteAccessExpiry,
-  refreshAccessToken,
-  RefreshUnavailableError,
-  withRefreshesStopped,
-} from '@/shared/auth/auth-refresh';
+import { AUTH_REQUEST_TIMEOUT_MS } from '@/shared/auth/authFetch';
 import { buildLoginUrl } from '@/shared/auth/loginRedirect';
 import { requestNativeAuth, supportsNativeAuthBridge } from '@/shared/auth/nativeAuthBridge';
-import { useServiceHealth, isServiceUnavailable } from './useServiceHealth';
-import { ReconnectingBanner, ServiceUnavailable } from './ServiceUnavailable';
 
 // Types from our API
 interface User {
@@ -28,8 +20,8 @@ interface User {
   role?: string; // ADMIN or USER
 }
 interface TokenData {
-  access_token: string;
-  expires_in: number;
+  token: string;
+  token_type: string;
 }
 
 
@@ -37,8 +29,8 @@ interface AuthContextType {
   user: User | null;
   isAuthenticated: boolean;
   isLoading: boolean;
-  authUnavailable: boolean;
-  authRetryCount: number;
+  /** Why /auth/status could not answer; null when it did. */
+  authError: AuthFailure | null;
   login: (idToken: string) => Promise<TokenData>;
   loginPassword: (password: string) => Promise<TokenData>;
   logout: (everywhere?: boolean) => Promise<boolean>;
@@ -79,14 +71,28 @@ export function clearLogoutIntent(): void {
   }
 }
 
-// Custom error class that includes HTTP status for retry logic
+// HTTP status (0 when the server could not be reached) and the server's
+// `detail.code`, so the "can't reach the server" screen can show both.
+export interface AuthFailure {
+  status: number;
+  code: string | null;
+}
+
 class HttpError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  code: string | null;
+  constructor(message: string, status: number, code: string | null = null) {
     super(message);
     this.name = 'HttpError';
     this.status = status;
+    this.code = code;
   }
+}
+
+function toAuthFailure(error: unknown): AuthFailure | null {
+  if (!error) return null;
+  if (error instanceof HttpError) return { status: error.status, code: error.code };
+  return { status: 0, code: null };
 }
 
 async function fetchAuth(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
@@ -137,7 +143,7 @@ function readAuthText(response: Response): Promise<string> {
 
 
 // API functions - all use credentials: 'include' for cookie auth
-async function loginWithGoogle(idToken: string): Promise<{ access_token: string; expires_in: number }> {
+async function loginWithGoogle(idToken: string): Promise<TokenData> {
   const response = await fetchAuth(`${config.apiBaseUrl}/auth/google`, {
     method: 'POST',
     headers: {
@@ -153,10 +159,10 @@ async function loginWithGoogle(idToken: string): Promise<{ access_token: string;
     throw new HttpError(error || 'Login failed', response.status);
   }
 
-  return readAuthJson<{ access_token: string; expires_in: number }>(response);
+  return readAuthJson<TokenData>(response);
 }
 
-async function loginWithPassword(password: string): Promise<{ access_token: string; expires_in: number }> {
+async function loginWithPassword(password: string): Promise<TokenData> {
   const response = await fetchAuth(`${config.apiBaseUrl}/auth/password`, {
     method: 'POST',
     headers: {
@@ -170,62 +176,43 @@ async function loginWithPassword(password: string): Promise<{ access_token: stri
     const error = await readAuthText(response);
     throw new HttpError(error || 'Login failed', response.status);
   }
-  return readAuthJson<{ access_token: string; expires_in: number }>(response);
+  return readAuthJson<TokenData>(response);
 }
 
 type AuthStatusResponse = {
   authenticated: boolean;
   user: User | null;
-  /** Seconds left on the HttpOnly access cookie; null without one (auth disabled, bearer). */
-  access_expires_in?: number | null;
 };
 
-async function fetchSignedInUser(): Promise<User | null> {
+// One GET /auth/status decides everything: a user, no user, or an error.
+async function getCurrentUser(): Promise<User | null> {
   const response = await fetchAuth(`${config.apiBaseUrl}/auth/status`, {
     credentials: 'include',
   });
   if (!response.ok) {
-    throw new HttpError(`Failed to get auth status (${response.status})`, response.status);
+    let code: string | null = null;
+    try {
+      const body = await readAuthJson<{ detail?: { code?: unknown } }>(response);
+      if (typeof body?.detail?.code === 'string') code = body.detail.code;
+    } catch {
+      // No JSON body (a proxy page): the status alone is shown.
+    }
+    throw new HttpError(`Failed to get auth status (${response.status})`, response.status, code);
   }
   const data = await readAuthJson<AuthStatusResponse>(response);
-  if (!data.authenticated) return null;
-  // Refresh before the cookie lapses instead of after the first 401.
-  noteAccessExpiry(data.access_expires_in);
-  return data.user;
-}
-
-async function getCurrentUser(): Promise<User | null> {
-  const user = await fetchSignedInUser();
-  if (user) return user;
-
-  // A browser access cookie is intentionally short-lived. Share the same
-  // single-flight refresh as API calls before treating the user as signed out.
-  let refreshed: boolean;
-  try {
-    refreshed = await refreshAccessToken();
-  } catch (error) {
-    if (error instanceof RefreshUnavailableError) {
-      throw new HttpError('Authentication service temporarily unavailable', 503);
-    }
-    throw error;
-  }
-  return refreshed ? fetchSignedInUser() : null;
+  return data.authenticated ? data.user : null;
 }
 
 /** Returns whether this browser is signed out afterwards. */
 async function logoutFromServer(everywhere: boolean): Promise<boolean> {
   const suffix = everywhere ? '?everywhere=1' : '';
   try {
-    const response = await withRefreshesStopped(async () => {
-      const result = await fetchAuth(`${config.apiBaseUrl}/auth/logout${suffix}`, {
-        method: 'POST',
-        credentials: 'include', // Required to clear the cookie
-        headers: { 'X-Longhouse-Auth': '1' },
-      });
-      // Before another tab can refresh, fail and start a new sign-in by itself.
-      if (result.headers.has(SIGNED_OUT_HEADER)) setLogoutIntent();
-      return result;
+    const response = await fetchAuth(`${config.apiBaseUrl}/auth/logout${suffix}`, {
+      method: 'POST',
+      credentials: 'include', // Required to clear the cookie
+      headers: { 'X-Longhouse-Auth': '1' },
     });
+    if (response.headers.has(SIGNED_OUT_HEADER)) setLogoutIntent();
     // The server clears this browser's cookies even when it could not revoke the
     // session. A proxy error carries no such header: the server never saw it.
     if (response.headers.has(SIGNED_OUT_HEADER)) {
@@ -256,10 +243,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
       user: null,
       isAuthenticated: false,
       isLoading: false,
-      authUnavailable: false,
-      authRetryCount: 0,
-      login: async () => ({ access_token: '', expires_in: 0 }),
-      loginPassword: async () => ({ access_token: '', expires_in: 0 }),
+      authError: null,
+      login: async () => ({ token: '', token_type: 'bearer' }),
+      loginPassword: async () => ({ token: '', token_type: 'bearer' }),
       logout: async () => true,
       refreshAuth: async () => {},
     };
@@ -282,10 +268,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
       },
       isAuthenticated: true,
       isLoading: false,
-      authUnavailable: false,
-      authRetryCount: 0,
-      login: async () => ({ access_token: '', expires_in: 0 }),
-      loginPassword: async () => ({ access_token: '', expires_in: 0 }),
+      authError: null,
+      login: async () => ({ token: '', token_type: 'bearer' }),
+      loginPassword: async () => ({ token: '', token_type: 'bearer' }),
       logout: async () => true,
       refreshAuth: async () => {},
     };
@@ -319,7 +304,6 @@ function AuthProviderInner({ children }: AuthProviderProps) {
     data: userData,
     isLoading,
     error: authError,
-    failureCount: authRetryCount,
     refetch,
   } = useCurrentUserQuery();
 
@@ -366,8 +350,7 @@ function AuthProviderInner({ children }: AuthProviderProps) {
     user: userData ?? null,
     isAuthenticated: Boolean(userData),
     isLoading,
-    authUnavailable: isServiceUnavailable(authError),
-    authRetryCount,
+    authError: toAuthFailure(authError),
     login,
     loginPassword,
     logout,
@@ -393,13 +376,11 @@ export function useCurrentUserQuery() {
     queryKey: CURRENT_USER_QUERY_KEY,
     queryFn: getCurrentUser,
     enabled: true,
-    retry: (failureCount, err) => {
-      if (isServiceUnavailable(err)) {
-        return failureCount < 5;
-      }
-      return false;
-    },
-    retryDelay: (attemptIndex) => Math.min(1000 * Math.pow(2, attemptIndex), 10000),
+    // One short retry for a network error or 5xx (a deploy restarting), then
+    // the guard shows the error.
+    retry: (failureCount, err) =>
+      failureCount < 1 && (!(err instanceof HttpError) || err.status >= 500),
+    retryDelay: 1000,
   });
 }
 function NativeAuthHandoff({ returnTo }: { returnTo: string }) {
@@ -482,15 +463,23 @@ interface AuthGuardProps {
   clientId?: string; // kept for API compat, unused after LoginOverlay removal
 }
 
+const FULL_SCREEN_STYLE = {
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: '1rem',
+  height: '100vh',
+  fontSize: '1.2rem',
+  background: 'linear-gradient(135deg, #120B09 0%, #1A1410 100%)',
+  color: 'rgba(243, 234, 217, 0.7)',
+} as const;
+
+// Three states: signed in (the app), signed out (login redirect), and
+// "can't reach the server". Loading shows only while the first /auth/status
+// request is in flight.
 export function AuthGuard({ children }: AuthGuardProps) {
-  const {
-    isAuthenticated,
-    isLoading,
-    authUnavailable,
-    authRetryCount,
-    refreshAuth,
-  } = useAuth();
-  const { status: serviceStatus, retryCount, retry } = useServiceHealth();
+  const { isAuthenticated, isLoading, authError, refreshAuth } = useAuth();
   const location = useLocation();
 
   // Skip auth guard if authentication is not real (dev/demo modes)
@@ -498,66 +487,28 @@ export function AuthGuard({ children }: AuthGuardProps) {
     return <>{children}</>;
   }
 
-  // Someone already signed in keeps the app they were using through a restart:
-  // the pages hold their rows and retry on their own, so a failed health check
-  // or a failed session refresh shows a banner instead of replacing everything.
-  if (isAuthenticated && (serviceStatus === 'unavailable' || authUnavailable)) {
-    return (
-      <>
-        <ReconnectingBanner onRetry={() => { retry(); void refreshAuth(); }} />
-        {children}
-      </>
-    );
-  }
-  if (isAuthenticated && serviceStatus === 'checking') {
-    return <>{children}</>;
-  }
+  if (isAuthenticated) return <>{children}</>;
 
-  // Show service unavailable screen when backend is not reachable
-  if (serviceStatus === 'unavailable' || serviceStatus === 'checking') {
-    // One failed check is usually a deploy restarting the tenant, which is
-    // over in seconds; keep the plain loading screen until a retry fails too.
-    if (retryCount <= 1) {
-      return (
-        <div style={{
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-          height: '100vh', fontSize: '1.2rem',
-          background: 'linear-gradient(135deg, #120B09 0%, #1A1410 100%)',
-          color: 'rgba(243, 234, 217, 0.7)',
-        }}>
-          Loading...
-        </div>
-      );
-    }
-    return <ServiceUnavailable retryCount={retryCount} onRetry={retry} />;
-  }
-
-  // A healthy tenant can still be unable to reach the CP refresh authority.
-  // Keep that state distinct from anonymous so a transient outage never
-  // redirects the user into a fresh login handoff.
-  if (authUnavailable) {
-    return <ServiceUnavailable retryCount={authRetryCount} onRetry={() => void refreshAuth()} />;
-  }
   if (isLoading) {
+    return <div style={FULL_SCREEN_STYLE}>Loading...</div>;
+  }
+
+  if (authError) {
     return (
-      <div style={{
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-        height: '100vh', fontSize: '1.2rem',
-        background: 'linear-gradient(135deg, #120B09 0%, #1A1410 100%)',
-        color: 'rgba(243, 234, 217, 0.7)',
-      }}>
-        Loading...
+      <div style={FULL_SCREEN_STYLE} role="alert">
+        <div>Can't reach the server</div>
+        <div style={{ fontSize: '0.9rem' }}>
+          {authError.status ? `HTTP ${authError.status}` : 'No response'}
+          {authError.code ? ` (${authError.code})` : ''}
+        </div>
+        <button type="button" onClick={() => void refreshAuth()}>Retry</button>
       </div>
     );
   }
 
-  if (!isAuthenticated) {
-    const returnTo = location.pathname + location.search + location.hash;
-    if (supportsNativeAuthBridge()) {
-      return <NativeAuthHandoff returnTo={returnTo} />;
-    }
-    return <Navigate to={buildLoginUrl(returnTo)} replace />;
+  const returnTo = location.pathname + location.search + location.hash;
+  if (supportsNativeAuthBridge()) {
+    return <NativeAuthHandoff returnTo={returnTo} />;
   }
-
-  return <>{children}</>;
+  return <Navigate to={buildLoginUrl(returnTo)} replace />;
 }

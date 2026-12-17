@@ -269,7 +269,7 @@ struct SessionsWidgetPushHandler: WidgetPushHandler {
             return
         }
         guard let serverURL = SharedAuthStore.loadServerURL(),
-              let api = LonghouseAPI(host: serverURL, allowsAuthRefresh: false) else {
+              let api = LonghouseAPI(host: serverURL, readOnly: true) else {
             return
         }
 

@@ -214,6 +214,7 @@ fn is_non_mutating_method(method: &str) -> bool {
             | "backup.snapshot.create.v2"
             | "migration.run.summary.v2"
             | "auth.device.resolve.v2"
+            | "auth.session.resolve.v2"
     ) {
         return true;
     }
@@ -222,7 +223,6 @@ fn is_non_mutating_method(method: &str) -> bool {
         ".read.batch.v2",
         ".list.v2",
         ".get.v2",
-        ".get_cp.v2",
         ".lookup.v2",
         ".health.v2",
         ".summary.v2",

@@ -501,7 +501,7 @@ struct LonghouseAPITests {
         configuration.protocolClasses = [APIRequestMockURLProtocol.self]
         let api = LonghouseAPI(
             baseURL: try #require(URL(string: "https://demo.longhouse.ai")),
-            allowsAuthRefresh: false,
+            readOnly: true,
             urlSession: URLSession(configuration: configuration)
         )
 
@@ -549,7 +549,7 @@ struct LonghouseAPITests {
         configuration.protocolClasses = [APIRequestMockURLProtocol.self]
         let api = LonghouseAPI(
             baseURL: try #require(URL(string: "https://demo.longhouse.ai")),
-            allowsAuthRefresh: false,
+            readOnly: true,
             urlSession: URLSession(configuration: configuration)
         )
         let receipt = try #require(
@@ -585,7 +585,7 @@ struct LonghouseAPITests {
         configuration.protocolClasses = [APIRequestMockURLProtocol.self]
         let api = LonghouseAPI(
             baseURL: try #require(URL(string: "https://demo.longhouse.ai")),
-            allowsAuthRefresh: false,
+            readOnly: true,
             urlSession: URLSession(configuration: configuration)
         )
         let receipt = try #require(
@@ -627,7 +627,7 @@ struct LonghouseAPITests {
         configuration.protocolClasses = [APIRequestMockURLProtocol.self]
         let api = LonghouseAPI(
             baseURL: try #require(URL(string: "https://demo.longhouse.ai")),
-            allowsAuthRefresh: false,
+            readOnly: true,
             urlSession: URLSession(configuration: configuration)
         )
         let receipt = try #require(
@@ -690,7 +690,7 @@ struct LonghouseAPITests {
         configuration.protocolClasses = [APIRequestMockURLProtocol.self]
         let api = LonghouseAPI(
             baseURL: try #require(URL(string: "https://demo.longhouse.ai")),
-            allowsAuthRefresh: false,
+            readOnly: true,
             urlSession: URLSession(configuration: configuration)
         )
 
@@ -770,7 +770,7 @@ struct LonghouseAPITests {
         configuration.protocolClasses = [APIRequestMockURLProtocol.self]
         let api = LonghouseAPI(
             baseURL: try #require(URL(string: "https://demo.longhouse.ai")),
-            allowsAuthRefresh: false,
+            readOnly: true,
             urlSession: URLSession(configuration: configuration)
         )
 
@@ -839,7 +839,7 @@ struct LonghouseAPITests {
         configuration.protocolClasses = [APIRequestMockURLProtocol.self]
         let api = LonghouseAPI(
             baseURL: try #require(URL(string: "https://demo.longhouse.ai")),
-            allowsAuthRefresh: false,
+            readOnly: true,
             urlSession: URLSession(configuration: configuration)
         )
 

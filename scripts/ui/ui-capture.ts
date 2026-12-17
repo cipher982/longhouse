@@ -1392,7 +1392,6 @@ export async function installSceneMocks(
         // a browser with no session. A refused refresh means "no session", not "down".
         if (pathname === "/api/auth/status") return route.fulfill(json({ authenticated: false, user: null }));
         if (pathname === "/api/auth/methods") return route.fulfill(json({ google: false, password: true, sso: false, sso_url: null }));
-        if (pathname === "/api/auth/refresh") return route.fulfill({ status: 401, contentType: "application/json", body: "{}" });
       } else {
         if (scene === "first-import" || scene === "first-ready") {
           const machine = firstRun.machines.machines[0];

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::header::{self, HeaderName, HeaderValue};
-use axum::http::{Extensions, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, Timelike, Utc};
@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::http_util::{json_err, peer_from_extensions};
+use crate::http_util::json_err;
 use crate::object_store::ImmutableObjectStore;
 use crate::routes_auth::{authenticate_user, refuse_device_credential, require_recent_login};
 use crate::transcript_render::read_raw_object;
@@ -427,12 +427,11 @@ async fn zip_add_file_blocking(
 pub(super) async fn list_user_exports_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
     if let Err(resp) = require_single_tenant_cfg(&state.utility.config) {
         return resp;
     }
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -451,12 +450,11 @@ pub(super) async fn list_user_exports_handler(
 pub(super) async fn start_user_export_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
     if let Err(resp) = require_single_tenant_cfg(&state.utility.config) {
         return resp;
     }
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -1023,12 +1021,11 @@ pub(super) async fn get_user_export_handler(
     State(state): State<AppState>,
     AxumPath(export_id): AxumPath<String>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
     if let Err(resp) = require_single_tenant_cfg(&state.utility.config) {
         return resp;
     }
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -1046,12 +1043,11 @@ pub(super) async fn delete_user_export_handler(
     State(state): State<AppState>,
     AxumPath(export_id): AxumPath<String>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
     if let Err(resp) = require_single_tenant_cfg(&state.utility.config) {
         return resp;
     }
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -1082,12 +1078,11 @@ pub(super) async fn download_user_export_handler(
     State(state): State<AppState>,
     AxumPath(export_id): AxumPath<String>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
     if let Err(resp) = require_single_tenant_cfg(&state.utility.config) {
         return resp;
     }
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };

@@ -117,7 +117,7 @@ enum WidgetSessionLoader {
             )
         }
 
-        guard let api = LonghouseAPI(host: serverURL, allowsAuthRefresh: false) else {
+        guard let api = LonghouseAPI(host: serverURL, readOnly: true) else {
             logger.error("Widget auth unavailable: invalid server URL \(serverURL, privacy: .public)")
             return .unavailable(
                 title: "Invalid server URL",
@@ -132,7 +132,7 @@ enum WidgetSessionLoader {
             logger.log("Widget loaded \(sessions.count, privacy: .public) sessions")
             return .loaded(sessions: sessions, debugState: SharedAuthStore.debugState(for: serverURL))
         } catch LonghouseAPIError.notAuthenticated {
-            logger.log("Widget session unavailable: app refresh required")
+            logger.log("Widget session unavailable: sign in again in the app")
             return cachedResult(debugState: SharedAuthStore.debugState(for: serverURL))
         } catch {
             logger.error("Widget fetch failed: \(error.localizedDescription, privacy: .public)")
@@ -151,7 +151,7 @@ enum WidgetSessionLoader {
         let serverURL = result.debugState.serverURL ?? "nil"
         let title = result.statusTitle ?? "nil"
         let message = result.statusMessage ?? "nil"
-        let summary = "\(source): appGroup=\(result.debugState.appGroupAvailable) server=\(serverURL) cookies=\(result.debugState.cookieCount) runtime=\(result.debugState.hasRuntimeToken) nativeRefresh=\(result.debugState.hasNativeRefreshToken) signedIn=\(result.isSignedIn) title=\(title) message=\(message)"
+        let summary = "\(source): appGroup=\(result.debugState.appGroupAvailable) server=\(serverURL) token=\(result.debugState.hasSessionToken) signedIn=\(result.isSignedIn) title=\(title) message=\(message)"
         logger.log("\(summary, privacy: .public)")
     }
 }

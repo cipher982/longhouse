@@ -24,12 +24,6 @@ use crate::agent_auth::{verify_agents_caller, AgentAuthError};
 use crate::routes_auth::authenticate_user;
 use crate::AppState;
 
-fn peer_addr(req: &Request) -> Option<std::net::SocketAddr> {
-    req.extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|ci| ci.0)
-}
-
 #[derive(Debug, Deserialize)]
 pub struct FiltersQuery {
     pub days_back: Option<i64>,
@@ -78,7 +72,7 @@ pub async fn timeline_filters_handler(
     Query(query): Query<FiltersQuery>,
     req: Request,
 ) -> Response {
-    let owner_id = match authenticate_user(req.headers(), peer_addr(&req), &state, false).await {
+    let owner_id = match authenticate_user(req.headers(), &state).await {
         Ok(caller) => caller.owner_id,
         Err(resp) => return resp,
     };
@@ -218,7 +212,7 @@ pub async fn timeline_machine_workspaces_handler(
     Query(query): Query<WorkspacesQuery>,
     req: Request,
 ) -> Response {
-    let owner_id = match authenticate_user(req.headers(), peer_addr(&req), &state, false).await {
+    let owner_id = match authenticate_user(req.headers(), &state).await {
         Ok(caller) => caller.owner_id,
         Err(resp) => return resp,
     };
@@ -566,7 +560,7 @@ pub async fn timeline_turn_index_handler(
     Query(query): Query<TurnIndexQuery>,
     req: Request,
 ) -> Response {
-    let owner_id = match authenticate_user(req.headers(), peer_addr(&req), &state, false).await {
+    let owner_id = match authenticate_user(req.headers(), &state).await {
         Ok(caller) => caller.owner_id,
         Err(resp) => return resp,
     };
@@ -606,7 +600,7 @@ pub async fn timeline_sessions_summary_handler(
         )
             .into_response();
     }
-    let owner_id = match authenticate_user(req.headers(), peer_addr(&req), &state, false).await {
+    let owner_id = match authenticate_user(req.headers(), &state).await {
         Ok(caller) => caller.owner_id,
         Err(resp) => return resp,
     };

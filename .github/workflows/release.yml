@@ -281,7 +281,7 @@ jobs:
         env:
           RUNTIME_DEPLOYMENT_IDEMPOTENCY_KEY: release-${{ github.run_id }}-${{ github.run_attempt }}-canary-healed
         run: ./scripts/ops/runtime-deploy.sh "$INSTANCE_SUBDOMAIN" --docker-ref "${{ needs.build.outputs.ref }}"
-      # Each job mints its own device token and short-lived RS256 browser cookie: no tenant credential is a secret.
+      # Each job mints its own device token and browser session cookie: no tenant credential is a secret.
       - name: Mint a device token for the smoke
         if: steps.deploy.outcome == 'success' || steps.redeploy.outcome == 'success'
         run: python3 scripts/ops/canary_tenant.py mint --subdomain "$INSTANCE_SUBDOMAIN" --device-id "ci-canary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" --github-env SMOKE_RUNTIME_TOKEN

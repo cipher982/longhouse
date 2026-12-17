@@ -30,14 +30,15 @@ test.describe('Hosted Session Authentication - Live', () => {
     });
 
     try {
-      const verifyRes = await authRequest.get('/api/auth/verify');
-      expect(verifyRes.status()).toBe(204);
+      const statusRes = await authRequest.get('/api/auth/status');
+      expect(statusRes.status()).toBe(200);
+      expect((await statusRes.json()).authenticated).toBe(true);
     } finally {
       await authRequest.dispose();
     }
   });
 
-  test('unauthenticated request returns 401', async ({ playwright }) => {
+  test('unauthenticated request is signed out', async ({ playwright }) => {
     const apiUrl = process.env.API_URL || process.env.PLAYWRIGHT_API_BASE_URL || '';
     test.skip(!apiUrl, 'API_URL required');
 
@@ -47,8 +48,9 @@ test.describe('Hosted Session Authentication - Live', () => {
     });
 
     try {
-      const response = await anonymous.get('/api/auth/verify');
-      expect(response.status()).toBe(401);
+      const response = await anonymous.get('/api/auth/status');
+      expect(response.status()).toBe(200);
+      expect((await response.json()).authenticated).toBe(false);
     } finally {
       await anonymous.dispose();
     }
@@ -69,13 +71,13 @@ test.describe('Hosted Session Authentication - Live', () => {
     await page.goto(frontendUrl);
     await page.waitForLoadState('domcontentloaded');
 
-    const verifyStatus = await page.evaluate(async ({ targetApiUrl }) => {
-      const response = await fetch(`${targetApiUrl}/api/auth/verify`, {
+    const authenticated = await page.evaluate(async ({ targetApiUrl }) => {
+      const response = await fetch(`${targetApiUrl}/api/auth/status`, {
         credentials: 'include',
       });
-      return response.status;
+      return response.ok && (await response.json()).authenticated === true;
     }, { targetApiUrl: apiUrl });
 
-    expect(verifyStatus).toBe(204);
+    expect(authenticated).toBe(true);
   });
 });

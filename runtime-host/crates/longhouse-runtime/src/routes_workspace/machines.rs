@@ -16,7 +16,7 @@ use crate::control_channel::ConnectedMachine;
 use crate::http_util::{bool_field, i64_field, json_err, str_field};
 use crate::AppState;
 
-use super::{authorize_browser, normalize_iso_dt, BrowserAuthResult, DEFAULT_HEARTBEAT_STALE_SECS};
+use super::{authorize_browser, normalize_iso_dt, DEFAULT_HEARTBEAT_STALE_SECS};
 
 #[derive(Debug, Deserialize)]
 pub struct MachinesSummaryQuery {
@@ -601,8 +601,8 @@ async fn machines_directory_impl(state: AppState, owner_id: i64) -> Response {
 
 pub async fn timeline_machines_handler(State(state): State<AppState>, req: Request) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::Http(resp) => return resp,
+        Ok(id) => id,
+        Err(resp) => return resp,
     };
     machines_directory_impl(state, owner_id).await
 }
@@ -1053,8 +1053,8 @@ pub async fn timeline_machines_summary_handler(
     req: Request,
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::Http(resp) => return resp,
+        Ok(id) => id,
+        Err(resp) => return resp,
     };
     machines_summary_impl(state, owner_id, query).await
 }
@@ -1529,8 +1529,8 @@ pub async fn timeline_machine_models_handler(
     req: Request,
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::Http(resp) => return resp,
+        Ok(id) => id,
+        Err(resp) => return resp,
     };
     let limit = query.limit.unwrap_or(20);
     if !(1..=50).contains(&limit) {

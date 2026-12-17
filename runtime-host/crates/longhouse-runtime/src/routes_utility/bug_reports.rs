@@ -306,7 +306,7 @@ fn read_report_manifest_disk(state: &AppState, report_id: &str, owner_id: i64) -
 pub(super) async fn upload_bug_report_handler(State(state): State<AppState>, req: Request) -> Response {
     let peer = peer_from_extensions(req.extensions());
     let headers = req.headers().clone();
-    let caller = match authenticate_user(&headers, peer, &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };

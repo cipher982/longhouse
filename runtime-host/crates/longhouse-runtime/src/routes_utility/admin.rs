@@ -687,9 +687,8 @@ pub(super) async fn provider_action_coverage_handler(
 pub(super) async fn get_models_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -720,12 +719,11 @@ pub(super) async fn read_speed_handler(
     State(state): State<AppState>,
     Query(query): Query<SpeedQuery>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
     if let Err(resp) = require_single_tenant_cfg(&state.utility.config) {
         return resp;
     }
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };

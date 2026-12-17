@@ -215,12 +215,9 @@ struct TimelineViewModelConnectivityTests {
     }
 
     @Test
-    func streamAuthFailureRefreshesSessionAndRestartsStream() async {
+    func streamAuthFailureSignsOutWithoutRetry() async {
         let session = makeSession()
-        let api = FakeTimelineSessionsClient([
-            .success([session]),
-            .success([session]),
-        ])
+        let api = FakeTimelineSessionsClient([.success([session])])
         let stream = TimelineStreamRecorder()
         let model = makeModel(api: api, stream: stream)
         let appState = makeAppState()
@@ -232,37 +229,10 @@ struct TimelineViewModelConnectivityTests {
         let startCountBefore401 = stream.startCount()
 
         stream.emit(.disconnected(LonghouseAPIError.notAuthenticated))
-        await waitUntil {
-            await api.requestCount() == 2 && stream.startCount() == startCountBefore401 + 1
-        }
-
-        #expect(await api.requestCount() == 2)
-        #expect(stream.startCount() == startCountBefore401 + 1)
-        #expect(appState.isAuthenticated)
-        #expect(model.connectionBanner == .none)
-        #expect(model.connectivity.reachability == .reachable)
-
-        model.stopStream()
-    }
-
-    @Test
-    func streamAuthFailureShowsAuthRequiredOnlyAfterRefreshFails() async {
-        let session = makeSession()
-        let api = FakeTimelineSessionsClient([
-            .success([session]),
-            .notAuthenticated,
-        ])
-        let stream = TimelineStreamRecorder()
-        let model = makeModel(api: api, stream: stream)
-        let appState = makeAppState()
-
-        await model.refresh(using: appState, force: true)
-        appState.isAuthenticated = true
-        model.startStream(using: appState)
-        await waitUntil { stream.startCount() >= 1 }
-
-        stream.emit(.disconnected(LonghouseAPIError.notAuthenticated))
         await waitUntil { !appState.isAuthenticated }
+
+        #expect(await api.requestCount() == 1)
+        #expect(stream.startCount() == startCountBefore401)
 
         #expect(model.connectionBanner == .authRequired)
         #expect(model.connectivity.reachability == .authRequired)

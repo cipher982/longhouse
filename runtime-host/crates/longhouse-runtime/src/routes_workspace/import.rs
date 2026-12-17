@@ -17,7 +17,7 @@ use crate::AppState;
 
 use super::machines::derive_machine_health;
 use super::{
-    authorize_browser, BrowserAuthResult, DEFAULT_HEARTBEAT_STALE_SECS, IMPORT_RATE_MAX_SAMPLES,
+    authorize_browser, DEFAULT_HEARTBEAT_STALE_SECS, IMPORT_RATE_MAX_SAMPLES,
     IMPORT_RATE_WINDOW_SECS,
 };
 
@@ -324,8 +324,8 @@ pub async fn timeline_machines_import_status_handler(
     req: Request,
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::Http(resp) => return resp,
+        Ok(id) => id,
+        Err(resp) => return resp,
     };
     machines_import_status_impl(state, owner_id).await
 }

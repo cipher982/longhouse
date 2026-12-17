@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{Extensions, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -14,7 +14,7 @@ use longhouse_catalog_core::interactions::{make_pause_request_key, PAUSE_KIND_PE
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use crate::http_util::{json_err, peer_from_extensions, str_field};
+use crate::http_util::{json_err, str_field};
 use crate::routes_auth::authenticate_user;
 use crate::AppState;
 
@@ -553,9 +553,8 @@ pub async fn list_pause_requests_handler(
     AxumPath(session_id): AxumPath<String>,
     Query(query): Query<PauseRequestsQuery>,
     headers: HeaderMap,
-    ext: Extensions,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -615,10 +614,9 @@ pub async fn respond_to_pause_request_handler(
     State(state): State<AppState>,
     AxumPath((session_id, pause_request_id)): AxumPath<(String, String)>,
     headers: HeaderMap,
-    ext: Extensions,
     Json(body): Json<PauseRequestResponseBody>,
 ) -> Response {
-    let caller = match authenticate_user(&headers, peer_from_extensions(&ext), &state, true).await {
+    let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };

@@ -175,9 +175,9 @@ actor SessionWorkspaceStream {
         case hostLifecycle(HostLifecycle)
         case heartbeat
         case disconnected(Error?)
-        /// The stream got a 401. Cookies are stale; reconnecting with them is
+        /// The stream got a 401: the token is gone. Reconnecting with it is
         /// pointless. The actor stops its retry loop and hands control to the
-        /// caller, which should refresh auth and start a new stream.
+        /// caller, which signs out.
         case unauthorized
         /// A `workspace_changed` frame arrived but did not decode. The SSE
         /// cursor has already moved past it, so a reconnect will never replay
@@ -360,8 +360,6 @@ actor SessionWorkspaceStream {
         }
         if let authorizationHeader = SharedAuthStore.authorizationHeader(for: baseURL.absoluteString) {
             req.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
-        } else if let cookieHeader = SharedAuthStore.cookieHeader(for: baseURL.absoluteString) {
-            req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
         }
         // waitsForConnectivity: the URLSession waits during transient network
         // unavailability (cell→wifi transitions) instead of failing fast.

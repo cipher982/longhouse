@@ -26,8 +26,8 @@ use crate::auth::AuthConfig;
 use crate::context::{
     CatalogConfig, HostContext, HostContextConfig, SearchConfig, TenantConfig, TenantContext,
 };
-use crate::cp_jwks::resolve_data_dir;
 use crate::embedder::{embedd_router, EmbedderConfig, HostEmbedder};
+use crate::google_jwks::resolve_data_dir;
 use crate::object_store::{
     compute_envelope_id, encode_raw_object_payload, encode_render_object_payload, sha256_hex,
     EnvelopeRecord, ImmutableObjectStore, RENDER_FORMAT_VERSION,

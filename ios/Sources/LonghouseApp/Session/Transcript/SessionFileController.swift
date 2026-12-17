@@ -55,6 +55,9 @@ final class SessionFileController: UIViewController, QLPreviewControllerDataSour
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONEncoder().encode(["path": path])
+        if let authorization = SharedAuthStore.authorizationHeader(for: base.absoluteString) {
+            request.setValue(authorization, forHTTPHeaderField: "Authorization")
+        }
         download = Task { [weak self] in
             do {
                 let (temp, response) = try await URLSession.shared.download(for: request)

@@ -1,4 +1,4 @@
-//! RPC handlers for accounts, device tokens, refresh sessions, notifications, presence, and sleeps.
+//! RPC handlers for accounts, device tokens, sign-in sessions, notifications, presence, and sleeps.
 
 use longhouse_catalog_core::validation::{
     is_bounded_nonempty_str, is_canonical_uuid, is_lower_sha256, require_exact_keys, strict_i64,
@@ -90,11 +90,9 @@ pub async fn try_dispatch_accounts_request(
             handle_resolve_local_user(ctx, request, deadline_mono_ns).await
         }
         "auth.user.update.v2" => handle_update_user(ctx, request, deadline_mono_ns).await,
-        "auth.refresh.create.v2" => handle_create_refresh(ctx, request, deadline_mono_ns).await,
-        "auth.refresh.rotate.v2" => handle_rotate_refresh(ctx, request, deadline_mono_ns).await,
-        "auth.refresh.revoke_family.v2" => {
-            handle_revoke_refresh_family(ctx, request, deadline_mono_ns).await
-        }
+        "auth.session.create.v2" => handle_create_session(ctx, request, deadline_mono_ns).await,
+        "auth.session.resolve.v2" => handle_resolve_session(ctx, request, deadline_mono_ns).await,
+        "auth.session.delete.v2" => handle_delete_sessions(ctx, request, deadline_mono_ns).await,
         "notification.presence.upsert.v2" => {
             handle_upsert_notification_presence(ctx, request, deadline_mono_ns).await
         }
@@ -655,7 +653,7 @@ async fn handle_update_user(
     ok_response(id, result)
 }
 
-async fn handle_create_refresh(
+async fn handle_create_session(
     ctx: Arc<WriterContext>,
     request: &CatalogRpcRequest,
     deadline_mono_ns: Option<u128>,
@@ -663,21 +661,13 @@ async fn handle_create_refresh(
     let id = request.id.clone();
     let params = match require_exact_keys(
         &request.params,
-        &[
-            "absolute_expires_at",
-            "created_at",
-            "family_id",
-            "idle_expires_at",
-            "parent_id",
-            "token_hash",
-            "user_id",
-        ],
-        "auth.refresh.create.v2 has invalid parameters",
+        &["kind", "owner_id", "token_hash"],
+        "auth.session.create.v2 requires owner_id, token_hash and kind",
     ) {
         Ok(p) => p,
         Err(e) => return error_response(id, "invalid_request", e.message, false, None),
     };
-    let user_id = match require_pos_i64(&params["user_id"], "user_id") {
+    let owner_id = match require_pos_i64(&params["owner_id"], "owner_id") {
         Ok(v) => v,
         Err(m) => return error_response(id, "invalid_request", m, false, None),
     };
@@ -685,193 +675,34 @@ async fn handle_create_refresh(
         Ok(v) => v,
         Err(m) => return error_response(id, "invalid_request", m, false, None),
     };
-    let family_id = match require_bounded_str(&params["family_id"], "family_id", 64) {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let parent_id = if params["parent_id"].is_null() {
-        None
-    } else {
-        match require_pos_i64(&params["parent_id"], "parent_id") {
-            Ok(v) => Some(v),
-            Err(m) => return error_response(id, "invalid_request", m, false, None),
-        }
-    };
-    let created_at = match parse_dt(&params["created_at"], "created_at") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let absolute_expires_at =
-        match parse_dt(&params["absolute_expires_at"], "absolute_expires_at") {
-            Ok(v) => v,
-            Err(m) => return error_response(id, "invalid_request", m, false, None),
-        };
-    let idle_expires_at = match parse_dt(&params["idle_expires_at"], "idle_expires_at") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    if !(created_at < idle_expires_at && idle_expires_at <= absolute_expires_at) {
-        return error_response(
-            id,
-            "invalid_request",
-            "refresh expiry ordering is invalid",
-            false,
-            None,
-        );
-    }
-
-    let result = match ctx
-        .writer
-        .submit(
-            "create_refresh_session",
-            WriterLane::Primary,
-            deadline_mono_ns,
-            move |store| {
-                store.create_refresh_session(
-                    user_id,
-                    &token_hash,
-                    &family_id,
-                    parent_id,
-                    created_at,
-                    absolute_expires_at,
-                    idle_expires_at,
-                )
-            },
-        )
-        .await
-    {
-        Ok(r) => r,
-        Err(err) => return map_writer_err(id, err),
-    };
-
-    if let Some(nf) = result.get("not_found").and_then(|v| v.as_str()) {
-        return error_response_with_details(
-            id,
-            "conflict",
-            "refresh session owner does not exist",
-            false,
-            None,
-            json!({ "reason": format!("{nf}_not_found") }),
-        );
-    }
-    if result.get("created").and_then(|v| v.as_bool()) == Some(false)
-        && result.get("exact_replay").and_then(|v| v.as_bool()) == Some(false)
-    {
-        return error_response_with_details(
-            id,
-            "conflict",
-            "token_hash already exists with different attributes",
-            false,
-            None,
-            json!({ "reason": "token_hash_collision" }),
-        );
-    }
-    ok_response(id, result)
-}
-
-async fn handle_rotate_refresh(
-    ctx: Arc<WriterContext>,
-    request: &CatalogRpcRequest,
-    deadline_mono_ns: Option<u128>,
-) -> CatalogRpcResponse {
-    let id = request.id.clone();
-    let params = match require_exact_keys(
-        &request.params,
-        &[
-            "idle_expires_at",
-            "next_token_hash",
-            "now",
-            "reuse_grace_seconds",
-            "token_hash",
-        ],
-        "auth.refresh.rotate.v2 has invalid parameters",
-    ) {
-        Ok(p) => p,
-        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
-    };
-    let token_hash = match require_hash(&params["token_hash"], "token_hash") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let next_token_hash = match require_hash(&params["next_token_hash"], "next_token_hash") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    if token_hash == next_token_hash {
-        return error_response(
-            id,
-            "invalid_request",
-            "next_token_hash must differ from token_hash",
-            false,
-            None,
-        );
-    }
-    let reuse_grace_seconds = match strict_i64(&params["reuse_grace_seconds"]) {
-        Some(v) if (0..=300).contains(&v) => v,
+    let kind = match params["kind"].as_str() {
+        Some(k @ ("web" | "ios" | "probe")) => k.to_string(),
         _ => {
             return error_response(
                 id,
                 "invalid_request",
-                "reuse_grace_seconds must be an integer from 0 through 300",
+                "kind must be web, ios or probe",
                 false,
                 None,
-            );
+            )
         }
     };
-    let now = match parse_dt(&params["now"], "now") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let idle_expires_at = match parse_dt(&params["idle_expires_at"], "idle_expires_at") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    if idle_expires_at <= now {
-        return error_response(
-            id,
-            "invalid_request",
-            "idle_expires_at must be after now",
-            false,
-            None,
-        );
-    }
-
-    let result = match ctx
+    match ctx
         .writer
         .submit(
-            "rotate_refresh_session",
+            "create_session",
             WriterLane::Primary,
             deadline_mono_ns,
-            move |store| {
-                store.rotate_refresh_session(
-                    &token_hash,
-                    &next_token_hash,
-                    now,
-                    idle_expires_at,
-                    reuse_grace_seconds,
-                )
-            },
+            move |store| store.create_session(owner_id, &token_hash, &kind),
         )
         .await
     {
-        Ok(r) => r,
-        Err(err) => return map_writer_err(id, err),
-    };
-
-    if let Some(conflict) = result.get("conflict").and_then(|v| v.as_str()) {
-        return error_response_with_details(
-            id,
-            "conflict",
-            "refresh rotation conflicts with catalog state",
-            false,
-            None,
-            json!({ "reason": conflict }),
-        );
+        Ok(r) => ok_response(id, r),
+        Err(err) => map_writer_err(id, err),
     }
-    ok_response(id, result)
 }
 
-async fn handle_revoke_refresh_family(
+async fn handle_resolve_session(
     ctx: Arc<WriterContext>,
     request: &CatalogRpcRequest,
     deadline_mono_ns: Option<u128>,
@@ -879,34 +710,100 @@ async fn handle_revoke_refresh_family(
     let id = request.id.clone();
     let params = match require_exact_keys(
         &request.params,
-        &["now", "token_hash"],
-        "auth.refresh.revoke_family.v2 requires token_hash and now",
+        &["token_hash"],
+        "auth.session.resolve.v2 requires token_hash",
     ) {
         Ok(p) => p,
         Err(e) => return error_response(id, "invalid_request", e.message, false, None),
     };
     let token_hash = match require_hash(&params["token_hash"], "token_hash") {
-        Ok(v) => v,
+        Ok(h) => h,
         Err(m) => return error_response(id, "invalid_request", m, false, None),
     };
-    let now = match parse_dt(&params["now"], "now") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
+    let ctx_read = Arc::clone(&ctx);
+    let mut result = match tokio::task::spawn_blocking(move || {
+        ctx_read
+            .read_store
+            .resolve_session(&token_hash, deadline_mono_ns)
+    })
+    .await
+    {
+        Ok(Ok(val)) => val,
+        Ok(Err(err)) => return map_read_err(id, err),
+        Err(err) => return error_response(id, "internal", err.to_string(), false, None),
     };
-    let result = match ctx
+    let touch_due = result
+        .as_object_mut()
+        .and_then(|m| m.remove("touch_due"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let session_id = result["session"]["id"].as_str().map(str::to_string);
+    if let (true, Some(sid)) = (touch_due, session_id) {
+        // The stamp only extends the idle window; it never blocks the request.
+        tokio::spawn(async move {
+            let _ = ctx
+                .writer
+                .submit("touch_session", WriterLane::Primary, None, move |st| {
+                    st.touch_session(&sid)
+                })
+                .await;
+        });
+    }
+    ok_response(id, result)
+}
+
+async fn handle_delete_sessions(
+    ctx: Arc<WriterContext>,
+    request: &CatalogRpcRequest,
+    deadline_mono_ns: Option<u128>,
+) -> CatalogRpcResponse {
+    let id = request.id.clone();
+    let params = match require_exact_keys(
+        &request.params,
+        &["owner_id", "token_hash"],
+        "auth.session.delete.v2 requires token_hash or owner_id",
+    ) {
+        Ok(p) => p,
+        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
+    };
+    let token_hash = if params["token_hash"].is_null() {
+        None
+    } else {
+        match require_hash(&params["token_hash"], "token_hash") {
+            Ok(h) => Some(h),
+            Err(m) => return error_response(id, "invalid_request", m, false, None),
+        }
+    };
+    let owner_id = if params["owner_id"].is_null() {
+        None
+    } else {
+        match require_pos_i64(&params["owner_id"], "owner_id") {
+            Ok(v) => Some(v),
+            Err(m) => return error_response(id, "invalid_request", m, false, None),
+        }
+    };
+    if token_hash.is_some() == owner_id.is_some() {
+        return error_response(
+            id,
+            "invalid_request",
+            "auth.session.delete.v2 takes exactly one of token_hash and owner_id",
+            false,
+            None,
+        );
+    }
+    match ctx
         .writer
         .submit(
-            "revoke_refresh_family",
+            "delete_sessions",
             WriterLane::Primary,
             deadline_mono_ns,
-            move |store| store.revoke_refresh_family(&token_hash, now),
+            move |store| store.delete_sessions(token_hash.as_deref(), owner_id),
         )
         .await
     {
-        Ok(r) => r,
-        Err(err) => return map_writer_err(id, err),
-    };
-    ok_response(id, result)
+        Ok(r) => ok_response(id, r),
+        Err(err) => map_writer_err(id, err),
+    }
 }
 
 async fn handle_create_device(

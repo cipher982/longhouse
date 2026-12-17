@@ -88,7 +88,6 @@ final class TimelineViewModel: ObservableObject {
     private var loggedFirstPaint = false
     private var streamGeneration: UInt64 = 0
     @Published private var waitingForSnapshot = false
-    private var streamAuthRefreshAttempted = false
     private var searchGeneration: UInt64 = 0
     private var searchTask: Task<Void, Never>?
     private var lastSearchQuery: String?
@@ -432,7 +431,6 @@ final class TimelineViewModel: ObservableObject {
         case .connected:
             awaitSnapshot(using: appState)
         case .snapshot(let rows):
-            streamAuthRefreshAttempted = false
             activeRefresh = nil
             installSnapshot(scopedSessions(rows, fromScopedEndpoint: true), source: "stream",
                             using: appState, reloadWidget: true)
@@ -466,22 +464,11 @@ final class TimelineViewModel: ObservableObject {
         }
     }
 
+    /// The stream got a 401: the token is gone. No retry; sign out.
     private func handleStreamAuthFailure(generation: UInt64, appState: AppState) async {
         guard generation == streamGeneration else { return }
-        guard !streamAuthRefreshAttempted else {
-            applyConnectivity(.streamDisconnected(.authFailure), generation: generation)
-            return
-        }
-        streamAuthRefreshAttempted = true
-
-        await refresh(using: appState, reloadWidget: true, force: true)
-        guard generation == streamGeneration,
-              appState.isAuthenticated,
-              connectivity.reachability == .reachable else { return }
-
-        streamTask = nil
-        stream = nil
-        startStream(using: appState)
+        applyConnectivity(.streamDisconnected(.authFailure), generation: generation)
+        appState.handleExpiredSession()
     }
 
     private func applyConnectivity(

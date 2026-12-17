@@ -1,5 +1,5 @@
 import { config } from "@/shared/lib/config";
-import { fetchWithRefresh } from "@/shared/auth/auth-refresh";
+import { fetchWithAuth } from "@/shared/auth/authFetch";
 import { logger } from "@/shared/lib/logger";
 import {
   observeHostLinkApiError,
@@ -173,12 +173,12 @@ function sleep(ms: number, signal: AbortSignal | null | undefined): Promise<void
 
 async function fetchRidingOutRestart(url: string, init: RequestInit): Promise<Response> {
   const method = (init.method ?? "GET").toUpperCase();
-  if (method !== "GET" && method !== "HEAD") return fetchWithRefresh(url, init);
+  if (method !== "GET" && method !== "HEAD") return fetchWithAuth(url, init);
   const deadline = Date.now() + RESTART_RETRY_BUDGET_MS;
   for (let attempt = 0; ; attempt += 1) {
     let response: Response;
     try {
-      response = await fetchWithRefresh(url, init);
+      response = await fetchWithAuth(url, init);
     } catch (error) {
       // fetch rejects with a TypeError when the connection drops mid-restart.
       if (!(error instanceof TypeError) || init.signal?.aborted) throw error;

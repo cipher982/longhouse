@@ -6,7 +6,6 @@
  */
 
 import { buildUrl, request } from "./base";
-import { refreshAccessIfDue } from "@/shared/auth/auth-refresh";
 import { hydrateLiteProjection, hydrateLiteWorkspace } from "./liteTranscript";
 import type { components } from "@/generated/openapi-types";
 import {
@@ -1009,12 +1008,7 @@ export function connectEventStream(
       retryTimer = window.setTimeout(() => {
         retryTimer = null;
         streamsWaitingToRetry.delete(reconnectNow);
-        // EventSource cannot see a 401 or refresh on one: an access cookie
-        // that lapsed while the stream was open (a deploy ends every stream)
-        // would fail each reconnect until some other request refreshed it.
-        const refreshing = refreshAccessIfDue();
-        if (refreshing) void refreshing.finally(connect);
-        else connect();
+        connect();
       }, retryDelay);
       retryDelay = Math.min(retryDelay * 2, 30_000);
     });
