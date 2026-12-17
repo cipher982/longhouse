@@ -499,3 +499,15 @@ fn a_launch_failure_is_not_delivered_offers_retry_and_says_why() {
         detail
     );
 }
+
+#[test]
+fn the_receipts_fingerprint_ignores_turn_freshness_only() {
+    let row = |state: &str, fresh: bool| {
+        json!({"client_request_id": "c1", "status": "delivered",
+               "turn": {"turn_id": "t1", "state": state, "is_fresh": fresh}})
+    };
+    let sig = |rows: &[serde_json::Value]| super::receipts_signature(rows);
+    assert_eq!(sig(&[row("active", true)]), sig(&[row("active", false)]));
+    assert_ne!(sig(&[row("active", true)]), sig(&[row("completed", true)]));
+    assert_ne!(sig(&[row("active", true)]), sig(&[]));
+}

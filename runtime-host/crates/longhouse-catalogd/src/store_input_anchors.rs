@@ -162,7 +162,6 @@ impl AnchorIndex {
         Ok(())
     }
 
-
     /// The newest row of raw commit `seq`, which is the newest as of it
     /// whenever the index points there. `None` once reclaim removed it.
     fn key_at(
@@ -187,6 +186,10 @@ impl AnchorIndex {
     /// Each request's anchor: a key, `null` (nothing committed by then) or
     /// `"after"` (a steer with no commit after it yet). `None` when a commit
     /// the index points at no longer holds a row.
+    ///
+    /// A read on an older snapshot than the index's newest walk cannot see
+    /// the newest commits. An input whose anchor is one of those came after
+    /// every commit that snapshot holds, so it stands after every row there.
     fn resolve(
         &self,
         conn: &rusqlite::Connection,
@@ -195,6 +198,7 @@ impl AnchorIndex {
         requests: &[InputAnchorRequest],
     ) -> Result<Option<Vec<Value>>, StoreError> {
         let mut keys: HashMap<i64, Value> = HashMap::new();
+        let mut visible: Option<i64> = None;
         let mut out = Vec::with_capacity(requests.len());
         for req in requests {
             let at = micros(&req.at).unwrap_or(i64::MIN);
@@ -223,6 +227,22 @@ impl AnchorIndex {
                 continue;
             }
             let Some(key) = self.key_at(conn, session_id, generation_id, seq)? else {
+                let visible = match visible {
+                    Some(seq) => seq,
+                    None => {
+                        let seq = conn
+                            .prepare_cached(
+                                "SELECT MAX(commit_seq) FROM raw_objects WHERE session_id = ?1",
+                            )?
+                            .query_row([session_id], |row| row.get::<_, Option<i64>>(0))?
+                            .unwrap_or(0);
+                        *visible.insert(seq)
+                    }
+                };
+                if seq > visible {
+                    out.push(json!(ANCHOR_AFTER_ALL));
+                    continue;
+                }
                 return Ok(None);
             };
             let key = key_json(&key);
@@ -523,7 +543,7 @@ mod tests {
     }
 
     #[test]
-    fn a_read_on_an_older_snapshot_keeps_the_newer_render_position() {
+    fn a_read_on_an_older_snapshot_answers_from_it_and_keeps_the_index() {
         let path = std::env::temp_dir().join(format!(
             "anchors-{}-{:?}.db",
             std::process::id(),
@@ -547,10 +567,15 @@ mod tests {
         commit(&newer, 2, 2, 20);
         let cache = Cache::new();
         cache.anchors(&newer, "g", &[at(9)]).unwrap();
-        // The older snapshot sees render rows through commit 1 only.
-        cache.anchors(&older, "g", &[at(1)]).unwrap();
+        // The older snapshot sees commit 1 only: inputs anchored at commit 2
+        // stand after every row it holds, and the index is not walked again.
+        let anchors = cache.anchors(&older, "g", &[at(1), at(9), steer(1)]).unwrap();
+        assert_eq!(position(&anchors[0]), Some(10));
+        assert_eq!(anchors[1], json!(ANCHOR_AFTER_ALL));
+        assert_eq!(anchors[2], json!(ANCHOR_AFTER_ALL));
         let index = cache.0.lock().unwrap().index("g");
         assert_eq!(index.lock().unwrap().render_seq, 2);
+        assert_eq!(index.lock().unwrap().through_seq, 2);
         older.execute_batch("COMMIT").unwrap();
         drop((older, newer));
         for suffix in ["", "-wal", "-shm"] {

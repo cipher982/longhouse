@@ -2422,6 +2422,7 @@ async fn workspace_delta(
     revision: i64,
     seq: i64,
     input_rows: bool,
+    inputs_moved: bool,
 ) -> Option<String> {
     use crate::routes_workspace::{read_session_projection, ProjectionQuery};
     let query = ProjectionQuery {
@@ -2436,16 +2437,22 @@ async fn workspace_delta(
     let page = read_session_projection(state.clone(), owner_id, session_id.to_owned(), query, true)
         .await
         .ok()?;
-    // An input outside the tail whose state can still change would go
-    // stale under a delta that carries only the tail: let the client read.
-    if page["changing_inputs_off_page"].as_u64().unwrap_or(0) > 0 {
+    // An input outside the tail that changed in this burst would go stale
+    // under a delta that carries only the tail: let the client read. Only a
+    // receipt, turn or runtime write changes one there; the transcript row
+    // that takes an input's place is in the delta, and the client drops the
+    // input it echoes wherever it holds it.
+    if inputs_moved && page["changing_inputs_off_page"].as_u64().unwrap_or(0) > 0 {
         return None;
     }
-    let delta = delta_from_tail(page, session_id, revision)?;
+    let delta = delta_from_tail(page, session_id, revision, inputs_moved)?;
+    // `inputs_moved` tells the client whether this push may pass an input it
+    // holds above the anchor that may still move (only a moved one cannot).
     let body = json!({
         "session_id": session_id,
         "pubsub_seq": seq,
         "server_now_ms": now_ms(),
+        "inputs_moved": inputs_moved,
         "delta": delta,
     })
     .to_string();
@@ -2462,7 +2469,12 @@ async fn receipts_signature(state: &AppState, session_id: &str, owner_id: i64) -
     Some(crate::routes_session_chat::receipts_signature(&rows))
 }
 
-fn delta_from_tail(mut page: Value, session_id: &str, revision: i64) -> Option<Value> {
+fn delta_from_tail(
+    mut page: Value,
+    session_id: &str,
+    revision: i64,
+    inputs_moved: bool,
+) -> Option<Value> {
     if page["head_session_id"].as_str()? != session_id
         || page["transcript_revision"].as_i64()? != revision
         || page["generation_id"].as_str()?.is_empty()
@@ -2476,11 +2488,13 @@ fn delta_from_tail(mut page: Value, session_id: &str, revision: i64) -> Option<V
             .is_some_and(|c| !c.is_empty())
     })?;
     // An input row before the anchor is not in the delta; the client keeps
-    // what it holds there, so one that can still move needs a read.
-    if items[..at].iter().any(|item| {
-        item["kind"] == "input"
-            && longhouse_catalog_core::transcript::input_may_move(&item["input"])
-    }) {
+    // what it holds there, so one that moved in this burst needs a read.
+    if inputs_moved
+        && items[..at].iter().any(|item| {
+            item["kind"] == "input"
+                && longhouse_catalog_core::transcript::input_may_move(&item["input"])
+        })
+    {
         return None;
     }
     let anchor = items[at]["event"]["cursor"].take();
@@ -2982,6 +2996,7 @@ fn build_workspace_sse_stream(
                                 rev,
                                 pubsub_seq,
                                 input_rows,
+                                inputs_moved,
                             ),
                         )
                         .await
@@ -4428,15 +4443,33 @@ mod tests {
                 {"kind": "event", "event": {"id": 11, "cursor": "c11", "content_text": "fresh"}}
             ]
         }));
-        assert!(delta_from_tail(page.clone(), "other", 8).is_none());
-        assert!(delta_from_tail(page.clone(), "s", 9).is_none());
-        let delta = delta_from_tail(page, "s", 8).unwrap();
+        assert!(delta_from_tail(page.clone(), "other", 8, false).is_none());
+        assert!(delta_from_tail(page.clone(), "s", 9, false).is_none());
+        let delta = delta_from_tail(page, "s", 8, false).unwrap();
         assert_eq!(delta["anchor_cursor"], "c10");
         assert_eq!(delta["items"].as_array().unwrap().len(), 1);
         assert_eq!(delta["items"][0]["event"]["content_text"], "fresh");
         assert_eq!(delta["has_more"], false);
         assert!(delta["next_cursor"].is_null());
-        assert!(delta_from_tail(delta, "s", 8).is_none());
+        assert!(delta_from_tail(delta, "s", 8, false).is_none());
+    }
+
+    #[test]
+    fn a_moving_input_above_the_anchor_blocks_only_a_delta_that_moved_inputs() {
+        let page = json!({
+            "generation_id": "g", "head_session_id": "s", "transcript_revision": 8,
+            "items": [
+                {"kind": "input", "placement": "anchored",
+                 "input": {"origin": "user", "status": "delivered",
+                           "turn": {"state": "active", "started_at": "2026-12-16T21:02:00Z"}}},
+                {"kind": "event", "event": {"id": 10, "cursor": "c10"}},
+                {"kind": "event", "event": {"id": 11, "cursor": "c11"}}
+            ]
+        });
+        assert!(delta_from_tail(page.clone(), "s", 8, true).is_none());
+        let delta = delta_from_tail(page, "s", 8, false).unwrap();
+        assert_eq!(delta["anchor_cursor"], "c10");
+        assert_eq!(delta["items"].as_array().unwrap().len(), 1);
     }
 
     fn test_host() -> Arc<HostContext> {
@@ -5857,7 +5890,8 @@ mod tests {
         assert!(
             frames[3].contains("projection_delta")
                 && frames[3].contains("anchor_cursor")
-                && frames[3].contains("fresh answer"),
+                && frames[3].contains("fresh answer")
+                && frames[3].contains(r#"inputs_moved\":false"#),
             "{frames:?}"
         );
     }
@@ -5983,7 +6017,8 @@ mod tests {
             frames[3].contains("projection_delta")
                 && frames[3].contains("unrecorded steer")
                 && frames[3].contains("anchored")
-                && frames[3].contains("inputs_seq"),
+                && frames[3].contains("inputs_seq")
+                && frames[3].contains(r#"inputs_moved\":true"#),
             "{frames:?}"
         );
         // The stream says which receipts it attached at, in the fingerprint a
