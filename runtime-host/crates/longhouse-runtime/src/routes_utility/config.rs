@@ -23,7 +23,6 @@ pub(super) const MAX_RENDER_SAMPLES: usize = 2_000;
 pub(super) const MAX_RECENT_RENDER_BEACONS: usize = 500;
 pub(super) const MAX_CLIENT_DIAGNOSTICS: usize = 500;
 pub(super) const MAX_TIMELINE_PAINT_SAMPLES: usize = 1_000;
-pub(super) const MAX_TRANSCRIPT_LATENCY_SAMPLES: usize = 500;
 pub(super) const MAX_CANARY_SAMPLES: usize = 1_024;
 pub(super) const MAX_WEB_VITAL_SAMPLES_PER_METRIC: usize = 512;
 pub(super) const MAX_FRONTEND_ERRORS: usize = 500;
@@ -558,18 +557,6 @@ pub(super) struct TimelinePaintRecord {
     pub(super) latency_s: f64,
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct TranscriptPaintRecord {
-    #[allow(dead_code)]
-    pub(super) at: Instant,
-    #[allow(dead_code)]
-    pub(super) surface: String,
-    #[allow(dead_code)]
-    pub(super) via: String,
-    pub(super) wake_to_rows_ms: f64,
-    pub(super) commit_to_paint_ms: f64,
-}
-
 #[derive(Default)]
 pub(super) struct TelemetryState {
     pub(super) ip_buckets: HashMap<String, (f64, Instant)>,
@@ -577,7 +564,6 @@ pub(super) struct TelemetryState {
     pub(super) recent_render_beacons: VecDeque<Value>,
     pub(super) client_diagnostics: VecDeque<Value>,
     pub(super) timeline_paint: VecDeque<TimelinePaintRecord>,
-    pub(super) transcript_latency: VecDeque<TranscriptPaintRecord>,
     pub(super) canary_last_obs: HashMap<String, Instant>,
     pub(super) canary_seq_last_seen: HashMap<String, u64>,
     pub(super) canary_observations_total: BTreeMap<(String, String), u64>,
@@ -635,13 +621,6 @@ impl TelemetryState {
             self.timeline_paint.pop_front();
         }
         self.timeline_paint.push_back(item);
-    }
-
-    pub(super) fn push_transcript_latency(&mut self, item: TranscriptPaintRecord) {
-        if self.transcript_latency.len() >= MAX_TRANSCRIPT_LATENCY_SAMPLES {
-            self.transcript_latency.pop_front();
-        }
-        self.transcript_latency.push_back(item);
     }
 
     pub(super) fn record_canary(&mut self, seq: u64, hop: &str, surface: &str, latency_ms: u64, now: Instant) {
@@ -755,7 +734,6 @@ impl TelemetryState {
         self.recent_render_beacons.clear();
         self.client_diagnostics.clear();
         self.timeline_paint.clear();
-        self.transcript_latency.clear();
         self.canary_last_obs.clear();
         self.canary_seq_last_seen.clear();
         self.canary_observations_total.clear();
@@ -857,6 +835,8 @@ pub struct UtilityRuntimeState {
     pub(super) ops: Mutex<OpsState>,
     pub(crate) funnel: crate::funnel::Funnel,
     pub(super) account_limiter: Mutex<AccountRateLimiter>,
+    /// Live rows' trip from the provider's write to paint (`/api/speed`).
+    pub(crate) transcript_latency: crate::transcript_latency::TranscriptLatency,
 }
 
 impl Default for UtilityRuntimeState {
@@ -878,6 +858,7 @@ impl UtilityRuntimeState {
             ops: Mutex::new(OpsState::default()),
             funnel,
             account_limiter: Mutex::new(AccountRateLimiter::default()),
+            transcript_latency: Default::default(),
         }
     }
 

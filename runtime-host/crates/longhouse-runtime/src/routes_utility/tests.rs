@@ -552,6 +552,16 @@ async fn telemetry_ingestion_ring_buffers_canary_selfcheck_and_latency_summary()
     .await;
     assert_eq!(st_tl, StatusCode::OK);
     assert!(hdrs_tl.contains_key("x-longhouse-server-ms"));
+    let transcript_path = tenant
+        .state
+        .utility
+        .transcript_latency
+        .transcript_path(std::time::Duration::from_secs(3600));
+    let painted = transcript_path
+        .iter()
+        .find(|h| h["hop"] == "client_wake_to_rows")
+        .expect("the beacon's browser hop is reported");
+    assert_eq!(painted["n"], 1);
 
     let (st_cd, _, b_cd) = send_req(
         &tenant.router,

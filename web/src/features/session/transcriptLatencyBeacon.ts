@@ -1,12 +1,13 @@
 /**
  * Transcript latency beacon: the browser's end of a live row's trip from the
- * provider's write to paint (server side: zerg/speed/transcript_latency.py).
+ * provider's write to paint (server side:
+ * runtime-host/crates/longhouse-runtime/src/transcript_latency.rs).
  *
- * An ingest wake frame carries `trace`, the ingest timing of the envelope it
- * announces. This module notes the frame's arrival, the pushed rows' arrival,
- * the React commit that first holds the frame's transcript revision and the
- * paint after that commit, all on this tab's monotonic clock, and posts them
- * with the trace. It also sends the median network round trip of its own recent
+ * Every ingest wake frame carries `trace`, the ingest timing of the envelope
+ * it announces (`{}` when that envelope was not traced). This module notes
+ * the frame's arrival, the pushed rows' arrival, the React commit that first
+ * holds the frame's transcript revision and the paint after that commit, all
+ * on this tab's monotonic clock, and posts them with the trace. It also sends the median network round trip of its own recent
  * posts (minus the server's X-Longhouse-Server-Ms), which the server halves to estimate the frame's trip from server to browser.
  *
  * Nothing here blocks rendering: a few timestamps per wake, one post per
@@ -33,7 +34,8 @@ interface PendingRow {
 const MAX_PENDING = 16;
 const RTT_SAMPLES = 5;
 /**
- * The server's bounds (TranscriptPaintSample, zerg/routers/telemetry.py): one
+ * The server's bounds (`transcript_latency_handler` in
+ * runtime-host/crates/longhouse-runtime/src/routes_utility/telemetry.rs): one
  * field past them rejects the whole batch. A longer wait is sent at the bound.
  */
 const MAX_HOP_MS = 600_000;
@@ -48,8 +50,9 @@ function visible(): boolean {
 }
 
 /**
- * An ingest wake frame arrived. Replayed and untraced frames are ignored, and
- * so is a frame whose revision the page already holds: nothing new will paint.
+ * An ingest wake frame arrived. Replayed frames and frames without `trace`
+ * (servers before it was always sent) are ignored, and so is a frame whose
+ * revision the page already holds: nothing new will paint.
  */
 export function noteTranscriptWake(
   sessionId: string,

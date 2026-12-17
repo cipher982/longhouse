@@ -2628,6 +2628,8 @@ fn build_workspace_sse_stream(
             .as_ref()
             .and_then(crate::live_preview::preview_signature);
         let mut last_commit_seq = initial_snap.commit_seq;
+        // The newest envelope trace this stream sent (`transcript_latency`).
+        let mut last_trace_id: u64 = 0;
         let mut transcript_revision = initial_snap.transcript_revision;
         let (mut last_state_sig, _) = project_owned_session_state_delta_with_sig(&initial_snap);
         let mut pubsub_seq: i64 = last_event_id.unwrap_or(0);
@@ -2975,6 +2977,12 @@ fn build_workspace_sse_stream(
                     }
                     if pushed.is_some() {
                         payload["projection_delta"] = json!("follows");
+                    }
+                    if change_kind == "ingest" {
+                        payload["trace"] = state
+                            .utility
+                            .transcript_latency
+                            .frame_trace(&session_id, &mut last_trace_id);
                     }
                     let ev = Event::default()
                         .event("workspace_changed")
@@ -5748,6 +5756,17 @@ mod tests {
             state.preview_hub.subscribe(),
             guard,
         ));
+        // The live envelope behind this commit carried the engine's trace.
+        let trace = crate::transcript_latency::ShipTrace::parse(
+            "v1 o=1000 l=1010 a=1012 q=1020 s=1025 t=1047 n=30",
+        )
+        .unwrap();
+        state.utility.transcript_latency.note_envelope(
+            &sid,
+            &trace,
+            Some(1000),
+            std::time::Instant::now(),
+        );
         bus.publish(CatalogChangeEvent {
             commit_seq: seq,
             kind: CatalogEventKind::TranscriptAppended,
@@ -5767,6 +5786,11 @@ mod tests {
         state.lifecycle.cancel.cancel();
         let _ = std::fs::remove_dir_all(&tmp);
         assert!(frames[2].contains("follows"), "{frames:?}");
+        // The wake frame carries the envelope's trace for the browser to echo.
+        assert!(
+            frames[2].contains("trace") && frames[2].contains("37.0"),
+            "{frames:?}"
+        );
         assert!(
             frames[3].contains("projection_delta")
                 && frames[3].contains("anchor_cursor")

@@ -742,7 +742,7 @@ pub(super) async fn read_speed_handler(
 
     let now = Utc::now();
     let writer_stats = state.catalog.call("writer.stats.v2", json!({})).await.ok();
-    let speed_snap = state.projectors.speed_snapshot();
+    let speed_snap = state.projectors.speed_snapshot_for_window(window);
 
     // Machine ship hop (worst machine 1h rolling latency from heartbeats)
     let mut machine_ship = json!({
@@ -800,7 +800,7 @@ pub(super) async fn read_speed_handler(
         }
     }
 
-    let (canary, web_vitals, arrival_paint, server_paint, wake_to_rows, commit_to_paint) = {
+    let (canary, web_vitals, arrival_paint, server_paint) = {
         let guard = state
             .utility
             .telemetry
@@ -838,17 +838,7 @@ pub(super) async fn read_speed_handler(
             .filter(|r| r.hop == "server")
             .map(|r| r.latency_s)
             .collect();
-        let w2r: Vec<f64> = guard
-            .transcript_latency
-            .iter()
-            .map(|r| r.wake_to_rows_ms / 1000.0)
-            .collect();
-        let c2p: Vec<f64> = guard
-            .transcript_latency
-            .iter()
-            .map(|r| r.commit_to_paint_ms / 1000.0)
-            .collect();
-        (canary, vitals, arr, srv, w2r, c2p)
+        (canary, vitals, arr, srv)
     };
 
     let make_hop = |hop: &str, title: &str, source: &str, vals: &[f64], note: Option<&str>| {
@@ -914,26 +904,10 @@ pub(super) async fn read_speed_handler(
         ),
     ]);
 
-    let transcript_path = if wake_to_rows.is_empty() && commit_to_paint.is_empty() {
-        json!([])
-    } else {
-        json!([
-            make_hop(
-                "wake_to_rows",
-                "Wake to rows",
-                "transcript_latency_seconds{hop=wake_to_rows}",
-                &wake_to_rows,
-                Some("browser clock"),
-            ),
-            make_hop(
-                "commit_to_paint",
-                "Commit to paint",
-                "transcript_latency_seconds{hop=commit_to_paint}",
-                &commit_to_paint,
-                Some("browser clock"),
-            ),
-        ])
-    };
+    let transcript_path = state
+        .utility
+        .transcript_latency
+        .transcript_path(std::time::Duration::from_secs(window_seconds as u64));
 
     (
         StatusCode::OK,

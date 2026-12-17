@@ -2695,6 +2695,27 @@ pub async fn commit_storage_v2_envelope_handler(
         }
     }
 
+    // A live envelope's ship trace: noted before the commit, so the wake
+    // frame the commit publishes always finds it (`transcript_latency`).
+    let ship_trace = parts
+        .headers
+        .get(crate::transcript_latency::SHIP_TRACE_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(crate::transcript_latency::ShipTrace::parse);
+    if let Some(trace) = ship_trace.as_ref() {
+        let newest_row_ms = final_render_spec
+            .as_ref()
+            .and_then(|spec| spec.records.iter().map(|r| r.order_time_us).max())
+            .filter(|us| *us > 0)
+            .map(|us| us / 1000);
+        state.utility.transcript_latency.note_envelope(
+            &parsed.session_id.to_string(),
+            trace,
+            newest_row_ms,
+            started,
+        );
+    }
+
     let committed = match state
         .catalog
         .call("storage.raw_object.commit.v2", commit_params)
@@ -2702,6 +2723,12 @@ pub async fn commit_storage_v2_envelope_handler(
     {
         Ok(v) => v,
         Err(err) => {
+            if ship_trace.is_some() {
+                state
+                    .utility
+                    .transcript_latency
+                    .forget(&parsed.session_id.to_string(), started);
+            }
             if err.code == "session_deleted" {
                 dispose_rejected_sealed_objects(
                     &state,
@@ -2726,6 +2753,9 @@ pub async fn commit_storage_v2_envelope_handler(
     };
 
     let created = committed.get("created").and_then(Value::as_bool) == Some(true);
+    if created && ship_trace.is_some() {
+        state.utility.transcript_latency.note_committed(started);
+    }
     state.ingest.remember_source_epoch(
         &epoch_str,
         if created {

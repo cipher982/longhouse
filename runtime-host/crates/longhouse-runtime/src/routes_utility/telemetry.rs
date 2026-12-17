@@ -21,9 +21,8 @@ use crate::speed_slos::TIMELINE_PAINT_SECONDS;
 use crate::AppState;
 
 use super::config::{
-    RenderLatencySample, TimelinePaintRecord, TranscriptPaintRecord, MAX_CLIENT_AT_MS,
-    MAX_CLOCK_SKEW_MS, MAX_LATENCY_S, MAX_LIVE_DELIVERY_MS, OPS_BEACON_MAX_BODY_BYTES, WEB_ACTIONS,
-    WEB_VITAL_PAGES,
+    RenderLatencySample, TimelinePaintRecord, MAX_CLIENT_AT_MS, MAX_CLOCK_SKEW_MS, MAX_LATENCY_S,
+    MAX_LIVE_DELIVERY_MS, OPS_BEACON_MAX_BODY_BYTES, WEB_ACTIONS, WEB_VITAL_PAGES,
 };
 use super::{escape_log_control, percentile_ms, require_admin_caller, require_canary_token};
 
@@ -745,7 +744,8 @@ pub(super) async fn timeline_paint_handler(
 struct TranscriptPaintSampleReq {
     #[serde(default)]
     session_id: Option<String>,
-    #[allow(dead_code)]
+    /// The wake frame's `trace`, echoed (`transcript_latency::frame_trace`).
+    #[serde(default)]
     trace: HashMap<String, Option<f64>>,
     #[allow(dead_code)]
     #[serde(default)]
@@ -835,17 +835,21 @@ pub(super) async fn transcript_latency_handler(
         return json_err(StatusCode::TOO_MANY_REQUESTS, "Too many beacons");
     }
 
-    let count = batch.samples.len();
-    for s in batch.samples {
-        guard.push_transcript_latency(TranscriptPaintRecord {
-            at: started,
-            surface: batch.surface.clone(),
-            via: s.via,
-            wake_to_rows_ms: s.wake_to_rows_ms,
-            commit_to_paint_ms: s.commit_to_paint_ms,
-        });
-    }
     drop(guard);
+    let count = batch.samples.len();
+    for s in &batch.samples {
+        state
+            .utility
+            .transcript_latency
+            .note_paint(crate::transcript_latency::PaintSample {
+                trace: (!s.trace.is_empty()).then_some(&s.trace),
+                browser_rtt_ms: batch.rtt_ms,
+                wake_to_delta_ms: s.wake_to_delta_ms,
+                wake_to_rows_ms: s.wake_to_rows_ms,
+                commit_to_paint_ms: s.commit_to_paint_ms,
+                via: &s.via,
+            });
+    }
 
     let server_ms = format!("{:.1}", started.elapsed().as_secs_f64() * 1000.0);
     let mut resp = (StatusCode::OK, Json(json!({ "accepted": count }))).into_response();

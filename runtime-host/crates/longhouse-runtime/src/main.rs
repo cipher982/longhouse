@@ -44,6 +44,7 @@ mod search_backend;
 mod shape_canary;
 mod speed_slos;
 mod tenant_manager;
+mod transcript_latency;
 mod transcript_render;
 
 use agent_auth::{DeviceTokenCache, TokenRateLimiter};
