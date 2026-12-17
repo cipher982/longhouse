@@ -562,7 +562,8 @@ test("scheduled isolated synthetic canary cohort journey", async ({
   tracker = createResponseTracker(page);
   await page.route("**/api/timeline/sessions**", async (route) => {
     const url = new URL(route.request().url());
-    if (url.pathname !== "/api/timeline/sessions") {
+    const stream = url.pathname === "/api/timeline/sessions/stream";
+    if (url.pathname !== "/api/timeline/sessions" && !stream) {
       await route.continue();
       return;
     }
@@ -570,6 +571,11 @@ test("scheduled isolated synthetic canary cohort journey", async ({
     url.searchParams.set("include_test", "true");
     url.searchParams.set("include_automation", "true");
     url.searchParams.set("hide_autonomous", "false");
+    // The timeline paints from the stream's first snapshot; scope it the same way and let it keep streaming.
+    if (stream) {
+      await route.continue({ url: url.toString() });
+      return;
+    }
     const response = await route.fetch({ url: url.toString() });
     await route.fulfill({ response });
   });
