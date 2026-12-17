@@ -6,10 +6,6 @@ on:
     # (wisp) and version tags on already-green main commits should not fire duplicate
     # 17-job runs; use workflow_dispatch for branch CI.
     branches: [main]
-    paths-ignore:
-      - "blog/**"
-      - "scripts/ci/check-static-blog.py"
-      - ".github/workflows/blog-publish.yml"
   # No pull_request trigger: every job here runs on a self-hosted runner. Pull requests run
   # pull-request.yml on GitHub-hosted runners instead (scripts/tests/workflow-fork-guard.test.py).
   workflow_dispatch: {}

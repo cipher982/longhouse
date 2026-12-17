@@ -180,7 +180,6 @@ which paths are generated and where one concept lives across server, web and iOS
 | `docker/` | Runtime and test images, local observability stack |
 | `video/` | Remotion product videos |
 | `eval/` | Recall evaluation harness |
-| `blog/` | Static blog pages |
 | `.agents/skills/` | Repo agent skills |
 | `.github/` | Workflows, path filters, composite actions |
 
