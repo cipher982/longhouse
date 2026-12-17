@@ -1098,11 +1098,13 @@ describe("useSessionWorkspace", () => {
       agentSessionMocks.inputsAboveTailMayMove.mockReturnValue(false);
     });
 
-    it("reads the pages above the tail on an unchanged frame while an input there may move", async () => {
+    it("reads the pages above the tail on an unchanged frame only for an input the current pass has not read", async () => {
       // "Unchanged" says the receipts match the last push, which reached the
-      // tail only: an input held above it may still show an older state.
+      // tail only: an input held above it is stale only if the page's
+      // current read pass never read it (a failed re-read, a restored page).
       const handlers = capture();
       agentSessionMocks.inputsAboveTailMayMove.mockReturnValue(true);
+      agentSessionMocks.inputsAboveTailUnread.mockReturnValue(true);
       try {
         for (const change_kind of ["console_turn", "runtime"]) {
           act(() =>
@@ -1111,8 +1113,19 @@ describe("useSessionWorkspace", () => {
           await flush();
         }
         expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+        // The pass read it: a long turn's runtime frames read nothing more,
+        // though the input may still move.
+        agentSessionMocks.inputsAboveTailUnread.mockReturnValue(false);
+        for (let frame = 0; frame < 3; frame += 1) {
+          act(() =>
+            handlers()?.onWorkspaceChanged?.({ ...ingest(10), change_kind: "runtime", inputs_moved: true, input_rows: "unchanged" }),
+          );
+          await flush();
+        }
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
       } finally {
         agentSessionMocks.inputsAboveTailMayMove.mockReturnValue(false);
+        agentSessionMocks.inputsAboveTailUnread.mockReturnValue(false);
       }
       // Nothing above the tail may move: "unchanged" means nothing to read.
       act(() =>

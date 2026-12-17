@@ -448,9 +448,9 @@ export function useSessionWorkspace(
     /**
      * A receipt, turn or runtime change moves an input row without a new
      * revision. A push carries the tail only, so an input held above it that
-     * may move is read over HTTP, pushed rows or not, "unchanged" or not
-     * (that says the receipts match the last push, which reached only the
-     * tail). Otherwise the server pushes the tail for the change, or says no
+     * may move is read over HTTP, pushed rows or not; on an "unchanged" frame
+     * (the receipts match the last push, which reached only the tail) only
+     * one the current read pass has not read. Otherwise the server pushes the tail for the change, or says no
      * input row changed since its last push ("unchanged", which counts only
      * once the page holds that push). Otherwise
      * the page reads when the server did neither (the push ran out its time,
@@ -468,11 +468,20 @@ export function useSessionWorkspace(
       const flagged = data.inputs_moved === true;
       if (!flagged && data.change_kind !== "console_turn" && data.change_kind !== "runtime") return;
       if (typeof data.transcript_revision !== "number") return;
-      if (inputsAboveTailMayMove(queryClient, sessionId)) {
+      // "unchanged": the receipts match the last push, so an input above the
+      // tail is stale only if this page's current read pass never read it (a
+      // re-read that failed or was lost, a page put back from disk). Reading
+      // it on every such frame would read once per runtime change for as long
+      // as a steer from earlier in a long turn stays unlinked.
+      const unchanged = data.input_rows === "unchanged" && !inputsOwed;
+      const aboveTail = unchanged
+        ? inputsAboveTailUnread(queryClient, sessionId)
+        : inputsAboveTailMayMove(queryClient, sessionId);
+      if (aboveTail) {
         oweInputs({ covered: !readingBefore && transcript.inFlight });
         return;
       }
-      if (data.input_rows === "unchanged" && !inputsOwed) return;
+      if (unchanged) return;
       if (data.projection_delta === "follows" || behind(data.transcript_revision)) return;
       if (flagged || data.change_kind === "console_turn" || heldInputsMayMove(queryClient, sessionId)) oweInputs();
     };

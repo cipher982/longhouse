@@ -1788,20 +1788,17 @@ pub(crate) async fn list_recent_input_summaries_at(
 /// (`inputs_sig`) and the workspace stream sends it when it attaches, so a
 /// client can tell whether the receipts changed between its read and the
 /// stream's start, a gap no stream event covers.
+///
+/// Every field counts, `turn.is_fresh` included: it turns false with the clock
+/// alone and no frame announces it, but an input row shows it (a turn with no
+/// recent signal from its machine), so a page holding the fresh copy must not
+/// match.
 pub(crate) fn receipts_signature(rows: &[Value]) -> String {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    for row in rows {
-        // `turn.is_fresh` turns false with the clock alone, and no input row
-        // shows it: leave it out, or the fingerprint changes with nothing to read.
-        let mut row = row.clone();
-        if let Some(turn) = row.get_mut("turn").and_then(Value::as_object_mut) {
-            turn.remove("is_fresh");
-        }
-        serde_json::to_string(&row)
-            .unwrap_or_default()
-            .hash(&mut hasher);
-    }
+    serde_json::to_string(rows)
+        .unwrap_or_default()
+        .hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
 
