@@ -496,7 +496,6 @@ impl ClientWsHub {
     }
 
     /// Publish a live canary marker to any subscribed `/api/telemetry/canary-stream` listeners.
-    #[allow(dead_code)]
     pub fn publish_canary_marker(
         &self,
         session_id: impl Into<String>,
@@ -1511,13 +1510,20 @@ fn parse_timeline_resume_seq(last_event_id: Option<&str>, stream_epoch: &str) ->
 }
 
 // Retain the comparison key once per row. Consume the card after sending it.
+/// What decides whether a card changed. Cards are built from one catalog
+/// snapshot, and its commit_seq and read time land in every card (as
+/// `head.runtime_version` and the session state's stamps); left in, any commit
+/// anywhere would resend every card on the rail.
 fn timeline_card_diff_key(mut normalized: Value) -> Value {
-    if let Some(ss) = normalized
-        .pointer_mut("/head/session_state")
+    if let Some(head) = normalized
+        .pointer_mut("/head")
         .and_then(Value::as_object_mut)
     {
-        ss.remove("commit_seq");
-        ss.remove("observed_at");
+        head.remove("runtime_version");
+        if let Some(ss) = head.get_mut("session_state").and_then(Value::as_object_mut) {
+            ss.remove("commit_seq");
+            ss.remove("observed_at");
+        }
     }
     normalized
 }
@@ -4218,6 +4224,28 @@ async fn handle_ws_subscribe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timeline_card_diff_key_ignores_snapshot_stamps_but_not_card_changes() {
+        let card = |commit_seq: i64, status: &str| {
+            serde_json::json!({
+                "session_id": "s1",
+                "head": {
+                    "runtime_version": commit_seq,
+                    "status": status,
+                    "session_state": {"commit_seq": commit_seq, "observed_at": format!("t{commit_seq}")},
+                },
+            })
+        };
+        assert_eq!(
+            super::timeline_card_diff_key(card(10, "idle")),
+            super::timeline_card_diff_key(card(11, "idle"))
+        );
+        assert_ne!(
+            super::timeline_card_diff_key(card(10, "idle")),
+            super::timeline_card_diff_key(card(11, "running"))
+        );
+    }
     use std::path::Path;
     use std::sync::Arc;
 
