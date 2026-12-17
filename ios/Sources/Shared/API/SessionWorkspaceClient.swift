@@ -23,6 +23,7 @@ protocol SessionWorkspaceClient: Sendable {
     /// subagent is a turn artifact, not a session — so this is the route that
     /// keeps them reachable from the work they belong to.
     func sessionSubagents(id: String) async throws -> SessionSubagentsResponse
+    func sessionOpeningTail(id: String, speculative: Bool) async throws -> SessionMobileTailResponse
 
     func sessionMobileTail(
         id: String,
@@ -305,6 +306,12 @@ extension SessionWorkspaceClient {
 }
 
 extension SessionWorkspaceClient {
+    func sessionOpeningTail(id: String, speculative: Bool) async throws -> SessionMobileTailResponse {
+        try await sessionMobileTail(
+            id: id, limit: 50, offset: 0, branchMode: "head", snapshotEventId: nil, cursor: nil
+        )
+    }
+
     /// Doubles that model no delta reads answer with none, so the caller reads
     /// the latest window as it always has.
     func sessionMobileTailDelta(id: String, afterCursor: String, limit: Int) async throws -> SessionMobileTailResponse? {

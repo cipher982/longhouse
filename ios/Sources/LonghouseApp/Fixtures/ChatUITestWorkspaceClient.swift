@@ -191,6 +191,13 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
         )
     }
 
+    func sessionOpeningTail(id: String, speculative: Bool) async throws -> SessionMobileTailResponse {
+        try await sessionMobileTail(
+            id: id, limit: fixtureName == Self.pagingFloodName ? 200 : 50, offset: 0,
+            branchMode: "head", snapshotEventId: nil, cursor: nil
+        )
+    }
+
     func sessionMobileTail(
         id: String,
         limit: Int,

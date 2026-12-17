@@ -118,6 +118,31 @@ actor SessionWorkspaceStream {
         /// "follows" when the server is pushing an inline `state_delta` frame
         /// right after this wake, so the client can skip an HTTP detail refetch.
         var state_delta: String? = nil
+        var projection_delta: String? = nil
+        var transcript_revision: Int? = nil
+    }
+
+    struct ProjectionDelta: Sendable {
+        let sessionId: String
+        let sequence: Int
+        let revision: Int
+        let anchor: String
+        let projection: SessionProjectionResponse
+
+        static func decode(_ data: Data) throws -> Self {
+            guard let frame = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let id = frame["session_id"] as? String,
+                  let sequence = frame["pubsub_seq"] as? Int,
+                  let delta = frame["delta"] as? [String: Any],
+                  let revision = delta["transcript_revision"] as? Int,
+                  let anchor = delta["anchor_cursor"] as? String, !anchor.isEmpty,
+                  delta["detail"] as? String == "lite"
+            else { throw LonghouseAPIError.requestFailed }
+            let hydrated = try JSONSerialization.data(withJSONObject: LiteTranscript.hydrateProjection(delta))
+            let projection = try JSONDecoder.snakeCase.decode(APISessionProjectionResponse.self, from: hydrated)
+            return Self(sessionId: id, sequence: sequence, revision: revision,
+                        anchor: anchor, projection: projection.sessionProjectionResponse)
+        }
     }
 
     struct StateDeltaFrame: Decodable, Sendable {
@@ -145,6 +170,7 @@ actor SessionWorkspaceStream {
         case connected(Connected)
         case changed(WorkspaceChanged)
         case stateDelta(StateDeltaFrame)
+        case projectionDelta(ProjectionDelta)
         case replayGap(ReplayGap)
         case hostLifecycle(HostLifecycle)
         case heartbeat
@@ -223,6 +249,7 @@ actor SessionWorkspaceStream {
         }
         if includeState {
             queryItems.append(URLQueryItem(name: "include_state", value: "true"))
+            queryItems.append(URLQueryItem(name: "projection_delta", value: "true"))
         }
         if let knownWorkspaceFingerprint, !knownWorkspaceFingerprint.isEmpty {
             queryItems.append(URLQueryItem(name: "known_workspace_fingerprint", value: knownWorkspaceFingerprint))
@@ -492,6 +519,12 @@ actor SessionWorkspaceStream {
                     "workspace stream decode failed session=\(self.sessionId, privacy: .public) error=\(error.localizedDescription, privacy: .public) payload=\(payload, privacy: .private(mask: .hash))"
                 )
                 emit(.decodeFailed(detail: "event=workspace_changed bytes=\(payload.utf8.count) error=\(error)"))
+            }
+        case "projection_delta":
+            do {
+                emit(.projectionDelta(try ProjectionDelta.decode(data)))
+            } catch {
+                emit(.decodeFailed(detail: "event=projection_delta bytes=\(payload.utf8.count) error=\(error)"))
             }
         case "state_delta":
             do {

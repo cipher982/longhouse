@@ -261,6 +261,11 @@ extension SessionViewModel {
             requestRealtimeRefresh(api: api, sessionId: sessionId)
         case .heartbeat:
             break
+        case .projectionDelta(let frame):
+            guard activeSessionId == sessionId, frame.sessionId == sessionId,
+                  pendingProjection?.sequence == frame.sequence,
+                  pendingProjection?.revision == frame.revision else { return }
+            pendingProjection?.delta = frame
         case .stateDelta(let frame):
             guard activeSessionId == sessionId,
                   !realtimePaused,
@@ -273,7 +278,20 @@ extension SessionViewModel {
                 lastPubsubSeq = max(lastPubsubSeq ?? 0, seq)
             }
             let loaded = frame.state.session.sessionDetail
+            let acceptsState = shouldAcceptPrimaryDetail(loaded)
             applyPrimaryDetail(loaded)
+            // An ingest wake promises rows followed by state. Only apply a
+            // complete pair from the same catalog revision and stream wake.
+            if let pending = pendingProjection, let api = apiFactory(appState.serverURL) {
+                cancelProjectionWait()
+                guard acceptsState, pending.sequence == frame.pubsubSeq,
+                      pending.revision == frame.state.transcriptRevision, let delta = pending.delta,
+                      await applyPushedProjection(delta, api: api, sessionId: sessionId)
+                else {
+                    requestRealtimeRefresh(api: api, sessionId: sessionId)
+                    return
+                }
+            }
             openWaterfall?.mark(
                 "stream_state_delta_applied",
                 "seq=\(frame.pubsubSeq ?? 0) title_chars=\(loaded.displayTitle.count)"
@@ -348,6 +366,24 @@ extension SessionViewModel {
                     authGeneration: authGeneration
                 )
             }
+            if pendingProjection != nil {
+                requestRealtimeRefresh(api: api, sessionId: sessionId)
+                return
+            }
+            if change.change_kind == "ingest", change.session_id == sessionId,
+               change.projection_delta == "follows", change.state_delta == "follows",
+               change.replayed != true, let seq = change.pubsub_seq, let revision = change.transcript_revision,
+               transcriptRowsReconciled, tailRefreshTask == nil, realtimeRefreshTask == nil,
+               pending.isEmpty, Self.pendingInputPollDelay(submittedInputs: submittedInputs, now: Date()) == nil {
+                pendingProjection = (seq, revision, nil)
+                projectionFallbackTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    guard !Task.isCancelled, let self, self.activeSessionId == sessionId,
+                          !self.realtimePaused, self.pendingProjection?.sequence == seq else { return }
+                    self.requestRealtimeRefresh(api: api, sessionId: sessionId)
+                }
+                return
+            }
             switch change.change_kind {
             case "runtime", "title_update", "read_update":
                 // These wakes change native chrome, not transcript rows.
@@ -369,6 +405,12 @@ extension SessionViewModel {
             }
         }
     }
+    func cancelProjectionWait() {
+        projectionFallbackTask?.cancel()
+        projectionFallbackTask = nil
+        pendingProjection = nil
+    }
+
     /// The SSE stream got a 401 and stopped its own retry loop. Refresh auth
     /// once, then restart the stream with the rotated cookies. A REST call
     /// drives `LonghouseAPI.data()`, whose built-in 401→/api/auth/refresh→retry
@@ -431,6 +473,7 @@ extension SessionViewModel {
         sessionId: String,
         initialSnapshotEventId: Int? = nil
     ) {
+        cancelProjectionWait()
         if let initialSnapshotEventId {
             realtimeWakeSnapshotEventId = max(realtimeWakeSnapshotEventId ?? initialSnapshotEventId, initialSnapshotEventId)
         } else {

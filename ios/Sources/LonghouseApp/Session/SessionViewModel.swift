@@ -147,6 +147,8 @@ final class SessionViewModel: ObservableObject {
     var realtimeRefreshRetryTask: Task<Void, Never>?
     private var primaryDetailTask: Task<Void, Never>?
     var stateDeltaFallbackTask: Task<Void, Never>?
+    var pendingProjection: (sequence: Int, revision: Int, delta: SessionWorkspaceStream.ProjectionDelta?)?
+    var projectionFallbackTask: Task<Void, Never>?
     /// A native-chrome wake that arrives while the primary request is in
     /// flight gets one coalesced follow-up instead of being lost.
     private var primaryDetailRefreshPending = false
@@ -633,6 +635,7 @@ final class SessionViewModel: ObservableObject {
         openWaterfall?.mark("pause")
         routeLoadGeneration &+= 1
         realtimePaused = true
+        cancelProjectionWait()
         // A wake received before the background is rendered only after it:
         // timing it would time the background.
         pendingRealtimeTelemetry = nil

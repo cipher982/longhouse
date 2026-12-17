@@ -21,6 +21,25 @@ struct LiteTranscriptTests {
     }
 
     @Test
+    func pushedProjectionHydratesTheSameRowsAsMobileTail() throws {
+        let wire = try fixture("lite-mobile-tail.json")
+        let body = try #require(try JSONSerialization.jsonObject(with: wire) as? [String: Any])
+        var delta = try #require(body["projection"] as? [String: Any])
+        delta["anchor_cursor"] = "before"
+        delta["transcript_revision"] = 7
+        let data = try JSONSerialization.data(withJSONObject: [
+            "session_id": "one", "pubsub_seq": 9, "delta": delta
+        ])
+        let frame = try SessionWorkspaceStream.ProjectionDelta.decode(data)
+        let response = try LonghouseAPI.decodeSessionMobileTail(wire)
+        #expect(frame.sequence == 9)
+        #expect(frame.revision == 7)
+        #expect(frame.projection.items.map(\.id) == response.projection.items.map(\.id))
+        #expect(frame.projection.items.compactMap(\.event?.cursor) == response.events.compactMap(\.cursor))
+        #expect(frame.projection.items.compactMap(\.event?.toolName) == response.events.compactMap(\.toolName))
+    }
+
+    @Test
     func liteDecodesToTheFullTranscriptShape() throws {
         let (full, lite) = try decodePair()
 

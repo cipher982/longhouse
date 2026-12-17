@@ -191,6 +191,7 @@ struct LonghouseAPITests {
         #expect(components.queryItems == [
             URLQueryItem(name: "skip_initial", value: "true"),
             URLQueryItem(name: "include_state", value: "true"),
+            URLQueryItem(name: "projection_delta", value: "true"),
         ])
     }
 
@@ -209,6 +210,7 @@ struct LonghouseAPITests {
         #expect(components.queryItems == [
             URLQueryItem(name: "skip_initial", value: "true"),
             URLQueryItem(name: "include_state", value: "true"),
+            URLQueryItem(name: "projection_delta", value: "true"),
             URLQueryItem(name: "known_workspace_fingerprint", value: "sha256:cached"),
         ])
     }

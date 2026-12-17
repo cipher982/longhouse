@@ -478,6 +478,15 @@ struct LonghouseAPI: Sendable {
         )
     }
 
+    // On a fresh lite tail the server chooses how far to read through
+    // collapsed tools, up to this ceiling. Deltas still ask for 50.
+    func sessionOpeningTail(id: String, speculative: Bool) async throws -> SessionMobileTailResponse {
+        try await mobileTail(
+            id: id, limit: 200, offset: 0, branchMode: "head",
+            snapshotEventId: nil, cursor: nil, anchor: nil, speculative: speculative
+        )
+    }
+
     private func mobileTail(
         id: String,
         limit: Int,
@@ -485,7 +494,8 @@ struct LonghouseAPI: Sendable {
         branchMode: String,
         snapshotEventId: String?,
         cursor: String?,
-        anchor: String?
+        anchor: String?,
+        speculative: Bool = false
     ) async throws -> SessionMobileTailResponse {
         var request = URLRequest(
             url: Self.sessionMobileTailURL(
@@ -500,6 +510,9 @@ struct LonghouseAPI: Sendable {
             ),
             cachePolicy: .reloadIgnoringLocalCacheData
         )
+        if speculative {
+            request.allowsConstrainedNetworkAccess = false
+        }
         request.addValue("application/json", forHTTPHeaderField: "Accept")
         request.addValue("no-cache", forHTTPHeaderField: "Cache-Control")
 

@@ -43,6 +43,58 @@ struct TranscriptPagingTests {
     }
 
     @Test
+    func predictedOpenShowsRowsWhileTheNetworkIsHeld() async throws {
+        let server = try PagedTranscriptServer(rows: 400)
+        let cache = SessionViewModelTests.isolatedSnapshotStore()
+        await cache.prefetch(serverURL: appState.serverURL, sessionId: "session-1", api: server)
+        #expect(await server.latestReads == 1)
+        await server.holdNextLatestRead()
+        let model = makeModel(server, cache: cache)
+        let opened = Task { await model.start(sessionId: "session-1", appState: appState) }
+        await waitFor("the latest read is held") { await server.heldLatestReads > 0 }
+        await waitFor("predicted rows are visible") { model.items.count == 50 }
+        #expect(model.items.map(\.id) == ids(351...400))
+        await server.releaseLatestReads()
+        await opened.value
+    }
+
+    @Test
+    func clearingTheCacheWhilePredictingDiscardsTheResult() async throws {
+        let server = try PagedTranscriptServer(rows: 400)
+        let cache = SessionViewModelTests.isolatedSnapshotStore()
+        await server.holdNextLatestRead()
+        let predicting = Task {
+            await cache.prefetch(serverURL: appState.serverURL, sessionId: "session-1", api: server)
+        }
+        await waitFor("prediction started") { await server.heldLatestReads > 0 }
+        cache.clearAll()
+        await server.releaseLatestReads()
+        await predicting.value
+        #expect(cache.load(serverURL: appState.serverURL, sessionId: "session-1") == nil)
+    }
+
+    @Test
+    func pushedRowsJoinHeldPagesOnlyAtAKnownCursor() async throws {
+        let server = try PagedTranscriptServer(rows: 400)
+        let model = await openReaderHoldingOlderPages(server)
+        let anchor = try #require(model.items[230].event?.cursor)
+        await server.append(1)
+        let response = try await server.sessionMobileTailDelta(id: "session-1", afterCursor: anchor, limit: 20)
+        let projection = try #require(response?.projection)
+        func push(_ cursor: String) async -> Bool {
+            let delta = SessionWorkspaceStream.ProjectionDelta(
+                sessionId: "session-1", sequence: 3, revision: 7, anchor: cursor, projection: projection
+            )
+            return await model.applyPushedProjection(delta, api: server, sessionId: "session-1")
+        }
+        #expect(await push("absent") == false)
+        #expect(model.items.map(\.id) == ids(151...400))
+        #expect(await push(anchor))
+        #expect(model.items.map(\.id) == ids(151...401))
+        #expect(await server.latestReads == 1)
+    }
+
+    @Test
     func shortViewportBeforeTheTailArrivesDoesNotStallCursorPaging() async throws {
         let server = try PagedTranscriptServer(rows: 400, reportTotal: false)
         await server.holdNextLatestRead()

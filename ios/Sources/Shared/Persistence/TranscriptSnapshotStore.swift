@@ -126,6 +126,32 @@ struct TranscriptSnapshotStore: Sendable {
         }.value
     }
 
+    /// Warm disk hits in RAM first. A speculative read never replaces a
+    /// reader's longer snapshot or persists conversations they haven't opened.
+    func prefetch(serverURL: String, sessionId: String, api: SessionWorkspaceClient) async {
+        let generation = memory.invalidationGeneration()
+        guard await loadAsync(serverURL: serverURL, sessionId: sessionId) == nil,
+              !Task.isCancelled else { return }
+        let started = Date()
+        guard let page = try? await api.sessionOpeningTail(id: sessionId, speculative: true),
+              !Task.isCancelled, page.session.id == sessionId, !page.projection.items.isEmpty
+        else { return }
+        let snapshot = TranscriptSnapshot(
+            detail: page.session.withoutTranscriptPreview,
+            events: page.events,
+            projectionItems: page.projection.items,
+            loadedProjectionItemCount: page.projection.items.count,
+            totalProjectionItemCount: page.projection.total,
+            tailSnapshotEventId: page.snapshotEventId,
+            tailNextCursor: page.projection.nextCursor,
+            savedAt: started
+        )
+        memory.storeIfNewer(
+            snapshot, forKey: TranscriptSnapshot.cacheKey(serverURL: serverURL, sessionId: sessionId),
+            now: Date(), expectedGeneration: generation
+        )
+    }
+
     private func loadFromDisk(
         serverURL: String,
         sessionId: String,

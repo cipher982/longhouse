@@ -143,6 +143,20 @@ struct TimelineView: View {
 #endif
     @State private var searchText = ""
 
+    private var warmSessions: [String] {
+        guard !showsFixtureRoute, scenePhase == .active, path.isEmpty, normalizedSearch.isEmpty,
+              case .loaded(let sessions) = viewModel.state else { return [] }
+        let candidates = sessions.filter { $0.isOpen || $0.stateFacts.unread }
+        let priority = candidates.filter { $0.needsAttention || $0.stateFacts.unread }
+        let running = candidates.filter(\.isExecuting)
+        var ids: [String] = []
+        for session in priority + running + candidates where !ids.contains(session.id) {
+            ids.append(session.id)
+            if ids.count == 2 { break }
+        }
+        return ids
+    }
+
     private var effectiveConnectionBanner: TimelineConnectivityBanner {
         viewModel.connectionBanner
     }
@@ -232,6 +246,17 @@ struct TimelineView: View {
         NavigationStack(path: $path) {
             content
             .background { EmberHearthBackground() }
+            .task(id: [appState.serverURL] + warmSessions, priority: .utility) {
+                let targets = warmSessions
+                let serverURL = appState.serverURL
+                guard !targets.isEmpty, let api = LonghouseAPI(host: serverURL) else { return }
+                // Let a direct tap, push, or a burst of timeline changes win.
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                for id in targets {
+                    guard !Task.isCancelled else { return }
+                    await TranscriptSnapshotStore.shared.prefetch(serverURL: serverURL, sessionId: id, api: api)
+                }
+            }
             .navigationTitle("Timeline")
             .searchable(text: $searchText, prompt: "Filter sessions")
             .navigationDestination(for: SessionRoute.self) { route in

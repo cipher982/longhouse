@@ -316,7 +316,8 @@ extension SessionViewModel {
     private func performRefreshTail(
         api: SessionWorkspaceClient,
         sessionId: String,
-        generation: Int
+        generation: Int,
+        pushed: TailRead? = nil
     ) async throws -> Bool {
         guard isCurrentRoute(sessionId: sessionId, generation: generation) else {
             throw CancellationError()
@@ -324,8 +325,13 @@ extension SessionViewModel {
 
         do {
             let requestStartedAt = Date()
-            openWaterfall?.mark("request_start", "limit=\(initialTailLimit)")
-            let read = try await readTail(api: api, sessionId: sessionId)
+            let read: TailRead
+            if let pushed {
+                read = pushed
+            } else {
+                openWaterfall?.mark("request_start", "limit=\(transcriptRowsReconciled ? initialTailLimit : olderPageLimit)")
+                read = try await readTail(api: api, sessionId: sessionId)
+            }
             let tail = read.tail
             let requestMs = Int(Date().timeIntervalSince(requestStartedAt) * 1000)
             guard isCurrentRoute(sessionId: sessionId, generation: generation) else {
@@ -342,7 +348,7 @@ extension SessionViewModel {
                 lastFullTailReadAt = read.joinIncomplete ? nil : Date()
             }
             openWaterfall?.mark(
-                "request_finished",
+                pushed == nil ? "request_finished" : "stream_rows_applied",
                 "elapsed_ms=\(requestMs) events=\(tail.events.count) total=\(tail.projection.total) delta=\(read.isDelta)"
             )
             if let observed = tail.workspaceRevision?.latestEventId.flatMap(Int.init) {
@@ -490,7 +496,7 @@ extension SessionViewModel {
                 tailSnapshotEventId = refreshedSnapshotEventId
                 tailNextCursor = refreshedNextCursor
                 tailHasMore = refreshedHasMore
-                if read.joinIncomplete {
+                if read.joinIncomplete || pushed != nil {
                     // The rows shown stop short of this revision: the next
                     // round, or any wake, has to publish what it joins.
                     lastWorkspaceRevisionFingerprint = nil
@@ -602,14 +608,7 @@ extension SessionViewModel {
             let named = Set(delta.tail.projection.items.compactMap(\.event?.toolCallId))
             return await rereadingRunningCallsAbove(delta, namedBy: named, api: api, sessionId: sessionId)
         }
-        let tail = try await api.sessionMobileTail(
-            id: sessionId,
-            limit: initialTailLimit,
-            offset: 0,
-            branchMode: "head",
-            snapshotEventId: nil,
-            cursor: nil
-        )
+        let tail = try await api.sessionOpeningTail(id: sessionId, speculative: false)
         let joined = try await joinHeldHistory(api: api, sessionId: sessionId, tail: tail)
         return await rereadingRunningCallsAbove(joined, namedBy: nil, api: api, sessionId: sessionId)
     }
@@ -899,6 +898,12 @@ extension SessionViewModel {
             openWaterfall?.mark("delta_fallback", "error=\(error)")
             return nil
         }
+        return spliceDelta(delta, headSessionId: headSessionId, anchorCursor: anchorCursor)
+    }
+
+    private func spliceDelta(
+        _ delta: SessionMobileTailResponse, headSessionId: String, anchorCursor: String
+    ) -> TailRead? {
         guard delta.projection.headSessionId == headSessionId,
               delta.projection.hasMore != true,
               // Splice against the rows as they are now; an older page or
@@ -912,6 +917,32 @@ extension SessionViewModel {
         let tailWindow = min(initialTailLimit, totalProjectionItemCount)
         let fresh = loadedProjectionItemCount > tailWindow ? Array(combined[liveAnchor...]) : combined
         return TailRead(tail: delta, freshItems: fresh, isDelta: true)
+    }
+
+    /// The anchor must overlap the current window. A result for a call
+    /// outside the suffix needs the normal read and its targeted rereads.
+    func applyPushedProjection(
+        _ frame: SessionWorkspaceStream.ProjectionDelta,
+        api: SessionWorkspaceClient, sessionId: String
+    ) async -> Bool {
+        guard frame.sessionId == sessionId, activeSessionId == sessionId,
+              let detail, let head = heldTailHeadSessionId,
+              transcriptRowsReconciled, tailRefreshTask == nil,
+              let lastFullTailReadAt, Date().timeIntervalSince(lastFullTailReadAt) < Self.fullTailReadInterval,
+              frame.projection.hasMore == false, !frame.projection.items.isEmpty,
+              let anchor = lastWorkspaceProjectionItems.firstIndex(where: { $0.event?.cursor == frame.anchor }),
+              !lastWorkspaceProjectionItems[...anchor].contains(where: { $0.event?.toolCallState == .running })
+        else { return false }
+        let delta = SessionMobileTailResponse(session: detail, projection: frame.projection,
+                                              snapshotEventId: nil, pageAnchor: "start")
+        guard let read = spliceDelta(delta, headSessionId: head, anchorCursor: frame.anchor) else { return false }
+        do {
+            _ = try await performRefreshTail(api: api, sessionId: sessionId,
+                                             generation: routeLoadGeneration, pushed: read)
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// The newest held row a delta can safely read after: `deltaAnchorDepth`
