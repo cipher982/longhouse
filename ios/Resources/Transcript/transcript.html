@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-h90mVkS1wVfW/jZDNTZr5jsihW31C9XrMI8ixRnuEwE='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-8O2Izym7uLD/ifZm7l6GYNlnKFZ3hM0CZnt3MsxwnaM='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -1065,12 +1065,23 @@ summary::-webkit-details-marker {
   border-radius: 8px;
   object-fit: contain;
 }
+.message.user .media-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.message.user .media-item,
+.attached-thumb {
+  width: 140px;
+  height: 140px;
+  max-width: 100%;
+}
 .attached-thumb img {
   display: block;
-  max-width: 140px;
-  max-height: 140px;
+  width: 100%;
+  height: 100%;
   border-radius: 10px;
-  object-fit: cover;
+  object-fit: contain;
 }
 
 /* --- Claude Code fidelity signals & subagent tree --- */
@@ -2415,8 +2426,20 @@ summary:has(> .run-dot) {
 		const image = event.target;
 		if (!(image instanceof HTMLImageElement)) return;
 		const fallback = image.getAttribute("data-fallback");
-		if (fallback === "media") image.replaceWith(placeholder("media-placeholder", "Media unavailable"));
-		else if (fallback === "attachment") (image.parentElement ?? image).replaceWith(placeholder("attached-chip", "Image expired"));
+		if (fallback === "media") {
+			const preview = image.dataset.preview;
+			if (preview) {
+				delete image.dataset.preview;
+				image.src = preview;
+				return;
+			}
+			const original = image.closest("a.media-item")?.getAttribute("href");
+			if (original && original !== image.getAttribute("src")) {
+				image.src = original;
+				return;
+			}
+			image.replaceWith(placeholder("media-placeholder", "Media unavailable"));
+		} else if (fallback === "attachment") (image.parentElement ?? image).replaceWith(placeholder("attached-chip", "Image expired"));
 	}
 	function openImage(thumb) {
 		const image = thumb.querySelector("img");
@@ -2433,7 +2456,20 @@ summary:has(> .run-dot) {
 		full.alt = image.alt || "Image";
 		const href = thumb instanceof HTMLAnchorElement ? thumb.href : "";
 		const shown = image.currentSrc || image.src;
-		full.src = href && href !== shown ? href : shown;
+		const isUpload = shown.startsWith("lh-media://server/api/sessions/");
+		full.src = href && !isUpload ? href : shown;
+		if (full.src !== shown) {
+			const preview = document.createElement("img");
+			preview.src = shown;
+			preview.alt = "";
+			preview.className = full.className;
+			overlay.append(preview);
+			full.hidden = true;
+			full.addEventListener("load", () => {
+				preview.remove();
+				full.hidden = false;
+			}, { once: true });
+		}
 		full.addEventListener("error", () => {
 			if (full.src !== shown) full.src = shown;
 		});
@@ -5157,8 +5193,11 @@ summary:has(> .run-dot) {
 	//#region src/embeds/ios-transcript/media.ts
 	function mediaStrip(media) {
 		const items = (media || []).map((ref) => {
-			if (!ref || !ref.url) return `<span class="media-placeholder">${escapeHtml$1(ref && ref.mediaState === "pending" ? "Media pending" : "Media unavailable")}</span>`;
-			const href = ref.blobUrl || ref.url;
+			const upload = ref?.uploadUrl?.startsWith("lh-media://server/") ? ref.uploadUrl : void 0;
+			const source = upload ?? ref?.url;
+			if (!ref || !source) return `<span class="media-placeholder">${escapeHtml$1(ref && ref.mediaState === "pending" ? "Media pending" : "Media unavailable")}</span>`;
+			const href = ref.blobUrl || ref.url || source;
+			const preview = upload && ref.url && ref.url !== href ? ` data-preview="${escapeHtml$1(ref.url)}"` : "";
 			const alt = "Session media " + String(ref.sha256 || "").slice(0, 12);
 			const hasDimensions = Number.isInteger(ref.width) && ref.width > 0 && Number.isInteger(ref.height) && ref.height > 0;
 			const dimensions = hasDimensions ? ` width="${ref.width}" height="${ref.height}"` : "";
@@ -5166,7 +5205,7 @@ summary:has(> .run-dot) {
 			const animated = String(ref.mimeType || "").toLowerCase().startsWith("image/gif") ? "<span class=\"media-animated\">Animated still</span>" : "";
 			return `
           <a class="media-item" style="aspect-ratio: ${ratio}" href="${escapeHtml$1(href)}" target="_blank" rel="noreferrer noopener">
-            <img src="${escapeHtml$1(ref.url)}" alt="${escapeHtml$1(alt)}" loading="lazy"${dimensions} data-fallback="${FALLBACK_MEDIA}">
+            <img src="${escapeHtml$1(source)}"${preview} alt="${escapeHtml$1(alt)}" loading="lazy"${dimensions} data-fallback="${FALLBACK_MEDIA}">
             ${animated}
           </a>
         `;
@@ -5981,7 +6020,7 @@ summary:has(> .run-dot) {
 	var DATA_IMAGE_URL = /^data:image\/(?:jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/;
 	function submitted(item) {
 		const list = item.attachments || [];
-		const thumbs = list.map((attachment) => attachment.thumbDataUrl).filter((url) => typeof url === "string" && DATA_IMAGE_URL.test(url)).map((url) => `<span class="attached-thumb"><img src="${escapeHtml$1(url)}" alt="Attached image"></span>`).join("");
+		const thumbs = list.map((attachment) => attachment.thumbDataUrl).filter((url) => typeof url === "string" && (DATA_IMAGE_URL.test(url) || /^lh-media:\/\/server\/api\/sessions\/[\w-]+\/input-attachments\/[\w-]+\/\d+$/.test(url))).map((url) => `<span class="attached-thumb"><img src="${escapeHtml$1(url)}" alt="Attached image" data-fallback="${FALLBACK_ATTACHMENT}"></span>`).join("");
 		const unshown = list.length - (thumbs.match(/<img /g) || []).length;
 		const chip = unshown > 0 ? `<div class="attached-chip" data-testid="session-submitted-attachments">${unshown === 1 ? "1 image attached" : `${unshown} images attached`}</div>` : "";
 		const attachments = thumbs ? `<div class="attached-thumbs" data-testid="session-submitted-thumbs">${thumbs}</div>${chip}` : chip;
@@ -10872,7 +10911,10 @@ summary:has(> .run-dot) {
 		const text = role === "assistant" && event.item?.goal_end ? stripGoalEndMarkers(rawText) : rawText;
 		const media = mediaRefs(event.media_refs ?? [], serverUrl);
 		const hasMediaCopy = Boolean(media?.some((ref) => ref.url));
-		const thumbs = role === "user" && !hasMediaCopy ? inputAttachmentUrls(event.input_origin).map((url) => absoluteMediaUrl(url, serverUrl)).filter((url) => url !== void 0) : [];
+		const thumbs = role === "user" ? inputAttachmentUrls(event.input_origin).map((url) => absoluteMediaUrl(url, serverUrl)).filter((url) => url !== void 0) : [];
+		if (role === "user" && media && thumbs.length === media.length && thumbs.length === event.input_origin?.attachment_count) media.forEach((ref, index) => {
+			ref.uploadUrl = thumbs[index];
+		});
 		const showsImages = Boolean(media) || thumbs.length > 0;
 		const messageText = role === "user" && showsImages ? withoutImageTokenLines(text) : text;
 		const body = messagePreview(messageText);
@@ -10883,11 +10925,11 @@ summary:has(> .run-dot) {
 		if (collapsed) row.fullBody = messageText;
 		row.collapsed = collapsed;
 		if (role === "user") setIf(row, "origin", event.input_origin?.authored_via);
-		setIf(row, "media", media);
+		if (hasMediaCopy || !thumbs.length) setIf(row, "media", media);
 		if (role === "user") {
 			const imageCount = event.input_origin?.attachment_count ?? 0;
 			if (imageCount > 0 && !hasMediaCopy) row.attachedImages = imageCount;
-			if (thumbs.length > 0) row.attachmentThumbs = thumbs;
+			if (!hasMediaCopy && thumbs.length > 0) row.attachmentThumbs = thumbs;
 			const receipt = describeCommandReceipt({
 				text: body,
 				provider,
@@ -11465,7 +11507,7 @@ summary:has(> .run-dot) {
 		return presentTranscript({
 			items: withoutLiveWork(projection.items),
 			subagents: projection.subagents,
-			serverUrl: projection.serverUrl,
+			serverUrl: projection.serverUrl ? "lh-media://server" : void 0,
 			provider: projection.provider,
 			overlay: projection.overlay,
 			liteBodies: lite ? {

@@ -10,6 +10,7 @@ export interface MediaRef {
   sha256?: string;
   url?: string | null;
   blobUrl?: string | null;
+  uploadUrl?: string;
   mediaState?: string;
   mimeType?: string | null;
   width?: number | null;

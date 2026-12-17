@@ -153,7 +153,6 @@ extension WebTranscriptView {
         private var onLifecycle: ((String) -> Void)?
         private var lastNearTopRequestAt = Date.distantPast
         private var documentServerURL: String?
-        private var mediaAuthPrimedServerURL: String?
         /// The latest navigation started by this coordinator. Delegate
         /// callbacks from an older load must not tear down the new document.
         private var activeNavigation: WKNavigation?
@@ -328,27 +327,9 @@ extension WebTranscriptView {
             loadDocument(serverURL: serverURL, on: webView)
         }
 
-        /// The web document loads media with the browser cookie, so hand the
-        /// WebView the bearer token as the server's session cookie. The token
-        /// is the same credential; nothing is stored beyond the WebView.
         func configureMediaAuth(serverURL: String, on webView: WKWebView) {
-            guard let url = URL(string: serverURL), let host = url.host else { return }
-            // Pay the Keychain read once per coordinator/server, not on every
-            // SwiftUI update.
-            guard mediaAuthPrimedServerURL != serverURL else { return }
-            mediaAuthPrimedServerURL = serverURL
-            guard let token = SharedAuthStore.sessionToken(for: serverURL) else { return }
-            let secure = url.scheme?.lowercased() == "https"
-            let properties: [HTTPCookiePropertyKey: Any] = [
-                .name: secure ? "__Host-lh_session" : "longhouse_session",
-                .value: token,
-                .domain: host,
-                .path: "/",
-                .secure: secure ? "TRUE" : "FALSE",
-            ]
-            if let cookie = HTTPCookie(properties: properties) {
-                webView.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
-            }
+            let handler = webView.configuration.urlSchemeHandler(forURLScheme: TranscriptMedia.scheme) as? TranscriptMedia
+            handler?.serverURL = serverURL
         }
 
         func observeContentSize(on webView: WKWebView) {
@@ -666,7 +647,6 @@ extension WebTranscriptView {
             lastDuplicatePayload = nil
             userScrollInProgress = false
             dragStartOffsetY = nil
-            mediaAuthPrimedServerURL = nil
             shouldStickToBottom = true
         }
 

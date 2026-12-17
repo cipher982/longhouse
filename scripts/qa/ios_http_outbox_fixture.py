@@ -35,6 +35,7 @@ class ProofState:
         self.state_path = state_path
         self.lock = threading.RLock()
         self.posts: list[dict[str, Any]] = []
+        self.photo = b""
         self.receipt_enabled = False
         self.turn_state = "active"
         self.receipt_requests = 0
@@ -98,6 +99,7 @@ class ProofState:
                 "attachment_sha256": hashlib.sha256(attachment).hexdigest(),
                 "attachment_bytes": len(attachment),
             }
+            self.photo = attachment
             self.posts.append(post)
             index = len(self.posts)
             self.persist()
@@ -171,6 +173,17 @@ class FixtureHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path
+        if self.proof.posts and path == (
+            f"/api/sessions/{self.proof.session_id}/input-attachments/{self.proof.posts[0]['client_request_id']}/0"
+        ):
+            if not self.require_auth():
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(self.proof.photo)))
+            self.end_headers()
+            self.wfile.write(self.proof.photo)
+            return
         if path == "/__proof/state":
             if not self.require_auth():
                 return

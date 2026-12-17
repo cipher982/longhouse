@@ -149,7 +149,7 @@ final class HTTPOutboxUITests: XCTestCase {
         )
         let liveWebView = app.webViews.firstMatch
         XCTAssertTrue(
-            waitForWebViewText(liveWebView, containing: "Attachments", timeout: Self.timeout),
+            liveWebView.images["Attached image"].waitToExist(timeout: Self.timeout),
             "the single retained outbox row should show its bounded attachment summary"
         )
 
@@ -213,6 +213,16 @@ final class HTTPOutboxUITests: XCTestCase {
             "a completed Console receipt shows the Delivered mark even without a transcript echo"
         )
         XCTAssertFalse(reopenedWebView.buttons["Retry"].exists)
+        let reopenedPhoto = reopenedWebView.images["Attached image"]
+        XCTAssertTrue(reopenedPhoto.waitToExist(timeout: Self.timeout))
+        reopenedPhoto.tap()
+        let close = reopenedWebView.buttons["Close image"]
+        XCTAssertTrue(close.waitToExist(timeout: Self.timeout))
+        let zoom = XCTAttachment(screenshot: app.screenshot())
+        zoom.name = "http-outbox-reopened-photo"
+        zoom.lifetime = .keepAlways
+        add(zoom)
+        close.tap()
         let completedFrame = XCTAttachment(screenshot: app.screenshot())
         completedFrame.name = "http-outbox-console-completed-without-echo"
         completedFrame.lifetime = .keepAlways

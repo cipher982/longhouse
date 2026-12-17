@@ -32,7 +32,7 @@ export function contentSecurityPolicy(scriptHash: string): string {
     "default-src 'none'",
     `script-src '${scriptHash}'`,
     "style-src 'unsafe-inline'",
-    "img-src https: http: data:",
+    "img-src https: http: data: lh-media:",
     "connect-src 'none'",
     "base-uri 'none'",
     "form-action 'none'",

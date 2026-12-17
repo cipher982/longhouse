@@ -141,7 +141,7 @@ describe("the generated document's Content-Security-Policy", () => {
 
   it("opens no connections and loads only images", () => {
     expect(directive("connect-src")).toEqual(["'none'"]);
-    expect(directive("img-src")).toEqual(["https:", "http:", "data:"]);
+    expect(directive("img-src")).toEqual(["https:", "http:", "data:", "lh-media:"]);
     expect(directive("base-uri")).toEqual(["'none'"]);
     expect(directive("form-action")).toEqual(["'none'"]);
   });
@@ -188,7 +188,11 @@ describe("images open full screen", () => {
       ],
     });
     root().querySelector<HTMLElement>(".media-item img")!.click();
-    expect(lightbox()?.querySelector("img")?.getAttribute("src")).toBe("https://host.example/api/media/c/blob");
+    const original = lightbox()!.querySelector<HTMLImageElement>("img[hidden]")!;
+    expect(original.src).toBe("https://host.example/api/media/c/blob");
+    original.dispatchEvent(new Event("load"));
+    expect(lightbox()?.querySelector("img")).toBe(original);
+    expect(original.hidden).toBe(false);
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     expect(lightbox()).toBeNull();
   });
@@ -201,6 +205,26 @@ describe("images open full screen", () => {
     expect(lightbox()?.querySelector("img")?.getAttribute("src")).toBe("https://x.io/c.png");
     lightbox()!.click();
     expect(lightbox()).toBeNull();
+  });
+
+  it("keeps the upload open through echo and falls back to the archive after expiry", () => {
+    const uploadUrl = "lh-media://server/api/sessions/abc/input-attachments/ios-id/0";
+    const url = "lh-media://server/api/media/" + "a".repeat(64) + "/blob";
+    const blobUrl = "lh-media://server/api/media/" + "b".repeat(64) + "/blob";
+    render({ items: [{ id: "s", kind: "submitted", role: "user", body: "photo",
+      attachments: [{ filename: "a.jpg", thumbDataUrl: uploadUrl }] }] });
+    root().querySelector<HTMLElement>(".attached-thumb img")!.click();
+    render({ items: [{ id: "m", kind: "message", role: "user", body: "photo",
+      media: [{ url, blobUrl, uploadUrl, mediaState: "present" }] }] });
+    expect(lightbox()?.querySelector("img")?.getAttribute("src")).toBe(uploadUrl);
+    const img = root().querySelector<HTMLImageElement>(".media-item img")!;
+    expect(img.src).toBe(uploadUrl);
+    img.dispatchEvent(new Event("error"));
+    expect(img.src).toBe(url);
+    img.dispatchEvent(new Event("error"));
+    expect(img.src).toBe(blobUrl);
+    img.dispatchEvent(new Event("error"));
+    expect(root().querySelector(".media-placeholder")).not.toBeNull();
   });
 
   it("opens an image that is still sending", () => {

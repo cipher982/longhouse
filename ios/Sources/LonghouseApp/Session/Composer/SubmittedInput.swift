@@ -1,5 +1,4 @@
 import Foundation
-import UIKit
 
 /// The raw value is the row status the transcript document draws
 /// (web/src/embeds/ios-transcript/rows.ts). A send Longhouse has or may have
@@ -25,9 +24,7 @@ struct SubmittedInputAttachmentSummary: Encodable, Equatable, Sendable {
     let filename: String
     let mimeType: String
     let byteSize: Int
-    /// A small JPEG data URL of the image, so the pending row shows the
-    /// picture before the transcript echoes it. Nil when the bytes are gone
-    /// (a restored summary) or do not decode.
+    /// Local URL of the upload, also resolvable after receipt confirmation.
     let thumbDataUrl: String?
 
     init(filename: String, mimeType: String, byteSize: Int, thumbDataUrl: String? = nil) {
@@ -37,48 +34,6 @@ struct SubmittedInputAttachmentSummary: Encodable, Equatable, Sendable {
         self.thumbDataUrl = thumbDataUrl
     }
 
-    init(_ attachment: ComposerAttachment) {
-        self.init(
-            filename: attachment.filename,
-            mimeType: attachment.mimeType,
-            byteSize: attachment.byteSize,
-            thumbDataUrl: Self.thumbDataURL(attachment.thumbnail ?? UIImage(data: attachment.data))
-        )
-    }
-
-    init(_ attachment: PendingInputIntent.Attachment) {
-        self.init(
-            filename: attachment.filename,
-            mimeType: attachment.mimeType,
-            byteSize: attachment.data.count,
-            thumbDataUrl: Self.thumbDataURL(UIImage(data: attachment.data))
-        )
-    }
-
-    /// Longest side 360 px: sharp at the row's 140 pt thumb on a 3x screen
-    /// is not needed, and this keeps the data URL near 20 KB per image.
-    static let thumbMaxPixels: CGFloat = 360
-
-    static func thumbDataURL(_ image: UIImage?) -> String? {
-        guard let image, image.size.width > 0, image.size.height > 0 else { return nil }
-        let scale = min(1, thumbMaxPixels / max(image.size.width * image.scale, image.size.height * image.scale))
-        let size = CGSize(
-            width: max(1, (image.size.width * image.scale * scale).rounded()),
-            height: max(1, (image.size.height * image.scale * scale).rounded())
-        )
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-        let small = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            image.draw(in: CGRect(origin: .zero, size: size))
-        }
-        guard let jpeg = small.jpegData(compressionQuality: 0.7) else { return nil }
-        return "data:image/jpeg;base64," + jpeg.base64EncodedString()
-    }
-
-    init(_ summary: PendingInputIntent.AttachmentSummary) {
-        self.init(filename: summary.filename, mimeType: summary.mimeType, byteSize: summary.byteSize)
-    }
 }
 
 enum SessionInputSendResult: Sendable, Equatable {

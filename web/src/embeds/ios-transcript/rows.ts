@@ -135,8 +135,9 @@ export function submitted(item: TranscriptItem): string {
   const list = item.attachments || [];
   const thumbs = list
     .map((attachment) => attachment.thumbDataUrl)
-    .filter((url): url is string => typeof url === "string" && DATA_IMAGE_URL.test(url))
-    .map((url) => `<span class="attached-thumb"><img src="${escapeHtml(url)}" alt="Attached image"></span>`)
+    .filter((url): url is string => typeof url === "string" &&
+      (DATA_IMAGE_URL.test(url) || /^lh-media:\/\/server\/api\/sessions\/[\w-]+\/input-attachments\/[\w-]+\/\d+$/.test(url)))
+    .map((url) => `<span class="attached-thumb"><img src="${escapeHtml(url)}" alt="Attached image" data-fallback="${FALLBACK_ATTACHMENT}"></span>`)
     .join("");
   const unshown = list.length - (thumbs.match(/<img /g) || []).length;
   const chip =

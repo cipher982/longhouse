@@ -327,6 +327,18 @@ describe("presentTranscript user images", () => {
     expect(row.body).toBe("look");
   });
 
+  it("pairs the native upload with its archive and hides a missing duplicate", () => {
+    const project = (media_refs: AgentEvent["media_refs"]) => presentTranscript({
+      items: [ev({ id: 1, role: "user", content_text: "photo", input_origin: sent, media_refs })],
+      serverUrl: "lh-media://server",
+    })[0];
+    const upload = "lh-media://server/api/sessions/s/input-attachments/r1/0";
+    expect(project(recorded).media?.[0].uploadUrl).toBe(upload);
+    const missing = project([{ ...recorded![0], media_state: "missing" }]);
+    expect(missing.media).toBeUndefined();
+    expect(missing.attachmentThumbs).toEqual([upload]);
+  });
+
   it("keeps the upload thumb when the transcript has no copy of the image", () => {
     const [row] = presentTranscript({
       items: [ev({ id: 1, role: "user", content_text: "look", input_origin: sent })],

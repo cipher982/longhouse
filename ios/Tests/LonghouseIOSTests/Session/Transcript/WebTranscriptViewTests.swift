@@ -5,6 +5,24 @@ import XCTest
 @testable import Longhouse
 
 final class WebTranscriptViewTests: XCTestCase {
+    @MainActor
+    func testPhotoURLSurvivesConfirmationWithoutEmbeddingBytes() throws {
+        let server = "https://example.org"
+        let session = UUID().uuidString
+        let pending = PendingInputIntent(
+            clientRequestId: "ios-test", serverURL: server, authGeneration: "test",
+            sessionId: session, text: "photo", intent: "auto",
+            attachments: [.init(id: UUID(), filename: "test.jpg", data: Data([0xff, 0xd8, 0xff, 0xd9]), mimeType: "image/jpeg")],
+            createdAt: Date()
+        )
+        let url = try XCTUnwrap(TranscriptMedia.summaries(pending).first?.thumbDataUrl)
+        XCTAssertEqual(url, "lh-media://server/api/sessions/\(session)/input-attachments/ios-test/0")
+        XCTAssertEqual(TranscriptMedia.summaries(pending.confirmedReceiptSummary()).first?.thumbDataUrl, url)
+        XCTAssertTrue(TranscriptMedia.validPath("/api/media/" + String(repeating: "a", count: 64) + "/blob"))
+        XCTAssertFalse(TranscriptMedia.validPath("/api/media/../account"))
+        XCTAssertFalse(TranscriptMedia.validPath("//example.org/api/sessions/s/input-attachments/r/0"))
+    }
+
     func testDocumentBaseURLOnlyAcceptsWebOrigins() {
         XCTAssertEqual(
             WebTranscriptView.documentBaseURL("https://example.longhouse.ai"),

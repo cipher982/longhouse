@@ -433,11 +433,18 @@ function messageRow(
   // same image a second time, so thumbs show only when no media copy exists.
   const hasMediaCopy = Boolean(media?.some((ref) => ref.url));
   const thumbs =
-    role === "user" && !hasMediaCopy
+    role === "user"
       ? inputAttachmentUrls(event.input_origin)
           .map((url) => absoluteMediaUrl(url, serverUrl))
           .filter((url): url is string => url !== undefined)
       : [];
+  // Pair only complete, ordered sets. The receipt is available immediately
+  // on the sending phone and the archive outlives the receipt.
+  if (role === "user" && media && thumbs.length === media.length && thumbs.length === event.input_origin?.attachment_count) {
+    media.forEach((ref, index) => {
+      ref.uploadUrl = thumbs[index];
+    });
+  }
   const showsImages = Boolean(media) || thumbs.length > 0;
   const messageText = role === "user" && showsImages ? withoutImageTokenLines(text) : text;
   const body = messagePreview(messageText);
@@ -448,11 +455,11 @@ function messageRow(
   if (collapsed) row.fullBody = messageText;
   row.collapsed = collapsed;
   if (role === "user") setIf(row, "origin", event.input_origin?.authored_via);
-  setIf(row, "media", media);
+  if (hasMediaCopy || !thumbs.length) setIf(row, "media", media);
   if (role === "user") {
     const imageCount = event.input_origin?.attachment_count ?? 0;
     if (imageCount > 0 && !hasMediaCopy) row.attachedImages = imageCount;
-    if (thumbs.length > 0) row.attachmentThumbs = thumbs;
+    if (!hasMediaCopy && thumbs.length > 0) row.attachmentThumbs = thumbs;
     const receipt = describeCommandReceipt({
       text: body,
       provider,

@@ -21,6 +21,17 @@ function imageFailed(event: Event): void {
   if (!(image instanceof HTMLImageElement)) return;
   const fallback = image.getAttribute("data-fallback");
   if (fallback === FALLBACK_MEDIA) {
+    const preview = image.dataset.preview;
+    if (preview) {
+      delete image.dataset.preview;
+      image.src = preview;
+      return;
+    }
+    const original = image.closest("a.media-item")?.getAttribute("href");
+    if (original && original !== image.getAttribute("src")) {
+      image.src = original;
+      return;
+    }
     image.replaceWith(placeholder("media-placeholder", "Media unavailable"));
   } else if (fallback === FALLBACK_ATTACHMENT) {
     (image.parentElement ?? image).replaceWith(placeholder("attached-chip", "Image expired"));
@@ -47,7 +58,20 @@ function openImage(thumb: Element): boolean {
   // The original where the row links one (media), else the picture shown.
   const href = thumb instanceof HTMLAnchorElement ? thumb.href : "";
   const shown = image.currentSrc || image.src;
-  full.src = href && href !== shown ? href : shown;
+  const isUpload = shown.startsWith("lh-media://server/api/sessions/");
+  full.src = href && !isUpload ? href : shown;
+  if (full.src !== shown) {
+    const preview = document.createElement("img");
+    preview.src = shown;
+    preview.alt = "";
+    preview.className = full.className;
+    overlay.append(preview);
+    full.hidden = true;
+    full.addEventListener("load", () => {
+      preview.remove();
+      full.hidden = false;
+    }, { once: true });
+  }
   full.addEventListener("error", () => {
     if (full.src !== shown) full.src = shown;
   });

@@ -1181,35 +1181,27 @@ struct SessionView: View {
             }
             let itemsToLoad = Array(items.prefix(slotsLeftAtSelection))
             let skippedSelectionCount = items.count - itemsToLoad.count
+            isLoadingPickerItems = true
             Task {
-                await MainActor.run { isLoadingPickerItems = true }
-                var raw: [(filename: String, data: Data)] = []
-                var loadFailures = 0
-                for _ in itemsToLoad.indices {
-                    raw.append((filename: "", data: Data()))
-                }
-                for (idx, item) in itemsToLoad.enumerated() {
-                    do {
-                        if let data = try await item.loadTransferable(type: Data.self) {
-                            raw[idx] = (filename: "image-\(UUID().uuidString).jpg", data: data)
-                        } else {
-                            loadFailures += 1
-                        }
-                    } catch {
-                        loadFailures += 1
-                    }
-                }
-                let loaded = raw.filter { !$0.data.isEmpty }
-                await attachmentStore.ingest(rawImages: loaded)
-                await MainActor.run {
-                    if loadFailures > 0 && loaded.isEmpty {
-                        attachmentStore.errorMessage = "Could not load selected image."
-                    } else if skippedSelectionCount > 0 {
-                        let slotNoun = slotsLeftAtSelection == 1 ? "slot" : "slots"
-                        attachmentStore.errorMessage = "Only \(slotsLeftAtSelection) attachment \(slotNoun) left."
-                    }
+                defer {
                     pickerSelection = []
                     isLoadingPickerItems = false
+                }
+                // Publish each selection as soon as it is ready. Keep only
+                // one original in memory, even for a batch of large photos.
+                var loadFailures = 0
+                for item in itemsToLoad {
+                    guard let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty else {
+                        loadFailures += 1
+                        continue
+                    }
+                    await attachmentStore.ingest(rawImages: [("image-\(UUID().uuidString).jpg", data)])
+                }
+                if loadFailures > 0 {
+                    attachmentStore.errorMessage = "Could not load \(loadFailures) selected image(s)."
+                } else if skippedSelectionCount > 0 {
+                    let slotNoun = slotsLeftAtSelection == 1 ? "slot" : "slots"
+                    attachmentStore.errorMessage = "Only \(slotsLeftAtSelection) attachment \(slotNoun) left."
                 }
             }
         }

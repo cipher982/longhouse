@@ -116,6 +116,7 @@ enum WebTranscriptWebViewPool {
     private static func configuredWebView() -> TranscriptWebView {
         let configuration = WKWebViewConfiguration()
         configuration.allowsInlineMediaPlayback = true
+        configuration.setURLSchemeHandler(TranscriptMedia(), forURLScheme: TranscriptMedia.scheme)
 #if DEBUG
         TranscriptStabilityProbe.install(on: configuration)
 #endif

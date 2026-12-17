@@ -114,7 +114,7 @@ function presentProjection(projection: TranscriptProjection): TranscriptItem[] {
   return presentTranscript({
     items: withoutLiveWork(projection.items),
     subagents: projection.subagents,
-    serverUrl: projection.serverUrl,
+    serverUrl: projection.serverUrl ? "lh-media://server" : undefined,
     provider: projection.provider,
     overlay: projection.overlay,
     liteBodies: lite

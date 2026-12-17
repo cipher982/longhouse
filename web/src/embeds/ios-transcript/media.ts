@@ -5,11 +5,14 @@ import type { MediaRef } from "./types";
 export function mediaStrip(media: MediaRef[] | null | undefined): string {
   const items = (media || [])
     .map((ref) => {
-      if (!ref || !ref.url) {
+      const upload = ref?.uploadUrl?.startsWith("lh-media://server/") ? ref.uploadUrl : undefined;
+      const source = upload ?? ref?.url;
+      if (!ref || !source) {
         const label = ref && ref.mediaState === "pending" ? "Media pending" : "Media unavailable";
         return `<span class="media-placeholder">${escapeHtml(label)}</span>`;
       }
-      const href = ref.blobUrl || ref.url;
+      const href = ref.blobUrl || ref.url || source;
+      const preview = upload && ref.url && ref.url !== href ? ` data-preview="${escapeHtml(ref.url)}"` : "";
       const alt = "Session media " + String(ref.sha256 || "").slice(0, 12);
       const hasDimensions =
         Number.isInteger(ref.width) && (ref.width as number) > 0 && Number.isInteger(ref.height) && (ref.height as number) > 0;
@@ -26,7 +29,7 @@ export function mediaStrip(media: MediaRef[] | null | undefined): string {
         : "";
       return `
           <a class="media-item" style="aspect-ratio: ${ratio}" href="${escapeHtml(href)}" target="_blank" rel="noreferrer noopener">
-            <img src="${escapeHtml(ref.url)}" alt="${escapeHtml(alt)}" loading="lazy"${dimensions} data-fallback="${FALLBACK_MEDIA}">
+            <img src="${escapeHtml(source)}"${preview} alt="${escapeHtml(alt)}" loading="lazy"${dimensions} data-fallback="${FALLBACK_MEDIA}">
             ${animated}
           </a>
         `;
