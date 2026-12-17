@@ -142,10 +142,15 @@ providers:
     # Commands that only draw the TUI have no such method and are refused.
     helm: run
     console: run
+    # Codex's terminal runs these during a running turn and none starts a
+    # model turn (codex-rs/tui SlashCommand::available_during_task; the
+    # engine routes each with turn Some(false)). Helm sends them at once
+    # instead of holding them for the turn boundary.
+    runs_mid_turn: [goal clear, goal pause, rename, model, stop, clean]
     pickers: [model, permissions, approvals, review, resume, theme, pets, keymap, title, statusline, config, experimental, approve, skills, hooks, agents, subagents, tui, presets, daybreak, setup-default-sandbox, personality, fast]
     cases:
     - {command: rename, args: TTNAME, expect: ran}
-    - {command: goal, args: clear, expect: ran, note: "setting a goal starts Codex working it turn after turn; clear takes the same app-server route without that"}
+    - {command: goal, args: clear, expect: ran, mid_turn: true, note: "setting a goal starts Codex working it turn after turn; clear takes the same app-server route without that, and runs while a turn is running"}
     - {command: model, expect: refused, note: bare picker}
     - {command: ttlit, args: TTLIT, literal: true, expect: text, note: "//ttlit reaches the model as /ttlit, one slash dropped"}
   interaction_probes:

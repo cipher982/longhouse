@@ -67,6 +67,14 @@ enum ConsoleControl {
     },
     /// Stop the turn now (`turn/interrupt`); it completes as `interrupted`.
     Interrupt { reply: ConsoleReply },
+    /// Run a slash command inside the turn, as Codex's terminal does for the
+    /// ones it allows mid-turn (`/goal clear`): the app-server request the
+    /// terminal sends for it (`codex_slash`). A command that may start a model
+    /// turn is refused with `turn_not_steerable` and waits for the turn's end.
+    Command {
+        command: crate::slash_input::SlashCommand,
+        reply: ConsoleReply,
+    },
 }
 
 struct ParkedTurnStart {
@@ -287,6 +295,16 @@ pub async fn steer_codex_console_turn(
         reply,
     })
     .await
+}
+
+/// Run `command` inside the running Codex Console turn for `run_id`, on the
+/// connection that started it. Only a command Codex runs without starting a
+/// model turn goes in; any other is refused with `turn_not_steerable`.
+pub async fn run_codex_console_command(
+    run_id: &str,
+    command: crate::slash_input::SlashCommand,
+) -> std::result::Result<(), String> {
+    console_control(run_id, |reply| ConsoleControl::Command { command, reply }).await
 }
 
 /// Stop the running Codex Console turn for `run_id` (`turn/interrupt` on its
@@ -3555,6 +3573,23 @@ async fn run_app_server_turn(
                                 reply,
                             )
                         }
+                        ConsoleControl::Command { command, reply } => {
+                            match crate::codex_slash::route(provider_thread_id, &command) {
+                                crate::codex_slash::CodexSlash::Request {
+                                    method,
+                                    params,
+                                    turn: Some(false),
+                                } => (jsonrpc::request(id, method, params), reply),
+                                crate::codex_slash::CodexSlash::Refuse(reason) => {
+                                    let _ = reply.send(Err(reason));
+                                    continue;
+                                }
+                                _ => {
+                                    let _ = reply.send(Err("turn_not_steerable".to_string()));
+                                    continue;
+                                }
+                            }
+                        }
                     };
                     match rpc.write(&request).await {
                         Ok(()) => {
@@ -3576,7 +3611,8 @@ async fn run_app_server_turn(
                         Some(message) => Err(message),
                         None => Ok(()),
                     };
-                    if outcome.is_ok() {
+                    // A command run inside the turn changes nothing about it.
+                    if outcome.is_ok() && matches!(method.as_str(), "turn/steer" | "turn/interrupt") {
                         sink.post_phase("thinking", None).await;
                     }
                     let _ = reply.send(outcome);
@@ -3636,7 +3672,9 @@ async fn run_app_server_turn(
         let _ = reply.send(Err("turn_ended".to_string()));
     }
     while let Ok(control) = steer_rx.try_recv() {
-        let (ConsoleControl::Steer { reply, .. } | ConsoleControl::Interrupt { reply }) = control;
+        let (ConsoleControl::Steer { reply, .. }
+        | ConsoleControl::Interrupt { reply }
+        | ConsoleControl::Command { reply, .. }) = control;
         let _ = reply.send(Err("turn_ended".to_string()));
     }
     turn_outcome.map(|()| BoundarySource::ModelTurn)
@@ -6304,6 +6342,10 @@ for line in sys.stdin:
         emit({"method": "turn/completed", "params": {
             "turn": {"id": turn_id, "status": "completed"}
         }})
+    elif method == "thread/goal/clear":
+        with open(input_log, "a", encoding="utf-8") as stream:
+            stream.write("goal cleared\n")
+        emit({"id": msg["id"], "result": {}})
     elif method == "turn/steer":
         assert msg["params"]["expectedTurnId"] == "B"
         emit({"id":msg["id"],"result":{}})
@@ -6885,6 +6927,51 @@ for line in sys.stdin:
                 "only prompt\ninventory recovered\n"
             );
         }
+    }
+
+    /// `/goal clear` sent while a Console turn runs goes into that turn, as
+    /// Codex's terminal runs it, and the turn carries on; a command that may
+    /// start a turn of its own is refused so it waits for the turn's end.
+    #[tokio::test]
+    async fn a_command_codex_runs_mid_turn_goes_into_the_running_turn() {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let _home = IsolatedLonghouseHome::set(&temp.path().join("longhouse"));
+        let (fake, log) = fake_app_server_for_scenario(temp.path(), "GoalInFlight");
+        let (url, mut received) = spawn_runtime_capture_server().await;
+        let config = scenario_run_config(temp.path(), &url, &fake, "only prompt");
+        claim_codex_test_run(&config);
+        let run = start_codex_exec_once(config).await.unwrap();
+        let mut events = Vec::new();
+        wait_for_captured_event(&mut received, &mut events, |e| {
+            e["payload"]["live_text"] == "working on B"
+        })
+        .await;
+        let clear = crate::slash_input::command("/goal clear").unwrap();
+        assert_eq!(run_codex_console_command(&run.run_id, clear).await, Ok(()));
+        let set = crate::slash_input::command("/goal ship it").unwrap();
+        assert_eq!(
+            run_codex_console_command(&run.run_id, set).await,
+            Err("turn_not_steerable".to_string())
+        );
+        assert!(events.iter().all(|e| e["kind"] != "terminal_signal"));
+        assert_eq!(
+            steer_codex_console_turn(&run.run_id, "steer B", &[]).await,
+            Ok(())
+        );
+        let terminal = wait_for_captured_event(&mut received, &mut events, |e| {
+            e["kind"] == "terminal_signal"
+        })
+        .await;
+        assert_eq!(terminal["payload"]["terminal_state"], "run_completed");
+        assert_fake_process_group_gone(run.process_group_id.unwrap()).await;
+        let lines = fs::read_to_string(log).unwrap();
+        assert_eq!(
+            lines.lines().filter(|l| *l == "goal cleared").count(),
+            1,
+            "{lines}"
+        );
+        assert_eq!(lines.lines().next(), Some("only prompt"));
     }
 
     async fn run_codex_restart_scenario(exit_after_steer: bool) {

@@ -66,6 +66,14 @@
         "confirmation": "provider_reply",
         "helm": "run",
         "console": "run",
+        "runs_mid_turn": [
+          "goal clear",
+          "goal pause",
+          "rename",
+          "model",
+          "stop",
+          "clean"
+        ],
         "pickers": [
           "model",
           "permissions",
@@ -101,7 +109,8 @@
             "command": "goal",
             "args": "clear",
             "expect": "ran",
-            "note": "setting a goal starts Codex working it turn after turn; clear takes the same app-server route without that"
+            "mid_turn": true,
+            "note": "setting a goal starts Codex working it turn after turn; clear takes the same app-server route without that, and runs while a turn is running"
           },
           {
             "command": "model",

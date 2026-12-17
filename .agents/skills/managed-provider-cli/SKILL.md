@@ -165,8 +165,15 @@ A slash command from the app runs as if typed in the provider's terminal;
 the refusal rules for every provider, and each provider's `slash_commands` block in
 `schemas/managed_providers.yml` holds its pickers, refusals and test cases.
 
+- A command waits for the turn boundary, since it may start a turn of its
+  own, unless the provider runs it inside a running turn without one
+  (`slash_commands.runs_mid_turn`, Codex `/goal clear`): Send delivers that
+  at once, Helm through the bridge, Console over the running turn's own
+  connection. The engine test `runs_mid_turn_is_every_command_that_never_starts_a_turn`
+  holds the Codex list equal to `codex_slash.rs`.
 - Proof: `make prove CELLS="claude/helm:slash_command"` (also
-  `codex/console:slash_command`).
+  `codex/console:slash_command`; the Codex cells send `/goal clear` into a
+  held turn).
 - Cursor cells (`cursor/console`, `cursor/helm:steer`, `cursor/helm:slash_command`)
   run a fake `cursor-agent` (`server/zerg/qa/fake_cursor/cursor-agent`) on the
   scripted model. It copies real Cursor's print stream, TUI queue and steer, hooks

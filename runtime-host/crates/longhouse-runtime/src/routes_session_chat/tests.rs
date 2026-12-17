@@ -362,6 +362,66 @@ fn permission_decision_shaping_and_managed_session_token_scoping() {
 }
 
 #[test]
+fn slash_commands_a_provider_runs_mid_turn_go_now() {
+    assert!(slash_command_runs_mid_turn("codex", "/goal clear"));
+    assert!(slash_command_runs_mid_turn("codex", "  /goal Clear "));
+    assert!(slash_command_runs_mid_turn("Codex", "/goal pause"));
+    assert!(slash_command_runs_mid_turn("codex", "/rename Proof run"));
+    assert!(slash_command_runs_mid_turn("codex", "/model gpt-6"));
+    assert!(slash_command_runs_mid_turn("codex", "/stop"));
+    // Setting or resuming a goal, compacting or a review may start a turn.
+    assert!(!slash_command_runs_mid_turn("codex", "/goal ship the fix"));
+    assert!(!slash_command_runs_mid_turn("codex", "/goal resume"));
+    assert!(!slash_command_runs_mid_turn("codex", "/compact"));
+    assert!(!slash_command_runs_mid_turn("codex", "/review the diff"));
+    assert!(!slash_command_runs_mid_turn("codex", "/goalclear"));
+    assert!(!slash_command_runs_mid_turn("codex", "//goal clear"));
+    assert!(!slash_command_runs_mid_turn("codex", "goal clear"));
+    // No other provider lists a command it runs mid-turn yet.
+    assert!(!slash_command_runs_mid_turn("claude", "/rename x"));
+}
+
+/// The table the router reads is the provider contract's
+/// `slash_commands.runs_mid_turn` (schemas/managed_providers.yml), whose Codex
+/// list the engine holds equal to the commands it sends without a turn.
+#[test]
+fn slash_commands_run_mid_turn_match_the_provider_contract() {
+    let contract: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../server/zerg/config/managed_provider_contracts.json"
+    ))
+    .unwrap();
+    let mut from_contract: Vec<(String, Vec<String>)> = contract["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| {
+            let entries = item["slash_commands"]["runs_mid_turn"].as_array()?;
+            (!entries.is_empty()).then(|| {
+                (
+                    item["provider"].as_str().unwrap().to_string(),
+                    entries
+                        .iter()
+                        .map(|entry| entry.as_str().unwrap().to_string())
+                        .collect(),
+                )
+            })
+        })
+        .collect();
+    from_contract.sort();
+    let mut from_table: Vec<(String, Vec<String>)> = SLASH_COMMANDS_RUN_MID_TURN
+        .iter()
+        .map(|(provider, entries)| {
+            (
+                provider.to_string(),
+                entries.iter().map(|entry| entry.to_string()).collect(),
+            )
+        })
+        .collect();
+    from_table.sort();
+    assert_eq!(from_table, from_contract);
+}
+
+#[test]
 fn slash_command_and_directed_input_delivery_helpers() {
     assert!(is_slash_command("/model sonnet"));
     assert!(is_slash_command("  /compact"));

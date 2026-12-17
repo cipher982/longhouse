@@ -401,15 +401,23 @@ export function describeCommandReceipt({
         },
       };
     }
+    // Delivered, and this page holds no reply: the provider answered
+    // whoever delivered it (the queue once a turn ended, a Console turn, an
+    // earlier page), so no reply is still coming. A command the provider
+    // refused fails its send instead, so delivered is as far as this goes.
     return {
       name,
       token,
       bodyAfterToken,
-      tone: "wait",
+      tone: "ok",
       spinner: false,
-      dot: true,
-      label: `Sent ${token} · waiting for ${labelName}`,
-      popover: null,
+      dot: false,
+      label: `✓ Sent ${token} to ${labelName}`,
+      popover: {
+        title: `${labelName} ${token}`,
+        description: null,
+        source: `Delivered to ${labelName}${clockSuffix}`,
+      },
     };
   }
 

@@ -167,6 +167,31 @@ pub(super) async fn execute_command(
                         message: error.to_string(),
                     })?;
             if let Some(command) = crate::slash_input::command(&text) {
+                // Codex runs some commands inside a running turn, as its
+                // terminal does (`/goal clear`): the request its terminal
+                // sends goes over the turn's own connection. Any other
+                // command waits for the turn to end.
+                if provider == "codex" && attachments.is_empty() {
+                    refuse_codex_terminal_command(&command)?;
+                    crate::codex_exec::run_codex_console_command(&run_id, command.clone())
+                        .await
+                        .map_err(|reason| CommandError {
+                            code: reason.clone(),
+                            message: format!(
+                                "Codex Console turn {run_id} did not run /{}: {reason}",
+                                command.name
+                            ),
+                        })?;
+                    let mut result = json!({
+                        "provider": provider,
+                        "transport": CODEX_EXEC_ADAPTER,
+                        "run_id": run_id,
+                        "steered": true,
+                        "outcome": "command",
+                    });
+                    crate::slash_input::mark_result(&mut result, &command, false);
+                    return Ok(result);
+                }
                 return Err(CommandError {
                     code: "turn_active".to_string(),
                     message: format!(

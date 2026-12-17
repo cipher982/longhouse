@@ -32,6 +32,7 @@ use super::{
     machine_supports_capability, managed_control_command_id, normalize_failure_code,
     parse_uuid_400, project_receipt_summary, provider_supports_helm_steer, ptr_str,
     require_agent_caller_own_device, require_browser_caller_own_device, resolve_console_effort,
+    slash_command_runs_mid_turn,
     stamp_owner_input_soon, validate_session_input_utf8_size, verify_device_agents_caller,
     LoadedSession, ANTIGRAVITY_DURABLE_SEND_CLAIM_WAIT_SECS,
     ANTIGRAVITY_DURABLE_SEND_RPC_TIMEOUT_SECS, ANTIGRAVITY_STEER_CLAIM_WAIT_SECS,
@@ -658,20 +659,21 @@ pub(super) async fn steer_console_session_input(
                     )
                     .await;
             }
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "outcome": "sent",
-                    "disposition": "accepted",
-                    "input_id": Value::Null,
-                    "live_input_id": if receipt_id.is_empty() { Value::Null } else { json!(receipt_id) },
-                    "client_request_id": crid,
-                    "turn": console_turn_receipt_json(turn, Some(&receipt_id)),
-                    "intent": INPUT_INTENT_STEER,
-                    "queued": [],
-                })),
-            )
-                .into_response()
+            let mut body = json!({
+                "outcome": "sent",
+                "disposition": "accepted",
+                "input_id": Value::Null,
+                "live_input_id": if receipt_id.is_empty() { Value::Null } else { json!(receipt_id) },
+                "client_request_id": crid,
+                "turn": console_turn_receipt_json(turn, Some(&receipt_id)),
+                "intent": INPUT_INTENT_STEER,
+                "queued": [],
+            });
+            let result = msg.get("result").cloned().unwrap_or(Value::Null);
+            if let Some(name) = str_field(&result, "command").filter(|s| !s.trim().is_empty()) {
+                body["command"] = command_ack_json(name.trim(), &result);
+            }
+            (StatusCode::OK, Json(body)).into_response()
         }
         Ok(msg) => {
             let detail = msg.get("error").and_then(Value::as_object);
@@ -714,11 +716,13 @@ pub(super) async fn steer_console_session_input(
                     )
                     .await;
             }
-            // If caller asked for `auto` and turn ended before steer arrived, start a new Console turn!
+            // An `auto` the running turn could not take (it ended first, or the
+            // Machine Agent cannot run this command inside it) starts the next
+            // Console turn instead.
             if req.intent == INPUT_INTENT_AUTO
                 && matches!(
                     err_code,
-                    "turn_ended" | "turn_not_steerable" | "no_active_turn"
+                    "turn_ended" | "turn_not_steerable" | "no_active_turn" | "turn_active"
                 )
             {
                 return enqueue_console_turn_input(state, session, owner_id, req, uploads).await;
@@ -816,11 +820,14 @@ pub(super) async fn handle_unified_session_input(
                 ),
             );
         }
+        // A slash command waits for a turn of its own, except one the
+        // provider runs inside a running turn (Codex `/goal clear`).
         let auto_enters_running = req.intent == INPUT_INTENT_AUTO
             && req.report_id.is_none()
             && !req.model_specified
             && !req.effort_specified
-            && !is_slash_command(&req.text);
+            && (!is_slash_command(&req.text)
+                || slash_command_runs_mid_turn(&session.provider, &req.text));
         if req.intent == INPUT_INTENT_STEER || auto_enters_running {
             return steer_console_session_input(state, session, owner_id, req, uploads).await;
         }
@@ -972,6 +979,15 @@ pub(super) async fn handle_unified_session_input(
         );
     }
 
+    // A command the provider runs mid-turn (Codex `/goal clear`) is sent now,
+    // as typing it into the provider's terminal would. It opens no turn, so it
+    // takes no turn lock and does not wait behind queued messages; holding it
+    // for the boundary could hold it for hours, and a goal it would clear keeps
+    // starting new turns.
+    let command_runs_now = running_turn
+        && req.intent == INPUT_INTENT_AUTO
+        && slash_command_runs_mid_turn(&session.provider, &req.text);
+
     let mut effective_intent = req.intent.clone();
     if running_turn
         && provider_supports_helm_steer(&session.provider)
@@ -983,10 +999,12 @@ pub(super) async fn handle_unified_session_input(
 
     let delivery_request_id = Uuid::new_v4().simple().to_string();
     let mut send_lock_held = false;
-    if matches!(
-        effective_intent.as_str(),
-        INPUT_INTENT_AUTO | INPUT_INTENT_FOLLOW_UP
-    ) {
+    if !command_runs_now
+        && matches!(
+            effective_intent.as_str(),
+            INPUT_INTENT_AUTO | INPUT_INTENT_FOLLOW_UP
+        )
+    {
         send_lock_held = state
             .session_chat
             .locks
@@ -1048,8 +1066,9 @@ pub(super) async fn handle_unified_session_input(
     }
 
     let send_can_dispatch = at_turn_boundary && queued_count == 0 && send_lock_held;
-    let park_for_boundary = effective_intent == INPUT_INTENT_FOLLOW_UP
-        || (effective_intent == INPUT_INTENT_AUTO && !send_can_dispatch);
+    let park_for_boundary = !command_runs_now
+        && (effective_intent == INPUT_INTENT_FOLLOW_UP
+            || (effective_intent == INPUT_INTENT_AUTO && !send_can_dispatch));
 
     if park_for_boundary {
         if send_lock_held {
@@ -1506,8 +1525,11 @@ pub(super) fn normalize_json_input_request(
         ));
     }
     let mut intent = body.intent.trim().to_string();
+    // A slash command is never text injected into a running turn: a steer of
+    // one is a Send, which runs it now when the provider runs it mid-turn and
+    // otherwise holds it for the turn boundary.
     if intent == INPUT_INTENT_STEER && is_slash_command(&body.text) {
-        intent = INPUT_INTENT_FOLLOW_UP.to_string();
+        intent = INPUT_INTENT_AUTO.to_string();
     }
     let obj = raw.as_object();
     let model_specified = obj.is_some_and(|o| o.contains_key("model"));
@@ -1695,8 +1717,9 @@ pub async fn create_session_input_multipart_handler(
         );
     }
 
+    // A steer of a slash command is a Send (see normalize_input_request).
     if intent == INPUT_INTENT_STEER && is_slash_command(&text) {
-        intent = INPUT_INTENT_FOLLOW_UP.to_string();
+        intent = INPUT_INTENT_AUTO.to_string();
     }
 
     let session = match load_owned_session(&state, &session_id, caller.owner_id).await {

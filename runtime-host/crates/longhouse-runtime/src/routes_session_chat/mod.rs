@@ -471,6 +471,43 @@ pub(crate) fn attachments_supported(provider: &str, mode: &str) -> bool {
     )
 }
 
+/// Slash commands a provider runs at once while a turn is running, without
+/// starting a model turn of its own, as its terminal does: Codex's
+/// `/goal clear`. `slash_commands.runs_mid_turn` in
+/// schemas/managed_providers.yml; a test holds the two equal. An entry `name`
+/// matches any arguments, `name args` only those (in any case).
+const SLASH_COMMANDS_RUN_MID_TURN: &[(&str, &[&str])] = &[(
+    "codex",
+    &["goal clear", "goal pause", "rename", "model", "stop", "clean"],
+)];
+
+/// Whether a Helm send of `text` goes at once into a running turn because it
+/// is a command the provider runs mid-turn. Every other slash command may
+/// start a turn of its own, so it waits for the turn boundary.
+pub(crate) fn slash_command_runs_mid_turn(provider: &str, text: &str) -> bool {
+    if !is_slash_command(text) {
+        return false;
+    }
+    let provider = provider.trim().to_ascii_lowercase();
+    let Some((_, entries)) = SLASH_COMMANDS_RUN_MID_TURN
+        .iter()
+        .find(|(name, _)| *name == provider)
+    else {
+        return false;
+    };
+    let body = &text.trim_start()[1..];
+    let (name, args) = match body.split_once(char::is_whitespace) {
+        Some((name, args)) => (name, args.trim()),
+        None => (body, ""),
+    };
+    entries.iter().any(|entry| match entry.split_once(' ') {
+        Some((entry_name, entry_args)) => {
+            entry_name == name && entry_args.eq_ignore_ascii_case(args)
+        }
+        None => *entry == name,
+    })
+}
+
 pub(crate) fn provider_supports_helm_steer(provider: &str) -> bool {
     matches!(
         provider.trim().to_ascii_lowercase().as_str(),

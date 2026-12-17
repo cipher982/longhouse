@@ -108,6 +108,25 @@ describe("evaluateComposerSlash", () => {
 });
 
 describe("describeCommandReceipt", () => {
+  it("settles a delivered command whose reply went to the queue, not this page", () => {
+    const drained = describeCommandReceipt({
+      text: "/goal clear",
+      provider: "codex",
+      sendState: "delivered",
+    });
+    expect(drained?.label).toBe("✓ Sent /goal to Codex");
+    expect(drained?.dot).toBe(false);
+    expect(drained?.tone).toBe("ok");
+
+    const replied = describeCommandReceipt({
+      text: "/goal clear",
+      provider: "codex",
+      sendState: "delivered",
+      sendCommandReply: { name: "goal", ran: true, turn_started: false },
+    });
+    expect(replied?.label).toBe("✓ Codex ran /goal");
+  });
+
   it("moves through sending, delivered-waiting, confirmed, no-confirm, and unrecognized states", () => {
     const sending = describeCommandReceipt({
       text: "/goal ship it",

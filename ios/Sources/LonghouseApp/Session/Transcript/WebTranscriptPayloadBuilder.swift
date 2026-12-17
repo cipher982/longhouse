@@ -244,9 +244,10 @@ extension WebTranscriptView {
                 label = "Typed into Antigravity · waiting for it to confirm"
                 dot = true
             } else {
-                tone = "wait"
-                label = "Sent \(token) · waiting for \(providerLabel)"
-                dot = true
+                // Delivered with no reply here: the provider answered whoever
+                // delivered it (the queue, a Console turn), so none is coming.
+                tone = "ok"
+                label = "✓ Sent \(token) to \(providerLabel)"
             }
         }
         return WebTranscriptOverlayCommand(

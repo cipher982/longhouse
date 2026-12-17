@@ -109,6 +109,12 @@ pub fn route(thread_id: &str, command: &SlashCommand) -> CodexSlash {
         params,
         turn,
     };
+    // Codex's terminal reads the goal control words in any case (`/goal Clear`).
+    let goal_control = args.to_ascii_lowercase();
+    let args = match (name, goal_control.as_str()) {
+        ("goal", "clear" | "pause" | "resume") => goal_control.as_str(),
+        _ => args,
+    };
     match (name, args) {
         ("rename", title) if !title.is_empty() => request(
             "thread/name/set",
@@ -218,6 +224,75 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn goal_control_words_ignore_case_like_the_terminal() {
+        assert!(matches!(
+            route("t", &command("/goal Clear").unwrap()),
+            CodexSlash::Request {
+                method: "thread/goal/clear",
+                ..
+            }
+        ));
+    }
+
+    /// `slash_commands.runs_mid_turn` (schemas/managed_providers.yml) is what
+    /// the Runtime Host sends at once into a running turn. It must be exactly
+    /// the commands this router sends without starting a model turn: one
+    /// missing waits for the turn to end, one extra would start a turn while
+    /// another is running.
+    #[test]
+    fn runs_mid_turn_is_every_command_that_never_starts_a_turn() {
+        let contract: Value =
+            serde_json::from_str(include_str!("managed_provider_contracts.generated.json"))
+                .unwrap();
+        let listed: Vec<String> = contract["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["provider"] == "codex")
+            .and_then(|item| item["slash_commands"]["runs_mid_turn"].as_array())
+            .expect("codex slash_commands.runs_mid_turn")
+            .iter()
+            .map(|entry| entry.as_str().unwrap().to_string())
+            .collect();
+        let never_starts_a_turn = |text: &str| {
+            matches!(
+                route("t", &command(text).unwrap()),
+                CodexSlash::Request {
+                    turn: Some(false),
+                    ..
+                }
+            )
+        };
+        for entry in &listed {
+            // A bare `name` entry matches any arguments; probe it with one.
+            let text = if entry.contains(' ') {
+                format!("/{entry}")
+            } else {
+                format!("/{entry} x")
+            };
+            assert!(
+                never_starts_a_turn(&text),
+                "{entry} is listed but may start a turn"
+            );
+        }
+        for name in CODEX_COMMANDS {
+            for args in ["", "x", "clear", "pause", "resume"] {
+                let text = format!("/{name} {args}");
+                if never_starts_a_turn(text.trim_end()) {
+                    let form = format!("{name} {args}");
+                    assert!(
+                        listed
+                            .iter()
+                            .any(|entry| entry == name || entry == form.trim_end()),
+                        "{} never starts a turn but runs_mid_turn does not list it",
+                        text.trim_end()
+                    );
+                }
+            }
+        }
     }
 
     #[test]
