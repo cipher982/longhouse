@@ -875,25 +875,6 @@ lh_hosted_prepare_target() {
   export LH_TARGET_SUBDOMAIN LH_TARGET_FRONTEND_URL LH_TARGET_API_URL
 }
 
-_lh_hosted_parse_access_token() {
-  local response_file="$1"
-  local python_bin
-  python_bin="$(_lh_hosted_python_bin)" || return 1
-
-  "$python_bin" - "$response_file" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as handle:
-    payload = json.load(handle)
-
-token = payload.get("access_token")
-if not token:
-    sys.exit(1)
-print(token)
-PY
-}
-
 _lh_hosted_parse_device_token_payload() {
   local response_file="$1"
   local python_bin

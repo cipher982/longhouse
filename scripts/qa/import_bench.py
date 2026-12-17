@@ -764,9 +764,9 @@ def main() -> int:
             base_url = f"http://127.0.0.1:{host_port}"
             wait_for_health(base_url)
             status, login, _headers = http("POST", f"{base_url}/api/auth/password", {"password": password})
-            if status != 200 or not isinstance(login.get("access_token"), str):
+            if status != 200 or not isinstance(login.get("token"), str):
                 raise RuntimeError(f"password login failed: HTTP {status} {login}")
-            status, minted, _headers = http("POST", f"{base_url}/api/devices/tokens", {"device_id": DEVICE_ID, "name": stamp}, bearer=login["access_token"])
+            status, minted, _headers = http("POST", f"{base_url}/api/devices/tokens", {"device_id": DEVICE_ID, "name": stamp}, bearer=login["token"])
             token = minted.get("token")
             if status != 201 or not isinstance(token, str) or not token.startswith("zdt_"):
                 raise RuntimeError(f"device-token mint failed: HTTP {status} {minted}")
@@ -776,7 +776,7 @@ def main() -> int:
             for index in range(READER_TOKENS):
                 reader_device = str(uuid.uuid5(uuid.UUID(READER_DEVICE_ID), str(index)))
                 status, minted, _headers = http("POST", f"{base_url}/api/devices/tokens", {"device_id": reader_device, "name": f"{stamp}-reader-{index}"},
-                                                bearer=login["access_token"])
+                                                bearer=login["token"])
                 read_token = minted.get("token")
                 if status != 201 or not isinstance(read_token, str) or not read_token.startswith("zdt_"):
                     raise RuntimeError(f"reader device-token mint failed: HTTP {status} {minted}")

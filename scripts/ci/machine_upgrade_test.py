@@ -213,7 +213,7 @@ class RuntimeHost:
                 return json.load(response)
 
         login = post("/api/auth/password", {"password": env["LONGHOUSE_PASSWORD"]})
-        self.token = post("/api/devices/tokens", {"device_id": "upgrade-test"}, login["access_token"])["token"]
+        self.token = post("/api/devices/tokens", {"device_id": "upgrade-test"}, login["token"])["token"]
         if not self.token.startswith("zdt_"):
             raise Failed("the Runtime Host did not mint a device token")
 

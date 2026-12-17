@@ -351,7 +351,7 @@ DEVICE_ID="11111111-1111-4111-8111-111111111111"
 BROWSER_TOKEN="$(curl -fsS -X POST "$BASE_URL/api/auth/password" \
   -H 'content-type: application/json' \
   -d "$(LIFECYCLE_PASSWORD="$LIFECYCLE_PASSWORD" python3 -c 'import json, os; print(json.dumps({"password": os.environ["LIFECYCLE_PASSWORD"]}))')" \
-  | python3 -c 'import sys, json; print(json.load(sys.stdin)["access_token"])')"
+  | python3 -c 'import sys, json; print(json.load(sys.stdin)["token"])')"
 DEVICE_TOKEN="$(curl -fsS -X POST "$BASE_URL/api/devices/tokens" \
   -H 'content-type: application/json' \
   -H "Authorization: Bearer $BROWSER_TOKEN" \

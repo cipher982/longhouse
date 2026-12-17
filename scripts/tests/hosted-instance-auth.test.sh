@@ -55,15 +55,6 @@ temp_json="$(mktemp)"
 trap 'rm -f "$temp_json"' EXIT
 
 cat >"$temp_json" <<'JSON'
-{"access_token":"access-123"}
-JSON
-
-if [[ "$(_lh_hosted_parse_access_token "$temp_json")" != "access-123" ]]; then
-  echo "Expected access-token parser to read access_token payload"
-  exit 1
-fi
-
-cat >"$temp_json" <<'JSON'
 {"id":"device-token-id","token":"zdt_smoke"}
 JSON
 
