@@ -17,6 +17,7 @@ import {
   heldInputsMayMove,
   inputsAboveTailMayMove,
   inputsAboveTailUnread,
+  inputsStaleOnAttach,
   markInputsAboveTailStale,
   heldTranscriptRevision,
   pushedProjectionDeltaMayApply,
@@ -360,10 +361,6 @@ export function useSessionWorkspace(
   const observeTranscriptRevisionRef = useRef<
     ((revision: number | null | undefined, options?: { follows?: boolean }) => void) | null
   >(null);
-  // Sessions a stream from this page has attached to: attaching again (the
-  // browser reconnected, the tab is shown again, the network is back, the
-  // reader came back to the session) follows a gap.
-  const attachedSessionsRef = useRef(new Set<string>());
 
   // SSE stream subscription — refreshes queries on server-side change detection
   useEffect(() => {
@@ -737,13 +734,17 @@ export function useSessionWorkspace(
           // the inputs it brought are older than ones held before it (a newer
           // revision read at an older receipts commit, which the round
           // already read once more): those are read again with the backoff.
-          const olderInputs = tailRead && heldInputsBehind(queryClient, sessionId);
+          const tailOwed = heldInputsBehind(queryClient, sessionId);
+          const olderInputs = tailRead && tailOwed;
           if (tailRead) inputsOwed = transcript.inputsAskedLate || olderInputs;
           if (olderInputs) transcript.failures += 1;
-          // A round that did not land owes the inputs above the tail it left
-          // unread (a read failed, or the round ran out of reads), whatever
-          // started it; the read that closes their pass lands.
-          if (!tailRead && inputsAboveTailUnread(queryClient, sessionId)) inputsOwed = true;
+          // A round that did not land owes, whatever started it, a tail that
+          // still owes its inputs a read (the round's own read once more
+          // failed: an input a re-read above the tail saw move is held
+          // nowhere until it lands), and the inputs above the tail it left
+          // unread (a read failed, or the round ran out of reads). The read
+          // that brings the owed inputs_seq, or closes their pass, lands.
+          if (!tailRead && (tailOwed || inputsAboveTailUnread(queryClient, sessionId))) inputsOwed = true;
           if (transcript.queued) {
             transcript.queued = false;
             if (behind(latestReported) || inputsOwed) {
@@ -854,12 +855,12 @@ export function useSessionWorkspace(
           const readingBefore = transcript.inFlight;
           observeTranscriptRevision(data?.transcript_revision);
           // Input rows change at the held revision, so the revision cannot
-          // say what the gap held: a receipt or turn change, or the pushed
-          // rows that followed a frame the gap cut off (the new connection's
-          // pushes start over). Read them once.
-          const attachedBefore = attachedSessionsRef.current.has(sessionId);
-          attachedSessionsRef.current.add(sessionId);
-          if (attachedBefore && heldTranscriptRevision(queryClient, sessionId) !== null) {
+          // say what changed while no stream was attached (a receipt or turn
+          // change, or the pushed rows after a frame a gap cut off; the new
+          // connection's pushes start over). Held rows the page did not just
+          // read are read once: after a reconnect or a remount, or from the
+          // cache.
+          if (inputsStaleOnAttach(queryClient, sessionId)) {
             oweInputs({ covered: !readingBefore && transcript.inFlight });
           }
         },

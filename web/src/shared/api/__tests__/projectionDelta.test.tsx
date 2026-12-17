@@ -10,6 +10,7 @@ import {
   heldInputsMayMove,
   heldTranscriptRevision,
   inputsAboveTailUnread,
+  inputsStaleOnAttach,
   markInputsAboveTailStale,
   projectionDeltaAnchor,
   refreshAgentSessionProjectionTail,
@@ -567,6 +568,42 @@ describe("input rows", () => {
     expect(projectionDeltaAnchor(at(5, started))?.cursor).toBe("c-20");
   });
 
+  describe("when a stream attaches", () => {
+    beforeEach(() => {
+      vi.clearAllMocks();
+      apiMocks.fetchAgentSessionProjection.mockReset();
+    });
+    const viewOf = (sessionId: string) => ["agent-session-projection-infinite", sessionId, { limit: 1000, branch_mode: "head" }];
+    const holding = (sessionId: string, queryClient = new QueryClient()) => {
+      queryClient.setQueryData(viewOf(sessionId), held(page(range(1, 5), { revision: 12 })));
+      return queryClient;
+    };
+    const readTail = async (queryClient: QueryClient, sessionId: string) => {
+      apiMocks.fetchAgentSessionProjection.mockResolvedValueOnce(page(range(1, 5), { revision: 12 }));
+      await expect(refreshAgentSessionProjectionTail(queryClient, sessionId)).resolves.toBe(true);
+    };
+
+    it("counts held input rows stale after a reconnect or remount, or from the cache, never on the attach after a read", async () => {
+      // Pages from the cache: never read in this tab.
+      expect(inputsStaleOnAttach(holding("attach-cached"), "attach-cached")).toBe(true);
+
+      // A first open: the stream attaches before the first read lands and
+      // again after it (the page re-subscribes once it holds its rows).
+      const cold = new QueryClient();
+      expect(inputsStaleOnAttach(cold, "attach-cold")).toBe(false);
+      holding("attach-cold", cold);
+      await readTail(cold, "attach-cold");
+      expect(inputsStaleOnAttach(cold, "attach-cold")).toBe(false);
+      // Any attach after that follows a gap, however recent the read.
+      expect(inputsStaleOnAttach(cold, "attach-cold")).toBe(true);
+
+      // Read long before the stream attached.
+      const old = holding("attach-old");
+      await readTail(old, "attach-old");
+      expect(inputsStaleOnAttach(old, "attach-old", Date.now() + 60_000)).toBe(true);
+    });
+  });
+
   describe("inputs held above the tail", () => {
     beforeEach(() => {
       vi.clearAllMocks();
@@ -585,9 +622,12 @@ describe("input rows", () => {
       history: () => Item[];
       historyFails?: () => boolean;
       historySeq?: () => number;
+      /** The head session a read of history serves (another: the read cannot go in place). */
+      historyHead?: () => string;
       /** The inputs the tail ends with, and the inputs_seq it reads them at. */
       tailInputs?: () => Item[];
       tailSeq?: () => number;
+      tailFails?: () => boolean;
     };
     const stamped = (base: AgentSessionProjectionResponse, seq: number | undefined) =>
       seq === undefined ? base : { ...base, inputs_seq: seq };
@@ -604,9 +644,13 @@ describe("input rows", () => {
       apiMocks.fetchAgentSessionProjection.mockImplementation(async (_sid: string, params: Params) => {
         if (ofHistory(params)) {
           if (server.historyFails?.()) throw new Error("503: the receipts could not be read");
-          return stamped({ ...page([], { revision: 12 }), items: server.history(), has_more: true }, server.historySeq?.());
+          return stamped(
+            { ...page([], { revision: 12 }), items: server.history(), has_more: true, head_session_id: server.historyHead?.() ?? "s" },
+            server.historySeq?.(),
+          );
         }
         // The tail, whole or from a delta's cursor.
+        if (server.tailFails?.()) throw new Error("503: the receipts could not be read");
         const rows = page(range(sinceRow(params.cursor), 50), { revision: 12 });
         return stamped({ ...rows, items: [...rows.items, ...(server.tailInputs?.() ?? [])] }, server.tailSeq?.());
       });
@@ -792,7 +836,138 @@ describe("input rows", () => {
         expect(rereadFrom().slice(7)).toEqual(["c-80", "c-5", "c-30"]);
         await expect(refreshAgentSessionProjectionTail(queryClient, sessionId)).resolves.toBe(true);
         expect(rereadFrom().slice(10)).toEqual(["c-55"]);
+
+        // A pass left open goes with its view's query: the same view read
+        // anew starts its own.
+        await expect(refreshAgentSessionProjectionTail(queryClient, sessionId)).resolves.toBe(false);
+        expect(rereadFrom().slice(11)).toEqual(["c-5", "c-30", "c-55"]);
+        const pages = queryClient.getQueryData(key);
+        queryClient.removeQueries({ queryKey: key, exact: true });
+        queryClient.setQueryData(key, pages);
+        await expect(refreshAgentSessionProjectionTail(queryClient, sessionId)).resolves.toBe(false);
+        expect(rereadFrom().slice(14)).toEqual(["c-5", "c-30", "c-55"]);
       }
+    });
+
+    it("fails a round whose one more tail read fails while the tail owes a moved input, until a retry lands it", async () => {
+      const waiting = inputItem("wake:1", { origin: "wake", status: "queued" }, "anchored");
+      const started = inputItem(
+        "wake:1",
+        { origin: "wake", status: "delivered", turn: { turn_id: "t-1", state: "active", is_fresh: true, started_at: "2026-10-06T12:00:50Z" } },
+        "anchored",
+      );
+      // The tail is read at seq 5; the re-read at seq 6 finds the wake gone to
+      // the newest rows; the one more tail read that owes fails.
+      let tailSeq = 5;
+      let tailReads = 0;
+      let down = true;
+      const { queryClient, olderInputs, tailInputs } = await olderPageHolding("older-moved-503", waiting, {
+        history: () => page(range(6, 25)).items,
+        historySeq: () => 6,
+        tailInputs: () => (tailSeq >= 6 ? [started] : []),
+        tailSeq: () => tailSeq,
+        tailFails: () => down && ++tailReads > 1,
+      });
+      await expect(refreshAgentSessionProjectionTail(queryClient, "older-moved-503")).resolves.toBe(false);
+      // Held nowhere: only the owed tail read brings it.
+      expect(olderInputs()).toEqual([]);
+      expect(tailInputs()).toEqual([]);
+      expect(heldInputsBehind(queryClient, "older-moved-503")).toBe(true);
+      expect(inputsAboveTailUnread(queryClient, "older-moved-503")).toBe(false);
+      down = false;
+      tailSeq = 6;
+      await expect(refreshAgentSessionProjectionTail(queryClient, "older-moved-503")).resolves.toBe(true);
+      expect(tailInputs()).toEqual(["delivered"]);
+      expect(heldInputsBehind(queryClient, "older-moved-503")).toBe(false);
+    });
+
+    it("leaves an input owed when its re-read cannot go in place, and reads it once a round", async () => {
+      const sending = inputItem("web-1", { status: "delivering" }, "anchored");
+      const delivered = inputItem("web-1", { status: "delivered", turn: { turn_id: "t-1", state: "completed", is_fresh: true } }, "anchored");
+      // The read answers for another head session than the page holds.
+      let head = "s-continued";
+      const { queryClient, olderInputs, rereads } = await olderPageHolding("older-unplaced", sending, {
+        history: () => [delivered, ...page(range(6, 25)).items],
+        historyHead: () => head,
+      });
+      await expect(refreshAgentSessionProjectionTail(queryClient, "older-unplaced")).resolves.toBe(false);
+      expect(rereads()).toHaveLength(1);
+      expect(olderInputs()).toEqual([[5, "delivering", null]]);
+      expect(inputsAboveTailUnread(queryClient, "older-unplaced")).toBe(true);
+      head = "s";
+      await expect(refreshAgentSessionProjectionTail(queryClient, "older-unplaced")).resolves.toBe(true);
+      expect(olderInputs()).toEqual([[5, "delivered", null]]);
+    });
+
+    it("puts two re-reads of one page in place in the order they read, the newer last", async () => {
+      // A push naming a call held above the tail re-reads it in the
+      // background; the input there then links to its row, and the round that
+      // change starts re-reads the same page.
+      const sessionId = "older-overlap";
+      const queryClient = new QueryClient();
+      const key = ["agent-session-projection-infinite", sessionId, { limit: 1000, branch_mode: "head" }];
+      const sending = inputItem("web-1", { status: "delivering" }, "anchored");
+      const withCall = (items: Item[], done: boolean) =>
+        items.map((item) =>
+          item.event?.id === 3
+            ? { ...item, event: { ...item.event, tool_call_id: "call-3", tool_call_state: done ? null : ("running" as const) } }
+            : item,
+        );
+      const echoAt20 = (items: Item[]) =>
+        items.map((item) =>
+          item.event?.id === 20
+            ? { ...item, event: { ...item.event, role: "user", input_origin: { authored_via: "longhouse", client_request_id: "web-1" } } }
+            : item,
+        );
+      const older = { ...page(range(1, 25), { revision: 12 }), items: after(5, withCall(page(range(1, 25)).items, false), [sending]) };
+      queryClient.setQueryData(key, {
+        pages: [older, page(range(26, 50), { revision: 12 })],
+        pageParams: [{ anchor: "tail", cursor: "c-26" }, { anchor: "tail" }],
+      });
+      let callDone = false;
+      let linked = false;
+      let holdNext = false;
+      const heldReads: Array<() => void> = [];
+      apiMocks.fetchAgentSessionProjection.mockImplementation(async (_sid: string, params: Params) => {
+        const row = params.cursor ? Number(params.cursor.slice(2)) : null;
+        if (row !== null && row <= 25) {
+          // What the server holds when the read reaches it.
+          const rows = withCall(page(range(row + 1, row + 20)).items, callDone);
+          const response = linked
+            ? { ...page([], { revision: 13 }), items: echoAt20(rows), has_more: true, inputs_seq: 8 }
+            : { ...page([], { revision: 13 }), items: after(5, rows, [sending]), has_more: true, inputs_seq: 6 };
+          if (!holdNext) return response;
+          holdNext = false;
+          return new Promise<AgentSessionProjectionResponse>((resolve) => heldReads.push(() => resolve(response)));
+        }
+        // The tail; row 51, once there, is the call's result.
+        const revision = callDone ? 13 : 12;
+        const rows = page(range(row === null ? 26 : row + 1, callDone ? 51 : 50), { revision });
+        return { ...rows, items: rows.items.map((item) => (item.event?.id === 51 ? { ...item, event: { ...item.event, tool_call_id: "call-3" } } : item)) };
+      });
+      const olderPage = () => queryClient.getQueryData<{ pages: AgentSessionProjectionResponse[] }>(key)?.pages[0];
+      // A full round starts the correction clock, so the push applies.
+      await refreshAgentSessionProjectionTail(queryClient, sessionId);
+
+      callDone = true;
+      holdNext = true;
+      const result = { ...page([51], { revision: 13 }), anchor_cursor: "c-50" };
+      result.items = result.items.map((item) => ({ ...item, event: { ...item.event!, tool_call_id: "call-3" } }));
+      expect(applyPushedProjectionDelta(queryClient, sessionId, result)).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(heldReads).toHaveLength(1);
+
+      linked = true;
+      markInputsAboveTailStale(queryClient, sessionId);
+      const round = refreshAgentSessionProjectionTail(queryClient, sessionId);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      // The push's read, from before the link, lands last.
+      heldReads.shift()?.();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await round;
+      expect(olderPage()?.items.filter((item) => item.kind === "input")).toEqual([]);
+      expect(olderPage()?.items.find((item) => item.event?.id === 3)?.event?.tool_call_state).toBeNull();
+      expect(olderPage()?.items.find((item) => item.event?.id === 20)?.event?.input_origin?.client_request_id).toBe("web-1");
     });
 
     it("keeps an input that leads the oldest loaded page in its place when it is read again", async () => {

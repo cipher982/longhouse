@@ -21,6 +21,7 @@ const agentSessionMocks = vi.hoisted(() => ({
   inputsAboveTailMayMove: vi.fn(() => false),
   markInputsAboveTailStale: vi.fn(),
   inputsAboveTailUnread: vi.fn(() => false),
+  inputsStaleOnAttach: vi.fn(() => false),
 }));
 const visibilityMocks = vi.hoisted(() => ({
   useDocumentVisible: vi.fn(),
@@ -1202,13 +1203,39 @@ describe("useSessionWorkspace", () => {
       agentSessionMocks.inputsAboveTailUnread.mockImplementation(() => false);
     }, 10_000);
 
-    it("reads input rows once when the stream attaches again, not on the first attachment", async () => {
-      // A gap can cut off the pushed rows after a frame that said they follow,
-      // and a receipt or turn change leaves the revision where it was.
+    it("keeps reading while the tail owes its inputs after a round that did not land", async () => {
+      // An ingest round: the tail lands, a re-read above it sees an input move
+      // to the newest rows, and the one more tail read that then owes fails.
+      // The moved input is held nowhere until a read brings it.
+      const handlers = capture();
+      let rounds = 0;
+      agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementation(() => {
+        held = 11;
+        rounds += 1;
+        return Promise.resolve(rounds > 1);
+      });
+      agentSessionMocks.heldInputsBehind.mockImplementation(() => rounds < 2);
+      act(() => handlers()?.onWorkspaceChanged?.(ingest(11)));
+      await flush();
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+      await wait(1_100);
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+      await wait(2_200);
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+      agentSessionMocks.heldInputsBehind.mockImplementation(() => false);
+    }, 10_000);
+
+    it("reads input rows once on an attach whose held rows may be stale, never twice", async () => {
+      // A reconnect or remount follows a gap that can cut off the pushed rows
+      // after a frame that said they follow, and a receipt or turn change
+      // leaves the revision where it was; rows from the cache were never
+      // current. inputsStaleOnAttach says which attach that is.
       const handlers = capture();
       act(() => handlers()?.onConnected?.({ transcript_revision: 10 }));
       await flush();
+      expect(agentSessionMocks.inputsStaleOnAttach).toHaveBeenCalledWith(expect.anything(), baseSession.id);
       expect(agentSessionMocks.refreshAgentSessionProjectionTail).not.toHaveBeenCalled();
+      agentSessionMocks.inputsStaleOnAttach.mockReturnValueOnce(true);
       act(() => handlers()?.onConnected?.({ transcript_revision: 10 }));
       await flush();
       expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
@@ -1217,6 +1244,7 @@ describe("useSessionWorkspace", () => {
         held = 12;
         return Promise.resolve(true);
       });
+      agentSessionMocks.inputsStaleOnAttach.mockReturnValueOnce(true);
       act(() => handlers()?.onConnected?.({ transcript_revision: 12 }));
       await flush();
       await wait(1_100);

@@ -118,45 +118,50 @@ impl AnchorIndex {
                 *self = AnchorIndex::default();
             }
         }
-        // Read every new row before taking any: a read that fails part way
-        // leaves the index as it was, not half way through a commit.
-        let rows: Vec<(i64, String, KeyTuple)> = conn
-            .prepare_cached(&format!(
-                "SELECT r.commit_seq, r.created_at, {KEY_COLS} {RENDERED_BY_COMMIT} \
-                   AND r.commit_seq > ?3 \
-                 ORDER BY r.commit_seq"
-            ))?
-            .query_map(params![session_id, generation_id, self.through_seq], |row| {
-                Ok((row.get(0)?, row.get(1)?, key_from_row(row, 2)?))
-            })?
-            .collect::<Result<_, _>>()?;
-        for (seq, at, key) in rows {
-            let same_commit = !self.commits.is_empty() && seq == self.through_seq;
-            if self.newest.as_ref().is_none_or(|newest| key > *newest) {
-                self.newest = Some(key);
-                if same_commit {
-                    if let Some(last) = self.commits.last_mut() {
-                        last.1 = seq;
-                    }
-                } else {
-                    self.push(&at, seq);
-                }
-            } else if !same_commit {
-                let newest_seq = self.commits.last().map_or(seq, |last| last.1);
-                self.push(&at, newest_seq);
+        // Stage the new commits and take them only once the read finished: a
+        // read that fails part way leaves the index as it was. Rows stream
+        // through; only their compact commit entries wait.
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT r.commit_seq, r.created_at, {KEY_COLS} {RENDERED_BY_COMMIT} \
+               AND r.commit_seq > ?3 \
+             ORDER BY r.commit_seq"
+        ))?;
+        let mut rows = stmt.query(params![session_id, generation_id, self.through_seq])?;
+        let mut newest = self.newest.clone();
+        let mut through = self.through_seq;
+        let mut added: Vec<(i64, i64)> = Vec::new();
+        while let Some(row) = rows.next()? {
+            let seq: i64 = row.get(0)?;
+            let at: String = row.get(1)?;
+            let key = key_from_row(row, 2)?;
+            let newer = newest.as_ref().is_none_or(|n| key > *n);
+            if newer {
+                newest = Some(key);
             }
-            self.through_seq = seq;
+            if let Some(last) = added.last_mut().filter(|_| seq == through) {
+                // Another row of the same commit.
+                if newer {
+                    last.1 = seq;
+                }
+            } else {
+                let previous = added.last().or(self.commits.last()).copied();
+                // Keep times in commit order for the search, whatever a clock did.
+                let floor = previous.map_or(i64::MIN, |p| p.0);
+                let at = micros(&at).unwrap_or(floor).max(floor);
+                let newest_seq = if newer { seq } else { previous.map_or(seq, |p| p.1) };
+                added.push((at, newest_seq));
+            }
+            through = seq;
         }
-        self.render_seq = render_seq;
+        self.commits.extend(added);
+        self.newest = newest;
+        self.through_seq = through;
+        // A read on an older snapshot sees a lower one; never step back, or
+        // the next read would take this index's own rows for late renders.
+        self.render_seq = self.render_seq.max(render_seq);
         Ok(())
     }
 
-    fn push(&mut self, at: &str, newest_seq: i64) {
-        // Keep times in commit order for the search, whatever a clock did.
-        let floor = self.commits.last().map_or(i64::MIN, |last| last.0);
-        let at = micros(at).unwrap_or(floor).max(floor);
-        self.commits.push((at, newest_seq));
-    }
 
     /// The newest row of raw commit `seq`, which is the newest as of it
     /// whenever the index points there. `None` once reclaim removed it.
@@ -515,6 +520,42 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &second));
         assert_eq!(second.lock().unwrap().through_seq, 2);
         assert_eq!(cache.commits(), 2);
+    }
+
+    #[test]
+    fn a_read_on_an_older_snapshot_keeps_the_newer_render_position() {
+        let path = std::env::temp_dir().join(format!(
+            "anchors-{}-{:?}.db",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let newer = rusqlite::Connection::open(&path).unwrap();
+        newer.execute_batch("PRAGMA journal_mode=WAL").unwrap();
+        let schema = conn();
+        let sql: Vec<String> = schema
+            .prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        newer.execute_batch(&sql.join(";")).unwrap();
+        commit(&newer, 1, 1, 10);
+        let older = rusqlite::Connection::open(&path).unwrap();
+        older.execute_batch("BEGIN; SELECT COUNT(*) FROM raw_objects;").unwrap();
+        commit(&newer, 2, 2, 20);
+        let cache = Cache::new();
+        cache.anchors(&newer, "g", &[at(9)]).unwrap();
+        // The older snapshot sees render rows through commit 1 only.
+        cache.anchors(&older, "g", &[at(1)]).unwrap();
+        let index = cache.0.lock().unwrap().index("g");
+        assert_eq!(index.lock().unwrap().render_seq, 2);
+        older.execute_batch("COMMIT").unwrap();
+        drop((older, newer));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
     }
 
     #[test]
