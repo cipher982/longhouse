@@ -17,6 +17,7 @@
 import type { InfiniteData, Query, QueryClient, QueryKey } from "@tanstack/react-query";
 import {
   agentSessionWorkspaceQueryOptions,
+  noteOlderPagesRestored,
   stitchProjectionTail,
 } from "@/shared/api/useAgentSessions";
 import type {
@@ -198,9 +199,15 @@ export function startTranscriptPersistence(
       }
       const merged = stitchProjectionTail({ pages: record.pages, pageParams: record.pageParams }, tail);
       if (!merged || merged.pages.length < 2) return;
-      queryClient.setQueryData<ProjectionPages>(pagesKey(sessionId), (latest) =>
-        latest === current ? merged : latest,
-      );
+      let restored = false;
+      queryClient.setQueryData<ProjectionPages>(pagesKey(sessionId), (latest) => {
+        if (latest !== current) return latest;
+        restored = true;
+        return merged;
+      });
+      // Their input rows are as old as the disk copy: the open page reads
+      // any that may have moved since.
+      if (restored) noteOlderPagesRestored(sessionId);
     } finally {
       olderPagesRunning.delete(sessionId);
     }

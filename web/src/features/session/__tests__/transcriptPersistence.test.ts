@@ -11,7 +11,7 @@ import {
   writeCachedTranscript,
   type TranscriptCacheBackend,
 } from "@/shared/api/transcriptCache";
-import { agentSessionWorkspaceQueryOptions } from "@/shared/api/useAgentSessions";
+import { agentSessionWorkspaceQueryOptions, watchOlderPagesRestored } from "@/shared/api/useAgentSessions";
 import { startTranscriptPersistence, type TranscriptPersistence } from "../transcriptPersistence";
 
 function memoryBackend(): TranscriptCacheBackend {
@@ -157,6 +157,21 @@ describe("transcript persistence", () => {
     // Only the tail came from the network.
     expect(queryFn).toHaveBeenCalledTimes(1);
     expect(observer.getCurrentResult().hasPreviousPage).toBe(true);
+  });
+
+  it("says so when it puts stored older pages back, so the open page can read inputs on them that may have moved", async () => {
+    await writeCachedTranscript(SESSION, "pages", {
+      pages: [page(41, 60), page(61, 80), page(81, 100)],
+      pageParams: [{ anchor: "tail", cursor: "c61" }, { anchor: "tail", cursor: "c81" }, { anchor: "tail" }],
+      savedAt: 1,
+    });
+    const restored = vi.fn();
+    cleanups.push(watchOlderPagesRestored(SESSION, restored));
+    const observer = pagesObserver(client, vi.fn(async () => page(82, 101)));
+    cleanups.push(observer.subscribe(() => undefined));
+
+    await vi.waitFor(() => expect(client.getQueryData<InfiniteData<Page>>(pagesKey)?.pages.length).toBe(4));
+    expect(restored).toHaveBeenCalledTimes(1);
   });
 
   it("an unchanged session gets its stored pages back after a reload", async () => {

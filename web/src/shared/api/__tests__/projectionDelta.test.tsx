@@ -1068,6 +1068,32 @@ describe("input rows", () => {
       expect(placed(queryClient.getQueryData(key))).toEqual([[20, "web-1"]]);
     });
 
+    it("applies a transcript-only push past a held input that may move, and declines the same push when its burst moved inputs", async () => {
+      // Only a receipt, turn or runtime write moves an input, so a push whose
+      // burst held none leaves the send where it is.
+      const sessionId = "push-past-moving-transcript-only";
+      const queryClient = new QueryClient();
+      const key = ["agent-session-projection-infinite", sessionId, { limit: 1000, branch_mode: "head" }];
+      const running = inputItem("web-1", { status: "delivered", turn: { turn_id: "t-1", state: "active", is_fresh: true } }, "anchored");
+      const rows = page(range(1, 60)).items;
+      const heldTail = { ...page(range(1, 60), { revision: 12 }), items: [...rows.slice(0, 20), running, ...rows.slice(20)] };
+      queryClient.setQueryData(key, held(heldTail));
+      apiMocks.fetchAgentSessionProjection.mockResolvedValueOnce(heldTail);
+      await refreshAgentSessionProjectionTail(queryClient, sessionId);
+      const rowsHeld = () => queryClient.getQueryData<{ pages: AgentSessionProjectionResponse[] }>(key)?.pages.at(-1)?.items.length;
+
+      const push = (revision: number, ids: number[]) => ({ ...page(ids, { revision }), anchor_cursor: `c-${ids[0] - 1}` });
+      expect(applyPushedInputRows(queryClient, sessionId, push(12, range(41, 60)), { inputsMoved: true })).toBe(false);
+      expect(applyPushedProjectionDelta(queryClient, sessionId, push(13, range(41, 61)), { inputsMoved: true })).toBe(false);
+      expect(rowsHeld()).toBe(61);
+
+      expect(applyPushedProjectionDelta(queryClient, sessionId, push(13, range(41, 61)), { inputsMoved: false })).toBe(true);
+      expect(rowsHeld()).toBe(62);
+      expect(turnOf(queryClient.getQueryData(key))).toEqual(["active"]);
+      expect(placed(queryClient.getQueryData(key))).toEqual([[20, "web-1"]]);
+      expect(apiMocks.fetchAgentSessionProjection).toHaveBeenCalledTimes(1);
+    });
+
     it("reads the whole tail when a delta drops a held input that may move without carrying or echoing it", async () => {
       // A queued follow-up held at the tail; its turn started before the
       // delta's rows, so the delta neither carries it nor shows it linked.

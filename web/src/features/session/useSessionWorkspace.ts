@@ -19,6 +19,7 @@ import {
   heldInputsMatch,
   inputsAboveTailUnread,
   markInputsAboveTailStale,
+  watchOlderPagesRestored,
   heldTranscriptRevision,
   pushedProjectionDeltaMayApply,
   refreshAgentSessionProjectionTail,
@@ -446,10 +447,12 @@ export function useSessionWorkspace(
     };
     /**
      * A receipt, turn or runtime change moves an input row without a new
-     * revision. The server pushes the tail for it, or says no input row
-     * changed since its last push ("unchanged", which counts only once the
-     * page holds that push). A push carries the tail only, so an input held
-     * above it that may move is read over HTTP, pushed rows or not. Otherwise
+     * revision. A push carries the tail only, so an input held above it that
+     * may move is read over HTTP, pushed rows or not, "unchanged" or not
+     * (that says the receipts match the last push, which reached only the
+     * tail). Otherwise the server pushes the tail for the change, or says no
+     * input row changed since its last push ("unchanged", which counts only
+     * once the page holds that push). Otherwise
      * the page reads when the server did neither (the push ran out its time,
      * or an input that can still change sits above the pushed rows): for a
      * flagged burst, whose receipts the server checked, and for a receipt or
@@ -465,11 +468,11 @@ export function useSessionWorkspace(
       const flagged = data.inputs_moved === true;
       if (!flagged && data.change_kind !== "console_turn" && data.change_kind !== "runtime") return;
       if (typeof data.transcript_revision !== "number") return;
-      if (data.input_rows === "unchanged" && !inputsOwed) return;
       if (inputsAboveTailMayMove(queryClient, sessionId)) {
         oweInputs({ covered: !readingBefore && transcript.inFlight });
         return;
       }
+      if (data.input_rows === "unchanged" && !inputsOwed) return;
       if (data.projection_delta === "follows" || behind(data.transcript_revision)) return;
       if (flagged || data.change_kind === "console_turn" || heldInputsMayMove(queryClient, sessionId)) oweInputs();
     };
@@ -857,6 +860,11 @@ export function useSessionWorkspace(
     // read to land is compared with them (a change between the attach and
     // that read reaches no frame).
     let attachSig: { sig: string | undefined } | null = null;
+    // Older pages put back from the device's cache hold input rows as old as
+    // the disk copy: read any that may have moved.
+    const stopWatchingRestores = watchOlderPagesRestored(sessionId, () => {
+      if (!disposed && inputsAboveTailUnread(queryClient, sessionId)) oweInputs();
+    });
     const stopWatchingFirstRead = queryClient.getQueryCache().subscribe(() => {
       if (attachSig === null || disposed) return;
       const match = heldInputsMatch(queryClient, sessionId, attachSig.sig);
@@ -1047,11 +1055,15 @@ export function useSessionWorkspace(
           // They must not cancel a wait for newer ones. At the held revision
           // the input rows may still be newer (a receipt or turn change).
           const deltaRevision = data.delta.transcript_revision;
+          // Whether the push's burst moved inputs decides whether it may pass
+          // a held input that may move. Missing counts as moved: the push then
+          // declines over such an input and the round reads instead.
+          const pushed = { inputsMoved: data.inputs_moved !== false };
           if (typeof deltaRevision === "number" && !behind(deltaRevision)) {
-            if (!applyPushedInputRows(queryClient, sessionId, data.delta)) oweInputs();
+            if (!applyPushedInputRows(queryClient, sessionId, data.delta, pushed)) oweInputs();
             return;
           }
-          if (!applyPushedProjectionDelta(queryClient, sessionId, data.delta)) {
+          if (!applyPushedProjectionDelta(queryClient, sessionId, data.delta, pushed)) {
             // Not applicable here: read over HTTP instead.
             if (deltaWait !== null) runTranscript();
             return;
@@ -1147,6 +1159,7 @@ export function useSessionWorkspace(
     return () => {
       disposed = true;
       stopWatchingFirstRead();
+      stopWatchingRestores();
       observeTranscriptRevisionRef.current = null;
       if (freshnessTimer !== null) window.clearTimeout(freshnessTimer);
       if (retryTimer !== null) window.clearTimeout(retryTimer);

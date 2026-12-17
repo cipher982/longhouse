@@ -22,6 +22,7 @@ const agentSessionMocks = vi.hoisted(() => ({
   markInputsAboveTailStale: vi.fn(),
   inputsAboveTailUnread: vi.fn(() => false),
   heldInputsMatch: vi.fn((): boolean | null => true),
+  watchOlderPagesRestored: vi.fn((_sessionId: string, _listener: () => void) => () => {}),
 }));
 const visibilityMocks = vi.hoisted(() => ({
   useDocumentVisible: vi.fn(),
@@ -964,14 +965,40 @@ describe("useSessionWorkspace", () => {
         return true;
       });
       act(() => handlers()?.onWorkspaceChanged?.(ingest(11, { projection_delta: "follows" })));
-      act(() => handlers()?.onProjectionDelta?.(delta(11)));
+      act(() => handlers()?.onProjectionDelta?.({ ...delta(11), inputs_moved: false }));
       await wait(2_200);
       expect(agentSessionMocks.applyPushedProjectionDelta).toHaveBeenCalledWith(
         expect.anything(),
         baseSession.id,
         delta(11).delta,
+        { inputsMoved: false },
       );
       expect(agentSessionMocks.refreshAgentSessionProjectionTail).not.toHaveBeenCalled();
+    });
+
+    it("tells a push whether the burst that sent it moved inputs", async () => {
+      // A transcript-only push may pass a held input that may move: only a
+      // receipt, turn or runtime write changes one. The delta frame says
+      // which; the wake frame before it does not decide.
+      const handlers = capture();
+      const pushed = () => (agentSessionMocks.applyPushedProjectionDelta.mock.lastCall as unknown[] | undefined)?.[3];
+      for (const [revision, frame, inputsMoved, expected] of [
+        [11, { projection_delta: "follows", inputs_moved: true }, false, false],
+        [12, { projection_delta: "follows" }, true, true],
+        // A delta frame without the flag counts as moving inputs.
+        [13, { projection_delta: "follows" }, undefined, true],
+      ] as const) {
+        agentSessionMocks.applyPushedProjectionDelta.mockImplementationOnce(() => {
+          held = revision;
+          return true;
+        });
+        act(() => handlers()?.onWorkspaceChanged?.(ingest(revision, frame)));
+        act(() => handlers()?.onProjectionDelta?.({ ...delta(revision), inputs_moved: inputsMoved }));
+        expect(pushed()).toEqual({ inputsMoved: expected });
+      }
+      // A push at the held revision takes the same flag.
+      act(() => handlers()?.onProjectionDelta?.({ ...delta(13), inputs_moved: false }));
+      expect((agentSessionMocks.applyPushedInputRows.mock.lastCall as unknown[] | undefined)?.[3]).toEqual({ inputsMoved: false });
     });
 
     it("reads over HTTP when the pushed rows cannot be applied", async () => {
@@ -991,7 +1018,9 @@ describe("useSessionWorkspace", () => {
       agentSessionMocks.applyPushedInputRows.mockClear();
       act(() => handlers()?.onProjectionDelta?.(delta(10)));
       await flush();
-      expect(agentSessionMocks.applyPushedInputRows).toHaveBeenCalledWith(expect.anything(), baseSession.id, delta(10).delta);
+      expect(agentSessionMocks.applyPushedInputRows).toHaveBeenCalledWith(expect.anything(), baseSession.id, delta(10).delta, {
+        inputsMoved: true,
+      });
       expect(agentSessionMocks.applyPushedProjectionDelta).not.toHaveBeenCalled();
       expect(agentSessionMocks.refreshAgentSessionProjectionTail).not.toHaveBeenCalled();
 
@@ -1044,10 +1073,8 @@ describe("useSessionWorkspace", () => {
         change_kind,
         ...extra,
       });
-      // Ingest frames change no input; "unchanged" says none changed.
+      // Ingest frames change no input.
       act(() => handlers()?.onWorkspaceChanged?.(ingest(10, { projection_delta: "follows" })));
-      act(() => handlers()?.onWorkspaceChanged?.(wake("console_turn", { input_rows: "unchanged" })));
-      act(() => handlers()?.onWorkspaceChanged?.(wake("runtime", { input_rows: "unchanged" })));
       await flush();
       expect(agentSessionMocks.refreshAgentSessionProjectionTail).not.toHaveBeenCalled();
 
@@ -1069,6 +1096,57 @@ describe("useSessionWorkspace", () => {
       await wait(1_100);
       expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(3);
       agentSessionMocks.inputsAboveTailMayMove.mockReturnValue(false);
+    });
+
+    it("reads the pages above the tail on an unchanged frame while an input there may move", async () => {
+      // "Unchanged" says the receipts match the last push, which reached the
+      // tail only: an input held above it may still show an older state.
+      const handlers = capture();
+      agentSessionMocks.inputsAboveTailMayMove.mockReturnValue(true);
+      try {
+        for (const change_kind of ["console_turn", "runtime"]) {
+          act(() =>
+            handlers()?.onWorkspaceChanged?.({ ...ingest(10), change_kind, inputs_moved: true, input_rows: "unchanged" }),
+          );
+          await flush();
+        }
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+      } finally {
+        agentSessionMocks.inputsAboveTailMayMove.mockReturnValue(false);
+      }
+      // Nothing above the tail may move: "unchanged" means nothing to read.
+      act(() =>
+        handlers()?.onWorkspaceChanged?.({ ...ingest(10), change_kind: "console_turn", inputs_moved: true, input_rows: "unchanged" }),
+      );
+      await flush();
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+    });
+
+    it("reads the older pages put back from the device's cache when an input on them may move", async () => {
+      // The stream attached before the restore, so its attach saw nothing above the tail.
+      let restored: (() => void) | undefined;
+      agentSessionMocks.watchOlderPagesRestored.mockImplementation((_sessionId: string, listener: () => void) => {
+        restored = listener;
+        return () => {
+          restored = undefined;
+        };
+      });
+      try {
+        const handlers = capture();
+        act(() => handlers()?.onConnected?.({ transcript_revision: 10, inputs_sig: "aaaa" }));
+        await flush();
+        expect(agentSessionMocks.watchOlderPagesRestored).toHaveBeenCalledWith(baseSession.id, expect.any(Function));
+        // Restored pages with nothing that may move: nothing to read.
+        act(() => restored?.());
+        await flush();
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).not.toHaveBeenCalled();
+        agentSessionMocks.inputsAboveTailUnread.mockReturnValueOnce(true);
+        act(() => restored?.());
+        await flush();
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+      } finally {
+        agentSessionMocks.watchOlderPagesRestored.mockImplementation(() => () => {});
+      }
     });
 
     it("reads the pages above the tail on an ingest frame whose burst also moved inputs, never on an ingest alone", async () => {

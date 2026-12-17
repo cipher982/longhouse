@@ -1215,6 +1215,8 @@ export interface SessionWorkspaceProjectionDelta {
   session_id: string;
   pubsub_seq?: number;
   server_now_ms?: number;
+  /** The burst held a receipt, turn or runtime change. Missing counts as true. */
+  inputs_moved?: boolean;
   /** A delta after `anchor_cursor`, the shape a cursor read with anchor=start returns. */
   delta: AgentSessionProjectionResponse & { anchor_cursor: string };
 }

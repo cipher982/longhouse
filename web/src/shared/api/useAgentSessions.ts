@@ -679,10 +679,22 @@ function dropsMovingInput(
 /**
  * Whether a held input that may still move stands at or before a pushed
  * delta's anchor: the push replaces only what follows it, so the input would
- * keep its old state. The caller reads from above it instead.
+ * keep its old state. The caller reads from above it instead. Asked only of a
+ * push whose burst moved inputs (`inputs_moved`): only a receipt, turn or
+ * runtime write changes such an input, and the row that takes a send's place
+ * drops it through settleInputItems wherever the page holds it.
  */
 function movingInputThrough(tail: AgentSessionProjectionResponse, anchorAt: number): boolean {
   return tail.items.slice(0, anchorAt + 1).some(inputMayMove);
+}
+
+/** What the frame that announced a pushed delta said about it. */
+export interface PushedDeltaOptions {
+  /**
+   * The burst held a receipt, turn or runtime change (`inputs_moved`). True
+   * when unknown: the push then declines over a held input that may move.
+   */
+  inputsMoved?: boolean;
 }
 
 /** Rows asked for per read when joining held pages to a fresh tail (the server's most). */
@@ -1034,6 +1046,29 @@ export function markInputsAboveTailStale(queryClient: QueryClient, sessionId: st
   }
 }
 
+/** Listeners for older pages put back above a session's tail from the device's cache. */
+const olderPagesRestoredListeners = new Map<string, Set<() => void>>();
+
+/**
+ * Older pages came back above a session's tail from the device's cache
+ * (transcriptPersistence): inputs on them that may move were never read by
+ * this page, and the page showing the session owes them a read.
+ */
+export function noteOlderPagesRestored(sessionId: string): void {
+  for (const listener of [...(olderPagesRestoredListeners.get(sessionId) ?? [])]) listener();
+}
+
+/** Calls `listener` whenever older pages come back above the session's tail from the device's cache. */
+export function watchOlderPagesRestored(sessionId: string, listener: () => void): () => void {
+  const listeners = olderPagesRestoredListeners.get(sessionId) ?? new Set<() => void>();
+  listeners.add(listener);
+  olderPagesRestoredListeners.set(sessionId, listeners);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) olderPagesRestoredListeners.delete(sessionId);
+  };
+}
+
 /**
  * Whether a page above the tail holds a moving input that the current pass
  * has not read (or no pass is open): after a round that did not land, the
@@ -1349,6 +1384,7 @@ export function applyPushedProjectionDelta(
   queryClient: QueryClient,
   sessionId: string,
   delta: AgentSessionProjectionResponse & { anchor_cursor: string },
+  { inputsMoved = true }: PushedDeltaOptions = {},
 ): boolean {
   const queries = projectionInfiniteQueries(queryClient, sessionId);
   if (queries.length === 0) return false;
@@ -1362,7 +1398,7 @@ export function applyPushedProjectionDelta(
     if (anchorAt < 0) return null;
     const firstRunning = tail.items.findIndex((item) => item.event?.tool_call_state === "running");
     if (firstRunning >= 0 && firstRunning <= anchorAt) return null;
-    if (movingInputThrough(tail, anchorAt)) return null;
+    if (inputsMoved && movingInputThrough(tail, anchorAt)) return null;
     return queryKey;
   });
   if (plans.some((plan) => plan === null)) return false;
@@ -1410,6 +1446,7 @@ export function applyPushedInputRows(
   queryClient: QueryClient,
   sessionId: string,
   delta: AgentSessionProjectionResponse & { anchor_cursor: string },
+  { inputsMoved = true }: PushedDeltaOptions = {},
 ): boolean {
   let applied = true;
   for (const query of projectionInfiniteQueries(queryClient, sessionId)) {
@@ -1422,7 +1459,7 @@ export function applyPushedInputRows(
       const tail = tailPage(current);
       if (!current || !tail || revisionOf(tail) !== revisionOf(delta)) return current;
       const anchorAt = tail.items.findIndex((item) => item.event?.cursor === delta.anchor_cursor);
-      if (anchorAt >= 0 && movingInputThrough(tail, anchorAt)) {
+      if (inputsMoved && anchorAt >= 0 && movingInputThrough(tail, anchorAt)) {
         applied = false;
         return current;
       }
