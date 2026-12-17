@@ -2971,6 +2971,9 @@ fn build_workspace_sse_stream(
                     // without a new transcript revision pushes the tail too.
                     let input_rows = query.inputs.as_deref() == Some("rows");
                     let ingest_push = advanced && matched_kind == Some("ingest");
+                    // One budget for the receipts check and the delta read,
+                    // so neither holds the frame past it.
+                    let push_deadline = tokio::time::Instant::now() + WORKSPACE_DELTA_BUDGET;
                     let mut inputs_unchanged = false;
                     let mut receipts_sig = None;
                     if query.projection_delta == Some(true)
@@ -2979,7 +2982,13 @@ fn build_workspace_sse_stream(
                         && inputs_moved
                         && !ingest_push
                     {
-                        receipts_sig = receipts_signature(&state, &session_id, owner_id).await;
+                        receipts_sig = tokio::time::timeout_at(
+                            push_deadline,
+                            receipts_signature(&state, &session_id, owner_id),
+                        )
+                        .await
+                        .ok()
+                        .flatten();
                         inputs_unchanged =
                             receipts_sig.is_some() && receipts_sig == last_receipts_sig;
                     }
@@ -2987,8 +2996,8 @@ fn build_workspace_sse_stream(
                         && !is_lag_resync
                         && (ingest_push || (input_rows && inputs_moved && !inputs_unchanged));
                     let pushed = match transcript_revision {
-                        Some(rev) if push_delta => tokio::time::timeout(
-                            WORKSPACE_DELTA_BUDGET,
+                        Some(rev) if push_delta => tokio::time::timeout_at(
+                            push_deadline,
                             workspace_delta(
                                 &state,
                                 owner_id,

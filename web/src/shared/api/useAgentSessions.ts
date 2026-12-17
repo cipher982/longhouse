@@ -619,7 +619,7 @@ export function applyProjectionDelta(
       ...tail,
       items: sameInputs ? tail.items : settleInputItems([...tail.items.slice(0, anchorAt + 1), ...delta.items]),
       inputs_seq: inputsSeqOf(delta),
-      inputs_sig: delta.inputs_sig,
+      inputs_sig: heldInputsSig(tail, anchorAt, delta),
     });
     return { pages: [...data.pages.slice(0, -1), freshTail], pageParams: data.pageParams };
   }
@@ -649,9 +649,25 @@ export function applyProjectionDelta(
     abandoned_events: delta.abandoned_events,
     transcript_revision: deltaRevision ?? tailRevision,
     inputs_seq: inputsSeqOf(delta),
-    inputs_sig: delta.inputs_sig,
+    inputs_sig: heldInputsSig(tail, anchorAt, delta),
   });
   return { pages: [...data.pages.slice(0, -1), freshTail], pageParams: data.pageParams };
+}
+
+/**
+ * The receipts fingerprint the tail holds once a delta lands. A held input
+ * that may move at or before the anchor keeps the state it was read with
+ * (a transcript-only push passes it), so the tail keeps the fingerprint it
+ * was read at: a turn change the push's read already saw, whose frame a
+ * dropped connection then lost, shows as a changed fingerprint on attach,
+ * which reads the whole tail.
+ */
+function heldInputsSig(
+  tail: AgentSessionProjectionResponse,
+  anchorAt: number,
+  delta: AgentSessionProjectionResponse,
+): string | undefined {
+  return movingInputThrough(tail, anchorAt) ? tail.inputs_sig : delta.inputs_sig;
 }
 
 /**
