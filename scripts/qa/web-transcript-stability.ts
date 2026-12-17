@@ -73,6 +73,13 @@ const INIT_SCRIPT = `
       this.readyState = 1;
       this.listeners = new Map();
       instances.push(this);
+      if (this.url.includes("/timeline/sessions/stream")) {
+        // The session rail paints from the timeline stream's first snapshot; serve the same fixture the REST list does.
+        fetch("/api/timeline/sessions")
+          .then((r) => r.json())
+          .then((data) => this._dispatch("timeline_snapshot", data));
+        return;
+      }
       setTimeout(() => {
         this._dispatch("connected", { session_id: "session-detail-stress", server_now_ms: Date.now() });
       }, 10);
@@ -97,7 +104,7 @@ const INIT_SCRIPT = `
     }
   }
   window.EventSource = function(url, opts) {
-    if (String(url).includes("/workspace/stream")) {
+    if (String(url).includes("/workspace/stream") || String(url).includes("/timeline/sessions/stream")) {
       return new MockEventSource(url, opts);
     }
     return new NativeEventSource(url, opts);
