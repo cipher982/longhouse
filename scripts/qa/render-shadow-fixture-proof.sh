@@ -11,10 +11,13 @@
 # host could not rebuild (no witness, raw only, too large) fails the proof.
 # Needs bash 4.4 or later (macOS: Homebrew bash).
 #
-#   SMOKE_RUNTIME_TOKEN=<QA access token> scripts/qa/render-shadow-fixture-proof.sh
+#   CONTROL_PLANE_URL=<canary control plane> CONTROL_PLANE_ADMIN_TOKEN=<its admin token> \
+#     scripts/qa/render-shadow-fixture-proof.sh
 #
-# Never point it at david010: QA_INSTANCE_SUBDOMAIN defaults to release-canary-a
-# and the script refuses the dogfood tenant.
+# The device token and the owner session that deletes the sessions come from the
+# canary control plane (scripts/ops/canary_tenant.py), which serves only
+# release-canary-* and rh-* tenants: it can never reach david010.
+# QA_INSTANCE_SUBDOMAIN defaults to the current canary.
 set -euo pipefail
 if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
   echo "render-shadow-fixture-proof needs bash 4.4 or later (this is ${BASH_VERSION})" >&2
@@ -22,21 +25,17 @@ if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) ))
 fi
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-# shellcheck disable=SC1091
-. "$ROOT_DIR/scripts/lib/hosted-instance.sh"
 
-SUBDOMAIN="${QA_INSTANCE_SUBDOMAIN:-release-canary-a}"
-if [[ "$SUBDOMAIN" == "david010" ]]; then
-  echo "render-shadow-fixture-proof refuses david010: it carries no test traffic" >&2
-  exit 2
-fi
+: "${CONTROL_PLANE_URL:?Set CONTROL_PLANE_URL to the canary control plane}"
+: "${CONTROL_PLANE_ADMIN_TOKEN:?Set CONTROL_PLANE_ADMIN_TOKEN to the canary control plane admin token}"
+CANARY_TENANT=(python3 "$ROOT_DIR/scripts/ops/canary_tenant.py")
+SUBDOMAIN="${QA_INSTANCE_SUBDOMAIN:-$("${CANARY_TENANT[@]}" resolve)}"
 API_URL="https://${SUBDOMAIN}.longhouse.ai"
 CONTAINER="longhouse-${SUBDOMAIN}"
 SSH_TARGET="${RENDER_SHADOW_PROOF_SSH_TARGET:-cube}"
 # Longer than the shadow's 30-minute session cooldown, so a session compared
 # before its last envelope landed is compared again inside the wait.
 WAIT_SECONDS="${RENDER_SHADOW_PROOF_WAIT_SECONDS:-2700}"
-: "${SMOKE_RUNTIME_TOKEN:?Set SMOKE_RUNTIME_TOKEN to the QA host access token}"
 
 SCRATCH="$(mktemp -d /tmp/agents/render-shadow-proof.XXXXXX)"
 DEVICE_ID="render-shadow-proof-${RANDOM}${RANDOM}"
@@ -45,17 +44,21 @@ TOKEN_ID=""
 DEVICE_TOKEN=""
 SESSION_IDS=()
 
+# The runtime image has no Python or sqlite3, so read the tenant catalog from
+# the host, through the container's /data mount, read-only.
+TENANT_DB="$(ssh "$SSH_TARGET" "docker inspect -f '{{range .Mounts}}{{if eq .Destination \"/data\"}}{{.Source}}{{end}}{{end}}' ${CONTAINER}")/longhouse-live.db"
+
 # The agents session list does not return sessions from a machine with no
 # heartbeat, so read this machine's sessions from the host catalog, the same
 # place the outcomes come from.
 list_sessions() {
-  # The device id expands here, on this side, by design.
+  # The database path and device id expand here, on this side, by design.
   # shellcheck disable=SC2029
-  ssh "$SSH_TARGET" "docker exec -i ${CONTAINER} python3 - ${DEVICE_ID}" <<'PY'
+  ssh "$SSH_TARGET" "python3 - '${TENANT_DB}' ${DEVICE_ID}" <<'PY'
 import sqlite3, sys
-db = sqlite3.connect("file:/data/longhouse-live.db?mode=ro", uri=True)
+db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
 rows = db.execute(
-    "select distinct session_id from raw_objects where machine_id = ? and retired_at is null", (sys.argv[1],)
+    "select distinct session_id from raw_objects where machine_id = ? and retired_at is null", (sys.argv[2],)
 )
 print("\n".join(row[0] for row in rows))
 PY
@@ -67,13 +70,19 @@ cleanup() {
   if [[ -n "$TOKEN_ID" ]]; then
     mapfile -t SESSION_IDS < <(list_sessions || true)
   fi
-  for session_id in "${SESSION_IDS[@]}"; do
-    [[ -n "$session_id" ]] || continue
-    curl -sS --fail -o /dev/null --max-time 60 -X DELETE -H "Authorization: Bearer ${SMOKE_RUNTIME_TOKEN}" \
-      "${API_URL}/api/user-data/sessions/${session_id}" || echo "Warning: could not delete session ${session_id}" >&2
-  done
+  if [[ "${#SESSION_IDS[@]}" -gt 0 ]]; then
+    # Deleting a session takes the tenant owner, not a device token.
+    local cookie_name owner_session
+    IFS=$'\t' read -r cookie_name owner_session < <("${CANARY_TENANT[@]}" mint-browser-session --subdomain "$SUBDOMAIN" || true)
+    for session_id in "${SESSION_IDS[@]}"; do
+      [[ -n "$session_id" ]] || continue
+      curl -sS --fail -o /dev/null --max-time 60 -X DELETE \
+        -H "Cookie: ${cookie_name}=${owner_session}" -H "X-Longhouse-Auth: 1" \
+        "${API_URL}/api/user-data/sessions/${session_id}" || echo "Warning: could not delete session ${session_id}" >&2
+    done
+  fi
   if [[ -n "$TOKEN_ID" ]]; then
-    lh_hosted_revoke_device_token "$DEVICE_TOKEN" "$TOKEN_ID" "$API_URL" >/dev/null 2>&1 \
+    "${CANARY_TENANT[@]}" revoke --subdomain "$SUBDOMAIN" --token-id "$TOKEN_ID" \
       || echo "Warning: could not revoke device token ${TOKEN_ID}" >&2
   fi
   rm -r "$SCRATCH"
@@ -81,7 +90,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-IFS=$'\t' read -r TOKEN_ID DEVICE_TOKEN <<<"$(lh_hosted_create_device_token "$SMOKE_RUNTIME_TOKEN" "$API_URL" "$DEVICE_ID")"
+IFS=$'\t' read -r TOKEN_ID DEVICE_TOKEN <<<"$("${CANARY_TENANT[@]}" mint --subdomain "$SUBDOMAIN" --device-id "$DEVICE_ID")"
+[[ "$DEVICE_TOKEN" == zdt_* ]] || { echo "could not mint a device token on ${SUBDOMAIN}" >&2; exit 1; }
 
 python3 "$ROOT_DIR/scripts/build/generate_build_identity.py" >/dev/null
 python3 "$ROOT_DIR/scripts/build/cargo.py" exec -- build --manifest-path "$ROOT_DIR/engine/Cargo.toml" \
@@ -210,10 +220,10 @@ deadline=$((SECONDS + WAIT_SECONDS))
 while :; do
   # The session ids expand here, on this side, by design.
   # shellcheck disable=SC2087,SC2029
-  report="$(ssh "$SSH_TARGET" "docker exec -i ${CONTAINER} python3 -" <<PY
+  report="$(ssh "$SSH_TARGET" "python3 -" <<PY
 import json, sqlite3
 ids = "${ids_csv}".split(",")
-db = sqlite3.connect("file:/data/longhouse-live.db?mode=ro", uri=True)
+db = sqlite3.connect("file:${TENANT_DB}?mode=ro", uri=True)
 marks = ",".join("?" * len(ids))
 raw = db.execute(f"select count(*) from raw_objects where retired_at is null and session_id in ({marks})", ids).fetchone()[0]
 rows = db.execute(

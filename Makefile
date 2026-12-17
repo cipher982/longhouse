@@ -1312,7 +1312,7 @@ qa-live: ## Authenticated hosted browser smoke plus the separate binding audit
 hosted-shipper-mixed-bench: ## Hosted mixed live/archive ingest bench
 	@./scripts/qa/hosted-shipper-mixed-bench.sh
 
-render-shadow-proof: ## Ship every engine transcript fixture to a hosted QA host and require its render shadow to match (SMOKE_RUNTIME_TOKEN; QA_INSTANCE_SUBDOMAIN=release-canary-a)
+render-shadow-proof: ## Ship every engine transcript fixture to the canary tenant and require its render shadow to match (CONTROL_PLANE_URL and CONTROL_PLANE_ADMIN_TOKEN of the canary control plane)
 	@./scripts/qa/render-shadow-fixture-proof.sh
 
 cold-open-probe: ## Time a cold first click from Timeline into a session (production build, fixture API, throttled link; ARGS="--runs=5 --settle-ms=0")
