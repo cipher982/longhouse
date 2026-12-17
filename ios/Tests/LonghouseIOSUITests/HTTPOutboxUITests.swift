@@ -7,7 +7,7 @@ import XCTest
 /// fixture, not a mocked API client or ChatUITestFixtureView. It injects no app
 /// state; the real composer selects a synthetic seeded photo through PhotosPicker.
 /// The first multipart request records the bytes and drops the acknowledgement;
-/// Retry replays the same ID, model, and bytes while the Console turn is
+/// Automatic retry replays the same ID, model, and bytes while the Console turn is
 /// active. After process restart, a completed server receipt settles it without
 /// a third POST.
 @MainActor
@@ -125,24 +125,20 @@ final class HTTPOutboxUITests: XCTestCase {
         XCTAssertTrue(send.waitToExist(timeout: 5), "real send control did not load")
         send.tap()
 
-        // The fixture records the complete multipart body before dropping its
-        // response. A single record plus no served receipt proves the client is
-        // in the ambiguous, durable-outbox state rather than a known rejection.
-        let firstState = try await waitForState(configuration, timeout: Self.timeout) {
-            $0.posts.count == 1 && !$0.receiptEnabled && $0.servedReceipts == 0 && $0.receiptRequests >= 1
+        // The first acknowledgement is dropped. Automatic resend can
+        // complete before XCTest sees the first POST, so read both attempts
+        // from the fixture's ordered log.
+        let retryState = try await waitForState(configuration, timeout: Self.timeout) {
+            $0.posts.count == 2 && !$0.receiptEnabled && $0.servedReceipts == 0 && $0.turnState == "active"
         }
-        XCTAssertEqual(firstState.sessionId, configuration.sessionID)
-        let firstPost = try XCTUnwrap(firstState.posts.first)
+        XCTAssertEqual(retryState.sessionId, configuration.sessionID)
+        let firstPost = try XCTUnwrap(retryState.posts.first)
         XCTAssertEqual(firstPost.text, message)
         XCTAssertEqual(firstPost.intent, "auto")
         XCTAssertEqual(firstPost.model, "gpt-5.6-luna")
         XCTAssertGreaterThan(firstPost.attachmentBytes, 0)
         XCTAssertEqual(firstPost.mimeType, "image/jpeg")
         XCTAssertFalse(firstPost.clientRequestId.isEmpty)
-        let pendingFrame = XCTAttachment(screenshot: app.screenshot())
-        pendingFrame.name = "http-outbox-unknown-before-termination"
-        pendingFrame.lifetime = .keepAlways
-        add(pendingFrame)
         XCTAssertFalse(
             app.descendants(matching: .any)["session-chat-attachment-tray"].exists,
             "ambiguous send must not restore an image thumbnail into the composer"
@@ -154,14 +150,6 @@ final class HTTPOutboxUITests: XCTestCase {
         )
 
         let retrySend = liveWebView.buttons["Retry"]
-        XCTAssertTrue(
-            retrySend.waitToExist(timeout: Self.timeout),
-            "an unconfirmed Console send needs an explicit same-operation retry"
-        )
-        retrySend.tap()
-        let retryState = try await waitForState(configuration, timeout: Self.timeout) {
-            $0.posts.count == 2 && $0.turnState == "active" && !$0.receiptEnabled
-        }
         let retryPost = try XCTUnwrap(retryState.posts.last)
         XCTAssertEqual(retryPost.clientRequestId, firstPost.clientRequestId)
         XCTAssertEqual(retryPost.text, firstPost.text)
