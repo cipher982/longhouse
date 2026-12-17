@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-8O2Izym7uLD/ifZm7l6GYNlnKFZ3hM0CZnt3MsxwnaM='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-/fYVE1N6pKdopQ6LjaUbl7w8CCR7rCQxNMRWvmd4vUs='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -10548,11 +10548,15 @@ summary:has(> .run-dot) {
 				name,
 				token,
 				bodyAfterToken,
-				tone: "wait",
+				tone: "ok",
 				spinner: false,
-				dot: true,
-				label: `Sent ${token} · waiting for ${labelName}`,
-				popover: null
+				dot: false,
+				label: `✓ Sent ${token} to ${labelName}`,
+				popover: {
+					title: `${labelName} ${token}`,
+					description: null,
+					source: `Delivered to ${labelName}${clockSuffix}`
+				}
 			};
 		}
 		if (itemCommand) {
