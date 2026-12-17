@@ -64,7 +64,9 @@ pub use inputs::{
     terminate_live_session_agents_handler, terminate_live_session_handler, ListInputsQuery,
     SessionInputRequest, SessionMessageRequest,
 };
-pub(crate) use inputs::{input_origins_for_events, list_recent_input_summaries};
+pub(crate) use inputs::{
+    input_origins_for_events, list_recent_input_summaries, list_recent_input_summaries_at,
+};
 #[allow(unused_imports)]
 pub use interactions::{
     create_directed_input_handler, describe_directed_input_delivery,

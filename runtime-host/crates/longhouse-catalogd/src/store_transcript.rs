@@ -215,7 +215,13 @@ impl CatalogReadStore {
             let anchor_keys = match (&requested_generation, stale_generation || deleted.is_some()) {
                 (Some(req_gen), false) => {
                     let object_ids: Vec<&str> = object_ids.iter().map(String::as_str).collect();
-                    input_anchor_keys(conn, req_gen, input_anchor_requests, &object_ids)?
+                    input_anchor_keys(
+                        conn,
+                        session_id,
+                        req_gen,
+                        input_anchor_requests,
+                        &object_ids,
+                    )?
                 }
                 _ => vec![Value::Null; input_anchor_requests.len()],
             };
@@ -659,18 +665,20 @@ pub struct InputAnchorRequest {
 /// An input stands right after the newest transcript row the server had
 /// committed when it accepted it: the greatest `last_order_key` among this
 /// generation's render objects whose source envelope was committed at or
-/// before that time. A steer (`next_step`) stands after the newest row
-/// committed by the first commit after it: the step it arrived during. Both
-/// clocks are the server's own (`raw_objects.created_at`, the input's
-/// `created_at`), so no machine or provider clock decides where an input sits.
+/// before that time. A steer (`next_step`) stands after the newest row as of
+/// the first commit after it: the step it arrived during. Both clocks are the
+/// server's own (`raw_objects.created_at`, the input's `created_at`), so no
+/// machine or provider clock decides where an input sits.
 ///
-/// One scan reads the commits of the page's rows and every row after them;
-/// the work follows the page, not the session's history. An input accepted
-/// before any of those was committed stands before the page (`null`, which
-/// also means before every row when the page is the oldest), and one whose
-/// place is a row beyond the page stands after it (`"after"`).
+/// The work follows the page, not the session's history: one walk in commit
+/// order (the `(session_id, commit_seq)` index) from the page's first commit
+/// to the first commit of a row beyond the page. An input accepted before the
+/// page's first commit stands before the page (`null`, which also means
+/// before every row when the page is the oldest), and one accepted once a row
+/// beyond the page was committed stands after it (`"after"`).
 fn input_anchor_keys(
     conn: &rusqlite::Connection,
+    session_id: &str,
     generation_id: &str,
     requests: &[InputAnchorRequest],
     object_ids: &[&str],
@@ -683,14 +691,6 @@ fn input_anchor_keys(
         return Ok(vec![Value::Null; requests.len()]);
     }
     let ids_json = Value::from(object_ids.to_vec()).to_string();
-    let page_low = conn.query_row(
-        "SELECT first_order_time_us, first_machine_id, first_provider, first_opaque_source_id, \
-                first_source_epoch, first_source_position, first_event_subordinal \
-         FROM render_objects WHERE object_id IN (SELECT value FROM json_each(?1)) \
-         ORDER BY 1, 2, 3, 4, 5, 6, 7 LIMIT 1",
-        [&ids_json],
-        |row| order_key_from_row(row, 0),
-    )?;
     let page_high = key_tuple(&conn.query_row(
         "SELECT last_order_time_us, last_machine_id, last_provider, last_opaque_source_id, \
                 last_source_epoch, last_source_position, last_event_subordinal \
@@ -699,26 +699,81 @@ fn input_anchor_keys(
         [&ids_json],
         |row| order_key_from_row(row, 0),
     )?);
-
-    // Each commit from the page's start on, in commit order.
+    let page_low = conn.query_row(
+        "SELECT first_order_time_us, first_machine_id, first_provider, first_opaque_source_id, \
+                first_source_epoch, first_source_position, first_event_subordinal \
+         FROM render_objects WHERE object_id IN (SELECT value FROM json_each(?1)) \
+         ORDER BY 1, 2, 3, 4, 5, 6, 7 LIMIT 1",
+        [&ids_json],
+        |row| order_key_from_row(row, 0),
+    )?;
+    let page_seq: Option<i64> = conn.query_row(
+        "SELECT MIN(r.commit_seq) FROM render_objects ro \
+         JOIN raw_objects r ON r.envelope_id = ro.source_envelope_id \
+         WHERE ro.object_id IN (SELECT value FROM json_each(?1))",
+        [&ids_json],
+        |row| row.get(0),
+    )?;
+    let Some(page_seq) = page_seq else {
+        return Ok(vec![Value::Null; requests.len()]);
+    };
+    // The row just before the page (a forward read's cursor row, usually)
+    // joins the walk: an input standing right after it resolves to its key,
+    // so the page that starts after that row can hold it.
     let mut binds = vec![rusqlite::types::Value::Text(generation_id.to_string())];
     push_order_key(&mut binds, &page_low);
+    let previous_seq: Option<i64> = conn
+        .query_row(
+            "SELECT r.commit_seq FROM render_objects ro \
+             JOIN raw_objects r ON r.envelope_id = ro.source_envelope_id \
+             WHERE ro.generation_id = ?1 AND ro.retired_at IS NULL AND ro.event_count > 0 \
+               AND (ro.last_order_time_us, ro.last_machine_id, ro.last_provider, \
+                    ro.last_opaque_source_id, ro.last_source_epoch, ro.last_source_position, \
+                    ro.last_event_subordinal) < (?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+             ORDER BY ro.last_order_time_us DESC, ro.last_machine_id DESC, \
+                      ro.last_provider DESC, ro.last_opaque_source_id DESC, \
+                      ro.last_source_epoch DESC, ro.last_source_position DESC, \
+                      ro.last_event_subordinal DESC \
+             LIMIT 1",
+            params_from_iter(binds.iter()),
+            |row| row.get(0),
+        )
+        .optional()?;
+    let first_seq = previous_seq.map_or(page_seq, |prev| prev.min(page_seq));
+    // The commit just before the walk's first: a steer accepted before it
+    // ended its step there, before the page.
+    let before_page: Option<String> = conn
+        .query_row(
+            "SELECT created_at FROM raw_objects WHERE session_id = ?1 AND commit_seq < ?2 \
+             ORDER BY commit_seq DESC LIMIT 1",
+            params![session_id, first_seq],
+            |row| row.get(0),
+        )
+        .optional()?;
+
+    // This generation's commits from the page's first, in commit order, up to
+    // the first commit of a row beyond the page.
     let mut stmt = conn.prepare_cached(
         "SELECT r.created_at, ro.last_order_time_us, ro.last_machine_id, ro.last_provider, \
                 ro.last_opaque_source_id, ro.last_source_epoch, ro.last_source_position, \
                 ro.last_event_subordinal \
-         FROM render_objects ro JOIN raw_objects r ON r.envelope_id = ro.source_envelope_id \
-         WHERE ro.generation_id = ?1 AND ro.retired_at IS NULL AND ro.event_count > 0 \
-           AND (ro.last_order_time_us, ro.last_machine_id, ro.last_provider, \
-                ro.last_opaque_source_id, ro.last_source_epoch, ro.last_source_position, \
-                ro.last_event_subordinal) >= (?2, ?3, ?4, ?5, ?6, ?7, ?8) \
-         ORDER BY r.created_at",
+         FROM raw_objects r JOIN render_objects ro ON ro.source_envelope_id = r.envelope_id \
+         WHERE r.session_id = ?1 AND r.commit_seq >= ?2 AND ro.generation_id = ?3 \
+           AND ro.retired_at IS NULL AND ro.event_count > 0 \
+         ORDER BY r.commit_seq",
     )?;
-    let commits: Vec<(String, KeyTuple)> = stmt
-        .query_map(params_from_iter(binds.iter()), |row| {
-            Ok((row.get(0)?, key_tuple(&order_key_from_row(row, 1)?)))
-        })?
-        .collect::<Result<_, _>>()?;
+    let mut rows = stmt.query(params![session_id, first_seq, generation_id])?;
+    let mut commits: Vec<(String, KeyTuple)> = Vec::new();
+    let mut beyond_page: Option<String> = None;
+    while let Some(row) = rows.next()? {
+        let at: String = row.get(0)?;
+        let key = key_tuple(&order_key_from_row(row, 1)?);
+        if key > page_high {
+            beyond_page = Some(at);
+            break;
+        }
+        commits.push((at, key));
+    }
     // The newest row committed by each commit.
     let mut newest: Vec<KeyTuple> = Vec::with_capacity(commits.len());
     for (_, key) in &commits {
@@ -729,31 +784,30 @@ fn input_anchor_keys(
         newest.push(next);
     }
 
-    let place = |idx: usize| -> Value {
-        let key = &newest[idx];
-        if *key > page_high {
-            json!(ANCHOR_AFTER_PAGE)
-        } else {
-            order_key_json(key)
-        }
-    };
+    let after = || json!(ANCHOR_AFTER_PAGE);
     Ok(requests
         .iter()
         .map(|req| {
             let at = req.at.as_str();
+            if beyond_page.as_deref().is_some_and(|first| at >= first) {
+                return after();
+            }
             // Commits at or before the input's time.
             let done = commits.partition_point(|(c, _)| c.as_str() <= at);
-            if req.next_step {
-                // The step running then ends at the next commit; none yet,
-                // and the steer stands after every row so far.
-                match commits.get(done) {
-                    Some(_) => place(done),
-                    None => json!(ANCHOR_AFTER_PAGE),
+            if !req.next_step {
+                return match done {
+                    0 => Value::Null,
+                    n => order_key_json(&newest[n - 1]),
+                };
+            }
+            // The step running then ended at the next commit.
+            match commits.get(done) {
+                Some(_) if done == 0 && before_page.as_deref().is_some_and(|b| b > at) => {
+                    Value::Null
                 }
-            } else if done == 0 {
-                Value::Null
-            } else {
-                place(done - 1)
+                Some(_) => order_key_json(&newest[done]),
+                // No commit after it yet: it stands after every row so far.
+                None => after(),
             }
         })
         .collect())

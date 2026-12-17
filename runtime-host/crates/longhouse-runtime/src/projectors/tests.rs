@@ -2038,7 +2038,11 @@ async fn an_input_row_stands_where_the_server_accepted_it() {
     let read = |params: String| {
         let app = app.clone();
         async move {
-            let uri = format!("/api/timeline/sessions/{id}/projection?anchor=tail{params}");
+            let uri = if params.contains("anchor=") {
+                format!("/api/timeline/sessions/{id}/projection?inputs=rows{params}")
+            } else {
+                format!("/api/timeline/sessions/{id}/projection?anchor=tail{params}")
+            };
             let response = app
                 .oneshot(Request::get(uri).body(Body::empty()).unwrap())
                 .await
@@ -2118,6 +2122,28 @@ async fn an_input_row_stands_where_the_server_accepted_it() {
             "input:queued follow-up",
         ],
     );
+    // A client holding rows up to "first answer" reads forward from it and
+    // replaces what it held after it: the send that stands right after that
+    // row comes with the read.
+    let first_answer = with_inputs["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["event"]["content_text"] == "first answer")
+        .and_then(|item| item["event"]["cursor"].as_str())
+        .unwrap()
+        .to_string();
+    let forward = read(format!("&anchor=start&limit=50&cursor={first_answer}")).await;
+    assert_eq!(
+        order(&forward),
+        [
+            "input:other send",
+            "still answering the first ask",
+            "input:unrecorded steer",
+            "input:late steer",
+            "input:queued follow-up",
+        ],
+    );
     let cursor = newest["next_cursor"].as_str().expect("an older page");
     let older = read(format!("&limit=50&inputs=rows&cursor={cursor}")).await;
     assert_eq!(
@@ -2128,6 +2154,97 @@ async fn an_input_row_stands_where_the_server_accepted_it() {
             "first answer",
             "input:other send",
         ],
+    );
+    state.lifecycle.cancel.cancel();
+}
+
+/// A steer stands after the step it arrived during. On a page that starts
+/// after that step, it stays off the page, even though the page's first commit
+/// is the first one that read sees after the steer.
+#[tokio::test]
+async fn a_steer_from_before_a_page_stays_off_it() {
+    let tmp = TempDir::new("input-anchor-page");
+    let host = Arc::new(HostContext::from_env().unwrap());
+    let tenant = open_test_tenant(host, &tmp.path, "tenant-input-anchor-page");
+    let state = tenant.app_state();
+    let id = Uuid::new_v4();
+    let (epoch, generation) = (Uuid::new_v4(), Uuid::new_v4());
+    create_console_prompt(
+        &state,
+        id,
+        "claude",
+        "ask",
+        Utc::now() - chrono::Duration::seconds(5),
+        None,
+    )
+    .await;
+    let mut end = commit_transcript_rows(
+        &state,
+        id,
+        epoch,
+        generation,
+        0,
+        0,
+        &[("ev-1", "user", "ask")],
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let steer_at = Utc::now().format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    for (position, event_id) in [(1, "ev-2"), (2, "ev-3"), (3, "ev-4")] {
+        end = commit_transcript_rows(
+            &state,
+            id,
+            epoch,
+            generation,
+            end,
+            position,
+            &[(event_id, "assistant", event_id)],
+        )
+        .await;
+    }
+    let read = |limit: i64| {
+        let state = state.clone();
+        let steer_at = steer_at.clone();
+        async move {
+            state
+                .catalog
+                .call(
+                    "storage.session.render_manifest.v2",
+                    json!({
+                        "session_id": id.to_string(),
+                        "owner_id": "1",
+                        "generation_id": Value::Null,
+                        "anchor": "tail",
+                        "after_order_key": Value::Null,
+                        "before_order_key": Value::Null,
+                        "limit": limit,
+                        "paths_only": true,
+                        "input_anchor_requests": [
+                            {"at": steer_at, "next_step": true},
+                            {"at": steer_at},
+                        ],
+                    }),
+                )
+                .await
+                .unwrap()
+        }
+    };
+    // The whole session: the steer after ev-2, the step it arrived during;
+    // a plain send after ev-1, the newest row when it was accepted.
+    let whole = read(10).await;
+    let anchors = whole["input_anchors"].as_array().unwrap().clone();
+    let order_time = |key: &Value| key[0].as_i64().unwrap();
+    assert_eq!(order_time(&anchors[1]) + 1000, order_time(&anchors[0]));
+    // The newest two objects (ev-3, ev-4): the steer still resolves to ev-2,
+    // before the page, so no page but ev-2's holds it; the send, accepted
+    // before anything this read walks was committed, is before the page.
+    let newest = read(2).await;
+    assert_eq!(newest["objects"].as_array().unwrap().len(), 2, "{newest}");
+    assert_eq!(
+        newest["input_anchors"],
+        json!([anchors[0], null]),
+        "{newest}"
     );
     state.lifecycle.cancel.cancel();
 }

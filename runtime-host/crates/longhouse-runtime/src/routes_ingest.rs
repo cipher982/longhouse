@@ -2753,8 +2753,19 @@ pub async fn commit_storage_v2_envelope_handler(
     };
 
     let created = committed.get("created").and_then(Value::as_bool) == Some(true);
-    if created && ship_trace.is_some() {
-        state.utility.transcript_latency.note_committed(started);
+    if ship_trace.is_some() {
+        let commit_seq = committed
+            .get("commit_seq")
+            .or_else(|| committed.pointer("/receipt/commit_seq"))
+            .and_then(|v| match v {
+                Value::String(s) => s.parse::<i64>().ok(),
+                other => other.as_i64(),
+            });
+        state.utility.transcript_latency.note_committed(
+            &parsed.session_id.to_string(),
+            started,
+            commit_seq.filter(|_| created),
+        );
     }
     state.ingest.remember_source_epoch(
         &epoch_str,

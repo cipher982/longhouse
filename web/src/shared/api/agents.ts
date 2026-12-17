@@ -427,6 +427,12 @@ export interface AgentSessionProjectionResponse {
    * when the server reports a newer one: transcript-revision-sync.md.
    */
   transcript_revision?: number | null;
+  /**
+   * The catalog commit this page's input rows were read at (`inputs=rows`).
+   * Larger is newer; it orders two reads at one transcript revision, whose
+   * rows match but whose inputs may not. Absent when unknown.
+   */
+  inputs_seq?: number | null;
 }
 
 export interface AgentSessionWorkspaceRevision {
@@ -1150,6 +1156,11 @@ export interface SessionWorkspaceStreamChange {
   projection_delta?: "follows" | null;
   /** "follows": a `state_delta` frame with updated session state is on its way. */
   state_delta?: "follows" | null;
+  /**
+   * "unchanged" (a console_turn or runtime frame with no `projection_delta`):
+   * the server checked the session's inputs and no input row changed.
+   */
+  input_rows?: "unchanged" | null;
   /** Where the transcript is after this wake; absent on preview frames. */
   transcript_revision?: number | null;
   /** Replayed from the server's buffer on reconnect: its fanout stamp is how long this tab was away. */

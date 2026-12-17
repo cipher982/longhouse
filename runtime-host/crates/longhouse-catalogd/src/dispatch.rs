@@ -30,7 +30,7 @@ fn parse_input_anchor_requests(
     let items = match value {
         None | Some(Value::Null) => return Ok(Vec::new()),
         Some(Value::Array(items)) if items.len() <= MAX_ANCHORED_INPUTS => items,
-        Some(_) => return Err("input_anchor_requests must be at most 512 entries"),
+        Some(_) => return Err("input_anchor_requests must be at most 2048 entries"),
     };
     let parse = |item: &Value| -> Option<InputAnchorRequest> {
         let obj = item.as_object()?;

@@ -1890,6 +1890,21 @@ pub(super) async fn load_session_input_receipts(
     .unwrap_or_default()
 }
 
+/// The receipts and the catalog commit they were read at (`inputs_seq`).
+pub(super) async fn load_session_input_receipts_at(
+    state: &AppState,
+    resolved: &ResolvedSession,
+    owner_id: i64,
+) -> (Vec<Value>, Option<i64>) {
+    crate::routes_session_chat::list_recent_input_summaries_at(
+        state,
+        &resolved.effective_session_id,
+        owner_id,
+    )
+    .await
+    .unwrap_or_default()
+}
+
 pub(super) async fn load_machine_sleeps(
     state: &AppState,
     resolved: &ResolvedSession,

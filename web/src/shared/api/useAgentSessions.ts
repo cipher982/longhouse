@@ -34,7 +34,15 @@ import {
 } from "./index";
 import { ApiError } from "./base";
 import { retryDelayAcrossRestart, shouldRetryAcrossRestart } from "./catalogRetry";
-import { inputItemIdentity, inputSignature, isChangingInput, isInputItem, settleInputItems } from "./projectionInputs";
+import {
+  hasOlderInputs,
+  inputItemIdentity,
+  inputSignature,
+  inputsSeqOf,
+  isChangingInput,
+  isInputItem,
+  settleInputItems,
+} from "./projectionInputs";
 
 /**
  * Hook to fetch sessions for the timeline page.
@@ -467,7 +475,8 @@ export function heldTranscriptRevision(queryClient: QueryClient, sessionId: stri
 }
 
 /**
- * A read that saw an older transcript than the tail already held: writing it
+ * A read that saw an older transcript than the tail already held, or the same
+ * transcript with older input rows (a push landed while it read): writing it
  * would move the page backwards, and since a read only happens when the
  * server reports something newer, nothing would move it forward again. The
  * revision only rises, across render generations too (a rebuild raises it).
@@ -482,7 +491,7 @@ function isOlderThanHeld(
     held !== undefined &&
     heldRevision !== null &&
     freshRevision !== null &&
-    freshRevision < heldRevision
+    (freshRevision < heldRevision || (freshRevision === heldRevision && hasOlderInputs(held, fresh)))
   );
 }
 
@@ -563,12 +572,17 @@ export function applyProjectionDelta(
   if (tailRevision !== null && deltaRevision !== null && deltaRevision < tailRevision) return data;
   const anchorAt = tail.items.findIndex((item) => item.event?.cursor === anchorCursor);
   if (sameRevision) {
+    // Input rows older than the held ones (a read that started before a push
+    // landed) would move a send back; the rows at this revision match.
+    if (hasOlderInputs(tail, delta)) return data;
     // An anchor the page does not hold: the caller reads the tail instead.
     if (anchorAt < 0) return null;
-    if (inputSignature(tail.items.slice(anchorAt + 1)) === inputSignature(delta.items)) return data;
+    const sameInputs = inputSignature(tail.items.slice(anchorAt + 1)) === inputSignature(delta.items);
+    if (sameInputs && inputsSeqOf(delta) === inputsSeqOf(tail)) return data;
     const freshTail: AgentSessionProjectionResponse = {
       ...tail,
-      items: settleInputItems([...tail.items.slice(0, anchorAt + 1), ...delta.items]),
+      items: sameInputs ? tail.items : settleInputItems([...tail.items.slice(0, anchorAt + 1), ...delta.items]),
+      inputs_seq: inputsSeqOf(delta),
     };
     return { pages: [...data.pages.slice(0, -1), freshTail], pageParams: data.pageParams };
   }
@@ -594,6 +608,7 @@ export function applyProjectionDelta(
     total: delta.total,
     abandoned_events: delta.abandoned_events,
     transcript_revision: deltaRevision ?? tailRevision,
+    inputs_seq: inputsSeqOf(delta),
   };
   return { pages: [...data.pages.slice(0, -1), freshTail], pageParams: data.pageParams };
 }
@@ -1040,8 +1055,9 @@ export function heldTailHasChangingInput(queryClient: QueryClient, sessionId: st
  * are the ones held, but a receipt or turn change moved an input row (a send
  * started, failed or was taken back). Only the input rows are taken from it;
  * a page at another revision leaves it (an older push, or a read under way).
- * False when a held transcript at that revision lacks the delta's anchor, so
- * the caller reads the tail instead.
+ * False sends the caller to read the tail: a view of every branch (the push
+ * carries head rows only), or a held transcript at that revision that lacks
+ * the delta's anchor.
  */
 export function applyPushedInputRows(
   queryClient: QueryClient,
@@ -1051,7 +1067,10 @@ export function applyPushedInputRows(
   let applied = true;
   for (const query of projectionInfiniteQueries(queryClient, sessionId)) {
     const queryKey = query.queryKey as ProjectionInfiniteKey;
-    if (queryKey[2]?.branch_mode !== "head") continue;
+    if (queryKey[2]?.branch_mode !== "head") {
+      applied = false;
+      continue;
+    }
     queryClient.setQueryData<InfiniteData<AgentSessionProjectionResponse>>(queryKey, (current) => {
       const tail = tailPage(current);
       if (!current || !tail || revisionOf(tail) !== revisionOf(delta)) return current;

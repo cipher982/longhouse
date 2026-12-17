@@ -2452,6 +2452,19 @@ async fn workspace_delta(
     (body.len() <= 64 * 1024).then_some(body)
 }
 
+/// A cheap fingerprint of a session's recent receipts (`GET /inputs`), which
+/// every input row is drawn from.
+async fn receipts_signature(state: &AppState, session_id: &str, owner_id: i64) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let (rows, _) =
+        crate::routes_session_chat::list_recent_input_summaries_at(state, session_id, owner_id)
+            .await
+            .ok()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(&rows).ok()?.hash(&mut hasher);
+    Some(hasher.finish())
+}
+
 fn delta_from_tail(mut page: Value, session_id: &str, revision: i64) -> Option<Value> {
     if page["head_session_id"].as_str()? != session_id
         || page["transcript_revision"].as_i64()? != revision
@@ -2465,6 +2478,14 @@ fn delta_from_tail(mut page: Value, session_id: &str, revision: i64) -> Option<V
             .and_then(Value::as_str)
             .is_some_and(|c| !c.is_empty())
     })?;
+    // An input row before the anchor is not in the delta; the client keeps
+    // what it holds there, so one that can still move needs a read.
+    if items[..at].iter().any(|item| {
+        item["kind"] == "input"
+            && longhouse_catalog_core::transcript::input_may_move(&item["input"])
+    }) {
+        return None;
+    }
     let anchor = items[at]["event"]["cursor"].take();
     items.drain(..=at);
     if items.is_empty() {
@@ -2628,8 +2649,12 @@ fn build_workspace_sse_stream(
             .as_ref()
             .and_then(crate::live_preview::preview_signature);
         let mut last_commit_seq = initial_snap.commit_seq;
-        // The newest envelope trace this stream sent (`transcript_latency`).
-        let mut last_trace_id: u64 = 0;
+        // The commit of the newest envelope trace this stream sent
+        // (`transcript_latency`).
+        let mut last_trace_seq: i64 = 0;
+        // The receipts behind the input rows this stream last read: a receipt
+        // or runtime write that changed none of them needs no read or push.
+        let mut last_receipts_sig: Option<u64> = None;
         let mut transcript_revision = initial_snap.transcript_revision;
         let (mut last_state_sig, _) = project_owned_session_state_delta_with_sig(&initial_snap);
         let mut pubsub_seq: i64 = last_event_id.unwrap_or(0);
@@ -2927,10 +2952,23 @@ fn build_workspace_sse_stream(
                     // With input rows, a change that moves an input row
                     // without a new transcript revision pushes the tail too.
                     let input_rows = query.inputs.as_deref() == Some("rows");
+                    let ingest_push = advanced && matched_kind == Some("ingest");
+                    let mut inputs_unchanged = false;
+                    if query.projection_delta == Some(true)
+                        && !is_lag_resync
+                        && input_rows
+                        && inputs_moved
+                        && !ingest_push
+                    {
+                        let sig = receipts_signature(&state, &session_id, owner_id).await;
+                        inputs_unchanged = sig.is_some() && sig == last_receipts_sig;
+                        if sig.is_some() {
+                            last_receipts_sig = sig;
+                        }
+                    }
                     let push_delta = query.projection_delta == Some(true)
                         && !is_lag_resync
-                        && ((advanced && matched_kind == Some("ingest"))
-                            || (input_rows && inputs_moved));
+                        && (ingest_push || (input_rows && inputs_moved && !inputs_unchanged));
                     let pushed = match transcript_revision {
                         Some(rev) if push_delta => tokio::time::timeout(
                             WORKSPACE_DELTA_BUDGET,
@@ -2977,12 +3015,16 @@ fn build_workspace_sse_stream(
                     }
                     if pushed.is_some() {
                         payload["projection_delta"] = json!("follows");
+                    } else if inputs_unchanged {
+                        // Nothing to read: no input row moved.
+                        payload["input_rows"] = json!("unchanged");
                     }
                     if change_kind == "ingest" {
-                        payload["trace"] = state
-                            .utility
-                            .transcript_latency
-                            .frame_trace(&session_id, &mut last_trace_id);
+                        payload["trace"] = state.utility.transcript_latency.frame_trace(
+                            &session_id,
+                            woke_seq,
+                            &mut last_trace_seq,
+                        );
                     }
                     let ev = Event::default()
                         .event("workspace_changed")
@@ -5761,12 +5803,15 @@ mod tests {
             "v1 o=1000 l=1010 a=1012 q=1020 s=1025 t=1047 n=30",
         )
         .unwrap();
-        state.utility.transcript_latency.note_envelope(
-            &sid,
-            &trace,
-            Some(1000),
-            std::time::Instant::now(),
-        );
+        let received = std::time::Instant::now();
+        state
+            .utility
+            .transcript_latency
+            .note_envelope(&sid, &trace, Some(1000), received);
+        state
+            .utility
+            .transcript_latency
+            .note_committed(&sid, received, Some(seq));
         bus.publish(CatalogChangeEvent {
             commit_seq: seq,
             kind: CatalogEventKind::TranscriptAppended,
@@ -5889,8 +5934,27 @@ mod tests {
                 .unwrap();
             frames.push(format!("{frame:?}"));
         }
+        // A second receipt write that changed no input row: nothing to read.
+        bus.publish(CatalogChangeEvent {
+            commit_seq: next_seq + 1,
+            kind: CatalogEventKind::ConsoleTurnUpdated,
+            owner_id: Some(1),
+            session_id: Some(sid.clone()),
+            device_id: None,
+        });
+        let frame = tokio::time::timeout(Duration::from_secs(2), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let unchanged = format!("{frame:?}");
         state.lifecycle.cancel.cancel();
         let _ = std::fs::remove_dir_all(&tmp);
+        assert!(
+            unchanged.contains("input_rows") && unchanged.contains("unchanged"),
+            "{unchanged}"
+        );
+        assert!(!unchanged.contains("projection_delta"), "{unchanged}");
         assert!(
             frames[2].contains("console_turn") && frames[2].contains("follows"),
             "{frames:?}"
@@ -5898,7 +5962,8 @@ mod tests {
         assert!(
             frames[3].contains("projection_delta")
                 && frames[3].contains("unrecorded steer")
-                && frames[3].contains("anchored"),
+                && frames[3].contains("anchored")
+                && frames[3].contains("inputs_seq"),
             "{frames:?}"
         );
     }

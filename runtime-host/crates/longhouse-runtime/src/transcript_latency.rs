@@ -179,17 +179,20 @@ fn hop(ms: f64) -> Option<f64> {
 /// The machine half of one envelope's trip, waiting for its SSE frame.
 #[derive(Clone, Copy, Debug)]
 struct Pending {
-    id: u64,
     received: Instant,
+    /// The catalog commit that published it; unknown until it commits.
+    commit_seq: Option<i64>,
     provider_to_seen: Option<f64>,
     engine_total: Option<f64>,
     upload: Option<f64>,
 }
 
+/// Envelopes one session can have in flight at once (one per source file).
+const MAX_PENDING_PER_SESSION: usize = 8;
+
 #[derive(Default)]
 struct Inner {
-    next_id: u64,
-    pending: HashMap<String, Pending>,
+    pending: HashMap<String, VecDeque<Pending>>,
     samples: VecDeque<(Instant, &'static str, f64)>,
 }
 
@@ -262,61 +265,80 @@ impl TranscriptLatency {
         );
         inner.observe(received, "engine_total", engine_total);
         inner.observe(received, "upload", upload);
-        inner.next_id += 1;
-        let id = inner.next_id;
         if inner.pending.len() >= MAX_TRACED_SESSIONS && !inner.pending.contains_key(session_id) {
-            inner
-                .pending
-                .retain(|_, p| received.duration_since(p.received) < TRACE_MAX_AGE);
+            inner.pending.retain(|_, queue| {
+                queue.retain(|p| received.duration_since(p.received) < TRACE_MAX_AGE);
+                !queue.is_empty()
+            });
             if inner.pending.len() >= MAX_TRACED_SESSIONS {
                 inner.pending.clear();
             }
         }
-        inner.pending.insert(
-            session_id.to_string(),
-            Pending {
-                id,
-                received,
-                provider_to_seen,
-                engine_total,
-                upload,
-            },
-        );
+        let queue = inner.pending.entry(session_id.to_string()).or_default();
+        queue.retain(|p| received.duration_since(p.received) < TRACE_MAX_AGE);
+        if queue.len() >= MAX_PENDING_PER_SESSION {
+            queue.pop_front();
+        }
+        queue.push_back(Pending {
+            received,
+            commit_seq: None,
+            provider_to_seen,
+            engine_total,
+            upload,
+        });
     }
 
     /// The envelope received at `received` was not committed: its frame
     /// never comes.
     pub fn forget(&self, session_id: &str, received: Instant) {
         let mut inner = self.lock();
-        if inner
-            .pending
-            .get(session_id)
-            .is_some_and(|p| p.received == received)
-        {
-            inner.pending.remove(session_id);
+        if let Some(queue) = inner.pending.get_mut(session_id) {
+            queue.retain(|p| p.received != received);
         }
     }
 
-    /// The envelope received at `received` is committed.
-    pub fn note_committed(&self, received: Instant) {
+    /// The envelope received at `received` is committed as `commit_seq`
+    /// (`None`: an exact replay, which publishes nothing).
+    pub fn note_committed(&self, session_id: &str, received: Instant, commit_seq: Option<i64>) {
         let ms = received.elapsed().as_secs_f64() * 1000.0;
-        self.lock()
-            .observe(Instant::now(), "server_commit", hop(ms));
+        let mut inner = self.lock();
+        inner.observe(Instant::now(), "server_commit", hop(ms));
+        if let Some(queue) = inner.pending.get_mut(session_id) {
+            match commit_seq {
+                Some(seq) => {
+                    if let Some(p) = queue.iter_mut().find(|p| p.received == received) {
+                        p.commit_seq = Some(seq);
+                    }
+                }
+                None => queue.retain(|p| p.received != received),
+            }
+        }
     }
 
     /// The trace an ingest wake frame for `session_id` carries: the newest
-    /// traced envelope this stream has not sent yet, with `s`, receive to this
-    /// frame. `{}` when there is none, so the browser still times its own hops.
-    pub fn frame_trace(&self, session_id: &str, last_sent: &mut u64) -> Value {
+    /// traced envelope committed at or before `woke_seq` (the commits the
+    /// frame announces) that this stream has not sent (`last_sent`, a commit
+    /// sequence), with `s`, receive to this frame. `{}` when there is none, so
+    /// the browser still times its own hops. An envelope whose commit the
+    /// handler has not recorded yet is never guessed at.
+    pub fn frame_trace(&self, session_id: &str, woke_seq: i64, last_sent: &mut i64) -> Value {
         let inner = self.lock();
-        let Some(p) = inner.pending.get(session_id) else {
+        let Some(p) = inner.pending.get(session_id).and_then(|queue| {
+            queue
+                .iter()
+                .filter(|p| {
+                    p.commit_seq
+                        .is_some_and(|seq| seq > *last_sent && seq <= woke_seq)
+                })
+                .max_by_key(|p| p.commit_seq)
+        }) else {
             return json!({});
         };
         let age = p.received.elapsed();
-        if p.id <= *last_sent || age > TRACE_MAX_AGE {
+        if age > TRACE_MAX_AGE {
             return json!({});
         }
-        *last_sent = p.id;
+        *last_sent = p.commit_seq.unwrap_or(*last_sent);
         json!({
             "p": p.provider_to_seen.map(round1),
             "e": p.engine_total.map(round1),
@@ -451,16 +473,20 @@ mod tests {
         let lat = TranscriptLatency::default();
         let received = Instant::now();
         lat.note_envelope("s1", &trace(), Some(1000), received);
-        lat.note_committed(received);
         let mut last = 0;
-        let frame = lat.frame_trace("s1", &mut last);
+        // Not committed yet: no frame claims it.
+        assert_eq!(lat.frame_trace("s1", 7, &mut last), json!({}));
+        lat.note_committed("s1", received, Some(7));
+        // A frame for an earlier commit does not take it either.
+        assert_eq!(lat.frame_trace("s1", 6, &mut last), json!({}));
+        let frame = lat.frame_trace("s1", 7, &mut last);
         assert_eq!(frame["p"], json!(10.0));
         assert_eq!(frame["e"], json!(30.0));
         assert_eq!(frame["u"], json!(15.0));
         assert!(frame["s"].as_f64().is_some());
         // The same stream never sends one envelope's trace twice.
-        assert_eq!(lat.frame_trace("s1", &mut last), json!({}));
-        assert_eq!(lat.frame_trace("other", &mut 0), json!({}));
+        assert_eq!(lat.frame_trace("s1", 8, &mut last), json!({}));
+        assert_eq!(lat.frame_trace("other", 8, &mut 0), json!({}));
 
         let echoed: HashMap<String, Option<f64>> = [
             ("p".to_string(), Some(10.0)),
@@ -492,6 +518,24 @@ mod tests {
         assert_eq!(get("provider_to_paint")["p50_ms"], json!(80.0));
         assert_eq!(get("client_wake_to_delta")["n"], json!(2));
         assert_eq!(get("engine_total")["n"], json!(1));
+    }
+
+    #[test]
+    fn overlapping_envelopes_keep_their_own_traces() {
+        let lat = TranscriptLatency::default();
+        let first = Instant::now();
+        let second = first + Duration::from_millis(1);
+        let slow = ShipTrace::parse("v1 o=1000 l=1000 a=1000 q=1000 s=1000 t=1100").unwrap();
+        let fast = ShipTrace::parse("v1 o=2000 l=2000 a=2000 q=2000 s=2000 t=2005").unwrap();
+        lat.note_envelope("s1", &slow, None, first);
+        lat.note_envelope("s1", &fast, None, second);
+        lat.note_committed("s1", first, Some(10));
+        lat.note_committed("s1", second, Some(11));
+        let mut last = 0;
+        assert_eq!(lat.frame_trace("s1", 10, &mut last)["e"], json!(100.0));
+        assert_eq!(lat.frame_trace("s1", 11, &mut last)["e"], json!(5.0));
+        // Another stream on the same session gets the newest one too.
+        assert_eq!(lat.frame_trace("s1", 11, &mut 0)["e"], json!(5.0));
     }
 
     #[test]

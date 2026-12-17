@@ -22,12 +22,13 @@ use uuid::Uuid;
 use crate::agent_auth::{verify_agents_caller, AgentAuthError};
 use crate::http_util::{bool_field, i64_field, json_err, str_field};
 use crate::transcript_render::{
-    build_projection_value, decode_raw_export_cursor_token, encode_jsonl_b64_gzip,
-    format_transcript_json_export, format_transcript_markdown, input_anchor_requests, input_rows,
-    is_lower_sha256, lite_workspace, project_goal, project_last_turn, project_page_items,
-    project_recap, project_turn_ends_by_event, raw_export_cursor_token, read_raw_object,
-    read_verified_compressed, served_event_id, splice_input_rows, strip_noise, InputRow,
-    ObjectReadError, PageEdges, RawExportCursor, DETAIL_LITE,
+    build_projection_value, decode_raw_export_cursor_token, decode_render_detail_cursor_token,
+    encode_jsonl_b64_gzip, format_transcript_json_export, format_transcript_markdown,
+    input_anchor_requests, input_rows, is_lower_sha256, lite_workspace, project_goal,
+    project_last_turn, project_page_items, project_recap, project_turn_ends_by_event,
+    raw_export_cursor_token, read_raw_object, read_verified_compressed, served_event_id,
+    splice_input_rows, strip_noise, InputRow, ObjectReadError, PageEdges, RawExportCursor,
+    DETAIL_LITE,
 };
 use crate::AppState;
 
@@ -36,7 +37,8 @@ use super::prepared_page::PageRequest;
 use super::projection::{
     attach_session_headers, build_machine_session_response, build_session_response_json,
     build_workspace_revision, load_machine_sleeps, load_session_hud_extras,
-    load_session_input_receipts, project_session_hud_json, resolve_live_session,
+    load_session_input_receipts, load_session_input_receipts_at, project_session_hud_json,
+    resolve_live_session,
 };
 use super::render_cache::{
     read_storage_v2_event_bodies, read_storage_v2_events_page,
@@ -84,13 +86,17 @@ pub(super) fn with_input_rows(
     let Some(rows) = rows else {
         return items;
     };
-    let has_cursor = cursor.is_some_and(|c| !c.trim().is_empty());
+    // The row the read continued from: its boundary on that side.
+    let cursor_key = cursor
+        .filter(|c| !c.trim().is_empty())
+        .and_then(|c| decode_render_detail_cursor_token(c).ok())
+        .map(|c| c.order_key());
     splice_input_rows(
         items,
         rows,
         anchors,
         &session_id.to_string(),
-        PageEdges::of(anchor, has_cursor, has_more),
+        PageEdges::of(anchor, cursor_key, has_more),
     )
 }
 
@@ -279,7 +285,8 @@ async fn session_workspace_impl(
 
     let (storage, provider_facts, media_refs, sync_warning) =
         load_session_hud_extras(&state, &resolved, owner_id, true).await;
-    let input_receipts = load_session_input_receipts(&state, &resolved, owner_id).await;
+    let (input_receipts, inputs_seq) =
+        load_session_input_receipts_at(&state, &resolved, owner_id).await;
     let sleeps = load_machine_sleeps(&state, &resolved, owner_id).await;
     let provider = resolved
         .legacy_facts
@@ -349,7 +356,7 @@ async fn session_workspace_impl(
             query.cursor.as_deref(),
             loaded.page.has_more,
         );
-        let proj = build_projection_value(
+        let mut proj = build_projection_value(
             effective_uuid,
             &branch_mode,
             &anchor,
@@ -360,6 +367,9 @@ async fn session_workspace_impl(
             &resolved.effective_session_id,
             transcript_rev,
         );
+        if rows.is_some() {
+            stamp_inputs_seq(&mut proj, inputs_seq);
+        }
         let last_eid = loaded
             .page
             .events
@@ -496,11 +506,12 @@ pub(crate) async fn read_session_projection(
 
     let resolved = resolve_live_session(&state, &session_id, owner_id, true).await?;
     let effective_uuid = parse_uuid_or_422(&resolved.effective_session_id, "session_id")?;
-    let ((storage, provider_facts, media_refs, _), sleeps, input_receipts) = tokio::join!(
+    let ((storage, provider_facts, media_refs, _), sleeps, (input_receipts, inputs_seq)) = tokio::join!(
         load_session_hud_extras(&state, &resolved, owner_id, false),
         load_machine_sleeps(&state, &resolved, owner_id),
-        load_session_input_receipts(&state, &resolved, owner_id),
+        load_session_input_receipts_at(&state, &resolved, owner_id),
     );
+    let inputs = query.inputs.as_deref() == Some("rows");
     let page = PageRequest {
         anchor: &anchor,
         cursor: query.cursor.as_deref(),
@@ -508,7 +519,7 @@ pub(crate) async fn read_session_projection(
         branch: &branch_mode,
         detail: &detail,
         adaptive: false,
-        inputs: query.inputs.as_deref() == Some("rows"),
+        inputs,
     }
     .read(
         &state,
@@ -522,7 +533,20 @@ pub(crate) async fn read_session_projection(
         &input_receipts,
     )
     .await?;
-    Ok(page.projection)
+    let mut projection = page.projection;
+    if inputs {
+        stamp_inputs_seq(&mut projection, inputs_seq);
+    }
+    Ok(projection)
+}
+
+/// Input rows carry the catalog commit their receipts were read at. A receipt
+/// or turn change does not move the transcript revision, so this is what
+/// tells a client which of two reads at one revision is newer.
+fn stamp_inputs_seq(projection: &mut Value, inputs_seq: Option<i64>) {
+    if let (Some(obj), Some(seq)) = (projection.as_object_mut(), inputs_seq) {
+        obj.insert("inputs_seq".to_string(), json!(seq));
+    }
 }
 
 async fn session_projection_impl(

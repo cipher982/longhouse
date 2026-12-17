@@ -1018,6 +1018,14 @@ describe("useSessionWorkspace", () => {
       act(() => handlers()?.onWorkspaceChanged?.(wake("runtime")));
       await flush();
       expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+
+      // The server checked: no input row changed, so there is nothing to read.
+      agentSessionMocks.heldTailHasChangingInput.mockReturnValue(true);
+      act(() => handlers()?.onWorkspaceChanged?.(wake("console_turn", { input_rows: "unchanged" })));
+      act(() => handlers()?.onWorkspaceChanged?.(wake("runtime", { input_rows: "unchanged" })));
+      await flush();
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+      agentSessionMocks.heldTailHasChangingInput.mockReturnValue(false);
     });
 
     it("reads over HTTP when the pushed rows never come", async () => {
@@ -2069,6 +2077,44 @@ describe("useSessionWorkspace", () => {
     const messages = result.current.items.filter((entry) => entry.kind === "message");
     expect(messages.map((entry) => entry.event.id)).toEqual([1, 2, 3]);
     expect(messages[1].kind === "message" && messages[1].event.content_text).toBe("FRESH copy");
+  });
+
+  it("draws an input held on two pages once, where the tail page puts it", () => {
+    // A wake waiting for its turn was anchored at its own time on an older
+    // page; when its turn started the server moved it near the tail.
+    const events = makeEvents(4);
+    const item = (event: (typeof events)[number]) => ({
+      kind: "event",
+      session_id: baseSession.id,
+      timestamp: event.timestamp,
+      event,
+    });
+    const wake = (status: string) => ({
+      kind: "input",
+      session_id: baseSession.id,
+      timestamp: events[0].timestamp,
+      placement: "anchored",
+      input: { client_request_id: "wake:1", origin: "wake", text: "Scheduled wake-up", intent: "auto", status },
+    });
+    agentSessionMocks.useAgentSessionProjectionInfinite.mockReturnValue({
+      data: {
+        pages: [
+          { generation_id: "gen-1", items: [item(events[0]), wake("queued"), item(events[1])], total: 4, abandoned_events: 0 },
+          { generation_id: "gen-1", items: [item(events[2]), wake("delivered"), item(events[3])], total: 4, abandoned_events: 0 },
+        ],
+      },
+      isLoading: false,
+      error: null,
+      fetchPreviousPage: vi.fn(),
+      hasPreviousPage: false,
+      isFetchingPreviousPage: false,
+    });
+
+    const { result } = renderHook(() => useSessionWorkspace(baseSession.id));
+
+    expect(result.current.inputRows).toEqual([
+      expect.objectContaining({ placement: "anchored", after: 2, input: expect.objectContaining({ status: "delivered" }) }),
+    ]);
   });
 
   it("derives highlight selection from the projection model without mutating manual selection", () => {

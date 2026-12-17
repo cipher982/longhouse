@@ -1741,6 +1741,18 @@ pub(crate) async fn list_recent_input_summaries(
     session_id: &str,
     owner_id: i64,
 ) -> Result<Vec<Value>, Response> {
+    list_recent_input_summaries_at(state, session_id, owner_id)
+        .await
+        .map(|(rows, _)| rows)
+}
+
+/// The recent receipts and the catalog commit they were read at, which
+/// orders two reads of them (`inputs_seq` on input rows).
+pub(crate) async fn list_recent_input_summaries_at(
+    state: &AppState,
+    session_id: &str,
+    owner_id: i64,
+) -> Result<(Vec<Value>, Option<i64>), Response> {
     let val = state
         .catalog
         .call(
@@ -1764,7 +1776,11 @@ pub(crate) async fn list_recent_input_summaries(
                 .collect()
         })
         .unwrap_or_default();
-    Ok(rows)
+    let commit_seq = val.get("commit_seq").and_then(|v| match v {
+        Value::String(s) => s.parse().ok(),
+        other => other.as_i64(),
+    });
+    Ok((rows, commit_seq))
 }
 
 /// Where each Longhouse send among `events` came from, keyed by the transcript

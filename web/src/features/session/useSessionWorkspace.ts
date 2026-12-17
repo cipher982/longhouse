@@ -20,7 +20,6 @@ import {
   useAgentSessionProjectionInfinite,
   useAgentSessionWorkspace,
 } from "@/shared/api/useAgentSessions";
-import { inputItemIdentity } from "@/shared/api/projectionInputs";
 import { splitInputRows } from "./chat/inputRows";
 import { useDocumentVisible } from "@/shared/hooks/useDocumentVisible";
 import { useWindowActivity } from "@/shared/hooks/useWindowActivity";
@@ -153,23 +152,31 @@ function getProjectionItemKey(item: AgentSessionProjectionItem): string {
   if (item.kind === "action" && item.action) {
     return `action:${item.action.id}`;
   }
-  if (item.kind === "input" && item.input) {
-    return `input:${inputItemIdentity(item.input)}`;
-  }
   return `seam:${item.session_id}:${item.timestamp}`;
 }
 
 /**
  * One row per key, where it first appears, carrying its newest copy: pages are
  * oldest first and the tail is read most recently, so a later copy of a row
- * (a tool call that finished) wins over an older page's.
+ * (a tool call that finished) wins over an older page's. Input rows are left
+ * where each copy stands: the server moves an input (to where its turn
+ * started), so the newest copy's place wins (settleInputItems).
  */
 function mergeProjectionItems(items: AgentSessionProjectionItem[]): AgentSessionProjectionItem[] {
   const newest = new Map<string, AgentSessionProjectionItem>();
-  for (const item of items) newest.set(getProjectionItemKey(item), item);
-  if (newest.size === items.length) return items;
+  let rows = 0;
+  for (const item of items) {
+    if (item.kind === "input") continue;
+    rows += 1;
+    newest.set(getProjectionItemKey(item), item);
+  }
+  if (newest.size === rows) return items;
   const merged: AgentSessionProjectionItem[] = [];
   for (const item of items) {
+    if (item.kind === "input") {
+      merged.push(item);
+      continue;
+    }
     const key = getProjectionItemKey(item);
     const latest = newest.get(key);
     if (!latest) continue;
@@ -910,13 +917,14 @@ export function useSessionWorkspace(
             });
           }
           // A receipt, turn or runtime change moves an input row without a
-          // new revision. The server pushes the tail for it; when it could
-          // not (an input that can still change sits above the pushed rows),
-          // read: always for a receipt or turn change, which may be another
-          // client's new send, and for a runtime change while a held input
-          // can still change.
+          // new revision. The server pushes the tail for it, or says no input
+          // row changed; when it did neither (an input that can still change
+          // sits above the pushed rows), read: always for a receipt or turn
+          // change, which may be another client's new send, and for a runtime
+          // change while a held input can still change.
           if (
             data.projection_delta !== "follows" &&
+            data.input_rows !== "unchanged" &&
             typeof data.transcript_revision === "number" &&
             !behind(data.transcript_revision) &&
             (data.change_kind === "console_turn" ||
