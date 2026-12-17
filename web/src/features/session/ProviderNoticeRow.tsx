@@ -9,7 +9,6 @@ import {
   summarizeTaskStream,
 } from "@/shared/session/model";
 import type { AgentEvent } from "@/shared/api/agents";
-import { useDetailsMode } from "./detailsMode";
 
 /**
  * A provider notification (a background job finishing, waiting-on-agents status,
@@ -80,11 +79,7 @@ function SystemNoticesRow({
   members: readonly AgentEvent[];
   isSelected: boolean;
 }) {
-  const { enabled } = useDetailsMode();
-  const [open, setOpen] = useState(enabled);
-  useEffect(() => {
-    setOpen(enabled);
-  }, [enabled]);
+  const [open, setOpen] = useState(false);
   const first = members[0];
   const last = members[members.length - 1];
   const reasons = Array.from(

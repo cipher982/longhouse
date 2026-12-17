@@ -1,7 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { AgentEvent, AgentEventTurnEnd } from "@/shared/api/agents";
-import { DetailsModeProvider, DetailsSwitch } from "../detailsMode";
 import { ProviderNoticeRow } from "../ProviderNoticeRow";
 import { TurnEndRow } from "../timeline/TimelineStructuralRows";
 import { formatTime } from "@/shared/session/model";
@@ -31,21 +30,13 @@ function stoppedNotice(id: number, reason: string, noticedAt: string): AgentEven
 const first = stoppedNotice(1, "user force cancellation", "2026-12-16T17:44:10Z");
 const second = stoppedNotice(2, "server restart", "2026-12-16T17:55:42Z");
 
-describe("Details mode and system message seam", () => {
-  beforeEach(() => {
-    window.localStorage.clear();
-  });
+describe("System message seam and turn usage", () => {
   afterEach(() => {
     cleanup();
-    window.localStorage.clear();
   });
 
   it("collapses Antigravity stop notices to one seam row and opens their raw envelopes", () => {
-    render(
-      <DetailsModeProvider>
-        <ProviderNoticeRow event={first} stream={[first, second]} isSelected={false} />
-      </DetailsModeProvider>,
-    );
+    render(<ProviderNoticeRow event={first} stream={[first, second]} isSelected={false} />);
     const row = screen.getByTestId("session-system-notices");
     expect(row).toHaveTextContent("System messages");
     expect(row).toHaveTextContent("2 notices · user force cancellation, server restart");
@@ -62,7 +53,7 @@ describe("Details mode and system message seam", () => {
     );
   });
 
-  it("turns usage on from the header switch and expands the turn breakdown", () => {
+  it("opens the turn breakdown from the Turn finished footer", () => {
     const turnEnd = {
       duration_ms: 2600,
       ended_at: "2026-12-16T17:56:00Z",
@@ -82,36 +73,33 @@ describe("Details mode and system message seam", () => {
       },
     } as AgentEventTurnEnd;
 
-    render(
-      <DetailsModeProvider>
-        <DetailsSwitch />
-        <TurnEndRow turnEnd={turnEnd} />
-      </DetailsModeProvider>,
-    );
-    expect(screen.queryByTestId("session-turn-usage")).toBeNull();
-    const toggle = screen.getByTestId("session-details-switch");
-    fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute("aria-checked", "true");
-    expect(window.localStorage.getItem("longhouse.details.enabled")).toBe("1");
+    render(<TurnEndRow turnEnd={turnEnd} />);
+    expect(screen.queryByTestId("session-turn-usage-body")).toBeNull();
+    const footer = screen.getByTestId("session-turn-usage");
+    expect(footer).toHaveTextContent("Worked for 2s");
+    expect(footer).toHaveAttribute("aria-expanded", "false");
+    expect(footer).not.toHaveTextContent("5.5k");
 
-    const usage = screen.getByTestId("session-turn-usage");
-    expect(usage).toHaveTextContent("5.5k new in");
-    expect(usage).toHaveTextContent("cached");
-    expect(usage).toHaveTextContent("384 out");
-    expect(usage).toHaveTextContent("$0.234");
-    fireEvent.click(usage);
-    expect(screen.getByTestId("session-turn-usage-body")).toHaveTextContent("Model");
-    expect(screen.getByTestId("session-turn-usage-body")).toHaveTextContent("gemini-4-neon · xhigh");
-    expect(screen.getByTestId("session-turn-usage-body")).toHaveTextContent("2 calls");
+    fireEvent.click(footer);
+    expect(footer).toHaveAttribute("aria-expanded", "true");
+    const body = screen.getByTestId("session-turn-usage-body");
+    expect(body).toHaveTextContent("gemini-4-neon · xhigh");
+    expect(body).toHaveTextContent("2 calls");
+    expect(body).toHaveTextContent("5.5k new");
+    expect(body).toHaveTextContent("384");
+    expect(body).toHaveTextContent("$0.234");
+
+    fireEvent.click(footer);
+    expect(screen.queryByTestId("session-turn-usage-body")).toBeNull();
   });
 
-  it("remembers Details mode across mounts", () => {
-    window.localStorage.setItem("longhouse.details.enabled", "1");
+  it("keeps a footer without usage as plain text", () => {
     render(
-      <DetailsModeProvider>
-        <DetailsSwitch />
-      </DetailsModeProvider>,
+      <TurnEndRow
+        turnEnd={{ duration_ms: 1200, ended_at: "2026-12-16T17:56:00Z", outcome: "completed" } as AgentEventTurnEnd}
+      />,
     );
-    expect(screen.getByTestId("session-details-switch")).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("session-turn-end")).toHaveTextContent("Worked for");
+    expect(screen.queryByTestId("session-turn-usage")).toBeNull();
   });
 });

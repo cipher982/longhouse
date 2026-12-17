@@ -27,7 +27,6 @@ import { RoutePill } from "@/features/launch/ModelPicker";
 import { getProviderLabel } from "@/shared/lib/providers";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 import { SessionContextPane } from "./SessionContextPane";
-import { DetailsModeProvider, DetailsSwitch } from "./detailsMode";
 import { SessionInfoDrawer } from "./SessionInfoDrawer";
 import { SessionOverflowMenu } from "./SessionOverflowMenu";
 import { RenderTelemetryPanel } from "./RenderTelemetryPanel";
@@ -1072,8 +1071,6 @@ function SessionDetailWorkspaceRoute({
                   </span>
                 ) : null
               )}
-              {hasPrecedingHeaderMeta || hasUsageTrigger ? " · " : null}
-              <DetailsSwitch />
             </div>
           </div>
         ) : null}
@@ -1220,7 +1217,6 @@ function SessionDetailWorkspaceRoute({
   };
 
   return (
-    <DetailsModeProvider>
     <div
       className={workspaceClassName}
       style={displayStyle}
@@ -1655,7 +1651,6 @@ function SessionDetailWorkspaceRoute({
         </div>
       ) : null}
     </div>
-    </DetailsModeProvider>
   );
 }
 

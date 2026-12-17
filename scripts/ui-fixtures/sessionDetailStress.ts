@@ -1655,7 +1655,7 @@ export function buildSessionBackgroundNoticesFixture(): SessionDetailFixture {
 
 
 /**
- * Details mode: two Antigravity stop notices at the same seam and a turn
+ * Two Antigravity stop notices at the same seam and a turn
  * footer carrying summed usage. Invented content.
  */
 export function buildSessionDetailsRawFixture(): SessionDetailFixture {

@@ -10,7 +10,6 @@ import {
 } from "@/shared/session/model";
 import { formatGoalDuration } from "@/shared/session/slashCommands";
 import { MarkdownBody } from "../MarkdownBody";
-import { useDetailsMode } from "../detailsMode";
 import { formatSessionCost } from "../sessionHeaderState";
 
 export const SeamRow = memo(function SeamRow({ seam }: { seam: TimelineSeam }) {
@@ -102,19 +101,6 @@ export function ActionRow({ action }: { action: TimelineAction }) {
   );
 }
 
-function turnUsageParts(usage: AgentTurnUsage): string[] {
-  const parts: string[] = [];
-  if (usage.input_tokens) parts.push(`${formatCompactTokens(usage.input_tokens)} new in`);
-  if (usage.cache_read_input_tokens) parts.push(`${formatCompactTokens(usage.cache_read_input_tokens)} cached`);
-  if (usage.cache_creation_input_tokens) {
-    parts.push(`${formatCompactTokens(usage.cache_creation_input_tokens)} cache write`);
-  }
-  if (usage.output_tokens) parts.push(`${formatCompactTokens(usage.output_tokens)} out`);
-  const cost = formatSessionCost(usage.cost_usd);
-  if (cost) parts.push(cost);
-  return parts;
-}
-
 function turnUsageRows(usage: AgentTurnUsage): Array<[string, string]> {
   const rows: Array<[string, string]> = [];
   const model = [usage.model, usage.effort].filter(Boolean).join(" · ");
@@ -142,8 +128,27 @@ function turnUsageRows(usage: AgentTurnUsage): Array<[string, string]> {
   return rows;
 }
 
+function TurnEndIcon({ tone }: { tone: string }) {
+  return (
+    <span className="tl-turn-end__icon" aria-hidden="true">
+      {tone === "pending" ? (
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5">
+          <circle cx="6" cy="6" r="3" />
+        </svg>
+      ) : (
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          {tone === "error" || tone === "stopped" ? (
+            <path d="M3 3l6 6M9 3l-6 6" />
+          ) : (
+            <path d="M2.5 6.3 5 8.8l4.5-5.6" />
+          )}
+        </svg>
+      )}
+    </span>
+  );
+}
+
 export function TurnEndRow({ turnEnd }: { turnEnd: AgentEventTurnEnd | null | undefined }) {
-  const detailsMode = useDetailsMode();
   const [usageOpen, setUsageOpen] = useState(false);
   if (!turnEnd) return null;
   // The footer is the record of the moment the turn ended; what runs now is the status strip's.
@@ -169,37 +174,27 @@ export function TurnEndRow({ turnEnd }: { turnEnd: AgentEventTurnEnd | null | un
         : formatted.tone === "pending"
           ? " tl-turn-end--pending"
           : "";
-  const usage = detailsMode.enabled ? turnEnd.usage : null;
-  const usageParts = usage ? turnUsageParts(usage) : [];
-  if (usage && usageParts.length > 0) {
-    const rows = turnUsageRows(usage);
+  // The footer itself opens the turn's tokens, cost and model; there is no page-wide switch.
+  const rows = turnEnd.usage ? turnUsageRows(turnEnd.usage) : [];
+  if (rows.length > 0) {
     return (
       <div
-        className={`tl-turn-end${modifier} tl-turn-end--usage`}
+        className={`tl-turn-end${modifier} tl-turn-end--usage${usageOpen ? " is-open" : ""}`}
         data-testid="session-turn-end"
         data-turn-outcome={turnEnd.outcome ?? "completed"}
         data-turn-tone={formatted.tone}
       >
-        <span className="tl-turn-end__icon" aria-hidden="true">
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-            {formatted.tone === "error" || formatted.tone === "stopped" ? (
-              <path d="M3 3l6 6M9 3l-6 6" />
-            ) : (
-              <path d="M2.5 6.3 5 8.8l4.5-5.6" />
-            )}
-          </svg>
-        </span>
-        <span className="tl-turn-end__text">{text}</span>
         <button
           type="button"
-          className="tl-turn-end__usage-toggle"
+          className="tl-turn-end__toggle"
           aria-expanded={usageOpen}
           data-testid="session-turn-usage"
-          title="Turn token and timing details"
+          title={usageOpen ? "Hide this turn's tokens and cost" : "Show this turn's tokens and cost"}
           onClick={() => setUsageOpen((open) => !open)}
         >
-          <span>{usageParts.join(" · ")}</span>
-          <span className="tl-turn-end__usage-chev" aria-hidden="true">{usageOpen ? "▾" : "▸"}</span>
+          <TurnEndIcon tone={formatted.tone} />
+          <span className="tl-turn-end__text">{text}</span>
+          <span className={`tl-turn-end__chev${usageOpen ? " is-open" : ""}`} aria-hidden="true">›</span>
         </button>
         {usageOpen ? (
           <div className="tl-turn-end__usage-body" data-testid="session-turn-usage-body">
@@ -221,21 +216,7 @@ export function TurnEndRow({ turnEnd }: { turnEnd: AgentEventTurnEnd | null | un
       data-turn-outcome={turnEnd.outcome ?? "completed"}
       data-turn-tone={formatted.tone}
     >
-      <span className="tl-turn-end__icon" aria-hidden="true">
-        {formatted.tone === "pending" ? (
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5">
-            <circle cx="6" cy="6" r="3" />
-          </svg>
-        ) : (
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-            {formatted.tone === "error" || formatted.tone === "stopped" ? (
-              <path d="M3 3l6 6M9 3l-6 6" />
-            ) : (
-              <path d="M2.5 6.3 5 8.8l4.5-5.6" />
-            )}
-          </svg>
-        )}
-      </span>
+      <TurnEndIcon tone={formatted.tone} />
       <span className="tl-turn-end__text">
         {text}
       </span>
