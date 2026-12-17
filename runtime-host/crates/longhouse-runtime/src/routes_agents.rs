@@ -241,6 +241,37 @@ fn runtime_batch_lane(batch: &Result<Value, Response>) -> &'static str {
     }
 }
 
+/// A realtime canary progress event: the producer's sequence and emit time, so
+/// `/api/telemetry/canary-stream` can measure ingest-to-SSE delivery. Returns
+/// `(runtime_key, session_id, canary_seq, canary_emitted_at_ms)`.
+fn canary_runtime_marker(event: &Value) -> Option<(&str, &str, i64, i64)> {
+    let text = |key: &str| event.get(key).and_then(Value::as_str).map(str::trim);
+    let session_id = text("session_id").filter(|s| !s.is_empty())?;
+    let runtime_key = text("runtime_key")?;
+    if !text("provider")?.eq_ignore_ascii_case("canary")
+        || !text("source")?.eq_ignore_ascii_case("canary_producer")
+        || text("kind")? != "progress_signal"
+        || runtime_key.strip_prefix("canary:") != Some(session_id)
+    {
+        return None;
+    }
+    let payload = event.get("payload")?;
+    let canary_seq = payload.get("canary_seq")?.as_i64().filter(|n| *n >= 0)?;
+    let emitted_at_ms = payload
+        .get("canary_emitted_at_ms")?
+        .as_i64()
+        .filter(|n| *n > 0)?;
+    let occurred_at_ms = chrono::DateTime::parse_from_rfc3339(text("occurred_at")?)
+        .ok()?
+        .timestamp_millis();
+    ((occurred_at_ms - emitted_at_ms).abs() <= 5_000).then_some((
+        runtime_key,
+        session_id,
+        canary_seq,
+        emitted_at_ms,
+    ))
+}
+
 pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Request) -> Response {
     let principal = match verify_agents_caller_without_rate_limit(req.headers(), &state).await {
         Ok(p) => p,
@@ -310,6 +341,13 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("owner_id".to_string(), json!(principal.owner_id));
     }
+    let canary_markers: Vec<(String, String, i64, i64)> = payload["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(canary_runtime_marker)
+        .map(|(key, session, seq, emitted)| (key.to_string(), session.to_string(), seq, emitted))
+        .collect();
     match state
         .catalog
         .call("session.runtime.apply.v2", payload)
@@ -343,6 +381,17 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
             }
             if let Some(previews) = val.get("live_previews").and_then(Value::as_array) {
                 publish_live_previews(&state, principal.owner_id, previews);
+            }
+            let updated = val.get("updated_runtime_keys").and_then(Value::as_array);
+            for (runtime_key, session_id, canary_seq, emitted_at_ms) in canary_markers {
+                if updated.is_some_and(|keys| keys.iter().any(|k| k.as_str() == Some(&runtime_key)))
+                {
+                    state.client_ws_hub.publish_canary_marker(
+                        session_id,
+                        canary_seq,
+                        emitted_at_ms,
+                    );
+                }
             }
             let (Some(accepted), Some(duplicates), Some(updated_keys), Some(ignored)) = (
                 val.get("accepted"),
@@ -853,6 +902,86 @@ mod tests {
             post(event("wake_signal")).await,
             StatusCode::TOO_MANY_REQUESTS
         );
+
+        tenant.shutdown();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn accepted_canary_progress_publishes_a_canary_stream_marker() {
+        let (tenant, tmp) = setup_hardening_tenant(false).await;
+        let state = tenant.app_state();
+        let user = state
+            .catalog
+            .call(
+                "auth.single_tenant.ensure.v2",
+                json!({"email": "canary@example.com", "provider": "local", "provider_user_id": "canary"}),
+            )
+            .await
+            .unwrap();
+        let owner_id = user["user"]["id"].as_i64().unwrap();
+        let raw_token = "zdt_canary_test_token_owner1_maca_0123456789";
+        state
+            .catalog
+            .call(
+                "auth.device.create.v2",
+                json!({
+                    "owner_id": owner_id,
+                    "token_id": Uuid::new_v4().hyphenated().to_string(),
+                    "device_id": "mac-a",
+                    "token_hash": sha256_hex(raw_token),
+                }),
+            )
+            .await
+            .unwrap();
+        let session_id = Uuid::new_v4().hyphenated().to_string();
+        {
+            let conn = rusqlite::Connection::open(tmp.join("longhouse.db")).unwrap();
+            let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            conn.execute(
+                "INSERT INTO sessions \
+                 (session_id, tenant_id, owner_id, provider, machine_id, environment, render_state, user_messages, started_at, last_activity_at, commit_seq, created_at, updated_at) \
+                 VALUES (?1, 'default', ?2, 'canary', 'mac-a', 'production', 'ready', 0, ?3, ?3, 1, ?3, ?3)",
+                rusqlite::params![session_id, owner_id.to_string(), now],
+            )
+            .unwrap();
+        }
+        let mut markers = state.client_ws_hub.subscribe_canary_markers();
+        let app = build_router(state, false);
+        let emitted = chrono::Utc::now();
+        let event = json!({
+            "runtime_key": format!("canary:{session_id}"),
+            "session_id": session_id,
+            "provider": "canary",
+            "device_id": "mac-a",
+            "source": "canary_producer",
+            "kind": "progress_signal",
+            "phase": Value::Null,
+            "tool_name": Value::Null,
+            "occurred_at": emitted.to_rfc3339(),
+            "dedupe_key": format!("canary:{session_id}:7"),
+            "payload": {"canary_seq": 7, "canary_emitted_at_ms": emitted.timestamp_millis()},
+        });
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/api/agents/runtime/events/batch")
+                    .header("x-agents-token", raw_token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({"events": [event]}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let marker = tokio::time::timeout(std::time::Duration::from_secs(2), markers.recv())
+            .await
+            .expect("an accepted canary event publishes a marker")
+            .unwrap();
+        assert_eq!(marker.session_id, session_id);
+        assert_eq!(marker.canary_seq, 7);
+        assert_eq!(marker.canary_emitted_at_ms, emitted.timestamp_millis());
 
         tenant.shutdown();
         let _ = fs::remove_dir_all(&tmp);
