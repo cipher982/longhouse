@@ -12,8 +12,8 @@ finally one more message. For each case:
   delivered and the model receives ``/command args``, exactly one slash dropped.
 - ``mid_turn: true``: the case is sent while a turn is running. The harness first starts a turn the scripted model holds
   behind a gate, waits until the served state says the turn is running, then sends the command through the app's input
-  route (in a Console cell too, where the app's Send enters a running turn); it must be delivered while the turn is still
-  held, as the provider's own terminal runs it, not left queued for the turn's end.
+  route (in a Console cell too, where the app's Send enters a running turn); while the turn is still held, the send's
+  own reply must say the provider ran it, as its own terminal does, not that it was queued for the turn's end.
 
 "Took effect" is judged per case:
 
@@ -78,6 +78,7 @@ from typing import Any
 from uuid import NAMESPACE_URL
 from uuid import uuid5
 
+from zerg.provider_contract.managed_provider_contract_manifest import slash_runs_mid_turn
 from zerg.qa.provider_sqlite import open_readonly
 from zerg.qa.pty_session import ProviderPtySession
 from zerg.qa.terminal_truth_lanes import TRANSCRIPT_ROOTS
@@ -211,12 +212,23 @@ class CommandPlan:
         return self.text_for(case)[1:]
 
 
-def contract_cases(provider: str) -> list[dict[str, Any]]:
+def contract_slash_section(provider: str) -> dict[str, Any]:
     payload = json.loads(CONTRACTS.read_text(encoding="utf-8"))
     for item in payload["providers"]:
         if item["provider"] == provider:
-            return list((item.get("slash_commands") or {}).get("cases") or [])
-    return []
+            return dict(item.get("slash_commands") or {})
+    return {}
+
+
+def contract_cases(provider: str) -> list[dict[str, Any]]:
+    return list(contract_slash_section(provider).get("cases") or [])
+
+
+def sent_mid_turn(spec: CellSpec, case: dict[str, Any]) -> bool:
+    """A ``mid_turn`` case goes into a held turn in the modes whose ``runs_mid_turn`` lists it; elsewhere it runs idle."""
+
+    section = contract_slash_section(spec.provider)
+    return bool(case.get("mid_turn")) and slash_runs_mid_turn(section, spec.mode, str(case["command"]), str(case.get("args") or ""))
 
 
 def plan_command_cell(spec: CellSpec) -> CommandPlan:
@@ -241,7 +253,7 @@ def plan_command_cell(spec: CellSpec) -> CommandPlan:
         {"id": f"{spec.key}:cmd", "match": plan.custom_marker, "match_scope": "any_user", "reply": f"TTCMDOK{nonce} done"},
         {"id": f"{spec.key}:warm", "match": f"TTRUTH{nonce}", "match_scope": scope, "reply": f"TTWARMOK{nonce} ready"},
     ]
-    if any(case.get("mid_turn") for case in plan.cases):
+    if any(sent_mid_turn(spec, case) for case in plan.cases):
         hold = {
             "id": f"{spec.key}:hold",
             "match": f"TTHOLD{nonce}",
@@ -870,6 +882,9 @@ def send_input(api: RuntimeApi, sid: str, text: str) -> dict[str, Any]:
                 out["outcome"] = parsed.get("outcome")
             if parsed.get("intent") is not None:
                 out["intent"] = parsed.get("intent")
+            if isinstance(parsed.get("command"), dict):
+                # The provider's own answer for a command: whether it ran, and whether a model turn followed.
+                out["command"] = parsed["command"]
             answered = [row for row in parsed.get("queued") or [] if row.get("client_request_id") == request_id]
             out["answered_event_id"] = answered[0].get("durable_event_id") if answered else None
     deadline = time.monotonic() + CASE_WAIT_S
@@ -1092,7 +1107,7 @@ def run_command_cell_in(
 
             for case in plan.cases:
                 text = plan.text_for(case)
-                mid_turn = bool(case.get("mid_turn"))
+                mid_turn = sent_mid_turn(spec, case)
                 if mid_turn:
                     ok, detail = hold_a_turn(api, sid, plan, sends, console=console)
                     checks.append(("a message from the app starts a turn the model holds", ok, detail))
@@ -1100,13 +1115,17 @@ def run_command_cell_in(
                 sent = send_input(api, sid, text) if mid_turn else send(sid, text)
                 sends.append(sent)
                 if mid_turn:
-                    # The held turn has not been answered, so a delivered command ran inside it.
+                    # The held turn has not been answered, so a command the provider says it ran ran inside it.
+                    # Delivered alone is not enough: a provider that queues the command until it is idle (in its own
+                    # memory) still acknowledges it.
                     still_held = pas.model.served_requests([f"{spec.key}:hold"]) < 1
+                    reply = sent.get("command") or {}
                     checks.append(
                         (
-                            f"{text} is delivered while the turn runs, not queued for its end",
-                            sent.get("status") == "delivered" and still_held,
-                            f"status={sent.get('status')} outcome={sent.get('outcome')} turn_still_held={still_held}",
+                            f"{text} runs while the turn runs, not queued for its end",
+                            sent.get("status") == "delivered" and reply.get("ran") is True and still_held,
+                            f"status={sent.get('status')} outcome={sent.get('outcome')} command={json.dumps(reply)} "
+                            f"turn_still_held={still_held}",
                         )
                     )
                     ok, detail = release_the_turn(pas, plan)
