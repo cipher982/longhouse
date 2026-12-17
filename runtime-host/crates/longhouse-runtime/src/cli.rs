@@ -277,7 +277,9 @@ pub enum DbCommand {
     Optimize(DbOptimizeArgs),
     /// Reclaim retired render rows and orphan render object files
     ReclaimRetiredRender(DbReclaimRetiredRenderArgs),
-    /// Run host render-shadow rebuild passes against stored raw objects
+    /// Run the server's render shadow until it has nothing left to check:
+    /// compare stored envelopes with a host render and host-render the ones
+    /// the timeline cannot serve
     HostRebuild(DbHostRebuildArgs),
 }
 
@@ -361,15 +363,6 @@ pub struct DbHostRebuildArgs {
     /// Persistent data directory override
     #[arg(long, env = "LONGHOUSE_DATA_DIR")]
     pub data_dir: Option<PathBuf>,
-    /// Filter rebuild to a specific machine ID
-    #[arg(long)]
-    pub machine: Option<String>,
-    /// Filter rebuild to a specific session UUID
-    #[arg(long)]
-    pub session: Option<String>,
-    /// Force rebuild even if render shadow state already matches
-    #[arg(long, default_value_t = false)]
-    pub force: bool,
     /// Optional maximum number of passes
     #[arg(long)]
     pub limit: Option<usize>,
@@ -2271,9 +2264,6 @@ async fn cmd_db_host_rebuild(args: DbHostRebuildArgs) -> Result<()> {
         "passes": passes,
         "sessions_processed": sessions_processed,
         "backed_off": backoff.len(),
-        "machine_filter": args.machine,
-        "session_filter": args.session,
-        "force": args.force,
     });
 
     tenant.shutdown();
