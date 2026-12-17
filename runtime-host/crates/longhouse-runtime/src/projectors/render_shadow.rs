@@ -26,6 +26,10 @@ const RENDER_SHADOW_REBUILD_PAGE_ROWS: i64 = 1_000;
 const RENDER_SHADOW_WRITER_HEADROOM_MAX_PRIMARY: i64 = 8;
 const RENDER_SHADOW_MAX_BACKOFF_ENTRIES: usize = 1_024;
 const RENDER_SHADOW_BACKOFF_SECS: u64 = 30 * 60;
+/// The candidate list rescans every raw object at boot and hourly: about 5 s
+/// on a 14 GB catalog, the default catalog deadline, so the scan was aborted
+/// and retried a minute later until the page cache warmed. Nobody waits on it.
+const RENDER_SHADOW_CANDIDATES_TIMEOUT: Duration = Duration::from_secs(60);
 const RENDER_SHADOW_SPOOL_DIR: &str = "normalizer-spool";
 const CAPTURE_WITNESS_KIND: &str = "capture.witness";
 
@@ -104,12 +108,13 @@ pub async fn step_render_shadow_once(
     let query_limit = (RENDER_SHADOW_SWEEP_BATCH + backoff.len()).min(100) as i64;
     let Some(cand_res) = race_cancel(
         cancel,
-        state.catalog.call(
+        state.catalog.call_with_timeout(
             "render.shadow.candidates.v2",
             json!({
                 "limit": query_limit,
                 "revision": revision,
             }),
+            Some(RENDER_SHADOW_CANDIDATES_TIMEOUT),
         ),
     )
     .await
