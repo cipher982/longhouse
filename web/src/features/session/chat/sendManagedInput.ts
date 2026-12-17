@@ -429,10 +429,6 @@ export async function sendManagedLocalInput(
           },
           { signal },
         );
-    queryClient.setQueryData<QueuedInputSummary[]>(
-      ["session-inputs", sessionId],
-      result.queued ?? [],
-    );
     if (result.command) {
       rememberSendCommandReply(clientRequestId, result.command);
       setPendingManagedLocalInputs((current) =>
@@ -446,6 +442,10 @@ export async function sendManagedLocalInput(
     const receipt = (result.queued ?? []).find(
       (row) => row.client_request_id === clientRequestId,
     );
+    // The send's own receipt until the projection carries its input row.
+    if (receipt) {
+      queryClient.setQueryData(["session-input", sessionId, clientRequestId], receipt);
+    }
     if (result.client_request_id && result.client_request_id !== clientRequestId) {
       setPendingManagedLocalInputs((current) =>
         current.map((pending) =>

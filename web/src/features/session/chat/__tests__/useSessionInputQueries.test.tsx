@@ -2,26 +2,56 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { QueuedInputSummary } from "@/shared/api/sessionChat";
+import type { InputRow } from "../inputRows";
+import type { PendingManagedLocalInput } from "../inputOutboxStorage";
 
-const fetchSessionInputs = vi.fn();
+const fetchSessionInput = vi.fn();
 
 vi.mock("@/shared/api/index", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api/index")>()),
-  fetchSessionInputs: (...args: unknown[]) => fetchSessionInputs(...args),
-  fetchSessionInput: vi.fn(async () => []),
+  fetchSessionInput: (...args: unknown[]) => fetchSessionInput(...args),
   fetchSessionLockStatus: vi.fn(async () => null),
 }));
 
 import { useSessionInputQueries } from "../useSessionInputQueries";
 
-function options(isSessionExecuting: boolean) {
+function receipt(clientRequestId: string, overrides: Partial<QueuedInputSummary> = {}): QueuedInputSummary {
+  return {
+    client_request_id: clientRequestId,
+    text: `text ${clientRequestId}`,
+    intent: "follow_up",
+    status: "queued",
+    created_at: "2026-12-16T10:00:00Z",
+    ...overrides,
+  };
+}
+
+function tailRow(input: QueuedInputSummary): InputRow {
+  return { input, placement: "tail", after: 3 };
+}
+
+function pending(clientRequestId: string): PendingManagedLocalInput {
+  return {
+    text: "check the logs",
+    clientRequestId,
+    sentAt: "2026-12-16T10:00:00Z",
+    serverInputId: null,
+    intent: "auto",
+    attachments: [],
+    phase: "unknown",
+  };
+}
+
+function options(inputRows: InputRow[], pendingManagedLocalInputs: PendingManagedLocalInput[] = []) {
   return {
     sessionId: "session-1",
     ownsManagedInputs: true,
-    isSessionExecuting,
+    isSessionExecuting: false,
     windowActivity: "focused" as const,
     timelineItems: [],
-    pendingManagedLocalInputs: [],
+    inputRows,
+    pendingManagedLocalInputs,
     setPendingManagedLocalInputs: vi.fn(),
     postsInFlightRef: { current: new Set<string>() },
     autoRetryTimersRef: { current: new Map() },
@@ -30,40 +60,55 @@ function options(isSessionExecuting: boolean) {
   };
 }
 
+function wrapperFor(client: QueryClient) {
+  return ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+}
+
 describe("useSessionInputQueries", () => {
   afterEach(() => {
-    fetchSessionInputs.mockReset();
+    fetchSessionInput.mockReset();
   });
 
-  // The real-reply proof of 2026-12-09: the page was open on an idle OMP
-  // Console session when another client started a turn. Its receipt list was
-  // read empty before that and never read again, and OMP writes a new
-  // session's first turn only when it ends, so the prompt showed nowhere while
-  // the reply streamed.
-  it("reads the receipts again when another client's turn starts the session running", async () => {
-    const running = {
-      client_request_id: "phone-send",
-      intent: "auto",
-      status: "delivered",
-      text: "PROOFSTART please answer at length",
-      created_at: "2026-12-09T23:25:46Z",
-      turn: { state: "active", is_fresh: true },
-    };
-    fetchSessionInputs.mockResolvedValueOnce([]).mockResolvedValue([running]);
+  it("reads a pending send's receipt by request id only until the projection carries its row", async () => {
+    const own = receipt("web-own", { status: "delivering", intent: "auto" });
+    fetchSessionInput.mockResolvedValue(own);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    );
-    const { rerender } = renderHook(({ executing }) => useSessionInputQueries(options(executing)), {
-      wrapper,
-      initialProps: { executing: false },
+    const { result, rerender } = renderHook(({ rows }) => useSessionInputQueries(options(rows, [pending("web-own")])), {
+      wrapper: wrapperFor(client),
+      initialProps: { rows: [] as InputRow[] },
     });
-    await waitFor(() => expect(fetchSessionInputs).toHaveBeenCalledTimes(1));
-    expect(client.getQueryData(["session-inputs", "session-1"])).toEqual([]);
+    await waitFor(() => expect(result.current.exactReceipts.get("web-own")).toEqual(own));
+    expect(fetchSessionInput).toHaveBeenCalledWith("session-1", "web-own");
 
-    rerender({ executing: true });
+    // The projection's row is the record from here: the page's own copy steps aside.
+    rerender({ rows: [tailRow(own)] });
+    expect(result.current.exactReceipts.has("web-own")).toBe(false);
+    client.clear();
+  });
 
-    await waitFor(() => expect(client.getQueryData(["session-inputs", "session-1"])).toEqual([running]));
+  it("never reads a send the projection already carries", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const own = receipt("web-own", { status: "delivering", intent: "auto" });
+    renderHook(() => useSessionInputQueries(options([tailRow(own)], [pending("web-own")])), {
+      wrapper: wrapperFor(client),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fetchSessionInput).not.toHaveBeenCalled();
+    client.clear();
+  });
+
+  it("counts waiting follow-ups from the projection's input rows, never wakes", () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const four = ["a", "b", "c", "d"].map((id) => tailRow(receipt(id)));
+    const { result, rerender } = renderHook(({ rows }) => useSessionInputQueries(options(rows)), {
+      wrapper: wrapperFor(client),
+      initialProps: { rows: [...four, tailRow(receipt("wake-1", { origin: "wake" }))] },
+    });
+    expect(result.current.followUpsFull).toBe(false);
+    rerender({ rows: [...four, tailRow(receipt("e"))] });
+    expect(result.current.followUpsFull).toBe(true);
     client.clear();
   });
 });

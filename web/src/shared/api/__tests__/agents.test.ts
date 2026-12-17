@@ -64,7 +64,7 @@ describe("live session fetches", () => {
     });
 
     expect(baseMocks.request).toHaveBeenCalledWith(
-      "/timeline/sessions/session-1/workspace?detail=lite&limit=200&branch_mode=head",
+      "/timeline/sessions/session-1/workspace?detail=lite&inputs=rows&limit=200&branch_mode=head",
       { method: "GET", cache: "no-store", signal: expect.any(AbortSignal) },
     );
   });
@@ -77,7 +77,7 @@ describe("live session fetches", () => {
     });
 
     expect(baseMocks.request).toHaveBeenCalledWith(
-      "/timeline/sessions/session-1/projection?detail=lite&limit=200&offset=20&branch_mode=head",
+      "/timeline/sessions/session-1/projection?detail=lite&inputs=rows&limit=200&offset=20&branch_mode=head",
       { method: "GET", cache: "no-store", signal: expect.any(AbortSignal) },
     );
   });

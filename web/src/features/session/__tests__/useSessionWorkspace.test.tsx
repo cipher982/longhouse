@@ -8,6 +8,7 @@ const agentSessionMocks = vi.hoisted(() => ({
   useAgentSessionProjectionInfinite: vi.fn(),
   refreshAgentSessionProjectionTail: vi.fn(() => Promise.resolve(true)),
   applyPushedProjectionDelta: vi.fn(() => true),
+  applyPushedInputRows: vi.fn(() => true),
   applyWakeRows: vi.fn(
     (): { applied: true; fullReadDue: boolean } | { applied: false; reason: string } => ({ applied: true, fullReadDue: false }),
   ),
@@ -15,6 +16,7 @@ const agentSessionMocks = vi.hoisted(() => ({
   // The revision of the held transcript tail; tests move it as reads land.
   heldTranscriptRevision: vi.fn((): number | null => 10),
   heldTailHasRunningTool: vi.fn(() => false),
+  heldTailHasChangingInput: vi.fn(() => false),
 }));
 const visibilityMocks = vi.hoisted(() => ({
   useDocumentVisible: vi.fn(),
@@ -974,6 +976,48 @@ describe("useSessionWorkspace", () => {
       act(() => handlers()?.onProjectionDelta?.(delta(11)));
       await flush();
       expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+    });
+
+    it("takes a push at the held revision as input-row changes, reading the tail only when it cannot apply", async () => {
+      // A receipt or turn change (a console_turn wake) moves an input row
+      // without moving the transcript revision.
+      const handlers = capture();
+      agentSessionMocks.applyPushedProjectionDelta.mockClear();
+      agentSessionMocks.applyPushedInputRows.mockClear();
+      act(() => handlers()?.onProjectionDelta?.(delta(10)));
+      await flush();
+      expect(agentSessionMocks.applyPushedInputRows).toHaveBeenCalledWith(expect.anything(), baseSession.id, delta(10).delta);
+      expect(agentSessionMocks.applyPushedProjectionDelta).not.toHaveBeenCalled();
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).not.toHaveBeenCalled();
+
+      agentSessionMocks.applyPushedInputRows.mockReturnValueOnce(false);
+      act(() => handlers()?.onProjectionDelta?.(delta(10)));
+      await flush();
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+    });
+
+    it("reads the tail when an input-moving wake at the held revision brings no pushed rows", async () => {
+      // The server pushes the tail for a receipt, turn or runtime change; it
+      // declines when an input that can still change sits above those rows.
+      const handlers = capture();
+      const wake = (change_kind: string, extra: Record<string, unknown> = {}) => ({
+        ...ingest(10),
+        change_kind,
+        ...extra,
+      });
+      act(() => handlers()?.onWorkspaceChanged?.(wake("console_turn", { projection_delta: "follows" })));
+      act(() => handlers()?.onWorkspaceChanged?.(wake("runtime")));
+      await flush();
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).not.toHaveBeenCalled();
+
+      act(() => handlers()?.onWorkspaceChanged?.(wake("console_turn")));
+      await flush();
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+
+      agentSessionMocks.heldTailHasChangingInput.mockReturnValueOnce(true);
+      act(() => handlers()?.onWorkspaceChanged?.(wake("runtime")));
+      await flush();
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
     });
 
     it("reads over HTTP when the pushed rows never come", async () => {

@@ -23,6 +23,7 @@ import { hostLinkStore } from "@/shared/hostLink/store";
 import type { TimelineItem } from "@/shared/session/model";
 import type { OutboxEntry } from "../OutboxRow";
 import { buildOutboxEntries, type OutboxActionHandlers } from "./buildOutboxEntries";
+import type { InputRow } from "./inputRows";
 import {
   clearInputOutbox,
   dismissInputReceipt,
@@ -48,6 +49,8 @@ interface UseManagedLocalOutboxOptions {
   isSessionExecuting: boolean;
   windowActivity: "focused" | "ambient" | "hidden";
   timelineItems: TimelineItem[] | undefined;
+  /** The server's input rows from the loaded projection, in its order. */
+  inputRows: readonly InputRow[];
   streamConnected: boolean;
   selectedModel: string;
   selectedModelExplicit?: boolean;
@@ -72,6 +75,7 @@ export function useManagedLocalOutbox({
   isSessionExecuting,
   windowActivity,
   timelineItems,
+  inputRows,
   streamConnected,
   selectedModel,
   selectedModelExplicit = false,
@@ -130,18 +134,13 @@ export function useManagedLocalOutbox({
   // so its receipt is not polled meanwhile.
   const postsInFlightRef = useRef(new Set<string>());
 
-  const {
-    loaded,
-    isSendLocked,
-    followUpsFull,
-    receiptRows,
-    refetchQueuedInputs,
-  } = useSessionInputQueries({
+  const { echoed, isSendLocked, followUpsFull, exactReceipts } = useSessionInputQueries({
     sessionId: session.id,
     ownsManagedInputs,
     isSessionExecuting,
     windowActivity,
     timelineItems,
+    inputRows,
     pendingManagedLocalInputs,
     setPendingManagedLocalInputs,
     postsInFlightRef,
@@ -153,7 +152,6 @@ export function useManagedLocalOutbox({
   const refreshCurrentSessionWorkspace = useCallback(async () => {
     await Promise.all([
       refreshAgentSessionProjectionTail(queryClient, session.id),
-      queryClient.invalidateQueries({ queryKey: ["session-inputs", session.id] }),
       queryClient.invalidateQueries({ queryKey: ["session-input", session.id] }),
       queryClient.invalidateQueries({ queryKey: ["agent-sessions"] }),
     ]);
@@ -337,14 +335,16 @@ export function useManagedLocalOutbox({
             queryKey: ["session-input", session.id, clientRequestId],
           });
         }
-        void refetchQueuedInputs();
+        // The server wakes the stream with the row's new state; this read
+        // covers a page whose stream is down.
+        refreshAfterSend();
       } catch (e) {
         setError(
           e instanceof Error ? e.message : "Could not cancel queued input",
         );
       }
     },
-    [queryClient, refetchQueuedInputs, session.id, setError],
+    [queryClient, refreshAfterSend, session.id, setError],
   );
 
   const handleInterrupt = useCallback(async () => {
@@ -600,10 +600,10 @@ export function useManagedLocalOutbox({
         ownsManagedInputs,
         isManagedLocal,
         isComposerDisabled,
-        isSessionExecuting,
         isSubmitting,
-        loaded,
-        receiptRows,
+        echoed,
+        inputRows,
+        exactReceipts,
         pendingManagedLocalInputs,
         turnEndedDraft,
         outboxActionsRef,
@@ -612,14 +612,14 @@ export function useManagedLocalOutbox({
       }),
     [
       dismissTurnEndedDraft,
+      echoed,
+      exactReceipts,
+      inputRows,
       isComposerDisabled,
       isManagedLocal,
-      isSessionExecuting,
       isSubmitting,
-      loaded,
       ownsManagedInputs,
       pendingManagedLocalInputs,
-      receiptRows,
       machineName,
       session.id,
       turnEndedDraft,

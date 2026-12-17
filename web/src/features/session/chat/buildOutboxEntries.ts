@@ -2,7 +2,6 @@ import type { RefObject } from "react";
 import type { QueuedInputSummary, SessionInputIntent } from "@/shared/api/index";
 import { HOST_LINK_COPY } from "@/shared/hostLink/copy";
 import { copyToClipboard } from "@/shared/lib/clipboard";
-import { parseUTC } from "@/shared/lib/dateUtils";
 import {
   isFollowUpIntent,
   receiptOutboxState,
@@ -11,14 +10,8 @@ import {
 } from "../OutboxRow";
 import { localSendCommandReply } from "./sendCommandReplies";
 import { sendPreviewUrls } from "./sendPreviews";
-import {
-  failedBeforeRecorded,
-  isSettledDelivery,
-  sentBeforeNewestRow,
-  steerAwaitingRow,
-  transcriptShowsSend,
-  type LoadedTranscript,
-} from "./unrecordedInputs";
+import type { InputRow } from "./inputRows";
+import { failedBeforeRecorded, isSettledDelivery } from "./unrecordedInputs";
 import {
   ACCEPTED_INPUT_PHASES,
   gaveUpWithoutAnswer,
@@ -59,45 +52,19 @@ interface BuildOutboxEntriesOptions {
   ownsManagedInputs: boolean;
   isManagedLocal: boolean;
   isComposerDisabled: boolean;
-  isSessionExecuting: boolean;
   isSubmitting: boolean;
-  loaded: LoadedTranscript;
-  receiptRows: QueuedInputSummary[];
+  /** Request ids the loaded transcript rows carry: those sends show as their rows. */
+  echoed: ReadonlySet<string>;
+  /** The server's input rows, in its order (`inputs=rows`). */
+  inputRows: readonly InputRow[];
+  /** This page's own sends' receipts, read by request id while the rows lack them. */
+  exactReceipts?: ReadonlyMap<string, QueuedInputSummary>;
   pendingManagedLocalInputs: PendingManagedLocalInput[];
   turnEndedDraft: TurnEndedDraft | null;
   outboxActionsRef: RefObject<OutboxActionHandlers>;
   onDismissTurnEndedDraft: () => void;
   /** The machine this session runs on, for "Waiting for cinder". */
   machineName?: string | null;
-}
-
-/**
- * When a send belongs among the transcript rows: its send time, or when a
- * queued Console turn actually began if that is later. A Console input queued
- * behind an earlier turn was handed to the provider at its turn's start, not
- * when the user typed it, so its row belongs after the earlier turn's output.
- * The turn's start on the executing machine's clock is authoritative when
- * present: transcript rows use that clock, and comparing them with the
- * server's receipt clock puts a send under its own reply on clock skew.
- */
-type Placement = { at: string; transcriptAnchor: boolean };
-
-function placementTime(
-  createdAt: string | null | undefined,
-  turnStartedAt: string | null | undefined,
-  transcriptStartedAt: string | null | undefined,
-): Placement | null {
-  if (transcriptStartedAt) return { at: transcriptStartedAt, transcriptAnchor: true };
-  if (!createdAt) return turnStartedAt ? { at: turnStartedAt, transcriptAnchor: false } : null;
-  if (!turnStartedAt) return { at: createdAt, transcriptAnchor: false };
-  const createdMs = parseUTC(createdAt).getTime();
-  const turnMs = parseUTC(turnStartedAt).getTime();
-  if (!Number.isFinite(createdMs)) return { at: turnStartedAt, transcriptAnchor: false };
-  if (!Number.isFinite(turnMs)) return { at: createdAt, transcriptAnchor: false };
-  return {
-    at: turnMs > createdMs ? turnStartedAt : createdAt,
-    transcriptAnchor: false,
-  };
 }
 
 // A saved send whose machine is not connected: it waits for that machine and
@@ -126,10 +93,10 @@ export function buildOutboxEntries({
   ownsManagedInputs,
   isManagedLocal,
   isComposerDisabled,
-  isSessionExecuting,
   isSubmitting,
-  loaded,
-  receiptRows,
+  echoed,
+  inputRows,
+  exactReceipts,
   pendingManagedLocalInputs,
   turnEndedDraft,
   outboxActionsRef,
@@ -137,14 +104,20 @@ export function buildOutboxEntries({
   machineName = null,
 }: BuildOutboxEntriesOptions): OutboxEntry[] {
   if (!ownsManagedInputs) return [];
-  const rows = receiptRows;
   const canEditInComposer = isManagedLocal && !isComposerDisabled;
   const copyAction = (text: string) => ({
     label: "Copy",
     onClick: () => void copyToClipboard(text),
   });
+  const rowFor = (clientRequestId: string) =>
+    inputRows.find((row) => row.input.client_request_id === clientRequestId);
+  // The exact read is this page's own copy, kept only while the server's
+  // rows lack the send; the row wins once it is here.
   const receiptFor = (clientRequestId: string) =>
-    rows.find((row) => row.client_request_id === clientRequestId);
+    rowFor(clientRequestId)?.input ?? exactReceipts?.get(clientRequestId);
+  // Where the server put it. A send the server has no row for waits at the tail.
+  const placedAs = (row: InputRow | undefined): Pick<OutboxEntry, "placement" | "after"> =>
+    row ? { placement: row.placement, after: row.after } : {};
   const pendingIds = new Set(
     pendingManagedLocalInputs.map((pending) => pending.clientRequestId),
   );
@@ -181,21 +154,30 @@ export function buildOutboxEntries({
   const inFlight: OutboxEntry[] = [];
   const queued: OutboxEntry[] = [];
   const placed: OutboxEntry[] = [];
+  // Anchored entries stand among the rows where the server put them; the
+  // rest wait at the tail in the order failed, in flight, queued.
+  const push = (entry: OutboxEntry, tailList: OutboxEntry[]) => {
+    if (entry.placement === "anchored") placed.push(entry);
+    else tailList.push(entry);
+  };
 
   const dismissedReceipts = readDismissedInputIds(sessionId);
-  for (const row of rows) {
+  for (const inputRow of inputRows) {
+    const row = inputRow.input;
     const clientRequestId = row.client_request_id;
-    // The loaded rows show it: its own row would be a second copy. A linked
-    // send whose event this page has not read yet keeps its row until the
-    // read brings the event in, so the user's message never blanks.
+    // The server leaves out an input its transcript row shows; a row this
+    // page loaded since carries its request id. This page's own sends draw
+    // from their pending entry, and a hidden one stays hidden.
     if (
-      transcriptShowsSend(row, loaded) ||
+      (clientRequestId && echoed.has(clientRequestId)) ||
+      inTranscript(row) ||
       isEndedTurnSteer(row) ||
       (clientRequestId &&
         (pendingIds.has(clientRequestId) || dismissedReceipts.has(clientRequestId)))
     ) {
       continue;
     }
+    const where = placedAs(inputRow);
     const key = `receipt:${clientRequestId ?? row.live_input_id ?? row.id ?? "unknown"}`;
     const turnState = row.turn?.state;
     const previews = sendPreviewUrls(clientRequestId, (row.attachments ?? []).map((attachment) => attachment.url));
@@ -207,48 +189,27 @@ export function buildOutboxEntries({
     }));
     const origin = row.origin === "wake" || row.origin === "longhouse" ? row.origin : "user";
     if (origin !== "user") {
-      // A wake is what started its turn, so it stands where that turn began.
-      // A scheduled wake-up has no transcript row to hand off to; left at the
-      // tail it sat under the turn's own reply after the turn ended.
-      const entry: OutboxEntry = {
-        key,
-        clientRequestId,
-        sentAt: row.created_at ?? null,
-        text: row.text,
-        attachments,
-        state: "delivered",
-        origin,
-      };
-      const placement = placementTime(
-        row.created_at,
-        row.turn?.started_at,
-        row.turn?.transcript_started_at,
+      // A wake or a Longhouse notice started its turn; the server stands it
+      // where that turn began.
+      push(
+        {
+          key,
+          clientRequestId,
+          sentAt: row.created_at ?? null,
+          text: row.text,
+          attachments,
+          state: "delivered",
+          origin,
+          ...where,
+        },
+        inFlight,
       );
-      if (placement) placed.push({ ...entry, at: placement.at, transcriptAnchor: placement.transcriptAnchor });
-      else inFlight.push(entry);
-      continue;
-    }
-    if (inTranscript(row)) {
-      // Linked to an event this page has not read yet. The event is newer
-      // than every loaded row (or the page would show it), so the send
-      // waits where that event will land; its event time keeps it above any
-      // later row this page already has.
-      const at = row.event_at ?? null;
-      const entry: OutboxEntry = {
-        key,
-        clientRequestId,
-        sentAt: row.created_at ?? null,
-        text: row.text,
-        attachments,
-        state: "delivered",
-      };
-      if (at) placed.push({ ...entry, at, transcriptAnchor: true });
-      else inFlight.push(entry);
       continue;
     }
     if (gaveUpWithoutAnswer(row)) {
       // Another client's send (this browser's own are pending rows).
-      inFlight.push({
+      push({
+        ...where,
         key,
         clientRequestId,
         sentAt: row.created_at ?? null,
@@ -260,7 +221,7 @@ export function buildOutboxEntries({
           ...(row.text.trim().length > 0 ? [copyAction(row.text)] : []),
           ...(clientRequestId ? [hideAction(clientRequestId)] : []),
         ],
-      });
+      }, inFlight);
     } else if (
       hasUnknownDeliveryError(row.last_error) ||
       (turnState &&
@@ -275,17 +236,8 @@ export function buildOutboxEntries({
         : row.status === "delivered"
           ? "delivered"
           : "saved";
-      // A lapsed heartbeat does not move a message the provider took back
-      // under the replies of its own turn.
-      const at =
-        stale && state === "delivered" && row.intent !== "steer"
-          ? placementTime(
-              row.created_at,
-              row.turn?.started_at,
-              row.turn?.transcript_started_at,
-            )
-          : null;
-      const entry: OutboxEntry = {
+      push({
+        ...where,
         key,
         clientRequestId,
         sentAt: row.created_at ?? null,
@@ -294,11 +246,10 @@ export function buildOutboxEntries({
         state,
         label: labelFor(state),
         detail: stale ? STALE_CONSOLE_TURN_DETAIL : null,
-      };
-      if (at) placed.push({ ...entry, at: at.at, transcriptAnchor: at.transcriptAnchor });
-      else inFlight.push(entry);
+      }, inFlight);
     } else if (turnState === "queued") {
-      queued.push({
+      push({
+        ...where,
         key,
         clientRequestId,
         sentAt: row.created_at ?? null,
@@ -306,28 +257,14 @@ export function buildOutboxEntries({
         attachments,
         state: waitingState(row.intent),
         actions: [cancelAction(row)],
-      });
+      }, queued);
     } else if (
       turnState &&
       NONTERMINAL_CONSOLE_TURN_STATES.has(turnState)
     ) {
       const state = consoleTurnState(row.intent, row);
-      // The provider has this send in a running turn. Its reply rows may be
-      // saved before its own row exists (a Codex `/goal` has no user row), so
-      // place it by when the turn began instead of pinning it under the reply.
-      const at =
-        row.intent !== "steer" &&
-        state !== "offline" &&
-        state !== "failed" &&
-        state !== "waiting" &&
-        state !== "follow-up"
-          ? placementTime(
-              row.created_at,
-              row.turn?.started_at,
-              row.turn?.transcript_started_at,
-            )
-          : null;
-      const entry: OutboxEntry = {
+      push({
+        ...where,
         key,
         clientRequestId,
         sentAt: row.created_at ?? null,
@@ -336,14 +273,13 @@ export function buildOutboxEntries({
         state,
         label: labelFor(state),
         starting: startingProvider(row.intent, turnState, row),
-      };
-      if (at) placed.push({ ...entry, at: at.at, transcriptAnchor: at.transcriptAnchor });
-      else inFlight.push(entry);
+      }, inFlight);
     } else if (row.status === "delivering") {
       const state: OutboxEntryState = waitingForMachine(row)
         ? "offline"
         : receiptOutboxState(row.intent, row.status, false) ?? "saved";
-      inFlight.push({
+      push({
+        ...where,
         key,
         clientRequestId,
         sentAt: row.created_at ?? null,
@@ -351,9 +287,10 @@ export function buildOutboxEntries({
         attachments,
         state,
         label: labelFor(state),
-      });
+      }, inFlight);
     } else if (row.status === "queued") {
-      queued.push({
+      push({
+        ...where,
         key,
         clientRequestId,
         sentAt: row.created_at ?? null,
@@ -361,52 +298,24 @@ export function buildOutboxEntries({
         attachments,
         state: waitingState(row.intent),
         actions: [cancelAction(row)],
-      });
-    } else if (
-      isSettledDelivery(row) &&
-      row.created_at &&
-      !failedBeforeRecorded(row) &&
-      (!sentBeforeNewestRow(row, loaded) || steerAwaitingRow(row, loaded, isSessionExecuting))
-    ) {
-      // Delivered after every row this page has read, or a steer its running
-      // turn has not written down yet: its event may be on the way, so it
-      // waits at the bottom, below anything it came after.
-      inFlight.push({
-        key,
-        clientRequestId,
-        sentAt: row.created_at,
-        text: row.text,
-        attachments,
-        state: "delivered",
-      });
-    } else if (isSettledDelivery(row) && row.created_at) {
-      // Delivered, the transcript has moved past it and does not show it:
-      // a steer the provider never wrote down, a send from another client,
-      // or one its run lost. The receipt is the only record, so it stands
-      // at the time it was sent, among the transcript rows, for every client.
+      }, queued);
+    } else if (isSettledDelivery(row)) {
+      // Delivered, and the transcript does not show it (yet): a steer the
+      // provider has not written down, a send from another client, or one
+      // its run lost. The receipt is its only record, so it stands where the
+      // server put it, for every client.
       const lost = failedBeforeRecorded(row);
-      const placement = placementTime(
-        row.created_at,
-        row.turn?.started_at,
-        row.turn?.transcript_started_at,
-      );
-      placed.push({
+      push({
+        ...where,
         key,
         clientRequestId,
         sentAt: row.created_at ?? null,
         text: row.text,
         attachments,
-        at: placement?.at ?? row.created_at,
-        transcriptAnchor: placement?.transcriptAnchor ?? false,
-        state: lost
-          ? "failed"
-          : "delivered",
+        state: lost ? "failed" : "delivered",
         detail: lost ? "the run ended before the agent read it" : null,
-        actions:
-          lost && clientRequestId
-            ? [discardAction(clientRequestId)]
-            : undefined,
-      });
+        actions: lost && clientRequestId ? [discardAction(clientRequestId)] : undefined,
+      }, inFlight);
     } else if (
       row.status === "failed" ||
       (row.status === "cancelled" && row.last_error)
@@ -435,7 +344,8 @@ export function buildOutboxEntries({
           : []),
         ...(clientRequestId ? [discardAction(clientRequestId)] : []),
       ];
-      failed.push({
+      push({
+        ...where,
         key,
         clientRequestId,
         sentAt: row.created_at ?? null,
@@ -445,7 +355,7 @@ export function buildOutboxEntries({
         detail: receiptFailureText(row) || "Input was cancelled before completion.",
         actions:
           failedReceiptActions.length > 0 ? failedReceiptActions : undefined,
-      });
+      }, failed);
     }
   }
 
@@ -460,7 +370,7 @@ export function buildOutboxEntries({
       pending.clientRequestId,
       summaries.map((_, index) => receiptUrls[index]),
     );
-    const base = {
+    const sendBase = {
       key,
       clientRequestId: pending.clientRequestId,
       sentAt: pending.sentAt,
@@ -475,46 +385,27 @@ export function buildOutboxEntries({
     // The intent the server applied (`steer` when an `auto` entered a
     // running turn) once its receipt is here, else the one this page sent.
     const appliedIntent = receipt?.intent ?? pending.intent;
-    const placementAt =
-      appliedIntent !== "steer" && receipt?.created_at
-        ? placementTime(
-            receipt.created_at,
-            receipt.turn?.started_at,
-            receipt.turn?.transcript_started_at,
-          )
-        : null;
+    // This page's own send, drawn from its pending entry, stands where the
+    // server put its row; until the server has one it waits at the tail.
+    const base = { ...placedAs(rowFor(pending.clientRequestId)), ...sendBase };
     if (pending.phase === "delivered") {
       const state =
         receiptOutboxState(appliedIntent, "delivered", !inTranscript(receipt)) ??
         "delivered";
-      const entry: OutboxEntry = { ...base, state };
-      if (placementAt && state !== "steering") {
-        placed.push({
-          ...entry,
-          at: placementAt.at,
-          transcriptAnchor: placementAt.transcriptAnchor,
-        });
-      } else inFlight.push(entry);
+      push({ ...base, state }, inFlight);
     } else if (
       pending.phase === "unknown" &&
       pending.deliveryStatus === "delivered" &&
       pending.detail === STALE_CONSOLE_TURN_DETAIL
     ) {
-      const entry: OutboxEntry = { ...base, state: "delivered", detail: pending.detail };
-      if (placementAt) {
-        placed.push({
-          ...entry,
-          at: placementAt.at,
-          transcriptAnchor: placementAt.transcriptAnchor,
-        });
-      } else inFlight.push(entry);
+      push({ ...base, state: "delivered", detail: pending.detail }, inFlight);
     } else if (pending.phase === "unknown" && gaveUpWithoutAnswer(receipt)) {
       // The server waited for the machine past every budget and the
       // transcript never showed the message. It may still arrive (a late
       // echo settles it as delivered), so nothing here claims it failed,
       // and Retry is absent: the server will not re-send an input whose
       // first delivery may have happened.
-      inFlight.push({
+      push({
         ...base,
         state: "unconfirmed",
         detail: NO_ANSWER_DETAIL,
@@ -526,7 +417,7 @@ export function buildOutboxEntries({
               : []),
           hideAction(pending.clientRequestId),
         ],
-      });
+      }, inFlight);
     } else if (pending.phase === "unknown") {
       // The row waits, with nothing to press, until the receipt says
       // delivered or failed. Its tick needs Longhouse's own receipt: a send
@@ -536,7 +427,7 @@ export function buildOutboxEntries({
         : waitingForMachine(receipt)
           ? "offline"
           : "saved";
-      inFlight.push({
+      push({
         ...base,
         state,
         label: labelFor(state),
@@ -544,12 +435,12 @@ export function buildOutboxEntries({
           state === "saved" && pending.detail === STALE_CONSOLE_TURN_DETAIL
             ? STALE_CONSOLE_TURN_DETAIL
             : null,
-      });
+      }, inFlight);
     } else if (pending.phase === "failed") {
       if (turnEndedDraft?.clientRequestId === pending.clientRequestId) {
         continue;
       }
-      failed.push({
+      push({
         ...base,
         state: "failed",
         detail: pending.detail || "Input delivery failed.",
@@ -600,46 +491,30 @@ export function buildOutboxEntries({
               : []),
           discardAction(pending.clientRequestId),
         ],
-      });
+      }, failed);
     } else if (pending.phase === "queued") {
-      queued.push({
+      push({
         ...base,
         state: waitingState(appliedIntent),
         actions: receipt ? [cancelAction(receipt)] : undefined,
-      });
+      }, queued);
     } else if (ACCEPTED_INPUT_PHASES.has(pending.phase)) {
       const state = consoleTurnState(appliedIntent, receipt);
-      const entry: OutboxEntry = {
+      push({
         ...base,
         state,
         label: labelFor(state),
         starting: startingProvider(appliedIntent, receipt?.turn?.state ?? pending.phase, receipt),
-      };
-      if (
-        placementAt &&
-        state !== "offline" &&
-        state !== "steering" &&
-        state !== "failed" &&
-        state !== "waiting" &&
-        state !== "follow-up"
-      ) {
-        placed.push({
-          ...entry,
-          at: placementAt.at,
-          transcriptAnchor: placementAt.transcriptAnchor,
-        });
-      } else {
-        inFlight.push(entry);
-      }
+      }, inFlight);
     } else {
-      inFlight.push({
+      push({
         ...base,
         state: "sending",
         detail:
           pending.detail === HOST_LINK_COPY.sendQueued
             ? null
             : pending.detail ?? null,
-      });
+      }, inFlight);
     }
   }
 
@@ -658,5 +533,7 @@ export function buildOutboxEntries({
       ],
     });
   }
+  // Anchored entries keep the server's order; the timeline stands each one
+  // after the row it names.
   return [...placed, ...failed, ...inFlight, ...queued];
 }

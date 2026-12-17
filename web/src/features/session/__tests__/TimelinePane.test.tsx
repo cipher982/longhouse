@@ -1853,6 +1853,13 @@ describe("TimelinePane turn footers", () => {
   });
 });
 
+/** The server's order of saved rows, as the projection gives it. */
+function transcriptOrderOf(items: TimelineItem[]): Map<string, number> {
+  return new Map(
+    items.flatMap((item, index) => (item.kind === "message" ? [[String(item.event.id), index] as const] : [])),
+  );
+}
+
 describe("TimelinePane outbox", () => {
   it("renders unsent messages at the tail with their state and actions", () => {
     const onCancel = vi.fn();
@@ -2158,20 +2165,15 @@ describe("TimelinePane outbox", () => {
         },
       },
     ];
+    // The server put the send before the reply its turn saved: no clock decides it.
     const outbox = buildOutboxEntries({
       sessionId: "sess-goal",
       ownsManagedInputs: true,
       isManagedLocal: true,
       isComposerDisabled: false,
-      isSessionExecuting: true,
       isSubmitting: false,
-      loaded: {
-        eventIds: new Set(),
-        requestIds: new Set(),
-        newestMs: Date.parse("2026-12-16T04:36:00Z"),
-        newestUserMs: Number.NaN,
-      },
-      receiptRows: receipts,
+      echoed: new Set(),
+      inputRows: receipts.map((input) => ({ input, placement: "anchored" as const, after: -1 })),
       pendingManagedLocalInputs: [],
       turnEndedDraft: null,
       outboxActionsRef: { current: {} as OutboxActionHandlers },
@@ -2192,6 +2194,7 @@ describe("TimelinePane outbox", () => {
         selectedKey={null}
         onSelectKey={vi.fn()}
         outbox={outbox}
+        transcriptOrder={transcriptOrderOf([assistant])}
       />,
     );
     const order = [
@@ -2237,7 +2240,8 @@ describe("TimelinePane outbox", () => {
       key: "receipt:req-reload",
       clientRequestId: "req-reload",
       sentAt: "2026-11-28T22:32:24Z",
-      at: "2026-11-28T22:32:24Z",
+      placement: "anchored" as const,
+      after: 0,
       text: "/goal keep going",
       state: "delivered" as const,
     };
@@ -2246,125 +2250,23 @@ describe("TimelinePane outbox", () => {
         (node) => node.getAttribute("data-outbox-state") ?? node.id,
       );
     const { rerender } = render(<TimelinePane {...baseProps} items={[durable, live]} outbox={[]} />);
-    // On reload the live preview streams in before the historical receipt read.
-    rerender(<TimelinePane {...baseProps} items={[durable, live]} outbox={[send]} />);
+    // On reload the live preview streams in before the projection's input rows.
+    rerender(
+      <TimelinePane {...baseProps} items={[durable, live]} outbox={[send]} transcriptOrder={transcriptOrderOf([durable])} />,
+    );
     expect(order()).toEqual(["event-1", "delivered", "event--30"]);
-    rerender(<TimelinePane {...baseProps} items={[durable, saved]} outbox={[send]} />);
+    rerender(
+      <TimelinePane
+        {...baseProps}
+        items={[durable, saved]}
+        outbox={[send]}
+        transcriptOrder={transcriptOrderOf([durable, saved])}
+      />,
+    );
     expect(order()).toEqual(["event-1", "delivered", "event-31"]);
   });
 
-  it("keeps a server-clock receipt above a reply that starts 2s before it", () => {
-    const durable = makeMessageItem("earlier turn");
-    const reply: TimelineItem = {
-      kind: "message",
-      event: {
-        ...messageItem.event,
-        id: -3,
-        role: "assistant",
-        content_text: "Now the tests. Each fixture matches its repo.",
-        timestamp: "2026-11-28T22:32:22Z",
-      },
-    };
-    const baseProps = {
-      totalEntries: 1,
-      loadedEntries: 1,
-      abandonedEvents: 0,
-      showAbandonedBranches: false,
-      onShowAbandonedBranchesChange: vi.fn(),
-      hasPreviousPage: false,
-      isFetchingPreviousPage: false,
-      onFetchPreviousPage: vi.fn(),
-      selectedKey: null,
-      onSelectKey: vi.fn(),
-    };
-    const send = {
-      key: "receipt:req-band",
-      clientRequestId: "req-band",
-      sentAt: "2026-11-28T22:32:24Z",
-      at: "2026-11-28T22:32:24Z",
-      text: "/goal keep going",
-      state: "delivered" as const,
-    };
-    const order = () =>
-      [...document.querySelectorAll('[data-testid="session-outbox-row"], #event--3, #event-1')].map(
-        (node) => node.getAttribute("data-outbox-state") ?? node.id,
-      );
-    const { rerender } = render(<TimelinePane {...baseProps} items={[durable]} outbox={[send]} />);
-    rerender(<TimelinePane {...baseProps} items={[durable, reply]} outbox={[send]} />);
-    expect(order()).toEqual(["event-1", "delivered", "event--3"]);
-  });
-
-  it("keeps a skewed server-clock send behind its reply but a transcript-clock send above it", () => {
-    const durable = makeMessageItem("earlier turn");
-    const live: TimelineItem = {
-      kind: "message",
-      event: {
-        ...messageItem.event,
-        id: -3,
-        role: "assistant",
-        content_text: "Now the tests. Each fixture matches its repo.",
-        timestamp: "2026-11-28T22:32:22Z",
-      },
-    };
-    const baseProps = {
-      totalEntries: 1,
-      loadedEntries: 1,
-      abandonedEvents: 0,
-      showAbandonedBranches: false,
-      onShowAbandonedBranchesChange: vi.fn(),
-      hasPreviousPage: false,
-      isFetchingPreviousPage: false,
-      onFetchPreviousPage: vi.fn(),
-      selectedKey: null,
-      onSelectKey: vi.fn(),
-    };
-    const order = () =>
-      [...document.querySelectorAll('[data-testid="session-outbox-row"], #event--3, #event-1')].map(
-        (node) => node.getAttribute("data-outbox-state") ?? node.id,
-      );
-    const { rerender } = render(<TimelinePane {...baseProps} items={[durable]} outbox={[]} />);
-    // Server clock is 18s ahead; the server-anchored receipt keeps the skew
-    // allowance, so the preview from that clock stays above it.
-    rerender(
-      <TimelinePane
-        {...baseProps}
-        items={[durable, live]}
-        outbox={[
-          {
-            key: "receipt:req-skew",
-            clientRequestId: "req-skew",
-            sentAt: "2026-11-28T22:32:41Z",
-            at: "2026-11-28T22:32:40Z",
-            text: "/goal keep going",
-            state: "delivered" as const,
-          },
-        ]}
-      />,
-    );
-    expect(order()).toEqual(["event-1", "event--3", "delivered"]);
-    // A transcript-clock anchor shares the row's clock: its own reply comes after it.
-    rerender(
-      <TimelinePane
-        {...baseProps}
-        items={[durable, live]}
-        outbox={[
-          {
-            key: "receipt:req-skew",
-            clientRequestId: "req-skew",
-            sentAt: "2026-11-28T22:32:41Z",
-            at: "2026-11-28T22:32:20Z",
-            transcriptAnchor: true,
-            text: "/goal keep going",
-            state: "delivered" as const,
-          },
-        ]}
-      />,
-    );
-    expect(order()).toEqual(["event-1", "delivered", "event--3"]);
-  });
-
-  it("keeps a steer sent mid-reply below that reply when the reply is saved after the send", () => {
-    // The provider stamps the saved reply when it finished, after the send; the reader saw the reply first.
+  it("keeps a steer sent mid-reply below that reply: at the tail while its turn runs, then where the server anchors it", () => {
     const durable = makeMessageItem("earlier turn");
     const live: TimelineItem = {
       kind: "message",
@@ -2382,17 +2284,35 @@ describe("TimelinePane outbox", () => {
       selectedKey: null,
       onSelectKey: vi.fn(),
     };
-    const steer = { key: "pending:req-s", clientRequestId: "req-s", sentAt: "2026-11-28T22:32:24Z", text: "also check the fixtures", state: "delivered" as const };
+    const steer = {
+      key: "receipt:req-s",
+      clientRequestId: "req-s",
+      sentAt: "2026-11-28T22:32:24Z",
+      text: "also check the fixtures",
+      state: "steering" as const,
+      placement: "tail" as const,
+      after: 0,
+    };
     const order = () =>
       [...document.querySelectorAll('[data-testid="session-outbox-row"], #event--3, #event-1, #event-2')].map(
         (node) => node.getAttribute("data-outbox-state") ?? node.id,
       );
-    const { rerender } = render(<TimelinePane {...baseProps} items={[durable, live]} outbox={[]} />);
-    rerender(<TimelinePane {...baseProps} items={[durable, live]} outbox={[steer]} />);
-    expect(order()).toEqual(["event-1", "event--3", "delivered"]);
-    // The send settles and the reply is saved, stamped 22:32:30; the steer's own row has not landed.
+    // While its turn runs the server keeps the steer at the tail, below the live reply.
+    const { rerender } = render(
+      <TimelinePane {...baseProps} items={[durable, live]} outbox={[steer]} transcriptOrder={transcriptOrderOf([durable])} />,
+    );
+    expect(order()).toEqual(["event-1", "event--3", "steering"]);
+    // The reply is saved and the steer settles: the server anchors it after
+    // the step that was running when it arrived, the reply.
     const saved: TimelineItem = { kind: "message", event: { ...live.event, id: 2, content_text: "Now the tests.\nEach fixture matches its repo.", timestamp: "2026-11-28T22:32:30Z" } };
-    rerender(<TimelinePane {...baseProps} items={[durable, saved]} outbox={[{ ...steer, at: "2026-11-28T22:32:24Z" }]} />);
+    rerender(
+      <TimelinePane
+        {...baseProps}
+        items={[durable, saved]}
+        outbox={[{ ...steer, state: "delivered", placement: "anchored", after: 1 }]}
+        transcriptOrder={transcriptOrderOf([durable, saved])}
+      />,
+    );
     expect(order()).toEqual(["event-1", "event-2", "delivered"]);
   });
 
@@ -2504,6 +2424,47 @@ describe("TimelinePane outbox", () => {
       // The chat drops the send: still the same node.
       rerender(<TimelinePane {...paneProps} items={[earlier, echo(true)]} outbox={[]} />);
       expect(rowsWithText()).toEqual(before);
+    });
+
+    it("keeps one DOM node from this page's pending row to the server's input row to the echo", () => {
+      const later = makeTimelineMessage(8, "a reply that saved before the echo");
+      const order = transcriptOrderOf([earlier, later]);
+      // Pending: no server row yet, so it waits at the tail.
+      const { rerender } = render(
+        <TimelinePane {...paneProps} items={[earlier, later]} outbox={[{ ...send, state: "sending" as const }]} transcriptOrder={order} />,
+      );
+      const first = rowsWithText();
+      expect(first).toHaveLength(1);
+
+      // The projection's input row takes over: the server anchored it after `earlier`.
+      rerender(
+        <TimelinePane
+          {...paneProps}
+          items={[earlier, later]}
+          outbox={[{ ...send, key: "receipt:req-1", placement: "anchored" as const, after: 0 }]}
+          transcriptOrder={order}
+        />,
+      );
+      const anchoredRows = rowsWithText();
+      expect(anchoredRows).toEqual(first);
+      const sequence = [...document.querySelectorAll(".timeline-pane__rows .tl-msg__body")].map((node) =>
+        node.textContent?.replace(/\s+/g, " ").trim(),
+      );
+      expect(sequence.indexOf("keep it provider neutral")).toBeLessThan(
+        sequence.findIndex((text) => text?.includes("a reply that saved before the echo")),
+      );
+
+      // The echo lands and the input row is gone: still the same node.
+      const echoed = echo(true);
+      rerender(
+        <TimelinePane
+          {...paneProps}
+          items={[earlier, echoed, later]}
+          outbox={[]}
+          transcriptOrder={transcriptOrderOf([earlier, echoed, later])}
+        />,
+      );
+      expect(rowsWithText()).toEqual(first);
     });
 
     it("ties an echo to its send only by the request id the server stamps, never by its words", () => {
@@ -2642,7 +2603,7 @@ describe("TimelinePane outbox", () => {
         text: "Review and recap honestly",
         state: "delivered" as const,
       };
-      // Simulate reload: SSE live previews commit BEFORE GET /inputs resolves with the receipt.
+      // Simulate reload: SSE live previews commit before the projection brings the input row.
       const { rerender } = render(
         <TimelinePane {...paneProps} items={[earlier, olderReply, answerReply]} outbox={[]} />,
       );
@@ -2659,53 +2620,52 @@ describe("TimelinePane outbox", () => {
     });
   });
 
-  it("places a settled receipt the transcript lacks at the time it was sent", () => {
-    const at = (id: number, timestamp: string): TimelineItem => {
-      const item = makeTimelineMessage(id, `row ${id}`);
-      if (item.kind !== "message") throw new Error("fixture must be a message");
-      return { ...item, event: { ...item.event, timestamp } };
+  it("stands anchored inputs where the server put them, in its order, and tail inputs below every row", () => {
+    const row = (id: number, text: string): TimelineItem => makeTimelineMessage(id, text);
+    const saved = [row(10, "first"), row(11, "second"), row(12, "third")];
+    const live: TimelineItem = {
+      kind: "message",
+      event: { ...messageItem.event, id: -5, role: "assistant", content_text: "live reply", timestamp: "2026-03-19T16:20:00Z" },
     };
-    const props = {
-      items: [at(10, "2026-03-19T16:00:00Z"), at(11, "2026-03-19T16:10:00Z")],
-      totalEntries: 2,
-      loadedEntries: 2,
-      abandonedEvents: 0,
-      showAbandonedBranches: false,
-      onShowAbandonedBranchesChange: vi.fn(),
-      isFetchingPreviousPage: false,
-      onFetchPreviousPage: vi.fn(),
-      selectedKey: null,
-      onSelectKey: vi.fn(),
-      outbox: [
-        { key: "tail", text: "still sending", state: "sending" as const },
-        { key: "steer", text: "a steer", state: "delivered" as const, at: "2026-03-19T16:05:00Z" },
-        // Older than the loaded page: it belongs to a page not loaded yet.
-        { key: "old", text: "an old send", state: "delivered" as const, at: "2026-03-19T15:00:00Z" },
-      ],
-    };
-    const order = () =>
-      [...document.querySelectorAll('[data-testid="session-outbox-row"], #event-10, #event-11')].map(
-        (node) => node.id || node.querySelector(".tl-msg__body")?.textContent,
-      );
-
-    // The older-page sentinel needs an observer; jsdom has none.
-    vi.stubGlobal(
-      "IntersectionObserver",
-      class {
-        observe() {}
-        disconnect() {}
-      },
+    render(
+      <TimelinePane
+        totalEntries={3}
+        loadedEntries={3}
+        abandonedEvents={0}
+        showAbandonedBranches={false}
+        onShowAbandonedBranchesChange={vi.fn()}
+        hasPreviousPage={false}
+        isFetchingPreviousPage={false}
+        onFetchPreviousPage={vi.fn()}
+        selectedKey={null}
+        onSelectKey={vi.fn()}
+        items={[...saved, live]}
+        transcriptOrder={transcriptOrderOf(saved)}
+        outbox={[
+          // The server's order; clocks would say otherwise.
+          { key: "b", clientRequestId: "b", text: "anchored after first", state: "delivered", sentAt: "2026-03-19T18:00:00Z", placement: "anchored", after: 0 },
+          { key: "c", clientRequestId: "c", text: "also after first", state: "delivered", sentAt: "2026-03-19T15:00:00Z", placement: "anchored", after: 0 },
+          { key: "d", clientRequestId: "d", text: "after second", state: "failed", sentAt: "2026-03-19T14:00:00Z", placement: "anchored", after: 1 },
+          { key: "e", clientRequestId: "e", text: "waits at the tail", state: "delivered", sentAt: "2026-03-19T13:00:00Z", placement: "tail", after: 2 },
+        ]}
+      />,
     );
-    const { rerender } = render(<TimelinePane {...props} hasPreviousPage />);
-    expect(order()).toEqual(["event-10", "a steer", "event-11", "still sending"]);
-    expect(screen.queryByText("an old send")).not.toBeInTheDocument();
-
-    rerender(<TimelinePane {...props} hasPreviousPage={false} />);
-    expect(screen.getAllByTestId("session-outbox-row")[0]).toHaveTextContent("an old send");
-    vi.unstubAllGlobals();
+    const texts = [...document.querySelectorAll(".timeline-pane__rows .tl-msg__body")].map((node) =>
+      node.textContent?.replace(/\s+/g, " ").trim(),
+    );
+    expect(texts).toEqual([
+      expect.stringContaining("first"),
+      "anchored after first",
+      "also after first",
+      expect.stringContaining("second"),
+      "after second",
+      expect.stringContaining("third"),
+      expect.stringContaining("live reply"),
+      "waits at the tail",
+    ]);
   });
 
-  it("places a settled receipt among live replies by time when the saved rows lag", () => {
+  it("stands inputs the server anchored after the last saved row above every live row, in its order", () => {
     const row = (id: number, timestamp: string, text: string): TimelineItem => {
       const item = makeTimelineMessage(id, text);
       if (item.kind !== "message") throw new Error("fixture must be a message");
@@ -2728,21 +2688,25 @@ describe("TimelinePane outbox", () => {
         selectedKey={null}
         onSelectKey={vi.fn()}
         items={[saved, reply1, reply2]}
+        transcriptOrder={transcriptOrderOf([saved])}
         outbox={[
-          { key: "a", text: "early send", state: "delivered" as const, at: "2026-03-19T16:02:00Z" },
-          { key: "b", text: "late send", state: "delivered" as const, at: "2026-03-19T16:04:00Z" },
+          // The server's order, whatever the clocks say.
+          { key: "b", text: "late send", state: "delivered" as const, sentAt: "2026-03-19T16:04:00Z", placement: "anchored", after: 0 },
+          { key: "a", text: "early send", state: "delivered" as const, sentAt: "2026-03-19T16:02:00Z", placement: "anchored", after: 0 },
         ]}
       />,
     );
     const texts = [...document.querySelectorAll(".timeline-pane__rows .tl-msg__body")].map(
       (node) => node.textContent?.replace(/\s+/g, " ").trim(),
     );
+    // Live rows are the provider answering now; the server places nothing
+    // among them, and no clock moves an anchored input past one.
     expect(texts.filter((text) => /saved|reply|send/.test(text ?? ""))).toEqual([
       expect.stringContaining("saved"),
-      expect.stringContaining("first reply"),
-      "early send",
-      expect.stringContaining("second reply"),
       "late send",
+      "early send",
+      expect.stringContaining("first reply"),
+      expect.stringContaining("second reply"),
     ]);
   });
 
@@ -2762,7 +2726,7 @@ describe("TimelinePane outbox", () => {
         onSelectKey={vi.fn()}
         outbox={[
           { key: "tail", text: "still sending", state: "sending" },
-          { key: "steer", text: "a steer", state: "delivered", at: "2026-03-19T16:05:00Z" },
+          { key: "steer", text: "a steer", state: "delivered", placement: "anchored", after: -1 },
         ]}
       />,
     );

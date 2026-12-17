@@ -191,12 +191,6 @@ export async function postSessionInputMultipart(
   }
 }
 
-export async function fetchSessionInputs(
-  sessionId: string,
-): Promise<QueuedInputSummary[]> {
-  return request<QueuedInputSummary[]>(`/sessions/${sessionId}/inputs`);
-}
-
 /** Durable exact-ID recovery; the server returns [] when no record exists. */
 export async function fetchSessionInput(
   sessionId: string,

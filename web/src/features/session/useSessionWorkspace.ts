@@ -10,14 +10,18 @@ import {
 import { listedTranscriptRevision, sessionFollower } from "./rail/sessionFollower";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  applyPushedInputRows,
   applyPushedProjectionDelta,
   applyWakeRows,
+  heldTailHasChangingInput,
   heldTranscriptRevision,
   pushedProjectionDeltaMayApply,
   refreshAgentSessionProjectionTail,
   useAgentSessionProjectionInfinite,
   useAgentSessionWorkspace,
 } from "@/shared/api/useAgentSessions";
+import { inputItemIdentity } from "@/shared/api/projectionInputs";
+import { splitInputRows } from "./chat/inputRows";
 import { useDocumentVisible } from "@/shared/hooks/useDocumentVisible";
 import { useWindowActivity } from "@/shared/hooks/useWindowActivity";
 import { useOnlineEpoch } from "./useOnlineEpoch";
@@ -148,6 +152,9 @@ function getProjectionItemKey(item: AgentSessionProjectionItem): string {
   }
   if (item.kind === "action" && item.action) {
     return `action:${item.action.id}`;
+  }
+  if (item.kind === "input" && item.input) {
+    return `input:${inputItemIdentity(item.input)}`;
   }
   return `seam:${item.session_id}:${item.timestamp}`;
 }
@@ -902,13 +909,32 @@ export function useSessionWorkspace(
               follows: data.projection_delta === "follows",
             });
           }
+          // A receipt, turn or runtime change moves an input row without a
+          // new revision. The server pushes the tail for it; when it could
+          // not (an input that can still change sits above the pushed rows),
+          // read: always for a receipt or turn change, which may be another
+          // client's new send, and for a runtime change while a held input
+          // can still change.
+          if (
+            data.projection_delta !== "follows" &&
+            typeof data.transcript_revision === "number" &&
+            !behind(data.transcript_revision) &&
+            (data.change_kind === "console_turn" ||
+              (data.change_kind === "runtime" && heldTailHasChangingInput(queryClient, sessionId)))
+          ) {
+            runTranscript();
+          }
         },
         onProjectionDelta: (data) => {
           armFreshnessDeadline();
           // Rows no newer than the held tail: already here, or overtaken.
-          // They must not cancel a wait for newer ones.
+          // They must not cancel a wait for newer ones. At the held revision
+          // the input rows may still be newer (a receipt or turn change).
           const deltaRevision = data.delta.transcript_revision;
-          if (typeof deltaRevision === "number" && !behind(deltaRevision)) return;
+          if (typeof deltaRevision === "number" && !behind(deltaRevision)) {
+            if (!applyPushedInputRows(queryClient, sessionId, data.delta)) runTranscript();
+            return;
+          }
           if (!applyPushedProjectionDelta(queryClient, sessionId, data.delta)) {
             // Not applicable here: read over HTTP instead.
             if (deltaWait !== null) runTranscript();
@@ -1106,8 +1132,14 @@ export function useSessionWorkspace(
 
   // Rows that slid out of the tail window stay on a retained page
   // (stitchProjectionTail), so every row the page shows is in the pages.
-  const projectionItems = useMemo(
-    () => mergeProjectionItems(sortedProjectionPages.flatMap((page) => page.items)),
+  // Longhouse's own inputs come back among them, placed by the server; they
+  // are drawn by the outbox where they stand, not by the transcript model.
+  const {
+    items: projectionItems,
+    inputRows,
+    order: transcriptOrder,
+  } = useMemo(
+    () => splitInputRows(mergeProjectionItems(sortedProjectionPages.flatMap((page) => page.items))),
     [sortedProjectionPages],
   );
 
@@ -1519,6 +1551,8 @@ export function useSessionWorkspace(
     hasPreviousPage,
     isFetchingPreviousPage,
     items: model.items,
+    inputRows,
+    transcriptOrder,
     subagents,
     selectedKey,
     selectedSelection,

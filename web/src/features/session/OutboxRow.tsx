@@ -84,13 +84,14 @@ export interface OutboxEntry {
   warning?: string | null;
   actions?: OutboxEntryAction[];
   /**
-   * When set, the entry is a send the provider has taken that the transcript
-   * does not show, and it renders at this time among the transcript rows
-   * instead of at the tail.
+   * Where the server placed it, when the server holds it as an input row:
+   * `anchored` stands among the transcript rows after the row at `after`
+   * (an index in the loaded transcript's order, -1 before every row);
+   * `tail` waits below every row, live ones included. Absent for a send the
+   * server has no record of yet, which waits at the tail among the live rows.
    */
-  at?: string | null;
-  /** True when `at` is on the transcript clock, the clock live and saved rows use. */
-  transcriptAnchor?: boolean;
+  placement?: "anchored" | "tail";
+  after?: number;
   /** Provider reply for a slash command delivered before the send returned. */
   commandReply?: InputCommandResponse | null;
 }

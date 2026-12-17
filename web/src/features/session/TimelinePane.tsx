@@ -13,6 +13,7 @@ import {
 } from "@/shared/session/model";
 import { useDebouncedValue } from "@/shared/hooks/useDebouncedValue";
 import type { OutboxEntry } from "./OutboxRow";
+import type { TranscriptOrder } from "./chat/inputRows";
 import { errorDetails } from "@/shared/ui/errorDetails";
 import {
   buildSubagentTaskMap,
@@ -73,9 +74,11 @@ interface TimelinePaneProps {
   renderMedia?: boolean;
   /** Session provider; its glyph marks assistant turns on the transcript trace. */
   provider?: string | null;
-  /** Sends the transcript has not echoed yet; rendered after the last row,
-   *  except settled ones carrying `at`, which stand at that time among the rows. */
+  /** Sends the transcript has not echoed yet: anchored ones stand where the
+   *  server put them (`transcriptOrder`), the rest after the last row. */
   outbox?: OutboxEntry[];
+  /** Each loaded transcript row's place in the server's order. */
+  transcriptOrder?: TranscriptOrder;
   /** Session evidence for running calls (work claim, host). Without it a
    *  running call renders as a plain row and never animates. */
   liveness?: TimelineLiveness | null;
@@ -87,6 +90,7 @@ interface TimelinePaneProps {
 }
 
 const EMPTY_OUTBOX: OutboxEntry[] = [];
+const EMPTY_ORDER: TranscriptOrder = new Map();
 
 export const TimelinePane = memo(function TimelinePane({
   items,
@@ -116,6 +120,7 @@ export const TimelinePane = memo(function TimelinePane({
   renderMedia = true,
   provider = null,
   outbox = EMPTY_OUTBOX,
+  transcriptOrder = EMPTY_ORDER,
   liveness = null,
   topBanner = null,
   subagents = [],
@@ -247,10 +252,9 @@ export const TimelinePane = memo(function TimelinePane({
   const {
     visibleOutbox,
     placedOutbox,
+    placedIndex,
     tailOutbox,
     livePreviewStart,
-    previewPrecedesSend,
-    savedReplyPrecedesSend,
     tailPosition,
     messageRowKey,
     foldIdentity,
@@ -258,9 +262,9 @@ export const TimelinePane = memo(function TimelinePane({
     items,
     filteredItems,
     outbox,
+    transcriptOrder,
     eventFilter,
     debouncedSearch,
-    hasPreviousPage,
   });
 
   const showScopedLoading = loading && filteredItems.length === 0;
@@ -279,9 +283,8 @@ export const TimelinePane = memo(function TimelinePane({
           foldsWork,
           livePreviewStart,
           placedOutbox,
+          placedIndex,
           tailOutbox,
-          previewPrecedesSend,
-          savedReplyPrecedesSend,
           tailPosition,
           messageRowKey,
           foldIdentity,

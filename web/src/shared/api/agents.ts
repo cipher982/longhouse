@@ -7,6 +7,7 @@
 
 import { buildUrl, request } from "./base";
 import { hydrateLiteProjection, hydrateLiteWorkspace } from "./liteTranscript";
+import type { QueuedInputSummary } from "./sessionChat";
 import type { components } from "@/generated/openapi-types";
 import {
   observeHostLifecycle,
@@ -386,11 +387,19 @@ export interface AgentSessionTranscriptAction {
 }
 
 export interface AgentSessionProjectionItem {
-  kind: "event" | "seam" | "action";
+  kind: "event" | "seam" | "action" | "input";
   session_id: string;
   timestamp: string;
   event?: AgentEvent | null;
   action?: AgentSessionTranscriptAction | null;
+  /**
+   * A Longhouse input (a send, steer, follow-up or wake) the transcript does
+   * not show yet, as the server placed it (`inputs=rows`): `anchored` stands
+   * where it sits in `items`, after the rows the server had when it took the
+   * input; `tail` waits after every row, live ones included.
+   */
+  input?: QueuedInputSummary | null;
+  placement?: "anchored" | "tail" | null;
   continued_from_session_id?: string | null;
   continuation_kind?: string | null;
   origin_label?: string | null;
@@ -1223,6 +1232,8 @@ export function connectSessionWorkspaceStream(
   const params = new URLSearchParams();
   if (options.projectionDelta) {
     params.set("projection_delta", "true");
+    // Deltas carry input rows, and come on a receipt or turn change too.
+    params.set("inputs", "rows");
   }
   if (options.wakeRows) {
     params.set("wake_rows", "true");
@@ -1437,6 +1448,8 @@ export async function fetchAgentSessionProjection(
 ): Promise<AgentSessionProjectionResponse> {
   const params = new URLSearchParams();
   params.set("detail", "lite");
+  // Longhouse's own inputs come back as rows among the transcript's.
+  params.set("inputs", "rows");
 
   if (options.limit) params.set("limit", String(options.limit));
   if (options.offset) params.set("offset", String(options.offset));
@@ -1469,6 +1482,7 @@ export async function fetchAgentSessionWorkspace(
 ): Promise<AgentSessionWorkspaceResponse> {
   const params = new URLSearchParams();
   params.set("detail", "lite");
+  params.set("inputs", "rows");
   if (options.include_projection === false) params.set("include_projection", "false");
 
   if (options.limit) params.set("limit", String(options.limit));

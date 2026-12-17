@@ -48,6 +48,7 @@ import { AttachmentTray } from "./AttachmentTray";
 import type { LiveActivity } from "./LiveLine";
 import { lastUserMessageText } from "./inputOutboxStorage";
 import { useManagedLocalOutbox } from "./useManagedLocalOutbox";
+import type { InputRow } from "./inputRows";
 import { useContinuationTarget } from "./useContinuationTarget";
 import {
   ComposerStatusLine,
@@ -63,6 +64,8 @@ import {
 } from "./ComposerBanners";
 import { ComposerActions, StopInterruptButton } from "./ComposerActionButtons";
 import "./session-chat.css";
+
+const NO_INPUT_ROWS: readonly InputRow[] = [];
 
 export { isTransientSendFailure } from "./inputOutboxStorage";
 
@@ -99,6 +102,8 @@ interface SessionChatProps {
    * user row with matching input identity arrives.
    */
   timelineItems?: TimelineItem[];
+  /** The server's input rows from the loaded projection, in its order. */
+  inputRows?: readonly InputRow[];
   /** The call and thought in progress, from the live stream. */
   liveActivity?: LiveActivity | null;
   /** Live per-frame stream feed; drives the composer top-edge pulse on real packets. */
@@ -167,6 +172,7 @@ export function SessionChat({
   canFollowUp = false,
   canSteerActiveTurn = false,
   timelineItems,
+  inputRows = NO_INPUT_ROWS,
   liveActivity,
   activityFeed = null,
   composerHeaderAccessory,
@@ -457,6 +463,7 @@ export function SessionChat({
     isSessionExecuting,
     windowActivity,
     timelineItems,
+    inputRows,
     streamConnected,
     selectedModel,
     selectedModelExplicit,

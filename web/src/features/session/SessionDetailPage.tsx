@@ -155,6 +155,8 @@ function SessionDetailWorkspaceRoute({
     loadedEntryCount,
     events,
     items,
+    inputRows,
+    transcriptOrder,
     subagents,
     eventsLoading,
     eventsError,
@@ -1243,6 +1245,7 @@ function SessionDetailWorkspaceRoute({
             subagents={subagents}
             provider={displaySession.provider}
             outbox={outboxEntries}
+            transcriptOrder={transcriptOrder}
             liveness={{ facts: displaySession.session_state, host: identityHost }}
             topBanner={
               branchedFromSessionId ||
@@ -1546,6 +1549,7 @@ function SessionDetailWorkspaceRoute({
                       displaySession.capabilities?.can_steer_active_turn,
                     )}
                     timelineItems={items}
+                    inputRows={inputRows}
                     activityFeed={activityFeed ?? null}
                     onOutboxChange={setOutboxEntries}
                     streamConnected={streamConnected}

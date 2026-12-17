@@ -13,7 +13,8 @@ import { ApiError } from "@/shared/api/base";
 import { describe, expect, it, beforeEach, vi } from "vitest";
 import { SessionChat, type SessionChatTarget } from "../SessionChat";
 import { clearComposerDrafts } from "../composerDraft";
-import type { SessionLockInfo } from "@/shared/api/index";
+import type { QueuedInputSummary, SessionLockInfo } from "@/shared/api/index";
+import type { InputRow } from "../inputRows";
 import type { TimelineItem } from "@/shared/session/model";
 import { makeSessionStateFacts } from "@/shared/test/sessionState";
 import type { OutboxEntry } from "../../OutboxRow";
@@ -140,6 +141,14 @@ function renderSessionChat(
       );
     },
   };
+}
+
+/** The projection's input rows for these receipts: at the tail, unless the server anchored them. */
+function inputRowsOf(
+  receipts: QueuedInputSummary[],
+  placement: { placement: "anchored" | "tail"; after: number } = { placement: "tail", after: -1 },
+): InputRow[] {
+  return receipts.map((input) => ({ input, ...placement }));
 }
 
 /** A saved user row as a loaded page holds it. */
@@ -537,9 +546,6 @@ describe("SessionChat", () => {
   ] }],
         });
       }
-      if (requestPath.endsWith("/inputs") && !init) {
-        return Promise.resolve([]);
-      }
       if (
         requestPath.endsWith("/inputs-multipart") &&
         init?.method === "POST"
@@ -749,9 +755,6 @@ describe("SessionChat", () => {
     requestMock.mockImplementation((path: string, init?: RequestInit) => {
       if (String(path).endsWith("/lock")) {
         return Promise.resolve({ locked: true, fork_available: true });
-      }
-      if (String(path).endsWith("/inputs") && !init) {
-        return Promise.resolve([]);
       }
       if (String(path).endsWith("/interrupt-live") && init?.method === "POST") {
         interruptCalls += 1;
@@ -1120,9 +1123,6 @@ describe("SessionChat", () => {
           queued: [],
         });
       }
-      if (String(path).endsWith("/inputs") && !init) {
-        return Promise.resolve([]);
-      }
       return Promise.reject(new Error(`Unexpected request: ${path}`));
     });
 
@@ -1161,9 +1161,6 @@ describe("SessionChat", () => {
         return Promise.resolve({ locked: false, fork_available: false });
       }
       if (String(path).includes("/inputs?client_request_id=")) {
-        return Promise.resolve([]);
-      }
-      if (String(path).endsWith("/inputs") && !init?.method) {
         return Promise.resolve([]);
       }
       if (String(path).endsWith("/input") && init?.method === "POST") {
@@ -1226,9 +1223,6 @@ describe("SessionChat", () => {
         return Promise.resolve({ locked: false, fork_available: false });
       }
       if (String(path).includes("/inputs?client_request_id=")) {
-        return Promise.resolve([]);
-      }
-      if (String(path).endsWith("/inputs") && !init?.method) {
         return Promise.resolve([]);
       }
       if (String(path).endsWith("/inputs-multipart") && init?.method === "POST") {
@@ -1463,9 +1457,6 @@ describe("SessionChat", () => {
       if (String(path).includes("/inputs?client_request_id=")) {
         return Promise.resolve([]);
       }
-      if (String(path).endsWith("/inputs") && !init?.method) {
-        return Promise.resolve([]);
-      }
       if (String(path).endsWith("/input") && init?.method === "POST") {
         const payload = JSON.parse(String(init.body ?? "{}"));
         postedRequestIds.push(payload.client_request_id);
@@ -1558,9 +1549,6 @@ describe("SessionChat", () => {
           const receipt = receipts.get(clientRequestId);
           return Promise.resolve(receipt ? [receipt] : []);
         }
-        if (String(path).endsWith("/inputs") && !init) {
-          return Promise.resolve(Array.from(receipts.values()));
-        }
         if (String(path).endsWith("/input") && init?.method === "POST") {
           const payload = JSON.parse(String(init.body ?? "{}"));
           requestIds.push(payload.client_request_id);
@@ -1624,17 +1612,17 @@ describe("SessionChat", () => {
       expect(container.querySelector(".session-chat-error")).toBeNull();
 
       // The exact receipt is still read, but slowly (>= 10 s), not every 2 s.
+      // (The POST answer seeded it, so the first read is a poll.)
       const [firstId, secondId] = requestIds;
       const readsBefore = exactReads.get(firstId) ?? 0;
-      expect(readsBefore).toBeGreaterThan(0);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
-      expect(exactReads.get(firstId)).toBe(readsBefore);
+      expect(exactReads.get(firstId) ?? 0).toBe(readsBefore);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(6_000);
       });
-      expect(exactReads.get(firstId)).toBeGreaterThan(readsBefore);
+      expect(exactReads.get(firstId) ?? 0).toBeGreaterThan(readsBefore);
 
       // A late echo still settles it as delivered.
       receipts.set(firstId, {
@@ -1695,7 +1683,6 @@ describe("SessionChat", () => {
       if (String(path).endsWith("/lock")) {
         return Promise.resolve({ locked: false, fork_available: false });
       }
-      if (String(path).endsWith("/inputs")) return Promise.resolve([]);
       return Promise.reject(new Error(`Unexpected request: ${path}`));
     });
 
@@ -1766,7 +1753,6 @@ describe("SessionChat", () => {
       if (String(path).includes("/inputs?client_request_id=")) {
         return Promise.resolve([]);
       }
-      if (String(path).endsWith("/inputs")) return Promise.resolve([]);
       return Promise.reject(new Error(`Unexpected request: ${path}`));
     });
 
@@ -1818,9 +1804,6 @@ describe("SessionChat", () => {
       if (requestPath.includes("/inputs?client_request_id=")) {
         exactLookupCount += 1;
         return Promise.resolve({ id: 7, status: "delivered" });
-      }
-      if (requestPath.endsWith("/inputs") && !init) {
-        return Promise.resolve([]);
       }
       if (requestPath.endsWith("/input") && init?.method === "POST") {
         const payload = JSON.parse(String(init.body ?? "{}"));
@@ -1887,9 +1870,6 @@ describe("SessionChat", () => {
         return Promise.resolve({ locked: false, fork_available: false });
       }
       if (String(path).includes("/inputs?client_request_id=")) {
-        return Promise.resolve(receipt ? [receipt] : []);
-      }
-      if (String(path).endsWith("/inputs") && !init) {
         return Promise.resolve(receipt ? [receipt] : []);
       }
       if (String(path).endsWith("/input") && init?.method === "POST") {
@@ -1964,9 +1944,6 @@ describe("SessionChat", () => {
       }
       // The draining runtime refused it before recording anything.
       if (String(path).includes("/inputs?client_request_id=")) {
-        return Promise.resolve([]);
-      }
-      if (String(path).endsWith("/inputs") && !init) {
         return Promise.resolve([]);
       }
       if (
@@ -2188,32 +2165,12 @@ describe("SessionChat", () => {
       },
     );
 
-    let inputsReads = 0;
-    let postedRequestId: string | null = null;
     requestMock.mockImplementation((path: string, init?: RequestInit) => {
       if (String(path).endsWith("/lock")) {
         return Promise.resolve({ locked: true, fork_available: true });
       }
-      if (String(path).endsWith("/inputs") && !init) {
-        inputsReads += 1;
-        return Promise.resolve(
-          inputsReads === 1
-            ? []
-            : [
-                {
-                  id: 42,
-                  client_request_id: postedRequestId,
-                  text: "wait for it",
-                  intent: "auto",
-                  status: "queued",
-                  created_at: null,
-                },
-              ],
-        );
-      }
       if (String(path).endsWith("/input") && init?.method === "POST") {
         const payload = JSON.parse(String(init.body ?? "{}"));
-        postedRequestId = payload.client_request_id;
         return Promise.resolve({
           outcome: "queued",
           input_id: 42,
@@ -2260,27 +2217,27 @@ describe("SessionChat", () => {
   });
 
   it("shows an uncertain Console dispatch as still sending, without the raw error or actions", async () => {
-    requestMock.mockImplementation((path: string, init?: RequestInit) => {
+    requestMock.mockImplementation((path: string) => {
       if (String(path).endsWith("/lock")) {
         return Promise.resolve({ locked: false, fork_available: false });
-      }
-      if (String(path).endsWith("/inputs") && !init) {
-        return Promise.resolve([
-          {
-            id: 43,
-            text: "survive the reconnect",
-            intent: "auto",
-            status: "delivering",
-            created_at: null,
-            last_error:
-              "turn_start_outcome_unknown: Machine control channel disconnected",
-          },
-        ]);
       }
       return Promise.reject(new Error(`Unexpected request: ${path}`));
     });
 
-    const view = renderSessionChat({ chatMode: "managed_local", canFollowUp: true });
+    const view = renderSessionChat({
+      chatMode: "managed_local",
+      canFollowUp: true,
+      inputRows: inputRowsOf([
+        {
+          id: 43,
+          text: "survive the reconnect",
+          intent: "auto",
+          status: "delivering",
+          created_at: null,
+          last_error: "turn_start_outcome_unknown: Machine control channel disconnected",
+        },
+      ]),
+    });
 
     // The server still owns it: the row shows Longhouse's tick, not the raw
     // code, and offers nothing to press.
@@ -2316,9 +2273,6 @@ describe("SessionChat", () => {
         return Promise.resolve({ locked: false, fork_available: false });
       }
       if (requestPath.includes("/inputs?client_request_id=")) {
-        return Promise.resolve(failedReceipt ? [failedReceipt] : []);
-      }
-      if (requestPath.endsWith("/inputs") && !init) {
         return Promise.resolve(failedReceipt ? [failedReceipt] : []);
       }
       if (requestPath.endsWith("/input") && init?.method === "POST") {
@@ -2380,24 +2334,15 @@ describe("SessionChat", () => {
     expect(screen.queryByText("Request failed (502)")).not.toBeInTheDocument();
   });
 
-  it("shows delivered inputs the transcript never recorded at their send time, once", async () => {
+  it("shows delivered inputs the transcript never recorded where the server put them, once", async () => {
     // Bug C: sends from another client (or a steer Claude never wrote down)
-    // were invisible on web; a linked or echoed one must not repeat.
+    // were invisible on web; an echoed one must not repeat.
     const onOutboxChange = vi.fn();
     const turn = (state: string) => ({ turn_id: `turn-${state}`, state, origin: "user" as const });
-    requestMock.mockImplementation((path: string, init?: RequestInit) => {
+    requestMock.mockImplementation((path: string) => {
       const requestPath = String(path);
       if (requestPath.endsWith("/lock")) {
         return Promise.resolve({ locked: false, fork_available: false });
-      }
-      if (requestPath.endsWith("/inputs") && !init) {
-        return Promise.resolve([
-          { client_request_id: "ios-steer", text: "TLDR please", intent: "steer", status: "delivered", turn: null, created_at: "2026-10-07T04:35:20Z" },
-          { client_request_id: "ios-lost", text: "keep pushing", intent: "auto", status: "delivered", turn: turn("failed"), created_at: "2026-10-07T13:17:33Z" },
-          { client_request_id: "web-linked", durable_event_id: "evt-1", text: "linked", intent: "auto", status: "delivered", turn: turn("completed"), created_at: "2026-10-07T03:37:05Z" },
-          { client_request_id: "ios-echoed", durable_event_id: "7", text: "echoed", intent: "auto", status: "delivered", turn: turn("completed"), created_at: "2026-10-07T05:18:54Z" },
-          { client_request_id: "wake:1", text: "Background task finished", intent: "auto", status: "delivered", origin: "wake", turn: { ...turn("completed"), origin: "wake" }, created_at: "2026-10-07T05:30:00Z" },
-        ]);
       }
       return Promise.reject(new Error(`Unexpected request: ${path}`));
     });
@@ -2405,6 +2350,16 @@ describe("SessionChat", () => {
     renderSessionChat({
       chatMode: "managed_local",
       onOutboxChange,
+      inputRows: inputRowsOf(
+        [
+          { client_request_id: "ios-steer", text: "TLDR please", intent: "steer", status: "delivered", turn: null, created_at: "2026-10-07T04:35:20Z" },
+          { client_request_id: "ios-lost", text: "keep pushing", intent: "auto", status: "delivered", turn: turn("failed"), created_at: "2026-10-07T13:17:33Z" },
+          // A copy older than the row that now carries its request id.
+          { client_request_id: "ios-echoed", text: "echoed", intent: "auto", status: "delivered", turn: turn("completed"), created_at: "2026-10-07T05:18:54Z" },
+          { client_request_id: "wake:1", text: "Background task finished", intent: "auto", status: "delivered", origin: "wake", turn: { ...turn("completed"), origin: "wake" }, created_at: "2026-10-07T05:30:00Z" },
+        ],
+        { placement: "anchored", after: 0 },
+      ),
       timelineItems: [
         {
           kind: "message",
@@ -2418,6 +2373,7 @@ describe("SessionChat", () => {
             tool_call_id: null,
             timestamp: "2026-10-07T05:18:56Z",
             in_active_context: true,
+            input_origin: { authored_via: "longhouse", client_request_id: "ios-echoed" },
           },
         },
       ],
@@ -2426,10 +2382,10 @@ describe("SessionChat", () => {
     await waitFor(() => {
       const calls = onOutboxChange.mock.calls;
       const entries = (calls[calls.length - 1]?.[0] ?? []) as OutboxEntry[];
-      const user = entries.filter((entry) => entry.origin !== "wake");
-      expect(user).toEqual([
-        expect.objectContaining({ text: "TLDR please", state: "delivered", at: "2026-10-07T04:35:20Z" }),
-        expect.objectContaining({ text: "keep pushing", state: "failed", at: "2026-10-07T13:17:33Z" }),
+      expect(entries).toEqual([
+        expect.objectContaining({ text: "TLDR please", state: "delivered", placement: "anchored", after: 0 }),
+        expect.objectContaining({ text: "keep pushing", state: "failed", placement: "anchored", after: 0 }),
+        expect.objectContaining({ text: "Background task finished", origin: "wake", placement: "anchored" }),
       ]);
     });
   });
@@ -2447,9 +2403,6 @@ describe("SessionChat", () => {
       if (requestPath.includes("/inputs?client_request_id=")) {
         exactLookupCount += 1;
         return Promise.reject(new Error("Exact receipt lookup unavailable."));
-      }
-      if (requestPath.endsWith("/inputs") && !init) {
-        return Promise.resolve([]);
       }
       if (requestPath.endsWith("/input") && init?.method === "POST") {
         const payload = JSON.parse(String(init.body ?? "{}"));
@@ -2508,28 +2461,29 @@ describe("SessionChat", () => {
   });
 
   it("loads a durable input failure after the Console session has ended", async () => {
-    requestMock.mockImplementation((path: string, init?: RequestInit) => {
+    requestMock.mockImplementation((path: string) => {
       if (String(path).endsWith("/lock")) {
         return Promise.resolve({ locked: false, fork_available: false });
-      }
-      if (String(path).endsWith("/inputs") && !init) {
-        return Promise.resolve([
-          {
-            id: null,
-            live_input_id: "ended-console-failure",
-            text: "launch from missing cwd",
-            intent: "auto",
-            status: "failed",
-            created_at: null,
-            last_error: "cwd_not_found: cwd does not exist: /missing",
-            last_error_retryable: true,
-          },
-        ]);
       }
       return Promise.reject(new Error(`Unexpected request: ${path}`));
     });
 
-    const view = renderSessionChat({ chatMode: "managed_local", canFollowUp: false });
+    const view = renderSessionChat({
+      chatMode: "managed_local",
+      canFollowUp: false,
+      inputRows: inputRowsOf([
+        {
+          id: null,
+          live_input_id: "ended-console-failure",
+          text: "launch from missing cwd",
+          intent: "auto",
+          status: "failed",
+          created_at: null,
+          last_error: "cwd_not_found: cwd does not exist: /missing",
+          last_error_retryable: true,
+        },
+      ]),
+    });
 
     await waitFor(() =>
       expect(view.outbox()).toMatchObject([
@@ -2562,9 +2516,6 @@ describe("SessionChat", () => {
     requestMock.mockImplementation((path: string, init?: RequestInit) => {
       if (String(path).endsWith("/lock")) {
         return Promise.resolve({ locked: true, fork_available: true });
-      }
-      if (String(path).endsWith("/inputs") && !init) {
-        return Promise.resolve([]);
       }
       if (String(path).endsWith("/input") && init?.method === "POST") {
         const payload = JSON.parse(String(init.body ?? "{}"));
@@ -2631,9 +2582,6 @@ describe("SessionChat", () => {
       if (String(path).endsWith("/lock")) {
         return Promise.resolve({ locked: false, fork_available: false });
       }
-      if (String(path).endsWith("/inputs") && !init) {
-        return Promise.resolve([]);
-      }
       if (String(path).endsWith("/input") && init?.method === "POST") {
         const payload = JSON.parse(String(init.body ?? "{}"));
         submittedIntent = payload.intent;
@@ -2690,9 +2638,6 @@ describe("SessionChat", () => {
     requestMock.mockImplementation((path: string, init?: RequestInit) => {
       if (String(path).endsWith("/lock")) {
         return Promise.resolve({ locked: true, fork_available: true });
-      }
-      if (String(path).endsWith("/inputs") && !init) {
-        return Promise.resolve([]);
       }
       if (String(path).endsWith("/input") && init?.method === "POST") {
         const payload = JSON.parse(String(init.body ?? "{}"));
@@ -2756,7 +2701,6 @@ describe("SessionChat", () => {
         if (p.endsWith("/lock")) {
           return Promise.resolve({ locked, fork_available: true });
         }
-        if (p.endsWith("/inputs") && !init) return Promise.resolve([]);
         if (init?.method === "POST" && p.endsWith("/input")) {
           const payload = JSON.parse(String(init.body ?? "{}"));
           sent.push({ path: "input", intent: payload.intent, text: payload.text });
@@ -2916,9 +2860,6 @@ describe("SessionChat", () => {
             : undefined;
           return Promise.resolve(receipt ? [receipt] : []);
         }
-        if (requestPath.endsWith("/inputs") && !init) {
-          return Promise.resolve([...serverInputs.values()]);
-        }
         if (requestPath.endsWith("/input") && init?.method === "POST") {
           const payload = JSON.parse(String(init.body ?? "{}"));
           const row = {
@@ -2950,19 +2891,16 @@ describe("SessionChat", () => {
     it("hands a settled send the transcript lacks to its served receipt", async () => {
       // Bug C: "updates?" stayed pinned as "Sent" under every later row
       // because only this browser's outbox knew it. Once delivery settles,
-      // the served receipt places it at its send time instead.
+      // the server's input row takes over and stands where the server put it.
       const user = userEvent.setup();
       const onOutboxChange = vi.fn();
-      let row: Record<string, unknown> | null = null;
+      let row: QueuedInputSummary | null = null;
       requestMock.mockImplementation((path: string, init?: RequestInit) => {
         const requestPath = String(path);
         if (requestPath.endsWith("/lock")) {
           return Promise.resolve({ locked: false, fork_available: false });
         }
         if (requestPath.includes("/inputs?client_request_id=")) {
-          return Promise.resolve(row ? [row] : []);
-        }
-        if (requestPath.endsWith("/inputs") && !init) {
           return Promise.resolve(row ? [row] : []);
         }
         if (requestPath.endsWith("/input") && init?.method === "POST") {
@@ -2990,20 +2928,26 @@ describe("SessionChat", () => {
 
       await user.type(screen.getByRole("textbox"), "updates?");
       await user.click(screen.getByRole("button", { name: /send/i }));
-      // Nothing newer is loaded, so its row may still come: it waits at the bottom.
+      // The server has no row for it yet: this page's own row waits at the bottom.
       await waitFor(() => {
         const [entry] = lastOutbox(onOutboxChange);
-        expect(entry).toMatchObject({ key: expect.stringMatching(/^receipt:/), text: "updates?", state: "delivered" });
-        expect(entry.at).toBeUndefined();
+        expect(entry).toMatchObject({ key: expect.stringMatching(/^pending:/), text: "updates?", state: "delivered" });
+        expect(entry.placement).toBeUndefined();
       });
-      // The transcript moves past it without its row: it stands at its send time.
-      view.rerenderSessionChat({ timelineItems: [loadedUserRow(9, "2026-10-07T00:50:00Z")] });
+      // The projection brings its input row: the server's record owns it from
+      // here, where the server put it.
+      view.rerenderSessionChat({
+        timelineItems: [loadedUserRow(9, "2026-10-07T00:50:00Z")],
+        inputRows: inputRowsOf([row!], { placement: "anchored", after: 0 }),
+      });
       await waitFor(() =>
         expect(lastOutbox(onOutboxChange)).toEqual([
           expect.objectContaining({
+            key: expect.stringMatching(/^receipt:/),
             text: "updates?",
             state: "delivered",
-            at: "2026-10-07T00:46:24Z",
+            placement: "anchored",
+            after: 0,
           }),
         ]),
       );
@@ -3124,7 +3068,6 @@ describe("SessionChat", () => {
         if (requestPath.includes("/inputs?client_request_id=")) {
           return Promise.resolve([]);
         }
-        if (requestPath.endsWith("/inputs")) return Promise.resolve([orphan]);
         return Promise.reject(new Error(`Unexpected request: ${path}`));
       });
       renderSessionChat({
@@ -3260,9 +3203,6 @@ describe("SessionChat", () => {
         if (requestPath.includes("/inputs?client_request_id=")) {
           return Promise.resolve(receipt ? [receipt] : []);
         }
-        if (requestPath.endsWith("/inputs") && !init) {
-          return Promise.resolve(receipt ? [receipt] : []);
-        }
         return Promise.reject(new Error(`Unexpected request: ${path}`));
       });
       const { container } = renderSessionChat({
@@ -3380,9 +3320,6 @@ describe("SessionChat", () => {
         if (requestPath.includes("/inputs?client_request_id=")) {
           return Promise.resolve(receipt ? [receipt] : []);
         }
-        if (requestPath.endsWith("/inputs") && !init) {
-          return Promise.resolve(receipt ? [receipt] : []);
-        }
         return Promise.reject(new Error(`Unexpected request: ${path}`));
       });
       const { container } = renderSessionChat({
@@ -3450,7 +3387,6 @@ describe("SessionChat", () => {
             if (!online) return Promise.reject(new TypeError("Failed to fetch"));
             return Promise.resolve([]);
           }
-          if (requestPath.endsWith("/inputs") && !init) return Promise.resolve([]);
           return Promise.reject(new Error(`Unexpected request: ${path}`));
         });
         const { container } = renderSessionChat({
@@ -3545,9 +3481,6 @@ describe("SessionChat", () => {
         if (requestPath.includes("/inputs?client_request_id=")) {
           return Promise.resolve([receipt()]);
         }
-        if (requestPath.endsWith("/inputs") && !init) {
-          return Promise.resolve(cancelled ? [] : [receipt()]);
-        }
         if (init?.method === "DELETE") {
           cancelled = true;
           return Promise.resolve({ cancelled: true, input_id: 7 });
@@ -3604,40 +3537,38 @@ describe("SessionChat", () => {
         if (String(path).endsWith("/lock")) {
           return Promise.resolve({ locked: false, fork_available: false });
         }
-        if (String(path).endsWith("/inputs")) {
-          return Promise.resolve([
-            {
-              id: 45,
-              client_request_id: "server-failed-plain",
-              text: "Reply with STEERED",
-              intent: "steer",
-              status: "failed",
-              last_error:
-                "steer_failed: Codex Console turn 5677f350 did not take the steer: app-server closed",
-              last_error_code: "steer_failed",
-              last_error_retryable: true,
-              last_error_message:
-                "Codex did not take this message. Send it again; if it keeps failing, check the session on its machine.",
-              created_at: null,
-            },
-            // A steer refused because its turn had ended is never a failure of its own.
-            {
-              id: 46,
-              client_request_id: "server-ended-steer",
-              text: "too late",
-              intent: "steer",
-              status: "failed",
-              last_error: "turn_ended: Codex Console turn 5677f350 did not take the steer: turn_not_steerable",
-              last_error_code: "turn_ended",
-              last_error_message: "The turn finished before your message arrived, so it was not added.",
-              created_at: null,
-            },
-          ]);
-        }
         return Promise.reject(new Error(`Unexpected request: ${path}`));
       });
+      const receipts = [
+        {
+          id: 45,
+          client_request_id: "server-failed-plain",
+          text: "Reply with STEERED",
+          intent: "steer",
+          status: "failed",
+          last_error:
+            "steer_failed: Codex Console turn 5677f350 did not take the steer: app-server closed",
+          last_error_code: "steer_failed",
+          last_error_retryable: true,
+          last_error_message:
+            "Codex did not take this message. Send it again; if it keeps failing, check the session on its machine.",
+          created_at: null,
+        },
+        // A steer refused because its turn had ended is never a failure of its own.
+        {
+          id: 46,
+          client_request_id: "server-ended-steer",
+          text: "too late",
+          intent: "steer",
+          status: "failed",
+          last_error: "turn_ended: Codex Console turn 5677f350 did not take the steer: turn_not_steerable",
+          last_error_code: "turn_ended",
+          last_error_message: "The turn finished before your message arrived, so it was not added.",
+          created_at: null,
+        },
+      ] as QueuedInputSummary[];
 
-      renderSessionChat({ chatMode: "managed_local", timelineItems: [], onOutboxChange });
+      renderSessionChat({ chatMode: "managed_local", timelineItems: [], onOutboxChange, inputRows: inputRowsOf(receipts) });
       await waitFor(() => {
         const entries = lastOutbox(onOutboxChange);
         expect(entries).toHaveLength(1);
@@ -3656,22 +3587,6 @@ describe("SessionChat", () => {
         if (String(path).endsWith("/lock")) {
           return Promise.resolve({ locked: false, fork_available: false });
         }
-        if (String(path).endsWith("/inputs")) {
-          return Promise.resolve([
-            {
-              id: 47,
-              client_request_id: "server-quota",
-              text: "summarise the plan",
-              intent: "auto",
-              status: "failed",
-              last_error: "provider_quota_exceeded: out of credits",
-              last_error_code: "provider_quota_exceeded",
-              last_error_message:
-                "The provider is out of credits, so this turn stopped.",
-              created_at: null,
-            },
-          ]);
-        }
         return Promise.reject(new Error(`Unexpected request: ${path}`));
       });
 
@@ -3679,6 +3594,19 @@ describe("SessionChat", () => {
         chatMode: "managed_local",
         timelineItems: [],
         onOutboxChange,
+        inputRows: inputRowsOf([
+          {
+            id: 47,
+            client_request_id: "server-quota",
+            text: "summarise the plan",
+            intent: "auto",
+            status: "failed",
+            last_error: "provider_quota_exceeded: out of credits",
+            last_error_code: "provider_quota_exceeded",
+            last_error_message: "The provider is out of credits, so this turn stopped.",
+            created_at: null,
+          },
+        ]),
       });
       await waitFor(() => {
         const [entry] = lastOutbox(onOutboxChange);
@@ -3727,9 +3655,6 @@ describe("SessionChat", () => {
             requestedId === oldClientRequestId ? [failedReceipt] : [],
           );
         }
-        if (requestPath.endsWith("/inputs") && !init) {
-          return Promise.resolve([failedReceipt]);
-        }
         if (requestPath.endsWith("/inputs-multipart") && init?.method === "POST") {
           const form = init.body as FormData;
           multipartCalls.push(form);
@@ -3756,6 +3681,7 @@ describe("SessionChat", () => {
           canFollowUp: true,
           timelineItems: [],
           onOutboxChange,
+          inputRows: inputRowsOf([failedReceipt as QueuedInputSummary]),
         });
         await waitFor(() => {
           const [entry] = lastOutbox(onOutboxChange);
@@ -3808,16 +3734,15 @@ describe("SessionChat", () => {
         if (String(path).endsWith("/lock")) {
           return Promise.resolve({ locked: false, fork_available: false });
         }
-        if (String(path).endsWith("/inputs")) {
-          return Promise.resolve([failedReceipt]);
-        }
         return Promise.reject(new Error(`Unexpected request: ${path}`));
       });
+      const inputRows = inputRowsOf([failedReceipt as QueuedInputSummary]);
 
       const firstView = renderSessionChat({
         chatMode: "managed_local",
         timelineItems: [],
         onOutboxChange,
+        inputRows,
       });
       await waitFor(() => {
         const [entry] = lastOutbox(onOutboxChange);
@@ -3837,15 +3762,8 @@ describe("SessionChat", () => {
       await waitFor(() => expect(lastOutbox(onOutboxChange)).toEqual([]));
       firstView.unmount();
 
-      const previousCallCount = requestMock.mock.calls.length;
-      const secondView = renderSessionChat({ chatMode: "managed_local", timelineItems: [] });
-      await waitFor(() =>
-        expect(
-          requestMock.mock.calls
-            .slice(previousCallCount)
-            .some(([path]) => String(path).endsWith("/inputs")),
-        ).toBe(true),
-      );
+      // The projection still carries it; this browser hid it.
+      const secondView = renderSessionChat({ chatMode: "managed_local", timelineItems: [], inputRows });
       await act(() => waitForDuration(50));
       expect(secondView.outbox()).toEqual([]);
     });
@@ -3892,9 +3810,6 @@ describe("SessionChat", () => {
             requestedId === clientRequestId ? [failedReceipt] : [],
           );
         }
-        if (requestPath.endsWith("/inputs") && !init) {
-          return Promise.resolve([failedReceipt]);
-        }
         if (requestPath.endsWith("/input") && init?.method === "POST") {
           const payload = JSON.parse(String(init.body ?? "{}")) as Record<
             string,
@@ -3935,11 +3850,8 @@ describe("SessionChat", () => {
       expect(requestBodies[0].model).toBe(savedModel);
       expect(requestBodies[0].client_request_id).not.toBe(clientRequestId);
 
-      await act(async () => {
-        await view.queryClient.invalidateQueries({
-          queryKey: ["session-inputs", "sess-1"],
-        });
-      });
+      // The projection still carries the old failed receipt: the edit replaced it.
+      view.rerenderSessionChat({ inputRows: inputRowsOf([failedReceipt as QueuedInputSummary]) });
       await waitFor(() =>
         expect(lastOutbox(onOutboxChange)).toMatchObject([
           { text: "keep this model", state: "delivered" },
@@ -4002,9 +3914,6 @@ describe("SessionChat", () => {
           return Promise.resolve(
             requestedId === clientRequestId ? [failedReceipt] : [],
           );
-        }
-        if (requestPath.endsWith("/inputs") && !init) {
-          return Promise.resolve([failedReceipt]);
         }
         if (requestPath.endsWith("/input") && init?.method === "POST") {
           const payload = JSON.parse(String(init.body ?? "{}"));
@@ -4112,9 +4021,6 @@ describe("SessionChat", () => {
           return Promise.resolve({ locked, fork_available: true });
         }
         if (requestPath.includes("/inputs?client_request_id=")) {
-          return Promise.resolve(failedReceipt ? [failedReceipt] : []);
-        }
-        if (requestPath.endsWith("/inputs") && !init) {
           return Promise.resolve(failedReceipt ? [failedReceipt] : []);
         }
         if (
@@ -4271,7 +4177,7 @@ describe("SessionChat", () => {
       });
     });
 
-    it("says a delivered steer is steering until its echo exists, then Delivered", async () => {
+    it("says a delivered steer is steering, Delivered once the server's row has it, then leaves it to the echo", async () => {
       const user = userEvent.setup();
       const onOutboxChange = vi.fn();
       const serverInputs = mockSendOutcome("sent", "go left", {
@@ -4303,23 +4209,28 @@ describe("SessionChat", () => {
           ]),
         );
 
-        // The transcript now holds it, but this page has not loaded that
-        // row: the receipt stands in for it and says Delivered.
-        for (const row of serverInputs.values()) {
-          row.created_at = new Date().toISOString();
-          row.durable_event_id = "evt-steer";
-        }
-        await act(async () => {
-          await queryClient.invalidateQueries({ queryKey: ["session-inputs", "sess-1"] });
-          await queryClient.invalidateQueries({ queryKey: ["session-input", "sess-1"] });
+        // The projection brings the steer's input row where the server put
+        // it: the server's record says Delivered.
+        const [steer] = [...serverInputs.values()];
+        view.rerenderSessionChat({
+          inputRows: inputRowsOf([{ ...steer, created_at: new Date().toISOString() } as QueuedInputSummary], {
+            placement: "anchored",
+            after: -1,
+          }),
         });
-        await waitFor(
-          () =>
-            expect(lastOutbox(onOutboxChange)).toMatchObject([
-              { text: "go left", state: "delivered" },
-            ]),
-          { timeout: 5_000 },
+        await waitFor(() =>
+          expect(lastOutbox(onOutboxChange)).toMatchObject([
+            { text: "go left", state: "delivered", placement: "anchored", after: -1 },
+          ]),
         );
+
+        // The provider wrote it down: the server serves its transcript row in
+        // place of its input row, and the outbox leaves it to that row.
+        view.rerenderSessionChat({
+          inputRows: [],
+          timelineItems: [makeLonghouseUserItem({ clientRequestId: steer.client_request_id, text: "go left" })],
+        });
+        await waitFor(() => expect(lastOutbox(onOutboxChange)).toEqual([]));
       } finally {
         view.unmount();
         queryClient.clear();
@@ -4352,9 +4263,6 @@ describe("SessionChat", () => {
         }
         if (requestPath.includes("/inputs?client_request_id=")) {
           return Promise.resolve([receipt()]);
-        }
-        if (requestPath.endsWith("/inputs") && !init) {
-          return Promise.resolve([]);
         }
         if (requestPath.endsWith("/input") && init?.method === "POST") {
           const payload = JSON.parse(String(init.body ?? "{}"));
@@ -4408,36 +4316,35 @@ describe("SessionChat", () => {
     it("preserves wake origin on server-owned transcript rows", async () => {
       const onOutboxChange = vi.fn();
       const wakeText = "Background task finished: the branch is ready";
-      requestMock.mockImplementation((path: string, init?: RequestInit) => {
+      requestMock.mockImplementation((path: string) => {
         if (String(path).endsWith("/lock")) {
           return Promise.resolve({ locked: false, fork_available: false });
-        }
-        if (String(path).endsWith("/inputs") && !init) {
-          return Promise.resolve([
-            {
-              id: 81,
-              live_input_id: "wake-input-1",
-              client_request_id: "wake:invocation-1:1",
-              // The receipt records its own origin (the server backfilled old rows).
-              origin: "wake",
-              text: wakeText,
-              intent: "auto",
-              status: "delivered",
-              turn: {
-                turn_id: "wake-turn-1",
-                run_id: "wake-run-1",
-                state: "active",
-                origin: "wake",
-                is_fresh: true,
-              },
-              created_at: "2026-04-15T16:11:55Z",
-            },
-          ]);
         }
         return Promise.reject(new Error(`Unexpected request: ${path}`));
       });
 
+      const listedReceipts = [
+        {
+          id: 81,
+          live_input_id: "wake-input-1",
+          client_request_id: "wake:invocation-1:1",
+          // The receipt records its own origin (the server backfilled old rows).
+          origin: "wake",
+          text: wakeText,
+          intent: "auto",
+          status: "delivered",
+          turn: {
+            turn_id: "wake-turn-1",
+            run_id: "wake-run-1",
+            state: "active",
+            origin: "wake",
+            is_fresh: true,
+          },
+          created_at: "2026-04-15T16:11:55Z",
+        },
+      ] as QueuedInputSummary[];
       const view = renderSessionChat({
+        inputRows: inputRowsOf(listedReceipts),
         chatMode: "managed_local",
         timelineItems: [],
         onOutboxChange,
@@ -4455,142 +4362,96 @@ describe("SessionChat", () => {
       }
     });
 
-    it("polls a remote active Console turn until it terminates", async () => {
+    it("follows a remote Console turn from the projection's input row, never polling for it", async () => {
       const onOutboxChange = vi.fn();
-      const clientRequestId = "remote-console-turn";
-      let turnState = "active";
-      let listRequests = 0;
-      const listedTurnStates: string[] = [];
-      const receipt = () => ({
+      const receipt = (status: "delivering" | "delivered", state: string): QueuedInputSummary => ({
         id: 71,
-        client_request_id: clientRequestId,
+        client_request_id: "remote-console-turn",
         text: "",
         intent: "auto",
-        status: "delivered",
-        turn: {
-          turn_id: "remote-turn-1",
-          run_id: "remote-run-1",
-          state: turnState,
-          is_fresh: true,
-        },
+        status,
+        turn: { turn_id: "remote-turn-1", run_id: "remote-run-1", state, is_fresh: true },
         created_at: null,
-        attachments: [
-          { filename: "reference.png", mime_type: "image/png", byte_size: 123 },
-        ],
+        attachments: [{ filename: "reference.png", mime_type: "image/png", byte_size: 123, url: "" }],
       });
-      requestMock.mockImplementation((path: string, init?: RequestInit) => {
-        const requestPath = String(path);
-        if (requestPath.endsWith("/lock")) {
-          return Promise.resolve({ locked: false, fork_available: false });
-        }
-        if (requestPath.endsWith("/inputs") && !init) {
-          listRequests += 1;
-          const currentReceipt = receipt();
-          listedTurnStates.push(currentReceipt.turn.state);
-          return Promise.resolve([currentReceipt]);
-        }
-        return Promise.reject(new Error(`Unexpected request: ${path}`));
-      });
-
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false } },
-      });
-      const view = renderSessionChat(
-        {
-          chatMode: "managed_local",
-          timelineItems: [],
-          onOutboxChange,
-          session: makeSession({ provider: "codex" }),
-        },
-        { queryClient },
-      );
-      try {
-        await waitFor(
-          () =>
-            expect(lastOutbox(onOutboxChange)).toMatchObject([
-              {
-                state: "delivered",
-                text: "",
-                attachments: [
-                  {
-                    filename: "reference.png",
-                    mimeType: "image/png",
-                    byteSize: 123,
-                  },
-                ],
-              },
-            ]),
-          { timeout: 3_000 },
-        );
-        const activeRows = queryClient.getQueryData(["session-inputs", "sess-1"]);
-        const activeOutboxUpdates = onOutboxChange.mock.calls.length;
-        expect(listRequests).toBe(1);
-        turnState = "completed";
-        await waitFor(() => expect(listRequests).toBe(2), {
-          timeout: 5_000,
-        });
-        const completedRows = queryClient.getQueryData(["session-inputs", "sess-1"]);
-        expect(completedRows).not.toBe(activeRows);
-        expect(onOutboxChange.mock.calls.length).toBeGreaterThan(
-          activeOutboxUpdates,
-        );
-        expect(listedTurnStates).toEqual(["active", "completed"]);
-        expect(queryClient.getQueryData(["session-inputs", "sess-1"])).toMatchObject([
-          { turn: { state: "completed" } },
-        ]);
-        await waitFor(() => expect(lastOutbox(onOutboxChange)).toEqual([]), {
-          timeout: 1_000,
-        });
-      } finally {
-        view.unmount();
-        queryClient.clear();
-      }
-    });
-
-    it("shows a remote stale Console receipt as no signal, still sending with nothing to press, without polling the list", async () => {
-      const onOutboxChange = vi.fn();
-      let listRequests = 0;
-      requestMock.mockImplementation((path: string, init?: RequestInit) => {
+      requestMock.mockImplementation((path: string) => {
         if (String(path).endsWith("/lock")) {
           return Promise.resolve({ locked: false, fork_available: false });
         }
-        if (String(path).endsWith("/inputs") && !init) {
-          listRequests += 1;
-          return Promise.resolve([
+        return Promise.reject(new Error(`Unexpected request: ${path}`));
+      });
+      const view = renderSessionChat({
+        chatMode: "managed_local",
+        timelineItems: [],
+        onOutboxChange,
+        session: makeSession({ provider: "codex" }),
+        inputRows: inputRowsOf([receipt("delivering", "active")], { placement: "anchored", after: 4 }),
+      });
+      try {
+        await waitFor(() =>
+          expect(lastOutbox(onOutboxChange)).toMatchObject([
             {
-              id: 71,
-              client_request_id: "stale-console-turn",
-              text: "stale remote input",
-              intent: "auto",
-              status: "delivered",
-              turn: {
-                turn_id: "stale-turn-1",
-                run_id: "stale-run-1",
-                state: "active",
-                is_fresh: false,
-              },
-              created_at: null,
-              attachments: [],
+              state: "saved",
+              starting: true,
+              placement: "anchored",
+              after: 4,
+              attachments: [{ filename: "reference.png", mimeType: "image/png", byteSize: 123 }],
             },
-            {
-              id: 72,
-              client_request_id: "stale-console-delivering",
-              text: "stale undelivered input",
-              intent: "auto",
-              status: "delivering",
-              turn: {
-                turn_id: "stale-turn-2",
-                run_id: "stale-run-2",
-                state: "starting",
-                is_fresh: false,
-              },
-              created_at: null,
-              attachments: [],
-            },
-          ]);
+          ]),
+        );
+        // A console_turn wake moved the row; the page reads nothing itself.
+        view.rerenderSessionChat({
+          inputRows: inputRowsOf([receipt("delivered", "completed")], { placement: "anchored", after: 4 }),
+        });
+        await waitFor(() => expect(lastOutbox(onOutboxChange)).toMatchObject([{ state: "delivered" }]));
+        expect(lastOutbox(onOutboxChange)[0].starting).toBeFalsy();
+        expect(requestMock.mock.calls.every(([path]) => String(path).endsWith("/lock"))).toBe(true);
+      } finally {
+        view.unmount();
+        view.queryClient.clear();
+      }
+    });
+
+    it("shows a remote stale Console receipt as no signal, still sending with nothing to press, without polling", async () => {
+      const onOutboxChange = vi.fn();
+      requestMock.mockImplementation((path: string) => {
+        if (String(path).endsWith("/lock")) {
+          return Promise.resolve({ locked: false, fork_available: false });
         }
         return Promise.reject(new Error(`Unexpected request: ${path}`));
       });
+      const listedReceipts = [
+        {
+          id: 71,
+          client_request_id: "stale-console-turn",
+          text: "stale remote input",
+          intent: "auto",
+          status: "delivered",
+          turn: {
+            turn_id: "stale-turn-1",
+            run_id: "stale-run-1",
+            state: "active",
+            is_fresh: false,
+          },
+          created_at: null,
+          attachments: [],
+        },
+        {
+          id: 72,
+          client_request_id: "stale-console-delivering",
+          text: "stale undelivered input",
+          intent: "auto",
+          status: "delivering",
+          turn: {
+            turn_id: "stale-turn-2",
+            run_id: "stale-run-2",
+            state: "starting",
+            is_fresh: false,
+          },
+          created_at: null,
+          attachments: [],
+        },
+      ] as QueuedInputSummary[];
 
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false } },
@@ -4601,6 +4462,7 @@ describe("SessionChat", () => {
           timelineItems: [],
           onOutboxChange,
           session: makeSession({ provider: "codex" }),
+          inputRows: inputRowsOf(listedReceipts),
         },
         { queryClient },
       );
@@ -4623,7 +4485,7 @@ describe("SessionChat", () => {
         expect(stateByText()["stale remote input"]?.actions).toBeUndefined();
         expect(stateByText()["stale undelivered input"]?.actions).toBeUndefined();
         await waitForDuration(2_100);
-        expect(listRequests).toBe(1);
+        expect(requestMock.mock.calls.every(([path]) => String(path).endsWith("/lock"))).toBe(true);
         expect(stateByText()["stale remote input"]?.state).toBe("delivered");
         expect(stateByText()["stale undelivered input"]?.state).toBe("saved");
       } finally {
@@ -4647,35 +4509,31 @@ describe("SessionChat", () => {
         created_at: null,
         attachments: [],
       });
-      requestMock.mockImplementation((path: string, init?: RequestInit) => {
+      requestMock.mockImplementation((path: string) => {
         if (String(path).endsWith("/lock")) {
           return Promise.resolve({ locked: false, fork_available: false });
-        }
-        if (String(path).endsWith("/inputs") && !init) {
-          return Promise.resolve([
-            linked(72, "delivered", "active"),
-            linked(73, "delivered", "queued"),
-            linked(74, "delivering", "active"),
-          ]);
         }
         return Promise.reject(new Error(`Unexpected request: ${path}`));
       });
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false } },
       });
+      // The server leaves these out; a stale copy is still never drawn.
       const view = renderSessionChat(
         {
           chatMode: "managed_local",
           timelineItems: [loadedUserRow(72), loadedUserRow(73), loadedUserRow(74)],
           onOutboxChange,
           session: makeSession({ provider: "codex" }),
+          inputRows: inputRowsOf([
+            linked(72, "delivered", "active"),
+            linked(73, "delivered", "queued"),
+            linked(74, "delivering", "active"),
+          ] as QueuedInputSummary[]),
         },
         { queryClient },
       );
       try {
-        await waitFor(() =>
-          expect(requestMock.mock.calls.some(([p]) => String(p).endsWith("/inputs"))).toBe(true),
-        );
         await waitForDuration(300);
         expect(lastOutbox(onOutboxChange)).toEqual([]);
       } finally {
@@ -4684,7 +4542,7 @@ describe("SessionChat", () => {
       }
     });
 
-    it("settles this browser's send once its receipt is in the transcript, even if the turn never ends", async () => {
+    it("settles this browser's send once the server links it to a transcript row, even if the turn never ends", async () => {
       const onOutboxChange = vi.fn();
       let linked = false;
       let clientRequestId = "";
@@ -4711,7 +4569,6 @@ describe("SessionChat", () => {
             },
           ]);
         }
-        if (String(path).endsWith("/inputs") && !init) return Promise.resolve([]);
         if (String(path).endsWith("/input") && init?.method === "POST") {
           clientRequestId = JSON.parse(String(init.body ?? "{}")).client_request_id;
           return Promise.resolve({
@@ -4742,20 +4599,14 @@ describe("SessionChat", () => {
       });
 
       // The transcript has the message; the run-end never arrived, so the
-      // turn reads active and stale. That is not "Not confirmed". The row
-      // stays until this page reads the event, then the event replaces it.
+      // turn reads active and stale. That is not "Not confirmed": the server's
+      // transcript row owns it from here, and this page lets its own row go.
       linked = true;
       await act(async () => {
         await view.queryClient.invalidateQueries({
           queryKey: ["session-input", "sess-1", clientRequestId],
         });
       });
-      await waitFor(() => {
-        expect(lastOutbox(onOutboxChange)).toMatchObject([
-          { key: expect.stringMatching(/^receipt:/), text: "start the turn" },
-        ]);
-      });
-      view.rerenderSessionChat({ timelineItems: [loadedUserRow(81)] });
       await waitFor(() => {
         expect(lastOutbox(onOutboxChange)).toEqual([]);
       });
@@ -4765,45 +4616,44 @@ describe("SessionChat", () => {
     });
 
     it("reports no outbox row for a transcript-linked failed or delivery-unknown receipt", async () => {
-      requestMock.mockImplementation((path: string, init?: RequestInit) => {
+      requestMock.mockImplementation((path: string) => {
         if (String(path).endsWith("/lock")) {
           return Promise.resolve({ locked: false, fork_available: false });
-        }
-        if (String(path).endsWith("/inputs") && !init) {
-          return Promise.resolve([
-            {
-              id: 73,
-              client_request_id: "linked-delivering",
-              text: "linked while delivering",
-              intent: "auto",
-              status: "delivering",
-              last_error: "provider_delivery_unknown: lost the ack",
-              durable_event_id: "73",
-              turn: { turn_id: "t1", run_id: "r1", state: "active", is_fresh: false },
-              created_at: null,
-              attachments: [],
-            },
-            {
-              id: 74,
-              client_request_id: "linked-failed",
-              text: "linked then failed",
-              intent: "auto",
-              status: "failed",
-              last_error: "provider exited",
-              durable_event_id: "74",
-              turn: { turn_id: "t2", run_id: "r2", state: "failed", is_fresh: false },
-              created_at: null,
-              attachments: [],
-            },
-          ]);
         }
         return Promise.reject(new Error(`Unexpected request: ${path}`));
       });
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false } },
       });
+      const listedReceipts = [
+        {
+          id: 73,
+          client_request_id: "linked-delivering",
+          text: "linked while delivering",
+          intent: "auto",
+          status: "delivering",
+          last_error: "provider_delivery_unknown: lost the ack",
+          durable_event_id: "73",
+          turn: { turn_id: "t1", run_id: "r1", state: "active", is_fresh: false },
+          created_at: null,
+          attachments: [],
+        },
+        {
+          id: 74,
+          client_request_id: "linked-failed",
+          text: "linked then failed",
+          intent: "auto",
+          status: "failed",
+          last_error: "provider exited",
+          durable_event_id: "74",
+          turn: { turn_id: "t2", run_id: "r2", state: "failed", is_fresh: false },
+          created_at: null,
+          attachments: [],
+        },
+      ] as QueuedInputSummary[];
       const view = renderSessionChat(
         {
+          inputRows: inputRowsOf(listedReceipts),
           chatMode: "managed_local",
           timelineItems: [loadedUserRow(73), loadedUserRow(74)],
           session: makeSession({ provider: "codex" }),
@@ -4811,9 +4661,6 @@ describe("SessionChat", () => {
         { queryClient },
       );
       try {
-        await waitFor(() =>
-          expect(requestMock.mock.calls.some(([p]) => String(p).endsWith("/inputs"))).toBe(true),
-        );
         await act(() => waitForDuration(300));
         expect(view.onOutboxChange).toHaveBeenCalled();
         expect(view.outbox()).toEqual([]);
@@ -4827,16 +4674,12 @@ describe("SessionChat", () => {
       const user = userEvent.setup();
       const onOutboxChange = vi.fn();
       let multipartBody: FormData | null = null;
-      let linkedReceipt: Record<string, unknown> | null = null;
       requestMock.mockImplementation((path: string, init?: RequestInit) => {
         const requestPath = String(path);
         if (requestPath.endsWith("/lock")) {
           return Promise.resolve({ locked: false, fork_available: false });
         }
         if (requestPath.includes("/inputs?client_request_id=")) {
-          return Promise.resolve(linkedReceipt ? [linkedReceipt] : []);
-        }
-        if (requestPath.endsWith("/inputs") && !init) {
           return Promise.resolve([]);
         }
         if (
@@ -4945,33 +4788,14 @@ describe("SessionChat", () => {
         ]),
       );
       expect(window.localStorage.getItem(key)).not.toBeNull();
-      linkedReceipt = {
-        id: 44,
-        client_request_id: clientRequestId,
-        text: "no transcript echo yet",
-        intent: "auto",
-        status: "delivered",
-        durable_event_id: "44",
-        attachments: [
-          { filename: "reference.png", mime_type: "image/png", byte_size: 3 },
-        ],
-      };
-      await act(async () => {
-        await reopened.queryClient.invalidateQueries({
-          queryKey: ["session-input", "sess-1", clientRequestId],
-        });
+      // The projection brings the echo, stamped with the send's request id:
+      // the transcript row replaces this page's row and its stored copy.
+      reopened.rerenderSessionChat({
+        timelineItems: [makeLonghouseUserItem({ clientRequestId, text: "no transcript echo yet" })],
       });
-      // Linked: the server's record owns the row now, and it waits for this
-      // page to read the event, then the event replaces it.
-      await waitFor(() => {
-        expect(window.localStorage.getItem(key)).toBeNull();
-        expect(lastOutbox(onOutboxChange)).toMatchObject([
-          { state: "delivered", text: "no transcript echo yet" },
-        ]);
-      });
-      reopened.rerenderSessionChat({ timelineItems: [loadedUserRow(44)] });
       await waitFor(() => {
         expect(lastOutbox(onOutboxChange)).toEqual([]);
+        expect(window.localStorage.getItem(key)).toBeNull();
       });
       reopened.unmount();
     });
@@ -5003,7 +4827,6 @@ describe("SessionChat", () => {
             },
           ]);
         }
-        if (String(path).endsWith("/inputs") && !init) return Promise.resolve([]);
         if (String(path).endsWith("/input") && init?.method === "POST") {
           const payload = JSON.parse(String(init.body ?? "{}"));
           clientRequestId = payload.client_request_id;
@@ -5135,7 +4958,6 @@ describe("SessionChat", () => {
             },
           ]);
         }
-        if (String(path).endsWith("/inputs") && !init) return Promise.resolve([]);
         if (init?.method === "DELETE") {
           exactState = "cancelled";
           return Promise.resolve({ cancelled: true, live_input_id: "queued-turn" });
@@ -5218,7 +5040,6 @@ describe("SessionChat", () => {
         if (String(path).includes("/inputs?client_request_id=")) {
           return Promise.resolve([]);
         }
-        if (String(path).endsWith("/inputs") && !init) return Promise.resolve([]);
         if (String(path).endsWith("/input") && init?.method === "POST") {
           const payload = JSON.parse(String(init.body ?? "{}")) as Record<
             string,
@@ -5266,12 +5087,9 @@ describe("SessionChat", () => {
       expect(lastOutbox(onOutboxChange)[0].warning).toMatch(/model was not recorded/i);
     });
     it("stabilizes outbox notifications when the parent stores them", async () => {
-      requestMock.mockImplementation((path: string, init?: RequestInit) => {
+      requestMock.mockImplementation((path: string) => {
         if (String(path).endsWith("/lock")) {
           return Promise.resolve({ locked: false, fork_available: false });
-        }
-        if (String(path).endsWith("/inputs") && !init) {
-          return Promise.resolve([]);
         }
         return Promise.reject(new Error(`Unexpected request: ${path}`));
       });
@@ -5955,37 +5773,6 @@ describe("SessionChat composer status", () => {
       if (String(path).endsWith("/lock")) {
         return Promise.resolve({ locked: false, fork_available: false });
       }
-      if (String(path).endsWith("/inputs")) {
-        return Promise.resolve([
-          {
-            id: null,
-            live_input_id: "swept-receipt-1",
-            client_request_id: "web-swept-1",
-            text: "sure lets do it. review the plan before running it",
-            intent: "auto",
-            status: "failed",
-            disposition: "accepted",
-            delivery_status: "failed",
-            last_error:
-              "delivery_unknown: Input dispatch did not complete before the server deadline; check the transcript before resending.",
-            created_at: "2026-11-16T22:50:49Z",
-            attachments: [],
-          },
-          {
-            id: null,
-            live_input_id: "failed-receipt-2",
-            client_request_id: "web-failed-2",
-            text: "follow-up after disconnect",
-            intent: "auto",
-            status: "failed",
-            disposition: "accepted",
-            delivery_status: "failed",
-            last_error: "control channel disconnected",
-            created_at: "2026-11-16T22:51:10Z",
-            attachments: [],
-          },
-        ]);
-      }
       return Promise.reject(new Error(`Unexpected request: ${path}`));
     });
 
@@ -5996,7 +5783,37 @@ describe("SessionChat composer status", () => {
     disconnectedFacts.control.connection = "disconnected";
     disconnectedFacts.control.ownership = "owned";
 
+    const listedReceipts = [
+          {
+      id: null,
+      live_input_id: "swept-receipt-1",
+      client_request_id: "web-swept-1",
+      text: "sure lets do it. review the plan before running it",
+      intent: "auto",
+      status: "failed",
+      disposition: "accepted",
+      delivery_status: "failed",
+      last_error:
+        "delivery_unknown: Input dispatch did not complete before the server deadline; check the transcript before resending.",
+      created_at: "2026-11-16T22:50:49Z",
+      attachments: [],
+          },
+          {
+      id: null,
+      live_input_id: "failed-receipt-2",
+      client_request_id: "web-failed-2",
+      text: "follow-up after disconnect",
+      intent: "auto",
+      status: "failed",
+      disposition: "accepted",
+      delivery_status: "failed",
+      last_error: "control channel disconnected",
+      created_at: "2026-11-16T22:51:10Z",
+      attachments: [],
+          },
+    ] as QueuedInputSummary[];
     const view = renderSessionChat({
+      inputRows: inputRowsOf(listedReceipts),
       chatMode: "managed_local",
       timelineItems: [],
       onOutboxChange,
@@ -6074,9 +5891,6 @@ describe("SessionChat composer status", () => {
     requestMock.mockImplementation((path: string, init?: RequestInit) => {
       if (String(path).endsWith("/lock")) {
         return Promise.resolve({ locked: false, fork_available: false });
-      }
-      if (String(path).endsWith("/inputs") && !init) {
-        return Promise.resolve([]);
       }
       if (String(path).endsWith("/input") && init?.method === "POST") {
         sentPayloads.push(String(init.body ?? ""));

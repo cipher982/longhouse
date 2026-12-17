@@ -118,10 +118,6 @@ export function sendKey(clientRequestId: string): string {
   return `send:${clientRequestId}`;
 }
 
-export function outboxTimeMs(entry: OutboxEntry): number {
-  return entry.at ? parseUTC(entry.at).getTime() : Number.NaN;
-}
-
 export function outboxEntryIdentity(entry: OutboxEntry): string {
   return entry.clientRequestId ? sendKey(entry.clientRequestId) : entry.key;
 }

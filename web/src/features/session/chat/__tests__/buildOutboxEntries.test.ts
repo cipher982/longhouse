@@ -2,16 +2,18 @@ import { describe, expect, it } from "vitest";
 import type { QueuedInputSummary } from "@/shared/api/index";
 import { buildOutboxEntries, type OutboxActionHandlers } from "../buildOutboxEntries";
 import type { PendingManagedLocalInput } from "../inputOutboxStorage";
+import type { InputRow } from "../inputRows";
 
-const loaded = {
-  eventIds: new Set<string>(),
-  requestIds: new Set<string>(),
-  newestMs: Number.NaN,
-  newestUserMs: Number.NaN,
-};
+function tail(input: QueuedInputSummary): InputRow {
+  return { input, placement: "tail", after: 3 };
+}
+
+function anchored(input: QueuedInputSummary, after: number): InputRow {
+  return { input, placement: "anchored", after };
+}
 
 function build(
-  receiptRows: QueuedInputSummary[],
+  rows: Array<QueuedInputSummary | InputRow>,
   pending: PendingManagedLocalInput[] = [],
   extra: Partial<Parameters<typeof buildOutboxEntries>[0]> = {},
 ) {
@@ -20,10 +22,9 @@ function build(
     ownsManagedInputs: true,
     isManagedLocal: true,
     isComposerDisabled: false,
-    isSessionExecuting: false,
     isSubmitting: false,
-    loaded,
-    receiptRows,
+    echoed: new Set<string>(),
+    inputRows: rows.map((row) => ("input" in row ? row : tail(row))),
     pendingManagedLocalInputs: pending,
     turnEndedDraft: null,
     outboxActionsRef: { current: {} as OutboxActionHandlers },
@@ -107,201 +108,65 @@ describe("buildOutboxEntries receipt marks", () => {
     expect(steer.starting).toBe(false);
   });
 
-  it("anchors a running Console turn's send at the turn start, not the tail", () => {
+  it("stands each input where the server put it, in the server's order", () => {
+    const first = receipt({
+      client_request_id: "remote-1",
+      status: "delivered",
+      turn: { turn_id: "turn-1", state: "active", is_fresh: true },
+    });
+    const second = receipt({ id: 2, client_request_id: "remote-2", status: "delivered", turn: null });
+    const waiting = receipt({ id: 3, client_request_id: "remote-3", status: "queued", intent: "follow_up", turn: null });
+    const entries = build([anchored(first, 4), anchored(second, 9), tail(waiting)]);
+    expect(entries.map((entry) => [entry.clientRequestId, entry.placement, entry.after])).toEqual([
+      ["remote-1", "anchored", 4],
+      ["remote-2", "anchored", 9],
+      ["remote-3", "tail", 3],
+    ]);
+    expect(entries.map((entry) => entry.state)).toEqual(["delivered", "delivered", "follow-up"]);
+  });
+
+  it("gives this page's own send the place of its server row, and the tail until there is one", () => {
     const active = receipt({
       status: "delivered",
       delivery_status: "delivered",
-      created_at: "2026-12-16T04:35:53Z",
       turn: { turn_id: "turn-1", state: "active", is_fresh: true },
     });
-    const [placed] = build([active]);
-    expect(placed).toMatchObject({
-      at: "2026-12-16T04:35:53Z",
-      state: "delivered",
+    const [own] = build([anchored(active, 7)], [pendingSend({ phase: "active" })]);
+    expect(own).toMatchObject({ key: "pending:crid-1", state: "delivered", placement: "anchored", after: 7 });
+
+    const [early] = build([], [pendingSend({ phase: "active" })], {
+      exactReceipts: new Map([["crid-1", active]]),
     });
-    expect(placed.transcriptAnchor).toBe(false);
-
-    // A send queued behind an earlier Console turn belongs where that turn
-    // actually began, after the earlier turn's saved rows.
-    const [queuedThenStarted] = build([
-      receipt({
-        status: "delivered",
-        delivery_status: "delivered",
-        created_at: "2026-12-16T04:35:53Z",
-        turn: {
-          turn_id: "turn-1",
-          state: "active",
-          started_at: "2026-12-16T04:40:00Z",
-          is_fresh: true,
-        },
-      }),
-    ]);
-    expect(queuedThenStarted.at).toBe("2026-12-16T04:40:00Z");
-    expect(queuedThenStarted.transcriptAnchor).toBe(false);
-
-    // The executing machine's clock is the one transcript rows carry: a
-    // receipt stamped 20s ahead on the server must not move the send under
-    // the reply the turn already wrote.
-    const [skewed] = build([
-      receipt({
-        status: "delivered",
-        delivery_status: "delivered",
-        created_at: "2026-12-16T04:36:10Z",
-        turn: {
-          turn_id: "turn-1",
-          state: "active",
-          started_at: "2026-12-16T04:36:10Z",
-          transcript_started_at: "2026-12-16T04:35:53Z",
-          is_fresh: true,
-        },
-      }),
-    ]);
-    expect(skewed.at).toBe("2026-12-16T04:35:53Z");
-    expect(skewed.transcriptAnchor).toBe(true);
-
-    // A steer waiting for its own row keeps its place at the tail.
-    const [steer] = build([
-      receipt({
-        intent: "steer",
-        status: "delivering",
-        created_at: "2026-12-16T04:35:53Z",
-        turn: { turn_id: "turn-1", state: "active", is_fresh: true },
-      }),
-    ]);
-    expect(steer.state).toBe("steering");
-    expect(steer.at).toBeUndefined();
-
-    const [queued] = build([
-      receipt({
-        status: "delivering",
-        created_at: "2026-12-16T04:35:53Z",
-        turn: { turn_id: "turn-1", state: "queued", is_fresh: true },
-      }),
-    ]);
-    expect(queued.at).toBeUndefined();
+    expect(early).toMatchObject({ key: "pending:crid-1", state: "delivered" });
+    expect(early.placement).toBeUndefined();
   });
 
-  it("anchors this page's own active Console send at its receipt time", () => {
-    const active = receipt({
-      status: "delivered",
-      delivery_status: "delivered",
-      created_at: "2026-12-16T04:35:53Z",
-      turn: { turn_id: "turn-1", state: "active", is_fresh: true },
-    });
-    const [own] = build(
-      [active],
-      [pendingSend({ phase: "active", sentAt: "2026-12-16T04:35:55Z" })],
-    );
-    expect(own).toMatchObject({
-      state: "delivered",
-      at: "2026-12-16T04:35:53Z",
-    });
-  });
-
-  it("keeps the turn-start anchor as this page's own send settles", () => {
-    const [settledPending] = build(
-      [
-        receipt({
-          status: "delivered",
-          delivery_status: "delivered",
-          created_at: "2026-12-16T04:30:00Z",
-          turn: {
-            turn_id: "turn-1",
-            state: "completed",
-            started_at: "2026-12-16T04:40:00Z",
-            is_fresh: true,
-          },
-        }),
-      ],
-      [pendingSend({ phase: "delivered", sentAt: "2026-12-16T04:30:01Z" })],
-    );
-    expect(settledPending).toMatchObject({
-      state: "delivered",
-      at: "2026-12-16T04:40:00Z",
-    });
-  });
-
-  it("stands a wake where its turn began, not under that turn's reply", () => {
-    // The 2026-12-16 case: a scheduled wake-up at 21:04 whose turn ended at
-    // 21:06 drew under the turn's final answer.
+  it("stands a wake where the server put it, as a wake", () => {
     const [wake] = build([
-      receipt({
-        client_request_id: "wake:fd42ba2a:1",
-        origin: "wake",
-        text: "Scheduled wake-up",
-        status: "delivered",
-        created_at: "2026-12-16T21:04:00.385Z",
-        turn: { turn_id: "turn-w", state: "completed", origin: "wake", is_fresh: false },
-      }),
-    ]);
-    expect(wake).toMatchObject({
-      origin: "wake",
-      state: "delivered",
-      at: "2026-12-16T21:04:00.385Z",
-    });
-    const [anchored] = build([
-      receipt({
-        client_request_id: "wake:fd42ba2a:2",
-        origin: "wake",
-        status: "delivered",
-        created_at: "2026-12-16T21:04:00.385Z",
-        turn: {
-          turn_id: "turn-w",
-          state: "active",
-          origin: "wake",
-          transcript_started_at: "2026-12-16T21:04:00.251Z",
-          is_fresh: true,
-        },
-      }),
-    ]);
-    expect(anchored).toMatchObject({ at: "2026-12-16T21:04:00.251Z", transcriptAnchor: true });
-  });
-
-  it("anchors a stale delivered Console send instead of dropping it to the tail", () => {
-    const [stale] = build([
-      receipt({
-        status: "delivered",
-        delivery_status: "delivered",
-        created_at: "2026-12-16T04:35:53Z",
-        turn: {
-          turn_id: "turn-1",
-          state: "active",
-          started_at: "2026-12-16T04:35:53Z",
-          is_fresh: false,
-        },
-      }),
-    ]);
-    expect(stale).toMatchObject({
-      state: "delivered",
-      at: "2026-12-16T04:35:53Z",
-    });
-  });
-
-  it("keeps the turn-start anchor after a queued Console turn settles", () => {
-    const [settled] = build(
-      [
+      anchored(
         receipt({
+          client_request_id: "wake:fd42ba2a:1",
+          origin: "wake",
+          text: "Scheduled wake-up",
           status: "delivered",
-          delivery_status: "delivered",
-          created_at: "2026-12-16T04:30:00Z",
-          turn: {
-            turn_id: "turn-1",
-            state: "completed",
-            started_at: "2026-12-16T04:40:00Z",
-            is_fresh: true,
-          },
+          turn: { turn_id: "turn-w", state: "completed", origin: "wake", is_fresh: false },
         }),
-      ],
-      [],
-      {
-        loaded: {
-          eventIds: new Set(),
-          requestIds: new Set(),
-          newestMs: Date.parse("2026-12-16T04:45:00Z"),
-          newestUserMs: Number.NaN,
-        },
-      },
-    );
-    expect(settled.at).toBe("2026-12-16T04:40:00Z");
+        12,
+      ),
+    ]);
+    expect(wake).toMatchObject({ origin: "wake", state: "delivered", placement: "anchored", after: 12 });
+  });
+
+  it("leaves an input to its transcript row once the loaded rows carry its request id", () => {
+    const delivered = receipt({ status: "delivered", turn: null });
+    expect(build([anchored(delivered, 2)], [], { echoed: new Set(["crid-1"]) })).toEqual([]);
+  });
+
+  it("says a delivered send whose run failed before it was recorded never reached the agent", () => {
+    const [lost] = build([
+      anchored(receipt({ status: "delivered", turn: { turn_id: "turn-1", state: "failed", is_fresh: true } }), 2),
+    ]);
+    expect(lost).toMatchObject({ state: "failed", detail: "the run ended before the agent read it", placement: "anchored" });
+    expect(lost.actions?.map((action) => action.label)).toEqual(["Discard"]);
   });
 });

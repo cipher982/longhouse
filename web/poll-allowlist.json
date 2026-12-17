@@ -58,8 +58,8 @@
     },
     {
       "file": "src/features/session/chat/useSessionInputQueries.ts",
-      "refetchInterval": 3,
-      "reason": "Bounded waits: lock status while locked, queued inputs until delivered, one pending send until delivered. Each stops when the wait ends."
+      "refetchInterval": 2,
+      "reason": "Bounded waits: lock status while locked, and one pending send of this page's until the projection carries its input row or transcript row. Each stops when the wait ends."
     },
     {
       "file": "src/features/session/rail/SessionRail.tsx",

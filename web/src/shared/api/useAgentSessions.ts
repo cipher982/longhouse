@@ -34,6 +34,7 @@ import {
 } from "./index";
 import { ApiError } from "./base";
 import { retryDelayAcrossRestart, shouldRetryAcrossRestart } from "./catalogRetry";
+import { inputItemIdentity, inputSignature, isChangingInput, isInputItem, settleInputItems } from "./projectionInputs";
 
 /**
  * Hook to fetch sessions for the timeline page.
@@ -318,6 +319,7 @@ type ProjectionInfiniteKey = [
 function projectionItemKey(item: AgentSessionProjectionResponse["items"][number]): string {
   if (item.kind === "event" && item.event) return `event:${item.event.id}`;
   if (item.kind === "action" && item.action) return `action:${item.action.id}`;
+  if (item.kind === "input" && item.input) return `input:${inputItemIdentity(item.input)}`;
   return `seam:${item.session_id}:${item.timestamp}`;
 }
 
@@ -389,7 +391,9 @@ export function stitchProjectionTail(
   freshTail: AgentSessionProjectionResponse,
 ): ProjectionPages | null {
   if (!sameTranscript(data.pages[data.pages.length - 1], freshTail)) return null;
-  const firstFreshKey = freshTail.items[0] ? projectionItemKey(freshTail.items[0]) : null;
+  // Input rows come and go between reads; the join anchors on a transcript row.
+  const firstFresh = freshTail.items.find((item) => !isInputItem(item));
+  const firstFreshKey = firstFresh ? projectionItemKey(firstFresh) : null;
   if (!firstFreshKey) return null;
   // The newest held copy of the fresh tail's first row: usually in the old
   // tail, in an older page when the fresh rows reach further back.
@@ -506,16 +510,21 @@ function fullTailReadDue(sessionId: string, tail: AgentSessionProjectionResponse
 
 /**
  * Where a delta read starts: the cursor before the oldest row that may still
- * change (the last few rows, and any tool call still running). Null when that
- * reaches the start of the held tail, which means read the whole tail.
+ * change (the last few rows, any tool call still running, and any input
+ * still in delivery or in a running turn). Null when that reaches the start
+ * of the held tail, which means read the whole tail.
  */
 export function projectionDeltaAnchor(
   tail: AgentSessionProjectionResponse,
 ): { index: number; cursor: string } | null {
   const items = tail.items;
   let index = Math.max(0, items.length - DELTA_OVERLAP_EVENTS);
-  const firstRunning = items.findIndex((item) => item.event?.tool_call_state === "running");
+  const firstRunning = items.findIndex(
+    (item) => item.event?.tool_call_state === "running" || isChangingInput(item),
+  );
   if (firstRunning >= 0) index = Math.min(index, firstRunning);
+  // Input rows carry no cursor: anchor on the transcript row before them.
+  while (index > 0 && isInputItem(items[index - 1])) index -= 1;
   if (index === 0) return null;
   const cursor = items[index - 1]?.event?.cursor;
   return cursor ? { index, cursor } : null;
@@ -547,9 +556,22 @@ export function applyProjectionDelta(
   }
   const tailRevision = revisionOf(tail);
   const deltaRevision = revisionOf(delta);
-  // Nothing newer than what is held: already applied, or overtaken.
-  if (tailRevision !== null && deltaRevision !== null && deltaRevision <= tailRevision) return data;
+  // Nothing newer than what is held: already applied, or overtaken. A read
+  // at the held revision may still carry newer input rows: a receipt or turn
+  // change does not move the transcript revision.
+  const sameRevision = tailRevision !== null && deltaRevision !== null && deltaRevision === tailRevision;
+  if (tailRevision !== null && deltaRevision !== null && deltaRevision < tailRevision) return data;
   const anchorAt = tail.items.findIndex((item) => item.event?.cursor === anchorCursor);
+  if (sameRevision) {
+    // An anchor the page does not hold: the caller reads the tail instead.
+    if (anchorAt < 0) return null;
+    if (inputSignature(tail.items.slice(anchorAt + 1)) === inputSignature(delta.items)) return data;
+    const freshTail: AgentSessionProjectionResponse = {
+      ...tail,
+      items: settleInputItems([...tail.items.slice(0, anchorAt + 1), ...delta.items]),
+    };
+    return { pages: [...data.pages.slice(0, -1), freshTail], pageParams: data.pageParams };
+  }
   if (anchorAt < 0) return null;
   const kept = tail.items.slice(0, anchorAt + 1);
   // Held rows the delta lacks mean a newer refresh landed first, unless both
@@ -560,13 +582,15 @@ export function applyProjectionDelta(
   // way until a full read (dogfood 2026-12-11, rows parked 9-38 s).
   const deltaIsNewer = tailRevision !== null && deltaRevision !== null;
   const deltaKeys = new Set(delta.items.map(projectionItemKey));
-  const heldNewer = tail.items.slice(anchorAt + 1).some((item) => !deltaKeys.has(projectionItemKey(item)));
+  const heldNewer = tail.items
+    .slice(anchorAt + 1)
+    .some((item) => !isInputItem(item) && !deltaKeys.has(projectionItemKey(item)));
   if (!deltaIsNewer && heldNewer && delta.items.length <= tail.items.length - kept.length) return data;
   // The tail page keeps its own older-direction cursor; the delta's points newer.
   const freshTail: AgentSessionProjectionResponse = {
     ...tail,
     generation_id: delta.generation_id,
-    items: [...kept, ...delta.items],
+    items: settleInputItems([...kept, ...delta.items]),
     total: delta.total,
     abandoned_events: delta.abandoned_events,
     transcript_revision: deltaRevision ?? tailRevision,
@@ -999,6 +1023,46 @@ export function applyPushedProjectionDelta(
   return applied;
 }
 
+/**
+ * Whether a held tail holds an input whose row can still change: a runtime
+ * wake may have moved it, and the server could not push a delta for it.
+ */
+export function heldTailHasChangingInput(queryClient: QueryClient, sessionId: string): boolean {
+  return projectionInfiniteQueries(queryClient, sessionId).some((query) =>
+    (tailPage(query.state.data as InfiniteData<AgentSessionProjectionResponse> | undefined)?.items ?? []).some(
+      isChangingInput,
+    ),
+  );
+}
+
+/**
+ * A pushed delta at the revision the page already holds: the transcript rows
+ * are the ones held, but a receipt or turn change moved an input row (a send
+ * started, failed or was taken back). Only the input rows are taken from it;
+ * a page at another revision leaves it (an older push, or a read under way).
+ * False when a held transcript at that revision lacks the delta's anchor, so
+ * the caller reads the tail instead.
+ */
+export function applyPushedInputRows(
+  queryClient: QueryClient,
+  sessionId: string,
+  delta: AgentSessionProjectionResponse & { anchor_cursor: string },
+): boolean {
+  let applied = true;
+  for (const query of projectionInfiniteQueries(queryClient, sessionId)) {
+    const queryKey = query.queryKey as ProjectionInfiniteKey;
+    if (queryKey[2]?.branch_mode !== "head") continue;
+    queryClient.setQueryData<InfiniteData<AgentSessionProjectionResponse>>(queryKey, (current) => {
+      const tail = tailPage(current);
+      if (!current || !tail || revisionOf(tail) !== revisionOf(delta)) return current;
+      const next = applyProjectionDelta(current, delta, delta.anchor_cursor);
+      if (next === null) applied = false;
+      return next ?? current;
+    });
+  }
+  return applied;
+}
+
 /** The rows one ingest commit added, as the wake carries them (`SessionWakeRows`). */
 export interface WakeRows extends AgentSessionProjectionResponse {
   base_revision: number;
@@ -1027,7 +1091,8 @@ function wakeRowsRefusal(tail: AgentSessionProjectionResponse, rows: WakeRows): 
   if (held !== rows.base_revision) return "revision";
   // A notice placed after the last row (an error, a sleep, a failed turn) is
   // placed by time on a read, possibly among the new rows.
-  const last = tail.items[tail.items.length - 1];
+  // Input rows are not placed by time; the rows append before tail inputs.
+  const last = [...tail.items].reverse().find((item) => !isInputItem(item));
   if (last && !last.event?.cursor) return "notice_tail";
   const firstAt = rows.items.length > 0 ? Date.parse(rows.items[0].timestamp) : Number.NaN;
   const heldKeys = new Set<string>();
@@ -1096,7 +1161,7 @@ export function applyWakeRows(
       const freshTail: AgentSessionProjectionResponse = {
         ...tail,
         generation_id: rows.generation_id,
-        items: [...withStates(tail).items, ...rows.items],
+        items: settleInputItems([...withStates(tail).items, ...rows.items]),
         total: (tail.total ?? 0) + (rows.events_added ?? 0),
         transcript_revision: rows.transcript_revision,
       };

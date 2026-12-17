@@ -19,12 +19,10 @@ import { WorkRow } from "../WorkRow";
 import {
   isTier3MechanicalItem,
   outboxEntryIdentity,
-  outboxTimeMs,
   resolveTaskNotificationSubagentId,
   sendKey,
   tier3ItemLabel,
   timelineItemRowId,
-  timelineItemTimeMs,
   turnEndForGroup,
   turnEndForInteraction,
 } from "./timelineHelpers";
@@ -37,10 +35,11 @@ interface BuildTimelineRowsOptions {
   filteredItems: TimelineItem[];
   foldsWork: boolean;
   livePreviewStart: number;
+  /** Anchored inputs, in the server's order. */
   placedOutbox: OutboxEntry[];
+  /** The index of the row an anchored input goes before. */
+  placedIndex: (entry: OutboxEntry) => number;
   tailOutbox: OutboxEntry[];
-  previewPrecedesSend: (item: TimelineItem, entry: OutboxEntry) => boolean;
-  savedReplyPrecedesSend: (item: TimelineItem, entry: OutboxEntry) => boolean;
   tailPosition: (entry: OutboxEntry) => number;
   messageRowKey: (event: AgentEvent) => string | number;
   foldIdentity: (item: TimelineItem) => string;
@@ -78,9 +77,8 @@ export function buildTimelineRows({
   foldsWork,
   livePreviewStart,
   placedOutbox,
+  placedIndex,
   tailOutbox,
-  previewPrecedesSend,
-  savedReplyPrecedesSend,
   tailPosition,
   messageRowKey,
   foldIdentity,
@@ -153,7 +151,7 @@ export function buildTimelineRows({
           tool_input_json: null,
           tool_output_text: null,
           tool_call_id: null,
-          timestamp: entry.at ?? entry.sentAt ?? "",
+          timestamp: entry.sentAt ?? "",
           input_origin: {
             authored_via: "longhouse",
             client_request_id: entry.clientRequestId ?? null,
@@ -358,31 +356,16 @@ export function buildTimelineRows({
     tier3Run = [];
   };
 
-  // Where each send stands, as the index of the row it goes before. A settled
-  // send stands among the rows by time, live ones included: placed above
-  // all live rows, a send sat over replies that came before it whenever the
-  // saved rows lag the live ones. A send on its way stands among the live
-  // rows (tailPosition).
+  // Where each send stands, as the index of the row it goes before: an
+  // anchored input where the server put it, a tail send among the live rows
+  // (tailPosition) or below them.
   const splits = new Map<number, OutboxEntry[]>();
   const put = (at: number, entry: OutboxEntry) => {
     const sends = splits.get(at);
     if (sends) sends.push(entry);
     else splits.set(at, [entry]);
   };
-  // A live row is judged as a tail send judges it (previewPrecedesSend), so
-  // a send keeps its place when it settles: a provider's stamp a moment
-  // older than the server's receipt does not lift the work above the send
-  // that started it. A saved reply that took over a live row the send came
-  // after keeps that row's place too.
-  const before = (entry: OutboxEntry, i: number) =>
-    i >= livePreviewStart
-      ? !previewPrecedesSend(filteredItems[i], entry)
-      : outboxTimeMs(entry) < timelineItemTimeMs(filteredItems[i]) && !savedReplyPrecedesSend(filteredItems[i], entry);
-  let next = 0;
-  for (let i = 0; i < filteredItems.length && next < placedOutbox.length; i++) {
-    while (next < placedOutbox.length && before(placedOutbox[next], i)) put(i, placedOutbox[next++]);
-  }
-  while (next < placedOutbox.length) put(filteredItems.length, placedOutbox[next++]);
+  for (const entry of placedOutbox) put(placedIndex(entry), entry);
   for (const entry of tailOutbox) put(livePreviewStart + tailPosition(entry), entry);
 
   const breaks = new Map<number, string>();

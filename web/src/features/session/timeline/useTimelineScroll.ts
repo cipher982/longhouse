@@ -677,7 +677,7 @@ export function useTimelineScroll({
   // searched views hide the outbox, so they are left where they are.
   // Keyed on sends, not visibility: clearing a filter is not a send.
   // Settled receipts placed among the rows are history, not a send.
-  const tailOutboxCount = outbox.filter((entry) => !entry.at).length;
+  const tailOutboxCount = outbox.filter((entry) => entry.placement !== "anchored").length;
   const prevOutboxCountRef = useRef(tailOutboxCount);
   // The typed query, not the debounced one: a send right after typing a
   // search is still a send made while reading filtered history.

@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   applyProjectionDelta,
+  applyPushedInputRows,
   applyPushedProjectionDelta,
   heldTranscriptRevision,
   projectionDeltaAnchor,
@@ -11,6 +12,8 @@ import {
   useAgentSessionProjectionInfinite,
 } from "../useAgentSessions";
 import type { AgentSessionProjectionResponse } from "../index";
+import type { QueuedInputSummary } from "../sessionChat";
+import { settleInputItems } from "../projectionInputs";
 
 const apiMocks = vi.hoisted(() => ({
   fetchAgentSessions: vi.fn(),
@@ -352,5 +355,88 @@ describe("transcript revision on held pages", () => {
 
     await expect(refreshAgentSessionProjectionTail(queryClient, sessionId)).resolves.toBe(false);
     expect(apiMocks.fetchAgentSessionProjection).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("input rows", () => {
+  type Item = AgentSessionProjectionResponse["items"][number];
+  const inputItem = (
+    clientRequestId: string,
+    overrides: Partial<QueuedInputSummary> = {},
+    placement: "anchored" | "tail" = "tail",
+  ): Item => ({
+    kind: "input",
+    session_id: "s",
+    timestamp: "2026-10-06T12:00:59Z",
+    placement,
+    input: {
+      client_request_id: clientRequestId,
+      text: "check the logs",
+      intent: "auto",
+      status: "delivering",
+      created_at: "2026-10-06T12:00:59Z",
+      turn: { turn_id: "t-1", state: "active", is_fresh: true },
+      ...overrides,
+    },
+  });
+  const withItems = (base: AgentSessionProjectionResponse, extra: Item[]) => ({ ...base, items: [...base.items, ...extra] });
+  const held = (tail: AgentSessionProjectionResponse) => ({ pages: [tail], pageParams: [{ anchor: "tail" }] });
+  const inputsOf = (data: { pages: AgentSessionProjectionResponse[] } | null | undefined) =>
+    data?.pages.at(-1)?.items.filter((item) => item.kind === "input").map((item) => item.input?.status);
+
+  it("takes a delta at the held revision when only its input rows changed (a console_turn wake)", () => {
+    const current = held(withItems(page(range(1, 25), { revision: 12 }), [inputItem("web-1")]));
+    const settled = withItems(page(range(10, 25), { revision: 12 }), [
+      inputItem("web-1", { status: "delivered", turn: { turn_id: "t-1", state: "completed", is_fresh: true } }),
+    ]);
+    const next = applyProjectionDelta(current, settled, "c-9");
+    expect(next).not.toBe(current);
+    expect(inputsOf(next)).toEqual(["delivered"]);
+    expect(next?.pages.at(-1)?.items.filter((item) => item.kind === "event").map((item) => item.event?.id)).toEqual(range(1, 25));
+    expect(next?.pages.at(-1)?.transcript_revision).toBe(12);
+    // The same rows again change nothing.
+    expect(applyProjectionDelta(next!, settled, "c-9")).toBe(next);
+  });
+
+  it("applies a pushed input-row change at the held revision, leaves other revisions, and declines a lost anchor", () => {
+    const queryClient = new QueryClient();
+    const key = ["agent-session-projection-infinite", "inputs-1", { limit: 1000, branch_mode: "head" }];
+    queryClient.setQueryData(key, held(withItems(page(range(1, 25), { revision: 12 }), [inputItem("web-1")])));
+    const push = (revision: number, anchor: number) => ({
+      ...withItems(page(range(anchor + 1, 25), { revision }), [inputItem("web-1", { status: "failed", last_error: "provider exited" })]),
+      anchor_cursor: `c-${anchor}`,
+    });
+
+    expect(applyPushedInputRows(queryClient, "inputs-1", push(11, 9))).toBe(true);
+    expect(inputsOf(queryClient.getQueryData(key))).toEqual(["delivering"]);
+
+    expect(applyPushedInputRows(queryClient, "inputs-1", push(12, 9))).toBe(true);
+    expect(inputsOf(queryClient.getQueryData(key))).toEqual(["failed"]);
+
+    expect(applyPushedInputRows(queryClient, "inputs-1", { ...push(12, 9), anchor_cursor: "c-999" })).toBe(false);
+  });
+
+  it("starts a delta read above an input that can still change, never above a settled one or a wake", () => {
+    const at = (position: number, item: Item) => {
+      const base = page(range(1, 40));
+      return { ...base, items: [...base.items.slice(0, position), item, ...base.items.slice(position)] };
+    };
+    const running = inputItem("web-1", { status: "delivered" }, "anchored");
+    expect(projectionDeltaAnchor(at(5, running))).toEqual({ index: 5, cursor: "c-5" });
+    const settled = inputItem("web-1", { status: "delivered", turn: { turn_id: "t-1", state: "completed" } }, "anchored");
+    expect(projectionDeltaAnchor(at(5, settled))?.cursor).toBe("c-20");
+    const wake = inputItem("wake:1", { origin: "wake" }, "anchored");
+    expect(projectionDeltaAnchor(at(5, wake))?.cursor).toBe("c-20");
+  });
+
+  it("drops an input once the page holds the row carrying its request id, and keeps tail inputs below new rows", () => {
+    const echoed = page([26]).items[0];
+    const echo: Item = {
+      ...echoed,
+      event: { ...echoed.event!, role: "user", input_origin: { authored_via: "longhouse", client_request_id: "web-1" } },
+    };
+    const anchored = inputItem("web-2", {}, "anchored");
+    const settled = settleInputItems([...page([24]).items, inputItem("web-1"), anchored, inputItem("web-3"), ...page([25]).items, echo]);
+    expect(settled.map((item) => item.event?.id ?? item.input?.client_request_id)).toEqual([24, "web-2", 25, 26, "web-3"]);
   });
 });

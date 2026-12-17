@@ -1400,8 +1400,8 @@ test.describe("Session Detail Page", () => {
         },
       );
 
-      // The inputs-poll query also fires when the queue chip is gated on;
-      // stub it so we don't surface noisy network errors during the test.
+      // A pending send's receipt is read by request id until the projection
+      // carries its input row; stub that read so it raises no network error.
       await page.route(
         new RegExp(String.raw`/api/sessions/${sessionId}/inputs(?:\?.*)?$`),
         async (route) => {

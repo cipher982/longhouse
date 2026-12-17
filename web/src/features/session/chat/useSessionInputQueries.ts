@@ -1,19 +1,19 @@
-import { useEffect, useMemo, useRef, type Dispatch, type RefObject, type SetStateAction } from "react";
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, type Dispatch, type RefObject, type SetStateAction } from "react";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   fetchSessionInput,
-  fetchSessionInputs,
   fetchSessionLockStatus,
   type QueuedInputSummary,
   type SessionLockInfo,
 } from "@/shared/api/index";
 import { HOST_LINK_COPY } from "@/shared/hostLink/copy";
 import type { TimelineItem } from "@/shared/session/model";
+import type { InputRow } from "./inputRows";
 import { rememberSendPreviews } from "./sendPreviews";
 import {
+  echoedRequestIds,
   failedBeforeRecorded,
   isSettledDelivery,
-  loadedTranscript,
 } from "./unrecordedInputs";
 import {
   ACCEPTED_INPUT_PHASES,
@@ -44,6 +44,8 @@ interface UseSessionInputQueriesOptions {
   isSessionExecuting: boolean;
   windowActivity: "focused" | "ambient" | "hidden";
   timelineItems: TimelineItem[] | undefined;
+  /** The server's input rows from the loaded projection. */
+  inputRows: readonly InputRow[];
   pendingManagedLocalInputs: PendingManagedLocalInput[];
   setPendingManagedLocalInputs: Dispatch<SetStateAction<PendingManagedLocalInput[]>>;
   postsInFlightRef: RefObject<Set<string>>;
@@ -58,6 +60,7 @@ export function useSessionInputQueries({
   isSessionExecuting,
   windowActivity,
   timelineItems,
+  inputRows,
   pendingManagedLocalInputs,
   setPendingManagedLocalInputs,
   postsInFlightRef,
@@ -65,8 +68,6 @@ export function useSessionInputQueries({
   hostResumeRetryWaitersRef,
   setError,
 }: UseSessionInputQueriesOptions) {
-  const queryClient = useQueryClient();
-
   const pendingOutboxSessionRef = useRef<string | null>(null);
   useEffect(() => {
     let mounted = true;
@@ -149,9 +150,18 @@ export function useSessionInputQueries({
     };
   }, [sessionId, setError, setPendingManagedLocalInputs]);
 
-  // What the loaded rows show of the sends: which events and request ids,
-  // and the newest saved row's time (see transcriptShowsSend).
-  const loaded = useMemo(() => loadedTranscript(timelineItems), [timelineItems]);
+  // The sends the loaded rows show, by the request id the server stamped.
+  const echoed = useMemo(() => echoedRequestIds(timelineItems), [timelineItems]);
+  // The server's own record of each input it shows, from the projection.
+  const served = useMemo(
+    () =>
+      new Map(
+        inputRows.flatMap((row) =>
+          row.input.client_request_id ? [[row.input.client_request_id, row.input] as const] : [],
+        ),
+      ),
+    [inputRows],
+  );
 
   useEffect(() => {
     if (pendingManagedLocalInputs.length === 0 || !timelineItems) return;
@@ -198,61 +208,6 @@ export function useSessionInputQueries({
   );
   const isSendLocked = Boolean(lockInfo?.locked) || isSessionExecuting;
 
-  const queuedInputsQuery = useQuery<QueuedInputSummary[]>({
-    queryKey: ["session-inputs", sessionId],
-    queryFn: async () => {
-      try {
-        return await fetchSessionInputs(sessionId);
-      } catch {
-        return [];
-      }
-    },
-    enabled: Boolean(sessionId) && ownsManagedInputs,
-    retry: false,
-    refetchOnWindowFocus: false,
-    refetchInterval: (query) => {
-      if (windowActivity === "hidden") return false;
-      const rows = query.state.data ?? [];
-      const active = rows.some((row) => {
-        if (inTranscript(row)) return false;
-        const turnState = row.turn?.state;
-        if (turnState && NONTERMINAL_CONSOLE_TURN_STATES.has(turnState)) {
-          return row.turn?.is_fresh === true;
-        }
-        return row.status === "queued" || row.status === "delivering";
-      });
-      if (!active) return false;
-      return windowActivity === "ambient" ? 10_000 : 2_000;
-    },
-    staleTime: 10_000,
-  });
-
-  // A turn another client started (the phone, the CLI, another tab) is not in
-  // the receipts this page read before it, and nothing above polls an empty
-  // list: its prompt showed nowhere until the transcript wrote it, which OMP
-  // does for a new session only when the first turn ends (2026-12-09). Read
-  // the receipts again when the session starts running.
-  useEffect(() => {
-    if (!isSessionExecuting || !ownsManagedInputs || !sessionId) return;
-    void queryClient.invalidateQueries({ queryKey: ["session-inputs", sessionId] });
-  }, [isSessionExecuting, ownsManagedInputs, queryClient, sessionId]);
-
-  const hasDeliveredLocalInput = pendingManagedLocalInputs.some((pending) =>
-    ACCEPTED_INPUT_PHASES.has(pending.phase),
-  );
-  useEffect(() => {
-    if (!hasDeliveredLocalInput || !timelineItems?.length) return;
-    const refresh = setTimeout(() => {
-      void queryClient.invalidateQueries({
-        queryKey: ["session-inputs", sessionId],
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["session-input", sessionId],
-      });
-    }, 250);
-    return () => clearTimeout(refresh);
-  }, [hasDeliveredLocalInput, queryClient, sessionId, timelineItems]);
-
   const exactInputQueries = useQueries({
     queries: pendingManagedLocalInputs.map((pending) => ({
       queryKey: ["session-input", sessionId, pending.clientRequestId],
@@ -262,13 +217,10 @@ export function useSessionInputQueries({
         ownsManagedInputs &&
         pending.phase !== "failed" &&
         !postsInFlightRef.current.has(pending.clientRequestId) &&
-        // Delivered, and the POST answer already listed its receipt.
-        !(
-          pending.phase === "delivered" &&
-          (queuedInputsQuery.data ?? []).some(
-            (row) => row.client_request_id === pending.clientRequestId,
-          )
-        ),
+        // The projection carries the server's record (its input row or its
+        // transcript row) from here; this read only covers the gap before.
+        !served.has(pending.clientRequestId) &&
+        !echoed.has(pending.clientRequestId),
       refetchOnWindowFocus: false,
       staleTime: 1_000,
       refetchInterval: (query: { state: { data: unknown } }) => {
@@ -309,16 +261,6 @@ export function useSessionInputQueries({
       ];
     }),
   );
-  // A send's own receipt (polled by request id), kept only where it is the
-  // freshest copy: when the list was read more recently and holds the
-  // receipt, the listed copy wins everywhere it is read.
-  const listedReadAt = queuedInputsQuery.dataUpdatedAt;
-  const exactReadAt = new Map<string, number>();
-  exactInputQueries.forEach((query, index) => {
-    const clientRequestId = pendingManagedLocalInputs[index]?.clientRequestId;
-    if (clientRequestId && query.data) exactReadAt.set(clientRequestId, query.dataUpdatedAt);
-  });
-  const exactReadAtKey = JSON.stringify([...exactReadAt]);
   // Sends the server has no record of, and when that was read.
   const exactMissingAt = new Map<string, number>();
   exactInputQueries.forEach((query, index) => {
@@ -328,93 +270,56 @@ export function useSessionInputQueries({
     }
   });
   const exactMissingAtKey = JSON.stringify([...exactMissingAt]);
+  // A send's own receipt, read by request id before the projection has it.
   const exactInputRows = useMemo(() => {
     const rows = new Map<string, QueuedInputSummary>();
-    const readAt = new Map<string, number>(JSON.parse(exactReadAtKey) as [string, number][]);
-    const listedIds = new Set((queuedInputsQuery.data ?? []).map((row) => row.client_request_id));
     exactInputQueries.forEach((query, index) => {
       const row = query.data;
       const clientRequestId = pendingManagedLocalInputs[index]?.clientRequestId;
-      if (!row || !clientRequestId) return;
-      if (listedIds.has(clientRequestId) && (readAt.get(clientRequestId) ?? 0) < listedReadAt) return;
-      rows.set(clientRequestId, row);
+      if (row && clientRequestId) rows.set(clientRequestId, row);
     });
     return rows;
     // exactInputRowsKey stands for the exact queries' rows.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [exactInputRowsKey, exactReadAtKey, listedReadAt, pendingManagedLocalInputs, queuedInputsQuery.data]);
+  }, [exactInputRowsKey, pendingManagedLocalInputs]);
+  // The server's input row wins over this page's own read once it is here.
+  const receiptFor = useCallback(
+    (clientRequestId: string) => served.get(clientRequestId) ?? exactInputRows.get(clientRequestId),
+    [exactInputRows, served],
+  );
 
   useEffect(() => {
-    const listed = queuedInputsQuery.data ?? [];
     const linkedIds = pendingManagedLocalInputs
       .filter((pending) => ACCEPTED_INPUT_PHASES.has(pending.phase))
       .filter((pending) => {
-        const listedReceipt = listed.find(
-          (row) => row.client_request_id === pending.clientRequestId,
-        );
-        const receipt =
-          exactInputRows.get(pending.clientRequestId) ?? listedReceipt;
-        // The transcript has it, or its delivery settled and the served
-        // receipt list now carries it: either way the server's record owns
-        // the row from here, for this browser and every other client alike.
+        const servedReceipt = served.get(pending.clientRequestId);
+        // The transcript has it, or its delivery settled and the server's
+        // input row carries it: either way the server's record owns the row
+        // from here, for this browser and every other client alike.
         return (
-          inTranscript(receipt) ||
-          loaded.requestIds.has(pending.clientRequestId) ||
+          inTranscript(receiptFor(pending.clientRequestId)) ||
+          echoed.has(pending.clientRequestId) ||
           (pending.phase === "delivered" &&
-            listedReceipt?.created_at != null &&
-            isSettledDelivery(listedReceipt) &&
-            !failedBeforeRecorded(listedReceipt))
+            servedReceipt != null &&
+            isSettledDelivery(servedReceipt) &&
+            !failedBeforeRecorded(servedReceipt))
         );
       })
       .map((pending) => pending.clientRequestId);
     if (linkedIds.length === 0) return;
-    // The receipt row takes over from the pending row in this same render.
-    // Give the receipt list the freshest copy (the exact poll often answers
-    // first) so the row does not fall back to an older state for a frame.
-    const fresher = linkedIds
-      .map((clientRequestId) => exactInputRows.get(clientRequestId))
-      .filter((row): row is QueuedInputSummary => Boolean(row));
-    if (fresher.length > 0) {
-      queryClient.setQueryData<QueuedInputSummary[]>(
-        ["session-inputs", sessionId],
-        (current) => {
-          const rows = current ?? [];
-          const byId = new Map(fresher.map((row) => [row.client_request_id, row]));
-          const merged = rows.map((row) => byId.get(row.client_request_id) ?? row);
-          for (const row of fresher) {
-            if (!rows.some((existing) => existing.client_request_id === row.client_request_id)) {
-              merged.push(row);
-            }
-          }
-          return merged;
-        },
-      );
-    }
     for (const clientRequestId of linkedIds) {
       clearInputOutbox(sessionId, clientRequestId);
     }
     setPendingManagedLocalInputs((current) =>
       current.filter((pending) => !linkedIds.includes(pending.clientRequestId)),
     );
-  }, [
-    exactInputRows,
-    loaded,
-    pendingManagedLocalInputs,
-    queryClient,
-    queuedInputsQuery.data,
-    sessionId,
-    setPendingManagedLocalInputs,
-  ]);
+  }, [echoed, pendingManagedLocalInputs, receiptFor, served, sessionId, setPendingManagedLocalInputs]);
 
   useEffect(() => {
     if (pendingManagedLocalInputs.length === 0) return;
     const nextInputs = pendingManagedLocalInputs.map<PendingManagedLocalInput>(
       (pending) => {
-        const receipt =
-          exactInputRows.get(pending.clientRequestId) ??
-          queuedInputsQuery.data?.find(
-            (row) => row.client_request_id === pending.clientRequestId,
-          );
+        const receipt = receiptFor(pending.clientRequestId);
         if (!receipt) {
           // This page stopped trying and a read made after that finds no
           // record: Longhouse never got it, so a same-ID Retry is safe.
@@ -570,12 +475,11 @@ export function useSessionInputQueries({
     }
   }, [
     autoRetryTimersRef,
-    exactInputRows,
     exactMissingAtKey,
     hostResumeRetryWaitersRef,
     pendingManagedLocalInputs,
     postsInFlightRef,
-    queuedInputsQuery.data,
+    receiptFor,
     sessionId,
     setPendingManagedLocalInputs,
   ]);
@@ -585,8 +489,8 @@ export function useSessionInputQueries({
   );
   const dismissedInputIds = readDismissedInputIds(sessionId);
   const followUpsFull =
-    (queuedInputsQuery.data ?? []).filter(
-      (row) =>
+    inputRows.filter(
+      ({ input: row }) =>
         row.status === "queued" &&
         row.origin !== "wake" &&
         !(row.client_request_id && pendingInputIds.has(row.client_request_id)) &&
@@ -595,25 +499,17 @@ export function useSessionInputQueries({
         !inTranscript(row),
     ).length >= 5;
 
-  // The listed receipts, with a send's own receipt in place of its listed
-  // copy where that is fresher (exactInputRows holds only those).
-  const receiptRows = useMemo<QueuedInputSummary[]>(() => {
-    const listed = queuedInputsQuery.data ?? [];
-    const merged = listed.map((row) =>
-      (row.client_request_id ? exactInputRows.get(row.client_request_id) : undefined) ?? row,
-    );
-    const listedIds = new Set(listed.map((row) => row.client_request_id));
-    for (const [clientRequestId, row] of exactInputRows) {
-      if (!listedIds.has(clientRequestId)) merged.push(row);
-    }
-    return merged;
-  }, [exactInputRows, queuedInputsQuery.data]);
+  // This page's own reads, for sends the projection does not carry yet.
+  const exactReceipts = useMemo(() => {
+    const rows = new Map(exactInputRows);
+    for (const clientRequestId of served.keys()) rows.delete(clientRequestId);
+    return rows;
+  }, [exactInputRows, served]);
 
   return {
-    loaded,
+    echoed,
     isSendLocked,
     followUpsFull,
-    receiptRows,
-    refetchQueuedInputs: queuedInputsQuery.refetch,
+    exactReceipts,
   };
 }
