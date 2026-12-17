@@ -53,7 +53,11 @@ pub(crate) fn publish_live_previews(state: &AppState, owner_id: i64, previews: &
             .get("complete")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        tracing::info!(
+        // One line per streamed preview: debug, under its own target, so a
+        // tenant's log is not almost all previews. Terminal truth's QA host
+        // turns it on to count what the host published.
+        tracing::debug!(
+            target: "live_transcript",
             "live_transcript publish session={} seq={} age_ms={:.1} text_len={} complete={}",
             session_id,
             seq,

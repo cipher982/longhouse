@@ -76,6 +76,8 @@ class ScratchRuntimeHost:
             LONGHOUSE_OBJECTS_ROOT=str(objects_root),
             MODELS_CONFIG_PATH=str(SERVER_ROOT.parent / "config" / "models.json"),
             LONGHOUSE_EMBEDDING_PROJECTOR_DISABLED="1",
+            # host_publishes counts the host's per-preview publish lines, logged at debug.
+            RUST_LOG="info,live_transcript=debug",
         )
         environment.update(self.extra_environment)
         executable = find_longhouse_server_binary(SERVER_ROOT.parent)
