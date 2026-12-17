@@ -177,20 +177,75 @@ mod runtime_batch_decode_tests {
     }
 }
 
+fn invalid_runtime_batch(message: String) -> Response {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(json!({"detail": {"code": "invalid_runtime_batch", "message": message}})),
+    )
+        .into_response()
+}
+
+/// Read, decode and parse a runtime batch body into a payload whose `events`
+/// is a non-empty list.
+async fn read_runtime_batch(req: Request) -> Result<Value, Response> {
+    let content_encoding = req
+        .headers()
+        .get(header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "identity".to_string());
+    let raw_body = axum::body::to_bytes(req.into_body(), MAX_RUNTIME_BATCH_DECODED_BYTES)
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({"detail": {"code": "runtime_batch_too_large", "message": "Runtime event batch exceeds 16 MiB limit"}})),
+            )
+                .into_response()
+        })?;
+    let body_bytes =
+        decode_runtime_batch_body(content_encoding.as_str(), raw_body.to_vec()).await?;
+    let payload: Value = serde_json::from_slice(&body_bytes)
+        .map_err(|err| invalid_runtime_batch(format!("invalid JSON: {err}")))?;
+    match payload.get("events").and_then(Value::as_array) {
+        None => Err(invalid_runtime_batch(
+            "events must be a non-empty list".to_string(),
+        )),
+        Some(events) if events.is_empty() => Err(invalid_runtime_batch(
+            "events must contain at least 1 item".to_string(),
+        )),
+        Some(_) => Ok(payload),
+    }
+}
+
+/// The one rate-limit lane a runtime batch spends. A batch carrying a binding,
+/// terminal, pause or wake record spends lifecycle quota; status and any body
+/// that fails to parse spend ingest quota. Each request spends exactly one
+/// lane, so a flood of status observations never throttles the lifecycle
+/// record behind it (ARCHITECTURE.md, "Observations never compete with control").
+fn runtime_batch_lane(batch: &Result<Value, Response>) -> &'static str {
+    let lifecycle = batch.as_ref().is_ok_and(|payload| {
+        payload["events"].as_array().is_some_and(|events| {
+            events.iter().any(|ev| {
+                ev.get("kind")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_lifecycle_kind)
+            })
+        })
+    });
+    if lifecycle {
+        "lifecycle"
+    } else {
+        "ingest"
+    }
+}
+
 pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Request) -> Response {
     let principal = match verify_agents_caller_without_rate_limit(req.headers(), &state).await {
         Ok(p) => p,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
-    if let Err(retry_after) = enforce_agents_lane(&state, &principal, "runtime_events_admission").await
-    {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            [("Retry-After", retry_after.to_string())],
-            Json(json!({"detail": "Rate limit exceeded for agents API token."})),
-        )
-            .into_response();
-    }
     if !state.admission.is_open() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -199,52 +254,21 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
         )
             .into_response();
     }
-    let content_encoding = req
-        .headers()
-        .get(header::CONTENT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "identity".to_string());
-    let raw_body = match axum::body::to_bytes(req.into_body(), 16 * 1024 * 1024).await {
-        Ok(b) => b,
-        Err(_) => {
-            return (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                Json(json!({"detail": {"code": "runtime_batch_too_large", "message": "Runtime event batch exceeds 16 MiB limit"}})),
-            )
-                .into_response();
-        }
-    };
-    let body_bytes =
-        match decode_runtime_batch_body(content_encoding.as_str(), raw_body.to_vec()).await {
-        Ok(bytes) => bytes,
-        Err(resp) => return resp,
-    };
-    let mut payload: Value = match serde_json::from_slice(&body_bytes) {
-        Ok(v) => v,
-        Err(err) => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({"detail": {"code": "invalid_runtime_batch", "message": format!("invalid JSON: {err}")}})),
-            )
-                .into_response();
-        }
-    };
-    let Some(events_arr) = payload.get_mut("events").and_then(Value::as_array_mut) else {
+    let batch = read_runtime_batch(req).await;
+    if let Err(retry_after) =
+        enforce_agents_lane(&state, &principal, runtime_batch_lane(&batch)).await
+    {
         return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"detail": {"code": "invalid_runtime_batch", "message": "events must be a non-empty list"}})),
-        )
-            .into_response();
-    };
-    if events_arr.is_empty() {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"detail": {"code": "invalid_runtime_batch", "message": "events must contain at least 1 item"}})),
+            StatusCode::TOO_MANY_REQUESTS,
+            [("Retry-After", retry_after.to_string())],
+            Json(json!({"detail": "Rate limit exceeded for agents API token."})),
         )
             .into_response();
     }
+    let mut payload = match batch {
+        Ok(payload) => payload,
+        Err(resp) => return resp,
+    };
     // Enforce device binding for device-token callers so a token for machine A cannot
     // spoof runtime events claiming machine B.
     if !state.auth.auth_disabled {
@@ -254,7 +278,7 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            for ev in events_arr.iter_mut() {
+            for ev in payload["events"].as_array_mut().into_iter().flatten() {
                 if let Some(obj) = ev.as_object_mut() {
                     let ev_dev = obj
                         .get("device_id")
@@ -282,20 +306,6 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
                 }
             }
         }
-    }
-    let lifecycle = events_arr.iter().any(|ev| {
-        ev.get("kind")
-            .and_then(Value::as_str)
-            .is_some_and(is_lifecycle_kind)
-    });
-    let lane = if lifecycle { "lifecycle" } else { "ingest" };
-    if let Err(retry_after) = enforce_agents_lane(&state, &principal, lane).await {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            [("Retry-After", retry_after.to_string())],
-            Json(json!({"detail": "Rate limit exceeded for agents API token."})),
-        )
-            .into_response();
     }
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("owner_id".to_string(), json!(principal.owner_id));
@@ -499,6 +509,13 @@ mod tests {
     async fn setup_hardening_tenant(
         public_origin_configured: bool,
     ) -> (TenantContext, std::path::PathBuf) {
+        setup_tenant_with_rate_limit(public_origin_configured, 600).await
+    }
+
+    async fn setup_tenant_with_rate_limit(
+        public_origin_configured: bool,
+        agents_rate_limit_max_requests: usize,
+    ) -> (TenantContext, std::path::PathBuf) {
         let tmp = std::env::temp_dir().join(format!(
             "longhouse-sec-hardening-{}",
             Uuid::new_v4().simple()
@@ -530,7 +547,7 @@ mod tests {
                     default_owner_id: 1,
                     control_plane_auth: false,
                 },
-                agents_rate_limit_max_requests: 600,
+                agents_rate_limit_max_requests,
                 default_list_days_back: 14,
                 internal_api_secret: Some("unit-internal-secret".to_string()),
                 public_origin_configured,
@@ -746,6 +763,96 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(auth_metrics.status(), StatusCode::OK);
+
+        tenant.shutdown();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn each_runtime_batch_spends_one_lane_so_status_never_throttles_lifecycle() {
+        let (tenant, tmp) = setup_tenant_with_rate_limit(true, 2).await;
+        let state = tenant.app_state();
+        let user = state
+            .catalog
+            .call(
+                "auth.single_tenant.ensure.v2",
+                json!({"email": "lanes@example.com", "provider": "local", "provider_user_id": "lanes"}),
+            )
+            .await
+            .unwrap();
+        let raw_token = "zdt_lane_test_token_owner1_maca_0123456789";
+        state
+            .catalog
+            .call(
+                "auth.device.create.v2",
+                json!({
+                    "owner_id": user["user"]["id"].as_i64().unwrap(),
+                    "token_id": Uuid::new_v4().hyphenated().to_string(),
+                    "device_id": "mac-a",
+                    "token_hash": sha256_hex(raw_token),
+                }),
+            )
+            .await
+            .unwrap();
+        let app = build_router(state, false);
+        let post = |body: String| {
+            let app = app.clone();
+            async move {
+                app.oneshot(
+                    HttpRequest::builder()
+                        .method("POST")
+                        .uri("/api/agents/runtime/events/batch")
+                        .header("x-agents-token", raw_token)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status()
+            }
+        };
+        let event = |kind: &str| {
+            json!({"events": [{
+                "runtime_key": "codex:lanes",
+                "kind": kind,
+                "provider": "codex",
+                "phase": "running",
+                "source": "codex_hook",
+                "dedupe_key": Uuid::new_v4().to_string(),
+                "occurred_at": chrono::Utc::now().to_rfc3339(),
+            }]})
+            .to_string()
+        };
+
+        // A body that does not parse spends ingest quota, never lifecycle quota.
+        assert_eq!(
+            post("{".to_string()).await,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            post(r#"{"events":[]}"#.to_string()).await,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            post(event("phase_signal")).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(post("{".to_string()).await, StatusCode::TOO_MANY_REQUESTS);
+
+        // Status has spent the ingest lane; a lifecycle record still lands.
+        assert_ne!(
+            post(event("terminal_signal")).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_ne!(
+            post(event("pause_request")).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(
+            post(event("wake_signal")).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
 
         tenant.shutdown();
         let _ = fs::remove_dir_all(&tmp);
