@@ -1481,7 +1481,7 @@ pub(crate) fn assemble_session_facts(
                         tool_name, tool_input_json, tool_output_text, tool_call_id, \
                         tool_call_state, provisional_cursor, provisional_complete, event_origin, \
                         preview_observed_at, preview_updated_at, source, last_observation_id, \
-                        superseded_at \
+                        superseded_at, kind \
                  FROM live_session_live_previews \
                  WHERE session_id IN ({ph}) AND superseded_at IS NULL"
             );
@@ -1511,6 +1511,7 @@ pub(crate) fn assemble_session_facts(
                             "source": opt_trunc(row_opt_str(r, 16)?.as_deref(), 128),
                             "last_observation_id": opt_trunc(row_opt_str(r, 17)?.as_deref(), 512),
                             "superseded_at": encode_opt_dt(row_opt_str(r, 18)?.as_deref()),
+                            "kind": r.get::<_, String>(19)?,
                         }),
                     ))
                 })

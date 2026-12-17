@@ -5873,6 +5873,197 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    /// Post one OpenCode Helm tool preview the way the engine's bridge does (`preview_kind`
+    /// plus the real tool name), read the session's workspace stream the way a client and
+    /// the terminal-truth gate do, and return every preview kind the stream carried and the
+    /// kind of the stored preview a workspace snapshot serves.
+    async fn served_kinds_for_posted_preview(
+        posted_kind: &str,
+        tool_name: &str,
+    ) -> (Vec<String>, Value) {
+        let tmp = std::env::temp_dir().join(format!(
+            "longhouse-streams-preview-kind-{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let (_tenant, state, db_path) = make_tenant(
+            &tmp,
+            "preview-kind",
+            AuthConfig {
+                auth_disabled: true,
+                jwt_secret: None,
+                default_owner_id: 1,
+                control_plane_auth: false,
+            },
+            None,
+        );
+        let sid = Uuid::new_v4().to_string();
+        seed_session(&db_path, 1, &sid, "opencode", "preview-kind");
+        let app = crate::build_router(state.clone(), false);
+
+        let stream_resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::GET)
+                    .uri(format!(
+                        "/api/timeline/sessions/{sid}/workspace/stream?skip_initial=true&preview_kinds=thinking"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stream_resp.status(), StatusCode::OK);
+        let mut body = stream_resp.into_body().into_data_stream();
+        let mut buffer = String::new();
+        let mut frames: Vec<(String, Value)> = Vec::new();
+        let next_frames = |buffer: &mut String| {
+            let mut out = Vec::new();
+            while let Some(end) = buffer.find("\n\n") {
+                let block: String = buffer.drain(..end + 2).collect();
+                let name = block
+                    .lines()
+                    .find_map(|l| l.strip_prefix("event:"))
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                let data = block
+                    .lines()
+                    .find_map(|l| l.strip_prefix("data:"))
+                    .and_then(|s| serde_json::from_str::<Value>(s.trim()).ok())
+                    .unwrap_or(Value::Null);
+                out.push((name, data));
+            }
+            out
+        };
+        // The stream is open once it has said `host_lifecycle`.
+        while !frames.iter().any(|(name, _)| name == "host_lifecycle") {
+            let chunk = tokio::time::timeout(Duration::from_secs(2), body.next())
+                .await
+                .expect("workspace stream opens")
+                .unwrap()
+                .unwrap();
+            buffer.push_str(&String::from_utf8_lossy(&chunk));
+            frames.extend(next_frames(&mut buffer));
+        }
+
+        let run_id = Uuid::new_v4().to_string();
+        let event = json!({
+            "runtime_key": format!("opencode:{sid}"),
+            "session_id": sid,
+            "provider": "opencode",
+            "device_id": "dev-a",
+            "run_id": run_id,
+            "source": "opencode_server_bridge",
+            "kind": "progress_signal",
+            "occurred_at": Utc::now().to_rfc3339(),
+            "dedupe_key": format!("opencode-progress:{sid}:{run_id}:msg_1:1"),
+            "payload": {
+                "progress_kind": "opencode_helm_stream",
+                "turn_id": "msg_1",
+                "seq": 1,
+                "run_id": run_id,
+                "live_text": "spawn one helper",
+                "turn_completed": false,
+                "managed_transport": "opencode_server_bridge",
+                "execution_lifetime": "interactive",
+                "provider_session_id": "ses_1",
+                "preview_kind": posted_kind,
+                "tool_name": tool_name,
+                "tool_call_id": "call_1",
+                "tool_input": {"description": "spawn one helper", "prompt": "say hi", "subagent_type": "general"},
+                "tool_state": "running",
+            },
+        });
+        let post = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::POST)
+                    .uri("/api/agents/runtime/events/batch")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({"events": [event]}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(post.status(), StatusCode::OK);
+
+        // One post reaches the stream twice: the live preview itself, and the catalog commit's
+        // wake, which re-reads the session's stored preview. Read until both have arrived.
+        let is_live = |data: &Value| {
+            data["change_kind"] == "transcript_preview" && data["catalog_commit_seq"].is_null()
+        };
+        let is_wake = |data: &Value| data["catalog_commit_seq"].is_i64();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !(frames.iter().any(|(_, d)| is_live(d)) && frames.iter().any(|(_, d)| is_wake(d))) {
+            let chunk = tokio::time::timeout_at(deadline, body.next())
+                .await
+                .unwrap_or_else(|_| {
+                    panic!("a live frame and a catalog wake frame arrive: {frames:?}")
+                })
+                .unwrap()
+                .unwrap();
+            buffer.push_str(&String::from_utf8_lossy(&chunk));
+            frames.extend(next_frames(&mut buffer));
+        }
+
+        let snapshot = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::GET)
+                    .uri(format!("/api/agents/sessions/{sid}/workspace"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(snapshot.status(), StatusCode::OK);
+        let snapshot: Value = serde_json::from_slice(
+            &axum::body::to_bytes(snapshot.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+
+        state.lifecycle.cancel.cancel();
+        let _ = std::fs::remove_dir_all(&tmp);
+        let stream_kinds = frames
+            .iter()
+            .filter_map(|(_, data)| {
+                data["transcript_preview"]["kind"]
+                    .as_str()
+                    .map(str::to_string)
+            })
+            .collect();
+        (
+            stream_kinds,
+            snapshot["session"]["transcript_preview"]["kind"].clone(),
+        )
+    }
+
+    #[tokio::test]
+    async fn workspace_stream_serves_the_preview_kind_the_engine_posted() {
+        // The stored preview used to drop the kind and re-derive it from the tool name, so a
+        // subagent call the engine posted as a plain tool reached the stream once as `tool`
+        // (live) and again as `subagent` (catalog wake), and the terminal-truth mutation
+        // `opencode-helm-subagent-as-tool` stopped failing.
+        for posted in ["tool", "subagent"] {
+            let (stream, stored) = served_kinds_for_posted_preview(posted, "task").await;
+            assert!(!stream.is_empty(), "the preview reaches the stream");
+            assert!(
+                stream.iter().all(|kind| kind == posted),
+                "every frame carries the kind the engine posted ({posted}): {stream:?}"
+            );
+            assert_eq!(
+                stored,
+                json!(posted),
+                "the stored preview keeps the posted kind"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn control_ws_runtime_events_publish_live_preview() {
         let tmp = std::env::temp_dir().join(format!(

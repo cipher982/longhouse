@@ -930,7 +930,11 @@ pub(crate) fn apply_live_interaction_event(
     Ok(true)
 }
 
-/// Mirrors `upsert_live_session_live_preview`.
+/// Store a session's newest live preview, with the kind its producer gave it.
+///
+/// Every read of the stored preview (a workspace snapshot, the preview a catalog wake
+/// re-sends on the workspace stream) serves this kind, so it must be the kind the live
+/// frame carried: deriving it again from the tool name contradicted a producer's label.
 pub(crate) fn upsert_live_session_live_preview(
     conn: &Connection,
     cand: &LivePreviewCandidate,
@@ -948,10 +952,11 @@ pub(crate) fn upsert_live_session_live_preview(
         Option<String>,
         Option<String>,
         Option<String>,
+        String,
     )> = conn
         .query_row(
             "SELECT turn_key, seq, preview_observed_at, last_observation_id, superseded_at, \
-                    tool_name, tool_input_json, tool_output_text \
+                    tool_name, tool_input_json, tool_output_text, kind \
              FROM live_session_live_previews WHERE session_id = ?1",
             [&cand.session_id],
             |r| {
@@ -964,6 +969,7 @@ pub(crate) fn upsert_live_session_live_preview(
                     r.get("tool_name")?,
                     r.get("tool_input_json")?,
                     r.get("tool_output_text")?,
+                    r.get("kind")?,
                 ))
             },
         )
@@ -976,6 +982,7 @@ pub(crate) fn upsert_live_session_live_preview(
         .as_ref()
         .and_then(|v| serde_json::to_string(v).ok());
     let complete_i64 = if cand.provisional_complete { 1i64 } else { 0i64 };
+    let cand_kind = cand.effective_kind();
 
     let Some((
         ex_turn_key,
@@ -986,6 +993,7 @@ pub(crate) fn upsert_live_session_live_preview(
         ex_tool_name,
         ex_tool_input,
         ex_tool_output,
+        ex_kind,
     )) = existing
     else {
         conn.execute(
@@ -993,12 +1001,12 @@ pub(crate) fn upsert_live_session_live_preview(
                 session_id, thread_id, turn_key, seq, preview_text, preview_role, \
                 tool_name, tool_input_json, tool_output_text, tool_call_id, tool_call_state, \
                 provisional_cursor, provisional_complete, event_origin, \
-                preview_observed_at, preview_updated_at, source, last_observation_id \
+                preview_observed_at, preview_updated_at, source, last_observation_id, kind \
              ) VALUES ( \
                 ?1, ?2, ?3, ?4, ?5, ?6, \
                 ?7, ?8, ?9, ?10, ?11, \
                 ?12, ?13, ?14, \
-                ?15, ?16, ?17, ?18 \
+                ?15, ?16, ?17, ?18, ?19 \
              )",
             params![
                 cand.session_id,
@@ -1019,6 +1027,7 @@ pub(crate) fn upsert_live_session_live_preview(
                 now_ts,
                 cand.source,
                 cand.last_observation_id,
+                cand_kind,
             ],
         )
         .map_err(StoreError::from)?;
@@ -1052,10 +1061,11 @@ pub(crate) fn upsert_live_session_live_preview(
     }
 
     let same_turn = cand.turn_key == ex_turn_key;
-    let new_tool_name = if cand.tool_name.is_some() || !same_turn {
-        cand.tool_name.clone()
+    // The kind describes the call the tool name names, so it is kept with it.
+    let (new_tool_name, new_kind) = if cand.tool_name.is_some() || !same_turn {
+        (cand.tool_name.clone(), cand_kind)
     } else {
-        ex_tool_name
+        (ex_tool_name, ex_kind)
     };
     let new_tool_input = if cand_tool_input.is_some() {
         cand_tool_input
@@ -1078,7 +1088,7 @@ pub(crate) fn upsert_live_session_live_preview(
             provisional_cursor = ?11, provisional_complete = ?12, event_origin = ?13, \
             preview_observed_at = ?14, preview_updated_at = ?15, source = ?16, \
             last_observation_id = ?17, superseded_at = NULL, superseded_by_event_id = NULL, \
-            superseded_reason = NULL \
+            superseded_reason = NULL, kind = ?19 \
          WHERE session_id = ?18",
         params![
             cand.thread_id,
@@ -1099,6 +1109,7 @@ pub(crate) fn upsert_live_session_live_preview(
             cand.source,
             cand.last_observation_id,
             cand.session_id,
+            new_kind,
         ],
     )
     .map_err(StoreError::from)?;

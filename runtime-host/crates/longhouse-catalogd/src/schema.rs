@@ -591,6 +591,7 @@ pub const SCHEMA_TABLES: &[TableSpec] = &[
 	seq INTEGER,
 	preview_text TEXT NOT NULL,
 	preview_role VARCHAR(32) DEFAULT 'assistant' NOT NULL,
+	kind VARCHAR(16) DEFAULT 'reply' NOT NULL,
 	tool_name VARCHAR(128),
 	tool_input_json TEXT,
 	tool_output_text TEXT,

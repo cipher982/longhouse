@@ -1,7 +1,7 @@
 //! Live transcript preview fan-out and snapshot projection.
 
 use chrono::{DateTime, Duration, Utc};
-use longhouse_catalog_core::runtime_events::{candidate_should_replace, preview_kind};
+use longhouse_catalog_core::runtime_events::candidate_should_replace;
 use longhouse_catalog_core::time::{format_python_utc_iso, parse_sqlite_utc};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -313,6 +313,7 @@ fn str_field(value: Option<&Value>) -> Option<&str> {
 
 /// Build the public `transcript_preview` object from a session's live-preview fact row.
 /// Returns `None` when the row is absent, superseded, stale, or carries no text.
+/// The kind is the one stored with the row, which is the kind the live frame carried.
 pub fn transcript_preview_from_facts(
     facts: &Value,
     durable_activity_at: Option<&str>,
@@ -366,7 +367,7 @@ pub fn transcript_preview_from_facts(
             .unwrap_or(0)
     });
     let tool_name = str_field(row.get("tool_name")).map(str::to_string);
-    let kind = preview_kind(tool_name.as_deref());
+    let kind = str_field(row.get("kind"))?.to_string();
     let tool_input_json = match row.get("tool_input_json") {
         Some(Value::String(raw)) => serde_json::from_str(raw).unwrap_or(Value::Null),
         Some(other) if !other.is_null() => other.clone(),
