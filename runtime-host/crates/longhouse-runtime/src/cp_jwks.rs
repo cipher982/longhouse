@@ -339,6 +339,37 @@ struct PersistedJwksFile {
     keys: HashMap<String, RsaJwk>,
 }
 
+/// Clears this request's JWKS in-flight marker and wakes its waiters when the
+/// owning request ends, including when it is cancelled. The success and error
+/// branches clear it first, so on the normal path this finds nothing to do.
+struct InflightGuard<'a> {
+    cache: &'a Mutex<JwksCacheState>,
+    base: &'a str,
+    marker: Arc<Notify>,
+}
+
+impl Drop for InflightGuard<'_> {
+    fn drop(&mut self) {
+        let notify = {
+            let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.inflight.get(self.base) {
+                Some(current) if Arc::ptr_eq(current, &self.marker) => {
+                    guard.inflight.remove(self.base)
+                }
+                _ => None,
+            }
+        };
+        if let Some(n) = notify {
+            n.notify_waiters();
+        }
+    }
+}
+
+enum InflightRole {
+    Owner(Arc<Notify>),
+    Waiter(Arc<Notify>),
+}
+
 pub struct CpJwksVerifier {
     data_dir: PathBuf,
     cache: Mutex<JwksCacheState>,
@@ -453,7 +484,7 @@ impl CpJwksVerifier {
         let mut allow_stale = !force;
 
         loop {
-            let inflight_wait = {
+            let role = {
                 let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
                 let now = now_epoch_f64();
                 if !force {
@@ -481,40 +512,50 @@ impl CpJwksVerifier {
                     ));
                 }
                 if let Some(notify) = guard.inflight.get(&base) {
-                    Some(Arc::clone(notify))
+                    InflightRole::Waiter(Arc::clone(notify))
                 } else {
                     let notify = Arc::new(Notify::new());
-                    guard.inflight.insert(base.clone(), notify);
-                    None
+                    guard.inflight.insert(base.clone(), Arc::clone(&notify));
+                    InflightRole::Owner(notify)
                 }
             };
 
-            if let Some(notify) = inflight_wait {
-                let waited = tokio::time::timeout(
-                    Duration::from_secs_f64(JWKS_FETCH_WAIT_SECONDS),
-                    notify.notified(),
-                )
-                .await;
-                if waited.is_err() {
-                    let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-                    let now = now_epoch_f64();
-                    if allow_stale {
-                        if let Some(entry) = guard.entries.get(&base) {
-                            if entry.expires_at + JWKS_STALE_IF_ERROR_SECONDS > now {
-                                return Ok(entry.keys.clone());
+            let marker = match role {
+                InflightRole::Owner(marker) => marker,
+                InflightRole::Waiter(notify) => {
+                    let waited = tokio::time::timeout(
+                        Duration::from_secs_f64(JWKS_FETCH_WAIT_SECONDS),
+                        notify.notified(),
+                    )
+                    .await;
+                    if waited.is_err() {
+                        let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                        let now = now_epoch_f64();
+                        if allow_stale {
+                            if let Some(entry) = guard.entries.get(&base) {
+                                if entry.expires_at + JWKS_STALE_IF_ERROR_SECONDS > now {
+                                    return Ok(entry.keys.clone());
+                                }
                             }
                         }
+                        return Err(CpTokenError::AuthorityUnavailable(
+                            "CP JWKS refresh is still in progress".to_string(),
+                        ));
                     }
-                    return Err(CpTokenError::AuthorityUnavailable(
-                        "CP JWKS refresh is still in progress".to_string(),
-                    ));
+                    force = false;
+                    allow_stale = true;
+                    continue;
                 }
-                force = false;
-                allow_stale = true;
-                continue;
-            }
+            };
 
-            // We own the in-flight fetch for `base`.
+            // We own the in-flight fetch for `base`. If this future is dropped mid-fetch
+            // (axum drops a handler when its client disconnects), the guard clears the
+            // marker; otherwise every later request waits on it and fails closed forever.
+            let _inflight_guard = InflightGuard {
+                cache: &self.cache,
+                base: &base,
+                marker,
+            };
             let url = format!("{base}/api/identity/jwks.json");
             let fetch_result: Result<HashMap<String, RsaJwk>, String> = async {
                 let resp = http
@@ -1700,5 +1741,51 @@ mod tests {
             .is_none());
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    /// A request dropped while it owns the JWKS refresh (client disconnect) must not
+    /// wedge every later verification behind an in-flight marker nobody will clear.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dropped_jwks_refresh_does_not_wedge_later_requests() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let body = serde_json::json!({"keys": [{"kty":"RSA","kid":"k1","n":TEST_JWK_N,"e":TEST_JWK_E,"alg":"RS256","use":"sig"}]}).to_string();
+        tokio::spawn(async move {
+            let mut first = true;
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let hang = std::mem::replace(&mut first, false);
+                let body = body.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    if hang {
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                        return;
+                    }
+                    let resp = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body);
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("cpjwks-wedge-{}", std::process::id()));
+        let verifier = CpJwksVerifier::new(dir);
+        let http = reqwest::Client::new();
+        // First refresh owner is cancelled mid-fetch, as axum does when the client goes away.
+        let dropped = tokio::time::timeout(
+            Duration::from_millis(200),
+            verifier.fetch_jwks(&base, &http, false),
+        )
+        .await;
+        assert!(dropped.is_err(), "first fetch should have been cancelled");
+        // The control plane is healthy now; later requests must recover.
+        for attempt in 0..3 {
+            let got = verifier.fetch_jwks(&base, &http, false).await;
+            assert!(
+                got.is_ok(),
+                "attempt {attempt} after a dropped refresh: {got:?}"
+            );
+        }
     }
 }
