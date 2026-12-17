@@ -1167,6 +1167,12 @@ export interface SessionWorkspaceStreamChange {
    * the server checked the session's inputs and no input row changed.
    */
   input_rows?: "unchanged" | null;
+  /**
+   * The burst held a receipt, turn or runtime change, which can move an
+   * input row whatever kind the frame names (a turn ending beside an ingest
+   * is named "ingest"). Absent for an ingest alone, and from older servers.
+   */
+  inputs_moved?: boolean;
   /** Where the transcript is after this wake; absent on preview frames. */
   transcript_revision?: number | null;
   /** Replayed from the server's buffer on reconnect: its fanout stamp is how long this tab was away. */

@@ -855,8 +855,10 @@ async function refreshTailInFull(
  * kept its spinner, and an input its old state, until a reload. Re-reads each
  * (every running call, or those a new row names by tool_call_id, and every
  * moving input) and puts what the read serves in place, a few reads per round.
- * False when a read for a moving input failed: the round has not landed for
- * inputs, and the caller reads again.
+ * True once every moving input held above the tail was read again this pass
+ * (inputRereadPasses); false while one was not (the round's reads ran out,
+ * or one failed): the round has not landed for inputs, and the caller reads
+ * again, starting with the inputs read least recently.
  */
 async function rereadAboveTail(
   queryClient: QueryClient,
@@ -865,10 +867,16 @@ async function rereadAboveTail(
   only: Set<string> | null,
 ): Promise<boolean> {
   const { branch_mode } = queryKey[2];
+  type Item = ProjectionPages["pages"][number]["items"][number];
+  const passKey = JSON.stringify(queryKey);
+  const pass = inputRereadPasses.get(passKey) ?? { from: ++inputRereadClock, readAt: new Map<string, number>() };
+  inputRereadPasses.set(passKey, pass);
+  const lastRead = (item: Item) => pass.readAt.get(projectionItemKey(item)) ?? 0;
+  const owed = (item: Item) => inputMayMove(item) && lastRead(item) < pass.from;
   const tried = new Set<string>();
-  const wanted = (item: ProjectionPages["pages"][number]["items"][number]) => {
+  const wanted = (item: Item) => {
+    if (inputMayMove(item)) return owed(item);
     if (tried.has(projectionItemKey(item))) return false;
-    if (inputMayMove(item)) return true;
     const event = item.event;
     if (event?.tool_call_state !== "running") return false;
     return only === null || (event.tool_call_id != null && only.has(event.tool_call_id));
@@ -876,10 +884,16 @@ async function rereadAboveTail(
   for (let read = 0; read < MAX_HISTORY_REREADS; read += 1) {
     const data = queryClient.getQueryData<ProjectionPages>(queryKey);
     const tail = tailPage(data);
-    if (!data || !tail || data.pages.length < 2) return true;
+    if (!data || !tail || data.pages.length < 2) break;
     const above = data.pages.slice(0, -1).flatMap((page) => page.items);
-    const at = above.findIndex(wanted);
-    if (at < 0) return true;
+    // The row read least recently first (a call, or an input not read this
+    // pass), in page order.
+    let at = -1;
+    above.forEach((item, index) => {
+      if (wanted(item) && (at < 0 || lastRead(item) < lastRead(above[at]))) at = index;
+    });
+    if (at < 0) break;
+    const startedAt = ++inputRereadClock;
     let before = at - 1;
     while (before >= 0 && !above[before].event?.cursor) before -= 1;
     let after = at + 1;
@@ -905,18 +919,54 @@ async function rereadAboveTail(
           branch_mode,
         });
       } else {
-        return true;
+        // No row to read it from: nothing more to do for it this pass.
+        tried.add(projectionItemKey(above[at]));
+        pass.readAt.set(projectionItemKey(above[at]), startedAt);
+        continue;
       }
     } catch {
-      // A running call waits for the next round; a moving input is owed.
-      return !inputMayMove(above[at]);
+      break;
     }
-    // A row this read covered and that may still change is not read again this round.
-    tried.add(projectionItemKey(above[at]));
-    for (const item of page.items) tried.add(projectionItemKey(item));
+    // A row this read covered and that may still change is not read again
+    // this round; an input, not again this pass.
+    for (const item of [above[at], ...page.items]) {
+      tried.add(projectionItemKey(item));
+      if (isInputItem(item)) pass.readAt.set(projectionItemKey(item), startedAt);
+    }
     queryClient.setQueryData<ProjectionPages>(queryKey, (current) => replaceAboveTail(current, page, from));
   }
-  return true;
+  const held = (queryClient.getQueryData<ProjectionPages>(queryKey)?.pages.slice(0, -1) ?? []).flatMap((page) => page.items);
+  if (!held.some(owed)) {
+    inputRereadPasses.delete(passKey);
+    return true;
+  }
+  const moving = new Set(held.filter(inputMayMove).map(projectionItemKey));
+  for (const key of pass.readAt.keys()) if (!moving.has(key)) pass.readAt.delete(key);
+  return false;
+}
+
+/**
+ * Re-reads of the moving inputs held above each view's tail, by query key:
+ * when the pass began (`from`) and when each input's last re-read started,
+ * on one clock. An input re-read after `from` is done for the pass. A round
+ * that runs out of reads leaves the pass open, and the next round reads only
+ * the rest; the pass closes once none is left, and the next round starts
+ * another.
+ */
+type InputRereadPass = { from: number; readAt: Map<string, number> };
+const inputRereadPasses = new Map<string, InputRereadPass>();
+let inputRereadClock = 0;
+
+/**
+ * A change that may have moved inputs (a frame, a push the page declined):
+ * re-reads of the inputs held above the tail that started before now no
+ * longer count, so an open pass reads them again.
+ */
+export function markInputsAboveTailStale(queryClient: QueryClient, sessionId: string): void {
+  for (const query of projectionInfiniteQueries(queryClient, sessionId)) {
+    const pass = inputRereadPasses.get(JSON.stringify(query.queryKey));
+    if (pass) pass.from = ++inputRereadClock;
+  }
 }
 
 /** Where a re-read above the tail read from: forward after a cursor row, or back before one. */

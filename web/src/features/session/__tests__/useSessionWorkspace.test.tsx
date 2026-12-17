@@ -19,6 +19,7 @@ const agentSessionMocks = vi.hoisted(() => ({
   heldInputsMayMove: vi.fn(() => false),
   heldInputsBehind: vi.fn(() => false),
   inputsAboveTailMayMove: vi.fn(() => false),
+  markInputsAboveTailStale: vi.fn(),
 }));
 const visibilityMocks = vi.hoisted(() => ({
   useDocumentVisible: vi.fn(),
@@ -1065,6 +1066,42 @@ describe("useSessionWorkspace", () => {
       await flush();
       await wait(1_100);
       expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(3);
+      agentSessionMocks.inputsAboveTailMayMove.mockReturnValue(false);
+    });
+
+    it("reads the pages above the tail on an ingest frame whose burst also moved inputs, never on an ingest alone", async () => {
+      // A turn that ends beside an ingest names the frame "ingest"; the
+      // server flags the burst, and pushes the tail only.
+      const handlers = capture();
+      agentSessionMocks.inputsAboveTailMayMove.mockReturnValue(true);
+      for (const [revision, flagged] of [[11, false], [12, true]] as const) {
+        agentSessionMocks.applyPushedProjectionDelta.mockImplementationOnce(() => {
+          held = revision;
+          return true;
+        });
+        act(() =>
+          handlers()?.onWorkspaceChanged?.(
+            ingest(revision, { projection_delta: "follows", ...(flagged ? { inputs_moved: true } : {}) }),
+          ),
+        );
+        act(() => handlers()?.onProjectionDelta?.(delta(revision)));
+        await flush();
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(flagged ? 1 : 0);
+      }
+      // Rows on the wake, flagged the same way.
+      agentSessionMocks.applyWakeRows.mockImplementationOnce(() => {
+        held = 13;
+        return { applied: true, fullReadDue: false };
+      });
+      act(() =>
+        handlers()?.onWorkspaceChanged?.(
+          ingest(13, { rows: { base_revision: 12, transcript_revision: 13, items: [], tool_states: {} }, inputs_moved: true }),
+        ),
+      );
+      await flush();
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+      await wait(2_200);
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
       agentSessionMocks.inputsAboveTailMayMove.mockReturnValue(false);
     });
 

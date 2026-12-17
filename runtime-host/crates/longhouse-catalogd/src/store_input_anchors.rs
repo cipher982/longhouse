@@ -19,6 +19,7 @@
 //! commits land, so a read costs a binary search per input, not a walk.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use longhouse_catalog_core::time::parse_sqlite_utc;
 use longhouse_catalog_core::transcript::ANCHOR_AFTER_ALL;
@@ -69,8 +70,6 @@ struct AnchorIndex {
     /// Each raw commit: its server time (microseconds, never decreasing) and
     /// the raw commit that holds the newest row as of it.
     commits: Vec<(i64, i64)>,
-    /// When it was last read, for eviction.
-    used: u64,
 }
 
 fn key_from_row(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<KeyTuple> {
@@ -119,16 +118,19 @@ impl AnchorIndex {
                 *self = AnchorIndex::default();
             }
         }
-        let mut stmt = conn.prepare_cached(&format!(
-            "SELECT r.commit_seq, r.created_at, {KEY_COLS} {RENDERED_BY_COMMIT} \
-               AND r.commit_seq > ?3 \
-             ORDER BY r.commit_seq"
-        ))?;
-        let mut rows = stmt.query(params![session_id, generation_id, self.through_seq])?;
-        while let Some(row) = rows.next()? {
-            let seq: i64 = row.get(0)?;
-            let at: String = row.get(1)?;
-            let key = key_from_row(row, 2)?;
+        // Read every new row before taking any: a read that fails part way
+        // leaves the index as it was, not half way through a commit.
+        let rows: Vec<(i64, String, KeyTuple)> = conn
+            .prepare_cached(&format!(
+                "SELECT r.commit_seq, r.created_at, {KEY_COLS} {RENDERED_BY_COMMIT} \
+                   AND r.commit_seq > ?3 \
+                 ORDER BY r.commit_seq"
+            ))?
+            .query_map(params![session_id, generation_id, self.through_seq], |row| {
+                Ok((row.get(0)?, row.get(1)?, key_from_row(row, 2)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        for (seq, at, key) in rows {
             let same_commit = !self.commits.is_empty() && seq == self.through_seq;
             if self.newest.as_ref().is_none_or(|newest| key > *newest) {
                 self.newest = Some(key);
@@ -247,50 +249,75 @@ impl AnchorIndex {
 }
 
 /// [`AnchorIndex`] per render generation, least recently read dropped first.
-/// A read takes its generation's index out, extends and resolves it without
-/// the lock (a cold walk of a long session holds no other session up), and
-/// puts it back; a failed read drops it rather than keep a half-walked commit.
+/// Each generation has its own lock: a cold walk of a long session holds no
+/// other session up, and a second read of the same session waits for the
+/// first and reuses its walk instead of walking again.
 #[derive(Debug, Default)]
 pub(crate) struct InputAnchorCache {
-    by_generation: HashMap<String, AnchorIndex>,
+    by_generation: HashMap<String, CachedIndex>,
     commits: usize,
     tick: u64,
 }
 
+#[derive(Debug, Default)]
+struct CachedIndex {
+    index: Arc<Mutex<AnchorIndex>>,
+    /// Its commits when last read, for the cache's size.
+    commits: usize,
+    used: u64,
+}
+
 impl InputAnchorCache {
-    fn take(&mut self, generation_id: &str) -> AnchorIndex {
-        let index = self.by_generation.remove(generation_id).unwrap_or_default();
-        self.commits -= index.commits.len();
-        index
+    fn index(&mut self, generation_id: &str) -> Arc<Mutex<AnchorIndex>> {
+        self.by_generation
+            .entry(generation_id.to_string())
+            .or_default()
+            .index
+            .clone()
     }
 
-    fn put(&mut self, generation_id: &str, mut index: AnchorIndex) {
+    /// A read of `generation_id` left its index at `commits` commits.
+    fn note(&mut self, generation_id: &str, commits: usize) {
         self.tick += 1;
-        // Another read of this generation may have put one back meanwhile:
-        // keep whichever walked further.
-        if let Some(other) = self.by_generation.get_mut(generation_id) {
-            if (other.through_seq, other.render_seq) >= (index.through_seq, index.render_seq) {
-                other.used = self.tick;
-                return;
-            }
-            self.commits -= other.commits.len();
-        }
-        index.used = self.tick;
-        self.commits += index.commits.len();
-        self.by_generation.insert(generation_id.to_string(), index);
+        let Some(cached) = self.by_generation.get_mut(generation_id) else {
+            return;
+        };
+        self.commits = self.commits - cached.commits + commits;
+        cached.commits = commits;
+        cached.used = self.tick;
         while self.commits > MAX_CACHED_COMMITS && self.by_generation.len() > 1 {
             let Some(oldest) = self
                 .by_generation
                 .iter()
-                .min_by_key(|(_, index)| index.used)
+                .min_by_key(|(_, cached)| cached.used)
                 .map(|(generation, _)| generation.clone())
             else {
                 break;
             };
-            if let Some(index) = self.by_generation.remove(&oldest) {
-                self.commits -= index.commits.len();
+            if let Some(cached) = self.by_generation.remove(&oldest) {
+                self.commits -= cached.commits;
             }
         }
+    }
+
+    /// Resolve `requests` against `generation_id`'s index, holding only that
+    /// generation's lock while it walks and reads.
+    fn anchors(
+        cache: &Mutex<InputAnchorCache>,
+        conn: &rusqlite::Connection,
+        session_id: &str,
+        generation_id: &str,
+        requests: &[InputAnchorRequest],
+    ) -> Result<Vec<Value>, StoreError> {
+        let lock = || cache.lock().unwrap_or_else(|e| e.into_inner());
+        let index = lock().index(generation_id);
+        let (anchors, commits) = {
+            let mut index = index.lock().unwrap_or_else(|e| e.into_inner());
+            let anchors = index.anchors(conn, session_id, generation_id, requests)?;
+            (anchors, index.commits.len())
+        };
+        lock().note(generation_id, commits);
+        Ok(anchors)
     }
 }
 
@@ -307,11 +334,7 @@ impl CatalogReadStore {
         if requests.is_empty() {
             return Ok(Vec::new());
         }
-        let cache = || self.input_anchors.lock().unwrap_or_else(|e| e.into_inner());
-        let mut index = cache().take(generation_id);
-        let anchors = index.anchors(conn, session_id, generation_id, requests)?;
-        cache().put(generation_id, index);
-        Ok(anchors)
+        InputAnchorCache::anchors(&self.input_anchors, conn, session_id, generation_id, requests)
     }
 }
 
@@ -386,17 +409,24 @@ mod tests {
         anchor.get(5).and_then(Value::as_i64)
     }
 
-    impl InputAnchorCache {
+    struct Cache(Mutex<InputAnchorCache>);
+
+    impl Cache {
+        fn new() -> Self {
+            Cache(Mutex::default())
+        }
+
         fn anchors(
-            &mut self,
+            &self,
             conn: &rusqlite::Connection,
             generation_id: &str,
             requests: &[InputAnchorRequest],
         ) -> Result<Vec<Value>, StoreError> {
-            let mut index = self.take(generation_id);
-            let anchors = index.anchors(conn, "s", generation_id, requests)?;
-            self.put(generation_id, index);
-            Ok(anchors)
+            InputAnchorCache::anchors(&self.0, conn, "s", generation_id, requests)
+        }
+
+        fn commits(&self) -> usize {
+            self.0.lock().unwrap().commits
         }
     }
 
@@ -408,7 +438,7 @@ mod tests {
         commit(&conn, 1, 1, 30);
         commit(&conn, 2, 2, 10);
         commit(&conn, 3, 4, 20);
-        let mut cache = InputAnchorCache::default();
+        let cache = Cache::new();
         let anchors = cache
             .anchors(&conn, "g", &[at(3), at(0), steer(3), steer(5)])
             .unwrap();
@@ -422,7 +452,7 @@ mod tests {
     fn the_index_follows_new_commits_and_rebuilds_when_a_row_is_gone() {
         let conn = conn();
         commit(&conn, 1, 1, 10);
-        let mut cache = InputAnchorCache::default();
+        let cache = Cache::new();
         assert_eq!(position(&cache.anchors(&conn, "g", &[at(9)]).unwrap()[0]), Some(10));
         commit(&conn, 2, 2, 20);
         commit(&conn, 3, 3, 15);
@@ -432,12 +462,12 @@ mod tests {
             anchors.iter().map(position).collect::<Vec<_>>(),
             [Some(30), Some(20), Some(10)]
         );
-        assert_eq!(cache.commits, 4);
+        assert_eq!(cache.commits(), 4);
         // Reclaim deletes the row the index points at for 3s.
         conn.execute("DELETE FROM render_objects WHERE commit_seq = 2", []).unwrap();
         let anchors = cache.anchors(&conn, "g", &[at(3)]).unwrap();
         assert_eq!(position(&anchors[0]), Some(15));
-        assert_eq!(cache.commits, 3);
+        assert_eq!(cache.commits(), 3);
     }
 
     #[test]
@@ -449,7 +479,7 @@ mod tests {
         // and 9.
         render(&conn, "g2", "env-1-10", 8, 50, 10);
         render(&conn, "g2", "env-2-20", 9, 50, 20);
-        let mut cache = InputAnchorCache::default();
+        let cache = Cache::new();
         let anchors = cache.anchors(&conn, "g2", &[at(2), at(4)]).unwrap();
         assert_eq!(anchors.iter().map(position).collect::<Vec<_>>(), [Some(10), Some(20)]);
     }
@@ -465,7 +495,7 @@ mod tests {
         )
         .unwrap();
         commit(&conn, 3, 3, 20);
-        let mut cache = InputAnchorCache::default();
+        let cache = Cache::new();
         assert_eq!(position(&cache.anchors(&conn, "g", &[at(4)]).unwrap()[0]), Some(20));
         // Its render lands later, as commit 5.
         render(&conn, "g", "env-2-40", 5, 9, 40);
@@ -473,17 +503,18 @@ mod tests {
     }
 
     #[test]
-    fn a_read_that_raced_another_keeps_the_index_that_walked_further() {
+    fn reads_of_one_generation_share_its_index() {
         let conn = conn();
         commit(&conn, 1, 1, 10);
-        let mut cache = InputAnchorCache::default();
-        let mut stale = cache.take("g");
-        stale.anchors(&conn, "s", "g", &[at(9)]).unwrap();
+        let cache = Cache::new();
+        cache.anchors(&conn, "g", &[at(9)]).unwrap();
+        let first = cache.0.lock().unwrap().index("g");
         commit(&conn, 2, 2, 20);
         cache.anchors(&conn, "g", &[at(9)]).unwrap();
-        cache.put("g", stale);
-        assert_eq!(cache.by_generation["g"].through_seq, 2);
-        assert_eq!(cache.commits, 2);
+        let second = cache.0.lock().unwrap().index("g");
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(second.lock().unwrap().through_seq, 2);
+        assert_eq!(cache.commits(), 2);
     }
 
     #[test]
@@ -497,8 +528,8 @@ mod tests {
             .unwrap();
             render(&conn, "g", envelope, 1, 1, position);
         }
-        let mut cache = InputAnchorCache::default();
+        let cache = Cache::new();
         assert_eq!(position(&cache.anchors(&conn, "g", &[at(1)]).unwrap()[0]), Some(40));
-        assert_eq!(cache.commits, 1);
+        assert_eq!(cache.commits(), 1);
     }
 }

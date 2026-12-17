@@ -9,6 +9,7 @@ import {
   heldInputsBehind,
   heldInputsMayMove,
   heldTranscriptRevision,
+  markInputsAboveTailStale,
   projectionDeltaAnchor,
   refreshAgentSessionProjectionTail,
   useAgentSessionProjectionInfinite,
@@ -578,10 +579,10 @@ describe("input rows", () => {
 
     // An older page (rows 1-25, the input after row `heldAfter`) and the tail
     // (26-50), at revision 12.
-    async function olderPageHolding(sessionId: string, heldInput: Item, server: Server, heldAfter = 5) {
+    async function olderPageHolding(sessionId: string, heldInput: Item, server: Server, heldAfter = 5, running: number[] = []) {
       const queryClient = new QueryClient();
       const key = ["agent-session-projection-infinite", sessionId, { limit: 1000, branch_mode: "head" }];
-      const older = { ...page(range(1, 25), { revision: 12 }), items: after(heldAfter, page(range(1, 25)).items, [heldInput]) };
+      const older = { ...page(range(1, 25), { revision: 12 }), items: after(heldAfter, page(range(1, 25), { running }).items, [heldInput]) };
       const tail = page(range(26, 50), { revision: 12 });
       queryClient.setQueryData(key, { pages: [older, tail], pageParams: [{ anchor: "tail", cursor: "c-26" }, { anchor: "tail" }] });
       const ofHistory = (params: Params) => params.cursor !== undefined && Number(params.cursor.slice(2)) <= 25;
@@ -703,6 +704,74 @@ describe("input rows", () => {
         await refreshAgentSessionProjectionTail(queryClient, sessionId);
         expect(tailInputs()).toEqual(["delivered"]);
         expect(heldInputsBehind(queryClient, sessionId)).toBe(false);
+      }
+    });
+
+    it("fails the round when a re-read of a running call fails before a moving input is read", async () => {
+      const sending = inputItem("web-1", { status: "delivering" }, "anchored");
+      // Row 2 is a call still running: the full round reads it first.
+      const { queryClient, rereads } = await olderPageHolding("older-call-503", sending, { history: () => [], historyFails: () => true }, 5, [2]);
+      await expect(refreshAgentSessionProjectionTail(queryClient, "older-call-503")).resolves.toBe(false);
+      expect(rereads().map(([, params]) => params.cursor)).toEqual(["c-1"]);
+    });
+
+    it("leaves the moving inputs a round's reads did not reach to the next round, and fails the round until then", async () => {
+      // Four moving inputs on an older page, more than one read apart.
+      const marks = [5, 30, 55, 80];
+      for (const settles of [true, false]) {
+        const sessionId = `older-four-${settles}`;
+        apiMocks.fetchAgentSessionProjection.mockClear();
+        const queryClient = new QueryClient();
+        const key = ["agent-session-projection-infinite", sessionId, { limit: 1000, branch_mode: "head" }];
+        const sending = (row: number) => inputItem(`web-${row}`, { status: "delivering" }, "anchored");
+        const served = (row: number) =>
+          settles
+            ? inputItem(`web-${row}`, { status: "delivered", turn: { turn_id: "t-1", state: "completed", is_fresh: true } }, "anchored")
+            : sending(row);
+        const older = page(range(1, 100), { revision: 12 });
+        older.items = older.items.flatMap((item) => (marks.includes(item.event!.id) ? [item, sending(item.event!.id)] : [item]));
+        queryClient.setQueryData(key, {
+          pages: [older, page(range(101, 125), { revision: 12 })],
+          pageParams: [{ anchor: "tail", cursor: "c-101" }, { anchor: "tail" }],
+        });
+        apiMocks.fetchAgentSessionProjection.mockImplementation(async (_sid: string, params: { cursor?: string }) => {
+          const row = params.cursor ? Number(params.cursor.slice(2)) : null;
+          if (row !== null && row <= 100) {
+            // A read after an input's row serves it at the front.
+            const rows = page(range(row + 1, row + 20), { revision: 12 });
+            return { ...rows, items: [served(row), ...rows.items], has_more: true };
+          }
+          return page(range(row === null ? 101 : row + 1, 125), { revision: 12 });
+        });
+        const rereadFrom = () =>
+          (apiMocks.fetchAgentSessionProjection.mock.calls as Array<[string, { cursor?: string }]>)
+            .map(([, params]) => params.cursor)
+            .filter((cursor) => cursor !== undefined && Number(cursor.slice(2)) <= 100);
+        const statuses = () =>
+          queryClient
+            .getQueryData<{ pages: AgentSessionProjectionResponse[] }>(key)
+            ?.pages[0].items.filter((item) => item.kind === "input")
+            .map((item) => item.input?.status);
+
+        // Three reads a round: the fourth input waits, and the round has not landed.
+        await expect(refreshAgentSessionProjectionTail(queryClient, sessionId)).resolves.toBe(false);
+        expect(rereadFrom()).toEqual(["c-5", "c-30", "c-55"]);
+        // The next round reads only the rest, even of inputs still moving.
+        await expect(refreshAgentSessionProjectionTail(queryClient, sessionId)).resolves.toBe(true);
+        expect(rereadFrom()).toEqual(["c-5", "c-30", "c-55", "c-80"]);
+        expect(statuses()).toEqual(Array(4).fill(settles ? "delivered" : "delivering"));
+        if (settles) continue;
+
+        // Still moving: the next round starts another pass. A change in the
+        // middle of it makes what the pass read stale; the input read least
+        // recently goes first.
+        await expect(refreshAgentSessionProjectionTail(queryClient, sessionId)).resolves.toBe(false);
+        expect(rereadFrom().slice(4)).toEqual(["c-5", "c-30", "c-55"]);
+        markInputsAboveTailStale(queryClient, sessionId);
+        await expect(refreshAgentSessionProjectionTail(queryClient, sessionId)).resolves.toBe(false);
+        expect(rereadFrom().slice(7)).toEqual(["c-80", "c-5", "c-30"]);
+        await expect(refreshAgentSessionProjectionTail(queryClient, sessionId)).resolves.toBe(true);
+        expect(rereadFrom().slice(10)).toEqual(["c-55"]);
       }
     });
 

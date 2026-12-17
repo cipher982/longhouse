@@ -3025,6 +3025,13 @@ fn build_workspace_sse_stream(
                         // Nothing to read: no input row moved.
                         payload["input_rows"] = json!("unchanged");
                     }
+                    // The burst held a receipt, turn or runtime change, which
+                    // can move an input row whatever kind the frame names (a
+                    // turn ending beside an ingest is named "ingest"). A
+                    // client holding inputs above the pushed tail reads them.
+                    if inputs_moved {
+                        payload["inputs_moved"] = json!(true);
+                    }
                     if change_kind == "ingest" {
                         payload["trace"] = state.utility.transcript_latency.frame_trace(
                             &session_id,
@@ -5842,6 +5849,8 @@ mod tests {
             frames[2].contains("trace") && frames[2].contains("37.0"),
             "{frames:?}"
         );
+        // A transcript write alone moves no input row.
+        assert!(!frames[2].contains("inputs_moved"), "{frames:?}");
         assert!(
             frames[3].contains("projection_delta")
                 && frames[3].contains("anchor_cursor")
@@ -5962,7 +5971,9 @@ mod tests {
         );
         assert!(!unchanged.contains("projection_delta"), "{unchanged}");
         assert!(
-            frames[2].contains("console_turn") && frames[2].contains("follows"),
+            frames[2].contains("console_turn")
+                && frames[2].contains("follows")
+                && frames[2].contains("inputs_moved"),
             "{frames:?}"
         );
         assert!(

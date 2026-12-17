@@ -16,6 +16,7 @@ import {
   heldInputsBehind,
   heldInputsMayMove,
   inputsAboveTailMayMove,
+  markInputsAboveTailStale,
   heldTranscriptRevision,
   pushedProjectionDeltaMayApply,
   refreshAgentSessionProjectionTail,
@@ -63,6 +64,7 @@ import {
   type AgentSessionWorkspaceResponse,
   type SessionTranscriptPreview,
   type SessionWakeRows,
+  type SessionWorkspaceStreamChange,
   fetchSessionSubagents,
 } from "@/shared/api/agents";
 
@@ -424,10 +426,43 @@ export function useSessionWorkspace(
     // does not excuse the read (it means unchanged since the last push, which
     // this page declined or never held), and the backoff retries a failed one.
     let inputsOwed = false;
-    const oweInputs = () => {
+    // `covered`: a round this frame started reads them already.
+    const oweInputs = ({ covered = false }: { covered?: boolean } = {}) => {
       inputsOwed = true;
+      // Inputs above the tail read before now are read again.
+      markInputsAboveTailStale(queryClient, sessionId);
+      if (covered) return;
       if (transcript.inFlight) transcript.inputsAskedLate = true;
       runTranscript();
+    };
+    /**
+     * A receipt, turn or runtime change moves an input row without a new
+     * revision. The server pushes the tail for it, or says no input row
+     * changed since its last push ("unchanged", which counts only once the
+     * page holds that push). A push carries the tail only, so an input held
+     * above it that may move is read over HTTP, pushed rows or not. Otherwise
+     * the page reads when the server did neither (the push ran out its time,
+     * or an input that can still change sits above the pushed rows): for a
+     * flagged burst, whose receipts the server checked, and for a receipt or
+     * turn change, which may be another client's new send; for a runtime
+     * change from an older server, only while a held input can still change.
+     * An ingest alone changes no input. `readingBefore`: a round was running
+     * before this frame.
+     */
+    const takeInputChange = (data: SessionWorkspaceStreamChange, readingBefore: boolean) => {
+      // The server flags every burst that held such a change (a turn ending
+      // beside an ingest is named "ingest"); an older server says so only by
+      // the frame's kind.
+      const flagged = data.inputs_moved === true;
+      if (!flagged && data.change_kind !== "console_turn" && data.change_kind !== "runtime") return;
+      if (typeof data.transcript_revision !== "number") return;
+      if (data.input_rows === "unchanged" && !inputsOwed) return;
+      if (inputsAboveTailMayMove(queryClient, sessionId)) {
+        oweInputs({ covered: !readingBefore && transcript.inFlight });
+        return;
+      }
+      if (data.projection_delta === "follows" || behind(data.transcript_revision)) return;
+      if (flagged || data.change_kind === "console_turn" || heldInputsMayMove(queryClient, sessionId)) oweInputs();
     };
 
     // The live item this stream last showed (reply text, a call or a subagent).
@@ -923,6 +958,7 @@ export function useSessionWorkspace(
           } else {
             runBase();
           }
+          const readingBefore = transcript.inFlight;
           // An ingest wake may carry the commit's rows: applied here, the
           // revision it reports is held and nothing is read.
           if (
@@ -931,6 +967,7 @@ export function useSessionWorkspace(
             typeof data.transcript_revision === "number" &&
             takeWakeRows(data.rows)
           ) {
+            takeInputChange(data, readingBefore);
             return;
           }
           // The attach frame and every wake after a catalog read carry the
@@ -941,41 +978,12 @@ export function useSessionWorkspace(
             data,
             "transcript_revision",
           );
-          const readingBefore = transcript.inFlight;
           if (carriesRevision || data.change_kind === "ingest") {
             observeTranscriptRevision(data.transcript_revision, {
               follows: data.projection_delta === "follows",
             });
           }
-          // A receipt, turn or runtime change moves an input row without a
-          // new revision. The server pushes the tail for it, or says no input
-          // row changed since its last push; when it did neither (the push
-          // ran out its time, or an input that can still change sits above
-          // the pushed rows), read: always for a receipt or turn change, which
-          // may be another client's new send, and for a runtime change while
-          // a held input can still change. "Unchanged" counts only once the
-          // page holds that last push. Ingest frames and the rows they carry
-          // change no input.
-          const movesInputs = data.change_kind === "console_turn" || data.change_kind === "runtime";
-          if (
-            movesInputs &&
-            typeof data.transcript_revision === "number" &&
-            (data.input_rows !== "unchanged" || inputsOwed)
-          ) {
-            if (inputsAboveTailMayMove(queryClient, sessionId)) {
-              // A push carries the tail only, so an input held above it that
-              // this change settled is read over HTTP, pushed rows or not.
-              // A round this frame started reads it already.
-              if (!readingBefore && transcript.inFlight) inputsOwed = true;
-              else oweInputs();
-            } else if (
-              data.projection_delta !== "follows" &&
-              !behind(data.transcript_revision) &&
-              (data.change_kind === "console_turn" || heldInputsMayMove(queryClient, sessionId))
-            ) {
-              oweInputs();
-            }
-          }
+          takeInputChange(data, readingBefore);
         },
         onProjectionDelta: (data) => {
           armFreshnessDeadline();
