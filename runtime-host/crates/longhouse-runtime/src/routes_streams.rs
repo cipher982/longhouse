@@ -5667,6 +5667,10 @@ mod tests {
             "fresh answer",
         )
         .await;
+        // The stream pushes a delta only when its read beats a 100 ms budget.
+        // Read the page once first, so the budget measures a warm read and not
+        // a cold first open racing the other tests for the disk.
+        assert!(workspace_delta(&state, 1, &sid, 1, 0).await.is_some());
         let bus = CatalogEventBus::new(8);
         let wake = CatalogWakeSource::from_event_stream(bus.subscribe());
         let guard = state.sse_limiter.try_acquire(1).unwrap();
