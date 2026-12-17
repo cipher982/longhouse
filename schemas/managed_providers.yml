@@ -786,6 +786,10 @@ providers:
     # Helm: the Longhouse Claude Code mod runs the command with
     # $.command.run, as if the owner typed it. Console: the command is the
     # stream-json prompt, which Claude Code's headless mode runs.
+    # No runs_mid_turn: $.command.run holds a command in Claude Code's own
+    # queue until the session is idle (2026-12-17 probe: /effort low sent
+    # during a held turn answered ran=false), and the delivery contract keeps
+    # waiting input in Longhouse's queue, not the provider's.
     helm: run
     console: run
     pickers: [model, config, settings, permissions, allowed-tools, mcp, hooks, memory, plugin, plugins, skills, resume, continue, rewind, checkpoint, theme, status, export, diff, tasks, bashes, help, doctor, sandbox, ide, terminal-setup, keybindings, workflows, tui, agents, login, output-style, privacy-settings, usage, upgrade]
