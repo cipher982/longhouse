@@ -5931,7 +5931,8 @@ fn microcompact_lists_no_covers() {
 fn model_only_reminders_and_context_shaking_show_nothing_on_the_timeline() {
     // Claude Code 2.1.337+ writes `attachment/critical_system_reminder` (onlyAsSystemMessage notes to the model,
     // e.g. elapsed time) and OMP 19.5.1 writes `custom/shake-delta-v1` (which earlier entries were collapsed in the
-    // model's context). Both are classified in schemas/transcript_shapes/ as hidden state; only the turn shows.
+    // model's context), and OMP 19.7.0 writes `custom/committed-head` (the prompt-cache head it sent). All are
+    // classified in schemas/transcript_shapes/ as hidden state; only the turn shows.
     let dir = tempfile::tempdir().unwrap();
     let claude = dir.path().join("claude.jsonl");
     let claude_lines = [
@@ -5969,24 +5970,30 @@ fn model_only_reminders_and_context_shaking_show_nothing_on_the_timeline() {
             r#"{"type":"session","version":3,"id":"01a26b41-cfee-71b4-b483-2cd7cf4765c7","timestamp":"2026-12-12T17:16:44.910Z","cwd":"/tmp"}"#,
             r#"{"type":"message","id":"m1","parentId":null,"timestamp":"2026-12-12T17:16:45.000Z","runtime":{"version":"19.5.1"},"message":{"role":"user","content":[{"type":"text","text":"hi"}],"timestamp":1}}"#,
             r#"{"type":"custom","customType":"shake-delta-v1","id":"c1","parentId":"m1","timestamp":"2026-12-12T17:30:00.000Z","runtime":{"version":"19.5.1"},"data":{"at":1797099143698,"ops":[{"kind":"thinking","entryId":"415fe43a"},{"kind":"toolExchange","entryId":"396c89df","level":"collapse","replacement":"[shaken ~144 tokens - recover: local://0.log (region 2)]","replacementTokens":30,"toolCallId":"call_1","toolName":"bash","callTokens":53,"assistantId":"415fe43a"}]}}"#,
+            r#"{"type":"custom","customType":"committed-head","id":"c2","parentId":"c1","timestamp":"2026-12-16T13:46:00.000Z","runtime":{"version":"19.7.0"},"data":{"modelKey":"openrouter/model","systemPrompt":["You are a coding agent."],"parameterHashes":{"bash":"h1"}}}"#,
         ],
     );
     let result = parse_session_file_with_provider(&omp, 0, Some("omp")).unwrap();
     let kinds: Vec<_> = result.events.iter().map(|e| e.raw_type.as_str()).collect();
-    assert_eq!(kinds, ["omp_user", "omp_custom"]);
+    assert_eq!(kinds, ["omp_user", "omp_custom", "omp_custom"]);
     // Like every other extension-state custom row (user_todo_edit in the goal-live-turn golden): a text-less
-    // system event that keeps the raw line for the archive and carries nothing to show.
-    let shake = &result.events[1];
-    assert_eq!(shake.role, Role::System);
-    assert!(
-        shake.content_text.is_none()
-            && shake.tool_name.is_none()
-            && shake.tool_output_text.is_none()
-    );
-    assert!(shake
-        .raw_line
-        .as_deref()
-        .is_some_and(|line| line.contains("shake-delta-v1")));
+    // system event that keeps the raw line for the archive and carries nothing to show. The committed head's
+    // system prompt in particular never becomes timeline text.
+    for (state, custom_type) in result.events[1..]
+        .iter()
+        .zip(["shake-delta-v1", "committed-head"])
+    {
+        assert_eq!(state.role, Role::System);
+        assert!(
+            state.content_text.is_none()
+                && state.tool_name.is_none()
+                && state.tool_output_text.is_none()
+        );
+        assert!(state
+            .raw_line
+            .as_deref()
+            .is_some_and(|line| line.contains(custom_type)));
+    }
 }
 
 #[test]

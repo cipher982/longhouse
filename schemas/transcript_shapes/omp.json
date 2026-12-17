@@ -105,6 +105,21 @@
     "type"
    ]
   },
+  "custom/committed-head": {
+   "classification": "extension:state (prompt-cache replay state: the request head, a full copy of the system prompt plus the tool specs sent on the wire, written when the head changes so a resumed session is sent with the head it was cached under; archived as a text-less omp_custom system event like the other extension:state rows)",
+   "first_seen_version": "19.7.0",
+   "last_seen_version": "19.7.0",
+   "entrypoints": [],
+   "keys": [
+    "customType",
+    "data",
+    "id",
+    "parentId",
+    "runtime",
+    "timestamp",
+    "type"
+   ]
+  },
   "custom/date-cwd-reminder": {
    "classification": "extension:state",
    "first_seen_version": "18.18.7",
