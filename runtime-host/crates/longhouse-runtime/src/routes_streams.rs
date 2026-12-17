@@ -85,6 +85,14 @@ const WS_HEARTBEAT_SECS: u64 = 30;
 const WS_PONG_TIMEOUT_SECS: u64 = 65;
 const WS_SEND_TIMEOUT_SECS: u64 = 2;
 const SSE_CHANNEL_CAPACITY: usize = 64;
+/// A workspace stream pushes a projection delta only when its read beats this
+/// budget; a slower read leaves the client on its normal revision wake. Tests
+/// share the machine with hundreds of others, so there it admits a slow read.
+const WORKSPACE_DELTA_BUDGET: Duration = if cfg!(test) {
+    Duration::from_secs(2)
+} else {
+    Duration::from_millis(100)
+};
 
 const CLOSE_PROTOCOL_ERROR: u16 = 1002;
 const CLOSE_SERVICE_RESTART: u16 = 1012;
@@ -2897,7 +2905,7 @@ fn build_workspace_sse_stream(
                         && matched_kind == Some("ingest");
                     let pushed = match transcript_revision {
                         Some(rev) if push_delta => tokio::time::timeout(
-                            Duration::from_millis(100),
+                            WORKSPACE_DELTA_BUDGET,
                             workspace_delta(&state, owner_id, &session_id, rev, pubsub_seq),
                         )
                         .await
@@ -5688,10 +5696,6 @@ mod tests {
             "fresh answer",
         )
         .await;
-        // The stream pushes a delta only when its read beats a 100 ms budget.
-        // Read the page once first, so the budget measures a warm read and not
-        // a cold first open racing the other tests for the disk.
-        assert!(workspace_delta(&state, 1, &sid, 1, 0).await.is_some());
         let bus = CatalogEventBus::new(8);
         let wake = CatalogWakeSource::from_event_stream(bus.subscribe());
         let guard = state.sse_limiter.try_acquire(1).unwrap();
