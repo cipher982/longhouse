@@ -1083,11 +1083,17 @@ impl CatalogWriteStore {
     }
 
     /// `storage.session.semantic_projection.repair.v2`
+    ///
+    /// `complete` answers for the objects the caller's snapshot holds
+    /// (`commit_seq <= snapshot_revision`). An object committed after it
+    /// raised the projector's desired revision, so the next claim settles it;
+    /// it is not a reason to fail this one.
     pub fn repair_storage_semantic_projection(
         &self,
         session_id: &str,
         owner_id: &str,
         generation_id: &str,
+        snapshot_revision: i64,
         objects: &[Map<String, Value>],
         observed_at: DateTime<Utc>,
     ) -> Result<Value, StoreError> {
@@ -1140,6 +1146,7 @@ impl CatalogWriteStore {
 
             struct ExistingObj {
                 object_id: String,
+                commit_seq: i64,
                 event_count: i64,
                 user_messages: i64,
                 assistant_messages: i64,
@@ -1159,7 +1166,7 @@ impl CatalogWriteStore {
                         "SELECT object_id, event_count, user_messages, assistant_messages, \
                                 tool_calls, abandoned_events, first_user_message_preview, \
                                 first_user_message_title_source, last_visible_text_preview, \
-                                user_turns, COALESCE(semantic_projection_version, 0) \
+                                user_turns, COALESCE(semantic_projection_version, 0), commit_seq \
                          FROM render_objects \
                          WHERE session_id = ?1 AND generation_id = ?2 AND retired_at IS NULL",
                     )
@@ -1178,6 +1185,7 @@ impl CatalogWriteStore {
                             last_visible_text_preview: r.get(8)?,
                             user_turns: r.get(9)?,
                             semantic_projection_version: r.get(10)?,
+                            commit_seq: r.get(11)?,
                         })
                     })
                     .map_err(StoreError::from)?;
@@ -1290,13 +1298,24 @@ impl CatalogWriteStore {
                 }
             }
 
-            let complete_after = rows.iter().all(|row| {
-                let (ver, has_ab) = updates_meta
+            let settled_after = |row: &ExistingObj| {
+                updates_meta
                     .get(&row.object_id)
                     .copied()
-                    .unwrap_or((row.semantic_projection_version, row.abandoned_events.is_some()));
-                ver >= 1 && has_ab
-            });
+                    .unwrap_or((row.semantic_projection_version, row.abandoned_events.is_some()))
+            };
+            let complete_after = rows
+                .iter()
+                .filter(|row| row.commit_seq <= snapshot_revision)
+                .all(|row| {
+                    let (ver, has_ab) = settled_after(row);
+                    ver >= 1 && has_ab
+                });
+            // The session's version is its least settled object's, the same
+            // rule every other recompute applies, so a session whose objects
+            // are all current reads as current and its projector claim ends
+            // without listing them again.
+            let version_after = rows.iter().map(|row| settled_after(row).0).min();
             let rows_changed = updates.iter().any(|u| u.abandoned_changed);
 
             let mut commit_seq = Self::current_commit_seq(conn)?;
@@ -1335,9 +1354,9 @@ impl CatalogWriteStore {
                 }
             }
 
-            let needs_recompute = has_semantic_corrections
-                && complete_after
-                && (!updates.is_empty() || session_sem_ver < 1);
+            let needs_recompute = complete_after
+                && ((has_semantic_corrections && (!updates.is_empty() || session_sem_ver < 1))
+                    || version_after.is_some_and(|version| session_sem_ver < version));
             let commit_ts = format_sqlite_naive_utc(observed_at);
             if needs_recompute {
                 recompute_render_generation_projection(
@@ -1347,7 +1366,7 @@ impl CatalogWriteStore {
                     commit_seq,
                     observed_at,
                     session_sem_ver < 1,
-                    Some(1),
+                    None,
                     rows_changed,
                 )?;
             } else if !updates.is_empty() && has_semantic_corrections {

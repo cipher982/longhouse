@@ -11,7 +11,9 @@ use longhouse_catalog_core::render_projection::{
     parse_render_order_key, RENDER_PREVIEW_MAX_BYTES, SEMANTIC_PROJECTION_VERSION,
 };
 use longhouse_catalog_core::time::parse_sqlite_utc;
-use longhouse_catalog_core::validation::{is_canonical_uuid, is_lower_sha256, strict_i64};
+use longhouse_catalog_core::validation::{
+    is_canonical_uuid, is_lower_sha256, revision_i64, strict_i64,
+};
 use longhouse_catalog_core::writer_policy::WriterLane;
 use longhouse_core::catalog_rpc::{CatalogRpcRequest, CatalogRpcResponse};
 use serde_json::{json, Map, Value};
@@ -671,10 +673,11 @@ async fn handle_repair_semantic_projection(
             None,
         );
     };
-    if params.len() != 5
+    if params.len() != 6
         || !params.contains_key("session_id")
         || !params.contains_key("generation_id")
         || !params.contains_key("owner_id")
+        || !params.contains_key("snapshot_revision")
         || !params.contains_key("objects")
         || !params.contains_key("observed_at")
     {
@@ -717,6 +720,10 @@ async fn handle_repair_semantic_projection(
     let owner_id = match bounded_text(params.get("owner_id"), "owner_id", 64) {
         Ok(s) => s,
         Err(msg) => return error_response(id, "invalid_request", msg, false, None),
+    };
+    let snapshot_revision = match revision_i64(&params["snapshot_revision"], "snapshot_revision") {
+        Ok(n) => n,
+        Err(err) => return error_response(id, "invalid_request", &err.message, false, None),
     };
     let Some(observed_at) = params
         .get("observed_at")
@@ -926,6 +933,7 @@ async fn handle_repair_semantic_projection(
                     &session_id,
                     &owner_id,
                     &generation_id,
+                    snapshot_revision,
                     &objects,
                     observed_at,
                 )

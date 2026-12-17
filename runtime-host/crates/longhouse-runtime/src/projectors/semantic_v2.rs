@@ -264,6 +264,7 @@ async fn project_semantic_v2_session(
                             "session_id": session_id,
                             "generation_id": generation_id,
                             "owner_id": owner_id,
+                            "snapshot_revision": claimed_revision,
                             "objects": chunk,
                             "observed_at": Utc::now().to_rfc3339(),
                         }),
@@ -281,7 +282,9 @@ async fn project_semantic_v2_session(
         }
     }
 
-    // Final repair commit (even with empty `objects` list) marks session converged if all objects settled.
+    // Final repair commit (even with empty `objects` list) marks session converged if
+    // every object in the claimed snapshot settled. Objects committed since then
+    // raised the desired revision, so the next claim settles them.
     let Some(rep_res) = race_cancel(
         cancel,
         state.catalog.call(
@@ -290,6 +293,7 @@ async fn project_semantic_v2_session(
                 "session_id": session_id,
                 "generation_id": generation_id,
                 "owner_id": owner_id,
+                "snapshot_revision": claimed_revision,
                 "objects": repair_rows,
                 "observed_at": Utc::now().to_rfc3339(),
             }),
@@ -304,7 +308,18 @@ async fn project_semantic_v2_session(
         state.projectors.record_title_enqueue(session_id);
         return Ok(true);
     }
-    Err(anyhow!("semantic projection repair did not converge"))
+    let reason = [
+        "conflict",
+        "not_found",
+        "session_deleted",
+        "invalid_request",
+    ]
+    .into_iter()
+    .find(|flag| repaired.get(*flag).and_then(Value::as_bool) == Some(true))
+    .unwrap_or("objects in the snapshot remain unsettled");
+    Err(anyhow!(
+        "semantic projection repair did not converge: {reason}"
+    ))
 }
 
 fn build_semantic_repair_row(object_id: &str, spec: &RenderObjectSpec) -> Value {

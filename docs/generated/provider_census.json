@@ -1243,6 +1243,7 @@
     {
       "path": "runtime-host/crates/longhouse-runtime/src/projectors/tests.rs",
       "providers": [
+        "claude",
         "codex",
         "cursor"
       ]

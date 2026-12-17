@@ -399,6 +399,286 @@ pub(crate) async fn seed_storage_v2_session_with_render(
     (sealed_render.object_path, sealed_render.object_hash)
 }
 
+/// Commit one Claude user line as the next render object of `generation`,
+/// unsettled (semantic version 0) the way live ingest lands it. Returns the
+/// commit's revision.
+async fn commit_claude_render_object(
+    state: &AppState,
+    session_id: Uuid,
+    epoch: Uuid,
+    generation: Uuid,
+    range_start: u64,
+    user_text: &str,
+) -> (i64, u64) {
+    let store = ImmutableObjectStore::new(state.objects_root.clone());
+    let source = "src/claude-session.jsonl";
+    let raw_bytes = format!(
+        "{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":{}}}}}\n",
+        serde_json::to_string(user_text).unwrap()
+    )
+    .into_bytes();
+    let range_end = range_start + raw_bytes.len() as u64;
+    let records = vec![EnvelopeRecord {
+        ordinal: 0,
+        source_position: range_start,
+        data: raw_bytes.clone(),
+    }];
+    let envelope_id = compute_envelope_id(
+        &state.lifecycle.tenant_id,
+        "test-mac",
+        "claude",
+        source,
+        epoch,
+        "byte_offset",
+        range_start,
+        range_end,
+        &records,
+    )
+    .unwrap();
+    let raw_payload = encode_raw_object_payload(
+        &json!({
+            "tenant_id": state.lifecycle.tenant_id,
+            "machine_id": "test-mac",
+            "session_id": session_id.to_string(),
+            "provider": "claude",
+            "opaque_source_id": source,
+            "source_epoch": epoch.to_string(),
+            "range_kind": "byte_offset",
+            "range_start": range_start,
+            "range_end": range_end,
+            "envelope_id": envelope_id,
+        }),
+        &records,
+    )
+    .unwrap();
+    let sealed_raw = store
+        .seal_raw_object(&state.lifecycle.tenant_id, &envelope_id, &raw_payload)
+        .unwrap();
+    let order_us = Utc::now().timestamp_micros();
+    let order_key = json!([
+        order_us,
+        "test-mac",
+        "claude",
+        source,
+        epoch.to_string(),
+        range_start,
+        0
+    ]);
+    let render_payload = encode_render_object_payload(&json!({
+        "format_version": 3,
+        "session_id": session_id.to_string(),
+        "render_generation": generation.to_string(),
+        "parser_revision": "engine-parser-v5",
+        "ordering_revision": "order-v1",
+        "machine_id": "test-mac",
+        "provider": "claude",
+        "opaque_source_id": source,
+        "source_epoch": epoch.to_string(),
+        "source_envelope_id": envelope_id,
+        "records": [{
+            "event_id": format!("ev-{range_start}"),
+            "order_time_us": order_us,
+            "source_position": range_start,
+            "event_subordinal": 0,
+            "role": "user",
+            "content_text": user_text,
+            "raw_record_ordinal": 0,
+            "interaction_kind": "durable_user_message"
+        }]
+    }))
+    .unwrap();
+    let sealed_render = store
+        .seal_render_object(&state.lifecycle.tenant_id, &envelope_id, &render_payload)
+        .unwrap();
+    let order_key_text = serde_json::to_string(&order_key).unwrap();
+    let commit = state
+        .catalog
+        .call(
+            "storage.raw_object.commit.v2",
+            json!({
+                "protocol_version": 2,
+                "ingest_lane": "live",
+                "tenant_id": state.lifecycle.tenant_id,
+                "owner_id": "1",
+                "session_id": session_id.to_string(),
+                "machine_id": "test-mac",
+                "provider": "claude",
+                "opaque_source_id": source,
+                "source_epoch": epoch.to_string(),
+                "predecessor_source_epoch": Value::Null,
+                // Every commit in one epoch names the same opening.
+                "epoch_opened_at": "2026-01-01T00:00:00Z",
+                "range_kind": "byte_offset",
+                "range_start": range_start,
+                "range_end": range_end,
+                "record_hashes": [sha256_hex(&raw_bytes)],
+                "envelope_id": envelope_id,
+                "object_hash": sealed_raw.object_hash,
+                "payload_hash": sealed_raw.payload_hash,
+                "compressed_hash": sealed_raw.object_hash,
+                "object_path": sealed_raw.object_path,
+                "uncompressed_size": sealed_raw.uncompressed_bytes,
+                "compressed_size": sealed_raw.compressed_bytes,
+                "provenance_kind": "native",
+                "render_state": "ready",
+                "media_refs": [],
+                "projectors": ["semantic-v2"],
+                "render_manifest": {
+                    "generation_id": generation.to_string(),
+                    "parser_revision": "engine-parser-v5",
+                    "ordering_revision": "order-v1",
+                    "object_id": sealed_render.object_hash,
+                    "object_hash": sealed_render.object_hash,
+                    "payload_hash": sealed_render.payload_hash,
+                    "object_path": sealed_render.object_path,
+                    "uncompressed_size": sealed_render.uncompressed_bytes,
+                    "compressed_size": sealed_render.compressed_bytes,
+                    "event_count": 1,
+                    "first_order_key": order_key_text,
+                    "last_order_key": order_key_text,
+                    "user_messages": 1,
+                    "assistant_messages": 0,
+                    "tool_calls": 0,
+                    "abandoned_events": 0,
+                    "first_user_message_preview": user_text,
+                    "first_user_message_title_source": user_text,
+                    "last_visible_text_preview": user_text,
+                    "semantic_projection_version": 0,
+                    "render_source": "laptop",
+                    "user_turns": [],
+                },
+                "session_facts": {
+                    "environment": "production",
+                    "project": "longhouse-test",
+                    "cwd": "/work/longhouse",
+                    "git_repo": Value::Null,
+                    "git_branch": "main",
+                    "started_at": Utc::now().to_rfc3339(),
+                    "last_activity_at": Utc::now().to_rfc3339(),
+                    "ended_at": Value::Null,
+                    "origin_kind": "managed",
+                    "hidden_from_default_timeline": false,
+                    "launch_actor": "user",
+                    "launch_surface": "cli",
+                },
+                "conversation_resets": [],
+                "provider_facts": [],
+                "sealed_at": Utc::now().to_rfc3339(),
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        commit.get("created").and_then(Value::as_bool),
+        Some(true),
+        "{commit}"
+    );
+    let revision = commit["commit_seq"]
+        .as_str()
+        .and_then(|seq| seq.parse().ok())
+        .or_else(|| commit["commit_seq"].as_i64())
+        .unwrap_or_else(|| panic!("raw commit reported no commit_seq: {commit}"));
+    (revision, range_end)
+}
+
+async fn session_semantic_version(state: &AppState, session_id: Uuid) -> i64 {
+    let read = state
+        .catalog
+        .call(
+            "storage.session.projector.read.v2",
+            json!({"session_id": session_id.to_string()}),
+        )
+        .await
+        .unwrap();
+    read["session"]["semantic_projection_version"]
+        .as_i64()
+        .unwrap_or(0)
+}
+
+/// A settled Claude session reads as current, so the projector does not list
+/// its objects again, and an object that lands after a claim's snapshot is the
+/// next claim's work, not a failed repair.
+#[tokio::test]
+async fn semantic_repair_settles_to_the_current_version_and_leaves_newer_objects_to_the_next_claim()
+{
+    let dir = TempDir::new("semantic-repair-snapshot");
+    let host = Arc::new(HostContext::from_env().unwrap());
+    let tenant = open_test_tenant(host, &dir.path, "semantic-repair");
+    let state = tenant.app_state();
+    let session_id = Uuid::new_v4();
+    let (epoch, generation) = (Uuid::new_v4(), Uuid::new_v4());
+
+    let (_, end) =
+        commit_claude_render_object(&state, session_id, epoch, generation, 0, "first").await;
+    assert_eq!(step_semantic_v2_once(&state, 10).await.unwrap(), 1);
+    assert_eq!(
+        session_semantic_version(&state, session_id).await,
+        SEMANTIC_PROJECTION_VERSION
+    );
+    assert_eq!(step_semantic_v2_once(&state, 10).await.unwrap(), 0);
+
+    // A claim snapshots revision R; an object committed after R is outside it.
+    let (snapshot, end) =
+        commit_claude_render_object(&state, session_id, epoch, generation, end, "second").await;
+    commit_claude_render_object(&state, session_id, epoch, generation, end, "third").await;
+    let listed = state
+        .catalog
+        .call(
+            "storage.session.render_objects.list.v2",
+            json!({
+                "session_id": session_id.to_string(),
+                "generation_id": generation.to_string(),
+                "snapshot_revision": snapshot,
+                "after_object_id": Value::Null,
+                "limit": 500,
+            }),
+        )
+        .await
+        .unwrap();
+    let second = listed["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|object| object["semantic_projection_version"].as_i64() == Some(0))
+        .expect("the snapshot holds the second object, unsettled");
+    let repaired = state
+        .catalog
+        .call(
+            "storage.session.semantic_projection.repair.v2",
+            json!({
+                "session_id": session_id.to_string(),
+                "generation_id": generation.to_string(),
+                "owner_id": "1",
+                "snapshot_revision": snapshot,
+                "objects": [{
+                    "object_id": second["object_id"],
+                    "event_count": 1,
+                    "user_messages": 1,
+                    "assistant_messages": 0,
+                    "tool_calls": 0,
+                    "abandoned_events": 0,
+                    "first_user_message_preview": "second",
+                    "last_visible_text_preview": "second",
+                    "semantic_projection_version": SEMANTIC_PROJECTION_VERSION,
+                }],
+                "observed_at": Utc::now().to_rfc3339(),
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(repaired["complete"], json!(true), "{repaired}");
+    // The third object is still unsettled, so the session does not read as current.
+    assert_eq!(session_semantic_version(&state, session_id).await, 0);
+
+    // The next claim settles it.
+    assert_eq!(step_semantic_v2_once(&state, 10).await.unwrap(), 1);
+    assert_eq!(
+        session_semantic_version(&state, session_id).await,
+        SEMANTIC_PROJECTION_VERSION
+    );
+    tenant.shutdown();
+}
+
 #[tokio::test]
 async fn mobile_tail_pages_back_by_default_and_forward_only_on_request() {
     use axum::body::Body;
