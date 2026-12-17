@@ -727,6 +727,7 @@
         "failedMcpServers",
         "loadedNames",
         "needsAuthMcpServers",
+        "needsAuthRedials",
         "pendingMcpServers",
         "readdedNames",
         "removedByBlock",
@@ -917,6 +918,20 @@
         "hookName",
         "stderr",
         "stdout",
+        "toolUseID",
+        "type"
+      ]
+    },
+    "attachment/hook_permission_decision": {
+      "classification": "chrome:attachment (a PermissionRequest hook's allow or deny for one tool call, keyed by toolUseID; the terminal shows no permission prompt and the tool's own call and result carry the turn)",
+      "first_seen_version": "2.1.332",
+      "last_seen_version": "2.1.346",
+      "entrypoints": [
+        "sdk-cli"
+      ],
+      "keys": [
+        "decision",
+        "hookEvent",
         "toolUseID",
         "type"
       ]

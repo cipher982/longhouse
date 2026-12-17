@@ -5930,7 +5930,8 @@ fn microcompact_lists_no_covers() {
 #[test]
 fn model_only_reminders_and_context_shaking_show_nothing_on_the_timeline() {
     // Claude Code 2.1.337+ writes `attachment/critical_system_reminder` (onlyAsSystemMessage notes to the model,
-    // e.g. elapsed time) and OMP 19.5.1 writes `custom/shake-delta-v1` (which earlier entries were collapsed in the
+    // e.g. elapsed time) and, from 2.1.332, `attachment/hook_permission_decision` (a PermissionRequest hook's
+    // verdict on one tool call); OMP 19.5.1 writes `custom/shake-delta-v1` (which earlier entries were collapsed in the
     // model's context), and OMP 19.7.0 writes `custom/committed-head` (the prompt-cache head it sent). All are
     // classified in schemas/transcript_shapes/ as hidden state; only the turn shows.
     let dir = tempfile::tempdir().unwrap();
@@ -5941,6 +5942,9 @@ fn model_only_reminders_and_context_shaking_show_nothing_on_the_timeline() {
         json!({"type": "attachment", "uuid": "a-1", "parentUuid": "u-1", "timestamp": "2026-12-13T00:05:00Z",
                "attachment": {"type": "critical_system_reminder", "onlyAsSystemMessage": true,
                               "content": "5 minutes passed between your tool call and these results."}}),
+        json!({"type": "attachment", "uuid": "a-2", "parentUuid": "a-1", "timestamp": "2026-12-13T00:05:01Z",
+               "attachment": {"type": "hook_permission_decision", "decision": "allow",
+                              "toolUseID": "toolu_1", "hookEvent": "PermissionRequest"}}),
     ];
     std::fs::write(
         &claude,
