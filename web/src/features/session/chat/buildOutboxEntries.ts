@@ -8,7 +8,6 @@ import {
   type OutboxEntry,
   type OutboxEntryState,
 } from "../OutboxRow";
-import { localSendCommandReply } from "./sendCommandReplies";
 import { sendPreviewUrls } from "./sendPreviews";
 import type { InputRow } from "@/shared/session/model/inputRows";
 import { failedBeforeRecorded, isSettledDelivery } from "./unrecordedInputs";
@@ -273,6 +272,7 @@ export function buildOutboxEntries({
         state,
         label: labelFor(state),
         starting: startingProvider(row.intent, turnState, row),
+        commandReply: row.command ?? null,
       }, inFlight);
     } else if (row.status === "delivering") {
       const state: OutboxEntryState = waitingForMachine(row)
@@ -313,6 +313,7 @@ export function buildOutboxEntries({
         text: row.text,
         attachments,
         state: lost ? "failed" : "delivered",
+        commandReply: row.command ?? null,
         detail: lost ? "the run ended before the agent read it" : null,
         actions: lost && clientRequestId ? [discardAction(clientRequestId)] : undefined,
       }, inFlight);
@@ -380,7 +381,7 @@ export function buildOutboxEntries({
         previewUrl: previews[index],
       })),
       warning: pending.legacyModelMissing ? LEGACY_MODEL_WARNING : null,
-      commandReply: pending.commandReply ?? localSendCommandReply(pending.clientRequestId),
+      commandReply: pending.commandReply ?? receipt?.command ?? null,
     };
     // The intent the server applied (`steer` when an `auto` entered a
     // running turn) once its receipt is here, else the one this page sent.

@@ -19,7 +19,6 @@ import {
 import { MarkdownBody } from "../MarkdownBody";
 import { PlainTextBody } from "../PlainTextBody";
 import { OUTBOX_RECEIPT_MARK, OUTBOX_STATE_LABEL, type OutboxEntry } from "../OutboxRow";
-import { localSendCommandReply } from "../chat/sendCommandReplies";
 import { localSendPreviews } from "../chat/sendPreviews";
 import { AttachedImages, MediaStrip, mediaRefsForEvents, SendAttachments } from "./TimelineMedia";
 import { GoalEndRow, TurnEndRow, type GoalEndSummary } from "./TimelineStructuralRows";
@@ -98,7 +97,7 @@ export const MessageRow = memo(function MessageRow({
         sendState: send?.state ?? null,
         sendDetail: send?.detail ?? null,
         sendCommandReply:
-          send?.commandReply ?? localSendCommandReply(event.input_origin?.client_request_id),
+          send?.commandReply ?? event.input_origin?.command ?? null,
         isLonghouseAuthored,
         timestamp: shownAt,
       })

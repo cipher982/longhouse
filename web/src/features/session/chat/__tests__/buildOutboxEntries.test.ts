@@ -162,6 +162,16 @@ describe("buildOutboxEntries receipt marks", () => {
     expect(build([anchored(delivered, 2)], [], { echoed: new Set(["crid-1"]) })).toEqual([]);
   });
 
+  it("shows the provider's answer a receipt keeps, for a send this page did not deliver", () => {
+    const answer = { name: "goal", ran: true, turn_started: false };
+    const delivered = receipt({ text: "/goal clear", status: "delivered", turn: null, command: answer });
+    // Delivered by the queue or another client: only the receipt knows.
+    expect(build([delivered])[0]).toMatchObject({ state: "delivered", commandReply: answer });
+    // This page's own send that the queue delivered after the POST returned.
+    const [own] = build([delivered], [pendingSend({ text: "/goal clear", phase: "delivered" })]);
+    expect(own.commandReply).toEqual(answer);
+  });
+
   it("says a delivered send whose run failed before it was recorded never reached the agent", () => {
     const [lost] = build([
       anchored(receipt({ status: "delivered", turn: { turn_id: "turn-1", state: "failed", is_fresh: true } }), 2),

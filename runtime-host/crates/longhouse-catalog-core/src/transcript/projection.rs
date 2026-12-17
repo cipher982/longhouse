@@ -1291,6 +1291,7 @@ pub fn input_origins_by_event(receipts: &[Value]) -> HashMap<String, Value> {
                 "attachment_count": attachments.len(),
                 "attachments": attachments,
                 "attachment_urls": urls,
+                "command": receipt.get("command").filter(|v| v.is_object()).cloned().unwrap_or(Value::Null),
             }),
         );
     }

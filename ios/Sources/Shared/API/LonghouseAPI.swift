@@ -425,6 +425,17 @@ struct LonghouseAPI: Sendable {
             ?? (record["createdAt"] as? String)
         let eventAt = (record["event_at"] as? String)
             ?? (record["eventAt"] as? String)
+        let command: InputCommandReply? = {
+            guard let raw = record["command"] as? [String: Any],
+                  let name = raw["name"] as? String,
+                  let ran = raw["ran"] as? Bool
+            else { return nil }
+            return InputCommandReply(
+                name: name,
+                ran: ran,
+                turnStarted: (raw["turn_started"] as? Bool) ?? (raw["turnStarted"] as? Bool)
+            )
+        }()
         return SessionInputReceiptState(
             clientRequestId: clientRequestId,
             intent: intent,
@@ -440,7 +451,8 @@ struct LonghouseAPI: Sendable {
             error: error,
             errorCode: errorCode,
             retryable: retryable,
-            errorMessage: errorMessage
+            errorMessage: errorMessage,
+            command: command
         )
     }
 

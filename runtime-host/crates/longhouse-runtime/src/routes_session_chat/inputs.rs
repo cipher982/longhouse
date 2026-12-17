@@ -24,7 +24,7 @@ use super::attachments::{
     delete_uploads_for_receipt, parse_multipart_input, store_uploads_for_receipt,
     validate_uploaded_attachments, InputUploads,
 };
-use super::input_drain::schedule_release_after_send;
+use super::input_drain::{finish_delivered, finish_receipt, schedule_release_after_send};
 use super::{
     assert_live_session_action_available, attachments_supported, console_provider_supports_steer,
     console_steer_command_id, console_turn_outcome, console_turn_receipt_json,
@@ -649,24 +649,9 @@ pub(super) async fn steer_console_session_input(
 
     match cmd_res {
         Ok(msg) if msg.get("ok").and_then(Value::as_bool) == Some(true) => {
-            let event_id = msg
-                .pointer("/result/transcript_event_id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty() && s.len() <= 128);
+            let result = msg.get("result").cloned().unwrap_or(Value::Null);
             if !receipt_id.is_empty() {
-                let _ = state
-                    .catalog
-                    .call(
-                        "session.input.finish.v2",
-                        json!({
-                            "receipt_id": receipt_id,
-                            "delivery_request_id": delivery_request_id,
-                            "status": INPUT_STATUS_DELIVERED,
-                            "error": Value::Null,
-                            "durable_event_id": event_id,
-                        }),
-                    )
-                    .await;
+                finish_delivered(state, &receipt_id, &delivery_request_id, &result).await;
             }
             let mut body = json!({
                 "outcome": "sent",
@@ -678,9 +663,8 @@ pub(super) async fn steer_console_session_input(
                 "intent": applied_intent,
                 "queued": [],
             });
-            let result = msg.get("result").cloned().unwrap_or(Value::Null);
-            if let Some(name) = str_field(&result, "command").filter(|s| !s.trim().is_empty()) {
-                body["command"] = command_ack_json(name.trim(), &result);
+            if let Some(cmd) = command_reply(&result) {
+                body["command"] = cmd;
             }
             (StatusCode::OK, Json(body)).into_response()
         }
@@ -1330,25 +1314,8 @@ pub(super) async fn handle_unified_session_input(
         .unwrap_or(if result.ok { 0 } else { 1 });
 
     if result.ok && exit_code == 0 {
-        let event_id = result
-            .data
-            .get("transcript_event_id")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty() && s.len() <= 128);
         if !receipt_id.is_empty() {
-            let _ = state
-                .catalog
-                .call(
-                    "session.input.finish.v2",
-                    json!({
-                        "receipt_id": receipt_id,
-                        "delivery_request_id": delivery_request_id,
-                        "status": INPUT_STATUS_DELIVERED,
-                        "error": Value::Null,
-                        "durable_event_id": event_id,
-                    }),
-                )
-                .await;
+            finish_delivered(state, &receipt_id, &delivery_request_id, &result.data).await;
         }
         if send_lock_held {
             // Hold the lock until the turn this send opened ends, then deliver
@@ -1365,13 +1332,7 @@ pub(super) async fn handle_unified_session_input(
         let queued_rows = list_recent_input_summaries(state, &session.id, owner_id)
             .await
             .unwrap_or_default();
-        let command_ack = result
-            .data
-            .get("command")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|name| command_ack_json(name, &result.data));
+        let command_ack = command_reply(&result.data);
         let mut body = json!({
             "outcome": "sent",
             "disposition": "accepted",
@@ -1434,19 +1395,14 @@ pub(super) async fn handle_unified_session_input(
         && effective_intent == INPUT_INTENT_STEER);
 
     if retryable_precond && !receipt_id.is_empty() {
-        let _ = state
-            .catalog
-            .call(
-                "session.input.finish.v2",
-                json!({
-                    "receipt_id": receipt_id,
-                    "delivery_request_id": delivery_request_id,
-                    "status": INPUT_STATUS_QUEUED,
-                    "error": result.error.as_deref().unwrap_or("requeued"),
-                    "durable_event_id": Value::Null,
-                }),
-            )
-            .await;
+        finish_receipt(
+            state,
+            &receipt_id,
+            &delivery_request_id,
+            INPUT_STATUS_QUEUED,
+            Some(result.error.as_deref().unwrap_or("requeued").to_string()),
+        )
+        .await;
         let queued_rows = list_recent_input_summaries(state, &session.id, owner_id)
             .await
             .unwrap_or_default();
@@ -1482,19 +1438,14 @@ pub(super) async fn handle_unified_session_input(
         .unwrap_or("Managed local input dispatch failed");
 
     if !receipt_id.is_empty() {
-        let _ = state
-            .catalog
-            .call(
-                "session.input.finish.v2",
-                json!({
-                    "receipt_id": receipt_id,
-                    "delivery_request_id": delivery_request_id,
-                    "status": INPUT_STATUS_FAILED,
-                    "error": format!("{err_code}: {err_msg}").chars().take(500).collect::<String>(),
-                    "durable_event_id": Value::Null,
-                }),
-            )
-            .await;
+        finish_receipt(
+            state,
+            &receipt_id,
+            &delivery_request_id,
+            INPUT_STATUS_FAILED,
+            Some(format!("{err_code}: {err_msg}").chars().take(500).collect()),
+        )
+        .await;
     }
 
     let status_code = if effective_intent == INPUT_INTENT_STEER {
@@ -1524,6 +1475,14 @@ pub(super) async fn handle_unified_session_input(
 /// The slash command answer an input POST returns: the provider's command
 /// name, whether it answered the command itself (`ran`, false for a command
 /// merely typed into a terminal), and whether it opened a model turn when known.
+/// [`command_ack_json`] for a Machine Agent reply that names a slash command.
+pub(super) fn command_reply(data: &Value) -> Option<Value> {
+    let name = str_field(data, "command")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some(command_ack_json(name, data))
+}
+
 pub(super) fn command_ack_json(name: &str, data: &Value) -> Value {
     let turn_started = data.get("turn_started").and_then(Value::as_bool);
     let mut obj = json!({ "name": name, "ran": turn_started.is_some() });

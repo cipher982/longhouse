@@ -563,6 +563,40 @@ struct LonghouseAPITests {
     }
 
     @Test
+    func exactReceiptLookupCarriesTheProvidersCommandAnswer() async throws {
+        APIRequestMockURLProtocol.handler = { request in
+            let payload = """
+            [{
+              "client_request_id": "command-request-1",
+              "intent": "auto",
+              "status": "delivered",
+              "command": {"name": "goal", "ran": true, "turn_started": false}
+            }]
+            """
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            return (response, Data(payload.utf8))
+        }
+        defer { APIRequestMockURLProtocol.handler = nil }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [APIRequestMockURLProtocol.self]
+        let api = LonghouseAPI(
+            baseURL: try #require(URL(string: "https://demo.longhouse.ai")),
+            readOnly: true,
+            urlSession: URLSession(configuration: configuration)
+        )
+        let receipt = try #require(
+            try await api.sessionInputReceipt(id: "session-1", clientRequestId: "command-request-1")
+        )
+        #expect(receipt.command == InputCommandReply(name: "goal", ran: true, turnStarted: false))
+    }
+
+    @Test
     func exactReceiptLookupPreservesDeliveryUnknownError() async throws {
         let error = "delivery_unknown: provider response not confirmed"
         APIRequestMockURLProtocol.handler = { request in

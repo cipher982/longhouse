@@ -11,7 +11,6 @@ import {
 } from "@/shared/api/index";
 import { HOST_LINK_COPY } from "@/shared/hostLink/copy";
 import { hostLinkStore } from "@/shared/hostLink/store";
-import { rememberSendCommandReply } from "./sendCommandReplies";
 import { rememberSendPreviews } from "./sendPreviews";
 import type { OutboxActionHandlers } from "./buildOutboxEntries";
 import {
@@ -430,7 +429,6 @@ export async function sendManagedLocalInput(
           { signal },
         );
     if (result.command) {
-      rememberSendCommandReply(clientRequestId, result.command);
       setPendingManagedLocalInputs((current) =>
         current.map((pending) =>
           pending.clientRequestId === clientRequestId

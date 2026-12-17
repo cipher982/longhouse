@@ -1228,6 +1228,7 @@ pub(super) fn project_receipt_summary(receipt: &Value, owner_id: i64, jwt_secret
         "created_at": receipt.get("created_at").cloned().unwrap_or(Value::Null),
         "attachments": attachments,
         "turn": turn,
+        "command": receipt.get("command").filter(|v| v.is_object()).cloned().unwrap_or(Value::Null),
     })
 }
 

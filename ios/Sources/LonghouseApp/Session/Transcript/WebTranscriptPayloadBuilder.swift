@@ -236,6 +236,12 @@ extension WebTranscriptView {
             if input.commandReply?.ran == true {
                 tone = "ok"
                 label = "✓ \(providerLabel) ran \(token)"
+            } else if input.phase == .working, input.deliveryStatus?.lowercased() != "delivered" {
+                // A Console turn is starting its provider, which does not
+                // hold the command yet (web's `startingProvider`).
+                tone = "wait"
+                label = "Sending \(token)"
+                spinner = true
             } else if (provider ?? "").lowercased() == "cursor" {
                 tone = "wait"
                 label = "Typed into Cursor · Cursor doesn't confirm commands"

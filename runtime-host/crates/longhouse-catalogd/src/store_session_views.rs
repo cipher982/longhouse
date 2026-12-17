@@ -268,6 +268,7 @@ fn input_receipt_row_to_dto(row: &Row<'_>) -> rusqlite::Result<Value> {
         "durable_event_at": encode_sqlite_dt(durable_event_at.as_deref()),
         "delivery_request_id": row.get::<_, Option<String>>("delivery_request_id")?,
         "error_json": row.get::<_, Option<String>>("error_json")?,
+        "command": crate::store_inputs::receipt_command(row)?,
         "turn": Value::Null,
         "attachments": [],
         "created_at": encode_sqlite_dt(created_at.as_deref()),
@@ -279,7 +280,8 @@ fn load_input_receipt_dto(conn: &Connection, receipt_id: &str) -> Result<Option<
     conn.query_row(
         "SELECT id, owner_id, session_id, provider, text, intent, status, client_request_id, \
                 origin, payload_digest, archive_session_input_id, durable_event_id, \
-                durable_event_at, delivery_request_id, error_json, created_at, updated_at \
+                durable_event_at, delivery_request_id, error_json, command_json, created_at, \
+                updated_at \
          FROM live_session_input_receipts WHERE id = ?1",
         params![receipt_id],
         input_receipt_row_to_dto,

@@ -451,6 +451,9 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
     let retryable: Bool
     /// The server's plain sentence for a person; show this.
     let errorMessage: String?
+    /// The provider's answer to a delivered slash command, kept on the receipt
+    /// so a send the queue or a Console turn delivered settles like a direct one.
+    let command: InputCommandReply?
 
     /// What the composer shows for this receipt's failure.
     var displayError: String? { errorMessage ?? error }
@@ -470,7 +473,8 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
         error: String? = nil,
         errorCode: String? = nil,
         retryable: Bool = false,
-        errorMessage: String? = nil
+        errorMessage: String? = nil,
+        command: InputCommandReply? = nil
     ) {
         self.clientRequestId = clientRequestId
         self.intent = intent
@@ -487,6 +491,7 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
         self.errorCode = errorCode
         self.retryable = retryable
         self.errorMessage = errorMessage
+        self.command = command
     }
     private enum CodingKeys: String, CodingKey {
         case clientRequestId
@@ -504,6 +509,7 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
         case errorCode
         case retryable
         case errorMessage
+        case command
     }
 
     init(from decoder: Decoder) throws {
@@ -530,7 +536,8 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
             error: error,
             errorCode: try container.decodeIfPresent(String.self, forKey: .errorCode),
             retryable: try container.decodeIfPresent(Bool.self, forKey: .retryable) ?? false,
-            errorMessage: try container.decodeIfPresent(String.self, forKey: .errorMessage)
+            errorMessage: try container.decodeIfPresent(String.self, forKey: .errorMessage),
+            command: try container.decodeIfPresent(InputCommandReply.self, forKey: .command)
         )
     }
 }

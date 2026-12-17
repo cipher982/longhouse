@@ -52,6 +52,12 @@ struct APIConsoleTurnReceiptResponse: Codable, Hashable, Sendable {
     let turnId: String
 }
 
+struct APIInputCommandResponse: Codable, Hashable, Sendable {
+    let name: String
+    let ran: Bool
+    let turnStarted: Bool?
+}
+
 struct APISessionInputAttachmentSummary: Codable, Hashable, Sendable {
     let byteSize: Int
     let filename: String
@@ -62,6 +68,7 @@ struct APISessionInputAttachmentSummary: Codable, Hashable, Sendable {
 struct APIQueuedInputSummary: Codable, Hashable, Sendable {
     let attachments: [APISessionInputAttachmentSummary]?
     let clientRequestId: String?
+    let command: APIInputCommandResponse?
     let createdAt: String?
     let deliveryStatus: String?
     let disposition: String?
@@ -713,6 +720,7 @@ struct APIInputOriginResponse: Codable, Hashable, Sendable {
     let attachments: [APIInputAttachmentResponse]?
     let authoredVia: String
     let clientRequestId: String?
+    let command: APIInputCommandResponse?
     let origin: String?
     let sessionInputId: Int?
 }

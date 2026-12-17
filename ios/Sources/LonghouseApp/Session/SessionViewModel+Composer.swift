@@ -240,6 +240,7 @@ extension SessionViewModel {
                         turnId: receipt.turn?.turnId,
                         runId: receipt.turn?.runId,
                         deliveryStatus: receipt.deliveryStatus,
+                        commandReply: receipt.command,
                         lastError: nil
                     )
                     continue
@@ -304,6 +305,7 @@ extension SessionViewModel {
                         runId: receipt.turn?.runId,
                         deliveryStatus: receipt.deliveryStatus,
                         appliedIntent: receipt.intent,
+                        commandReply: receipt.command,
                         lastError: lastError,
                         retryable: !cancelled && receipt.retryable
                     )
@@ -883,6 +885,7 @@ extension SessionViewModel {
         appliedIntent: String? = nil,
         linkedEventId: String? = nil,
         linkedEventAt: Date? = nil,
+        commandReply: InputCommandReply? = nil,
         lastError: String?,
         retryable: Bool = false
     ) {
@@ -897,6 +900,7 @@ extension SessionViewModel {
         if let appliedIntent { submittedInputs[index].appliedIntent = appliedIntent }
         if let linkedEventId { submittedInputs[index].linkedEventId = linkedEventId }
         if let linkedEventAt { submittedInputs[index].linkedEventAt = linkedEventAt }
+        if let commandReply { submittedInputs[index].commandReply = commandReply }
         submittedInputs[index].lastError = lastError
     }
 
@@ -928,6 +932,7 @@ extension SessionViewModel {
             deliveryStatus: receipt.deliveryStatus,
             linkedEventId: eventId,
             linkedEventAt: linkedAt,
+            commandReply: receipt.command,
             lastError: nil
         )
     }

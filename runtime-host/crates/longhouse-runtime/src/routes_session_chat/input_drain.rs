@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::http_util::str_field;
 use crate::AppState;
 
+use super::inputs::command_reply;
 use super::{
     dispatch_managed_control_command, load_owned_session, ANTIGRAVITY_DURABLE_SEND_CLAIM_WAIT_SECS,
     ANTIGRAVITY_DURABLE_SEND_RPC_TIMEOUT_SECS, CONTROL_COMMAND_TIMEOUT_SECS,
@@ -189,13 +190,13 @@ async fn release_after_turn_end(
     release_and_wake(state, session_id, holder).await;
 }
 
-async fn finish_receipt(
+/// Requeue or fail a receipt this delivery owns.
+pub(super) async fn finish_receipt(
     state: &AppState,
     receipt_id: &str,
     delivery_request_id: &str,
     status: &str,
     error: Option<String>,
-    durable_event_id: Option<&str>,
 ) {
     let _ = state
         .catalog
@@ -206,7 +207,35 @@ async fn finish_receipt(
                 "delivery_request_id": delivery_request_id,
                 "status": status,
                 "error": error,
-                "durable_event_id": durable_event_id,
+                "durable_event_id": Value::Null,
+                "command": Value::Null,
+            }),
+        )
+        .await;
+}
+
+/// Mark a receipt delivered from the Machine Agent's reply `data`: the
+/// transcript event it became, and a slash command's answer, which the
+/// receipt keeps so every reader (a queued row, a reload) shows it.
+pub(super) async fn finish_delivered(
+    state: &AppState,
+    receipt_id: &str,
+    delivery_request_id: &str,
+    data: &Value,
+) {
+    let event_id =
+        str_field(data, "transcript_event_id").filter(|s| !s.is_empty() && s.len() <= 128);
+    let _ = state
+        .catalog
+        .call(
+            "session.input.finish.v2",
+            json!({
+                "receipt_id": receipt_id,
+                "delivery_request_id": delivery_request_id,
+                "status": INPUT_STATUS_DELIVERED,
+                "error": Value::Null,
+                "durable_event_id": event_id,
+                "command": command_reply(data),
             }),
         )
         .await;
@@ -254,7 +283,6 @@ pub(crate) async fn wake_next_queued_input(state: &AppState, session_id: &str) -
                 &holder,
                 INPUT_STATUS_QUEUED,
                 Some("session could not be loaded".into()),
-                None,
             )
             .await;
             locks.release(session_id, Some(&holder));
@@ -295,17 +323,7 @@ pub(crate) async fn wake_next_queued_input(state: &AppState, session_id: &str) -
         .unwrap_or(if result.ok { 0 } else { 1 });
 
     if result.ok && exit_code == 0 {
-        let event_id = str_field(&result.data, "transcript_event_id")
-            .filter(|s| !s.is_empty() && s.len() <= 128);
-        finish_receipt(
-            state,
-            &receipt_id,
-            &holder,
-            INPUT_STATUS_DELIVERED,
-            None,
-            event_id,
-        )
-        .await;
+        finish_delivered(state, &receipt_id, &holder, &result.data).await;
         schedule_release_after_send(
             state,
             owner_id,
@@ -339,7 +357,7 @@ pub(crate) async fn wake_next_queued_input(state: &AppState, session_id: &str) -
     } else {
         INPUT_STATUS_FAILED
     };
-    finish_receipt(state, &receipt_id, &holder, status, Some(error), None).await;
+    finish_receipt(state, &receipt_id, &holder, status, Some(error)).await;
     locks.release(session_id, Some(&holder));
     false
 }

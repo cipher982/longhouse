@@ -70,6 +70,8 @@ export interface QueuedInputSummary {
   created_at?: string | null;
   attachments?: SessionInputAttachmentSummary[] | null;
   turn?: ConsoleTurnReceipt | null;
+  /** The provider's answer to this slash command once it was delivered. */
+  command?: InputCommandResponse | null;
 }
 
 export interface InputCommandResponse {

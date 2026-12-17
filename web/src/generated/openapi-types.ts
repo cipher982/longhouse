@@ -4653,6 +4653,27 @@ export interface components {
             url?: string | null;
         };
         /**
+         * InputCommandResponse
+         * @description A provider's answer to a delivered slash command.
+         */
+        InputCommandResponse: {
+            /**
+             * Name
+             * @description The provider's command name
+             */
+            name: string;
+            /**
+             * Ran
+             * @description True when the provider answered the command itself; false when it was only typed into a terminal
+             */
+            ran: boolean;
+            /**
+             * Turn Started
+             * @description Whether the command opened a model turn, when the provider says
+             */
+            turn_started?: boolean | null;
+        };
+        /**
          * InputOriginResponse
          * @description Semantic origin for a transcript input linked to a Longhouse receipt.
          */
@@ -4684,6 +4705,8 @@ export interface components {
              * @description Client idempotency key when supplied by the Longhouse client
              */
             client_request_id?: string | null;
+            /** @description The provider's answer to this slash command once it was delivered */
+            command?: components["schemas"]["InputCommandResponse"] | null;
             /**
              * Origin
              * @description Turn origin: user|wake
@@ -6257,6 +6280,8 @@ export interface components {
             attachments?: components["schemas"]["SessionInputAttachmentSummary"][];
             /** Client Request Id */
             client_request_id?: string | null;
+            /** @description The provider's answer to this slash command once it was delivered */
+            command?: components["schemas"]["InputCommandResponse"] | null;
             /** Created At */
             created_at?: string | null;
             /**

@@ -14,7 +14,7 @@ use crate::writer_runtime::CatalogWriteStore;
 const INPUT_RECEIPT_SELECT_COLS: &str = "\
     id, owner_id, session_id, provider, text, intent, status, client_request_id, \
     origin, payload_digest, archive_session_input_id, durable_event_id, durable_event_at, \
-    delivery_request_id, error_json, created_at, updated_at";
+    delivery_request_id, error_json, command_json, created_at, updated_at";
 
 const DIRECTED_INPUT_SELECT_COLS: &str = "\
     id, owner_id, source_session_id, target_session_id, body, reply_to_id, \
@@ -163,6 +163,7 @@ fn input_receipt_dto(row: &Row<'_>) -> rusqlite::Result<Value> {
         "durable_event_at": encode_sqlite_datetime(durable_event_at.as_deref()),
         "delivery_request_id": row.get::<_, Option<String>>("delivery_request_id")?,
         "error_json": row.get::<_, Option<String>>("error_json")?,
+        "command": crate::store_inputs::receipt_command(row)?,
         "turn": Value::Null,
         "attachments": [],
         "created_at": encode_sqlite_datetime(created_at.as_deref()),

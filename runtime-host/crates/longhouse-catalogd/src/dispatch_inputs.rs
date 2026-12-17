@@ -645,6 +645,7 @@ async fn handle_finish_queued_input(
     let params = match require_exact_keys(
         &request.params,
         &[
+            "command",
             "delivery_request_id",
             "durable_event_id",
             "error",
@@ -730,6 +731,10 @@ async fn handle_finish_queued_input(
             }
         }
     };
+    let command_json = match finish_command_json(&params["command"], &status) {
+        Ok(v) => v,
+        Err(m) => return error_response(id, "invalid_request", m, false, None),
+    };
 
     match ctx
         .writer
@@ -744,6 +749,7 @@ async fn handle_finish_queued_input(
                     &status,
                     error.as_deref(),
                     durable_event_id.as_deref(),
+                    command_json.as_deref(),
                 )
             },
         )
@@ -752,6 +758,26 @@ async fn handle_finish_queued_input(
         Ok(r) => ok_response(id, r),
         Err(err) => map_writer_err(id, err),
     }
+}
+
+/// The provider's answer to a delivered slash command, stored on its receipt:
+/// `{name, ran, turn_started?}`, or null. Only a delivered send carries one.
+fn finish_command_json(value: &Value, status: &str) -> Result<Option<String>, &'static str> {
+    const SHAPE: &str = "command must be null or, for a delivered send, \
+        {name: 1 to 64 characters, ran: boolean, turn_started?: boolean}";
+    let Value::Object(obj) = value else {
+        return if value.is_null() { Ok(None) } else { Err(SHAPE) };
+    };
+    let name = obj.get("name").cloned().unwrap_or(Value::Null);
+    if status != "delivered"
+        || obj.keys().any(|k| !matches!(k.as_str(), "name" | "ran" | "turn_started"))
+        || is_bounded_nonempty_str(&name, 64).is_none()
+        || !obj.get("ran").is_some_and(Value::is_boolean)
+        || obj.get("turn_started").is_some_and(|v| !v.is_boolean())
+    {
+        return Err(SHAPE);
+    }
+    serde_json::to_string(value).map(Some).map_err(|_| SHAPE)
 }
 
 async fn handle_upsert_input_receipt(
@@ -1278,5 +1304,26 @@ async fn handle_link_input_receipts(
     {
         Ok(r) => ok_response(id, r),
         Err(err) => map_writer_err(id, err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::finish_command_json;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_delivered_send_stores_a_well_formed_command_answer() {
+        let ran = json!({"name": "goal", "ran": true, "turn_started": false});
+        assert!(finish_command_json(&ran, "delivered").unwrap().is_some());
+        let typed = json!({"name": "model", "ran": false});
+        assert!(finish_command_json(&typed, "delivered").unwrap().is_some());
+        assert_eq!(finish_command_json(&json!(null), "failed").unwrap(), None);
+        assert!(finish_command_json(&ran, "failed").is_err());
+        assert!(finish_command_json(&json!({"name": "", "ran": true}), "delivered").is_err());
+        assert!(finish_command_json(&json!({"name": "goal"}), "delivered").is_err());
+        let extra = json!({"name": "goal", "ran": true, "x": 1});
+        assert!(finish_command_json(&extra, "delivered").is_err());
+        assert!(finish_command_json(&json!("goal"), "delivered").is_err());
     }
 }

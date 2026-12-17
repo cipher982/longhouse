@@ -465,6 +465,26 @@ fn command_ack_reports_whether_the_provider_answered() {
     assert_eq!(typed["name"], "goal");
     assert_eq!(typed["ran"], false);
     assert!(typed.get("turn_started").is_none());
+
+    assert!(super::inputs::command_reply(&json!({"exit_code": 0})).is_none());
+    assert!(super::inputs::command_reply(&json!({"command": " "})).is_none());
+    assert_eq!(
+        super::inputs::command_reply(&json!({"command": "goal", "turn_started": false})),
+        Some(json!({"name": "goal", "ran": true, "turn_started": false}))
+    );
+}
+
+#[test]
+fn a_receipt_summary_carries_the_stored_command_answer() {
+    let answer = json!({"name": "goal", "ran": true, "turn_started": false});
+    let receipt = json!({
+        "id": "r1", "session_id": "s1", "text": "/goal clear", "status": "delivered",
+        "intent": "auto", "command": answer,
+    });
+    let summary = super::project_receipt_summary(&receipt, 1, None);
+    assert_eq!(summary["command"], answer);
+    let plain = json!({"id": "r2", "session_id": "s1", "text": "hi", "status": "delivered"});
+    assert!(super::project_receipt_summary(&plain, 1, None)["command"].is_null());
 }
 
 #[test]

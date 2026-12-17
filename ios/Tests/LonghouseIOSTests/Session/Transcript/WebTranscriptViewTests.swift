@@ -132,6 +132,28 @@ final class WebTranscriptViewTests: XCTestCase {
         XCTAssertEqual(rows.map(\.row.body), ["mine"])
     }
 
+    func testOverlayCommandLabelWaitsForTheProviderThenSaysWhatItAnswered() {
+        func label(
+            _ phase: SubmittedInputPhase,
+            delivery: String? = nil,
+            reply: InputCommandReply? = nil
+        ) -> String? {
+            var input = makeSubmittedInput(text: "/goal clear", clientRequestId: "r", serverInputId: nil, phase: phase)
+            input.deliveryStatus = delivery
+            input.commandReply = reply
+            return WebTranscriptView.overlayRows(projectionItems: [], submittedInputs: [input], provider: "codex")
+                .first?.row.command?.label
+        }
+        // A Console turn still starting its provider does not hold the command yet.
+        XCTAssertEqual(label(.working, delivery: "delivering"), "Sending /goal")
+        XCTAssertEqual(label(.working, delivery: "delivered"), "✓ Sent /goal to Codex")
+        XCTAssertEqual(label(.sent), "✓ Sent /goal to Codex")
+        // The answer the receipt keeps, however the command was delivered.
+        let ran = InputCommandReply(name: "goal", ran: true, turnStarted: false)
+        XCTAssertEqual(label(.sent, reply: ran), "✓ Codex ran /goal")
+        XCTAssertEqual(label(.working, delivery: "delivering", reply: ran), "✓ Codex ran /goal")
+    }
+
     func testOverlayLabelsEachSubmittedPhase() {
         func subtitle(_ phase: SubmittedInputPhase, _ error: String? = nil) -> String? {
             WebTranscriptView.overlayRows(

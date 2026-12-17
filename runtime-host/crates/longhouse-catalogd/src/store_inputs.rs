@@ -29,7 +29,7 @@ const RECEIPT_COLS: &str = "\
     r.id, r.owner_id, r.session_id, r.provider, r.text, r.intent, r.status, \
     r.client_request_id, r.origin, r.payload_digest, r.archive_session_input_id, \
     r.durable_event_id, r.durable_event_at, r.delivery_request_id, r.error_json, \
-    r.created_at, r.updated_at";
+    r.command_json, r.created_at, r.updated_at";
 
 #[derive(Debug, Clone)]
 pub struct InputAttachmentInput {
@@ -466,6 +466,17 @@ fn attachment_dto(row: &Row<'_>) -> rusqlite::Result<Value> {
     }))
 }
 
+/// The provider's answer to a slash command this receipt delivered
+/// (`{name, ran, turn_started}`), or null: what the send's own response said,
+/// kept for every later reader (a queue drain, a Console turn, a reload).
+pub(crate) fn receipt_command(row: &Row<'_>) -> rusqlite::Result<Value> {
+    Ok(row
+        .get::<_, Option<String>>("command_json")?
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .filter(Value::is_object)
+        .unwrap_or(Value::Null))
+}
+
 fn receipt_dto(
     row: &Row<'_>,
     turn: Value,
@@ -494,6 +505,7 @@ fn receipt_dto(
         "durable_event_at": enc_opt_ts(durable_at),
         "delivery_request_id": row.get::<_, Option<String>>("delivery_request_id")?,
         "error_json": row.get::<_, Option<String>>("error_json")?,
+        "command": receipt_command(row)?,
         "turn": turn,
         "attachments": attachments,
         "created_at": enc_opt_ts(created_at),
@@ -920,6 +932,7 @@ impl CatalogWriteStore {
         status: &str,
         error: Option<&str>,
         durable_event_id: Option<&str>,
+        command_json: Option<&str>,
     ) -> Result<Value, StoreError> {
         let observed_at = Utc::now();
         let obs_ts = format_sqlite_naive_utc(observed_at);
@@ -1026,9 +1039,10 @@ impl CatalogWriteStore {
                     conn.execute(
                         "UPDATE live_session_input_receipts \
                          SET status = 'delivered', delivery_request_id = ?1, \
-                             error_json = NULL, updated_at = ?2 \
+                             error_json = NULL, updated_at = ?2, \
+                             command_json = COALESCE(?4, command_json) \
                          WHERE id = ?3",
-                        params![delivery_request_id, obs_ts, receipt_id],
+                        params![delivery_request_id, obs_ts, receipt_id, command_json],
                     )
                     .map_err(StoreError::from)?;
                 }
@@ -2220,6 +2234,44 @@ mod tests {
         assert_eq!(receipts[0]["id"], "linked");
         assert_eq!(receipts[0]["client_request_id"], "req-linked");
         assert_eq!(receipts[0]["attachments"][0]["mime_type"], "image/png");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_delivered_command_keeps_the_providers_answer_on_its_receipt() {
+        let dir = std::env::temp_dir().join(format!("lh-input-command-{}", Uuid::new_v4()));
+        let db = dir.join("live.db");
+        crate::schema::initialize_catalog_schema(&db).unwrap();
+        let session = Uuid::new_v4().to_string();
+        {
+            let conn = Connection::open(&db).unwrap();
+            let now = format_sqlite_naive_utc(Utc::now());
+            conn.execute(
+                "INSERT INTO live_session_input_receipts \
+                 (id, owner_id, session_id, provider, text, intent, status, \
+                  client_request_id, delivery_request_id, origin, created_at, updated_at) \
+                 VALUES ('cmd', 1, ?1, 'codex', '/goal clear', 'auto', 'delivering', \
+                         'req-cmd', 'drain-1', 'user', ?2, ?2)",
+                params![session, now],
+            )
+            .unwrap();
+        }
+        let mut writer = CatalogWriteStore::open(&db, None).unwrap();
+        let answer = r#"{"name":"goal","ran":true,"turn_started":false}"#;
+        let done = writer
+            .finish_queued_input("cmd", "drain-1", "delivered", None, None, Some(answer))
+            .unwrap();
+        assert_eq!(done["receipt"]["command"]["name"], "goal", "{done}");
+        assert_eq!(done["receipt"]["command"]["ran"], true);
+        assert_eq!(done["receipt"]["command"]["turn_started"], false);
+
+        // A repeat finish that carries no answer keeps the one stored.
+        writer
+            .finish_queued_input("cmd", "drain-1", "delivered", None, None, None)
+            .unwrap();
+        let store = CatalogReadStore::open_readonly(db).unwrap();
+        let recent = store.list_recent_input_receipts(&session, None).unwrap();
+        assert_eq!(recent["receipts"][0]["command"]["ran"], true, "{recent}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

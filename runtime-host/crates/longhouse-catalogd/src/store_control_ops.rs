@@ -763,6 +763,7 @@ impl CatalogWriteStore {
             status,
             err_truncated.as_deref(),
             outcome.transcript_event_id.as_deref(),
+            None,
         )?;
         Ok(Some(json!({
             "changed": finished.get("changed").and_then(|v| v.as_bool()).unwrap_or(false),

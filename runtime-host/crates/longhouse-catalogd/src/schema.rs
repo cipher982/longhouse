@@ -655,6 +655,7 @@ pub const SCHEMA_TABLES: &[TableSpec] = &[
 	delivery_request_id VARCHAR(64),
 	delivery_attempts INTEGER,
 	error_json TEXT,
+	command_json TEXT,
 	created_at DATETIME DEFAULT (CURRENT_TIMESTAMP) NOT NULL,
 	updated_at DATETIME DEFAULT (CURRENT_TIMESTAMP) NOT NULL,
 	expires_at DATETIME,

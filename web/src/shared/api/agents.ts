@@ -7,7 +7,7 @@
 
 import { buildUrl, request } from "./base";
 import { hydrateLiteProjection, hydrateLiteWorkspace } from "./liteTranscript";
-import type { QueuedInputSummary } from "./sessionChat";
+import type { InputCommandResponse, QueuedInputSummary } from "./sessionChat";
 import type { components } from "@/generated/openapi-types";
 import {
   observeHostLifecycle,
@@ -604,6 +604,8 @@ export interface AgentEventInputOrigin {
   attachment_count?: number | null;
   /** Deprecated: the URLs of `attachments`, kept for iOS builds that predate it. */
   attachment_urls?: string[] | null;
+  /** The provider's answer to this slash command, from its receipt. */
+  command?: InputCommandResponse | null;
 }
 
 export interface AgentEventInputAttachment {
