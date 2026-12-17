@@ -90,34 +90,40 @@ async function failWithScreenshot(
   throw new Error(`${message}\nScreenshot saved: ${path}`);
 }
 
+/**
+ * Scope the timeline's list, its live stream and recall to the owned fixture's
+ * project. The stream's snapshot paints the list too: with only the list read
+ * scoped, an unscoped snapshot (empty on a fresh QA tenant, whose sessions are
+ * all test sessions) that landed after it left the first-run screen up, with
+ * no toolbar or search box.
+ */
 async function scopeTimelineToOwnedProject(
   page: Page,
   project: string,
 ): Promise<void> {
-  await page.route("**/api/timeline/sessions**", async (route) => {
-    const url = new URL(route.request().url());
-    if (url.pathname !== "/api/timeline/sessions") {
-      await route.continue();
-      return;
-    }
+  const scoped = (raw: string): string => {
+    const url = new URL(raw);
     url.searchParams.set("project", project);
     url.searchParams.set("include_test", "true");
     url.searchParams.set("include_automation", "true");
-    const response = await route.fetch({ url: url.toString() });
-    await route.fulfill({ response });
-  });
-  await page.route("**/api/timeline/recall**", async (route) => {
-    const url = new URL(route.request().url());
-    if (url.pathname !== "/api/timeline/recall") {
-      await route.continue();
-      return;
-    }
-    url.searchParams.set("project", project);
-    url.searchParams.set("include_test", "true");
-    url.searchParams.set("include_automation", "true");
-    const response = await route.fetch({ url: url.toString() });
-    await route.fulfill({ response });
-  });
+    return url.toString();
+  };
+  for (const path of ["/api/timeline/sessions", "/api/timeline/recall"]) {
+    await page.route(`**${path}**`, async (route) => {
+      const url = route.request().url();
+      if (new URL(url).pathname !== path) {
+        await route.continue();
+        return;
+      }
+      const response = await route.fetch({ url: scoped(url) });
+      await route.fulfill({ response });
+    });
+  }
+  // Registered last, so it answers first. A stream never ends, so it goes on
+  // to the scoped URL instead of being fetched and replayed.
+  await page.route("**/api/timeline/sessions/stream**", (route) =>
+    route.continue({ url: scoped(route.request().url()) }),
+  );
 }
 
 async function waitForLivePageReady(
