@@ -1225,12 +1225,30 @@ describe("input rows", () => {
       // An older page holding an input a turn change may have passed while
       // it was read.
       const running = inputItem("web-1", { status: "delivered", turn: { turn_id: "t-1", state: "active", is_fresh: true } }, "anchored");
-      apiMocks.fetchAgentSessionProjection.mockResolvedValueOnce(withItems(page(range(1, 25)), [running]));
+      apiMocks.fetchAgentSessionProjection.mockResolvedValueOnce(
+        withItems(page(range(1, 25), { hasMore: true, nextCursor: "c-1" }), [running]),
+      );
       await observer.fetchPreviousPage();
       await settle();
       expect(told).toEqual([true, false]);
     } finally {
       stop();
+    }
+    // A watch that begins while a read back runs (the page's effect started
+    // again) cannot know what landed before it: the read counts as undoing.
+    let land: (value: AgentSessionProjectionResponse) => void = () => {};
+    apiMocks.fetchAgentSessionProjection.mockImplementationOnce(() => new Promise((resolve) => (land = resolve)));
+    const reading = observer.fetchPreviousPage();
+    await waitFor(() => expect(apiMocks.fetchAgentSessionProjection).toHaveBeenCalledTimes(4));
+    const restarted: boolean[] = [];
+    const stopRestarted = watchScrollBack(queryClient, sessionId, (undone) => restarted.push(undone));
+    try {
+      land(page(range(-24, 0)));
+      await reading;
+      await settle();
+      expect(restarted).toEqual([true]);
+    } finally {
+      stopRestarted();
       unsubscribe();
     }
   });

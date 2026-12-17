@@ -1079,6 +1079,14 @@ export function watchScrollBack(
   // Each view's data as of its last change, whether a read back is running,
   // and whether a write changed the data since it began, by query.
   const views = new WeakMap<object, { data: unknown; reading: boolean; wrote: boolean }>();
+  // A read back already running when the watch began (the page's effect
+  // started again mid-read): what landed before is unknown, so it counts as
+  // undone.
+  for (const query of projectionInfiniteQueries(queryClient, sessionId)) {
+    if (query.state.fetchStatus !== "idle" && query.state.fetchMeta?.fetchMore?.direction === "backward") {
+      views.set(query, { data: query.state.data, reading: true, wrote: true });
+    }
+  }
   return queryClient.getQueryCache().subscribe((event) => {
     if (event.type !== "updated") return;
     const { query, action } = event;
