@@ -1695,3 +1695,439 @@ fn apns_es256_jwt_generation_and_verification_with_ephemeral_key() {
         .verify(signing_input.as_bytes(), &sig_bytes)
         .expect("ES256 JWT signature must verify with the ephemeral public key");
 }
+/// Commit one byte range of a `claude` transcript with one row per record, as
+/// the machine agent does. Returns the range end for the next commit.
+#[allow(clippy::too_many_arguments)]
+async fn commit_transcript_rows(
+    state: &AppState,
+    session_id: Uuid,
+    epoch: Uuid,
+    generation: Uuid,
+    range_start: u64,
+    first_position: i64,
+    rows: &[(&str, &str, &str)],
+) -> u64 {
+    let store = ImmutableObjectStore::new(state.objects_root.clone());
+    let source = "src/input-rows.jsonl";
+    let mut records = Vec::new();
+    let mut offset = range_start;
+    for (i, (_, role, text)) in rows.iter().enumerate() {
+        let line = format!(
+            "{{\"type\":\"{role}\",\"message\":{{\"role\":\"{role}\",\"content\":{}}}}}\n",
+            serde_json::to_string(text).unwrap()
+        )
+        .into_bytes();
+        records.push(EnvelopeRecord {
+            ordinal: i as u64,
+            source_position: offset,
+            data: line.clone(),
+        });
+        offset += line.len() as u64;
+    }
+    let range_end = offset;
+    let envelope_id = compute_envelope_id(
+        &state.lifecycle.tenant_id,
+        "test-mac",
+        "claude",
+        source,
+        epoch,
+        "byte_offset",
+        range_start,
+        range_end,
+        &records,
+    )
+    .unwrap();
+    let raw_spec = json!({
+        "tenant_id": state.lifecycle.tenant_id,
+        "machine_id": "test-mac",
+        "session_id": session_id.to_string(),
+        "provider": "claude",
+        "opaque_source_id": source,
+        "source_epoch": epoch.to_string(),
+        "range_kind": "byte_offset",
+        "range_start": range_start,
+        "range_end": range_end,
+        "envelope_id": envelope_id,
+    });
+    let raw_payload = encode_raw_object_payload(&raw_spec, &records).unwrap();
+    let sealed_raw = store
+        .seal_raw_object(&state.lifecycle.tenant_id, &envelope_id, &raw_payload)
+        .unwrap();
+    let base_us = 1_797_000_000_000_000_i64;
+    // A row's source position is its raw record's byte offset; its time
+    // follows the row's place in the transcript (`first_position + i`).
+    let render_records: Vec<Value> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, (event_id, role, text))| {
+            json!({
+                "event_id": event_id,
+                "order_time_us": base_us + (first_position + i as i64) * 1_000,
+                "source_position": records[i].source_position,
+                "event_subordinal": 0,
+                "role": role,
+                "content_text": text,
+                "raw_record_ordinal": i,
+            })
+        })
+        .collect();
+    let key = |i: usize| {
+        serde_json::to_string(&json!([
+            base_us + (first_position + i as i64) * 1_000,
+            "test-mac",
+            "claude",
+            source,
+            epoch.to_string(),
+            records[i].source_position,
+            0
+        ]))
+        .unwrap()
+    };
+    let first = 0;
+    let last = rows.len() - 1;
+    let render_payload = encode_render_object_payload(&json!({
+        "format_version": 3,
+        "session_id": session_id.to_string(),
+        "render_generation": generation.to_string(),
+        "parser_revision": "engine-parser-v5",
+        "ordering_revision": "order-v1",
+        "machine_id": "test-mac",
+        "provider": "claude",
+        "opaque_source_id": source,
+        "source_epoch": epoch.to_string(),
+        "source_envelope_id": envelope_id,
+        "records": render_records,
+    }))
+    .unwrap();
+    let sealed_render = store
+        .seal_render_object(&state.lifecycle.tenant_id, &envelope_id, &render_payload)
+        .unwrap();
+    let users = rows.iter().filter(|r| r.1 == "user").count();
+    let commit = state
+        .catalog
+        .call(
+            "storage.raw_object.commit.v2",
+            json!({
+                "protocol_version": 2,
+                "ingest_lane": "live",
+                "tenant_id": state.lifecycle.tenant_id,
+                "owner_id": "1",
+                "session_id": session_id.to_string(),
+                "machine_id": "test-mac",
+                "provider": "claude",
+                "opaque_source_id": source,
+                "source_epoch": epoch.to_string(),
+                "predecessor_source_epoch": Value::Null,
+                // One epoch opens once: every range names the same moment.
+                "epoch_opened_at": "2026-12-16T00:00:00Z",
+                "range_kind": "byte_offset",
+                "range_start": range_start,
+                "range_end": range_end,
+                "record_hashes": records.iter().map(|r| sha256_hex(&r.data)).collect::<Vec<_>>(),
+                "envelope_id": envelope_id,
+                "object_hash": sealed_raw.object_hash,
+                "payload_hash": sealed_raw.payload_hash,
+                "compressed_hash": sealed_raw.object_hash,
+                "object_path": sealed_raw.object_path,
+                "uncompressed_size": sealed_raw.uncompressed_bytes,
+                "compressed_size": sealed_raw.compressed_bytes,
+                "provenance_kind": "native",
+                "render_state": "ready",
+                "media_refs": [],
+                "projectors": [],
+                "render_manifest": {
+                    "generation_id": generation.to_string(),
+                    "parser_revision": "engine-parser-v5",
+                    "ordering_revision": "order-v1",
+                    "object_id": sealed_render.object_hash,
+                    "object_hash": sealed_render.object_hash,
+                    "payload_hash": sealed_render.payload_hash,
+                    "object_path": sealed_render.object_path,
+                    "uncompressed_size": sealed_render.uncompressed_bytes,
+                    "compressed_size": sealed_render.compressed_bytes,
+                    "event_count": rows.len(),
+                    "first_order_key": key(first),
+                    "last_order_key": key(last),
+                    "user_messages": users,
+                    "assistant_messages": rows.len() - users,
+                    "tool_calls": 0,
+                    "abandoned_events": 0,
+                    "first_user_message_preview": Value::Null,
+                    "first_user_message_title_source": Value::Null,
+                    "last_visible_text_preview": rows.last().unwrap().2,
+                    "semantic_projection_version": SEMANTIC_PROJECTION_VERSION,
+                    "render_source": "laptop",
+                    "user_turns": [],
+                },
+                "session_facts": {
+                    "environment": "production",
+                    "project": "longhouse-test",
+                    "cwd": "/work/longhouse",
+                    "git_repo": Value::Null,
+                    "git_branch": "main",
+                    "started_at": Utc::now().to_rfc3339(),
+                    "last_activity_at": Utc::now().to_rfc3339(),
+                    "ended_at": Value::Null,
+                    "origin_kind": "managed",
+                    "hidden_from_default_timeline": false,
+                    "launch_actor": "user",
+                    "launch_surface": "cli",
+                },
+                "conversation_resets": [],
+                "provider_facts": [],
+                "sealed_at": Utc::now().to_rfc3339(),
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        commit.get("created").and_then(Value::as_bool),
+        Some(true),
+        "commit: {commit}"
+    );
+    range_end
+}
+
+/// A send the server accepted between two transcript commits stands between
+/// their rows, by the server's commit order, for any client that asks for
+/// input rows; a reader that does not ask sees the transcript alone.
+#[tokio::test]
+async fn an_input_row_stands_where_the_server_accepted_it() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let tmp = TempDir::new("input-rows");
+    let host = Arc::new(HostContext::from_env().unwrap());
+    let tenant = open_test_tenant(host, &tmp.path, "tenant-input-rows");
+    let state = tenant.app_state();
+    let id = Uuid::new_v4();
+    let (epoch, generation) = (Uuid::new_v4(), Uuid::new_v4());
+
+    create_console_prompt(
+        &state,
+        id,
+        "claude",
+        "first ask",
+        Utc::now() - chrono::Duration::seconds(5),
+        None,
+    )
+    .await;
+    let end = commit_transcript_rows(
+        &state,
+        id,
+        epoch,
+        generation,
+        0,
+        0,
+        &[
+            ("ev-1", "user", "first ask"),
+            ("ev-2", "assistant", "first answer"),
+        ],
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    // A steer the agent took but never wrote down: delivered, never linked.
+    let steer = state
+        .catalog
+        .call(
+            "session.input.receipt.upsert.v2",
+            json!({"receipt": {
+                "owner_id": 1,
+                "session_id": id.to_string(),
+                "thread_id": Value::Null,
+                "provider": "claude",
+                "device_id": "test-mac",
+                "client_request_id": "web-unrecorded-steer",
+                "intent": "steer",
+                "status": "delivered",
+                "text": "unrecorded steer",
+                "archive_session_input_id": Value::Null,
+                "control_command_id": Value::Null,
+                "delivery_request_id": Value::Null,
+                "error": Value::Null,
+                "expires_at": Value::Null,
+                "enqueue_archive_projection": false,
+            }}),
+        )
+        .await
+        .unwrap();
+    assert!(steer.is_object(), "upsert: {steer}");
+    // A send from another client that never reached the transcript.
+    let other = state
+        .catalog
+        .call(
+            "session.input.receipt.upsert.v2",
+            json!({"receipt": {
+                "owner_id": 1,
+                "session_id": id.to_string(),
+                "thread_id": Value::Null,
+                "provider": "claude",
+                "device_id": "test-phone",
+                "client_request_id": "ios-other-send",
+                "intent": "auto",
+                "status": "delivered",
+                "text": "other send",
+                "archive_session_input_id": Value::Null,
+                "control_command_id": Value::Null,
+                "delivery_request_id": Value::Null,
+                "error": Value::Null,
+                "expires_at": Value::Null,
+                "enqueue_archive_projection": false,
+            }}),
+        )
+        .await
+        .unwrap();
+    assert!(other.is_object(), "upsert: {other}");
+    // A follow-up sent while the first turn still runs waits for it.
+    let turned = state
+        .catalog
+        .call(
+            "session.console.turn.enqueue.v2",
+            json!({"turn": {
+                "session_id": id.to_string(),
+                "owner_id": 1,
+                "message": "queued follow-up",
+                "client_request_id": "web-queued-follow-up",
+                "created_at": Utc::now().to_rfc3339(),
+            }}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(turned["created"], true, "enqueue: {turned}");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    commit_transcript_rows(
+        &state,
+        id,
+        epoch,
+        generation,
+        end,
+        2,
+        &[("ev-3", "assistant", "still answering the first ask")],
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    // Another unrecorded steer, after the newest row was committed.
+    let late = state
+        .catalog
+        .call(
+            "session.input.receipt.upsert.v2",
+            json!({"receipt": {
+                "owner_id": 1,
+                "session_id": id.to_string(),
+                "thread_id": Value::Null,
+                "provider": "claude",
+                "device_id": "test-mac",
+                "client_request_id": "web-late-steer",
+                "intent": "steer",
+                "status": "delivered",
+                "text": "late steer",
+                "archive_session_input_id": Value::Null,
+                "control_command_id": Value::Null,
+                "delivery_request_id": Value::Null,
+                "error": Value::Null,
+                "expires_at": Value::Null,
+                "enqueue_archive_projection": false,
+            }}),
+        )
+        .await
+        .unwrap();
+    assert!(late.is_object(), "upsert: {late}");
+
+    let app = crate::build_router(state.clone(), false);
+    let read = |params: String| {
+        let app = app.clone();
+        async move {
+            let uri = format!("/api/timeline/sessions/{id}/projection?anchor=tail{params}");
+            let response = app
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+            let body = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
+                .await
+                .unwrap();
+            serde_json::from_slice::<Value>(&body).unwrap()
+        }
+    };
+    let order = |page: &Value| -> Vec<String> {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| match item["kind"].as_str() {
+                Some("input") => format!("input:{}", item["input"]["text"].as_str().unwrap()),
+                _ => item["event"]["content_text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string(),
+            })
+            .collect()
+    };
+
+    let plain = read("&limit=50".into()).await;
+    assert!(
+        !order(&plain).iter().any(|row| row.starts_with("input:")),
+        "{:?}",
+        order(&plain)
+    );
+
+    let with_inputs = read("&limit=50&inputs=rows".into()).await;
+    let rows = order(&with_inputs);
+    // The first prompt came before any transcript row (this test's rows do
+    // not link it). The other send stands where the server took it, between
+    // the two commits; a steer follows the step it arrived during, so the
+    // first steer stands after the next commit and the late one, with no
+    // commit after it yet, after every row. The follow-up waits.
+    assert_eq!(
+        rows,
+        [
+            "input:first ask",
+            "first ask",
+            "first answer",
+            "input:other send",
+            "still answering the first ask",
+            "input:unrecorded steer",
+            "input:late steer",
+            "input:queued follow-up",
+        ],
+    );
+    let items = with_inputs["items"].as_array().unwrap();
+    let steer_row = items
+        .iter()
+        .find(|item| item["input"]["client_request_id"] == "web-unrecorded-steer")
+        .unwrap();
+    assert_eq!(steer_row["session_id"], id.to_string());
+    assert_eq!(steer_row["placement"], "anchored");
+    assert_eq!(items.last().unwrap()["placement"], "tail");
+    assert_eq!(
+        with_inputs["items"].as_array().unwrap().len(),
+        plain["items"].as_array().unwrap().len() + 5
+    );
+    let lite = read("&limit=50&inputs=rows&detail=lite".into()).await;
+    assert_eq!(order(&lite), rows);
+
+    // Paged: each input stands on the page that holds its place, once.
+    let newest = read("&limit=1&inputs=rows".into()).await;
+    assert_eq!(
+        order(&newest),
+        [
+            "still answering the first ask",
+            "input:unrecorded steer",
+            "input:late steer",
+            "input:queued follow-up",
+        ],
+    );
+    let cursor = newest["next_cursor"].as_str().expect("an older page");
+    let older = read(format!("&limit=50&inputs=rows&cursor={cursor}")).await;
+    assert_eq!(
+        order(&older),
+        [
+            "input:first ask",
+            "first ask",
+            "first answer",
+            "input:other send",
+        ],
+    );
+    state.lifecycle.cancel.cancel();
+}

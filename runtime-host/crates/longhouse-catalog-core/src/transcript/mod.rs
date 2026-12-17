@@ -12,6 +12,7 @@
 
 pub mod content;
 pub mod cursor;
+pub mod input_rows;
 pub mod projection;
 pub mod tools;
 
@@ -20,6 +21,7 @@ mod tests;
 
 pub use content::*;
 pub use cursor::*;
+pub use input_rows::*;
 pub use projection::*;
 pub use tools::*;
 

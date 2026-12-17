@@ -1080,6 +1080,13 @@
       ]
     },
     {
+      "path": "runtime-host/crates/longhouse-catalog-core/src/transcript/input_rows.rs",
+      "providers": [
+        "claude",
+        "cursor"
+      ]
+    },
+    {
       "path": "runtime-host/crates/longhouse-catalog-core/src/transcript/projection.rs",
       "providers": [
         "antigravity",

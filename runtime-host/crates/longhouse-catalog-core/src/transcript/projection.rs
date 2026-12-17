@@ -2102,6 +2102,11 @@ pub fn lite_projection(projection: &Value) -> Value {
             let Some(item_obj) = item.as_object() else {
                 continue;
             };
+            // A Longhouse input row is already small; lite keeps it whole.
+            if item_obj.get("kind").and_then(Value::as_str) == Some("input") {
+                items_out.push(item.clone());
+                continue;
+            }
             let mut out = Map::new();
             out.insert(
                 "kind".into(),

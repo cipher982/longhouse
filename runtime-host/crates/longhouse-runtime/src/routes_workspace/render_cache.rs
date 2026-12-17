@@ -38,6 +38,8 @@ pub(super) struct LoadedRenderPage {
     pub(super) page: RenderPageResult,
     pub(super) generation_id: Option<String>,
     pub(super) abandoned_events: i64,
+    /// Anchors for `input_anchor_requests`, in order (see `splice_input_rows`).
+    pub(super) input_anchors: Vec<Value>,
 }
 
 pub(super) async fn read_storage_v2_events_page(
@@ -48,6 +50,32 @@ pub(super) async fn read_storage_v2_events_page(
     anchor: &str,
     limit: usize,
     branch_mode: &str,
+) -> Result<LoadedRenderPage, Response> {
+    read_storage_v2_events_page_with_inputs(
+        state,
+        session_id,
+        owner_id,
+        cursor_token,
+        anchor,
+        limit,
+        branch_mode,
+        &[],
+    )
+    .await
+}
+
+/// A page read that also resolves where Longhouse inputs accepted at these
+/// server times stand (one catalogd snapshot for both).
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn read_storage_v2_events_page_with_inputs(
+    state: &AppState,
+    session_id: Uuid,
+    owner_id: i64,
+    cursor_token: Option<&str>,
+    anchor: &str,
+    limit: usize,
+    branch_mode: &str,
+    input_anchor_requests: &[Value],
 ) -> Result<LoadedRenderPage, Response> {
     let mut generation_id_param: Option<String> = None;
     let mut after_order_key: Option<String> = None;
@@ -88,6 +116,7 @@ pub(super) async fn read_storage_v2_events_page(
                 "before_order_key": before_order_key,
                 "paths_only": true,
                 "limit": RENDER_MANIFEST_PAGE_LIMIT,
+                "input_anchor_requests": input_anchor_requests,
             }),
         )
         .await
@@ -97,6 +126,11 @@ pub(super) async fn read_storage_v2_events_page(
                 format!("catalogd render manifest read failed: {err}"),
             )
         })?;
+    let input_anchors: Vec<Value> = manifest
+        .get("input_anchors")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_else(|| vec![Value::Null; input_anchor_requests.len()]);
 
     if manifest
         .get("stale_generation")
@@ -133,6 +167,7 @@ pub(super) async fn read_storage_v2_events_page(
             },
             generation_id: None,
             abandoned_events: 0,
+            input_anchors,
         });
     }
 
@@ -215,6 +250,7 @@ pub(super) async fn read_storage_v2_events_page(
         abandoned_events: abandoned_events.max(page.abandoned_events as i64),
         page,
         generation_id: current_gen_str,
+        input_anchors,
     })
 }
 

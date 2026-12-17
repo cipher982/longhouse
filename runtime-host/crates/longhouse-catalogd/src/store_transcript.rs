@@ -5,6 +5,7 @@ use longhouse_catalog_core::paging::{select_turn_index_objects, TurnIndexOutline
 use longhouse_catalog_core::time::{
     encode_sqlite_datetime, format_python_utc_iso, format_sqlite_naive_utc,
 };
+use longhouse_catalog_core::transcript::ANCHOR_AFTER_PAGE;
 use longhouse_catalog_core::validation::{RenderObjectCursor, RenderOrderKey};
 use rusqlite::{params, params_from_iter, OptionalExtension, ToSql};
 use serde_json::{json, Value};
@@ -32,6 +33,7 @@ impl CatalogReadStore {
         limit: i64,
         object_cursor: Option<&RenderObjectCursor>,
         paths_only: bool,
+        input_anchor_requests: &[InputAnchorRequest],
         deadline: Option<u128>,
     ) -> Result<Value, StoreError> {
         let observed_at_iso = format_python_utc_iso(Utc::now());
@@ -62,6 +64,9 @@ impl CatalogReadStore {
             let mut generation_dto: Option<Value> = None;
             let mut abandoned_events: Option<i64> = None;
             let mut objects: Vec<Value> = Vec::new();
+            // The page's object ids, for `input_anchor_keys` (a paths-only
+            // reader does not get them).
+            let mut object_ids: Vec<String> = Vec::new();
 
             if deleted.is_none() && !stale_generation {
                 if let Some(ref req_gen) = requested_generation {
@@ -90,7 +95,7 @@ impl CatalogReadStore {
                     // A page reader needs only two fields per immutable object.
                     // Avoid copying previews and metadata across the catalog socket.
                     let columns = if paths_only {
-                        "object_hash, object_path"
+                        "object_hash, object_path, object_id"
                     } else {
                         RENDER_OBJECT_SELECT_COLS
                     };
@@ -185,25 +190,38 @@ impl CatalogReadStore {
                     let mut stmt = conn.prepare(&sql)?;
                     let bind_refs: Vec<&dyn ToSql> = binds.iter().map(|v| v as &dyn ToSql).collect();
                     let mapped = stmt.query_map(params_from_iter(bind_refs), |row| {
-                        if paths_only {
-                            Ok(json!({
+                        let object_id: String = row.get("object_id")?;
+                        let dto = if paths_only {
+                            json!({
                                 "object_hash": row.get::<_, String>(0)?,
                                 "object_path": row.get::<_, String>(1)?,
-                            }))
+                            })
                         } else {
-                            render_object_manifest_dto(row)
-                        }
+                            render_object_manifest_dto(row)?
+                        };
+                        Ok((dto, object_id))
                     })?;
                     for item in mapped {
-                        objects.push(item?);
+                        let (dto, object_id) = item?;
+                        objects.push(dto);
+                        object_ids.push(object_id);
                     }
                 }
             }
 
             let objects_truncated = objects.len() > limit as usize;
             objects.truncate(limit as usize);
+            object_ids.truncate(limit as usize);
+            let anchor_keys = match (&requested_generation, stale_generation || deleted.is_some()) {
+                (Some(req_gen), false) => {
+                    let object_ids: Vec<&str> = object_ids.iter().map(String::as_str).collect();
+                    input_anchor_keys(conn, req_gen, input_anchor_requests, &object_ids)?
+                }
+                _ => vec![Value::Null; input_anchor_requests.len()],
+            };
             let commit_seq = Self::current_commit_seq(conn)?;
             Ok(json!({
+                "input_anchors": anchor_keys,
                 "found": session_row.is_some() && deleted.is_none(),
                 "deleted": deleted.is_some(),
                 "deletion_revision": deleted.map(|d| d.to_string()),
@@ -594,6 +612,151 @@ impl CatalogReadStore {
             }))
         })
     }
+}
+
+fn order_key_from_row(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<RenderOrderKey> {
+    Ok(RenderOrderKey {
+        order_time_us: row.get(at)?,
+        machine_id: row.get(at + 1)?,
+        provider: row.get(at + 2)?,
+        opaque_source_id: row.get(at + 3)?,
+        source_epoch: row.get(at + 4)?,
+        source_position: row.get(at + 5)?,
+        event_subordinal: row.get(at + 6)?,
+    })
+}
+
+type KeyTuple = (i64, String, String, String, String, i64, i64);
+
+fn key_tuple(key: &RenderOrderKey) -> KeyTuple {
+    (
+        key.order_time_us,
+        key.machine_id.clone(),
+        key.provider.clone(),
+        key.opaque_source_id.clone(),
+        key.source_epoch.clone(),
+        key.source_position,
+        key.event_subordinal,
+    )
+}
+
+fn order_key_json(key: &KeyTuple) -> Value {
+    json!([key.0, key.1, key.2, key.3, key.4, key.5, key.6])
+}
+
+/// One anchored input's place request (`input_anchor_requests` in
+/// catalog-core): its server time, and whether it is a steer that stands
+/// after the step running at that time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputAnchorRequest {
+    pub at: String,
+    pub next_step: bool,
+}
+
+/// Where Longhouse inputs stand, for the page of render objects `object_ids`
+/// just read.
+///
+/// An input stands right after the newest transcript row the server had
+/// committed when it accepted it: the greatest `last_order_key` among this
+/// generation's render objects whose source envelope was committed at or
+/// before that time. A steer (`next_step`) stands after the newest row
+/// committed by the first commit after it: the step it arrived during. Both
+/// clocks are the server's own (`raw_objects.created_at`, the input's
+/// `created_at`), so no machine or provider clock decides where an input sits.
+///
+/// One scan reads the commits of the page's rows and every row after them;
+/// the work follows the page, not the session's history. An input accepted
+/// before any of those was committed stands before the page (`null`, which
+/// also means before every row when the page is the oldest), and one whose
+/// place is a row beyond the page stands after it (`"after"`).
+fn input_anchor_keys(
+    conn: &rusqlite::Connection,
+    generation_id: &str,
+    requests: &[InputAnchorRequest],
+    object_ids: &[&str],
+) -> Result<Vec<Value>, StoreError> {
+    if requests.is_empty() {
+        return Ok(Vec::new());
+    }
+    if object_ids.is_empty() {
+        // No rows on this page: every input is before or after nothing.
+        return Ok(vec![Value::Null; requests.len()]);
+    }
+    let ids_json = Value::from(object_ids.to_vec()).to_string();
+    let page_low = conn.query_row(
+        "SELECT first_order_time_us, first_machine_id, first_provider, first_opaque_source_id, \
+                first_source_epoch, first_source_position, first_event_subordinal \
+         FROM render_objects WHERE object_id IN (SELECT value FROM json_each(?1)) \
+         ORDER BY 1, 2, 3, 4, 5, 6, 7 LIMIT 1",
+        [&ids_json],
+        |row| order_key_from_row(row, 0),
+    )?;
+    let page_high = key_tuple(&conn.query_row(
+        "SELECT last_order_time_us, last_machine_id, last_provider, last_opaque_source_id, \
+                last_source_epoch, last_source_position, last_event_subordinal \
+         FROM render_objects WHERE object_id IN (SELECT value FROM json_each(?1)) \
+         ORDER BY 1 DESC, 2 DESC, 3 DESC, 4 DESC, 5 DESC, 6 DESC, 7 DESC LIMIT 1",
+        [&ids_json],
+        |row| order_key_from_row(row, 0),
+    )?);
+
+    // Each commit from the page's start on, in commit order.
+    let mut binds = vec![rusqlite::types::Value::Text(generation_id.to_string())];
+    push_order_key(&mut binds, &page_low);
+    let mut stmt = conn.prepare_cached(
+        "SELECT r.created_at, ro.last_order_time_us, ro.last_machine_id, ro.last_provider, \
+                ro.last_opaque_source_id, ro.last_source_epoch, ro.last_source_position, \
+                ro.last_event_subordinal \
+         FROM render_objects ro JOIN raw_objects r ON r.envelope_id = ro.source_envelope_id \
+         WHERE ro.generation_id = ?1 AND ro.retired_at IS NULL AND ro.event_count > 0 \
+           AND (ro.last_order_time_us, ro.last_machine_id, ro.last_provider, \
+                ro.last_opaque_source_id, ro.last_source_epoch, ro.last_source_position, \
+                ro.last_event_subordinal) >= (?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+         ORDER BY r.created_at",
+    )?;
+    let commits: Vec<(String, KeyTuple)> = stmt
+        .query_map(params_from_iter(binds.iter()), |row| {
+            Ok((row.get(0)?, key_tuple(&order_key_from_row(row, 1)?)))
+        })?
+        .collect::<Result<_, _>>()?;
+    // The newest row committed by each commit.
+    let mut newest: Vec<KeyTuple> = Vec::with_capacity(commits.len());
+    for (_, key) in &commits {
+        let next = match newest.last() {
+            Some(prev) if prev > key => prev.clone(),
+            _ => key.clone(),
+        };
+        newest.push(next);
+    }
+
+    let place = |idx: usize| -> Value {
+        let key = &newest[idx];
+        if *key > page_high {
+            json!(ANCHOR_AFTER_PAGE)
+        } else {
+            order_key_json(key)
+        }
+    };
+    Ok(requests
+        .iter()
+        .map(|req| {
+            let at = req.at.as_str();
+            // Commits at or before the input's time.
+            let done = commits.partition_point(|(c, _)| c.as_str() <= at);
+            if req.next_step {
+                // The step running then ends at the next commit; none yet,
+                // and the steer stands after every row so far.
+                match commits.get(done) {
+                    Some(_) => place(done),
+                    None => json!(ANCHOR_AFTER_PAGE),
+                }
+            } else if done == 0 {
+                Value::Null
+            } else {
+                place(done - 1)
+            }
+        })
+        .collect())
 }
 
 fn push_order_key(binds: &mut Vec<rusqlite::types::Value>, key: &RenderOrderKey) {

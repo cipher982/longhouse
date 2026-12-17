@@ -1248,7 +1248,9 @@ fn enqueue_console_wake_turn(
         .cloned()
         .unwrap_or_default();
     let message = wake_trigger_summary(&trigger);
-    let created_ts = format_sqlite_naive_utc(event.occurred_at);
+    // The server's own clock, like every other receipt: the transcript places
+    // inputs by when the server took them (`input_rows`), never a machine clock.
+    let created_ts = format_sqlite_naive_utc(observed_at);
     let device_id = t_dev
         .as_deref()
         .or(event.device_id.as_deref())

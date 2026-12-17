@@ -11,10 +11,12 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::detail::{requested_input_rows, with_input_rows};
 use super::projection::ResolvedSession;
-use super::render_cache::read_storage_v2_events_page;
+use super::render_cache::read_storage_v2_events_page_with_inputs;
 use crate::transcript_render::{
-    build_projection_value, lite_projection, project_last_turn, project_page_items,
+    build_projection_value, changing_inputs_off_page, input_anchor_requests, lite_projection,
+    project_last_turn, project_page_items,
     served_event_id, RenderPageResult, DETAIL_LITE,
 };
 use crate::AppState;
@@ -102,6 +104,8 @@ pub(super) struct PageRequest<'a> {
     pub branch: &'a str,
     pub detail: &'a str,
     pub adaptive: bool,
+    /// Serve Longhouse inputs as transcript rows (`inputs=rows`, `input_rows`).
+    pub inputs: bool,
 }
 
 impl PageRequest<'_> {
@@ -161,6 +165,7 @@ impl PageRequest<'_> {
                     self.limit,
                     self.branch,
                     self.adaptive,
+                    self.inputs,
                 ),
                 facts,
                 media,
@@ -177,7 +182,12 @@ impl PageRequest<'_> {
             return Ok(hit);
         }
 
-        let mut page = read_storage_v2_events_page(
+        let rows = requested_input_rows(self.inputs.then_some("rows"), receipts);
+        let anchor_requests = rows
+            .as_deref()
+            .map(input_anchor_requests)
+            .unwrap_or_default();
+        let loaded = read_storage_v2_events_page_with_inputs(
             state,
             id,
             owner_id,
@@ -185,9 +195,11 @@ impl PageRequest<'_> {
             self.anchor,
             self.limit,
             self.branch,
+            &anchor_requests,
         )
-        .await?
-        .page;
+        .await?;
+        let input_anchors = loaded.input_anchors;
+        let mut page = loaded.page;
         let origins = crate::routes_session_chat::input_origins_for_events(
             state,
             &resolved.effective_session_id,
@@ -210,6 +222,18 @@ impl PageRequest<'_> {
                 machine,
                 &origins,
             );
+            let items = with_input_rows(
+                items,
+                rows.as_deref(),
+                &input_anchors,
+                id,
+                self.anchor,
+                self.cursor,
+                page.has_more,
+            );
+            let changing_elsewhere = rows
+                .as_deref()
+                .map(|rows| changing_inputs_off_page(rows, &items));
             let full = build_projection_value(
                 id,
                 self.branch,
@@ -221,9 +245,13 @@ impl PageRequest<'_> {
                 &resolved.effective_session_id,
                 Some(revision),
             );
+            let mut projection = if lite { lite_projection(&full) } else { full };
+            if let Some(n) = changing_elsewhere {
+                projection["changing_inputs_off_page"] = n.into();
+            }
             PreparedPage {
                 reused: false,
-                projection: if lite { lite_projection(&full) } else { full },
+                projection,
                 last_turn: project_last_turn(facts, &ends),
                 snapshot_event_id: page
                     .events

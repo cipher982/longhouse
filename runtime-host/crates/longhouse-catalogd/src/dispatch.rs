@@ -17,6 +17,48 @@ use serde_json::{json, Value};
 
 use crate::store::{CatalogReadStore, StoreError};
 use crate::store_control::SourceResumeTarget;
+use crate::store_transcript::InputAnchorRequest;
+use longhouse_catalog_core::transcript::MAX_ANCHORED_INPUTS;
+
+/// `storage.session.render_manifest.v2` `input_anchor_requests`: the
+/// Longhouse inputs the page will place, each `{at, next_step}` with `at` a
+/// server time (`YYYY-MM-DD HH:MM:SS[.ffffff]`, UTC) and `next_step` true for
+/// a steer; see `input_anchor_keys`.
+fn parse_input_anchor_requests(
+    value: Option<&Value>,
+) -> Result<Vec<InputAnchorRequest>, &'static str> {
+    let items = match value {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(items)) if items.len() <= MAX_ANCHORED_INPUTS => items,
+        Some(_) => return Err("input_anchor_requests must be at most 512 entries"),
+    };
+    let parse = |item: &Value| -> Option<InputAnchorRequest> {
+        let obj = item.as_object()?;
+        if !obj.keys().all(|k| k == "at" || k == "next_step") {
+            return None;
+        }
+        let at = obj.get("at")?.as_str()?;
+        if !(19..=26).contains(&at.len())
+            || chrono::NaiveDateTime::parse_from_str(at, "%Y-%m-%d %H:%M:%S%.f").is_err()
+        {
+            return None;
+        }
+        let next_step = match obj.get("next_step") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return None,
+        };
+        Some(InputAnchorRequest {
+            at: at.to_string(),
+            next_step,
+        })
+    };
+    items
+        .iter()
+        .map(parse)
+        .collect::<Option<Vec<_>>>()
+        .ok_or("input_anchor_requests must be {at, next_step} objects with UTC times")
+}
 
 pub fn ok_response(id: String, result: Value) -> CatalogRpcResponse {
     CatalogRpcResponse {
@@ -1450,9 +1492,12 @@ pub fn dispatch_reader_request(
                 "limit",
             ];
             let valid_keys = required.iter().all(|k| map.contains_key(*k))
-                && map
-                    .keys()
-                    .all(|k| required.contains(&k.as_str()) || k == "object_cursor" || k == "paths_only")
+                && map.keys().all(|k| {
+                    required.contains(&k.as_str())
+                        || k == "object_cursor"
+                        || k == "paths_only"
+                        || k == "input_anchor_requests"
+                })
                 && map.get("paths_only").is_none_or(Value::is_boolean);
             if !valid_keys {
                 return error_response(
@@ -1528,6 +1573,19 @@ pub fn dispatch_reader_request(
                 Ok(v) => v,
                 Err(e) => return map_validation_err(request.id.clone(), e),
             };
+            let input_anchor_requests =
+                match parse_input_anchor_requests(map.get("input_anchor_requests")) {
+                    Ok(requests) => requests,
+                    Err(message) => {
+                        return error_response(
+                            request.id.clone(),
+                            "invalid_request",
+                            message,
+                            false,
+                            None,
+                        );
+                    }
+                };
             store.read_storage_session_render_manifest(
                 &session_id,
                 owner_id,
@@ -1538,6 +1596,7 @@ pub fn dispatch_reader_request(
                 limit,
                 object_cursor.as_ref(),
                 map.get("paths_only").and_then(Value::as_bool).unwrap_or(false),
+                &input_anchor_requests,
                 deadline_mono_ns,
             )
         }

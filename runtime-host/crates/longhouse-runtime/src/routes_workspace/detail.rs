@@ -23,10 +23,11 @@ use crate::agent_auth::{verify_agents_caller, AgentAuthError};
 use crate::http_util::{bool_field, i64_field, json_err, str_field};
 use crate::transcript_render::{
     build_projection_value, decode_raw_export_cursor_token, encode_jsonl_b64_gzip,
-    format_transcript_json_export, format_transcript_markdown, is_lower_sha256, lite_workspace,
-    project_goal, project_last_turn, project_page_items, project_recap, project_turn_ends_by_event,
-    raw_export_cursor_token, read_raw_object, read_verified_compressed, served_event_id,
-    strip_noise, ObjectReadError, RawExportCursor, DETAIL_LITE,
+    format_transcript_json_export, format_transcript_markdown, input_anchor_requests, input_rows,
+    is_lower_sha256, lite_workspace, project_goal, project_last_turn, project_page_items,
+    project_recap, project_turn_ends_by_event, raw_export_cursor_token, read_raw_object,
+    read_verified_compressed, served_event_id, splice_input_rows, strip_noise, InputRow,
+    ObjectReadError, PageEdges, RawExportCursor, DETAIL_LITE,
 };
 use crate::AppState;
 
@@ -38,7 +39,8 @@ use super::projection::{
     load_session_input_receipts, project_session_hud_json, resolve_live_session,
 };
 use super::render_cache::{
-    read_storage_v2_event_bodies, read_storage_v2_events_page, resolve_objects_root,
+    read_storage_v2_event_bodies, read_storage_v2_events_page,
+    read_storage_v2_events_page_with_inputs, resolve_objects_root,
 };
 use super::{
     authorize_browser, extract_repeated_query_param, normalize_iso_dt, parse_anchor,
@@ -57,6 +59,39 @@ pub struct WorkspaceQuery {
     pub anchor: Option<String>,
     pub cursor: Option<String>,
     pub include_projection: Option<bool>,
+    /// `rows`: serve Longhouse inputs as transcript rows (`input_rows`).
+    pub inputs: Option<String>,
+}
+
+/// The input rows a read serves: none unless the client asked for `inputs=rows`.
+pub(super) fn requested_input_rows(
+    inputs: Option<&str>,
+    receipts: &[Value],
+) -> Option<Vec<InputRow>> {
+    (inputs == Some("rows")).then(|| input_rows(receipts))
+}
+
+/// Splice the requested input rows into a page of items, in commit order.
+pub(super) fn with_input_rows(
+    items: Vec<Value>,
+    rows: Option<&[InputRow]>,
+    anchors: &[Value],
+    session_id: Uuid,
+    anchor: &str,
+    cursor: Option<&str>,
+    has_more: bool,
+) -> Vec<Value> {
+    let Some(rows) = rows else {
+        return items;
+    };
+    let has_cursor = cursor.is_some_and(|c| !c.trim().is_empty());
+    splice_input_rows(
+        items,
+        rows,
+        anchors,
+        &session_id.to_string(),
+        PageEdges::of(anchor, has_cursor, has_more),
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -67,6 +102,8 @@ pub struct ProjectionQuery {
     pub detail: Option<String>,
     pub anchor: Option<String>,
     pub cursor: Option<String>,
+    /// `rows`: serve Longhouse inputs as transcript rows (`input_rows`).
+    pub inputs: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -262,7 +299,12 @@ async fn session_workspace_impl(
     let transcript_rev = Some(resolved.session_state.transcript.transcript_revision);
 
     let (projection_json, latest_event_id, control_only, turn_ends) = if include_projection {
-        let loaded = match read_storage_v2_events_page(
+        let rows = requested_input_rows(query.inputs.as_deref(), &input_receipts);
+        let anchor_requests = rows
+            .as_deref()
+            .map(input_anchor_requests)
+            .unwrap_or_default();
+        let loaded = match read_storage_v2_events_page_with_inputs(
             &state,
             effective_uuid,
             owner_id,
@@ -270,6 +312,7 @@ async fn session_workspace_impl(
             &anchor,
             limit,
             &branch_mode,
+            &anchor_requests,
         )
         .await
         {
@@ -296,6 +339,15 @@ async fn session_workspace_impl(
             &sleeps,
             machine_name,
             &origins,
+        );
+        let items = with_input_rows(
+            items,
+            rows.as_deref(),
+            &loaded.input_anchors,
+            effective_uuid,
+            &anchor,
+            query.cursor.as_deref(),
+            loaded.page.has_more,
         );
         let proj = build_projection_value(
             effective_uuid,
@@ -456,6 +508,7 @@ pub(crate) async fn read_session_projection(
         branch: &branch_mode,
         detail: &detail,
         adaptive: false,
+        inputs: query.inputs.as_deref() == Some("rows"),
     }
     .read(
         &state,
@@ -798,6 +851,8 @@ pub async fn timeline_session_mobile_tail_handler(
             && limit == 200
             && page_anchor == "tail"
             && query.cursor.is_none(),
+        // iOS still places its own inputs.
+        inputs: false,
     };
     let page = match request
         .read(

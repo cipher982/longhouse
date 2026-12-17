@@ -2407,6 +2407,9 @@ pub struct WorkspaceStreamQuery {
     pub include_state: Option<bool>,
     #[allow(dead_code)]
     pub wake_rows: Option<bool>,
+    /// `rows`: deltas carry Longhouse inputs as transcript rows, and a
+    /// receipt or turn change pushes one (`input_rows`).
+    pub inputs: Option<String>,
 }
 
 // Use the same owner-scoped, hydrated lite page as the HTTP reader. Send a
@@ -2418,6 +2421,7 @@ async fn workspace_delta(
     session_id: &str,
     revision: i64,
     seq: i64,
+    input_rows: bool,
 ) -> Option<String> {
     use crate::routes_workspace::{read_session_projection, ProjectionQuery};
     let query = ProjectionQuery {
@@ -2427,10 +2431,16 @@ async fn workspace_delta(
         anchor: Some("tail".into()),
         cursor: None,
         detail: Some("lite".into()),
+        inputs: input_rows.then(|| "rows".to_string()),
     };
     let page = read_session_projection(state.clone(), owner_id, session_id.to_owned(), query, true)
         .await
         .ok()?;
+    // An input outside the tail whose state can still change would go
+    // stale under a delta that carries only the tail: let the client read.
+    if page["changing_inputs_off_page"].as_u64().unwrap_or(0) > 0 {
+        return None;
+    }
     let delta = delta_from_tail(page, session_id, revision)?;
     let body = json!({
         "session_id": session_id,
@@ -2483,6 +2493,15 @@ fn workspace_event_matches(ev: &CatalogChangeEvent, owner_id: i64, session_id: &
                 | CatalogEventKind::MachineUpdated
         ),
     }
+}
+
+/// A receipt or turn write, or a runtime apply (it settles turns and writes
+/// wakes), can add or move an input row without a new transcript revision.
+fn moves_input_rows(kind: CatalogEventKind) -> bool {
+    matches!(
+        kind,
+        CatalogEventKind::ConsoleTurnUpdated | CatalogEventKind::RuntimeStateUpdated
+    )
 }
 
 fn change_kind_for_catalog_event(kind: CatalogEventKind) -> &'static str {
@@ -2695,6 +2714,8 @@ fn build_workspace_sse_stream(
             }
 
             let mut matched_kind: Option<&'static str> = None;
+            // Any matched event in the burst that can move an input row.
+            let mut inputs_moved = false;
             let mut explicit_session_match = false;
             let mut lagged_missed: Option<u64> = None;
             let mut from_fallback = false;
@@ -2799,6 +2820,7 @@ fn build_workspace_sse_stream(
                             {
                                 woke_seq = woke_seq.max(ev.commit_seq);
                                 matched_kind = Some(change_kind_for_catalog_event(ev.kind));
+                                inputs_moved |= moves_input_rows(ev.kind);
                                 if ev.session_id.as_deref() == Some(session_id.as_str()) {
                                     explicit_session_match = true;
                                 }
@@ -2812,6 +2834,7 @@ fn build_workspace_sse_stream(
                                     && e.commit_seq > last_commit_seq
                                 {
                                     woke_seq = woke_seq.max(e.commit_seq);
+                                    inputs_moved |= moves_input_rows(e.kind);
                                     if e.session_id.as_deref() == Some(session_id.as_str()) {
                                         explicit_session_match = true;
                                     }
@@ -2899,14 +2922,24 @@ fn build_workspace_sse_stream(
 
                     // Advertise a follow-up only once it is ready. Keep the
                     // normal revision wake on slow, missing or oversized reads.
+                    // With input rows, a change that moves an input row
+                    // without a new transcript revision pushes the tail too.
+                    let input_rows = query.inputs.as_deref() == Some("rows");
                     let push_delta = query.projection_delta == Some(true)
-                        && advanced
                         && !is_lag_resync
-                        && matched_kind == Some("ingest");
+                        && ((advanced && matched_kind == Some("ingest"))
+                            || (input_rows && inputs_moved));
                     let pushed = match transcript_revision {
                         Some(rev) if push_delta => tokio::time::timeout(
                             WORKSPACE_DELTA_BUDGET,
-                            workspace_delta(&state, owner_id, &session_id, rev, pubsub_seq),
+                            workspace_delta(
+                                &state,
+                                owner_id,
+                                &session_id,
+                                rev,
+                                pubsub_seq,
+                                input_rows,
+                            ),
                         )
                         .await
                         .unwrap_or(None),
@@ -5738,6 +5771,110 @@ mod tests {
             frames[3].contains("projection_delta")
                 && frames[3].contains("anchor_cursor")
                 && frames[3].contains("fresh answer"),
+            "{frames:?}"
+        );
+    }
+
+    /// A receipt change moves an input row with no new transcript revision: a
+    /// stream that asked for input rows gets the tail pushed anyway.
+    #[tokio::test]
+    async fn workspace_sse_pushes_input_rows_on_a_receipt_change() {
+        let tmp = std::env::temp_dir().join(format!("longhouse-stream-inputs-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let (_tenant, state, db_path) = make_tenant(
+            &tmp,
+            "default",
+            AuthConfig {
+                auth_disabled: true,
+                jwt_secret: None,
+                default_owner_id: 1,
+                control_plane_auth: false,
+            },
+            None,
+        );
+        let id = Uuid::new_v4();
+        let sid = id.to_string();
+        seed_session(&db_path, 1, &sid, "codex", "test");
+        crate::projectors::tests::seed_storage_v2_session_with_render(
+            &state, id, "question", "answer",
+        )
+        .await;
+        let before = lookup_owned_session(&state, &sid, 1)
+            .await
+            .unwrap()
+            .unwrap();
+        let next_seq = before.commit_seq + 1;
+        let upsert = state
+            .catalog
+            .call(
+                "session.input.receipt.upsert.v2",
+                json!({"receipt": {
+                    "owner_id": 1,
+                    "session_id": sid,
+                    "thread_id": Value::Null,
+                    "provider": "codex",
+                    "device_id": "test-mac",
+                    "client_request_id": "web-unrecorded-steer",
+                    "intent": "steer",
+                    "status": "delivered",
+                    "text": "unrecorded steer",
+                    "archive_session_input_id": Value::Null,
+                    "control_command_id": Value::Null,
+                    "delivery_request_id": Value::Null,
+                    "error": Value::Null,
+                    "expires_at": Value::Null,
+                    "enqueue_archive_projection": false,
+                }}),
+            )
+            .await
+            .unwrap();
+        assert!(upsert.is_object(), "{upsert}");
+        let bus = CatalogEventBus::new(8);
+        let wake = CatalogWakeSource::from_event_stream(bus.subscribe());
+        let guard = state.sse_limiter.try_acquire(1).unwrap();
+        let query = WorkspaceStreamQuery {
+            skip_initial: Some(true),
+            projection_delta: Some(true),
+            inputs: Some("rows".into()),
+            ..Default::default()
+        };
+        let mut stream = Box::pin(build_workspace_sse_stream(
+            state.clone(),
+            1,
+            before,
+            query,
+            None,
+            wake,
+            state.control_registry.subscribe_connect_events(),
+            state.preview_hub.subscribe(),
+            guard,
+        ));
+        bus.publish(CatalogChangeEvent {
+            commit_seq: next_seq,
+            kind: CatalogEventKind::ConsoleTurnUpdated,
+            owner_id: Some(1),
+            session_id: Some(sid.clone()),
+            device_id: None,
+        });
+        let mut frames = Vec::new();
+        for _ in 0..4 {
+            let frame = tokio::time::timeout(Duration::from_secs(2), stream.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            frames.push(format!("{frame:?}"));
+        }
+        state.lifecycle.cancel.cancel();
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(
+            frames[2].contains("console_turn") && frames[2].contains("follows"),
+            "{frames:?}"
+        );
+        assert!(
+            frames[3].contains("projection_delta")
+                && frames[3].contains("unrecorded steer")
+                && frames[3].contains("anchored"),
             "{frames:?}"
         );
     }
