@@ -20,6 +20,7 @@ const agentSessionMocks = vi.hoisted(() => ({
   heldInputsBehind: vi.fn(() => false),
   inputsAboveTailMayMove: vi.fn(() => false),
   markInputsAboveTailStale: vi.fn(),
+  inputsAboveTailUnread: vi.fn(() => false),
 }));
 const visibilityMocks = vi.hoisted(() => ({
   useDocumentVisible: vi.fn(),
@@ -1157,9 +1158,9 @@ describe("useSessionWorkspace", () => {
       expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
     });
 
-    it("reads again at once when newer rows hold older inputs than the page had, then backs off", async () => {
+    it("retries with backoff when a round leaves newer rows with older inputs than the page had", async () => {
+      // The round itself read once more at once (refreshAgentSessionProjectionTail).
       const handlers = capture();
-      // The round lands a newer revision read at an older receipts commit.
       agentSessionMocks.heldInputsBehind.mockReturnValue(true);
       agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementation(() => {
         held = 11;
@@ -1168,16 +1169,59 @@ describe("useSessionWorkspace", () => {
       act(() => handlers()?.onWorkspaceChanged?.(ingest(11)));
       await flush();
       await flush();
-      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
-      // Still older: the next read waits out the backoff instead of spinning.
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
       await wait(500);
-      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+      // The retry's read catches up.
       agentSessionMocks.heldInputsBehind.mockReturnValue(false);
-      await wait(2_100);
-      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(3);
+      await wait(700);
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
       await wait(4_200);
-      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(3);
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
     }, 15_000);
+
+    it("retries a round whose tail landed while inputs above it went unread, whatever started it", async () => {
+      // An ingest round: the tail lands, the read for an input above it does
+      // not (or the round ran out of reads).
+      const handlers = capture();
+      let rounds = 0;
+      agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementation(() => {
+        held = 11;
+        rounds += 1;
+        return Promise.resolve(rounds > 1);
+      });
+      agentSessionMocks.inputsAboveTailUnread.mockImplementation(() => rounds < 2);
+      act(() => handlers()?.onWorkspaceChanged?.(ingest(11)));
+      await flush();
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+      await wait(1_100);
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+      // That round closed the pass: no more reads.
+      await wait(2_200);
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+      agentSessionMocks.inputsAboveTailUnread.mockImplementation(() => false);
+    }, 10_000);
+
+    it("reads input rows once when the stream attaches again, not on the first attachment", async () => {
+      // A gap can cut off the pushed rows after a frame that said they follow,
+      // and a receipt or turn change leaves the revision where it was.
+      const handlers = capture();
+      act(() => handlers()?.onConnected?.({ transcript_revision: 10 }));
+      await flush();
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).not.toHaveBeenCalled();
+      act(() => handlers()?.onConnected?.({ transcript_revision: 10 }));
+      await flush();
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+      // Behind as well: the one round reads both.
+      agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementation(() => {
+        held = 12;
+        return Promise.resolve(true);
+      });
+      act(() => handlers()?.onConnected?.({ transcript_revision: 12 }));
+      await flush();
+      await wait(1_100);
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+    });
 
     it("reads when a pushed newer revision holds older inputs than the page had", async () => {
       const handlers = capture();

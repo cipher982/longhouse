@@ -969,6 +969,23 @@ export function markInputsAboveTailStale(queryClient: QueryClient, sessionId: st
   }
 }
 
+/**
+ * Whether a page above the tail holds a moving input that the current pass
+ * has not read (or no pass is open): after a round that did not land, the
+ * caller owes it a read, and the pass closing ends the debt.
+ */
+export function inputsAboveTailUnread(queryClient: QueryClient, sessionId: string): boolean {
+  return projectionInfiniteQueries(queryClient, sessionId).some((query) => {
+    const pass = inputRereadPasses.get(JSON.stringify(query.queryKey));
+    const data = query.state.data as ProjectionPages | undefined;
+    return (data?.pages.slice(0, -1) ?? []).some((page) =>
+      page.items.some(
+        (item) => inputMayMove(item) && (pass === undefined || (pass.readAt.get(projectionItemKey(item)) ?? 0) < pass.from),
+      ),
+    );
+  });
+}
+
 /** Where a re-read above the tail read from: forward after a cursor row, or back before one. */
 type ReadFrom = { after: string } | { before: string };
 
@@ -1157,13 +1174,22 @@ function isDeadlineAbort(error: unknown): boolean {
  * whole tail is read instead when there is nothing to anchor on, when the
  * delta can't continue the held pages, once a minute as a correction, or
  * when the caller asks (`whole`: a delta round landed and left the page
- * behind what was reported before it started).
+ * behind what was reported before it started). A round that leaves the tail
+ * owing its inputs a read (heldInputsBehind) reads once more at once, for
+ * every caller; one that still owes after that is the caller's to retry.
+ * True when every read landed, inputs above the tail included.
  */
 export async function refreshAgentSessionProjectionTail(
   queryClient: QueryClient,
   sessionId: string,
   { whole = false }: { whole?: boolean } = {},
 ): Promise<boolean> {
+  const landed = await refreshTailOnce(queryClient, sessionId, whole);
+  if (!heldInputsBehind(queryClient, sessionId)) return landed;
+  return (await refreshTailOnce(queryClient, sessionId, false)) && landed;
+}
+
+async function refreshTailOnce(queryClient: QueryClient, sessionId: string, whole: boolean): Promise<boolean> {
   const results = await Promise.all(
     projectionInfiniteQueries(queryClient, sessionId).map(async (query): Promise<boolean> => {
       const queryKey = query.queryKey as ProjectionInfiniteKey;

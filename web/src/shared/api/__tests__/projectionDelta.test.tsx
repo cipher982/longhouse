@@ -9,6 +9,7 @@ import {
   heldInputsBehind,
   heldInputsMayMove,
   heldTranscriptRevision,
+  inputsAboveTailUnread,
   markInputsAboveTailStale,
   projectionDeltaAnchor,
   refreshAgentSessionProjectionTail,
@@ -483,28 +484,38 @@ describe("input rows", () => {
             return atSeq(page(range(from, 26), { revision }), [input], seq);
           });
         const data = () => queryClient.getQueryData<{ pages: AgentSessionProjectionResponse[] }>(key);
+        // Every read is served below; one more fails the test's count.
+        apiMocks.fetchAgentSessionProjection.mockImplementation(async () => {
+          throw new Error("no read expected");
+        });
+        const round = async (...served: Array<[Item, number | null, number?]>) => {
+          for (const [input, seq, revision] of served) serve(input, seq, revision);
+          const before = apiMocks.fetchAgentSessionProjection.mock.calls.length;
+          await refreshAgentSessionProjectionTail(queryClient, sessionId, { whole });
+          return apiMocks.fetchAgentSessionProjection.mock.calls.length - before;
+        };
 
-        // Revision 13, its receipts read at seq 6: before the push.
-        serve(queued(), 6);
-        await refreshAgentSessionProjectionTail(queryClient, sessionId, { whole });
+        // Revision 13, its receipts read at seq 6: before the push. The round
+        // reads once more at once, only once, and the server is still at 6.
+        expect(await round([queued(), 6], [queued(), 6])).toBe(2);
         expect(data()?.pages.at(-1)?.transcript_revision).toBe(13);
         expect(data()?.pages.at(-1)?.items.filter((item) => item.kind === "event")).toHaveLength(26);
         expect(inputsOf(data())).toEqual(["queued"]);
         expect(heldInputsBehind(queryClient, sessionId)).toBe(true);
 
-        // Still older: still owed.
-        serve(queued(), 6);
-        await refreshAgentSessionProjectionTail(queryClient, sessionId, { whole });
-        expect(heldInputsBehind(queryClient, sessionId)).toBe(true);
-
         // A newer revision that does not say when it read its inputs proves nothing.
-        serve(queued(), null, 14);
-        await refreshAgentSessionProjectionTail(queryClient, sessionId, { whole });
+        expect(await round([queued(), null, 14], [queued(), null, 14])).toBe(2);
         expect(data()?.pages.at(-1)?.transcript_revision).toBe(14);
         expect(heldInputsBehind(queryClient, sessionId)).toBe(true);
 
-        serve(delivered(), 8, 14);
-        await refreshAgentSessionProjectionTail(queryClient, sessionId, { whole });
+        expect(await round([delivered(), 8, 14])).toBe(1);
+        expect(inputsOf(data())).toEqual(["delivered"]);
+        expect(heldInputsBehind(queryClient, sessionId)).toBe(false);
+
+        // Its one more read settles a round that leaves the tail owing, for
+        // any caller (the rail's follower, a send's own read).
+        expect(await round([queued(), 6, 15], [delivered(), 8, 15])).toBe(2);
+        expect(data()?.pages.at(-1)?.transcript_revision).toBe(15);
         expect(inputsOf(data())).toEqual(["delivered"]);
         expect(heldInputsBehind(queryClient, sessionId)).toBe(false);
       }
@@ -557,7 +568,11 @@ describe("input rows", () => {
   });
 
   describe("inputs held above the tail", () => {
-    beforeEach(() => vi.clearAllMocks());
+    beforeEach(() => {
+      vi.clearAllMocks();
+      // Reads another test queued and did not make cannot answer these.
+      apiMocks.fetchAgentSessionProjection.mockReset();
+    });
     type Params = { anchor?: string; cursor?: string; limit?: number };
     const sinceRow = (cursor: string | undefined) => (cursor ? Number(cursor.slice(2)) + 1 : 26);
     const after = (row: number, items: Item[], extra: Item[]) => {
@@ -756,9 +771,14 @@ describe("input rows", () => {
         // Three reads a round: the fourth input waits, and the round has not landed.
         await expect(refreshAgentSessionProjectionTail(queryClient, sessionId)).resolves.toBe(false);
         expect(rereadFrom()).toEqual(["c-5", "c-30", "c-55"]);
+        // The caller owes the rest a read, whatever started the round.
+        expect(inputsAboveTailUnread(queryClient, sessionId)).toBe(true);
         // The next round reads only the rest, even of inputs still moving.
         await expect(refreshAgentSessionProjectionTail(queryClient, sessionId)).resolves.toBe(true);
         expect(rereadFrom()).toEqual(["c-5", "c-30", "c-55", "c-80"]);
+        // The pass closed. Inputs still moving are the next pass's: a round
+        // that does not land before reading them owes them again.
+        expect(inputsAboveTailUnread(queryClient, sessionId)).toBe(!settles);
         expect(statuses()).toEqual(Array(4).fill(settles ? "delivered" : "delivering"));
         if (settles) continue;
 
