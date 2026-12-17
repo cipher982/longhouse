@@ -1310,6 +1310,24 @@
         "type"
       ]
     },
+    "call-started": {
+      "classification": "state:tool call ledger (a tool call Claude Code started, keyed by toolUseId with its name and input; the assistant line's tool_use block carries the call on the timeline)",
+      "first_seen_version": "2.1.351",
+      "last_seen_version": "2.1.351",
+      "entrypoints": [
+        "cli"
+      ],
+      "keys": [
+        "input",
+        "lastRowUuid",
+        "name",
+        "promptUuid",
+        "sessionId",
+        "timestamp",
+        "toolUseId",
+        "type"
+      ]
+    },
     "continued-in": {
       "classification": "state:continuation link",
       "first_seen_version": "2.1.325",
