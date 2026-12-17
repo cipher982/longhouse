@@ -10,7 +10,7 @@ import {
 } from "../OutboxRow";
 import { localSendCommandReply } from "./sendCommandReplies";
 import { sendPreviewUrls } from "./sendPreviews";
-import type { InputRow } from "./inputRows";
+import type { InputRow } from "@/shared/session/model/inputRows";
 import { failedBeforeRecorded, isSettledDelivery } from "./unrecordedInputs";
 import {
   ACCEPTED_INPUT_PHASES,

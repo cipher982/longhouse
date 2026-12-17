@@ -14,7 +14,7 @@ import { describe, expect, it, beforeEach, vi } from "vitest";
 import { SessionChat, type SessionChatTarget } from "../SessionChat";
 import { clearComposerDrafts } from "../composerDraft";
 import type { QueuedInputSummary, SessionLockInfo } from "@/shared/api/index";
-import type { InputRow } from "../inputRows";
+import type { InputRow } from "@/shared/session/model/inputRows";
 import type { TimelineItem } from "@/shared/session/model";
 import { makeSessionStateFacts } from "@/shared/test/sessionState";
 import type { OutboxEntry } from "../../OutboxRow";

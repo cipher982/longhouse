@@ -393,6 +393,11 @@ extension SessionViewModel {
                 } else {
                     loadPrimaryDetail(api: api, sessionId: sessionId)
                 }
+                // A receipt or turn change moves input rows (a queued send
+                // starting its turn), which only a page read places.
+                if change.movesInputRows {
+                    requestRealtimeRefresh(api: api, sessionId: sessionId)
+                }
             default:
                 // The initial snapshot on connect has no pubsub wake behind it.
                 let isInitialSnapshot = change.change_kind == nil && (change.pubsub_seq ?? 0) == 0

@@ -69,24 +69,19 @@ struct SubmittedInput: Identifiable, Sendable {
     var liveInputId: String?
     var turnId: String?
     var runId: String?
-    /// When this send's Console turn actually began (server clock), immutable
-    /// once assigned. A queued send's `createdAt` can predate it.
-    var turnStartedAt: Date? = nil
-    /// The turn start on the executing machine's clock, the clock transcript
-    /// rows carry. When present it replaces `turnStartedAt` for placement.
-    var turnTranscriptStartedAt: Date? = nil
     var deliveryStatus: String?
     var linkedEventId: String?
     /// When the linked event happened (its receipt's `event_at`, else the send time).
     var linkedEventAt: Date?
     var lastError: String?
     let createdAt: Date
-    /// A served receipt the transcript does not show, standing among the
-    /// transcript rows instead of at the tail.
-    var placedAtSendTime = false
-    /// Where a placed row stands; nil uses `createdAt`, a queued Console send
-    /// uses the turn it actually started.
-    var placedAt: Date? = nil
+    /// The server's input row this row stands at (`inputs=rows`): its identity
+    /// when the server placed the input among the transcript rows. Nil waits
+    /// at the tail: the server keeps it there, or has no row for it yet.
+    var inputRowId: String? = nil
+    /// Another sender's input, served as a row: not this phone's to edit,
+    /// retry or discard.
+    var isServedReceipt = false
     /// The server's verdict on a `.failed` row: the failure happened before the
     /// provider read the message (`retryable` / `last_error_retryable`).
     var retryable = false
@@ -108,7 +103,7 @@ struct SubmittedInput: Identifiable, Sendable {
     /// A failed send the provider never read: Retry sends it again under a
     /// new request id (the old id already names a terminal failure).
     var canRetryAsFreshSend: Bool {
-        phase == .failed && !placedAtSendTime && retryable
+        phase == .failed && !isServedReceipt && retryable
     }
 
     init(
@@ -163,8 +158,6 @@ struct LoadedTranscript: Sendable {
     var requestIds: Set<String> = []
     /// The newest saved row's time (live previews excluded), nil when nothing is loaded.
     var newest: Date?
-    /// The newest loaded user row's time on the head branch, nil when none is loaded.
-    var newestUser: Date?
 
     init(events: [SessionEvent]) {
         for event in events where event.eventOrigin != "live_provisional" {
@@ -172,9 +165,6 @@ struct LoadedTranscript: Sendable {
                 newest = at
             }
             guard event.role == "user", event.isHeadBranch else { continue }
-            if let at = LonghouseDateParser.parse(event.timestamp), newestUser.map({ at > $0 }) ?? true {
-                newestUser = at
-            }
             eventIds.insert(event.id)
             if let id = event.inputOrigin?.clientRequestId { requestIds.insert(id) }
         }
@@ -183,7 +173,7 @@ struct LoadedTranscript: Sendable {
     init(items: [SessionProjectionItem]) {
         self.init(events: items.compactMap(\.event))
         // A row with no event (a folded group) still says how far the page reaches.
-        for item in items where item.event == nil {
+        for item in items where item.event == nil && !item.isInputRow {
             if let at = LonghouseDateParser.parse(item.timestamp), newest.map({ at > $0 }) ?? true {
                 newest = at
             }
@@ -192,11 +182,12 @@ struct LoadedTranscript: Sendable {
 }
 
 /// A delivered user send or steer is shown exactly once: by its transcript row
-/// when the provider recorded it, otherwise by its served receipt, on every
-/// client and not only the one that sent it. Which one is decided from server
-/// facts alone (the receipt's link and the ids the server stamps on a row), as
-/// on the web (web/src/features/session/chat/unrecordedInputs.ts). Text is never
-/// compared: the server's linker owns that for providers that carry no id.
+/// when the provider recorded it, otherwise by its input row, on every client
+/// and not only the one that sent it. The server decides which inputs are rows
+/// and where each one stands (`inputs=rows`, runtime-host
+/// `transcript/input_rows.rs`); the app draws them there, as the web does.
+/// Text is never compared: the server's linker owns that for providers that
+/// carry no id.
 enum UnrecordedInputs {
     nonisolated static let lostDetail = "the run ended before the agent read it"
     nonisolated private static let terminalTurnStates: Set<String> = ["completed", "failed", "cancelled"]
@@ -236,31 +227,6 @@ enum UnrecordedInputs {
         guard let eventId = receipt.eventId else { return false }
         let at = (receipt.eventAt ?? receipt.createdAt).flatMap(LonghouseDateParser.parse)
         return linkedEventShown(eventId: eventId, at: at, loaded: loaded)
-    }
-
-    /// The page has read a saved row newer than this send. Until it has, a
-    /// delivered send with no event may still get one, so it is not yet placed
-    /// at its send time among the transcript rows.
-    nonisolated static func sentBeforeNewestRow(_ createdAt: Date, loaded: LoadedTranscript) -> Bool {
-        guard let newest = loaded.newest else { return false }
-        return createdAt <= newest
-    }
-
-    /// A delivered steer whose row has not been written yet. Claude reads a
-    /// steer at its next tool boundary or at its Stop hook, so the row lands
-    /// later in the turn it was sent into, after rows saved since it was sent:
-    /// it waits at the tail while that turn runs. The turn is over once the
-    /// session stops or a newer user row starts another; then the steer stands
-    /// at its send time. Same rule as the web's `steerAwaitingRow`.
-    nonisolated static func steerAwaitingRow(
-        _ receipt: SessionInputReceipt,
-        createdAt: Date,
-        loaded: LoadedTranscript,
-        sessionRunning: Bool
-    ) -> Bool {
-        guard sessionRunning, receipt.intent == "steer", receipt.eventId == nil else { return false }
-        guard let newestUser = loaded.newestUser else { return true }
-        return createdAt >= newestUser
     }
 
     private nonisolated static let completionPrefixes = ["Background task finished: ", "Background agent finished: "]
@@ -326,115 +292,80 @@ enum UnrecordedInputs {
         return shown
     }
 
-    /// Served receipts the transcript does not show, including background
-    /// completions and Longhouse notices. A notice, or a delivered send the
-    /// transcript has moved past without recording, stands at its send time
-    /// among the transcript rows; a send whose event this page has not read
-    /// yet waits at the tail, where that event will land. So does a send whose
-    /// Console turn is still running with no event yet: OMP writes a new
-    /// session's transcript only when its first turn ends, so another client's
-    /// prompt had no row while the reply streamed (2026-12-09), as on the web
-    /// (`buildOutboxEntries`, NONTERMINAL_CONSOLE_TURN_STATES). `excluding` is this
-    /// client's own optimistic rows, which still render themselves.
-    /// `loadedFrom` is the first loaded row's time while older rows remain
-    /// unloaded: a receipt older than it waits for that page instead of
-    /// claiming the top. `machineName` names the machine a waiting message
-    /// waits for, whichever device sent it.
-    nonisolated static func placedInputs(
-        receipts: [SessionInputReceipt],
-        loaded: LoadedTranscript,
+    /// The server's input rows this phone draws, where the server placed
+    /// them: another sender's sends and steers, background completions and
+    /// Longhouse notices. `rows` are the settled input rows of the loaded
+    /// pages, in order; an input on a page not loaded yet is not here, so it
+    /// waits for that page. A receipt the latest detail read carries for the
+    /// same input is newer than the page's copy and supplies the row's state.
+    /// `excluding` is this client's own sends, which draw themselves at their
+    /// row (`ownInputsAtRows`). A queued or failed send of another device is
+    /// the queue line's (`QueuedInputIndicator`), not a bubble.
+    /// `machineName` names the machine a waiting message waits for, whichever
+    /// device sent it.
+    nonisolated static func servedInputs(
+        rows: [SessionProjectionItem],
+        receipts: [SessionInputReceipt] = [],
         notificationEvents: [SessionEvent] = [],
         excluding ownClientRequestIds: Set<String>,
-        loadedFrom: Date? = nil,
-        sessionRunning: Bool = false,
         machineName: String? = nil
     ) -> [SubmittedInput] {
-        let shownByNotice = shownByNotifications(receipts: receipts, events: notificationEvents)
-        return receipts.compactMap { receipt in
+        var latest: [String: SessionInputReceipt] = [:]
+        for receipt in receipts {
+            if let identity = receipt.identity, latest[identity] == nil { latest[identity] = receipt }
+        }
+        let served = rows.compactMap { row -> (receipt: SessionInputReceipt, anchored: Bool)? in
+            guard row.isInputRow, let input = row.input, let identity = input.identity else { return nil }
+            return (latest[identity] ?? input, row.placement != "tail")
+        }
+        let shownByNotice = shownByNotifications(receipts: served.map(\.receipt), events: notificationEvents)
+        return served.compactMap { receipt, anchored in
             let origin = receipt.origin ?? "user"
             let isNotice = origin == "wake" || origin == "longhouse"
-            let linked = !isNotice && receipt.eventId != nil
-            let turnRunning = !isNotice && !linked && receipt.turnState.map(runningTurnStates.contains) == true
+            let turnRunning = !isNotice && receipt.turnState.map(runningTurnStates.contains) == true
             guard origin == "user" || isNotice,
-                  isNotice || linked || turnRunning || isSettledDelivery(receipt),
-                  let id = receipt.clientRequestId,
-                  !transcriptShows(receipt, loaded: loaded),
-                  !shownByNotice.contains(id),
-                  !ownClientRequestIds.contains(id),
+                  isNotice || turnRunning || isSettledDelivery(receipt),
+                  let identity = receipt.identity,
+                  receipt.clientRequestId.map({ !ownClientRequestIds.contains($0) && !shownByNotice.contains($0) }) ?? true,
                   let text = receipt.text, !text.isEmpty
             else { return nil }
-            let createdAt = receipt.createdAt.flatMap(LonghouseDateParser.parse)
-            // An undated notice remains visible without inventing its order.
-            // User receipts still require a readable time for placement.
-            guard isNotice || createdAt != nil
-            else { return nil }
-            let isSteer = receipt.intent.lowercased() == "steer"
-            let turnStart = receipt.placementTurnStartedAt.flatMap(LonghouseDateParser.parse)
-            let transcriptTurnStart = receipt.turnTranscriptStartedAt
-                .flatMap(LonghouseDateParser.parse)
-            let placementAnchor = createdAt.map { created in
-                if !isSteer, let transcriptTurnStart { return transcriptTurnStart }
-                return !isSteer ? max(created, turnStart ?? created) : created
-            }
-            if let placementAnchor, let loadedFrom, placementAnchor < loadedFrom { return nil }
-            let lost = !isNotice && !linked && failedBeforeRecorded(receipt)
+            let lost = !isNotice && failedBeforeRecorded(receipt)
             var input = SubmittedInput(
-                id: "receipt:\(id)",
-                clientRequestId: id,
+                id: "receipt:\(identity)",
+                clientRequestId: receipt.clientRequestId ?? identity,
                 text: text,
                 origin: origin,
                 intent: receipt.intent,
                 phase: lost ? .failed : turnRunning ? .working : .sent,
-                serverInputId: nil,
+                serverInputId: receipt.inputId,
+                liveInputId: receipt.liveInputId,
                 deliveryStatus: receipt.status,
-                linkedEventId: receipt.eventId,
                 lastError: lost ? lostDetail : nil,
-                createdAt: createdAt ?? .distantPast
+                createdAt: receipt.createdAt.flatMap(LonghouseDateParser.parse) ?? .distantPast
             )
-            if receipt.waitingForMachine, !isNotice, !linked {
+            input.isServedReceipt = true
+            input.inputRowId = anchored ? identity : nil
+            if receipt.waitingForMachine, !isNotice {
                 input.waitingForMachine = machineName ?? "your machine"
-            }
-            if isNotice || lost {
-                input.placedAtSendTime = true
-            } else if let createdAt {
-                if turnRunning && receipt.intent.lowercased() != "steer" {
-                    // The provider has this send in a running Console turn. Its
-                    // reply rows may be saved before its own row exists, so
-                    // stand it at the turn's start instead of under its reply.
-                    let anchor = placementAnchor ?? createdAt
-                    if sentBeforeNewestRow(anchor, loaded: loaded) {
-                        input.placedAtSendTime = true
-                        input.placedAt = anchor
-                    }
-                } else if !linked && !turnRunning,
-                          let placementAnchor,
-                          sentBeforeNewestRow(placementAnchor, loaded: loaded),
-                          !steerAwaitingRow(receipt, createdAt: createdAt, loaded: loaded, sessionRunning: sessionRunning) {
-                    input.placedAtSendTime = true
-                    input.placedAt = placementAnchor
-                }
             }
             return input
         }
     }
 
-    /// This phone's own accepted send in a running Console turn follows the
-    /// same rule as a served receipt: once the transcript has rows after it,
-    /// it stands at the turn's start rather than under those rows.
-    nonisolated static func placeOwnInput(
-        _ input: SubmittedInput,
-        loaded: LoadedTranscript
-    ) -> SubmittedInput {
-        guard let turnStartedAt = input.turnTranscriptStartedAt ?? input.turnStartedAt,
-              input.turnId != nil,
-              input.phase == .working || input.phase == .sent,
-              (input.appliedIntent ?? input.intent).lowercased() != "steer"
-        else { return input }
-        let anchor = input.turnTranscriptStartedAt ?? max(input.createdAt, turnStartedAt)
-        guard sentBeforeNewestRow(anchor, loaded: loaded) else { return input }
-        var placed = input
-        placed.placedAtSendTime = true
-        placed.placedAt = anchor
-        return placed
+    /// This phone's own sends stand where the server placed their input rows;
+    /// one the server keeps at the tail, or has no row for yet, waits there.
+    nonisolated static func ownInputsAtRows(
+        _ inputs: [SubmittedInput],
+        rows: [SessionProjectionItem]
+    ) -> [SubmittedInput] {
+        let anchored = Set(rows.compactMap { row -> String? in
+            guard row.isInputRow, row.placement != "tail" else { return nil }
+            return row.input?.clientRequestId
+        })
+        return inputs.map { input in
+            var placed = input
+            placed.inputRowId = anchored.contains(input.clientRequestId) ? input.clientRequestId : nil
+            return placed
+        }
     }
 }

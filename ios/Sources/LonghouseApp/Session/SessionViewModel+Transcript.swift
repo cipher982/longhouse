@@ -407,6 +407,7 @@ extension SessionViewModel {
                 into: &mergedProjectionItems,
                 events: &mergedEvents
             )
+            mergedProjectionItems = InputRowItems.settle(mergedProjectionItems)
             let refreshedLoadedCount: Int
             if tail.projection.total == 0 {
                 // A cursor can still page through a transcript without a
@@ -632,12 +633,14 @@ extension SessionViewModel {
         let held = lastWorkspaceProjectionItems
         guard hasLoadedTranscript, transcriptRowsReconciled,
               loadedProjectionItemCount > min(initialTailLimit, totalProjectionItemCount),
-              let firstLatestId = tail.projection.items.first?.id
+              let firstLatestId = tail.projection.items.first(where: { !$0.isInputRow })?.id
         else { return latest }
         if tail.projection.headSessionId != heldTailHeadSessionId {
             return try await joinBack(api: api, sessionId: sessionId, tail: tail, held: held)
         }
-        let heldIds = Set(held.map(\.id))
+        // Transcript rows only: an input waiting at the tail keeps its id
+        // from read to read, so it says nothing about the rows between.
+        let heldIds = Set(held.filter { !$0.isInputRow }.map(\.id))
         if tail.projection.items.contains(where: { heldIds.contains($0.id) }) { return latest }
         // From the delta anchor: the last rows held are read again too.
         guard let start = Self.deltaAnchorIndex(in: held), var cursor = held[start].event?.cursor else {
@@ -730,7 +733,7 @@ extension SessionViewModel {
         held: [SessionProjectionItem]
     ) async throws -> TailRead {
         let generation = routeLoadGeneration
-        let heldIds = Set(held.map(\.id))
+        let heldIds = Set(held.filter { !$0.isInputRow }.map(\.id))
         let oldestId = held.first { $0.event?.cursor?.isEmpty == false }?.id
         var rows = tail.projection.items
         var top = tail.projection
@@ -1048,14 +1051,24 @@ extension SessionViewModel {
         let olderMergedEventIds = Set(mergedEvents.filter {
             $0.isOrdered(before: firstFreshEvent) != false
         }.map(\.id))
+        // An input row stays with the row it follows: the server placed it
+        // after that row, and the fresh read holds only inputs after its own
+        // first row. One waiting at the tail is the fresh read's.
+        var keptRowBefore = true
         let olderItems = lastWorkspaceProjectionItems.filter { item in
+            if item.isInputRow {
+                return keptRowBefore && item.placement != "tail"
+            }
+            let kept: Bool
             if let event = item.event {
-                return olderMergedEventIds.contains(event.id) && !freshEventIds.contains(event.id)
+                kept = olderMergedEventIds.contains(event.id) && !freshEventIds.contains(event.id)
+            } else if let action = item.action {
+                kept = item.timestamp < firstFreshEvent.timestamp && !freshActionIds.contains(action.id)
+            } else {
+                kept = false
             }
-            if let action = item.action {
-                return item.timestamp < firstFreshEvent.timestamp && !freshActionIds.contains(action.id)
-            }
-            return false
+            keptRowBefore = kept
+            return kept
         }
         return olderItems + freshTailItems
     }
@@ -1169,6 +1182,7 @@ extension SessionViewModel {
             events: &heldEvents,
             keepFinishedCalls: true
         )
+        heldProjectionItems = InputRowItems.settle(heldProjectionItems)
         guard !olderProjectionItems.isEmpty else {
             if heldRowsChanged {
                 let preview = detail?.transcriptPreview
@@ -1210,7 +1224,7 @@ extension SessionViewModel {
         let existingEventIds = Set(lastWorkspaceEvents.map(\.id))
         let olderEvents = olderProjectionItems.compactMap(\.event).filter { !existingEventIds.contains($0.id) }
         let combinedEvents = olderEvents + heldEvents
-        let combinedProjectionItems = olderProjectionItems + heldProjectionItems
+        let combinedProjectionItems = InputRowItems.settle(olderProjectionItems + heldProjectionItems)
         let preview = detail?.transcriptPreview
         let buildInput = projectionItemsWithTranscriptPreview(
             combinedProjectionItems,

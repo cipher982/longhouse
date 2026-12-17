@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-/fYVE1N6pKdopQ6LjaUbl7w8CCR7rCQxNMRWvmd4vUs='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-hFI4dRTiVZ7xjE32FI0vk4rUGWxULURkYrnAHCz8Yrg='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -9479,6 +9479,11 @@ summary:has(> .run-dot) {
 		if (typeof event.id === "string" && event.id.startsWith("synthetic:")) return true;
 		return typeof event.id === "number" && event.id <= 0;
 	}
+	function isLivePreviewTimelineItem(item) {
+		if (item.kind === "message" || item.kind === "reasoning") return isLivePreviewEvent(item.event);
+		if (item.kind === "tool") return isLivePreviewEvent(item.interaction.callEvent);
+		return false;
+	}
 	function isToolInteractionDropped(interaction) {
 		return interaction.callEvent?.tool_call_state === "dropped";
 	}
@@ -10661,6 +10666,136 @@ summary:has(> .run-dot) {
 		return rem > 0 ? `${hours}h ${rem}m` : `${hours}h`;
 	}
 	//#endregion
+	//#region src/shared/api/projectionInputs.ts
+	/**
+	* Longhouse input rows in a projection (`inputs=rows`): the server places
+	* each one among the transcript rows, and these keep held pages true to that
+	* placement as they change.
+	*/
+	/** The identity of a Longhouse input row: its request id, or the server's ids for it. */
+	function inputItemIdentity(input) {
+		return input.client_request_id || input.live_input_id || String(input.id ?? "");
+	}
+	function isInputItem(item) {
+		return item.kind === "input";
+	}
+	/**
+	* Input rows as the server placed them, kept true while held pages change by
+	* appending: an input whose transcript row the page now holds (the row
+	* carries its request id) is gone; an input held twice stands once, where
+	* the later copy puts it (held rows come before the rows a newer read added,
+	* older pages before the tail), since the server moves an input when its
+	* turn starts; and an input waiting at the tail stays after every row, new
+	* ones included.
+	*/
+	function settleInputItems(items) {
+		if (!items.some(isInputItem)) return items;
+		const echoed = /* @__PURE__ */ new Set();
+		const lastAt = /* @__PURE__ */ new Map();
+		items.forEach((item, index) => {
+			const requestId = item.event?.input_origin?.client_request_id;
+			if (requestId) echoed.add(requestId);
+			if (isInputItem(item) && item.input) lastAt.set(inputItemIdentity(item.input), index);
+		});
+		const rows = [];
+		const tail = [];
+		items.forEach((item, index) => {
+			if (!isInputItem(item)) {
+				rows.push(item);
+				return;
+			}
+			if (item.input && lastAt.get(inputItemIdentity(item.input)) !== index) return;
+			const requestId = item.input?.client_request_id;
+			if (requestId && echoed.has(requestId)) return;
+			if (item.placement === "tail") tail.push(item);
+			else rows.push(item);
+		});
+		const settled = [...rows, ...tail];
+		return settled.length === items.length && settled.every((item, index) => item === items[index]) ? items : settled;
+	}
+	//#endregion
+	//#region src/shared/session/model/inputRows.ts
+	function orderKey(item) {
+		if (item.kind === "event" && item.event) return String(item.event.id);
+		if (item.kind === "action" && item.action) return `action:${item.action.id}`;
+		return null;
+	}
+	/** Splits the loaded projection into transcript rows and the input rows among them. */
+	function splitInputRows(items) {
+		if (!items.some((item) => item.kind === "input")) {
+			const order = /* @__PURE__ */ new Map();
+			items.forEach((item, index) => {
+				const key = orderKey(item);
+				if (key !== null) order.set(key, index);
+			});
+			return {
+				items,
+				inputRows: [],
+				order
+			};
+		}
+		const settled = settleInputItems(items);
+		const transcript = [];
+		const inputRows = [];
+		const order = /* @__PURE__ */ new Map();
+		for (const item of settled) {
+			if (item.kind === "input") {
+				if (item.input) inputRows.push({
+					input: item.input,
+					placement: item.placement === "tail" ? "tail" : "anchored",
+					after: transcript.length - 1
+				});
+				continue;
+			}
+			const key = orderKey(item);
+			if (key !== null) order.set(key, transcript.length);
+			transcript.push(item);
+		}
+		return {
+			items: transcript,
+			inputRows,
+			order
+		};
+	}
+	/** The ids of the transcript rows a timeline item draws. */
+	function timelineItemOrderKeys(item) {
+		switch (item.kind) {
+			case "message":
+			case "reasoning": return [String(item.event.id)];
+			case "compaction": return [String(item.event.id), ...(item.parts ?? []).map((part) => String(part.id))];
+			case "provider_notification": return [String(item.event.id), ...(item.stream ?? []).map((event) => String(event.id))];
+			case "tool": return [
+				String(item.interaction.anchorId),
+				...item.interaction.callEvent ? [String(item.interaction.callEvent.id)] : [],
+				...item.interaction.resultEvent ? [String(item.interaction.resultEvent.id)] : []
+			];
+			case "activity_group": return item.group.interactions.flatMap((interaction) => [
+				String(interaction.anchorId),
+				...interaction.callEvent ? [String(interaction.callEvent.id)] : [],
+				...interaction.resultEvent ? [String(interaction.resultEvent.id)] : []
+			]);
+			case "action": return [`action:${item.action.action.id}`];
+			case "seam": return [];
+		}
+	}
+	/**
+	* Where an anchored input goes among the drawn rows: the index of the first
+	* saved row the server put after it. A row the order does not know (a seam)
+	* takes the place of the row before it; live rows come after every saved
+	* row, so an input that follows the last saved row stands above them.
+	*/
+	function anchoredIndex(after, items, livePreviewStart, order) {
+		for (let index = 0; index < livePreviewStart; index++) {
+			let first = Number.POSITIVE_INFINITY;
+			for (const key of timelineItemOrderKeys(items[index])) {
+				const at = order.get(key);
+				if (at !== void 0 && at < first) first = at;
+			}
+			if (Number.isFinite(first) && first > after) return index;
+		}
+		return livePreviewStart;
+	}
+	//#endregion
 	//#region src/shared/session/model/presentTranscript.ts
 	/** A lite preview is already the collapsed row's 2+8 lines, cut one past this. */
 	var PREVIEW_MAX_CHARACTERS = 4096;
@@ -11342,13 +11477,48 @@ summary:has(> .run-dot) {
 		}
 		return parseMs(timestamp) ?? null;
 	}
-	/** Rows native owns, merged in: send-time receipts stand at their time, the rest follow. */
-	function placeOverlay(rows, overlay) {
-		const placed = overlay.filter((entry) => entry.placedAtSendTime).sort((a, b) => a.createdAtMs - b.createdAtMs);
-		let remaining = overlay.filter((entry) => !entry.placedAtSendTime);
+	/**
+	* Where each overlay row the server placed among the transcript rows stands:
+	* the timeline index it goes before (`anchoredIndex`, as on the web), keyed
+	* by the overlay entry. An overlay row whose input the server keeps at the
+	* tail, or that the loaded pages do not hold, is not here.
+	*/
+	function anchoredOverlay(overlay, split, items) {
+		const out = /* @__PURE__ */ new Map();
+		if (!overlay.some((entry) => entry.inputId)) return out;
+		let livePreviewStart = items.length;
+		while (livePreviewStart > 0 && isLivePreviewTimelineItem(items[livePreviewStart - 1])) livePreviewStart -= 1;
+		const rows = /* @__PURE__ */ new Map();
+		split.inputRows.forEach((row, order) => {
+			if (row.placement === "anchored") rows.set(inputItemIdentity(row.input), {
+				after: row.after,
+				order
+			});
+		});
+		for (const entry of overlay) {
+			const row = entry.inputId ? rows.get(entry.inputId) : void 0;
+			if (row) out.set(entry, {
+				at: anchoredIndex(row.after, items, livePreviewStart, split.order),
+				order: row.order
+			});
+		}
+		return out;
+	}
+	/**
+	* Rows native owns, merged in: one the server placed stands where its input
+	* row stands; the rest wait at the tail, a send being answered above the live
+	* reply and the others after it.
+	*/
+	function placeOverlay(rows, overlay, anchored) {
+		const placed = overlay.filter((entry) => anchored.has(entry)).sort((a, b) => {
+			const x = anchored.get(a);
+			const y = anchored.get(b);
+			return x.at - y.at || x.order - y.order;
+		});
+		let remaining = overlay.filter((entry) => !anchored.has(entry));
 		const out = [];
-		for (const { row, sort, live, liveMs } of rows) {
-			while (placed.length > 0 && (live || sort !== null && placed[0].createdAtMs < sort)) out.push(placed.shift().row);
+		for (const { row, live, liveMs, at } of rows) {
+			while (placed.length > 0 && anchored.get(placed[0]).at <= at) out.push(placed.shift().row);
 			if (live) {
 				const insertion = remaining.filter((entry) => {
 					switch (entry.phase) {
@@ -11374,7 +11544,8 @@ summary:has(> .run-dot) {
 	}
 	/** Served projection items and native overlay rows to the embed's rows. */
 	function presentTranscript(input) {
-		const model = buildTimelineModel(withLiteBodies(input.items, input.liteBodies), input.subagents ?? []);
+		const split = splitInputRows(input.items);
+		const model = buildTimelineModel(withLiteBodies(split.items, input.liteBodies), input.subagents ?? []);
 		const trail = narrationTrail(model.items);
 		const clock = {
 			now: input.now ?? /* @__PURE__ */ new Date(),
@@ -11419,21 +11590,20 @@ summary:has(> .run-dot) {
 			}
 		}
 		const rows = [];
-		for (const item of model.items) {
+		model.items.forEach((item, at) => {
 			const id = rowId(item);
-			if (id === null) continue;
+			if (id === null) return;
 			const row = mapItem(item, id, input, clock, goalEnds);
-			if (!row) continue;
+			if (!row) return;
 			if (trail.has(timelineItemIdentity(item))) row.narrationTrail = true;
-			const sort = sortMs(item);
 			rows.push({
 				row,
-				sort,
 				live: isLiveAssistantRow(item),
-				liveMs: sort ?? Number.NEGATIVE_INFINITY
+				liveMs: sortMs(item) ?? Number.NEGATIVE_INFINITY,
+				at
 			});
-		}
-		return collapsingProviderNotifications(input.overlay?.length ? placeOverlay(rows, input.overlay) : rows.map((entry) => entry.row));
+		});
+		return collapsingProviderNotifications(input.overlay?.length ? placeOverlay(rows, input.overlay, anchoredOverlay(input.overlay, split, model.items)) : rows.map((entry) => entry.row));
 	}
 	//#endregion
 	//#region src/embeds/ios-transcript/liteBodies.ts

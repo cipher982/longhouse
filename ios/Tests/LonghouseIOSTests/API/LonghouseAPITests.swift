@@ -159,6 +159,7 @@ struct LonghouseAPITests {
             URLQueryItem(name: "offset", value: "100"),
             URLQueryItem(name: "branch_mode", value: "head"),
             URLQueryItem(name: "detail", value: "lite"),
+            URLQueryItem(name: "inputs", value: "rows"),
             URLQueryItem(name: "snapshot_event_id", value: "42"),
             URLQueryItem(name: "cursor", value: "generation-qualified-cursor"),
         ])
@@ -192,6 +193,7 @@ struct LonghouseAPITests {
             URLQueryItem(name: "skip_initial", value: "true"),
             URLQueryItem(name: "include_state", value: "true"),
             URLQueryItem(name: "projection_delta", value: "true"),
+            URLQueryItem(name: "inputs", value: "rows"),
         ])
     }
 
@@ -211,6 +213,7 @@ struct LonghouseAPITests {
             URLQueryItem(name: "skip_initial", value: "true"),
             URLQueryItem(name: "include_state", value: "true"),
             URLQueryItem(name: "projection_delta", value: "true"),
+            URLQueryItem(name: "inputs", value: "rows"),
             URLQueryItem(name: "known_workspace_fingerprint", value: "sha256:cached"),
         ])
     }

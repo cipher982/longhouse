@@ -27,7 +27,7 @@ import {
   useAgentSessionProjectionInfinite,
   useAgentSessionWorkspace,
 } from "@/shared/api/useAgentSessions";
-import { splitInputRows } from "./chat/inputRows";
+import { splitInputRows } from "@/shared/session/model/inputRows";
 import { useDocumentVisible } from "@/shared/hooks/useDocumentVisible";
 import { useWindowActivity } from "@/shared/hooks/useWindowActivity";
 import { useOnlineEpoch } from "./useOnlineEpoch";

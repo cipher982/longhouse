@@ -4,7 +4,7 @@ import type { TimelineItem } from "@/shared/session/model";
 import { isLivePreviewTimelineItem, timelineItemIdentity } from "@/shared/session/model";
 import { parseUTC } from "@/shared/lib/dateUtils";
 import type { OutboxEntry } from "../OutboxRow";
-import { anchoredIndex, type TranscriptOrder } from "../chat/inputRows";
+import { anchoredIndex, type TranscriptOrder } from "@/shared/session/model/inputRows";
 import {
   type EventFilter,
   FIRST_SIGHT_LIMIT,

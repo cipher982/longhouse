@@ -8028,6 +8028,8 @@ export interface components {
             continued_from_session_id?: string | null;
             /** @description Present when kind=event */
             event?: components["schemas"]["EventResponse"] | null;
+            /** @description Present when kind=input (`inputs=rows`): the Longhouse input this row stands for, as GET /inputs serves it */
+            input?: components["schemas"]["QueuedInputSummary"] | null;
             /**
              * Kind
              * @description Projection item kind: event|seam|action
@@ -8048,6 +8050,8 @@ export interface components {
              * @description Origin label for the parent segment
              */
             parent_origin_label?: string | null;
+            /** @description Present when kind=input: anchored stands where the server put it among the transcript rows; tail waits after every row of the newest page */
+            placement?: ("anchored" | "tail") | null;
             /**
              * Session Id
              * @description Concrete session UUID for this item
@@ -8055,10 +8059,9 @@ export interface components {
             session_id: string;
             /**
              * Timestamp
-             * Format: date-time
-             * @description Timestamp used for item ordering and display
+             * @description Timestamp used for item ordering and display; null for an input row with no receipt time
              */
-            timestamp: string;
+            timestamp: string | null;
         };
         /**
          * SessionProjectionResponse
@@ -8092,6 +8095,10 @@ export interface components {
             has_more: boolean;
             /** Head Session Id */
             head_session_id: string;
+            /** @description With `inputs=rows`: the catalog commit the input rows were read at */
+            inputs_seq?: number | null;
+            /** @description With `inputs=rows`: fingerprint of the receipts the input rows came from */
+            inputs_sig?: string | null;
             /** Items */
             items: components["schemas"]["SessionProjectionItemResponse"][];
             /**

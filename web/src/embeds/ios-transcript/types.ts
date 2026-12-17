@@ -145,11 +145,16 @@ export interface TranscriptItem {
   goalEnd?: GoalEndPresentation | null;
 }
 
-/** A row native owns (an optimistic submitted input or a Longhouse notice) and where it stands. */
+/** A row native owns (a send, a served receipt or a Longhouse notice) and where it stands. */
 export interface OverlayRow {
   row: TranscriptItem;
-  /** True: stands at its send time. False: after the transcript, in send order. */
-  placedAtSendTime: boolean;
+  /**
+   * The input row (`kind: "input"` in `projection.items`) this row stands at,
+   * by its identity (`inputItemIdentity`). Absent, or an input the server
+   * keeps at the tail or the loaded pages lack: after the transcript.
+   */
+  inputId?: string | null;
+  /** When it was sent; orders a queued send against the live reply. */
   createdAtMs: number;
   /** `submitting`, `working`, `sent`, `queued`, `noAnswer`, `notSent`, `failed` or `needsUserDecision`. */
   phase: string;

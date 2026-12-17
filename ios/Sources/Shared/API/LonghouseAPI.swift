@@ -197,6 +197,9 @@ struct LonghouseAPI: Sendable {
             // fetches the whole body from /event-bodies. A server without lite
             // ignores this and sends full pages, which decode unchanged.
             URLQueryItem(name: "detail", value: "lite"),
+            // Longhouse's own inputs come as rows where the server placed
+            // them (`kind: "input"`); the app draws each send there.
+            URLQueryItem(name: "inputs", value: "rows"),
         ]
         if let snapshotEventId {
             items.append(URLQueryItem(name: "snapshot_event_id", value: snapshotEventId))

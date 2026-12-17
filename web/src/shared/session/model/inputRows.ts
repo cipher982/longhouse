@@ -1,7 +1,7 @@
 import type { AgentSessionProjectionItem } from "@/shared/api/agents";
 import type { QueuedInputSummary } from "@/shared/api/index";
 import { settleInputItems } from "@/shared/api/projectionInputs";
-import type { TimelineItem } from "@/shared/session/model";
+import type { TimelineItem } from "./types";
 
 /**
  * A Longhouse input (a send, steer, follow-up, wake or notice) the transcript

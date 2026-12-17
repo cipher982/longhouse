@@ -2394,6 +2394,34 @@ async fn an_input_row_stands_where_the_server_accepted_it() {
     let lite = read("&limit=50&inputs=rows&detail=lite".into()).await;
     assert_eq!(order(&lite), rows);
 
+    // The iPhone reads the same page through mobile-tail.
+    let mobile = |params: &str| {
+        let app = app.clone();
+        let uri = format!("/api/timeline/sessions/{id}/mobile-tail?limit=50&detail=lite{params}");
+        async move {
+            let response = app
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+            let body = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
+                .await
+                .unwrap();
+            serde_json::from_slice::<Value>(&body).unwrap()["projection"].clone()
+        }
+    };
+    let mobile_rows = mobile("&inputs=rows").await;
+    assert_eq!(order(&mobile_rows), rows);
+    assert!(mobile_rows["inputs_seq"].as_i64().is_some(), "{mobile_rows}");
+    assert_eq!(mobile_rows["inputs_sig"], with_inputs["inputs_sig"]);
+    let mobile_plain = mobile("").await;
+    assert!(
+        !order(&mobile_plain).iter().any(|row| row.starts_with("input:")),
+        "{:?}",
+        order(&mobile_plain)
+    );
+    assert!(mobile_plain.get("inputs_sig").is_none());
+
     // Paged: each input stands on the page that holds its place, once.
     let newest = read("&limit=1&inputs=rows".into()).await;
     assert_eq!(

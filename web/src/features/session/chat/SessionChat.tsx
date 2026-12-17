@@ -48,7 +48,7 @@ import { AttachmentTray } from "./AttachmentTray";
 import type { LiveActivity } from "./LiveLine";
 import { lastUserMessageText } from "./inputOutboxStorage";
 import { useManagedLocalOutbox } from "./useManagedLocalOutbox";
-import type { InputRow } from "./inputRows";
+import type { InputRow } from "@/shared/session/model/inputRows";
 import { useContinuationTarget } from "./useContinuationTarget";
 import {
   ComposerStatusLine,

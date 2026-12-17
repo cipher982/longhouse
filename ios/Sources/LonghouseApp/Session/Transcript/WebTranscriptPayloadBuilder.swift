@@ -178,12 +178,12 @@ extension WebTranscriptView {
                 wake: input.origin == "wake" ? true : nil
             )
         } else {
-            // A placed receipt is not this phone's to edit or discard: the
-            // extra class keeps its styling and drops the row's actions. One
-            // held for its machine reads in the attention colour.
+            // Another sender's input is not this phone's to edit or discard:
+            // the extra class keeps its styling and drops the row's actions.
+            // One held for its machine reads in the attention colour.
             var status = input.phase.rawValue
             if input.waitingForMachine != nil { status += " waitingForMachine" }
-            if input.placedAtSendTime { status += " placed" }
+            if input.isServedReceipt { status += " served" }
             row = WebTranscriptOverlayItem(
                 id: input.id,
                 kind: "submitted",
@@ -199,8 +199,8 @@ extension WebTranscriptView {
         }
         return WebTranscriptOverlayRow(
             row: row,
-            placedAtSendTime: input.placedAtSendTime,
-            createdAtMs: (input.placedAt ?? input.createdAt).timeIntervalSince1970 * 1000,
+            inputId: input.inputRowId,
+            createdAtMs: input.createdAt.timeIntervalSince1970 * 1000,
             phase: input.phase.rawValue
         )
     }
@@ -312,9 +312,10 @@ extension WebTranscriptView {
             return deliveryStatusLabel(
                 intent: input.appliedIntent ?? input.intent,
                 status: status,
-                // An echo that exists but is not loaded, or a settled receipt
-                // placed at its send time, is past its steer point.
-                settled: input.placedAtSendTime || input.linkedEventId != nil
+                // An echo that exists but is not loaded, or a steer the
+                // server placed among the rows (after the step it arrived
+                // during), is past its steer point.
+                settled: input.inputRowId != nil || input.linkedEventId != nil
             )
         case .noAnswer: return "No answer from your machine: it may still reach the agent"
         case .notSent: return "Not sent: couldn't reach Longhouse"
@@ -356,10 +357,11 @@ struct DurableUserInputIdentities {
 }
 
 /// A row native owns and where it stands among the transcript's rows
-/// (`OverlayRow` in the document's `types.ts`).
+/// (`OverlayRow` in the document's `types.ts`): at the input row `inputId`
+/// names, or at the tail.
 struct WebTranscriptOverlayRow: Encodable {
     let row: WebTranscriptOverlayItem
-    let placedAtSendTime: Bool
+    let inputId: String?
     let createdAtMs: Double
     let phase: String
 }

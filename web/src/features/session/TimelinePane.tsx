@@ -13,7 +13,7 @@ import {
 } from "@/shared/session/model";
 import { useDebouncedValue } from "@/shared/hooks/useDebouncedValue";
 import type { OutboxEntry } from "./OutboxRow";
-import type { TranscriptOrder } from "./chat/inputRows";
+import type { TranscriptOrder } from "@/shared/session/model/inputRows";
 import { errorDetails } from "@/shared/ui/errorDetails";
 import {
   buildSubagentTaskMap,

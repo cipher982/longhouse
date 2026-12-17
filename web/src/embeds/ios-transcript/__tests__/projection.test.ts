@@ -71,21 +71,53 @@ describe("renderTranscript with a served projection", () => {
     expect(finalAnswer?.textContent).toContain("The build is green.");
   });
 
-  it("places optimistic rows by send time and merges wake notices after placing", () => {
-    const overlay: OverlayRow[] = [
-      { row: { id: "input-1", kind: "submitted", role: "user", body: "late", status: "sent" }, placedAtSendTime: false, createdAtMs: 0, phase: "sent" },
-      { row: { id: "input-2", kind: "submitted", role: "user", body: "mid", status: "sent" }, placedAtSendTime: true, createdAtMs: Date.parse("2026-11-15T10:00:02.500Z"), phase: "sent" },
-    ];
-    render({ projection: { items: narrated, overlay } });
-    const ids = Array.from(root().children).map((node) => node.textContent?.trim().slice(0, 12));
-    expect(root().querySelectorAll(".submitted")).toHaveLength(2);
-    const submitted = Array.from(root().children).filter((n) => n.classList.contains("submitted"));
-    expect(submitted[0].textContent).toContain("mid");
-    expect(root().lastElementChild?.textContent).toContain("late");
-    expect(ids.length).toBe(6);
-    // "mid" stands before the tool row (10:00:03), after the commentary (10:00:02).
-    const order = Array.from(root().children).map((n) => n.className.split(" ").slice(0, 3).join("."));
-    expect(order.indexOf("row.message.user")).toBeLessThan(order.findIndex((c) => c.startsWith("steps.row")));
+  describe("rows native owns", () => {
+    const inputItem = (id: string, placement: "anchored" | "tail", createdAt = "2026-11-15T09:59:00Z") =>
+      ({
+        kind: "input",
+        session_id: "s",
+        timestamp: createdAt,
+        placement,
+        input: { client_request_id: id, text: id, intent: "auto", status: "delivered", created_at: createdAt },
+      }) as unknown as AgentSessionProjectionItem;
+    const sent = (id: string, body: string, inputId?: string): OverlayRow => ({
+      row: { id, kind: "submitted", role: "user", body, status: "sent" },
+      inputId,
+      createdAtMs: 0,
+      phase: "sent",
+    });
+    const order = () =>
+      Array.from(root().children).map((n) =>
+        n.classList.contains("submitted")
+          ? `sent:${n.querySelector(".bubble")?.textContent}`
+          : n.classList.contains("steps")
+            ? "steps"
+            : "message",
+      );
+
+    it("stand where the server placed their input, not by the clock", () => {
+      // Sent before every row by the clock; the server put it after the commentary.
+      const items = [...narrated.slice(0, 2), inputItem("crid-mid", "anchored"), ...narrated.slice(2)];
+      render({ projection: { items, overlay: [sent("input-1", "late"), sent("input-2", "mid", "crid-mid")] } });
+      expect(order()).toEqual(["message", "message", "sent:mid", "steps", "message", "sent:late"]);
+    });
+
+    it("wait at the tail when the server keeps the input there or the page lacks it", () => {
+      const items = [...narrated, inputItem("crid-tail", "tail")];
+      render({
+        projection: {
+          items,
+          overlay: [sent("input-1", "queued", "crid-tail"), sent("input-2", "older", "crid-unloaded")],
+        },
+      });
+      expect(order()).toEqual(["message", "message", "steps", "message", "sent:queued", "sent:older"]);
+    });
+
+    it("keep the server's order among inputs before the same row", () => {
+      const items = [narrated[0], inputItem("b", "anchored", "2026-11-15T10:00:09Z"), inputItem("a", "anchored"), ...narrated.slice(1)];
+      render({ projection: { items, overlay: [sent("input-a", "a", "a"), sent("input-b", "b", "b")] } });
+      expect(order().slice(0, 3)).toEqual(["message", "sent:b", "sent:a"]);
+    });
   });
 
   describe("a live reply", () => {

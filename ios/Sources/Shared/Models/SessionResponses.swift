@@ -43,6 +43,11 @@ struct SessionProjectionItem: Codable, Identifiable, Sendable {
     let parentOriginLabel: String?
     let parentContinuationKind: String?
     let branchedFromEventId: Int?
+    /// `kind == "input"` (`inputs=rows`): a Longhouse input the transcript
+    /// does not show, standing where the server placed it among the rows.
+    var input: SessionInputReceipt? = nil
+    /// `anchored` (among the rows) or `tail` (after every row), for an input.
+    var placement: String? = nil
 
     var id: String {
         if kind == "event", let event {
@@ -51,7 +56,44 @@ struct SessionProjectionItem: Codable, Identifiable, Sendable {
         if kind == "action", let action {
             return action.id
         }
+        if kind == "input", let identity = input?.identity {
+            return "input:\(identity)"
+        }
         return "seam:\(sessionId):\(timestamp)"
+    }
+
+    var isInputRow: Bool { kind == "input" }
+}
+
+/// Longhouse input rows in held pages (`inputs=rows`). The server places
+/// each input among the transcript rows; pages are joined by appending, so
+/// the held list is kept true to that placement the way the web keeps it
+/// (`settleInputItems`, web/src/shared/api/projectionInputs.ts).
+enum InputRowItems {
+    /// An input whose transcript row the list now holds (the row carries its
+    /// request id) is gone; an input held twice stands once, where the later
+    /// copy puts it (held rows come before rows a newer read added); an input
+    /// waiting at the tail stays after every row, new ones included.
+    static func settle(_ items: [SessionProjectionItem]) -> [SessionProjectionItem] {
+        guard items.contains(where: \.isInputRow) else { return items }
+        var echoed = Set<String>()
+        var lastAt: [String: Int] = [:]
+        for (index, item) in items.enumerated() {
+            if let id = item.event?.inputOrigin?.clientRequestId, !id.isEmpty { echoed.insert(id) }
+            if item.isInputRow { lastAt[item.id] = index }
+        }
+        var rows: [SessionProjectionItem] = []
+        var tail: [SessionProjectionItem] = []
+        for (index, item) in items.enumerated() {
+            guard item.isInputRow else {
+                rows.append(item)
+                continue
+            }
+            guard let input = item.input, lastAt[item.id] == index else { continue }
+            if let id = input.clientRequestId, echoed.contains(id) { continue }
+            if item.placement == "tail" { tail.append(item) } else { rows.append(item) }
+        }
+        return rows + tail
     }
 }
 

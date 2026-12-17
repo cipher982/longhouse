@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { QueuedInputSummary } from "@/shared/api/index";
 import { buildOutboxEntries, type OutboxActionHandlers } from "../buildOutboxEntries";
 import type { PendingManagedLocalInput } from "../inputOutboxStorage";
-import type { InputRow } from "../inputRows";
+import type { InputRow } from "@/shared/session/model/inputRows";
 
 function tail(input: QueuedInputSummary): InputRow {
   return { input, placement: "tail", after: 3 };

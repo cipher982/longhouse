@@ -138,8 +138,6 @@ struct SessionInputReconciliationTests {
             receipts: [steer]
         )
         #expect(resolved == ["steer"])
-        let placed = UnrecordedInputs.placedInputs(receipts: [steer], loaded: LoadedTranscript(events: [steerEcho]), excluding: [])
-        #expect(placed.isEmpty)
     }
 
     @Test
@@ -276,14 +274,13 @@ struct SessionInputReconciliationTests {
     /// session's machine by name, or starting the agent once that machine has it.
     @Test
     func anotherDevicesMessageSaysItWaitsOrStartsAsItWouldThere() {
-        let loaded = LoadedTranscript(events: [assistantEvent("reply", at: "2026-12-16T02:30:00Z")])
         let waitingReceipt = SessionInputReceipt(
             clientRequestId: "web-1", intent: "auto", status: "delivering",
             createdAt: "2026-12-16T02:36:46Z", eventId: nil, text: "fix the login test",
             origin: "user", turnState: "starting", waitingForMachine: true
         )
-        let waiting = UnrecordedInputs.placedInputs(
-            receipts: [waitingReceipt], loaded: loaded, excluding: [], machineName: "cube"
+        let waiting = UnrecordedInputs.servedInputs(
+            rows: [inputRow(waitingReceipt)], excluding: [], machineName: "cube"
         )
         #expect(waiting.map(\.waitingForMachine) == ["cube"])
         #expect(waiting.allSatisfy { !$0.startsProvider })
@@ -294,8 +291,8 @@ struct SessionInputReconciliationTests {
             createdAt: "2026-12-16T02:36:46Z", eventId: nil, text: "fix the login test",
             origin: "user", turnState: "active"
         )
-        let starting = UnrecordedInputs.placedInputs(
-            receipts: [startingReceipt], loaded: loaded, excluding: [], machineName: "cube"
+        let starting = UnrecordedInputs.servedInputs(
+            rows: [inputRow(startingReceipt)], excluding: [], machineName: "cube"
         )
         #expect(starting.map(\.waitingForMachine) == [nil])
         #expect(starting.allSatisfy { $0.startsProvider })
@@ -331,6 +328,24 @@ struct SessionInputReconciliationTests {
             turnState: turnState,
             turnStartedAt: turnStartedAt,
             turnTranscriptStartedAt: transcriptStartedAt
+        )
+    }
+
+    /// An input row as a read with `inputs=rows` serves it.
+    private func inputRow(_ receipt: SessionInputReceipt, placement: String = "anchored") -> SessionProjectionItem {
+        SessionProjectionItem(
+            kind: "input", sessionId: "s", timestamp: receipt.createdAt ?? "", event: nil,
+            continuedFromSessionId: nil, continuationKind: nil, originLabel: nil,
+            parentOriginLabel: nil, parentContinuationKind: nil, branchedFromEventId: nil,
+            input: receipt, placement: placement
+        )
+    }
+
+    private func eventItem(_ event: SessionEvent) -> SessionProjectionItem {
+        SessionProjectionItem(
+            kind: "event", sessionId: "s", timestamp: event.timestamp, event: event,
+            continuedFromSessionId: nil, continuationKind: nil, originLabel: nil,
+            parentOriginLabel: nil, parentContinuationKind: nil, branchedFromEventId: nil
         )
     }
 
@@ -395,237 +410,136 @@ struct SessionInputReconciliationTests {
         #expect(!UnrecordedInputs.transcriptShows(served("web-resend", text: "keep pushing", at: "2026-10-07T15:01:28Z"), loaded: loaded))
     }
 
-    /// David's report 2026-12-08: a steer sent while the last reply was being
-    /// written. Claude read it at its Stop hook, after the reply was saved, so
-    /// its row is newer than the reply. Until the page reads that row the send
-    /// waits at the tail, below the reply; then the row replaces it.
+    /// The server decides where each input stands (`inputs=rows`); the phone
+    /// draws another sender's input at its row, and one the server keeps at
+    /// the tail waits there. Nothing is placed by the clock: this send was
+    /// made before every loaded row and still stands where the server put it.
     @Test
-    func stopHookSteerWaitsAtTheTailUntilItsEventIsRead() {
-        let reply = assistantEvent("reply", at: "2026-12-08T14:43:20Z")
-        let steer = SessionInputReceipt(
-            clientRequestId: "steer", intent: "steer", status: "delivered",
-            createdAt: "2026-12-08T14:43:18Z", eventId: "steer-echo", eventAt: "2026-12-08T14:43:21Z",
-            text: "also check the iOS path", origin: "user", turnState: nil
-        )
-        let before = LoadedTranscript(events: [reply])
-        let waiting = UnrecordedInputs.placedInputs(receipts: [steer], loaded: before, excluding: [])
-        #expect(waiting.map(\.clientRequestId) == ["steer"])
-        #expect(waiting.allSatisfy { !$0.placedAtSendTime })
-        #expect(SessionViewModel.resolvedSubmittedInputIds(submittedInputs: [input("steer")], events: [reply], receipts: [steer]).isEmpty)
-
-        let echo = userEvent("steer-echo", text: "also check the iOS path", at: "2026-12-08T14:43:21Z")
-        #expect(UnrecordedInputs.placedInputs(receipts: [steer], loaded: LoadedTranscript(events: [reply, echo]), excluding: []).isEmpty)
-        #expect(SessionViewModel.resolvedSubmittedInputIds(submittedInputs: [input("steer")], events: [reply, echo], receipts: [steer]) == ["steer"])
-    }
-
-    /// The same report, before Claude has written the steer's row: delivered
-    /// (queued for the Stop hook), not linked, the reply already loaded. While
-    /// the session runs it waits at the tail; once the session stops, or a
-    /// newer user row starts another turn, it stands at its send time.
-    @Test
-    func unlinkedSteerWaitsAtTheTailWhileItsTurnRuns() {
-        let start = userEvent("start", text: "build it", at: "2026-12-08T14:40:00Z")
-        let reply = assistantEvent("reply", at: "2026-12-08T14:43:20Z")
-        let steer = served("steer", text: "also check the iOS path", at: "2026-12-08T14:43:18Z", intent: "steer", turnState: nil)
-        let loaded = LoadedTranscript(events: [start, reply])
-        let running = UnrecordedInputs.placedInputs(receipts: [steer], loaded: loaded, excluding: [], sessionRunning: true)
-        #expect(running.map(\.placedAtSendTime) == [false])
-        let stopped = UnrecordedInputs.placedInputs(receipts: [steer], loaded: loaded, excluding: [], sessionRunning: false)
-        #expect(stopped.map(\.placedAtSendTime) == [true])
-        let next = LoadedTranscript(events: [start, reply, userEvent("next", text: "next", at: "2026-12-08T14:50:00Z")])
-        let nextTurn = UnrecordedInputs.placedInputs(receipts: [steer], loaded: next, excluding: [], sessionRunning: true)
-        #expect(nextTurn.map(\.placedAtSendTime) == [true])
-        let send = served("send", text: "updates?", at: "2026-12-08T14:43:18Z", turnState: nil)
-        #expect(UnrecordedInputs.placedInputs(receipts: [send], loaded: loaded, excluding: [], sessionRunning: true).map(\.placedAtSendTime) == [true])
-    }
-
-    /// A running Console turn's send whose reply is already saved stands at the
-    /// turn's start, not beneath the rows its own turn wrote. A send queued
-    /// behind an earlier turn stands where its turn actually began.
-    @Test
-    func runningConsoleTurnSendStandsAtItsTurnStartAboveSavedRows() {
-        let reply = assistantEvent("reply", at: "2026-12-16T04:36:00Z")
-        let loaded = LoadedTranscript(events: [reply])
-        let startedAt = LonghouseDateParser.parse("2026-12-16T04:35:53Z")
-        let goal = served(
-            "web-goal", text: "/goal audit and test", at: "2026-12-16T04:35:53Z",
-            turnState: "active", turnStartedAt: "2026-12-16T04:35:53Z"
-        )
-        let placed = UnrecordedInputs.placedInputs(
-            receipts: [goal], loaded: loaded, excluding: []
-        )
-        #expect(placed.map(\.placedAtSendTime) == [true])
-        #expect(placed.first?.placedAt == startedAt)
-
-        let queued = served(
-            "web-queued", text: "/goal after this turn", at: "2026-12-16T04:30:00Z",
-            turnState: "active", turnStartedAt: "2026-12-16T04:37:00Z"
-        )
-        let laterTurnStart = LonghouseDateParser.parse("2026-12-16T04:37:00Z")
-        let laterReply = LoadedTranscript(events: [assistantEvent("reply-2", at: "2026-12-16T04:38:00Z")])
-        let placedQueued = UnrecordedInputs.placedInputs(
-            receipts: [queued], loaded: laterReply, excluding: []
-        )
-        #expect(placedQueued.map(\.placedAtSendTime) == [true])
-        #expect(placedQueued.first?.placedAt == laterTurnStart)
-
-        let steer = served(
-            "web-steer", text: "also check the fixtures", at: "2026-12-16T04:35:53Z",
-            intent: "steer", turnState: "active", turnStartedAt: "2026-12-16T04:35:53Z"
-        )
-        let steered = UnrecordedInputs.placedInputs(
-            receipts: [steer], loaded: loaded, excluding: []
-        )
-        #expect(steered.map(\.placedAtSendTime) == [false])
-
-        let settled = served(
-            "web-goal-done", text: "/goal finished", at: "2026-12-16T04:30:00Z",
-            turnState: "completed", turnStartedAt: "2026-12-16T04:40:00Z"
-        )
-        let settledRunStart = LonghouseDateParser.parse("2026-12-16T04:40:00Z")
-        let settledReply = LoadedTranscript(events: [assistantEvent("reply-3", at: "2026-12-16T04:45:00Z")])
-        let placedSettled = UnrecordedInputs.placedInputs(
-            receipts: [settled], loaded: settledReply, excluding: []
-        )
-        #expect(placedSettled.map(\.placedAtSendTime) == [true])
-        #expect(placedSettled.first?.placedAt == settledRunStart)
-
-        // The machine's clock is the one transcript rows carry: a server run
-        // start 17s ahead must not put the send under its own reply.
-        let skewed = served(
-            "web-skewed", text: "/goal skewed", at: "2026-12-16T04:36:10Z",
-            turnState: "active", turnStartedAt: "2026-12-16T04:36:10Z",
-            transcriptStartedAt: "2026-12-16T04:35:53Z"
-        )
-        let skewedStart = LonghouseDateParser.parse("2026-12-16T04:35:53Z")
-        let placedSkewed = UnrecordedInputs.placedInputs(
-            receipts: [skewed], loaded: loaded, excluding: []
-        )
-        #expect(placedSkewed.map(\.placedAtSendTime) == [true])
-        #expect(placedSkewed.first?.placedAt == skewedStart)
+    func servedInputsStandAtTheRowsTheServerPlaced() {
+        let steer = served("web-steer", text: "also check the iOS path", at: "2026-12-08T14:43:18Z", intent: "steer")
+        let running = served("web-goal", text: "/goal audit", at: "2026-12-08T14:00:00Z", turnState: "active")
+        let rows = [
+            eventItem(userEvent("start", text: "build it", at: "2026-12-08T14:40:00Z")),
+            inputRow(steer),
+            eventItem(assistantEvent("reply", at: "2026-12-08T14:43:20Z")),
+            inputRow(running, placement: "tail"),
+        ]
+        let shown = UnrecordedInputs.servedInputs(rows: rows, excluding: [])
+        #expect(shown.map(\.clientRequestId) == ["web-steer", "web-goal"])
+        #expect(shown.map(\.inputRowId) == ["web-steer", nil])
+        #expect(shown.map(\.phase) == [.sent, .working])
+        #expect(shown.allSatisfy { $0.isServedReceipt })
+        // A steer the server placed has passed its steer point.
+        #expect(WebTranscriptView.submittedStatus(shown[0]) == "")
     }
 
     @Test
-    func receiptDecodesItsTurnStart() throws {
-        let data = try #require(
-            """
-            {"client_request_id":"web-1","intent":"auto","status":"delivered","created_at":"2026-12-16T04:30:00Z","turn":{"state":"active","started_at":"2026-12-16T04:40:00Z","transcript_started_at":"2026-12-16T04:39:59Z"}}
-            """.data(using: .utf8)
-        )
-        let receipt = try JSONDecoder.snakeCase.decode(SessionInputReceipt.self, from: data)
-        #expect(receipt.turnState == "active")
-        #expect(receipt.turnStartedAt == "2026-12-16T04:40:00Z")
-        #expect(receipt.turnTranscriptStartedAt == "2026-12-16T04:39:59Z")
-        #expect(receipt.placementTurnStartedAt == "2026-12-16T04:39:59Z")
+    func ownSendsStandAtTheirServedRowOrWaitAtTheTail() {
+        let mine = [input("anchored", phase: .working, turnId: "t1"), input("tail", phase: .queued), input("unread")]
+        let rows = [
+            inputRow(served("anchored", at: "2026-12-16T04:35:53Z", turnState: "active")),
+            inputRow(served("tail", at: "2026-12-16T04:36:00Z", turnState: "queued"), placement: "tail"),
+        ]
+        let placed = UnrecordedInputs.ownInputsAtRows(mine, rows: rows)
+        #expect(placed.map(\.inputRowId) == ["anchored", nil, nil])
+        #expect(placed.allSatisfy { !$0.isServedReceipt })
+        // The phone that sent it draws its own row; the served one is not drawn twice.
+        #expect(UnrecordedInputs.servedInputs(rows: rows, excluding: ["anchored", "tail"]).isEmpty)
     }
 
     @Test
-    func ownRunningConsoleSendStandsAtItsTurnStartAboveSavedRows() {
-        let sentAt = LonghouseDateParser.parse("2026-12-16T04:35:53Z")!
-        var own = input("own", phase: .working, turnId: "turn-1", createdAt: sentAt)
-        own.turnStartedAt = sentAt
-        let loaded = LoadedTranscript(events: [assistantEvent("reply", at: "2026-12-16T04:36:00Z")])
-        let placed = UnrecordedInputs.placeOwnInput(own, loaded: loaded)
-        #expect(placed.placedAtSendTime)
-        #expect(placed.placedAt == sentAt)
-
-        let beforeReply = LoadedTranscript(events: [])
-        #expect(!UnrecordedInputs.placeOwnInput(own, loaded: beforeReply).placedAtSendTime)
-
-        var settledOwn = own
-        settledOwn.phase = .sent
-        let placedSettledOwn = UnrecordedInputs.placeOwnInput(settledOwn, loaded: loaded)
-        #expect(placedSettledOwn.placedAtSendTime)
-        #expect(placedSettledOwn.placedAt == sentAt)
-
-        // The phone clock runs ahead of the machine: the transcript clock's
-        // turn start still places the row above its reply.
-        let phoneAt = LonghouseDateParser.parse("2026-12-16T04:36:10Z")!
-        let transcriptStart = LonghouseDateParser.parse("2026-12-16T04:35:53Z")!
-        var skewedOwn = input("own-skew", phase: .working, turnId: "turn-2", createdAt: phoneAt)
-        skewedOwn.turnStartedAt = phoneAt
-        skewedOwn.turnTranscriptStartedAt = transcriptStart
-        let placedSkewed = UnrecordedInputs.placeOwnInput(skewedOwn, loaded: loaded)
-        #expect(placedSkewed.placedAtSendTime)
-        #expect(placedSkewed.placedAt == transcriptStart)
+    func servedRowsShowOnlyWhatABubbleIsFor() {
+        let rows = [
+            served("ios-steer", text: "TLDR please", at: "2026-10-07T04:35:20Z", intent: "steer", turnState: nil),
+            served("ios-lost", text: "keep pushing", at: "2026-10-07T13:17:33Z", turnState: "failed"),
+            served("ios-mine", text: "mine", at: "2026-10-07T06:00:00Z"),
+            served("ios-running", text: "running", at: "2026-10-07T07:00:00Z", turnState: "active"),
+            // Another sender's queued turn is the queue line's, not a bubble.
+            served("web-queued", text: "after that", at: "2026-10-07T07:01:00Z", turnState: "queued"),
+        ].map { inputRow($0) }
+        let shown = UnrecordedInputs.servedInputs(rows: rows, excluding: ["ios-mine"])
+        #expect(shown.map(\.clientRequestId) == ["ios-steer", "ios-lost", "ios-running"])
+        #expect(shown.map(\.phase) == [.sent, .failed, .working])
+        #expect(shown.map(\.lastError) == [nil, UnrecordedInputs.lostDetail, nil])
     }
 
-    /// A delivered send with no event stands at its send time only once the
-    /// page has read past it; before that its event may still come.
+    /// The row says where; the latest detail read says what state the input
+    /// is in, since a delta read may not reach a row above its anchor.
     @Test
-    func unrecordedSendIsPlacedByTimeOnlyOnceThePageReadsPastIt() {
-        let send = served("late", text: "updates?", at: "2026-10-07T00:46:24Z", turnState: nil)
-        let older = LoadedTranscript(events: [userEvent("e0", text: "earlier", at: "2026-10-07T00:40:00Z")])
-        #expect(UnrecordedInputs.placedInputs(receipts: [send], loaded: older, excluding: []).map(\.placedAtSendTime) == [false])
-        let newer = LoadedTranscript(events: [userEvent("e9", text: "later", at: "2026-10-07T00:50:00Z")])
-        #expect(UnrecordedInputs.placedInputs(receipts: [send], loaded: newer, excluding: []).map(\.placedAtSendTime) == [true])
-    }
-
-    @Test
-    func servedReceiptsTheTranscriptLacksArePlacedOnce() {
-        let placed = UnrecordedInputs.placedInputs(
-            receipts: [
-                served("ios-steer", text: "TLDR please", at: "2026-10-07T04:35:20Z", intent: "steer", turnState: nil),
-                served("ios-lost", text: "keep pushing", at: "2026-10-07T13:17:33Z", turnState: "failed"),
-                served("web-linked", text: "linked", at: "2026-10-07T03:37:05Z", eventId: "evt-1"),
-                served("ios-echoed", text: "echoed", at: "2026-10-07T05:18:54Z", eventId: "e1"),
-                served("ios-mine", text: "mine", at: "2026-10-07T06:00:00Z"),
-                served("ios-running", text: "running", at: "2026-10-07T07:00:00Z", turnState: "active"),
-            ],
-            loaded: LoadedTranscript(events: [userEvent("e1", text: "echoed", at: "2026-10-07T05:18:56Z")]),
-            excluding: ["ios-mine"]
-        )
-        // A send whose Console turn still runs waits at the tail, not at its time.
-        #expect(placed.map(\.clientRequestId) == ["ios-steer", "ios-lost", "ios-running"])
-        #expect(placed.map(\.phase) == [.sent, .failed, .working])
-        #expect(placed.map(\.placedAtSendTime) == [true, true, false])
+    func theLatestReceiptSuppliesAServedRowsState() {
+        let row = inputRow(served("web-1", text: "ship it", at: "2026-12-16T04:35:53Z", turnState: "active"))
+        #expect(UnrecordedInputs.servedInputs(rows: [row], excluding: []).map(\.phase) == [.working])
+        let finished = served("web-1", text: "ship it", at: "2026-12-16T04:35:53Z", turnState: "failed")
+        let shown = UnrecordedInputs.servedInputs(rows: [row], receipts: [finished], excluding: [])
+        #expect(shown.map(\.phase) == [.failed])
+        #expect(shown.map(\.inputRowId) == ["web-1"])
     }
 
     /// The real-reply proof of 2026-12-09: another client started an OMP
     /// Console turn. OMP writes a new session's transcript only when its first
-    /// turn ends, so while the reply streamed the prompt was only a served
-    /// receipt (delivered, turn active, no event), and the phone showed the
-    /// reply under no prompt at all. It stays at the tail, where the overlay
-    /// puts a working send: above the live reply.
+    /// turn ends, so while the reply streamed the prompt was only an input row
+    /// (delivered, turn active, no event). It stays visible, at the tail, where
+    /// the overlay puts a working send: above the live reply.
     @Test
     func anotherClientsPromptStaysVisibleWhileItsConsoleTurnStreams() {
         let prompt = served("web-send", text: "PROOFSTART please answer at length", at: "2026-12-09T23:25:46Z", turnState: "active")
-        let empty = LoadedTranscript(events: [])
-        let running = UnrecordedInputs.placedInputs(receipts: [prompt], loaded: empty, excluding: [], sessionRunning: true)
+        let running = UnrecordedInputs.servedInputs(rows: [inputRow(prompt, placement: "tail")], excluding: [])
         #expect(running.map(\.clientRequestId) == ["web-send"])
         #expect(running.map(\.text) == ["PROOFSTART please answer at length"])
         #expect(running.map(\.phase) == [.working])
-        #expect(running.allSatisfy { !$0.placedAtSendTime })
+        #expect(running.allSatisfy { $0.inputRowId == nil })
         let overlay = WebTranscriptView.overlayRows(projectionItems: [], submittedInputs: running)
         #expect(overlay.map(\.phase) == ["working"])
-        // The phone that sent it draws its own row.
-        #expect(UnrecordedInputs.placedInputs(receipts: [prompt], loaded: empty, excluding: ["web-send"]).isEmpty)
-        // Another sender's queued turn is the queue line's, not a bubble.
-        let queued = served("web-queued", text: "after that", at: "2026-12-09T23:25:50Z", turnState: "queued")
-        #expect(UnrecordedInputs.placedInputs(receipts: [queued], loaded: empty, excluding: []).isEmpty)
-        // When the turn ends OMP writes the prompt; its linked row replaces the receipt.
-        let linked = served("web-send", text: "PROOFSTART please answer at length", at: "2026-12-09T23:25:46Z", eventId: "echo", turnState: "completed")
-        let written = LoadedTranscript(events: [userEvent("echo", text: "PROOFSTART please answer at length", at: "2026-12-09T23:25:46Z")])
-        #expect(UnrecordedInputs.placedInputs(receipts: [linked], loaded: written, excluding: []).isEmpty)
+        #expect(overlay.map(\.inputId) == [nil])
     }
 
-
+    /// Pages join by appending. Held input rows stay true to the server's
+    /// placement: an input whose transcript row is now loaded is gone, one
+    /// held twice stands where the later copy puts it, and one waiting at the
+    /// tail stays after every row.
+    @Test
+    func settlingHeldPagesKeepsEachInputOnceWhereTheServerPutIt() {
+        let echoOrigin = SessionInputOrigin(authoredVia: .longhouse, sessionInputId: nil, clientRequestId: "echoed")
+        let echo = userEvent(id: "echo", origin: echoOrigin)
+        let older = eventItem(userEvent("a", text: "a", at: "2026-12-16T04:00:00Z"))
+        let newer = eventItem(assistantEvent("b", at: "2026-12-16T04:01:00Z"))
+        let moved = served("moved", at: "2026-12-16T04:00:30Z", turnState: "active")
+        let items = [
+            older,
+            inputRow(moved, placement: "tail"),
+            inputRow(served("echoed", at: "2026-12-16T04:00:10Z")),
+            inputRow(served("waiting", at: "2026-12-16T04:00:20Z", turnState: "queued"), placement: "tail"),
+            newer,
+            inputRow(moved),
+            eventItem(echo),
+        ]
+        let settled = InputRowItems.settle(items)
+        #expect(settled.map(\.id) == ["event:a", "event:b", "input:moved", "event:echo", "input:waiting"])
+        #expect(InputRowItems.settle([older, newer]).map(\.id) == ["event:a", "event:b"])
+    }
 
     @Test
-    func backgroundReceiptOutsideLoadedPageWaitsForOlderHistory() {
-        let receipts = [
-            served("wake:old", text: "Old task finished", at: "2026-10-08T03:00:00Z", origin: "wake"),
-            served("wake:loaded", text: "Recent task finished", at: "2026-10-08T04:10:00Z", origin: "wake"),
-        ]
-        let placed = UnrecordedInputs.placedInputs(
-            receipts: receipts, loaded: LoadedTranscript(events: []), excluding: [],
-            loadedFrom: LonghouseDateParser.parse("2026-10-08T04:00:00Z")
+    func anInputRowDecodesWithItsReceiptAndIdentity() throws {
+        let data = try #require(
+            """
+            {"kind":"input","session_id":"s","timestamp":null,"placement":"anchored",
+             "input":{"id":7,"live_input_id":"live-7","client_request_id":"","intent":"auto","status":"delivered",
+                      "text":"wake","origin":"wake","created_at":null}}
+            """.data(using: .utf8)
         )
-        #expect(placed.map(\.clientRequestId) == ["wake:loaded"])
-        let all = UnrecordedInputs.placedInputs(receipts: receipts, loaded: LoadedTranscript(events: []), excluding: [])
-        #expect(Set(all.map(\.clientRequestId)) == ["wake:old", "wake:loaded"])
+        let item = try JSONDecoder.snakeCase.decode(APISessionProjectionItemResponse.self, from: data).sessionProjectionItem
+        #expect(item.isInputRow)
+        #expect(item.placement == "anchored")
+        #expect(item.input?.identity == "live-7")
+        #expect(item.id == "input:live-7")
+        #expect(item.timestamp == "")
+        // The document reads it back in the wire's shape.
+        let wire = try #require(try JSONSerialization.jsonObject(with: JSONEncoder.wire.encode(item)) as? [String: Any])
+        let input = try #require(wire["input"] as? [String: Any])
+        #expect(input["live_input_id"] as? String == "live-7")
+        #expect(input["id"] as? Int == 7)
+        #expect(wire["placement"] as? String == "anchored")
     }
-
 
     private func notification(_ id: String, text: String, at timestamp: String) -> SessionEvent {
         SessionEvent(
@@ -643,18 +557,18 @@ struct SessionInputReconciliationTests {
         // The server folds whitespace in the native row; the receipt keeps the raw newline.
         let wrapped = "Background command \"Run checks\"\n  completed (exit code 0)"
         let wrappedEvent = notification("native-wrapped", text: "Background command \"Run checks\" completed (exit code 0)", at: "2026-10-08T04:10:00Z")
-        let wrappedInputs = UnrecordedInputs.placedInputs(
-            receipts: [served("wake:wrapped", text: "Background task finished: \(wrapped)", at: "2026-10-08T04:10:01Z", origin: "wake")],
-            loaded: LoadedTranscript(events: []), notificationEvents: [wrappedEvent], excluding: []
+        let wrappedInputs = UnrecordedInputs.servedInputs(
+            rows: [inputRow(served("wake:wrapped", text: "Background task finished: \(wrapped)", at: "2026-10-08T04:10:01Z", origin: "wake"))],
+            notificationEvents: [wrappedEvent], excluding: []
         )
         #expect(wrappedInputs.isEmpty)
         // The engine keeps 180 scalars of a Claude task summary.
         let full = String(repeating: "y", count: 200) + " done"
         let capped = String(full.unicodeScalars.prefix(180))
         let cappedEvent = notification("native-capped", text: full, at: "2026-10-08T04:10:00Z")
-        let cappedInputs = UnrecordedInputs.placedInputs(
-            receipts: [served("wake:capped", text: "Background agent finished: " + capped, at: "2026-10-08T04:10:01Z", origin: "wake")],
-            loaded: LoadedTranscript(events: []), notificationEvents: [cappedEvent], excluding: []
+        let cappedInputs = UnrecordedInputs.servedInputs(
+            rows: [inputRow(served("wake:capped", text: "Background agent finished: " + capped, at: "2026-10-08T04:10:01Z", origin: "wake"))],
+            notificationEvents: [cappedEvent], excluding: []
         )
         #expect(cappedInputs.isEmpty)
     }
@@ -662,9 +576,9 @@ struct SessionInputReconciliationTests {
     @Test
     func anUncappedSummaryNeverMatchesALongerNativeResultByPrefix() {
         let event = notification("native", text: "Run checks and deploy", at: "2026-10-08T04:10:00Z")
-        let inputs = UnrecordedInputs.placedInputs(
-            receipts: [served("wake:short", text: "Background task finished: Run checks", at: "2026-10-08T04:10:01Z", origin: "wake")],
-            loaded: LoadedTranscript(events: []), notificationEvents: [event], excluding: []
+        let inputs = UnrecordedInputs.servedInputs(
+            rows: [inputRow(served("wake:short", text: "Background task finished: Run checks", at: "2026-10-08T04:10:01Z", origin: "wake"))],
+            notificationEvents: [event], excluding: []
         )
         #expect(inputs.map(\.clientRequestId) == ["wake:short"])
     }
@@ -678,19 +592,19 @@ struct SessionInputReconciliationTests {
             served("wake:two", text: "Background task finished: \(body)", at: "2026-10-08T04:10:02Z", origin: "wake"),
         ]
         let oneNotice = [notification("native", text: body, at: "2026-10-08T04:10:00Z")]
-        let ambiguousReceipts = UnrecordedInputs.placedInputs(
-            receipts: receipts, loaded: LoadedTranscript(events: []), notificationEvents: oneNotice, excluding: []
+        let ambiguousReceipts = UnrecordedInputs.servedInputs(
+            rows: receipts.map { inputRow($0) }, notificationEvents: oneNotice, excluding: []
         )
         #expect(ambiguousReceipts.map(\.clientRequestId) == ["wake:one", "wake:two"])
-        let ambiguousEvents = UnrecordedInputs.placedInputs(
-            receipts: [receipts[1]], loaded: LoadedTranscript(events: []),
+        let ambiguousEvents = UnrecordedInputs.servedInputs(
+            rows: [inputRow(receipts[1])],
             notificationEvents: oneNotice + [notification("native-again", text: body, at: "2026-10-08T04:10:01Z")],
             excluding: []
         )
         #expect(ambiguousEvents.map(\.clientRequestId) == ["wake:two"])
-        let outsideWindow = UnrecordedInputs.placedInputs(
-            receipts: [served("wake:late", text: "Background task finished: \(body)", at: "2026-10-08T04:10:05.001Z", origin: "wake")],
-            loaded: LoadedTranscript(events: []), notificationEvents: oneNotice, excluding: []
+        let outsideWindow = UnrecordedInputs.servedInputs(
+            rows: [inputRow(served("wake:late", text: "Background task finished: \(body)", at: "2026-10-08T04:10:05.001Z", origin: "wake"))],
+            notificationEvents: oneNotice, excluding: []
         )
         #expect(outsideWindow.map(\.clientRequestId) == ["wake:late"])
     }

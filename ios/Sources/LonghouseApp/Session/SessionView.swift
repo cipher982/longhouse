@@ -823,26 +823,20 @@ struct SessionView: View {
     }
     private var visibleSubmittedInputs: [SubmittedInput] {
         let hostUpdateInputs = viewModel.submittedInputsForTranscript(at: viewModel.hostUpdateNow)
-        let loaded = LoadedTranscript(items: viewModel.items)
         let filteredInputs: [SubmittedInput]
         if let decisionId = viewModel.turnEndedDraft?.clientRequestId {
             filteredInputs = hostUpdateInputs.filter { $0.clientRequestId != decisionId }
         } else {
             filteredInputs = hostUpdateInputs
         }
-        let localInputs = filteredInputs.map {
-            UnrecordedInputs.placeOwnInput($0, loaded: loaded)
-        }
-        // Served receipts the transcript does not show, including completion
-        // notices: at their recorded time once the transcript has moved past
-        // them, at the tail while their event is still on its way.
-        // One older than the loaded rows waits for that page, while one exists.
-        let firstLoadedDate = viewModel.hasOlderHistory
-            ? viewModel.items.first.flatMap { LonghouseDateParser.parse($0.timestamp) }
-            : nil
-        let placedReceiptInputs = UnrecordedInputs.placedInputs(
+        // Inputs stand where the server placed their rows (`inputs=rows`):
+        // this phone's own sends draw themselves there, the rest from the
+        // served rows, including completion notices.
+        let inputRows = viewModel.items.filter(\.isInputRow)
+        let localInputs = UnrecordedInputs.ownInputsAtRows(filteredInputs, rows: inputRows)
+        let servedInputs = UnrecordedInputs.servedInputs(
+            rows: inputRows,
             receipts: viewModel.detail?.inputReceipts ?? [],
-            loaded: loaded,
             notificationEvents: viewModel.items.compactMap { item in
                 guard let event = item.event else { return nil }
                 if event.interactionKind == "provider_notification" { return event }
@@ -853,11 +847,9 @@ struct SessionView: View {
                 return nil
             },
             excluding: Set(localInputs.map(\.clientRequestId)),
-            loadedFrom: firstLoadedDate,
-            sessionRunning: viewModel.detail?.isSessionExecuting ?? false,
             machineName: viewModel.detail?.targetMachineName
         )
-        return localInputs + placedReceiptInputs
+        return localInputs + servedInputs
     }
 
     private var transcript: some View {

@@ -120,6 +120,14 @@ actor SessionWorkspaceStream {
         var state_delta: String? = nil
         var projection_delta: String? = nil
         var transcript_revision: Int? = nil
+        /// The wake held a receipt, turn or runtime change, which can move an
+        /// input row whatever kind the frame names.
+        var inputs_moved: Bool? = nil
+        /// `unchanged`: the receipts behind the input rows did not change.
+        var input_rows: String? = nil
+
+        /// The input rows this client holds may have moved: read them again.
+        var movesInputRows: Bool { inputs_moved == true && input_rows != "unchanged" }
     }
 
     struct ProjectionDelta: Sendable {
@@ -250,6 +258,8 @@ actor SessionWorkspaceStream {
         if includeState {
             queryItems.append(URLQueryItem(name: "include_state", value: "true"))
             queryItems.append(URLQueryItem(name: "projection_delta", value: "true"))
+            // Pushed rows carry the input rows too, and a wake says when one moved.
+            queryItems.append(URLQueryItem(name: "inputs", value: "rows"))
         }
         if let knownWorkspaceFingerprint, !knownWorkspaceFingerprint.isEmpty {
             queryItems.append(URLQueryItem(name: "known_workspace_fingerprint", value: knownWorkspaceFingerprint))

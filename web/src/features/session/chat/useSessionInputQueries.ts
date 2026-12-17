@@ -8,7 +8,7 @@ import {
 } from "@/shared/api/index";
 import { HOST_LINK_COPY } from "@/shared/hostLink/copy";
 import type { TimelineItem } from "@/shared/session/model";
-import type { InputRow } from "./inputRows";
+import type { InputRow } from "@/shared/session/model/inputRows";
 import { rememberSendPreviews } from "./sendPreviews";
 import {
   loadedSends,

@@ -11377,6 +11377,17 @@
             ],
             "description": "Present when kind=event"
           },
+          "input": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QueuedInputSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Present when kind=input (`inputs=rows`): the Longhouse input this row stands for, as GET /inputs serves it"
+          },
           "kind": {
             "description": "Projection item kind: event|seam|action",
             "title": "Kind",
@@ -11418,16 +11429,38 @@
             "description": "Origin label for the parent segment",
             "title": "Parent Origin Label"
           },
+          "placement": {
+            "anyOf": [
+              {
+                "enum": [
+                  "anchored",
+                  "tail"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Present when kind=input: anchored stands where the server put it among the transcript rows; tail waits after every row of the newest page"
+          },
           "session_id": {
             "description": "Concrete session UUID for this item",
             "title": "Session Id",
             "type": "string"
           },
           "timestamp": {
-            "description": "Timestamp used for item ordering and display",
-            "format": "date-time",
-            "title": "Timestamp",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Timestamp used for item ordering and display; null for an input row with no receipt time",
+            "title": "Timestamp"
           }
         },
         "required": [
@@ -11478,6 +11511,28 @@
           "head_session_id": {
             "title": "Head Session Id",
             "type": "string"
+          },
+          "inputs_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With `inputs=rows`: the catalog commit the input rows were read at"
+          },
+          "inputs_sig": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With `inputs=rows`: fingerprint of the receipts the input rows came from"
           },
           "items": {
             "items": {

@@ -866,12 +866,14 @@ struct APISessionProjectionItemResponse: Codable, Hashable, Sendable {
     let continuationKind: String?
     let continuedFromSessionId: String?
     let event: APIEventResponse?
+    let input: APIQueuedInputSummary?
     let kind: String
     let originLabel: String?
     let parentContinuationKind: String?
     let parentOriginLabel: String?
+    let placement: String?
     let sessionId: String
-    let timestamp: String
+    let timestamp: String?
 }
 
 struct APISessionProjectionResponse: Codable, Hashable, Sendable {
@@ -881,6 +883,8 @@ struct APISessionProjectionResponse: Codable, Hashable, Sendable {
     let generationId: String?
     let hasMore: Bool?
     let headSessionId: String
+    let inputsSeq: Int?
+    let inputsSig: String?
     let items: [APISessionProjectionItemResponse]
     let nextCursor: String?
     let pageOffset: Int?

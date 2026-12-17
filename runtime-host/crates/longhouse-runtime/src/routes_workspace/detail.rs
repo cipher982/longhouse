@@ -133,6 +133,8 @@ pub struct MobileTailQuery {
     pub cursor: Option<String>,
     pub anchor: Option<String>,
     pub detail: Option<String>,
+    /// `rows`: serve Longhouse inputs as transcript rows (`input_rows`).
+    pub inputs: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -885,11 +887,17 @@ pub async fn timeline_session_mobile_tail_handler(
         Err(r) => return r,
     };
 
-    let ((storage, provider_facts, media_refs, sync_warning), sleeps, input_receipts) = tokio::join!(
+    let ((storage, provider_facts, media_refs, sync_warning), sleeps, receipts) = tokio::join!(
         load_session_hud_extras(&state, &resolved, owner_id, true),
         load_machine_sleeps(&state, &resolved, owner_id),
-        load_session_input_receipts(&state, &resolved, owner_id),
+        load_session_input_receipts_at(&state, &resolved, owner_id),
     );
+    let inputs = query.inputs.as_deref() == Some("rows");
+    let (input_receipts, inputs_seq) = match receipts {
+        Some(receipts) => receipts,
+        None if inputs => return input_receipts_unavailable(),
+        None => (Vec::new(), None),
+    };
     let request = PageRequest {
         anchor: &page_anchor,
         cursor: query.cursor.as_deref(),
@@ -900,10 +908,9 @@ pub async fn timeline_session_mobile_tail_handler(
             && limit == 200
             && page_anchor == "tail"
             && query.cursor.is_none(),
-        // iOS still places its own inputs.
-        inputs: false,
+        inputs,
     };
-    let page = match request
+    let mut page = match request
         .read(
             &state,
             owner_id,
@@ -920,6 +927,9 @@ pub async fn timeline_session_mobile_tail_handler(
         Ok(page) => page,
         Err(resp) => return resp,
     };
+    if inputs {
+        stamp_inputs(&mut page.projection, inputs_seq, &input_receipts);
+    }
     let provider = resolved
         .legacy_facts
         .pointer("/catalog/provider")

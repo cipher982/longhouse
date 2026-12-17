@@ -213,11 +213,6 @@ struct SessionInputResponse: Codable, Sendable {
 
 typealias ConsoleTurnReceipt = APIConsoleTurnReceiptResponse
 
-extension APIConsoleTurnReceiptResponse {
-    /// The turn start in the clock transcript rows carry, else the server's.
-    var placementStartedAt: String? { transcriptStartedAt ?? startedAt }
-}
-
 enum SessionInputAuthoredVia: Codable, Hashable, Sendable {
     case longhouse
     case terminal
@@ -279,6 +274,17 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
     /// Saved, and waiting for the session's machine to connect: Longhouse
     /// delivers it then, so it reads as waiting, not stale or failed.
     let waitingForMachine: Bool
+    /// The server's ids for the input, which name a row with no request id.
+    var liveInputId: String? = nil
+    var inputId: Int? = nil
+
+    /// One input, one row: its request id, else the server's ids for it (the
+    /// web's `inputItemIdentity`).
+    var identity: String? {
+        if let clientRequestId, !clientRequestId.isEmpty { return clientRequestId }
+        if let liveInputId, !liveInputId.isEmpty { return liveInputId }
+        return inputId.map(String.init)
+    }
 
     init(
         clientRequestId: String?,
@@ -308,18 +314,14 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
         self.waitingForMachine = waitingForMachine
     }
 
-    /// The turn start to place an unrecorded send by. Transcript rows use the
-    /// executing machine's clock, so prefer that clock's start over the
-    /// server's run time when both exist.
-    var placementTurnStartedAt: String? { turnTranscriptStartedAt ?? turnStartedAt }
-
     // The served receipt (`QueuedInputSummary`), the same on session detail,
     // workspace, mobile-tail and `/inputs`. Keys are camelCase because session
     // JSON is decoded with `convertFromSnakeCase`.
     private enum CodingKeys: String, CodingKey {
         case clientRequestId, intent, status, createdAt, text, origin
         case eventId = "durableEventId"
-        case eventAt, turn, waitingForMachine
+        case eventAt, turn, waitingForMachine, liveInputId
+        case inputId = "id"
     }
 
     private struct Turn: Codable {
@@ -343,6 +345,8 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
         turnStartedAt = turn?.startedAt
         turnTranscriptStartedAt = turn?.transcriptStartedAt
         waitingForMachine = try container.decodeIfPresent(Bool.self, forKey: .waitingForMachine) ?? false
+        liveInputId = try container.decodeIfPresent(String.self, forKey: .liveInputId)
+        inputId = try container.decodeIfPresent(Int.self, forKey: .inputId)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -366,6 +370,8 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
             forKey: .turn
         )
         try container.encode(waitingForMachine, forKey: .waitingForMachine)
+        try container.encodeIfPresent(liveInputId, forKey: .liveInputId)
+        try container.encodeIfPresent(inputId, forKey: .inputId)
     }
 
     /// A Console turn has this message and is starting its agent, which does

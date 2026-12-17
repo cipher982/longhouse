@@ -12,8 +12,10 @@ import { messagePreview } from "./messagePreview";
  * Row ids keep the scheme Swift used (`user:`, `prose:`, `activity:` ...)
  * because the embed and native anchoring key on them.
  *
- * Not here: optimistic submitted rows and their placement (native overlay,
- * a later step).
+ * Rows native owns (optimistic sends, served receipts, Longhouse notices)
+ * come in as the overlay: each one either stands where the server placed its
+ * input row (`inputs=rows`, the same placement the web draws) or waits at the
+ * tail.
  */
 
 import type {
@@ -48,6 +50,8 @@ import { stripLegacyReasoningPrefix } from "./thoughtProse";
 import { getEditStat, formatEditStat } from "./editSummary";
 import { formatTurnDuration, inputAttachmentUrls, withoutImageTokenLines } from "./formatters";
 import { flattenSubagentTree, subagentLabel, summarizeSubagents } from "./subagents";
+import { inputItemIdentity } from "@/shared/api/projectionInputs";
+import { anchoredIndex, splitInputRows, type SplitProjection } from "./inputRows";
 import {
   buildTimelineModel,
   formatActivitySummary,
@@ -59,6 +63,7 @@ import {
   isChecklistWriteInteraction,
   isEditInteraction,
   isLivePreviewEvent,
+  isLivePreviewTimelineItem,
   isToolInteractionFailed,
   messagePhase,
   narrationTrail,
@@ -935,16 +940,61 @@ function sortMs(item: TimelineItem): number | null {
   return parseMs(timestamp) ?? null;
 }
 
-/** Rows native owns, merged in: send-time receipts stand at their time, the rest follow. */
-function placeOverlay(
-  rows: { row: PresentedTranscriptItem; sort: number | null; live: boolean; liveMs: number }[],
+interface PresentedRow {
+  row: PresentedTranscriptItem;
+  live: boolean;
+  liveMs: number;
+  /** The timeline item this row draws (its index in the model's items). */
+  at: number;
+}
+
+/**
+ * Where each overlay row the server placed among the transcript rows stands:
+ * the timeline index it goes before (`anchoredIndex`, as on the web), keyed
+ * by the overlay entry. An overlay row whose input the server keeps at the
+ * tail, or that the loaded pages do not hold, is not here.
+ */
+function anchoredOverlay(
   overlay: OverlayRow[],
+  split: SplitProjection,
+  items: readonly TimelineItem[],
+): Map<OverlayRow, { at: number; order: number }> {
+  const out = new Map<OverlayRow, { at: number; order: number }>();
+  if (!overlay.some((entry) => entry.inputId)) return out;
+  let livePreviewStart = items.length;
+  while (livePreviewStart > 0 && isLivePreviewTimelineItem(items[livePreviewStart - 1])) livePreviewStart -= 1;
+  const rows = new Map<string, { after: number; order: number }>();
+  split.inputRows.forEach((row, order) => {
+    if (row.placement === "anchored") rows.set(inputItemIdentity(row.input), { after: row.after, order });
+  });
+  for (const entry of overlay) {
+    const row = entry.inputId ? rows.get(entry.inputId) : undefined;
+    if (row) out.set(entry, { at: anchoredIndex(row.after, items, livePreviewStart, split.order), order: row.order });
+  }
+  return out;
+}
+
+/**
+ * Rows native owns, merged in: one the server placed stands where its input
+ * row stands; the rest wait at the tail, a send being answered above the live
+ * reply and the others after it.
+ */
+function placeOverlay(
+  rows: PresentedRow[],
+  overlay: OverlayRow[],
+  anchored: Map<OverlayRow, { at: number; order: number }>,
 ): PresentedTranscriptItem[] {
-  const placed = overlay.filter((entry) => entry.placedAtSendTime).sort((a, b) => a.createdAtMs - b.createdAtMs);
-  let remaining = overlay.filter((entry) => !entry.placedAtSendTime);
+  const placed = overlay
+    .filter((entry) => anchored.has(entry))
+    .sort((a, b) => {
+      const x = anchored.get(a)!;
+      const y = anchored.get(b)!;
+      return x.at - y.at || x.order - y.order;
+    });
+  let remaining = overlay.filter((entry) => !anchored.has(entry));
   const out: PresentedTranscriptItem[] = [];
-  for (const { row, sort, live, liveMs } of rows) {
-    while (placed.length > 0 && (live || (sort !== null && placed[0].createdAtMs < sort))) {
+  for (const { row, live, liveMs, at } of rows) {
+    while (placed.length > 0 && anchored.get(placed[0])!.at <= at) {
       out.push(placed.shift()!.row);
     }
     if (live) {
@@ -977,7 +1027,10 @@ function isLiveAssistantRow(item: TimelineItem): boolean {
 
 /** Served projection items and native overlay rows to the embed's rows. */
 export function presentTranscript(input: PresentTranscriptInput): PresentedTranscriptItem[] {
-  const model = buildTimelineModel(withLiteBodies(input.items, input.liteBodies), input.subagents ?? []);
+  // Input rows (`inputs=rows`) say where overlay rows stand; the timeline
+  // model draws only the transcript rows.
+  const split = splitInputRows(input.items);
+  const model = buildTimelineModel(withLiteBodies(split.items, input.liteBodies), input.subagents ?? []);
   const trail = narrationTrail(model.items);
   const clock: ClockOptions = { now: input.now ?? new Date(), locale: input.locale, timeZone: input.timeZone };
   const goalEnds = new Map<string, GoalEndPresentation>();
@@ -1024,16 +1077,17 @@ export function presentTranscript(input: PresentTranscriptInput): PresentedTrans
       }
     }
   }
-  const rows: { row: PresentedTranscriptItem; sort: number | null; live: boolean; liveMs: number }[] = [];
-  for (const item of model.items) {
+  const rows: PresentedRow[] = [];
+  model.items.forEach((item, at) => {
     const id = rowId(item);
-    if (id === null) continue;
+    if (id === null) return;
     const row = mapItem(item, id, input, clock, goalEnds);
-    if (!row) continue;
+    if (!row) return;
     if (trail.has(timelineItemIdentity(item))) row.narrationTrail = true;
-    const sort = sortMs(item);
-    rows.push({ row, sort, live: isLiveAssistantRow(item), liveMs: sort ?? Number.NEGATIVE_INFINITY });
-  }
-  const placed = input.overlay?.length ? placeOverlay(rows, input.overlay) : rows.map((entry) => entry.row);
+    rows.push({ row, live: isLiveAssistantRow(item), liveMs: sortMs(item) ?? Number.NEGATIVE_INFINITY, at });
+  });
+  const placed = input.overlay?.length
+    ? placeOverlay(rows, input.overlay, anchoredOverlay(input.overlay, split, model.items))
+    : rows.map((entry) => entry.row);
   return collapsingProviderNotifications(placed);
 }

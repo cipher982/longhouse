@@ -3,7 +3,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { QueuedInputSummary } from "@/shared/api/sessionChat";
-import type { InputRow } from "../inputRows";
+import type { InputRow } from "@/shared/session/model/inputRows";
 import type { PendingManagedLocalInput } from "../inputOutboxStorage";
 
 const fetchSessionInput = vi.fn();

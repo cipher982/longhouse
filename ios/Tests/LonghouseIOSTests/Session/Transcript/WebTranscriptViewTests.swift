@@ -94,7 +94,8 @@ final class WebTranscriptViewTests: XCTestCase {
         XCTAssertEqual(row["status"] as? String, "queued")
         // An `auto` send held at the server is waiting, not a follow-up.
         XCTAssertEqual(row["subtitle"] as? String, "Waiting to send")
-        XCTAssertEqual(overlay.first?["placedAtSendTime"] as? Bool, false)
+        // Not placed by the server yet: no input row to stand at.
+        XCTAssertNil(overlay.first?["inputId"] as? String)
         XCTAssertEqual(overlay.first?["phase"] as? String, "queued")
     }
 
@@ -207,15 +208,15 @@ final class WebTranscriptViewTests: XCTestCase {
     /// A failed row offers Retry only when the server says the failure
     /// happened before the provider read the message.
     func testFailedRowOffersRetryOnlyWhenTheServerSaysSo() {
-        func canRetry(_ phase: SubmittedInputPhase, retryable: Bool, placed: Bool = false) -> Bool? {
+        func canRetry(_ phase: SubmittedInputPhase, retryable: Bool, served: Bool = false) -> Bool? {
             var input = makeSubmittedInput(text: "t", clientRequestId: "r", serverInputId: nil, phase: phase, lastError: "x")
             input.retryable = retryable
-            input.placedAtSendTime = placed
+            input.isServedReceipt = served
             return WebTranscriptView.overlayRows(projectionItems: [], submittedInputs: [input]).first?.row.canRetry
         }
         XCTAssertEqual(canRetry(.failed, retryable: true), true)
         XCTAssertNil(canRetry(.failed, retryable: false))
-        XCTAssertNil(canRetry(.failed, retryable: true, placed: true))
+        XCTAssertNil(canRetry(.failed, retryable: true, served: true))
         XCTAssertNil(canRetry(.noAnswer, retryable: true))
     }
 
@@ -243,7 +244,7 @@ final class WebTranscriptViewTests: XCTestCase {
                 lastError: nil,
                 createdAt: Date(timeIntervalSince1970: 0)
             )
-            input.placedAtSendTime = placed
+            input.inputRowId = placed ? "r" : nil
             return WebTranscriptView.submittedStatus(input)
         }
 
@@ -274,8 +275,9 @@ final class WebTranscriptViewTests: XCTestCase {
         // `sent` is terminal success: an older status cannot pull it back.
         XCTAssertEqual(label(.sent, status: "queued"), "")
 
-        // A steer whose echo exists off the page, or a settled receipt placed
-        // at its send time, is past its steer point.
+        // A steer whose echo exists off the page, or one the server placed
+        // among the rows (after the step it arrived during), is past its
+        // steer point.
         XCTAssertEqual(label(.sent, applied: "steer", linkedEventId: "evt-1"), "")
         XCTAssertEqual(label(.sent, applied: "steer", status: "delivered", placed: true), "")
     }
@@ -292,13 +294,14 @@ final class WebTranscriptViewTests: XCTestCase {
             lastError: "unsupported attachment",
             createdAt: Date(timeIntervalSince1970: 5)
         )
-        input.placedAtSendTime = true
+        input.isServedReceipt = true
+        input.inputRowId = "ios-request-attachments"
         let rows = WebTranscriptView.overlayRows(projectionItems: [], submittedInputs: [input])
         XCTAssertEqual(rows.count, 1)
         XCTAssertEqual(rows.first?.row.attachments?.first?.filename, "shot.jpg")
-        XCTAssertEqual(rows.first?.row.status, "failed placed")
+        XCTAssertEqual(rows.first?.row.status, "failed served")
         XCTAssertEqual(rows.first?.createdAtMs, 5000)
-        XCTAssertEqual(rows.first?.placedAtSendTime, true)
+        XCTAssertEqual(rows.first?.inputId, "ios-request-attachments")
     }
 
     func testOverlayTurnsWakeAndCloseReceiptsIntoProviderNotifications() {

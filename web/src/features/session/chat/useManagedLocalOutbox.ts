@@ -23,7 +23,7 @@ import { hostLinkStore } from "@/shared/hostLink/store";
 import type { TimelineItem } from "@/shared/session/model";
 import type { OutboxEntry } from "../OutboxRow";
 import { buildOutboxEntries, type OutboxActionHandlers } from "./buildOutboxEntries";
-import type { InputRow } from "./inputRows";
+import type { InputRow } from "@/shared/session/model/inputRows";
 import {
   clearInputOutbox,
   dismissInputReceipt,

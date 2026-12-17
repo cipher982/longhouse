@@ -107,8 +107,6 @@ extension SessionViewModel {
             liveInputId: current?.liveInputId,
             turnId: current?.turnId,
             runId: current?.runId,
-            turnStartedAt: current?.turnStartedAt,
-            turnTranscriptStartedAt: current?.turnTranscriptStartedAt,
             deliveryStatus: current?.deliveryStatus,
             lastError: nil
         )
@@ -241,8 +239,6 @@ extension SessionViewModel {
                         liveInputId: receipt.liveInputId,
                         turnId: receipt.turn?.turnId,
                         runId: receipt.turn?.runId,
-                        turnStartedAt: receipt.turn?.placementStartedAt.flatMap(LonghouseDateParser.parse),
-                        turnTranscriptStartedAt: receipt.turn?.transcriptStartedAt.flatMap(LonghouseDateParser.parse),
                         deliveryStatus: receipt.deliveryStatus,
                         lastError: nil
                     )
@@ -306,8 +302,6 @@ extension SessionViewModel {
                         liveInputId: receipt.liveInputId,
                         turnId: receipt.turn?.turnId,
                         runId: receipt.turn?.runId,
-                        turnStartedAt: receipt.turn?.placementStartedAt.flatMap(LonghouseDateParser.parse),
-                        turnTranscriptStartedAt: receipt.turn?.transcriptStartedAt.flatMap(LonghouseDateParser.parse),
                         deliveryStatus: receipt.deliveryStatus,
                         appliedIntent: receipt.intent,
                         lastError: lastError,
@@ -323,8 +317,6 @@ extension SessionViewModel {
                         liveInputId: receipt.liveInputId,
                         turnId: receipt.turn?.turnId,
                         runId: receipt.turn?.runId,
-                        turnStartedAt: receipt.turn?.placementStartedAt.flatMap(LonghouseDateParser.parse),
-                        turnTranscriptStartedAt: receipt.turn?.transcriptStartedAt.flatMap(LonghouseDateParser.parse),
                         deliveryStatus: receipt.deliveryStatus,
                         lastError: receipt.displayError ?? "The server rejected this input.",
                         retryable: receipt.retryable
@@ -545,8 +537,6 @@ extension SessionViewModel {
                     liveInputId: response.liveInputId,
                     turnId: response.turn?.turnId,
                     runId: response.turn?.runId,
-                    turnStartedAt: response.turn?.placementStartedAt.flatMap(LonghouseDateParser.parse),
-                    turnTranscriptStartedAt: response.turn?.transcriptStartedAt.flatMap(LonghouseDateParser.parse),
                     deliveryStatus: response.deliveryStatus,
                     lastError: nil
                 )
@@ -559,8 +549,6 @@ extension SessionViewModel {
                     liveInputId: response.liveInputId,
                     turnId: response.turn?.turnId,
                     runId: response.turn?.runId,
-                    turnStartedAt: response.turn?.placementStartedAt.flatMap(LonghouseDateParser.parse),
-                    turnTranscriptStartedAt: response.turn?.transcriptStartedAt.flatMap(LonghouseDateParser.parse),
                     deliveryStatus: response.deliveryStatus,
                     lastError: "The server rejected this input."
                 )
@@ -607,8 +595,6 @@ extension SessionViewModel {
                     liveInputId: response.liveInputId,
                     turnId: response.turn?.turnId,
                     runId: response.turn?.runId,
-                    turnStartedAt: response.turn?.placementStartedAt.flatMap(LonghouseDateParser.parse),
-                    turnTranscriptStartedAt: response.turn?.transcriptStartedAt.flatMap(LonghouseDateParser.parse),
                     deliveryStatus: response.deliveryStatus,
                     appliedIntent: response.intent.rawValue,
                     lastError: terminalFailure ? "The turn did not complete." : nil
@@ -644,8 +630,6 @@ extension SessionViewModel {
                     liveInputId: inputError.liveInputId,
                     turnId: inputError.turn?.turnId,
                     runId: inputError.turn?.runId,
-                    turnStartedAt: inputError.turn?.placementStartedAt.flatMap(LonghouseDateParser.parse),
-                    turnTranscriptStartedAt: inputError.turn?.transcriptStartedAt.flatMap(LonghouseDateParser.parse),
                     deliveryStatus: inputError.deliveryStatus,
                     lastError: reason
                 )
@@ -686,8 +670,6 @@ extension SessionViewModel {
                 liveInputId: inputError.liveInputId,
                 turnId: inputError.turn?.turnId,
                 runId: inputError.turn?.runId,
-                turnStartedAt: inputError.turn?.placementStartedAt.flatMap(LonghouseDateParser.parse),
-                turnTranscriptStartedAt: inputError.turn?.transcriptStartedAt.flatMap(LonghouseDateParser.parse),
                 deliveryStatus: inputError.deliveryStatus,
                 lastError: failed ? inputError.message : nil,
                 retryable: !cancelled && inputError.retryable
@@ -843,16 +825,6 @@ extension SessionViewModel {
                 next[index].waitingForMachine = waitingFor
                 changed = true
             }
-            if let turnStart = receipt.placementTurnStartedAt.flatMap(LonghouseDateParser.parse),
-               input.turnStartedAt != turnStart {
-                next[index].turnStartedAt = turnStart
-                changed = true
-            }
-            if let transcriptStart = receipt.turnTranscriptStartedAt.flatMap(LonghouseDateParser.parse),
-               input.turnTranscriptStartedAt != transcriptStart {
-                next[index].turnTranscriptStartedAt = transcriptStart
-                changed = true
-            }
             guard input.phase == .queued || input.phase == .working,
                   let rank = Self.receiptProgressRank[receipt.status.lowercased()]
             else { continue }
@@ -907,8 +879,6 @@ extension SessionViewModel {
         liveInputId: String? = nil,
         turnId: String? = nil,
         runId: String? = nil,
-        turnStartedAt: Date? = nil,
-        turnTranscriptStartedAt: Date? = nil,
         deliveryStatus: String? = nil,
         appliedIntent: String? = nil,
         linkedEventId: String? = nil,
@@ -923,8 +893,6 @@ extension SessionViewModel {
         if let liveInputId { submittedInputs[index].liveInputId = liveInputId }
         if let turnId { submittedInputs[index].turnId = turnId }
         if let runId { submittedInputs[index].runId = runId }
-        if let turnStartedAt { submittedInputs[index].turnStartedAt = turnStartedAt }
-        if let turnTranscriptStartedAt { submittedInputs[index].turnTranscriptStartedAt = turnTranscriptStartedAt }
         if let deliveryStatus { submittedInputs[index].deliveryStatus = deliveryStatus }
         if let appliedIntent { submittedInputs[index].appliedIntent = appliedIntent }
         if let linkedEventId { submittedInputs[index].linkedEventId = linkedEventId }
@@ -957,8 +925,6 @@ extension SessionViewModel {
             liveInputId: receipt.liveInputId,
             turnId: receipt.turn?.turnId,
             runId: receipt.turn?.runId,
-            turnStartedAt: receipt.turn?.placementStartedAt.flatMap(LonghouseDateParser.parse),
-            turnTranscriptStartedAt: receipt.turn?.transcriptStartedAt.flatMap(LonghouseDateParser.parse),
             deliveryStatus: receipt.deliveryStatus,
             linkedEventId: eventId,
             linkedEventAt: linkedAt,
@@ -1021,7 +987,7 @@ extension SessionViewModel {
             return id
         })
         // Delivered and settled, with no transcript row: the served receipt now
-        // owns the row for every client (UnrecordedInputs.placedInputs), so
+        // owns the row for every client (its input row, `servedInputs`), so
         // this phone's own row hands over to it.
         let settledRequestIds = Set(receipts.compactMap { receipt -> String? in
             guard receipt.eventId == nil,

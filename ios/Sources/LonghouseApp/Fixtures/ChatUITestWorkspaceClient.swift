@@ -665,7 +665,7 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
         title: String = "Chat UI Fixture"
     ) -> SessionMobileTailResponse {
         let detail = makeDetail(sessionID: sessionID, events: events, title: title)
-        let projectionItems = events.map { event in
+        let projectionItems = withInputRows(events.map { event in
             SessionProjectionItem(
                 kind: "event",
                 sessionId: sessionID,
@@ -678,7 +678,7 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
                 parentContinuationKind: nil,
                 branchedFromEventId: nil
             )
-        }
+        }, receipts: detail.inputReceipts ?? [], sessionID: sessionID)
         return SessionMobileTailResponse(
             session: detail,
             projection: SessionProjectionResponse(
@@ -694,6 +694,36 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
             ),
             snapshotEventId: snapshotEventId
         )
+    }
+
+    /// Receipts served as input rows (`inputs=rows`), placed the way the
+    /// server places a settled one: after the newest row saved by the time it
+    /// was accepted, and after inputs accepted earlier at the same place.
+    private static func withInputRows(
+        _ items: [SessionProjectionItem],
+        receipts: [SessionInputReceipt],
+        sessionID: String
+    ) -> [SessionProjectionItem] {
+        guard !receipts.isEmpty else { return items }
+        let ordered = receipts.enumerated()
+            .sorted { ($0.element.createdAt ?? "", $0.offset) < ($1.element.createdAt ?? "", $1.offset) }
+            .map(\.element)
+        var out = items
+        for receipt in ordered {
+            let at = receipt.createdAt ?? ""
+            var index = out.lastIndex(where: { !$0.isInputRow && $0.timestamp <= at }).map { $0 + 1 } ?? 0
+            while index < out.count, out[index].isInputRow { index += 1 }
+            out.insert(
+                SessionProjectionItem(
+                    kind: "input", sessionId: sessionID, timestamp: at, event: nil,
+                    continuedFromSessionId: nil, continuationKind: nil, originLabel: nil,
+                    parentOriginLabel: nil, parentContinuationKind: nil, branchedFromEventId: nil,
+                    input: receipt, placement: "anchored"
+                ),
+                at: index
+            )
+        }
+        return out
     }
 
     private static func tailPage(events: [SessionEvent], limit: Int, offset: Int) -> (events: [SessionEvent], pageOffset: Int) {
@@ -1301,8 +1331,8 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
         )
     }
 
-    /// Assistant prose deliberately brackets served receipts in time so the UI
-    /// fixture exercises the chronological merge rather than provider rows.
+    /// Assistant prose brackets the served receipts, which the fixture serves
+    /// as input rows among these rows (`withInputRows`), not provider rows.
     private static func backgroundCompletionReceiptFixtureEvents() -> [SessionEvent] {
         [
             makeEvent(

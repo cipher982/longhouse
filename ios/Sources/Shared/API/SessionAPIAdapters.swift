@@ -586,7 +586,7 @@ extension APILastTurnResponse {
 /// Session detail serves the same receipt as `GET /api/sessions/{id}/inputs`.
 extension APIQueuedInputSummary {
     var sessionInputReceipt: SessionInputReceipt {
-        SessionInputReceipt(
+        var receipt = SessionInputReceipt(
             clientRequestId: clientRequestId,
             intent: intent,
             status: status,
@@ -600,6 +600,9 @@ extension APIQueuedInputSummary {
             turnTranscriptStartedAt: turn?.transcriptStartedAt,
             waitingForMachine: waitingForMachine ?? false
         )
+        receipt.liveInputId = liveInputId
+        receipt.inputId = id
+        return receipt
     }
 }
 
@@ -637,7 +640,7 @@ extension APISessionProjectionItemResponse {
         SessionProjectionItem(
             kind: kind,
             sessionId: sessionId,
-            timestamp: timestamp,
+            timestamp: timestamp ?? "",
             event: event?.sessionEvent,
             action: action?.sessionAction,
             continuedFromSessionId: continuedFromSessionId,
@@ -645,7 +648,9 @@ extension APISessionProjectionItemResponse {
             originLabel: originLabel,
             parentOriginLabel: parentOriginLabel,
             parentContinuationKind: parentContinuationKind,
-            branchedFromEventId: branchedFromEventId
+            branchedFromEventId: branchedFromEventId,
+            input: input?.sessionInputReceipt,
+            placement: placement
         )
     }
 }
