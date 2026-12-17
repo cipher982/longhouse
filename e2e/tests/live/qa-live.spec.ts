@@ -834,18 +834,20 @@ test("timeline search finds the owned fixture", async ({
   const search = page.getByPlaceholder("Search sessions");
   await search.waitFor({ timeout: 10_000 });
   await search.fill(hostedQaTranscript.searchText);
-  const ownedRow = page.getByTestId("session-row").first();
-  await expect(ownedRow).toBeVisible({
-    timeout: 15_000,
-  });
-  const visibleIds = await page
-    .getByTestId("session-row")
-    .evaluateAll((rows) =>
-      rows
-        .map((row) => row.getAttribute("data-session-id"))
-        .filter((id): id is string => Boolean(id)),
-    );
-  expect(visibleIds).toEqual([hostedQaTranscript.sessionId]);
+  // The unscoped stream snapshot paints first; wait for the debounced search to replace it.
+  await expect
+    .poll(
+      () =>
+        page
+          .getByTestId("session-row")
+          .evaluateAll((rows) =>
+            rows
+              .map((row) => row.getAttribute("data-session-id"))
+              .filter((id): id is string => Boolean(id)),
+          ),
+      { timeout: 15_000, intervals: [250, 500, 1_000] },
+    )
+    .toEqual([hostedQaTranscript.sessionId]);
 
   if (authErrors.length > 0) {
     await failWithScreenshot(
