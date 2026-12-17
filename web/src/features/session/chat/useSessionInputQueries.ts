@@ -11,7 +11,8 @@ import type { TimelineItem } from "@/shared/session/model";
 import type { InputRow } from "./inputRows";
 import { rememberSendPreviews } from "./sendPreviews";
 import {
-  echoedRequestIds,
+  loadedSends,
+  transcriptShowsSend,
   failedBeforeRecorded,
   isSettledDelivery,
 } from "./unrecordedInputs";
@@ -150,8 +151,9 @@ export function useSessionInputQueries({
     };
   }, [sessionId, setError, setPendingManagedLocalInputs]);
 
-  // The sends the loaded rows show, by the request id the server stamped.
-  const echoed = useMemo(() => echoedRequestIds(timelineItems), [timelineItems]);
+  // What the loaded rows show of the sends; `echoed`: by the request id the server stamped.
+  const loaded = useMemo(() => loadedSends(timelineItems), [timelineItems]);
+  const echoed = loaded.requestIds;
   // The server's own record of each input it shows, from the projection.
   const served = useMemo(
     () =>
@@ -293,12 +295,14 @@ export function useSessionInputQueries({
       .filter((pending) => ACCEPTED_INPUT_PHASES.has(pending.phase))
       .filter((pending) => {
         const servedReceipt = served.get(pending.clientRequestId);
-        // The transcript has it, or its delivery settled and the server's
-        // input row carries it: either way the server's record owns the row
-        // from here, for this browser and every other client alike.
+        // The loaded transcript shows it (a send linked to a row this page
+        // has not read yet stays until the read brings it in, so it never
+        // blanks), or its delivery settled and the server's input row
+        // carries it: either way the server's record owns the row from here,
+        // for this browser and every other client alike.
+        const receipt = receiptFor(pending.clientRequestId);
         return (
-          inTranscript(receiptFor(pending.clientRequestId)) ||
-          echoed.has(pending.clientRequestId) ||
+          transcriptShowsSend({ ...receipt, client_request_id: pending.clientRequestId }, loaded) ||
           (pending.phase === "delivered" &&
             servedReceipt != null &&
             isSettledDelivery(servedReceipt) &&
@@ -313,7 +317,7 @@ export function useSessionInputQueries({
     setPendingManagedLocalInputs((current) =>
       current.filter((pending) => !linkedIds.includes(pending.clientRequestId)),
     );
-  }, [echoed, pendingManagedLocalInputs, receiptFor, served, sessionId, setPendingManagedLocalInputs]);
+  }, [loaded, pendingManagedLocalInputs, receiptFor, served, sessionId, setPendingManagedLocalInputs]);
 
   useEffect(() => {
     if (pendingManagedLocalInputs.length === 0) return;

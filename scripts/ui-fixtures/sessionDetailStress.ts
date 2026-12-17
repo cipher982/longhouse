@@ -2695,6 +2695,32 @@ export function buildSessionUnrecordedInputsFixture(): SessionDetailFixture {
   if (linked?.kind === "event") {
     linked.event.input_origin = { authored_via: "longhouse", origin: "user", client_request_id: "web-linked-input" };
   }
+  // The server serves each unlinked receipt as an input row where it placed
+  // it (inputs=rows): a send after the newest row it had, a steer after the
+  // step it arrived during. The linked one is its transcript row.
+  const items = [...fixture.projection.items];
+  const timeOf = (item: (typeof items)[number]) => (item.kind === "event" ? item.event.timestamp ?? "" : "");
+  for (const receipt of SESSION_UNRECORDED_INPUT_RECEIPTS) {
+    if ("durable_event_id" in receipt && receipt.durable_event_id) continue;
+    const at = receipt.created_at;
+    let after = -1;
+    if (receipt.intent === "steer") {
+      after = items.findIndex((item) => item.kind === "event" && timeOf(item) > at);
+      if (after < 0) after = items.length - 1;
+    } else {
+      items.forEach((item, index) => {
+        if (item.kind === "event" && timeOf(item) <= at) after = index;
+      });
+    }
+    items.splice(after + 1, 0, {
+      kind: "input",
+      session_id: fixture.session.id,
+      timestamp: at,
+      placement: "anchored",
+      input: { ...receipt, origin: "user" },
+    } as (typeof items)[number]);
+  }
+  fixture.projection.items = items;
   return fixture;
 }
 

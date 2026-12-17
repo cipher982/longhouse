@@ -4542,7 +4542,7 @@ describe("SessionChat", () => {
       }
     });
 
-    it("settles this browser's send once the server links it to a transcript row, even if the turn never ends", async () => {
+    it("settles this browser's send once its linked transcript row is loaded, even if the turn never ends", async () => {
       const onOutboxChange = vi.fn();
       let linked = false;
       let clientRequestId = "";
@@ -4598,14 +4598,23 @@ describe("SessionChat", () => {
         ]);
       });
 
-      // The transcript has the message; the run-end never arrived, so the
-      // turn reads active and stale. That is not "Not confirmed": the server's
-      // transcript row owns it from here, and this page lets its own row go.
+      // The server linked the message to a transcript row this page has not
+      // read yet: its row stays, so the message never blanks.
       linked = true;
       await act(async () => {
         await view.queryClient.invalidateQueries({
           queryKey: ["session-input", "sess-1", clientRequestId],
         });
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(lastOutbox(onOutboxChange)).toMatchObject([{ text: "start the turn" }]);
+      // The row is loaded; the run-end never arrived, so the turn reads
+      // active and stale. That is not "Not confirmed": the server's
+      // transcript row owns it from here, and this page lets its own row go.
+      view.rerenderSessionChat({
+        timelineItems: [makeLonghouseUserItem({ clientRequestId, text: "start the turn" })],
       });
       await waitFor(() => {
         expect(lastOutbox(onOutboxChange)).toEqual([]);
