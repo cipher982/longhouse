@@ -49,9 +49,9 @@ reports = "1.10.0"
 
 [omp]
 kind = "omp"
-version = "19.6.1"
+version = "19.7.1"
 binary = "omp"
-reports = "omp/19.6.1"
+reports = "omp/19.7.1"
 
 [antigravity]
 kind = "agy"
