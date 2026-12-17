@@ -2605,13 +2605,9 @@ fn reconcile_codex_exec_claims(
     let mut recovered = 0;
     for claim in claims {
         match codex_exec_process_identity(&claim, &process_facts) {
-            CodexExecProcessIdentity::Alive => {
-                tracing::warn!(
-                    run_id = %claim.run_id,
-                    pid = claim.pid.unwrap_or_default(),
-                    "Leaving live orphaned Codex Console turn claim for a future recovery scan"
-                );
-            }
+            // Recovery ran first and either adopted this worker or logged why
+            // it left it running.
+            CodexExecProcessIdentity::Alive => {}
             CodexExecProcessIdentity::Unknown(reason) => {
                 tracing::warn!(
                     run_id = %claim.run_id,
