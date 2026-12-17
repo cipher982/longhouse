@@ -240,22 +240,12 @@ def wait_for(description: str, predicate, timeout_s: float, interval_s: float = 
     raise TimeoutError(f"timed out waiting for {description}{detail}")
 
 
-def appended_log_contains(path: Path, needle: str):
-    offset = 0
-    carry = ""
-
-    def predicate():
-        nonlocal offset, carry
-        if not path.exists():
-            return None
-        with path.open() as handle:
-            handle.seek(offset)
-            chunk = handle.read()
-            offset = handle.tell()
-        carry = (carry + chunk)[-len(needle) :]
-        return needle in chunk or needle in carry
-
-    return predicate
+def machine_connected(base_url: str, token: str) -> bool:
+    machines = http("GET", f"{base_url}/api/agents/machines", token=token, timeout=2)["machines"]
+    return any(
+        machine["device_id"] == DEVICE_ID and machine["control_channel_status"] == "connected"
+        for machine in machines
+    )
 
 
 def process_identity(pid: int) -> str | None:
@@ -324,9 +314,14 @@ def seed_corpus(source: Path, home: Path) -> int:
     if not source.is_dir():
         die(f"--seed-corpus {source} is not a directory")
     shutil.copytree(source, home, dirs_exist_ok=True)
-    # A Machine Agent that finds no import scope on a fresh machine imports only
-    # sessions that start from now on, so the seeded history would never ship.
-    # Choose "all local history" for this scratch machine, as the CLI would.
+    count = sum(1 for _ in source.rglob("*.jsonl"))
+    log(f"seeded {count} transcripts from {source}")
+    return count
+
+
+def include_scratch_history(home: Path) -> None:
+    # Synthetic turns start five seconds in the past. On a fast startup,
+    # even the first live turn predates a new agent's default import scope.
     scope = home / ".longhouse" / "machine" / "import-scope.json"
     scope.parent.mkdir(parents=True, exist_ok=True)
     scope.write_text(
@@ -340,9 +335,6 @@ def seed_corpus(source: Path, home: Path) -> int:
             }
         )
     )
-    count = sum(1 for _ in source.rglob("*.jsonl"))
-    log(f"seeded {count} transcripts from {source}")
-    return count
 
 
 def wait_for_seeded_ingest(base_url: str, expected: int) -> None:
@@ -376,6 +368,7 @@ def cmd_up(args: argparse.Namespace) -> None:
     projects.mkdir(parents=True)
     (home / ".longhouse").mkdir()
     seeded = seed_corpus(Path(args.seed_corpus).expanduser(), home) if args.seed_corpus else 0
+    include_scratch_history(home)
     port = args.port or free_port()
     base_url = f"http://127.0.0.1:{port}"
     state = {
@@ -509,7 +502,7 @@ def cmd_up(args: argparse.Namespace) -> None:
         log(f"machine agent starting (pid {engine.pid}), watching {projects}")
         wait_for(
             "machine agent control channel",
-            appended_log_contains(scratch / "server.log", "control/ws accepted"), timeout_s=60,
+            lambda: machine_connected(base_url, token), timeout_s=60,
         )
         record_timing(state, "engine_attach", started)
         if seeded:

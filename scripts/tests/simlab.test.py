@@ -58,6 +58,14 @@ def evaluate(log: str, **kwargs) -> dict:
 
 
 class VerdictBoundaryTests(unittest.TestCase):
+    def test_startup_requires_the_scratch_machine_to_be_connected(self):
+        target = {"device_id": simlab.DEVICE_ID, "control_channel_status": "disconnected"}
+        other = {"device_id": "another-machine", "control_channel_status": "connected"}
+        with patch.object(simlab, "http", return_value={"machines": [target, other]}):
+            self.assertFalse(simlab.machine_connected("http://127.0.0.1", "token"))
+            target["control_channel_status"] = "connected"
+            self.assertTrue(simlab.machine_connected("http://127.0.0.1", "token"))
+
     def test_duplicate_initial_renders_and_server_only_progress_cannot_pass(self):
         initial = mark("start") + mark("stream_connected") + render("prose:old") * 3
         result = evaluate(initial)
