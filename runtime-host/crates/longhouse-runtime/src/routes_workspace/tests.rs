@@ -199,27 +199,59 @@ fn derive_machine_health_classifies_healthy_degraded_broken_and_offline() {
     let fresh = format_utc(now - ChronoDuration::seconds(10));
     let stale = format_utc(now - ChronoDuration::seconds(600));
 
-    let healthy = derive_machine_health(
-        &json!({"device_id": "cinder", "last_heartbeat_at": fresh, "metrics": {"spool_dead": 0}}),
-        180,
-        now,
-    );
+    let row = |received_at: &str, spool_dead: i64, report: Value| {
+        json!({"device_id": "cinder", "received_at": received_at, "spool_dead": spool_dead,
+            "raw_json": report.to_string()})
+    };
+
+    let healthy = derive_machine_health(&row(&fresh, 0, json!({})), 180, now);
     assert_eq!(healthy.status, "healthy");
 
-    let broken = derive_machine_health(
-        &json!({"device_id": "cinder", "last_heartbeat_at": fresh, "metrics": {"spool_dead": 3}}),
+    let degraded = derive_machine_health(
+        &row(&fresh, 0, json!({"ship_server_errors_10m": 2})),
         180,
         now,
     );
+    assert_eq!(degraded.status, "degraded");
+    assert_eq!(degraded.status_reason, "recent_ship_errors");
+
+    let broken = derive_machine_health(&row(&fresh, 3, json!({})), 180, now);
     assert_eq!(broken.status, "broken");
 
-    let offline = derive_machine_health(
-        &json!({"device_id": "cinder", "last_heartbeat_at": stale, "metrics": {}}),
-        180,
-        now,
-    );
+    let offline = derive_machine_health(&row(&stale, 0, json!({})), 180, now);
     assert_eq!(offline.status, "offline");
     assert!(offline.is_offline);
+}
+
+/// Catalog rows carry scalar columns plus `raw_json`; the engine's own report
+/// (outbox, import progress, resources, recent errors) is read from `raw_json`.
+#[test]
+fn derive_machine_health_reads_the_engine_report_from_raw_json() {
+    let outbox = json!({"pending_count": 0, "pending_count_is_lower_bound": false,
+        "oldest_pending_at": null, "observed_at": "2026-12-17T04:00:00Z"});
+    let report = json!({
+        "runtime_event_outbox": outbox,
+        "history_import": {"state": "complete"},
+        "resource_usage": {"rss_bytes": 1024},
+        "archive_backlog": {"state": "pending", "pending_ranges": 4},
+        "last_ship_error_kind": "connect",
+        "ship_attempts_10m": 9,
+    });
+    let row = json!({"device_id": "cinder", "received_at": format_utc(Utc::now()),
+        "spool_pending": 2, "raw_json": report.to_string()});
+    let h = derive_machine_health(&row, 180, Utc::now());
+    assert_eq!(h.runtime_event_outbox, outbox);
+    assert_eq!(h.history_import["state"], "complete");
+    assert_eq!(h.resource_usage["rss_bytes"], 1024);
+    assert_eq!(h.archive_repair["pending_ranges"], 4);
+    assert_eq!(h.last_ship_error_kind.as_deref(), Some("connect"));
+    assert_eq!(h.ship_attempts_10m, 9);
+    assert_eq!(h.spool_pending, 2);
+
+    // An engine that never measured the outbox reports null, not an empty object.
+    let bare = derive_machine_health(&json!({"device_id": "old"}), 180, Utc::now());
+    assert!(bare.runtime_event_outbox.is_null());
+    assert!(bare.resource_usage.is_null());
 }
 
 #[test]

@@ -114,47 +114,48 @@ fn machine_update_summary(report: Option<&Value>, version: Option<&str>) -> Valu
     })
 }
 
+/// The engine's own report carried by a catalog heartbeat row (`raw_json`).
+fn heartbeat_report(row: &Value) -> Value {
+    row.get("raw_json")
+        .and_then(Value::as_str)
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}))
+}
+
 pub fn derive_machine_health(
     row: &Value,
     stale_after_seconds: i64,
     now: DateTime<Utc>,
 ) -> DerivedMachineHealth {
     let device_id = str_field(row, "device_id").unwrap_or("unknown").to_string();
-    let version = str_field(row, "version")
-        .or_else(|| str_field(row, "engine_version"))
-        .map(String::from);
+    let version = str_field(row, "version").map(String::from);
     let last_hb = row
-        .get("last_heartbeat_at")
-        .or_else(|| row.get("reported_at"))
-        .or_else(|| row.get("received_at"))
+        .get("received_at")
         .and_then(|v| parse_dt(v, true))
         .unwrap_or(now);
     let age_secs = (now - last_hb).num_seconds().max(0);
     let is_stale = age_secs > stale_after_seconds;
     let is_offline = bool_field(row, "is_offline") || is_stale;
 
-    let metrics = row.get("metrics").unwrap_or(row);
-    // Catalog heartbeats carry a bounded JSON projection, separate from scalar metrics.
-    let projected = row.get("raw_json").and_then(Value::as_str)
-        .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
-    let update = projected.as_ref().and_then(|p| p.get("update"))
-        .or_else(|| metrics.get("update"))
-        .or_else(|| metrics.get("update_status"))
-        .or_else(|| row.get("update_status"));
-    let update_status = machine_update_summary(update, version.as_deref());
-    let spool_pending = i64_field(metrics, "spool_pending").unwrap_or(0);
-    let spool_dead = i64_field(metrics, "spool_dead").unwrap_or(0);
-    let ship_attempts_1h = i64_field(metrics, "ship_attempts_1h").unwrap_or(0);
-    let ship_successes_1h = i64_field(metrics, "ship_successes_1h").unwrap_or(0);
+    // A catalog heartbeat row holds the scalar columns; everything else the
+    // engine reported rides in `raw_json`, the bounded projection readers use.
+    let report = heartbeat_report(row);
+    let reported = |key: &str| report.get(key).filter(|v| v.is_object()).cloned();
+    let update_status = machine_update_summary(report.get("update"), version.as_deref());
+    let spool_pending = i64_field(row, "spool_pending").unwrap_or(0);
+    let spool_dead = i64_field(row, "spool_dead").unwrap_or(0);
+    let ship_attempts_1h = i64_field(row, "ship_attempts_1h").unwrap_or(0);
+    let ship_successes_1h = i64_field(row, "ship_successes_1h").unwrap_or(0);
     let ship_success_rate_1h = if ship_attempts_1h > 0 {
         Some(((ship_successes_1h as f64 / ship_attempts_1h as f64) * 1000.0).round() / 1000.0)
     } else {
         None
     };
-    let ship_server_errors_10m = i64_field(metrics, "ship_server_errors_10m").unwrap_or(0);
-    let ship_connect_errors_10m = i64_field(metrics, "ship_connect_errors_10m").unwrap_or(0);
-    let ship_rate_limited_10m = i64_field(metrics, "ship_rate_limited_10m").unwrap_or(0);
-    let parse_errors_1h = i64_field(metrics, "parse_errors_1h").unwrap_or(0);
+    let ship_server_errors_10m = i64_field(&report, "ship_server_errors_10m").unwrap_or(0);
+    let ship_connect_errors_10m = i64_field(&report, "ship_connect_errors_10m").unwrap_or(0);
+    let ship_rate_limited_10m = i64_field(&report, "ship_rate_limited_10m").unwrap_or(0);
+    let parse_errors_1h = i64_field(row, "parse_errors_1h").unwrap_or(0);
 
     let mut reasons = Vec::new();
     let mut actions = Vec::new();
@@ -210,52 +211,43 @@ pub fn derive_machine_health(
         status_summary,
         reasons,
         suggested_action_ids: actions,
-        last_ship_at: normalize_iso_dt(metrics.get("last_ship_at")),
-        last_ship_attempt_at: normalize_iso_dt(metrics.get("last_ship_attempt_at")),
-        last_ship_result: str_field(metrics, "last_ship_result").map(String::from),
-        last_ship_latency_ms: i64_field(metrics, "last_ship_latency_ms"),
-        last_ship_http_status: i64_field(metrics, "last_ship_http_status"),
-        last_ship_error_kind: str_field(metrics, "last_ship_error_kind").map(String::from),
-        last_ship_error_message: str_field(metrics, "last_ship_error_message").map(String::from),
+        last_ship_at: normalize_iso_dt(row.get("last_ship_at")),
+        last_ship_attempt_at: normalize_iso_dt(row.get("last_ship_attempt_at")),
+        last_ship_result: str_field(row, "last_ship_result").map(String::from),
+        last_ship_latency_ms: i64_field(row, "last_ship_latency_ms"),
+        last_ship_http_status: i64_field(row, "last_ship_http_status"),
+        last_ship_error_kind: str_field(&report, "last_ship_error_kind").map(String::from),
+        last_ship_error_message: str_field(&report, "last_ship_error_message").map(String::from),
         ship_attempts_1h,
         ship_successes_1h,
         ship_success_rate_1h,
-        ship_rate_limited_1h: i64_field(metrics, "ship_rate_limited_1h").unwrap_or(0),
-        ship_server_errors_1h: i64_field(metrics, "ship_server_errors_1h").unwrap_or(0),
-        ship_payload_rejections_1h: i64_field(metrics, "ship_payload_rejections_1h").unwrap_or(0),
-        ship_payload_too_large_1h: i64_field(metrics, "ship_payload_too_large_1h").unwrap_or(0),
-        ship_retryable_client_errors_1h: i64_field(metrics, "ship_retryable_client_errors_1h")
+        ship_rate_limited_1h: i64_field(row, "ship_rate_limited_1h").unwrap_or(0),
+        ship_server_errors_1h: i64_field(row, "ship_server_errors_1h").unwrap_or(0),
+        ship_payload_rejections_1h: i64_field(row, "ship_payload_rejections_1h").unwrap_or(0),
+        ship_payload_too_large_1h: i64_field(row, "ship_payload_too_large_1h").unwrap_or(0),
+        ship_retryable_client_errors_1h: i64_field(row, "ship_retryable_client_errors_1h")
             .unwrap_or(0),
-        ship_connect_errors_1h: i64_field(metrics, "ship_connect_errors_1h").unwrap_or(0),
-        ship_latency_p50_ms_1h: i64_field(metrics, "ship_latency_p50_ms_1h"),
-        ship_latency_p95_ms_1h: i64_field(metrics, "ship_latency_p95_ms_1h"),
-        ship_attempts_10m: i64_field(metrics, "ship_attempts_10m").unwrap_or(0),
-        ship_successes_10m: i64_field(metrics, "ship_successes_10m").unwrap_or(0),
+        ship_connect_errors_1h: i64_field(row, "ship_connect_errors_1h").unwrap_or(0),
+        ship_latency_p50_ms_1h: i64_field(row, "ship_latency_p50_ms_1h"),
+        ship_latency_p95_ms_1h: i64_field(row, "ship_latency_p95_ms_1h"),
+        ship_attempts_10m: i64_field(&report, "ship_attempts_10m").unwrap_or(0),
+        ship_successes_10m: i64_field(&report, "ship_successes_10m").unwrap_or(0),
         ship_rate_limited_10m,
         ship_server_errors_10m,
-        ship_retryable_client_errors_10m: i64_field(metrics, "ship_retryable_client_errors_10m")
+        ship_retryable_client_errors_10m: i64_field(&report, "ship_retryable_client_errors_10m")
             .unwrap_or(0),
         ship_connect_errors_10m,
         spool_pending,
         spool_dead,
-        archive_repair: metrics
-            .get("archive_repair")
-            .cloned()
-            .unwrap_or_else(|| json!({})),
-        runtime_event_outbox: metrics
-            .get("runtime_event_outbox")
-            .cloned()
-            .unwrap_or_else(|| json!({})),
-        history_import: metrics
-            .get("history_import")
-            .cloned()
-            .unwrap_or_else(|| json!({})),
-        resource_usage: metrics
-            .get("resource_usage")
-            .cloned()
-            .unwrap_or_else(|| json!({})),
+        // The engine reports its archive repair queue as `archive_backlog`.
+        archive_repair: reported("archive_backlog").unwrap_or_else(|| json!({})),
+        // Null, not `{}`, when an engine never measured these: readers tell
+        // "not reported" apart from "reported nothing pending".
+        runtime_event_outbox: reported("runtime_event_outbox").unwrap_or(Value::Null),
+        history_import: reported("history_import").unwrap_or_else(|| json!({})),
+        resource_usage: reported("resource_usage").unwrap_or(Value::Null),
         parse_errors_1h,
-        disk_free_bytes: i64_field(metrics, "disk_free_bytes"),
+        disk_free_bytes: i64_field(row, "disk_free_bytes"),
         update_status,
     }
 }
@@ -1928,11 +1920,8 @@ pub async fn agents_machine_archive_backlog_handler(
         );
     };
 
-    let archive_repair = row
-        .pointer("/metrics/archive_repair")
-        .or_else(|| row.get("archive_repair"))
-        .cloned()
-        .unwrap_or_else(|| json!({}));
+    let archive_repair = derive_machine_health(row, DEFAULT_HEARTBEAT_STALE_SECS, Utc::now())
+        .archive_repair;
 
     (
         StatusCode::OK,
