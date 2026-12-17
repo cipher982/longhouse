@@ -683,6 +683,55 @@ async fn telemetry_ingestion_ring_buffers_canary_selfcheck_and_latency_summary()
 }
 
 #[tokio::test]
+async fn speed_slos_count_requests_by_route_template_in_the_selfcheck_and_speed_page() {
+    let canary_tok = test_secret(&["canary", "tok", "slos"]);
+    let cfg = UtilityConfig {
+        canary_token: Some(canary_tok.clone()),
+        ..Default::default()
+    };
+    let tenant = open_test_tenant("speed-slos", true, cfg, None, false);
+    let app = crate::build_router(tenant.state.clone(), false);
+    for _ in 0..20 {
+        let uri = format!("/api/timeline/sessions/{}/workspace", Uuid::new_v4());
+        send_req(&app, Request::get(uri).body(Body::empty()).unwrap()).await;
+    }
+    let get_json = |uri: &str| {
+        let req = Request::get(uri)
+            .header("x-canary-token", &canary_tok)
+            .body(Body::empty())
+            .unwrap();
+        let app = app.clone();
+        async move {
+            let (status, _, body) = send_req(&app, req).await;
+            assert_eq!(status, StatusCode::OK);
+            serde_json::from_slice::<Value>(&body).unwrap()
+        }
+    };
+    let row = |slos: &Value, id: &str| {
+        slos.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+
+    let verdict = get_json("/api/telemetry/selfcheck").await["speed"].clone();
+    assert_eq!(verdict["available"], true);
+    assert_eq!(verdict["ok"], true, "{verdict}");
+    let detail = row(&verdict["slos"], "session_detail");
+    assert_eq!(detail["n"], 20);
+    assert_eq!(detail["status"], "pass");
+    assert_eq!(row(&verdict["slos"], "state_push")["status"], "no_data");
+
+    let speed = get_json("/api/speed?window=24h").await;
+    let detail = row(&speed["slos"], "session_detail");
+    assert_eq!(detail["n"], 20);
+    assert_eq!(detail["target_ms"], 500.0);
+    assert!(row(&speed["slos"], "hot_api")["n"].as_u64() >= Some(20));
+}
+
+#[tokio::test]
 async fn admin_reset_is_gated_and_super_admin_status_checks_allowlist() {
     let mut cfg = UtilityConfig::default();
     cfg.admin_emails = vec!["boss@test.local".to_string()];

@@ -957,7 +957,7 @@ pub(super) async fn read_speed_handler(
             "window_seconds": window_seconds,
             "generated_at_ms": now.timestamp_millis(),
             "ledger": ledger,
-            "slos": speed_snap.get("slos").cloned().unwrap_or_else(|| json!([])),
+            "slos": state.projectors.speed_slos(window_seconds),
             "write_path": speed_snap.get("write_path").cloned().unwrap_or_else(|| json!([machine_ship])),
             "read_path": read_path,
             "transcript_path": transcript_path,

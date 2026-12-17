@@ -251,7 +251,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
            runtime-host/crates/longhouse-search-core/src \
            runtime-host/crates/longhouse-searchd/src
 COPY runtime-host/crates/ runtime-host/crates/
-COPY config/tool-tiers.json config/
+COPY config/tool-tiers.json config/speed-slos.toml config/
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target-rh,sharing=locked \
     find runtime-host -type f \( -name '*.rs' -o -name Cargo.toml \) -exec touch {} + \
@@ -303,7 +303,7 @@ COPY --link --from=embedding-model /out/ /
 COPY --link --from=onnxruntime-lib /out/ /
 RUN ldconfig
 # 3. Shared runtime config and transcript shape catalog.
-COPY --link --chown=1000:1000 config/models.json config/model-capabilities.json config/tool-tiers.json config/speed-slos.toml /config/
+COPY --link --chown=1000:1000 config/models.json config/model-capabilities.json config/tool-tiers.json /config/
 COPY --link --chown=1000:1000 schemas/transcript_shapes /schemas/transcript_shapes
 # 4. The frontend dist, where routes_health::resolve_frontend_dist_dir() expects it.
 COPY --link --chown=1000:1000 --from=frontend-builder /app/web/dist /app/web/dist

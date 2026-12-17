@@ -12,6 +12,7 @@ use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 
 use crate::catalog_backend::CatalogBackend;
+use crate::speed_slos::{SloLedger, CATALOG_WRITER_QUEUE_WAIT_SECONDS, STREAM_PUSH_SECONDS};
 
 use super::apns::{ApnsDeliveryOutcome, ApnsPushRequest};
 use super::config::ProjectorsConfig;
@@ -95,7 +96,8 @@ pub(super) struct SpeedLedgerState {
     event_loop_stalls: u64,
     exemplars: Vec<ExemplarEntry>,
     active_minutes: VecDeque<i64>,
-    pub(super) last_writer_stats: Option<Value>,
+    last_writer_stats: Option<Value>,
+    slos: SloLedger,
 }
 
 impl SpeedLedgerState {
@@ -270,25 +272,17 @@ impl ProjectorsRuntimeState {
         TaskCountGuard::new(Arc::clone(&self.active_tasks))
     }
 
-    /// Record one HTTP request latency sample into the per-tenant bounded ring.
-    pub fn record_request_latency(&self, route_group: &str, elapsed_ms: f64, status: u16) {
+    /// Record one `/api/` request under its route template (or `UNMATCHED_ROUTE`).
+    pub fn record_request_latency(&self, method: &str, route: &str, elapsed_ms: f64, status: u16) {
         let now_unix = Utc::now().timestamp();
         let minute = (now_unix / 60) * 60;
-        let trimmed = route_group.trim();
-        let key_str: &str = if trimmed.is_empty() {
-            "other"
-        } else if trimmed.len() <= 128 {
-            trimmed
-        } else {
-            match trimmed.char_indices().nth(128) {
-                Some((idx, _)) => &trimmed[..idx],
-                None => trimmed,
-            }
-        };
 
         let mut speed = self.speed.lock().unwrap_or_else(|e| e.into_inner());
         speed.touch_minute(now_unix);
-        if let Some(bucket) = speed.routes.get_mut(key_str) {
+        speed
+            .slos
+            .observe_request(now_unix, method, route, status, elapsed_ms);
+        if let Some(bucket) = speed.routes.get_mut(route) {
             bucket.record(elapsed_ms, status);
         } else if speed.routes.len() >= MAX_TRACKED_ROUTES {
             if let Some(bucket) = speed.routes.get_mut("other") {
@@ -303,20 +297,20 @@ impl ProjectorsRuntimeState {
         } else {
             speed
                 .routes
-                .entry(key_str.to_string())
+                .entry(route.to_string())
                 .or_default()
                 .record(elapsed_ms, status);
         }
         if elapsed_ms.is_finite() && elapsed_ms >= 50.0 {
             let mut labels = BTreeMap::new();
-            labels.insert("route".to_string(), key_str.to_string());
+            labels.insert("route".to_string(), route.to_string());
             labels.insert("status_class".to_string(), format!("{}xx", status / 100));
             speed.record_exemplar(ExemplarEntry {
                 metric: "http_request_seconds".to_string(),
                 labels,
                 value_ms: round2(elapsed_ms),
                 ref_kind: "route".to_string(),
-                ref_id: key_str.to_string(),
+                ref_id: route.to_string(),
                 minute,
             });
         }
@@ -342,25 +336,70 @@ impl ProjectorsRuntimeState {
         }
     }
 
-    /// Record one SSE stream push observation for `session_id` in the bounded per-tenant ring.
-    pub fn record_session_stream_push(
-        &self,
-        session_id: &str,
-        stream: &str,
-        push_ms: f64,
-        published_at_ms: Option<i64>,
-    ) {
-        if session_id.trim().is_empty() {
-            return;
-        }
+    /// Count one latency sample toward every speed SLO that takes it.
+    pub fn record_speed_sample(&self, metric: &str, labels: &[(&str, &str)], ms: f64) {
+        let now_unix = Utc::now().timestamp();
+        let mut speed = self.speed.lock().unwrap_or_else(|e| e.into_inner());
+        speed.slos.observe(now_unix, metric, labels, ms);
+    }
+
+    /// One SSE frame for `session_id` handed to its stream, `elapsed` after
+    /// the catalog wake behind it.
+    pub fn record_stream_push(&self, stream: &str, session_id: &str, elapsed: Duration) {
+        let push_ms = elapsed.as_secs_f64() * 1000.0;
+        self.record_speed_sample(STREAM_PUSH_SECONDS, &[("stream", stream)], push_ms);
+        let written_at_ms = Utc::now().timestamp_millis();
         let entry = json!({
             "stream": stream,
-            "push_ms": round1(push_ms.max(0.0)),
-            "published_at_ms": published_at_ms,
-            "written_at_ms": Utc::now().timestamp_millis(),
+            "push_ms": round1(push_ms),
+            "published_at_ms": written_at_ms - elapsed.as_millis() as i64,
+            "written_at_ms": written_at_ms,
         });
         let mut pushes = self.pushes.lock().unwrap_or_else(|e| e.into_inner());
         pushes.push(session_id, entry);
+    }
+
+    /// Keep the newest catalog writer stats, and count the queue waits since
+    /// the previous poll toward the SLOs. catalogd's counts are cumulative
+    /// since it opened, so the first poll is only a baseline and a restarted
+    /// catalogd counts whole.
+    pub(super) fn record_writer_stats(&self, stats: Value) {
+        let queue_waits = |s: &Value| -> Vec<u64> {
+            s.pointer("/histograms/queue_wait/counts")
+                .and_then(Value::as_array)
+                .map(|counts| counts.iter().filter_map(Value::as_u64).collect())
+                .unwrap_or_default()
+        };
+        let process = |s: &Value| (s.get("pid").cloned(), s.get("runtime_boot_id").cloned());
+        let mut guard = self.speed.lock().unwrap_or_else(|e| e.into_inner());
+        let speed = &mut *guard;
+        if let Some(previous) = &speed.last_writer_stats {
+            let mut waits = queue_waits(&stats);
+            if process(previous) == process(&stats) {
+                for (n, before) in waits.iter_mut().zip(queue_waits(previous)) {
+                    *n = n.saturating_sub(before);
+                }
+            }
+            speed.slos.add_counts(
+                Utc::now().timestamp(),
+                CATALOG_WRITER_QUEUE_WAIT_SECONDS,
+                &[],
+                &waits,
+            );
+        }
+        speed.last_writer_stats = Some(stats);
+    }
+
+    /// Every speed SLO over the last `window_s` seconds (`/api/speed` `slos`).
+    pub fn speed_slos(&self, window_s: i64) -> Vec<Value> {
+        let speed = self.speed.lock().unwrap_or_else(|e| e.into_inner());
+        speed.slos.rows(Utc::now().timestamp(), window_s).0
+    }
+
+    /// The selfcheck's `speed` verdict over the last hour.
+    pub fn speed_selfcheck(&self) -> Value {
+        let speed = self.speed.lock().unwrap_or_else(|e| e.into_inner());
+        speed.slos.selfcheck(Utc::now().timestamp())
     }
 
     pub(super) fn record_apns_push_outcome(&self, req: &ApnsPushRequest, outcome: &ApnsDeliveryOutcome) {
@@ -615,7 +654,6 @@ impl ProjectorsRuntimeState {
                 "minutes": minutes,
                 "window_minutes": minutes,
             },
-            "slos": [],
             "write_path": write_path,
             "read_path": [],
             "transcript_path": [],

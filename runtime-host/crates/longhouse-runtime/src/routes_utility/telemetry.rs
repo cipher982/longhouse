@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::http_util::{json_err, peer_from_extensions};
 use crate::routes_auth::{authenticate_user, get_client_ip, refuse_device_credential};
+use crate::speed_slos::TIMELINE_PAINT_SECONDS;
 use crate::AppState;
 
 use super::config::{
@@ -586,15 +587,6 @@ pub(super) async fn telemetry_selfcheck_handler(
     };
 
     let speed_snap = state.projectors.speed_snapshot();
-    let speed_verdict = speed_snap.get("selfcheck").cloned().unwrap_or_else(|| {
-        json!({
-            "ok": true,
-            "available": speed_snap.get("available").and_then(Value::as_bool).unwrap_or(false),
-            "window": "1h",
-            "failures": [],
-            "slos": [],
-        })
-    });
     let writer_after_open = speed_snap
         .get("writer_after_open")
         .cloned()
@@ -631,7 +623,7 @@ pub(super) async fn telemetry_selfcheck_handler(
     };
 
     if let Some(obj) = result.as_object_mut() {
-        obj.insert("speed".to_string(), speed_verdict);
+        obj.insert("speed".to_string(), state.projectors.speed_selfcheck());
         obj.insert("unserved_rows".to_string(), unserved_rows);
         obj.insert("storage_churn".to_string(), storage_churn);
         obj.insert("writer_after_open".to_string(), writer_after_open);
@@ -706,7 +698,15 @@ pub(super) async fn timeline_paint_handler(
     }
 
     let mut accepted = 0usize;
+    let paint = |hop: &str, view: &str, ms: f64| {
+        state.projectors.record_speed_sample(
+            TIMELINE_PAINT_SECONDS,
+            &[("hop", hop), ("view", view), ("surface", &batch.surface)],
+            ms,
+        );
+    };
     for s in batch.samples {
+        paint("arrival", &s.view, s.arrival_to_paint_ms);
         guard.push_timeline_paint(TimelinePaintRecord {
             at: now,
             surface: batch.surface.clone(),
@@ -719,6 +719,7 @@ pub(super) async fn timeline_paint_handler(
             if batch.clock_skew_ms.abs() <= MAX_CLOCK_SKEW_MS {
                 let server_ms = (painted - batch.clock_skew_ms) - server_now;
                 if server_ms >= -500 && (server_ms as f64) <= MAX_LATENCY_S * 1000.0 {
+                    paint("server", &s.view, server_ms.max(0) as f64);
                     guard.push_timeline_paint(TimelinePaintRecord {
                         at: now,
                         surface: batch.surface.clone(),

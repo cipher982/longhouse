@@ -39,6 +39,7 @@ sha2 = "0.10"
 thiserror = "2"
 tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"], optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "sync", "time", "macros", "io-util", "process"] }
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }

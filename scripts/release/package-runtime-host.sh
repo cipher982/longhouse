@@ -50,7 +50,6 @@ for file in \
     models.json \
     model-capabilities.json \
     tool-tiers.json \
-    speed-slos.toml \
     longhouse-antigravity-hook.sh \
     native_device_entrypoints.json; do
     [[ -f "$config_dir/$file" ]] || continue

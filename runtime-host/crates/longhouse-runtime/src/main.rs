@@ -41,13 +41,15 @@ mod routes_streams;
 mod routes_utility;
 mod routes_workspace;
 mod search_backend;
+mod speed_slos;
 mod tenant_manager;
 mod transcript_render;
 
 use agent_auth::{DeviceTokenCache, TokenRateLimiter};
 use anyhow::Result;
 use auth::AuthConfig;
-use axum::extract::{Request, State};
+use axum::extract::{MatchedPath, Request, State};
+use axum::http::header;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -132,51 +134,6 @@ async fn metrics_handler(
     .into_response()
 }
 
-/// Extract up to the first 4 `/`-delimited segments of an `/api/...` path with zero allocations.
-/// Returns `None` for non-`/api/` paths so static assets and SPA routes skip latency bucketing.
-fn extract_api_route_group(path: &str) -> Option<&str> {
-    if !path.starts_with("/api/") {
-        return None;
-    }
-    let mut slashes = 0usize;
-    for (idx, b) in path.bytes().enumerate() {
-        if b == b'/' {
-            slashes += 1;
-            if slashes == 4 {
-                return Some(&path[..idx]);
-            }
-        }
-    }
-    Some(path)
-}
-
-/// Inline stack buffer for carrying an API route label across `.await` without heap allocation.
-enum RouteGroupBuf {
-    Stack { buf: [u8; 128], len: usize },
-    Heap(String),
-}
-
-impl RouteGroupBuf {
-    fn from_slice(s: &str) -> Self {
-        if s.len() <= 128 {
-            let mut buf = [0u8; 128];
-            buf[..s.len()].copy_from_slice(s.as_bytes());
-            Self::Stack { buf, len: s.len() }
-        } else {
-            let mut out = String::with_capacity(s.len());
-            out.push_str(s);
-            Self::Heap(out)
-        }
-    }
-
-    fn as_str(&self) -> &str {
-        match self {
-            Self::Stack { buf, len } => std::str::from_utf8(&buf[..*len]).unwrap_or("other"),
-            Self::Heap(s) => s.as_str(),
-        }
-    }
-}
-
 async fn request_metrics_middleware(
     State((metrics, projectors, lifecycle)): State<(
         Arc<RuntimeMetrics>,
@@ -187,15 +144,24 @@ async fn request_metrics_middleware(
     next: Next,
 ) -> Response {
     let _in_flight = lifecycle.acquire_in_flight();
-    let route_group = extract_api_route_group(req.uri().path()).map(RouteGroupBuf::from_slice);
-    let started = Instant::now();
+    let api = req.uri().path().starts_with("/api/");
+    let matched = req.extensions().get::<MatchedPath>().cloned();
     let method = req.method().clone();
-    let path = route_group.as_ref().map(|g| g.as_str().to_owned());
+    let started = Instant::now();
     let resp = next.run(req).await;
     let status = resp.status().as_u16();
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-    if let Some(group) = &route_group {
-        projectors.record_request_latency(group.as_str(), elapsed_ms, status);
+    // Timed under the route template, never the raw path. Server-sent event
+    // responses are long-lived: their latency is stream_push_seconds.
+    let route = matched
+        .as_ref()
+        .map_or(speed_slos::UNMATCHED_ROUTE, MatchedPath::as_str);
+    let event_stream = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|v| v.as_bytes().starts_with(b"text/event-stream"));
+    if api && !event_stream {
+        projectors.record_request_latency(method.as_str(), route, elapsed_ms, status);
     }
     metrics.rust_requests_total.fetch_add(1, Ordering::Relaxed);
     let class = usize::from(status / 100).clamp(1, 5) - 1;
@@ -203,7 +169,7 @@ async fn request_metrics_middleware(
     if status >= 500 {
         tracing::warn!(
             %method,
-            route = path.as_deref().unwrap_or("non-api"),
+            route,
             status,
             elapsed_ms = elapsed_ms.round() as u64,
             "request failed"
@@ -363,37 +329,4 @@ pub(crate) fn build_router(state: AppState, enforce_local_host: bool) -> Router 
 #[tokio::main]
 async fn main() -> Result<()> {
     cli::run().await
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn extract_api_route_group_skips_non_api_and_truncates_to_four_segments() {
-        assert_eq!(extract_api_route_group("/"), None);
-        assert_eq!(extract_api_route_group("/assets/index-ABC.js"), None);
-        assert_eq!(extract_api_route_group("/_rust/metrics"), None);
-        assert_eq!(extract_api_route_group("/api"), None);
-        assert_eq!(extract_api_route_group("/api/health"), Some("/api/health"));
-        assert_eq!(
-            extract_api_route_group("/api/timeline/sessions"),
-            Some("/api/timeline/sessions")
-        );
-        assert_eq!(
-            extract_api_route_group("/api/timeline/sessions/1234-5678/events"),
-            Some("/api/timeline/sessions")
-        );
-        assert_eq!(
-            extract_api_route_group("/api/timeline/sessions/"),
-            Some("/api/timeline/sessions")
-        );
-
-        let stack_buf = RouteGroupBuf::from_slice("/api/timeline/sessions");
-        assert_eq!(stack_buf.as_str(), "/api/timeline/sessions");
-
-        let long_path = format!("/api/a/{}", "x".repeat(200));
-        let heap_buf = RouteGroupBuf::from_slice(&long_path);
-        assert_eq!(heap_buf.as_str(), long_path);
-    }
 }

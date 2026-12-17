@@ -1529,7 +1529,7 @@ fn speed_ledger_snapshot_and_bounded_rings_enforce_caps() {
     for i in 0..(MAX_LATENCY_SAMPLES_PER_ROUTE + 250) {
         let ms = (i % 100) as f64 + 1.0;
         let status = if i % 50 == 0 { 500 } else { 200 };
-        rt.record_request_latency("/api/timeline/sessions", ms, status);
+        rt.record_request_latency("GET", "/api/timeline/sessions", ms, status);
     }
     // Record event-loop lag including stalls >= 112ms.
     for i in 0..30 {
@@ -1537,7 +1537,7 @@ fn speed_ledger_snapshot_and_bounded_rings_enforce_caps() {
     }
     // Overfill per-session push ring beyond PUSH_RING_PER_SESSION (20).
     for i in 0..35 {
-        rt.record_session_stream_push("sess-1", "timeline", i as f64, Some(1_700_000_000_000));
+        rt.record_stream_push("timeline", "sess-1", Duration::from_millis(i as u64));
     }
     let pushes = rt.recent_pushes("sess-1");
     assert_eq!(pushes.len(), PUSH_RING_PER_SESSION);
@@ -1583,6 +1583,29 @@ fn speed_ledger_snapshot_and_bounded_rings_enforce_caps() {
         !rt.enqueue_apns_push(make_req(999)),
         "queue beyond APNS_QUEUE_CAPACITY must return false non-blockingly"
     );
+}
+
+#[test]
+fn catalog_queue_waits_count_from_the_second_writer_stats_poll() {
+    let rt = ProjectorsRuntimeState::new(ProjectorsConfig::default());
+    let stats = |pid: u32, slow: u64| {
+        let mut counts = vec![0u64; 44];
+        counts[30] = slow; // 2.0-2.6 s waits
+        json!({"pid": pid, "runtime_boot_id": "boot", "histograms": {"queue_wait": {"counts": counts}}})
+    };
+    let queue_wait = |rt: &ProjectorsRuntimeState| {
+        rt.speed_slos(3_600)
+            .into_iter()
+            .find(|r| r["id"] == "catalog_queue_wait")
+            .unwrap()
+    };
+    rt.record_writer_stats(stats(1, 100)); // the baseline: these waits predate the runtime
+    assert_eq!(queue_wait(&rt)["n"], 0);
+    rt.record_writer_stats(stats(1, 120));
+    assert_eq!(queue_wait(&rt)["n"], 20);
+    assert_eq!(queue_wait(&rt)["status"], "fail");
+    rt.record_writer_stats(stats(2, 5)); // catalogd restarted: all its waits are new
+    assert_eq!(queue_wait(&rt)["n"], 25);
 }
 
 #[test]

@@ -1,13 +1,21 @@
-# Longhouse speed SLOs: the one registry. The server loads it (zerg/speed/slos.py),
-# GET /api/speed reports each entry over 1 h / 24 h / 7 d from speed.db, and
+# Longhouse speed SLOs: the one registry. The runtime embeds it at build time
+# (runtime-host/crates/longhouse-runtime/src/speed_slos.rs), whose tests fail on
+# an invalid entry or a metric the runtime does not record. Each sample is counted
+# toward the SLOs that take it as it is recorded, in per-minute histograms held
+# in memory for 7 d (so a window never reaches back past the last restart).
+# GET /api/speed reports each entry over 1 h / 24 h / 7 d, and
 # /api/telemetry/selfcheck's `speed` verdict fails when a non-diagnostic entry's
-# 1 h p95 is over target with at least min_samples samples. That verdict is its
-# own field: it never fails the selfcheck's `ok`.
+# 1 h percentile is over target with at least min_samples samples. That verdict
+# is its own field: it never fails the selfcheck's `ok`.
 #
 # Fields:
 #   id           stable key
 #   title        short name shown on /speed
-#   metric       Prometheus histogram name (zerg/metrics.py or the catalogd collector)
+#   metric       one of the series the runtime records:
+#                  http_request_seconds               route (matched template)
+#                  stream_push_seconds                stream (timeline, workspace, machine_sessions)
+#                  timeline_paint_seconds             hop, view, surface (browser beacons)
+#                  catalog_writer_queue_wait_seconds  (catalogd's writer histogram)
 #   labels       every listed label must match exactly; unlisted labels merge
 #   route_group  (http_request_seconds only) count only routes in this [[route_group]]
 #   percentile   50, 95 or 99
@@ -16,10 +24,10 @@
 #   diagnostic   shown, never a speed-verdict failure (clock-skewed or advisory hops)
 #   description  what the number is, in a sentence
 #
-# Route groups sort http_request_seconds routes for SLOs and the /speed route
-# tables. A route template belongs to the first group with a matching prefix
-# that does not list it in exclude; every other route is "other" (machine
-# traffic, probes, telemetry beacons, exports).
+# A route group takes the http_request_seconds routes whose template starts
+# with one of its prefixes and is not listed in exclude; "other" is reserved.
+# Server-sent event responses are not timed as requests: their latency is
+# stream_push_seconds.
 #
 # The per-case probe budgets in session-propagation-sla.toml are a separate thing:
 # they bound scripted real-provider runs, not live traffic.
@@ -44,7 +52,7 @@ labels = { stream = "timeline" }
 percentile = 95
 target_ms = 250
 min_samples = 20
-description = "Pubsub publish to the timeline/rail SSE frame being written, including the targeted catalog read."
+description = "A catalog commit waking the timeline/rail stream to its SSE frame being written, including the 50 ms coalescing and the catalog read."
 
 [[slo]]
 id = "workspace_push"
@@ -54,7 +62,7 @@ labels = { stream = "workspace" }
 percentile = 95
 target_ms = 250
 min_samples = 20
-description = "Pubsub publish to the session workspace SSE frame being written."
+description = "A catalog commit waking a session workspace stream to its workspace_changed frame being written."
 
 [[slo]]
 id = "machine_sessions_push"
@@ -64,7 +72,7 @@ labels = { stream = "machine_sessions" }
 percentile = 95
 target_ms = 250
 min_samples = 20
-description = "Pubsub publish to the machine sessions SSE delta being written, including the batched catalog read (desktop and engine clients)."
+description = "A catalog commit waking the machine sessions stream to its SSE delta being written, including the catalog read (desktop and engine clients)."
 
 [[slo]]
 id = "client_paint"
@@ -91,7 +99,7 @@ description = "Interactive app routes (route group above), end to end in the ser
 id = "timeline_first_page"
 title = "Timeline page"
 metric = "http_request_seconds"
-labels = { route = "/api/timeline/sessions", method = "GET" }
+labels = { route = "/api/timeline/sessions" }
 percentile = 95
 target_ms = 300
 min_samples = 20
@@ -101,7 +109,7 @@ description = "GET /api/timeline/sessions, the timeline's first page read."
 id = "session_detail"
 title = "Session detail"
 metric = "http_request_seconds"
-labels = { route = "/api/timeline/sessions/{session_id}/workspace", method = "GET" }
+labels = { route = "/api/timeline/sessions/{session_id}/workspace" }
 percentile = 95
 target_ms = 500
 min_samples = 20
@@ -116,14 +124,3 @@ percentile = 95
 target_ms = 250
 min_samples = 20
 description = "Time a catalogd write waits behind other writes before it runs."
-
-[[slo]]
-id = "durable_ack"
-title = "Event age at ingest"
-metric = "event_age_at_ingest_seconds"
-labels = {}
-percentile = 95
-target_ms = 2000
-min_samples = 20
-diagnostic = true
-description = "Engine emitted_at to server receive. Machine and server clocks differ, so this is diagnostic only."

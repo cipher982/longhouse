@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, Request, State};
@@ -1170,6 +1170,9 @@ fn build_session_sse_stream(
         let mut first = true;
 
         loop {
+            // Deltas after a catalog commit are push-timed from it; the first
+            // read and fallback ticks are not pushes.
+            let mut woke_at = None;
             if !first {
                 tokio::select! {
                     biased;
@@ -1224,6 +1227,7 @@ fn build_session_sse_stream(
                                 if !should_refresh {
                                     continue;
                                 }
+                                woke_at = Some(Instant::now());
                             }
                             Some(CatalogStreamItem::Lagged { .. }) => {}
                             None => break,
@@ -1295,6 +1299,13 @@ fn build_session_sse_stream(
                                 .data(delta.to_string());
                             if tx.send(Ok(ev)).await.is_err() {
                                 return;
+                            }
+                            if let Some(at) = woke_at {
+                                state.projectors.record_stream_push(
+                                    "machine_sessions",
+                                    sid,
+                                    at.elapsed(),
+                                );
                             }
                         }
                     }

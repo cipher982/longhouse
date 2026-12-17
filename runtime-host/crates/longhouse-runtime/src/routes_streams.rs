@@ -1902,6 +1902,9 @@ fn build_timeline_sessions_sse_stream(
             if !should_refresh {
                 continue;
             }
+            // Frames after a wake are push-timed from it. A fallback tick or a
+            // lag resync is not a push.
+            let woke_at = (!from_fallback && !force_resync).then(Instant::now);
 
             // Debounce briefly (50ms) on normal in-process wakes to coalesce burst commits,
             // while remaining immediately responsive to cancel/drain.
@@ -1980,7 +1983,6 @@ fn build_timeline_sessions_sse_stream(
                     let next_key = timeline_card_diff_key(card.clone());
                     let changed =
                         force_resync || previous.get(&tid).map(|(_, old)| old) != Some(&next_key);
-                    previous.insert(tid, (sid, next_key));
                     if changed {
                         let ev = Event::default()
                             .event("session_upsert")
@@ -1997,7 +1999,13 @@ fn build_timeline_sessions_sse_stream(
                         if tx.send(Ok(ev)).await.is_err() {
                             return;
                         }
+                        if let Some(at) = woke_at {
+                            state
+                                .projectors
+                                .record_stream_push("timeline", &sid, at.elapsed());
+                        }
                     }
+                    previous.insert(tid, (sid, next_key));
                 }
             } else {
                 // A missed wake must not leave a healthy-looking heartbeat forever.
@@ -2821,6 +2829,7 @@ fn build_workspace_sse_stream(
             if matched_kind.is_none() && lagged_missed.is_none() && !from_fallback {
                 continue;
             }
+            let woke_at = (!from_fallback && lagged_missed.is_none()).then(Instant::now);
 
             match lookup_owned_session(&state, &session_id, owner_id).await {
                 Ok(Some(snap)) => {
@@ -2932,6 +2941,11 @@ fn build_workspace_sse_stream(
                         .data(payload.to_string());
                     if tx.send(Ok(ev)).await.is_err() {
                         return;
+                    }
+                    if let Some(at) = woke_at {
+                        state
+                            .projectors
+                            .record_stream_push("workspace", &session_id, at.elapsed());
                     }
 
                     if let Some(body) = pushed {
@@ -4702,6 +4716,9 @@ mod tests {
             wake_str.contains("session_upsert") && wake_str.contains(&sid2),
             "expected upsert for {sid2}, got {wake_str}"
         );
+        let pushes = state.projectors.recent_pushes(&sid2);
+        assert_eq!(pushes.len(), 1, "a commit wake is push-timed: {pushes:?}");
+        assert_eq!(pushes[0]["stream"], "timeline");
 
         // 3. Overflow the 2-slot bus to trigger CatalogStreamItem::Lagged -> authoritative resync!
         let sid3 = Uuid::new_v4().to_string();
@@ -4732,6 +4749,10 @@ mod tests {
         assert!(
             saw_sid3,
             "lag resync must emit full authoritative snapshot including {sid3}"
+        );
+        assert!(
+            state.projectors.recent_pushes(&sid3).is_empty(),
+            "a lag resync is not a push"
         );
 
         // 4. TenantCancel terminates stream immediately after emitting host_lifecycle.

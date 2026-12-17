@@ -479,12 +479,7 @@ pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfi
                     if let Some(Ok(stats)) =
                         race_cancel(&cancel, st.catalog.call("writer.stats.v2", json!({}))).await
                     {
-                        let mut speed = st
-                            .projectors
-                            .speed
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        speed.last_writer_stats = Some(stats);
+                        st.projectors.record_writer_stats(stats);
                     }
                 }
             }
