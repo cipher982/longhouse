@@ -980,6 +980,100 @@ describe("input rows", () => {
     });
   });
 
+  describe("a delta past an input that may move", () => {
+    beforeEach(() => {
+      vi.clearAllMocks();
+      apiMocks.fetchAgentSessionProjection.mockReset();
+    });
+    const turnOf = (data: { pages: AgentSessionProjectionResponse[] } | undefined) =>
+      data?.pages.at(-1)?.items.filter((item) => item.kind === "input").map((item) => item.input?.turn?.state ?? null);
+    const placed = (data: { pages: AgentSessionProjectionResponse[] } | undefined) =>
+      data?.pages.at(-1)?.items.flatMap((item, index, items) =>
+        item.kind === "input" ? [[items[index - 1]?.event?.id ?? null, item.input?.client_request_id]] : [],
+      );
+
+    it("declines a push that starts after a held input that may move, and the round reads from above it and settles it", async () => {
+      const sessionId = "push-past-moving";
+      const queryClient = new QueryClient();
+      const key = ["agent-session-projection-infinite", sessionId, { limit: 1000, branch_mode: "head" }];
+      // A send delivered into a turn that runs, 40 rows back.
+      const running = inputItem("web-1", { status: "delivered", turn: { turn_id: "t-1", state: "active", is_fresh: true } }, "anchored");
+      const settled = inputItem("web-1", { status: "delivered", turn: { turn_id: "t-1", state: "completed", is_fresh: true } }, "anchored");
+      const rows = page(range(1, 60)).items;
+      const heldTail = { ...page(range(1, 60), { revision: 12 }), items: [...rows.slice(0, 20), running, ...rows.slice(20)] };
+      queryClient.setQueryData(key, held(heldTail));
+      // A full round starts the correction clock, so pushes may apply.
+      apiMocks.fetchAgentSessionProjection.mockResolvedValueOnce(heldTail);
+      await refreshAgentSessionProjectionTail(queryClient, sessionId);
+
+      // The turn ends: the server pushes the newest rows, which do not reach the send.
+      const push = (revision: number, ids: number[]) => ({ ...page(ids, { revision }), anchor_cursor: `c-${ids[0] - 1}` });
+      expect(applyPushedInputRows(queryClient, sessionId, push(12, range(41, 60)))).toBe(false);
+      expect(applyPushedProjectionDelta(queryClient, sessionId, push(13, range(41, 61)))).toBe(false);
+      expect(turnOf(queryClient.getQueryData(key))).toEqual(["active"]);
+
+      // The round reads from above it; a read after row 20 serves it first.
+      apiMocks.fetchAgentSessionProjection.mockImplementationOnce(async () => {
+        const fresh = page(range(21, 61), { revision: 13 });
+        return { ...fresh, items: [settled, ...fresh.items] };
+      });
+      await expect(refreshAgentSessionProjectionTail(queryClient, sessionId)).resolves.toBe(true);
+      expect(apiMocks.fetchAgentSessionProjection.mock.calls.at(-1)?.[1]).toMatchObject({ anchor: "start", cursor: "c-20" });
+      expect(turnOf(queryClient.getQueryData(key))).toEqual(["completed"]);
+      expect(placed(queryClient.getQueryData(key))).toEqual([[20, "web-1"]]);
+    });
+
+    it("reads the whole tail when a delta drops a held input that may move without carrying or echoing it", async () => {
+      // A queued follow-up held at the tail; its turn started before the
+      // delta's rows, so the delta neither carries it nor shows it linked.
+      const followUp = inputItem("web-2", { status: "queued", intent: "follow_up", turn: null });
+      const heldTail = withItems(page(range(1, 25), { revision: 12 }), [followUp]);
+      // A delta read starts from the last twenty rows (after row 6).
+      const dropping = page(range(7, 26), { revision: 13 });
+      expect(applyProjectionDelta(held(heldTail), dropping, "c-6")).toBeNull();
+      // At the held revision too.
+      expect(applyProjectionDelta(held(heldTail), page(range(7, 25), { revision: 12 }), "c-6")).toBeNull();
+
+      const sessionId = "delta-drops-moving";
+      const queryClient = new QueryClient();
+      const key = ["agent-session-projection-infinite", sessionId, { limit: 1000, branch_mode: "head" }];
+      queryClient.setQueryData(key, held(heldTail));
+      apiMocks.fetchAgentSessionProjection.mockResolvedValueOnce(heldTail);
+      await refreshAgentSessionProjectionTail(queryClient, sessionId);
+      // The delta from above it drops it; the whole tail places it where its
+      // turn started.
+      const started = inputItem(
+        "web-2",
+        { status: "delivered", intent: "follow_up", turn: { turn_id: "t-2", state: "active", is_fresh: true, started_at: "2026-10-06T12:00:03Z" } },
+        "anchored",
+      );
+      const whole = page(range(1, 26), { revision: 13 });
+      apiMocks.fetchAgentSessionProjection.mockResolvedValueOnce(dropping);
+      apiMocks.fetchAgentSessionProjection.mockResolvedValueOnce({ ...whole, items: [...whole.items.slice(0, 3), started, ...whole.items.slice(3)] });
+      await expect(refreshAgentSessionProjectionTail(queryClient, sessionId)).resolves.toBe(true);
+      const reads = apiMocks.fetchAgentSessionProjection.mock.calls.slice(-2).map(([, params]) => params);
+      expect(reads[0]).toMatchObject({ anchor: "start", cursor: "c-6" });
+      expect(reads[1]).toMatchObject({ anchor: "tail" });
+      expect(reads[1]).not.toHaveProperty("cursor");
+      expect(placed(queryClient.getQueryData(key))).toEqual([[3, "web-2"]]);
+    });
+
+    it("applies that delta when a row in it carries the input's request id", () => {
+      const followUp = inputItem("web-2", { status: "queued", intent: "follow_up", turn: null });
+      const heldTail = withItems(page(range(1, 25), { revision: 12 }), [followUp]);
+      const rows = page(range(7, 26), { revision: 13 });
+      const last = rows.items.at(-1)!;
+      const echo: Item = {
+        ...last,
+        event: { ...last.event!, role: "user", input_origin: { authored_via: "longhouse", client_request_id: "web-2" } },
+      };
+      const next = applyProjectionDelta(held(heldTail), { ...rows, items: [...rows.items.slice(0, -1), echo] }, "c-6");
+      expect(next).not.toBeNull();
+      expect(placed(next ?? undefined)).toEqual([]);
+      expect(next?.pages.at(-1)?.items.at(-1)?.event?.input_origin?.client_request_id).toBe("web-2");
+    });
+  });
+
   it("keeps one copy of an input held twice, where the later copy stands", () => {
     // The held page has the wake where it waited; a newer read placed it
     // where its turn started.

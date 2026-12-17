@@ -614,6 +614,7 @@ export function applyProjectionDelta(
     if (anchorAt < 0) return null;
     const sameInputs = inputSignature(tail.items.slice(anchorAt + 1)) === inputSignature(delta.items);
     if (sameInputs && inputsSeqOf(delta) === inputsSeqOf(tail) && delta.inputs_sig === tail.inputs_sig) return data;
+    if (dropsMovingInput(tail.items, anchorAt, delta)) return null;
     const freshTail = withInputsOwed(tail, {
       ...tail,
       items: sameInputs ? tail.items : settleInputItems([...tail.items.slice(0, anchorAt + 1), ...delta.items]),
@@ -636,6 +637,7 @@ export function applyProjectionDelta(
     .slice(anchorAt + 1)
     .some((item) => !isInputItem(item) && !deltaKeys.has(projectionItemKey(item)));
   if (!deltaIsNewer && heldNewer && delta.items.length <= tail.items.length - kept.length) return data;
+  if (dropsMovingInput(tail.items, anchorAt, delta)) return null;
   // The tail page keeps its own older-direction cursor; the delta's points newer.
   // A newer transcript wins, rows and inputs; inputs read before ones the
   // page showed are read again.
@@ -650,6 +652,37 @@ export function applyProjectionDelta(
     inputs_sig: delta.inputs_sig,
   });
   return { pages: [...data.pages.slice(0, -1), freshTail], pageParams: data.pageParams };
+}
+
+/**
+ * Whether a delta replaces a held input that may still move (after its
+ * anchor) without carrying it or a row it became. It moved out of the
+ * delta's span (a queued follow-up whose turn started before the delta's
+ * rows) or linked to a row there: only the whole tail places it.
+ */
+function dropsMovingInput(
+  held: AgentSessionProjectionResponse["items"],
+  anchorAt: number,
+  delta: AgentSessionProjectionResponse,
+): boolean {
+  const carried = new Set(delta.items.flatMap((item) => (isInputItem(item) && item.input ? [inputItemIdentity(item.input)] : [])));
+  const echoed = new Set(
+    [...held.slice(0, anchorAt + 1), ...delta.items].map((item) => item.event?.input_origin?.client_request_id).filter(Boolean),
+  );
+  return held.slice(anchorAt + 1).some((item) => {
+    const input = item.input;
+    if (!input || !inputMayMove(item) || carried.has(inputItemIdentity(input))) return false;
+    return !(input.client_request_id && echoed.has(input.client_request_id));
+  });
+}
+
+/**
+ * Whether a held input that may still move stands at or before a pushed
+ * delta's anchor: the push replaces only what follows it, so the input would
+ * keep its old state. The caller reads from above it instead.
+ */
+function movingInputThrough(tail: AgentSessionProjectionResponse, anchorAt: number): boolean {
+  return tail.items.slice(0, anchorAt + 1).some(inputMayMove);
 }
 
 /** Rows asked for per read when joining held pages to a fresh tail (the server's most). */
@@ -1288,9 +1321,10 @@ async function refreshTailOnce(queryClient: QueryClient, sessionId: string, whol
  * instead of reading them back. True when every held transcript took them;
  * false sends the caller to refreshAgentSessionProjectionTail, which reads
  * over HTTP: a branch-mode "all" view (the push carries head rows), a pushed
- * anchor the held tail does not reach, a running tool call at or before that
- * anchor (its state may still change, and the push would not carry it), or
- * the once-a-minute full read that corrects drift.
+ * anchor the held tail does not reach, a running tool call or an input that
+ * may still move at or before that anchor (its state may still change, and
+ * the push would not carry it), or the once-a-minute full read that corrects
+ * drift.
  * `pushedProjectionDeltaMayApply` asks the questions that need no delta, so
  * a caller that already knows the answer is no reads over HTTP at once.
  */
@@ -1328,6 +1362,7 @@ export function applyPushedProjectionDelta(
     if (anchorAt < 0) return null;
     const firstRunning = tail.items.findIndex((item) => item.event?.tool_call_state === "running");
     if (firstRunning >= 0 && firstRunning <= anchorAt) return null;
+    if (movingInputThrough(tail, anchorAt)) return null;
     return queryKey;
   });
   if (plans.some((plan) => plan === null)) return false;
@@ -1386,6 +1421,11 @@ export function applyPushedInputRows(
     queryClient.setQueryData<InfiniteData<AgentSessionProjectionResponse>>(queryKey, (current) => {
       const tail = tailPage(current);
       if (!current || !tail || revisionOf(tail) !== revisionOf(delta)) return current;
+      const anchorAt = tail.items.findIndex((item) => item.event?.cursor === delta.anchor_cursor);
+      if (anchorAt >= 0 && movingInputThrough(tail, anchorAt)) {
+        applied = false;
+        return current;
+      }
       const next = applyProjectionDelta(current, delta, delta.anchor_cursor);
       if (next === null) applied = false;
       return next ?? current;
