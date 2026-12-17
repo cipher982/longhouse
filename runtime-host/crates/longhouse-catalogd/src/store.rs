@@ -92,6 +92,7 @@ pub struct CatalogReadStore {
     pool: Mutex<ReadPoolState>,
     pool_cv: std::sync::Condvar,
     shadow_cache: Mutex<Option<ShadowCandidateCache>>,
+    pub(crate) input_anchors: Mutex<crate::store_input_anchors::InputAnchorCache>,
 }
 
 impl CatalogReadStore {
@@ -111,6 +112,7 @@ impl CatalogReadStore {
             }),
             pool_cv: std::sync::Condvar::new(),
             shadow_cache: Mutex::new(None),
+            input_anchors: Mutex::default(),
         })
     }
 

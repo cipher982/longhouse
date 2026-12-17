@@ -21,15 +21,19 @@ export function isInputItem(item: ProjectionItem): boolean {
 const TERMINAL_TURN_STATES = new Set(["completed", "failed", "cancelled"]);
 
 /**
- * A user's input whose row can still change: in delivery, or its turn still
- * running (the server's `changing_inputs_off_page` rule). A pushed tail delta
- * cannot carry one it does not reach, so reads start above it.
+ * An input whose row can still change (the server's `input_may_move`): a
+ * user's input in delivery or whose turn still runs (its state shows), or a
+ * wake or notice whose turn has not started (the server moves it to where
+ * the turn starts). A read that does not reach one leaves it stale, so reads
+ * start above it and held pages above the tail are read again for it.
  */
-export function isChangingInput(item: ProjectionItem): boolean {
+export function inputMayMove(item: ProjectionItem): boolean {
   const input = item.kind === "input" ? item.input : null;
-  if (!input || (input.origin ?? "user") !== "user") return false;
+  if (!input) return false;
   const turnState = input.turn?.state;
-  return input.status !== "delivered" || (turnState != null && !TERMINAL_TURN_STATES.has(turnState));
+  const running = turnState != null && !TERMINAL_TURN_STATES.has(turnState);
+  if ((input.origin ?? "user") === "user") return input.status !== "delivered" || running;
+  return running && !input.turn?.started_at;
 }
 
 /**
@@ -79,10 +83,11 @@ export function inputsSeqOf(page: AgentSessionProjectionResponse | undefined): n
 }
 
 /**
- * A read whose input rows are older than the held page's: both say when they
- * were read, and the read's is earlier. At one transcript revision its rows
- * match the held ones, so taking it would only move the inputs back (a send
- * a push showed delivered going back to queued).
+ * A read whose input rows may be older than the held page's: the held page
+ * says when its rows were read, and the read is earlier or does not say. At
+ * one transcript revision its rows match the held ones, so taking it could
+ * only move the inputs back (a send a push showed delivered going back to
+ * queued). The server stamps every input-row read it serves.
  */
 export function hasOlderInputs(
   held: AgentSessionProjectionResponse | undefined,
@@ -90,5 +95,5 @@ export function hasOlderInputs(
 ): boolean {
   const heldSeq = inputsSeqOf(held);
   const freshSeq = inputsSeqOf(fresh);
-  return heldSeq !== null && freshSeq !== null && freshSeq < heldSeq;
+  return heldSeq !== null && (freshSeq === null || freshSeq < heldSeq);
 }

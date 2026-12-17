@@ -1890,19 +1890,30 @@ pub(super) async fn load_session_input_receipts(
     .unwrap_or_default()
 }
 
-/// The receipts and the catalog commit they were read at (`inputs_seq`).
+/// The receipts and the catalog commit they were read at (`inputs_seq`), or
+/// `None` when the read failed. A read serving input rows fails with it: an
+/// empty list in its place would tell a client to drop the inputs it holds.
 pub(super) async fn load_session_input_receipts_at(
     state: &AppState,
     resolved: &ResolvedSession,
     owner_id: i64,
-) -> (Vec<Value>, Option<i64>) {
+) -> Option<(Vec<Value>, Option<i64>)> {
     crate::routes_session_chat::list_recent_input_summaries_at(
         state,
         &resolved.effective_session_id,
         owner_id,
     )
     .await
-    .unwrap_or_default()
+    .ok()
+}
+
+/// The response for a read that asked for input rows when the receipts could
+/// not be read: the client keeps what it holds and reads again.
+pub(super) fn input_receipts_unavailable() -> axum::response::Response {
+    crate::http_util::json_err(
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        "input receipts unavailable; read again",
+    )
 }
 
 pub(super) async fn load_machine_sleeps(

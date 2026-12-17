@@ -316,19 +316,19 @@ impl TranscriptLatency {
     }
 
     /// The trace an ingest wake frame for `session_id` carries: the newest
-    /// traced envelope committed at or before `woke_seq` (the commits the
-    /// frame announces) that this stream has not sent (`last_sent`, a commit
-    /// sequence), with `s`, receive to this frame. `{}` when there is none, so
-    /// the browser still times its own hops. An envelope whose commit the
-    /// handler has not recorded yet is never guessed at.
-    pub fn frame_trace(&self, session_id: &str, woke_seq: i64, last_sent: &mut i64) -> Value {
+    /// traced envelope among the commits the frame announces (after
+    /// `after_seq`, up to `woke_seq`), with `s`, receive to this frame. `{}`
+    /// when there is none, so the browser still times its own hops. An
+    /// envelope whose commit the handler recorded only after its own frame
+    /// went out is never credited to a later frame's rows.
+    pub fn frame_trace(&self, session_id: &str, after_seq: i64, woke_seq: i64) -> Value {
         let inner = self.lock();
         let Some(p) = inner.pending.get(session_id).and_then(|queue| {
             queue
                 .iter()
                 .filter(|p| {
                     p.commit_seq
-                        .is_some_and(|seq| seq > *last_sent && seq <= woke_seq)
+                        .is_some_and(|seq| seq > after_seq && seq <= woke_seq)
                 })
                 .max_by_key(|p| p.commit_seq)
         }) else {
@@ -338,7 +338,6 @@ impl TranscriptLatency {
         if age > TRACE_MAX_AGE {
             return json!({});
         }
-        *last_sent = p.commit_seq.unwrap_or(*last_sent);
         json!({
             "p": p.provider_to_seen.map(round1),
             "e": p.engine_total.map(round1),
@@ -473,20 +472,19 @@ mod tests {
         let lat = TranscriptLatency::default();
         let received = Instant::now();
         lat.note_envelope("s1", &trace(), Some(1000), received);
-        let mut last = 0;
         // Not committed yet: no frame claims it.
-        assert_eq!(lat.frame_trace("s1", 7, &mut last), json!({}));
+        assert_eq!(lat.frame_trace("s1", 6, 7), json!({}));
         lat.note_committed("s1", received, Some(7));
         // A frame for an earlier commit does not take it either.
-        assert_eq!(lat.frame_trace("s1", 6, &mut last), json!({}));
-        let frame = lat.frame_trace("s1", 7, &mut last);
+        assert_eq!(lat.frame_trace("s1", 5, 6), json!({}));
+        let frame = lat.frame_trace("s1", 6, 7);
         assert_eq!(frame["p"], json!(10.0));
         assert_eq!(frame["e"], json!(30.0));
         assert_eq!(frame["u"], json!(15.0));
         assert!(frame["s"].as_f64().is_some());
-        // The same stream never sends one envelope's trace twice.
-        assert_eq!(lat.frame_trace("s1", 8, &mut last), json!({}));
-        assert_eq!(lat.frame_trace("other", 8, &mut 0), json!({}));
+        // The next frame announces later commits only.
+        assert_eq!(lat.frame_trace("s1", 7, 8), json!({}));
+        assert_eq!(lat.frame_trace("other", 6, 8), json!({}));
 
         let echoed: HashMap<String, Option<f64>> = [
             ("p".to_string(), Some(10.0)),
@@ -531,11 +529,26 @@ mod tests {
         lat.note_envelope("s1", &fast, None, second);
         lat.note_committed("s1", first, Some(10));
         lat.note_committed("s1", second, Some(11));
-        let mut last = 0;
-        assert_eq!(lat.frame_trace("s1", 10, &mut last)["e"], json!(100.0));
-        assert_eq!(lat.frame_trace("s1", 11, &mut last)["e"], json!(5.0));
-        // Another stream on the same session gets the newest one too.
-        assert_eq!(lat.frame_trace("s1", 11, &mut 0)["e"], json!(5.0));
+        assert_eq!(lat.frame_trace("s1", 9, 10)["e"], json!(100.0));
+        assert_eq!(lat.frame_trace("s1", 10, 11)["e"], json!(5.0));
+        // A frame announcing both carries the newest.
+        assert_eq!(lat.frame_trace("s1", 9, 11)["e"], json!(5.0));
+    }
+
+    #[test]
+    fn a_commit_recorded_after_its_frame_is_not_credited_to_the_next() {
+        let lat = TranscriptLatency::default();
+        let first = Instant::now();
+        let second = first + Duration::from_millis(1);
+        let slow = ShipTrace::parse("v1 o=1000 l=1000 a=1000 q=1000 s=1000 t=1100").unwrap();
+        lat.note_envelope("s1", &slow, None, first);
+        lat.note_envelope("s1", &trace(), None, second);
+        // Commit 10's wake frame goes out before its handler records it.
+        assert_eq!(lat.frame_trace("s1", 9, 10), json!({}));
+        lat.note_committed("s1", first, Some(10));
+        // Commit 11 wakes before its handler records it: commit 10's timing
+        // is not this frame's.
+        assert_eq!(lat.frame_trace("s1", 10, 11), json!({}));
     }
 
     #[test]

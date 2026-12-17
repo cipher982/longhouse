@@ -2158,11 +2158,141 @@ async fn an_input_row_stands_where_the_server_accepted_it() {
     state.lifecycle.cancel.cancel();
 }
 
+/// Rows can commit out of transcript order (a subagent's file, a resumed
+/// import). An input still stands after the newest row committed before it,
+/// and every page agrees on that, so paging through the session shows it once.
+#[tokio::test]
+async fn an_input_among_rows_committed_out_of_order_stands_on_one_page() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let tmp = TempDir::new("input-rows-out-of-order");
+    let host = Arc::new(HostContext::from_env().unwrap());
+    let tenant = open_test_tenant(host, &tmp.path, "tenant-input-rows-out-of-order");
+    let state = tenant.app_state();
+    let id = Uuid::new_v4();
+    let (epoch, generation) = (Uuid::new_v4(), Uuid::new_v4());
+    create_console_prompt(
+        &state,
+        id,
+        "claude",
+        "ask",
+        Utc::now() - chrono::Duration::seconds(5),
+        None,
+    )
+    .await;
+    // Transcript places 30, then 10, commit first; the send comes; then 20
+    // and 40.
+    let mut end = 0;
+    for (position, text) in [(30, "row 30"), (10, "row 10")] {
+        end = commit_transcript_rows(
+            &state,
+            id,
+            epoch,
+            generation,
+            end,
+            position,
+            &[(text, "assistant", text)],
+        )
+        .await;
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let send = state
+        .catalog
+        .call(
+            "session.input.receipt.upsert.v2",
+            json!({"receipt": {
+                "owner_id": 1,
+                "session_id": id.to_string(),
+                "thread_id": Value::Null,
+                "provider": "claude",
+                "device_id": "test-phone",
+                "client_request_id": "ios-send",
+                "intent": "auto",
+                "status": "delivered",
+                "text": "send",
+                "archive_session_input_id": Value::Null,
+                "control_command_id": Value::Null,
+                "delivery_request_id": Value::Null,
+                "error": Value::Null,
+                "expires_at": Value::Null,
+                "enqueue_archive_projection": false,
+            }}),
+        )
+        .await
+        .unwrap();
+    assert!(send.is_object(), "upsert: {send}");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    for (position, text) in [(20, "row 20"), (40, "row 40")] {
+        end = commit_transcript_rows(
+            &state,
+            id,
+            epoch,
+            generation,
+            end,
+            position,
+            &[(text, "assistant", text)],
+        )
+        .await;
+    }
+
+    let app = crate::build_router(state.clone(), false);
+    let read = |params: String| {
+        let app = app.clone();
+        async move {
+            let uri = format!("/api/timeline/sessions/{id}/projection?anchor=tail&inputs=rows{params}");
+            let response = app
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+            let body = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
+                .await
+                .unwrap();
+            serde_json::from_slice::<Value>(&body).unwrap()
+        }
+    };
+    let order = |page: &Value| -> Vec<String> {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| match item["kind"].as_str() {
+                Some("input") => format!("input:{}", item["input"]["text"].as_str().unwrap()),
+                _ => item["event"]["content_text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string(),
+            })
+            .collect()
+    };
+    let whole = order(&read("&limit=50".into()).await);
+    assert_eq!(
+        whole,
+        ["input:ask", "row 10", "row 20", "row 30", "input:send", "row 40"]
+    );
+    for limit in [1, 2, 3] {
+        let mut pages = Vec::new();
+        let mut page = read(format!("&limit={limit}")).await;
+        loop {
+            pages.push(order(&page));
+            let Some(cursor) = page["next_cursor"].as_str().map(str::to_string) else {
+                break;
+            };
+            page = read(format!("&limit={limit}&cursor={cursor}")).await;
+        }
+        let paged: Vec<String> = pages.into_iter().rev().flatten().collect();
+        assert_eq!(paged, whole, "pages of {limit}");
+    }
+    state.lifecycle.cancel.cancel();
+}
+
 /// A steer stands after the step it arrived during. On a page that starts
 /// after that step, it stays off the page, even though the page's first commit
 /// is the first one that read sees after the steer.
 #[tokio::test]
-async fn a_steer_from_before_a_page_stays_off_it() {
+async fn an_input_anchor_is_the_same_on_every_page() {
     let tmp = TempDir::new("input-anchor-page");
     let host = Arc::new(HostContext::from_env().unwrap());
     let tenant = open_test_tenant(host, &tmp.path, "tenant-input-anchor-page");
@@ -2236,15 +2366,11 @@ async fn a_steer_from_before_a_page_stays_off_it() {
     let anchors = whole["input_anchors"].as_array().unwrap().clone();
     let order_time = |key: &Value| key[0].as_i64().unwrap();
     assert_eq!(order_time(&anchors[1]) + 1000, order_time(&anchors[0]));
-    // The newest two objects (ev-3, ev-4): the steer still resolves to ev-2,
-    // before the page, so no page but ev-2's holds it; the send, accepted
-    // before anything this read walks was committed, is before the page.
+    // The newest two objects (ev-3, ev-4) get the same anchors: an anchor is
+    // one key for the session, so only the page holding ev-2 or ev-1 places
+    // these inputs.
     let newest = read(2).await;
     assert_eq!(newest["objects"].as_array().unwrap().len(), 2, "{newest}");
-    assert_eq!(
-        newest["input_anchors"],
-        json!([anchors[0], null]),
-        "{newest}"
-    );
+    assert_eq!(newest["input_anchors"], json!(anchors), "{newest}");
     state.lifecycle.cancel.cancel();
 }

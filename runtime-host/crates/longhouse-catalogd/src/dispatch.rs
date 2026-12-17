@@ -17,8 +17,7 @@ use serde_json::{json, Value};
 
 use crate::store::{CatalogReadStore, StoreError};
 use crate::store_control::SourceResumeTarget;
-use crate::store_transcript::InputAnchorRequest;
-use longhouse_catalog_core::transcript::MAX_ANCHORED_INPUTS;
+use crate::store_input_anchors::InputAnchorRequest;
 
 /// `storage.session.render_manifest.v2` `input_anchor_requests`: the
 /// Longhouse inputs the page will place, each `{at, next_step}` with `at` a
@@ -29,8 +28,8 @@ fn parse_input_anchor_requests(
 ) -> Result<Vec<InputAnchorRequest>, &'static str> {
     let items = match value {
         None | Some(Value::Null) => return Ok(Vec::new()),
-        Some(Value::Array(items)) if items.len() <= MAX_ANCHORED_INPUTS => items,
-        Some(_) => return Err("input_anchor_requests must be at most 2048 entries"),
+        Some(Value::Array(items)) => items,
+        Some(_) => return Err("input_anchor_requests must be a list"),
     };
     let parse = |item: &Value| -> Option<InputAnchorRequest> {
         let obj = item.as_object()?;

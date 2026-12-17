@@ -39,7 +39,7 @@ import {
   inputItemIdentity,
   inputSignature,
   inputsSeqOf,
-  isChangingInput,
+  inputMayMove,
   isInputItem,
   settleInputItems,
 } from "./projectionInputs";
@@ -495,6 +495,39 @@ function isOlderThanHeld(
   );
 }
 
+/**
+ * `next`, the tail page replacing `previous`, marked with the `inputs_seq`
+ * its inputs must reach (`inputs_owed_seq`) when they are older than ones
+ * `previous` showed: a read at a newer transcript revision whose receipts
+ * were read before a push the page had applied. Its rows win; its inputs are
+ * read again (heldInputsBehind). A page whose inputs reach the mark drops it.
+ * The mark lives on the page, not beside it: the query cache copies pages.
+ */
+function withInputsOwed(
+  previous: AgentSessionProjectionResponse,
+  next: AgentSessionProjectionResponse,
+): AgentSessionProjectionResponse {
+  const owed = Math.max(previous.inputs_owed_seq ?? Number.NEGATIVE_INFINITY, inputsSeqOf(previous) ?? Number.NEGATIVE_INFINITY);
+  const seq = inputsSeqOf(next);
+  const due = seq !== null && Number.isFinite(owed) && seq < owed ? owed : undefined;
+  if (next.inputs_owed_seq === due) return next;
+  const marked = { ...next, inputs_owed_seq: due };
+  if (due === undefined) delete marked.inputs_owed_seq;
+  return marked;
+}
+
+/**
+ * Whether a held tail took input rows older than ones it showed (a newer
+ * transcript read with receipts read before a push): the caller reads again,
+ * and that read's inputs are newer.
+ */
+export function heldInputsBehind(queryClient: QueryClient, sessionId: string): boolean {
+  return projectionInfiniteQueries(queryClient, sessionId).some((query) => {
+    const tail = tailPage(query.state.data as InfiniteData<AgentSessionProjectionResponse> | undefined);
+    return tail?.inputs_owed_seq != null;
+  });
+}
+
 /** Events re-read before the newest held one, so rows whose state can still change update. */
 const DELTA_OVERLAP_EVENTS = 20;
 /** A delta never re-reads older rows; one full tail read per this window corrects any drift. */
@@ -529,7 +562,7 @@ export function projectionDeltaAnchor(
   const items = tail.items;
   let index = Math.max(0, items.length - DELTA_OVERLAP_EVENTS);
   const firstRunning = items.findIndex(
-    (item) => item.event?.tool_call_state === "running" || isChangingInput(item),
+    (item) => item.event?.tool_call_state === "running" || inputMayMove(item),
   );
   if (firstRunning >= 0) index = Math.min(index, firstRunning);
   // Input rows carry no cursor: anchor on the transcript row before them.
@@ -579,11 +612,11 @@ export function applyProjectionDelta(
     if (anchorAt < 0) return null;
     const sameInputs = inputSignature(tail.items.slice(anchorAt + 1)) === inputSignature(delta.items);
     if (sameInputs && inputsSeqOf(delta) === inputsSeqOf(tail)) return data;
-    const freshTail: AgentSessionProjectionResponse = {
+    const freshTail = withInputsOwed(tail, {
       ...tail,
       items: sameInputs ? tail.items : settleInputItems([...tail.items.slice(0, anchorAt + 1), ...delta.items]),
       inputs_seq: inputsSeqOf(delta),
-    };
+    });
     return { pages: [...data.pages.slice(0, -1), freshTail], pageParams: data.pageParams };
   }
   if (anchorAt < 0) return null;
@@ -601,7 +634,9 @@ export function applyProjectionDelta(
     .some((item) => !isInputItem(item) && !deltaKeys.has(projectionItemKey(item)));
   if (!deltaIsNewer && heldNewer && delta.items.length <= tail.items.length - kept.length) return data;
   // The tail page keeps its own older-direction cursor; the delta's points newer.
-  const freshTail: AgentSessionProjectionResponse = {
+  // A newer transcript wins, rows and inputs; inputs read before ones the
+  // page showed are read again.
+  const freshTail = withInputsOwed(tail, {
     ...tail,
     generation_id: delta.generation_id,
     items: settleInputItems([...kept, ...delta.items]),
@@ -609,7 +644,7 @@ export function applyProjectionDelta(
     abandoned_events: delta.abandoned_events,
     transcript_revision: deltaRevision ?? tailRevision,
     inputs_seq: inputsSeqOf(delta),
-  };
+  });
   return { pages: [...data.pages.slice(0, -1), freshTail], pageParams: data.pageParams };
 }
 
@@ -634,7 +669,7 @@ const single = (tail: AgentSessionProjectionResponse): ProjectionPages => ({
  * always starts with a row the page holds, even when the page holds nothing
  * after it. It stays in the tail page where it can: the pages the reader
  * loaded above the tail keep their rows (a running call there is read again
- * on its own, rereadRunningAboveTail).
+ * on its own, rereadAboveTail).
  */
 function joinStart(data: ProjectionPages): ProjectionPages["pages"][number]["items"][number] | null {
   const items = data.pages.flatMap((page) => page.items);
@@ -790,26 +825,37 @@ async function refreshTailInFull(
   queryClient.setQueryData<ProjectionPages>(queryKey, (current) => {
     if (!current || current.pages.length === 0) return single(freshTail);
     if (isOlderThanHeld(tailPage(current), freshTail)) return current;
-    if ("reset" in joined) return joined.reset;
-    const next = stitchProjectionTail(current, joined.tail) ?? stitchProjectionTail(current, freshTail);
+    const next =
+      "reset" in joined
+        ? joined.reset
+        : (stitchProjectionTail(current, joined.tail) ?? stitchProjectionTail(current, freshTail));
     // The held pages moved while the join read and no longer fit it: keep
     // them, and let the next round read again.
-    if (!next) landed = false;
-    return next ?? current;
+    if (!next) {
+      landed = false;
+      return current;
+    }
+    const heldTail = tailPage(current);
+    const nextTail = tailPage(next);
+    if (!heldTail || !nextTail) return next;
+    const marked = withInputsOwed(heldTail, nextTail);
+    return marked === nextTail ? next : { ...next, pages: [...next.pages.slice(0, -1), marked] };
   });
   if (!landed) return false;
-  await rereadRunningAboveTail(queryClient, sessionId, queryKey, null);
+  await rereadAboveTail(queryClient, sessionId, queryKey, null);
   return true;
 }
 
 /**
- * Tool calls held above the tail window that were still running when their
- * rows slid out of it. A full tail read or a delta never reads them again, so
- * without this a call that finished later kept its spinner until a reload.
- * Re-reads each (all of them, or those a new row names by tool_call_id) and
- * puts the newer copy in place, a few reads per round.
+ * Rows held above the tail window whose state can still change: tool calls
+ * that were still running when their rows slid out of it, and inputs that may
+ * move (a send in delivery, a wake waiting for its turn). A full tail read or
+ * a delta never reads them again, so without this a call that finished later
+ * kept its spinner, and an input its old state, until a reload. Re-reads each
+ * (every running call, or those a new row names by tool_call_id, and every
+ * moving input) and puts what the read serves in place, a few reads per round.
  */
-async function rereadRunningAboveTail(
+async function rereadAboveTail(
   queryClient: QueryClient,
   sessionId: string,
   queryKey: ProjectionInfiniteKey,
@@ -817,16 +863,19 @@ async function rereadRunningAboveTail(
 ): Promise<void> {
   const { branch_mode } = queryKey[2];
   const tried = new Set<string>();
+  const wanted = (item: ProjectionPages["pages"][number]["items"][number]) => {
+    if (tried.has(projectionItemKey(item))) return false;
+    if (inputMayMove(item)) return true;
+    const event = item.event;
+    if (event?.tool_call_state !== "running") return false;
+    return only === null || (event.tool_call_id != null && only.has(event.tool_call_id));
+  };
   for (let read = 0; read < MAX_HISTORY_REREADS; read += 1) {
     const data = queryClient.getQueryData<ProjectionPages>(queryKey);
     const tail = tailPage(data);
     if (!data || !tail || data.pages.length < 2) return;
     const above = data.pages.slice(0, -1).flatMap((page) => page.items);
-    const at = above.findIndex((item) => {
-      const event = item.event;
-      if (event?.tool_call_state !== "running" || tried.has(projectionItemKey(item))) return false;
-      return only === null || (event.tool_call_id != null && only.has(event.tool_call_id));
-    });
+    const at = above.findIndex(wanted);
     if (at < 0) return;
     let before = at - 1;
     while (before >= 0 && !above[before].event?.cursor) before -= 1;
@@ -834,19 +883,22 @@ async function rereadRunningAboveTail(
     const rows = [...above, ...tail.items];
     while (after < rows.length && !rows[after].event?.cursor) after += 1;
     let page: AgentSessionProjectionResponse;
+    let from: ReadFrom;
     try {
       if (before >= 0) {
+        from = { after: above[before].event!.cursor! };
         page = await fetchAgentSessionProjection(sessionId, {
           limit: HISTORY_REREAD_ROWS,
           anchor: "start",
-          cursor: above[before].event!.cursor!,
+          cursor: from.after,
           branch_mode,
         });
       } else if (after < rows.length) {
+        from = { before: rows[after].event!.cursor! };
         page = await fetchAgentSessionProjection(sessionId, {
           limit: after - at,
           anchor: "tail",
-          cursor: rows[after].event!.cursor!,
+          cursor: from.before,
           branch_mode,
         });
       } else {
@@ -855,36 +907,133 @@ async function rereadRunningAboveTail(
     } catch {
       return;
     }
-    // A call this read covered and that is still running is not read again this round.
+    // A row this read covered and that may still change is not read again this round.
     tried.add(projectionItemKey(above[at]));
     for (const item of page.items) tried.add(projectionItemKey(item));
-    queryClient.setQueryData<ProjectionPages>(queryKey, (current) => replaceAboveTail(current, page));
+    queryClient.setQueryData<ProjectionPages>(queryKey, (current) => replaceAboveTail(current, page, from));
   }
 }
 
-/** Puts newer copies of rows held above the tail in place (the tail has its own reads). */
+/** Where a re-read above the tail read from: forward after a cursor row, or back before one. */
+type ReadFrom = { after: string } | { before: string };
+
+/**
+ * Puts what a re-read serves in place above the tail (the tail has its own
+ * reads). Rows take their newer copies. In the span the read covers, from
+ * the row it read after (or up to the row it read before) to the last row it
+ * returned, the inputs become exactly the ones the read served there: one it
+ * no longer serves (linked to its row, or moved) goes, and one it now serves
+ * comes in, after the row it follows.
+ */
 function replaceAboveTail(
   current: ProjectionPages | undefined,
   read: AgentSessionProjectionResponse,
+  from: ReadFrom,
 ): ProjectionPages | undefined {
   const tail = tailPage(current);
   if (!current || !tail || !sameTranscript(tail, read)) return current;
-  const newer = new Map(read.items.map((item) => [projectionItemKey(item), item]));
+  type Item = AgentSessionProjectionResponse["items"][number];
+  const abovePages = current.pages.slice(0, -1);
+  const held = abovePages.flatMap((page) => page.items);
+  const heldAt = new Map<string, number>();
+  held.forEach((item, index) => {
+    if (!isInputItem(item)) heldAt.set(projectionItemKey(item), index);
+  });
+  const newer = new Map(read.items.filter((item) => !isInputItem(item)).map((item) => [projectionItemKey(item), item]));
+
+  // The held span [start, end) the read covers, and its inputs by the row
+  // they follow (OPEN: before its first row; CLOSE: just before `end`).
+  const OPEN = "\u0000open";
+  const CLOSE = "\u0000close";
+  const served = new Map<string, Item[]>();
+  const serve = (key: string, item: Item) => served.set(key, [...(served.get(key) ?? []), item]);
+  let start: number;
+  let end: number;
+  if ("after" in from) {
+    const r = held.findIndex((item) => item.event?.cursor === from.after);
+    if (r < 0) return current;
+    const inTail = new Set(tail.items.filter((item) => !isInputItem(item)).map(projectionItemKey));
+    start = r + 1;
+    end = start;
+    let lastRow = OPEN;
+    let pending: Item[] = [];
+    for (const item of read.items) {
+      if (isInputItem(item)) {
+        pending.push(item);
+        continue;
+      }
+      const key = projectionItemKey(item);
+      for (const input of pending) serve(lastRow, input);
+      pending = [];
+      // Past the rows held above the tail: the read covers them all.
+      if (inTail.has(key)) {
+        end = held.length;
+        break;
+      }
+      const at = heldAt.get(key);
+      if (at === undefined) continue;
+      lastRow = key;
+      end = at + 1;
+    }
+    // Inputs after the last row the read returned stand past what it covers.
+  } else {
+    const c = held.findIndex((item) => item.event?.cursor === from.before);
+    end = c < 0 ? held.length : c;
+    const firstHeld = read.items.find((item) => !isInputItem(item) && heldAt.has(projectionItemKey(item)));
+    start = firstHeld ? heldAt.get(projectionItemKey(firstHeld))! : 0;
+    let lastRow: string | null = null;
+    let trailing: Item[] = [];
+    for (const item of read.items) {
+      if (!isInputItem(item)) {
+        lastRow = projectionItemKey(item);
+        trailing = [];
+      } else if (lastRow !== null && heldAt.has(lastRow)) {
+        serve(lastRow, item);
+      } else {
+        trailing.push(item);
+      }
+    }
+    // After rows older than every held one, the inputs that close the read
+    // stand just before the row it read before.
+    served.set(CLOSE, trailing);
+  }
+
+  const swap = (item: Item) => (isInputItem(item) ? item : (newer.get(projectionItemKey(item)) ?? item));
+  const out: Item[] = held.slice(0, start).map(swap);
+  out.push(...(served.get(OPEN) ?? []));
+  for (const item of held.slice(start, end)) {
+    if (isInputItem(item)) continue;
+    out.push(swap(item));
+    out.push(...(served.get(projectionItemKey(item)) ?? []));
+  }
+  out.push(...(served.get(CLOSE) ?? []));
+  out.push(...held.slice(end).map(swap));
+
+  // Back onto the pages: a row stays on its page, and an input goes with the row before it.
+  const pageOf = new Map<string, number>();
+  abovePages.forEach((page, index) => {
+    for (const item of page.items) if (!isInputItem(item)) pageOf.set(projectionItemKey(item), index);
+  });
+  const items: Item[][] = abovePages.map(() => []);
+  let on = 0;
+  for (const item of out) {
+    if (!isInputItem(item)) on = pageOf.get(projectionItemKey(item)) ?? on;
+    items[on].push(item);
+  }
   let changed = false;
   const pages = current.pages.map((page, index) => {
     if (index === current.pages.length - 1) return page;
-    let pageChanged = false;
-    const items = page.items.map((item) => {
-      const fresh = newer.get(projectionItemKey(item));
-      if (!fresh || fresh === item) return item;
-      pageChanged = true;
-      return fresh;
-    });
-    if (!pageChanged) return page;
+    const next = settleInputItems(items[index]);
+    if (next.length === page.items.length && next.every((item, at) => item === page.items[at])) return page;
     changed = true;
-    return { ...page, items };
+    return { ...page, items: next };
   });
   return changed ? { pages, pageParams: current.pageParams } : current;
+}
+
+/** Whether a page above the tail holds an input that may move (rereadAboveTail reads it). */
+function movingInputAboveTail(data: ProjectionPages | undefined): boolean {
+  return (data?.pages.slice(0, -1) ?? []).some((page) => page.items.some(inputMayMove));
 }
 
 /** The tool calls new rows name, when one of them is held above the tail as still running. */
@@ -964,8 +1113,9 @@ export async function refreshAgentSessionProjectionTail(
         return next ?? current;
       });
       if (!applied) return refreshTailInFull(queryClient, sessionId, queryKey);
-      const named = runningAboveTailNamedBy(queryClient.getQueryData(queryKey), delta.items);
-      if (named) await rereadRunningAboveTail(queryClient, sessionId, queryKey, named);
+      const held = queryClient.getQueryData<ProjectionPages>(queryKey);
+      const named = runningAboveTailNamedBy(held, delta.items);
+      if (named || movingInputAboveTail(held)) await rereadAboveTail(queryClient, sessionId, queryKey, named ?? new Set());
       return true;
     }),
   );
@@ -1033,19 +1183,20 @@ export function applyPushedProjectionDelta(
     });
     // A pushed row may finish a call held above the tail: read that call again.
     const named = runningAboveTailNamedBy(queryClient.getQueryData(queryKey), delta.items);
-    if (named) void rereadRunningAboveTail(queryClient, sessionId, queryKey, named);
+    if (named) void rereadAboveTail(queryClient, sessionId, queryKey, named);
   }
   return applied;
 }
 
 /**
- * Whether a held tail holds an input whose row can still change: a runtime
- * wake may have moved it, and the server could not push a delta for it.
+ * Whether a held page holds an input whose row can still change: a runtime
+ * wake may have moved it, and the server could not push a delta for it. Every
+ * held page counts: a wake waiting for its turn can sit on an older one.
  */
-export function heldTailHasChangingInput(queryClient: QueryClient, sessionId: string): boolean {
+export function heldInputsMayMove(queryClient: QueryClient, sessionId: string): boolean {
   return projectionInfiniteQueries(queryClient, sessionId).some((query) =>
-    (tailPage(query.state.data as InfiniteData<AgentSessionProjectionResponse> | undefined)?.items ?? []).some(
-      isChangingInput,
+    ((query.state.data as InfiniteData<AgentSessionProjectionResponse> | undefined)?.pages ?? []).some((page) =>
+      page.items.some(inputMayMove),
     ),
   );
 }
@@ -1184,12 +1335,15 @@ export function applyWakeRows(
         total: (tail.total ?? 0) + (rows.events_added ?? 0),
         transcript_revision: rows.transcript_revision,
       };
+      // Wake rows bring no inputs: the page keeps its inputs, their
+      // inputs_seq (a later read with older receipts still loses to them)
+      // and any read they are owed.
       return { pages: [...current.pages.slice(0, -1).map(withStates), freshTail], pageParams: current.pageParams };
     });
     // A row naming a call held above the tail that the states did not
     // settle: read that call again.
     const named = runningAboveTailNamedBy(queryClient.getQueryData(queryKey), rows.items);
-    if (named) void rereadRunningAboveTail(queryClient, sessionId, queryKey, named);
+    if (named) void rereadAboveTail(queryClient, sessionId, queryKey, named);
   }
   return { applied: true, fullReadDue };
 }

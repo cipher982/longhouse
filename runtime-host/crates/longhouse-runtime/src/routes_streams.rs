@@ -2651,7 +2651,6 @@ fn build_workspace_sse_stream(
         let mut last_commit_seq = initial_snap.commit_seq;
         // The commit of the newest envelope trace this stream sent
         // (`transcript_latency`).
-        let mut last_trace_seq: i64 = 0;
         // The receipts behind the input rows this stream last read: a receipt
         // or runtime write that changed none of them needs no read or push.
         let mut last_receipts_sig: Option<u64> = None;
@@ -2747,6 +2746,8 @@ fn build_workspace_sse_stream(
             let mut lagged_missed: Option<u64> = None;
             let mut from_fallback = false;
             let mut woke_seq: i64 = last_commit_seq;
+            // This frame announces the commits after this one, up to woke_seq.
+            let announced_after = last_commit_seq;
 
             tokio::select! {
                 biased;
@@ -2954,17 +2955,16 @@ fn build_workspace_sse_stream(
                     let input_rows = query.inputs.as_deref() == Some("rows");
                     let ingest_push = advanced && matched_kind == Some("ingest");
                     let mut inputs_unchanged = false;
+                    let mut receipts_sig = None;
                     if query.projection_delta == Some(true)
                         && !is_lag_resync
                         && input_rows
                         && inputs_moved
                         && !ingest_push
                     {
-                        let sig = receipts_signature(&state, &session_id, owner_id).await;
-                        inputs_unchanged = sig.is_some() && sig == last_receipts_sig;
-                        if sig.is_some() {
-                            last_receipts_sig = sig;
-                        }
+                        receipts_sig = receipts_signature(&state, &session_id, owner_id).await;
+                        inputs_unchanged =
+                            receipts_sig.is_some() && receipts_sig == last_receipts_sig;
                     }
                     let push_delta = query.projection_delta == Some(true)
                         && !is_lag_resync
@@ -2985,6 +2985,12 @@ fn build_workspace_sse_stream(
                         .unwrap_or(None),
                         _ => None,
                     };
+                    // The client holds these receipts only once a delta
+                    // carried them; until then it reads, and "unchanged"
+                    // would leave a failed read stale.
+                    if pushed.is_some() && receipts_sig.is_some() {
+                        last_receipts_sig = receipts_sig;
+                    }
                     let fanout_ms = now_ms();
                     let change_kind = if preview_changed && matched_kind.is_none() {
                         "transcript_preview"
@@ -3022,8 +3028,8 @@ fn build_workspace_sse_stream(
                     if change_kind == "ingest" {
                         payload["trace"] = state.utility.transcript_latency.frame_trace(
                             &session_id,
+                            announced_after,
                             woke_seq,
-                            &mut last_trace_seq,
                         );
                     }
                     let ev = Event::default()

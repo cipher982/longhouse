@@ -13,7 +13,8 @@ import {
   applyPushedInputRows,
   applyPushedProjectionDelta,
   applyWakeRows,
-  heldTailHasChangingInput,
+  heldInputsBehind,
+  heldInputsMayMove,
   heldTranscriptRevision,
   pushedProjectionDeltaMayApply,
   refreshAgentSessionProjectionTail,
@@ -409,10 +410,24 @@ export function useSessionWorkspace(
       // reported before it started: the next round reads the whole tail
       // instead of the same delta again.
       readWhole: false,
+      // Input rows were asked for while this round ran: it may have read
+      // before the change that asked, so landing does not settle them.
+      inputsAskedLate: false,
     };
     let disposed = false;
     let latestReported = 0;
     let retryTimer: number | null = null;
+    // The page owes a read for input rows: a frame or a declined push sent it
+    // to read, and no round has landed since. Input rows change at the held
+    // revision, so "behind" never says so. While owed, an "unchanged" frame
+    // does not excuse the read (it means unchanged since the last push, which
+    // this page declined or never held), and the backoff retries a failed one.
+    let inputsOwed = false;
+    const oweInputs = () => {
+      inputsOwed = true;
+      if (transcript.inFlight) transcript.inputsAskedLate = true;
+      runTranscript();
+    };
 
     // The live item this stream last showed (reply text, a call or a subagent).
     let heldPreview: SessionTranscriptPreview | null = null;
@@ -653,6 +668,7 @@ export function useSessionWorkspace(
       stopWaitingForDelta();
       transcript.inFlight = true;
       transcript.covers = latestReported;
+      transcript.inputsAskedLate = false;
       const whole = transcript.readWhole;
       transcript.readWhole = false;
       // The subagent list is read beside the transcript, not as part of the
@@ -676,19 +692,29 @@ export function useSessionWorkspace(
           transcript.readWhole = tailRead && transcript.covers > 0 && behind(transcript.covers);
           // Named on the beacon, so a stall of this kind shows in transcript-latency.
           if (transcript.readWhole) noteTranscriptFallback(sessionId, latestReported, "client:read_behind");
+          // A landed round settles the input rows it was asked for, unless
+          // the inputs it brought are older than ones held before it (a newer
+          // revision read at an older receipts commit): those are read again,
+          // at once the first time and then with the backoff.
+          const olderInputs = tailRead && heldInputsBehind(queryClient, sessionId);
+          if (tailRead) inputsOwed = transcript.inputsAskedLate || olderInputs;
+          if (olderInputs) {
+            transcript.failures += 1;
+            if (transcript.failures === 1) transcript.queued = true;
+          }
           if (transcript.queued) {
             transcript.queued = false;
-            if (behind(latestReported)) {
+            if (behind(latestReported) || inputsOwed) {
               runTranscript();
               return;
             }
           }
           if (transcript.retirePreview) retireReplyPreview();
           // Still behind what the server reported (the read failed, ran out
-          // its deadline, or saw an older snapshot): try again with backoff.
-          // A turn's last reply may be the last report for a long while, so
-          // waiting for the next one is not enough.
-          if (!behind(latestReported) || latestReported === 0) {
+          // its deadline, or saw an older snapshot), or still owing input
+          // rows: try again with backoff. A turn's last reply may be the last
+          // report for a long while, so waiting for the next one is not enough.
+          if ((!behind(latestReported) || latestReported === 0) && !inputsOwed) {
             transcript.failures = 0;
             return;
           }
@@ -699,8 +725,11 @@ export function useSessionWorkspace(
             return;
           }
           // A read that landed and left the page behind counts as a failure
-          // for the backoff, and the retry reads the whole tail.
-          transcript.failures = tailRead && !transcript.readWhole ? 0 : transcript.failures + 1;
+          // for the backoff, and the retry reads the whole tail. Older inputs
+          // were counted above.
+          if (!olderInputs) {
+            transcript.failures = tailRead && !transcript.readWhole ? 0 : transcript.failures + 1;
+          }
           if (retryTimer !== null) return;
           const delay = Math.min(
             TRANSCRIPT_RETRY_BASE_MS * 2 ** Math.max(0, transcript.failures - 1),
@@ -708,7 +737,7 @@ export function useSessionWorkspace(
           );
           retryTimer = window.setTimeout(() => {
             retryTimer = null;
-            if (!disposed && behind(latestReported)) runTranscript();
+            if (!disposed && (behind(latestReported) || inputsOwed)) runTranscript();
           }, delay);
         });
     };
@@ -918,19 +947,21 @@ export function useSessionWorkspace(
           }
           // A receipt, turn or runtime change moves an input row without a
           // new revision. The server pushes the tail for it, or says no input
-          // row changed; when it did neither (an input that can still change
-          // sits above the pushed rows), read: always for a receipt or turn
-          // change, which may be another client's new send, and for a runtime
-          // change while a held input can still change.
+          // row changed since its last push; when it did neither (the push
+          // ran out its time, or an input that can still change sits above
+          // the pushed rows), read: always for a receipt or turn change, which
+          // may be another client's new send, and for a runtime change while
+          // a held input can still change. "Unchanged" counts only once the
+          // page holds that last push.
           if (
             data.projection_delta !== "follows" &&
-            data.input_rows !== "unchanged" &&
+            (data.input_rows !== "unchanged" || inputsOwed) &&
             typeof data.transcript_revision === "number" &&
             !behind(data.transcript_revision) &&
             (data.change_kind === "console_turn" ||
-              (data.change_kind === "runtime" && heldTailHasChangingInput(queryClient, sessionId)))
+              (data.change_kind === "runtime" && heldInputsMayMove(queryClient, sessionId)))
           ) {
-            runTranscript();
+            oweInputs();
           }
         },
         onProjectionDelta: (data) => {
@@ -940,7 +971,7 @@ export function useSessionWorkspace(
           // the input rows may still be newer (a receipt or turn change).
           const deltaRevision = data.delta.transcript_revision;
           if (typeof deltaRevision === "number" && !behind(deltaRevision)) {
-            if (!applyPushedInputRows(queryClient, sessionId, data.delta)) runTranscript();
+            if (!applyPushedInputRows(queryClient, sessionId, data.delta)) oweInputs();
             return;
           }
           if (!applyPushedProjectionDelta(queryClient, sessionId, data.delta)) {
@@ -949,6 +980,8 @@ export function useSessionWorkspace(
             return;
           }
           noteTranscriptDelta(sessionId, deltaRevision, "delta");
+          // Newer rows, read at an older receipts commit than the inputs held.
+          if (heldInputsBehind(queryClient, sessionId)) oweInputs();
           // Rows a wake carried may follow the revision this delta brought.
           if (drainWaitingRows()) {
             runTranscript();

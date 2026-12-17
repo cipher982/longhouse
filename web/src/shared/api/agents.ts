@@ -433,6 +433,12 @@ export interface AgentSessionProjectionResponse {
    * rows match but whose inputs may not. Absent when unknown.
    */
   inputs_seq?: number | null;
+  /**
+   * Client-only, never served: the inputs_seq this page's inputs must reach.
+   * Set when a newer transcript read brought inputs read before ones the page
+   * showed; the client reads again until a page reaches it.
+   */
+  inputs_owed_seq?: number;
 }
 
 export interface AgentSessionWorkspaceRevision {

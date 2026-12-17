@@ -45,6 +45,7 @@ pub mod store_projectors;
 pub mod store_raw_commit;
 pub mod store_raw_lineage;
 pub mod store_reads_extra;
+pub mod store_input_anchors;
 pub mod store_render_repair;
 pub mod store_runtime;
 pub mod store_runtime_interactions;

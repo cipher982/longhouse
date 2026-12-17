@@ -37,7 +37,8 @@ use super::prepared_page::PageRequest;
 use super::projection::{
     attach_session_headers, build_machine_session_response, build_session_response_json,
     build_workspace_revision, load_machine_sleeps, load_session_hud_extras,
-    load_session_input_receipts, load_session_input_receipts_at, project_session_hud_json,
+    input_receipts_unavailable, load_session_input_receipts, load_session_input_receipts_at,
+    project_session_hud_json,
     resolve_live_session,
 };
 use super::render_cache::{
@@ -286,7 +287,13 @@ async fn session_workspace_impl(
     let (storage, provider_facts, media_refs, sync_warning) =
         load_session_hud_extras(&state, &resolved, owner_id, true).await;
     let (input_receipts, inputs_seq) =
-        load_session_input_receipts_at(&state, &resolved, owner_id).await;
+        match load_session_input_receipts_at(&state, &resolved, owner_id).await {
+            Some(receipts) => receipts,
+            None if include_projection && query.inputs.as_deref() == Some("rows") => {
+                return input_receipts_unavailable();
+            }
+            None => (Vec::new(), None),
+        };
     let sleeps = load_machine_sleeps(&state, &resolved, owner_id).await;
     let provider = resolved
         .legacy_facts
@@ -506,12 +513,17 @@ pub(crate) async fn read_session_projection(
 
     let resolved = resolve_live_session(&state, &session_id, owner_id, true).await?;
     let effective_uuid = parse_uuid_or_422(&resolved.effective_session_id, "session_id")?;
-    let ((storage, provider_facts, media_refs, _), sleeps, (input_receipts, inputs_seq)) = tokio::join!(
+    let ((storage, provider_facts, media_refs, _), sleeps, receipts) = tokio::join!(
         load_session_hud_extras(&state, &resolved, owner_id, false),
         load_machine_sleeps(&state, &resolved, owner_id),
         load_session_input_receipts_at(&state, &resolved, owner_id),
     );
     let inputs = query.inputs.as_deref() == Some("rows");
+    let (input_receipts, inputs_seq) = match receipts {
+        Some(receipts) => receipts,
+        None if inputs => return Err(input_receipts_unavailable()),
+        None => (Vec::new(), None),
+    };
     let page = PageRequest {
         anchor: &anchor,
         cursor: query.cursor.as_deref(),

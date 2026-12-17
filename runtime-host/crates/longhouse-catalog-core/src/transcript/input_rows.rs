@@ -11,10 +11,12 @@
 //! Place is by commit order on the server's own clock. An anchored input
 //! stands right after the newest transcript row the server had committed when
 //! it accepted the input (or started its Console turn); see
-//! `input_anchor_keys` in catalogd. A steer the agent took mid-turn stands
-//! after the step that was running when it arrived, since the agent reads it
-//! at its next step boundary. A tail input waits by the composer, after every
-//! row of the newest page.
+//! `store_input_anchors` in catalogd. That anchor is one key for the whole
+//! session, so every page agrees on where an input stands and exactly one
+//! page holds it. A steer the agent took mid-turn stands after the step that
+//! was running when it arrived, since the agent reads it at its next step
+//! boundary. A tail input waits by the composer, after every row of the
+//! newest page.
 
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
@@ -60,14 +62,9 @@ pub struct InputRow {
 
 const TERMINAL_TURN_STATES: [&str; 3] = ["completed", "failed", "cancelled"];
 
-/// Anchored inputs one page read resolves (`storage.session.render_manifest.v2`
-/// `input_anchors`). A session with more (years of wake-ups) serves its
-/// newest ones; older ones sit far above any page a client loads first.
-pub const MAX_ANCHORED_INPUTS: usize = 2048;
-
-/// The anchor catalogd returns for an input that stands after every row of
-/// the page it read.
-pub const ANCHOR_AFTER_PAGE: &str = "after";
+/// The anchor catalogd returns for a steer with no commit after it yet: it
+/// stands after every row so far.
+pub const ANCHOR_AFTER_ALL: &str = "after";
 
 fn str_at<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
     value
@@ -132,21 +129,6 @@ pub fn input_rows(receipts: &[Value]) -> Vec<InputRow> {
         rows.push(InputRow {
             placement,
             receipt: receipt.clone(),
-        });
-    }
-    let anchored = rows
-        .iter()
-        .filter(|row| row.placement.anchor_time().is_some())
-        .count();
-    let mut excess = anchored.saturating_sub(MAX_ANCHORED_INPUTS);
-    if excess > 0 {
-        // Receipts come oldest first: drop the oldest anchored ones.
-        rows.retain(|row| {
-            if excess > 0 && row.placement.anchor_time().is_some() {
-                excess -= 1;
-                return false;
-            }
-            true
         });
     }
     rows
@@ -302,12 +284,12 @@ fn input_item(session_id: &str, row: &InputRow) -> Value {
 /// Splice input rows into one page of projection items, in commit order.
 ///
 /// `anchors` holds, in the order of `input_anchor_requests(rows)`, each anchored
-/// input's anchor as catalogd returned it: a key, `null` (before every row of
-/// the page catalogd read, or before any row at all) or `"after"` (after
-/// every row of that page). An anchored input stands before the first row
-/// newer than its anchor; a page holds it only if the anchor falls inside the
-/// page, or beyond the page on the side where no more rows exist. Tail inputs
-/// end the newest page.
+/// input's anchor as catalogd returned it: the key of the newest row committed
+/// by then, `null` (before every row of the session) or `"after"` (after every
+/// row so far). An anchored input stands before the first row newer than its
+/// anchor; a page holds it only if the anchor falls inside the page, or
+/// beyond the page on the side where no more rows exist. Tail inputs end the
+/// newest page.
 pub fn splice_input_rows(
     items: Vec<Value>,
     rows: &[InputRow],
@@ -335,7 +317,7 @@ pub fn splice_input_rows(
             }
             InputPlacement::At(at) | InputPlacement::AfterStep(at) => {
                 let raw = anchor_iter.next();
-                if raw.and_then(Value::as_str) == Some(ANCHOR_AFTER_PAGE) {
+                if raw.and_then(Value::as_str) == Some(ANCHOR_AFTER_ALL) {
                     if edges.newest {
                         placed.push((items.len(), at.clone(), input_item(session_id, row)));
                     }
@@ -343,7 +325,7 @@ pub fn splice_input_rows(
                 }
                 let anchor = raw.and_then(parse_anchor_key);
                 let index = match (&anchor, &first_key, &last_key) {
-                    // Before every row catalogd read for this page.
+                    // Before every row of the session.
                     (None, _, _) => edges.opens(None).then_some(0),
                     // An empty page: no rows on this side of its cursor.
                     (Some(a), None, _) | (Some(a), _, None) => {
@@ -628,9 +610,9 @@ mod tests {
         assert_eq!(ids(&out), ["e1", "sleep:1", "in:a", "e2"]);
     }
     #[test]
-    fn an_input_after_the_page_stands_only_on_the_newest_page() {
+    fn an_input_after_every_row_stands_only_on_the_newest_page() {
         let rows = input_rows(&[receipt("wake:1", json!({"origin": "wake"}))]);
-        let after = [json!(ANCHOR_AFTER_PAGE)];
+        let after = [json!(ANCHOR_AFTER_ALL)];
         let items = || vec![row(1), row(2)];
         let newest = PageEdges {
             newest: true,
@@ -653,15 +635,15 @@ mod tests {
     }
 
     #[test]
-    fn a_long_session_serves_its_newest_anchored_inputs() {
-        let receipts: Vec<Value> = (0..MAX_ANCHORED_INPUTS + 3)
+    fn a_long_session_serves_every_anchored_input() {
+        let receipts: Vec<Value> = (0..5000)
             .map(|i| receipt(&format!("wake:{i}"), json!({"origin": "wake"})))
             .chain([receipt("web-queued", json!({"status": "queued"}))])
             .collect();
         let rows = input_rows(&receipts);
-        assert_eq!(rows.len(), MAX_ANCHORED_INPUTS + 1);
-        assert_eq!(input_anchor_requests(&rows).len(), MAX_ANCHORED_INPUTS);
-        assert_eq!(rows[0].receipt["client_request_id"], "wake:3");
+        assert_eq!(rows.len(), 5001);
+        assert_eq!(input_anchor_requests(&rows).len(), 5000);
+        assert_eq!(rows[0].receipt["client_request_id"], "wake:0");
         assert_eq!(rows.last().unwrap().placement, InputPlacement::Tail);
     }
     #[test]

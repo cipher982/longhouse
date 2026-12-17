@@ -16,7 +16,8 @@ const agentSessionMocks = vi.hoisted(() => ({
   // The revision of the held transcript tail; tests move it as reads land.
   heldTranscriptRevision: vi.fn((): number | null => 10),
   heldTailHasRunningTool: vi.fn(() => false),
-  heldTailHasChangingInput: vi.fn(() => false),
+  heldInputsMayMove: vi.fn(() => false),
+  heldInputsBehind: vi.fn(() => false),
 }));
 const visibilityMocks = vi.hoisted(() => ({
   useDocumentVisible: vi.fn(),
@@ -1014,18 +1015,105 @@ describe("useSessionWorkspace", () => {
       await flush();
       expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
 
-      agentSessionMocks.heldTailHasChangingInput.mockReturnValueOnce(true);
+      agentSessionMocks.heldInputsMayMove.mockReturnValueOnce(true);
       act(() => handlers()?.onWorkspaceChanged?.(wake("runtime")));
       await flush();
       expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
 
       // The server checked: no input row changed, so there is nothing to read.
-      agentSessionMocks.heldTailHasChangingInput.mockReturnValue(true);
+      agentSessionMocks.heldInputsMayMove.mockReturnValue(true);
       act(() => handlers()?.onWorkspaceChanged?.(wake("console_turn", { input_rows: "unchanged" })));
       act(() => handlers()?.onWorkspaceChanged?.(wake("runtime", { input_rows: "unchanged" })));
       await flush();
       expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
-      agentSessionMocks.heldTailHasChangingInput.mockReturnValue(false);
+      agentSessionMocks.heldInputsMayMove.mockReturnValue(false);
+    });
+
+    it("still reads input rows a declined push or a bare frame asked for after the read fails, through unchanged frames", async () => {
+      // The server records what it pushed, so "unchanged" means unchanged
+      // since a push this page declined: the failed read must not end there.
+      const wake = (change_kind: string, extra: Record<string, unknown> = {}) => ({
+        ...ingest(10),
+        change_kind,
+        ...extra,
+      });
+      for (const ask of ["declined push", "bare frame"] as const) {
+        const handlers = capture();
+        agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementation(() => Promise.resolve(false));
+        if (ask === "declined push") {
+          agentSessionMocks.applyPushedInputRows.mockReturnValueOnce(false);
+          act(() => handlers()?.onProjectionDelta?.(delta(10)));
+        } else {
+          // The push ran out its time: no marker at all.
+          act(() => handlers()?.onWorkspaceChanged?.(wake("console_turn")));
+        }
+        await flush();
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+        act(() => handlers()?.onWorkspaceChanged?.(wake("console_turn", { input_rows: "unchanged" })));
+        await flush();
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+        // No frame at all: the backoff retries though the page is not
+        // behind, and this time the round lands.
+        agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementation(() => Promise.resolve(true));
+        await wait(1_100);
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(3);
+        // The rows are settled: "unchanged" counts again, and nothing retries.
+        act(() => handlers()?.onWorkspaceChanged?.(wake("console_turn", { input_rows: "unchanged" })));
+        await wait(2_100);
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(3);
+      }
+    }, 15_000);
+
+    it("reads input rows again when a change arrives while the round that would settle them runs", async () => {
+      const handlers = capture();
+      let land: (ok: boolean) => void = () => {};
+      agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementationOnce(
+        () => new Promise<boolean>((resolve) => (land = resolve)),
+      );
+      const turn = { ...ingest(10), change_kind: "console_turn" };
+      act(() => handlers()?.onWorkspaceChanged?.(turn));
+      // A second send lands while the first read runs; that read may predate it.
+      act(() => handlers()?.onWorkspaceChanged?.(turn));
+      await act(async () => land(true));
+      await flush();
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+      await wait(1_100);
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+    });
+
+    it("reads again at once when newer rows hold older inputs than the page had, then backs off", async () => {
+      const handlers = capture();
+      // The round lands a newer revision read at an older receipts commit.
+      agentSessionMocks.heldInputsBehind.mockReturnValue(true);
+      agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementation(() => {
+        held = 11;
+        return Promise.resolve(true);
+      });
+      act(() => handlers()?.onWorkspaceChanged?.(ingest(11)));
+      await flush();
+      await flush();
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+      // Still older: the next read waits out the backoff instead of spinning.
+      await wait(500);
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+      agentSessionMocks.heldInputsBehind.mockReturnValue(false);
+      await wait(2_100);
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(3);
+      await wait(4_200);
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(3);
+    }, 15_000);
+
+    it("reads when a pushed newer revision holds older inputs than the page had", async () => {
+      const handlers = capture();
+      agentSessionMocks.applyPushedProjectionDelta.mockImplementation(() => {
+        held = 11;
+        return true;
+      });
+      agentSessionMocks.heldInputsBehind.mockReturnValueOnce(true);
+      act(() => handlers()?.onWorkspaceChanged?.(ingest(11, { projection_delta: "follows" })));
+      act(() => handlers()?.onProjectionDelta?.(delta(11)));
+      await flush();
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
     });
 
     it("reads over HTTP when the pushed rows never come", async () => {
