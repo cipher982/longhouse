@@ -248,8 +248,9 @@ class PlanTests(RepoFixture):
         globs = rp.runtime_image_globs()
         self.assertIn("server/**", globs)
         self.assertIn("scripts/ops/oci_registry.py", globs)
-        # docker/runtime.dockerfile copies it beside the shape catalog for the shape canary.
-        self.assertIn("scripts/qa/transcript_census.py", globs)
+        # The Runtime Host's shape canary compiles the catalogs in; the census script does not ship.
+        self.assertIn("schemas/transcript_shapes/**", globs)
+        self.assertNotIn("scripts/qa/transcript_census.py", globs)
         self.assertNotIn("docs/**", globs)
 
 

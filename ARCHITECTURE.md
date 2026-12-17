@@ -149,7 +149,10 @@ A persistent no-terminal process is not a fourth mode and not a valid Helm launc
   are declared under `transcript_signals` in `schemas/managed_providers.yml`.
   `schemas/transcript_shapes/` is the append-only catalog of every transcript
   line shape seen per provider version, and `scripts/qa/transcript_census.py`
-  fails on a shape nobody has classified.
+  fails on a shape nobody has classified. The Runtime Host classifies every
+  record it ingests the same way and lists the shapes the catalog does not
+  know under `unrecognized_shapes` in `GET /api/agents/ingest-health`
+  (`runtime-host/crates/longhouse-runtime/src/shape_canary.rs`).
 
 ## Code map
 

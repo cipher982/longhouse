@@ -1,0 +1,586 @@
+{
+ "about": "Written by `scripts/qa/transcript_census.py vectors --write` from the transcript fixtures it lists; runtime-host/crates/longhouse-runtime/src/shape_canary.rs must give every line the same shape, version and verdict.",
+ "rows": [
+  {
+   "provider": "claude",
+   "shape": "<unparseable>",
+   "version": null,
+   "classified": false,
+   "line": "this is not json at all }{broken"
+  },
+  {
+   "provider": "claude",
+   "shape": "agent-name",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"agent-name\",\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"agentName\":\"Custom User Rename\"}"
+  },
+  {
+   "provider": "claude",
+   "shape": "ai-title",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"ai-title\",\"aiTitle\":\"G55 app tablet UI beautification\",\"sessionId\":\"7e1c2a9e-2f4b-4c1d-9a3e-5b6c7d8e9f01\"}"
+  },
+  {
+   "provider": "claude",
+   "shape": "assistant/text",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"assistant\",\"uuid\":\"assistant-0000-0000-0000-000000000003\",\"timestamp\":\"2026-08-20T10:00:02.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"All checks passed.\"}],\"usage\":{\"input_tokens\":12,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0,\"output_tokens\":9}}}"
+  },
+  {
+   "provider": "claude",
+   "shape": "assistant/text+thinking",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"assistant\",\"uuid\":\"a-2\",\"parentUuid\":\"u-2\",\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"timestamp\":\"2026-11-14T10:00:10Z\",\"message\":{\"model\":\"claude-opus-5\",\"role\":\"assistant\",\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":100,\"cache_creation_input_tokens\":50,\"cache_read_input_tokens\":46500,\"output_tokens\":140},\"content\":[{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"ErUBSigTestSignature\"},{\"type\":\"text\",\"text\":\"Background audit launched.\"}]}}"
+  },
+  {
+   "provider": "claude",
+   "shape": "assistant/text+thinking+tool_use",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"assistant\",\"uuid\":\"a-1\",\"parentUuid\":\"u-1\",\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"timestamp\":\"2026-11-14T10:00:03Z\",\"message\":{\"model\":\"claude-opus-5\",\"role\":\"assistant\",\"stop_reason\":\"tool_use\",\"usage\":{\"input_tokens\":1200,\"cache_creation_input_tokens\":300,\"cache_read_input_tokens\":45000,\"output_tokens\":85,\"output_tokens_details\":{\"thinking_tokens\":24}},\"content\":[{\"type\":\"thinking\",\"thinking\":\"Inspecting git status and spawning background audit.\"},{\"type\":\"text\",\"text\":\"Starting repository inspection now.\"},{\"type\":\"tool_use\",\"id\":\"tu-agent-1\",\"name\":\"Bash\",\"input\":{\"command\":\"git status -s\",\"description\":\"Check modified files\"}}]}}"
+  },
+  {
+   "provider": "claude",
+   "shape": "assistant/text+tool_use",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"assistant\",\"uuid\":\"a-multi\",\"timestamp\":\"2026-01-01T00:00:01Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Looking around\"},{\"type\":\"tool_use\",\"id\":\"toolu_grep1\",\"name\":\"Grep\",\"input\":{\"pattern\":\"Longhouse\"}},{\"type\":\"tool_use\",\"id\":\"toolu_grep2\",\"name\":\"Grep\",\"input\":{\"pattern\":\"tool_call\"}},{\"type\":\"tool_use\",\"id\":\"toolu_read1\",\"name\":\"Read\",\"input\":{\"file_path\":\"/repo/README.md\"}}]}}"
+  },
+  {
+   "provider": "claude",
+   "shape": "assistant/thinking",
+   "version": "2.1.300",
+   "classified": true,
+   "line": "{\"parentUuid\":\"u-1\",\"isSidechain\":false,\"userType\":\"external\",\"cwd\":\"/tmp/items\",\"sessionId\":\"5d0a7f3e-1c2b-4a5d-8e9f-0a1b2c3d4e5f\",\"version\":\"2.1.300\",\"gitBranch\":\"main\",\"uuid\":\"a-1\",\"timestamp\":\"2026-11-15T10:00:01.000Z\",\"type\":\"assistant\",\"message\":{\"model\":\"claude-opus-5\",\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"sig-withheld\"}],\"stop_reason\":\"tool_use\",\"usage\":{\"input_tokens\":3,\"output_tokens\":9}}}"
+  },
+  {
+   "provider": "claude",
+   "shape": "assistant/tool_use",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"assistant\",\"uuid\":\"a1\",\"timestamp\":\"2026-01-01T00:00:01Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_bdrk_01IMG\",\"name\":\"Read\",\"input\":{\"file_path\":\"/tmp/screenshot.png\"}}]}}"
+  },
+  {
+   "provider": "claude",
+   "shape": "cost-state",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"cost-state\",\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"totalCostUSD\":4.25,\"totalDuration\":125000,\"totalAPIDuration\":95000,\"totalAPIDurationWithoutRetries\":92000,\"totalToolDuration\":30000,\"totalLinesAdded\":42,\"totalLinesRemoved\":9,\"hasUnknownModelCost\":false,\"modelUsage\":{\"claude-opus-5\":{\"inputTokens\":1300,\"outputTokens\":225,\"costUSD\":4.25}}}"
+  },
+  {
+   "provider": "claude",
+   "shape": "custom-title",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"custom-title\",\"customTitle\":\"Renamed In Terminal\",\"sessionId\":\"11111111-2222-3333-4444-555555555555\"}"
+  },
+  {
+   "provider": "claude",
+   "shape": "permission-mode",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"permission-mode\",\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"permissionMode\":\"bypassPermissions\"}"
+  },
+  {
+   "provider": "claude",
+   "shape": "queue-operation",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"timestamp\":\"2026-11-14T10:00:18Z\",\"deliveryId\":\"dlv-1\",\"reason\":\"background_agent\",\"content\":\"<task-notification>\\n<task-id>a1b2c3d</task-id>\\n<tool-use-id>tu-agent-1</tool-use-id>\\n<output-file>/tmp/subagents/a1b2c3d.out</output-file>\\n<status>completed</status>\\n<summary>Agent \\\"Audit backend signals\\\" completed</summary>\\n<result>Found 3 fidelity gaps</result>\\n<usage><total_tokens>24500</total_tokens><tool_uses>7</tool_uses><duration_ms>18320</duration_ms></usage>\\n</task-notification>\\nFull transcript saved\"}"
+  },
+  {
+   "provider": "claude",
+   "shape": "system/api_error",
+   "version": "2.1.258",
+   "classified": true,
+   "line": "{\"parentUuid\":\"u-1\",\"isSidechain\":false,\"userType\":\"external\",\"cwd\":\"/Users/test/project\",\"sessionId\":\"7e1c2a9e-2f4b-4c1d-9a3e-5b6c7d8e9f01\",\"version\":\"2.1.258\",\"gitBranch\":\"main\",\"type\":\"system\",\"subtype\":\"api_error\",\"error\":\"API Error: 529 Overloaded\",\"retryAttempt\":1,\"maxRetries\":10,\"retryInMs\":1000,\"level\":\"error\",\"uuid\":\"s-0\",\"timestamp\":\"2026-09-03T14:18:31.000Z\"}"
+  },
+  {
+   "provider": "claude",
+   "shape": "system/away_summary",
+   "version": "2.1.258",
+   "classified": true,
+   "line": "{\"parentUuid\":\"s-1\",\"isSidechain\":false,\"userType\":\"external\",\"cwd\":\"/Users/test/project\",\"sessionId\":\"7e1c2a9e-2f4b-4c1d-9a3e-5b6c7d8e9f01\",\"version\":\"2.1.258\",\"gitBranch\":\"main\",\"type\":\"system\",\"subtype\":\"away_summary\",\"content\":\"Rebuilt the G55 tablet DRIVE page as a center-console instrument showing what the factory cluster can't. v35 is installed and pushed. Next: check it in the truck. (disable recaps in /config)\",\"isMeta\":true,\"uuid\":\"s-2\",\"timestamp\":\"2026-09-02T23:10:05.294Z\"}"
+  },
+  {
+   "provider": "claude",
+   "shape": "system/compact_boundary",
+   "version": "2.1.258",
+   "classified": true,
+   "line": "{\"parentUuid\":\"a-2\",\"isSidechain\":false,\"userType\":\"external\",\"cwd\":\"/Users/test/project\",\"sessionId\":\"7e1c2a9e-2f4b-4c1d-9a3e-5b6c7d8e9f01\",\"version\":\"2.1.258\",\"gitBranch\":\"main\",\"type\":\"system\",\"subtype\":\"compact_boundary\",\"content\":\"Conversation compacted\",\"compactMetadata\":{\"trigger\":\"manual\",\"preTokens\":269584,\"postTokens\":15694,\"cumulativeDroppedTokens\":253890,\"durationMs\":144947},\"uuid\":\"s-3\",\"timestamp\":\"2026-09-03T14:19:00.000Z\"}"
+  },
+  {
+   "provider": "claude",
+   "shape": "system/microcompact_boundary",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"system\",\"subtype\":\"microcompact_boundary\",\"uuid\":\"sys-mc\",\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"timestamp\":\"2026-11-14T10:00:30Z\",\"microcompactMetadata\":{\"trigger\":\"auto\",\"tokensSaved\":14200}}"
+  },
+  {
+   "provider": "claude",
+   "shape": "system/scheduled_task_fire",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"system\",\"subtype\":\"scheduled_task_fire\",\"uuid\":\"sys-sched\",\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"timestamp\":\"2026-11-14T10:00:25Z\",\"taskId\":\"cron-1\",\"taskKind\":\"cron\",\"cron\":\"*/5 * * * *\",\"cronKind\":\"recurring\",\"prompt\":\"Check canary\",\"content\":\"Running scheduled canary check\"}"
+  },
+  {
+   "provider": "claude",
+   "shape": "system/stop_hook_summary",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"system\",\"subtype\":\"stop_hook_summary\",\"uuid\":\"sys-stop\",\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"timestamp\":\"2026-11-14T10:00:32Z\",\"preventedContinuation\":true,\"hookCount\":1,\"hasOutput\":true,\"stopReason\":\"hook_blocked\",\"toolUseID\":\"stop-2\"}"
+  },
+  {
+   "provider": "claude",
+   "shape": "system/turn_duration",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"system\",\"subtype\":\"turn_duration\",\"uuid\":\"sys-td\",\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"timestamp\":\"2026-11-14T10:00:19Z\",\"durationMs\":18500,\"messageCount\":8,\"pendingBackgroundAgentCount\":2}"
+  },
+  {
+   "provider": "claude",
+   "shape": "user/meta+string",
+   "version": "2.1.92",
+   "classified": true,
+   "line": "{\"type\":\"user\",\"isMeta\":true,\"uuid\":\"claude-caveat-1\",\"parentUuid\":null,\"message\":{\"role\":\"user\",\"content\":\"<local-command-caveat>Caveat: local commands are not prompts.</local-command-caveat>\"},\"version\":\"2.1.92\"}"
+  },
+  {
+   "provider": "claude",
+   "shape": "user/origin_task_notification+string",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"user\",\"uuid\":\"u-notif-note\",\"parentUuid\":\"u-notif\",\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"timestamp\":\"2026-11-14T10:00:18.500Z\",\"origin\":{\"kind\":\"task-notification\"},\"message\":{\"role\":\"user\",\"content\":\"<task-notification>\\n<task-id>b2c3d4e</task-id>\\n<status>stopped</status>\\n<summary>Agent \\\"Background monitor\\\" stopped</summary>\\n<note>This agent stopped with no live background children.</note>\\n</task-notification>\"}}"
+  },
+  {
+   "provider": "claude",
+   "shape": "user/string",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"user\",\"uuid\":\"u1\",\"timestamp\":\"2026-11-28T16:20:00Z\",\"message\":{\"role\":\"user\",\"content\":\"Implement checklist\"}}"
+  },
+  {
+   "provider": "claude",
+   "shape": "user/text",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"user\",\"uuid\":\"u-int\",\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"timestamp\":\"2026-11-14T10:00:35Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]}}"
+  },
+  {
+   "provider": "claude",
+   "shape": "user/tool_result",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"user\",\"uuid\":\"u-r2\",\"timestamp\":\"2026-01-01T00:00:02Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_grep2\",\"content\":\"match-b\"}]}}"
+  },
+  {
+   "provider": "claude",
+   "shape": "worktree-state",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"worktree-state\",\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"worktreeSession\":{\"worktreePath\":\"/Users/dev/.claude/worktrees/feat-x\",\"worktreeBranch\":\"worktree-feat-x\",\"worktreeName\":\"feat-x\",\"originalCwd\":\"/Users/dev/project\"}}"
+  },
+  {
+   "provider": "codex",
+   "shape": "compacted",
+   "version": null,
+   "classified": true,
+   "line": "{\"timestamp\":\"2026-09-03T17:27:00.000Z\",\"ordinal\":14,\"type\":\"compacted\",\"payload\":{\"message\":\"\",\"replacement_history\":[{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Say hello and stop.\"}]},{\"type\":\"message\",\"id\":\"msg_2\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Summary of the audit so far.\"}]}]}}"
+  },
+  {
+   "provider": "codex",
+   "shape": "event_msg/error",
+   "version": null,
+   "classified": true,
+   "line": "{\"timestamp\":\"2026-09-03T17:28:00.000Z\",\"ordinal\":15,\"type\":\"event_msg\",\"payload\":{\"type\":\"error\",\"message\":\"You've hit your usage limit. Try again at 6pm.\",\"codex_error_info\":\"usage_limit_reached\"}}"
+  },
+  {
+   "provider": "codex",
+   "shape": "event_msg/stream_error",
+   "version": null,
+   "classified": true,
+   "line": "{\"timestamp\":\"2026-09-03T14:41:00.000Z\",\"ordinal\":12,\"type\":\"event_msg\",\"payload\":{\"type\":\"stream_error\",\"message\":\"stream disconnected before completion: transport error\",\"codex_error_info\":null,\"additional_details\":\"error sending request for url (https://chatgpt.com/backend-api/codex/responses)\"}}"
+  },
+  {
+   "provider": "codex",
+   "shape": "event_msg/task_complete",
+   "version": null,
+   "classified": true,
+   "line": "{\"timestamp\":\"2026-11-15T11:00:08.100Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"turn_1\",\"last_agent_message\":\"The build is green.\",\"duration_ms\":8100}}"
+  },
+  {
+   "provider": "codex",
+   "shape": "event_msg/task_started",
+   "version": null,
+   "classified": true,
+   "line": "{\"timestamp\":\"2026-11-15T11:00:01.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"turn_1\"}}"
+  },
+  {
+   "provider": "codex",
+   "shape": "event_msg/thread_goal_updated",
+   "version": null,
+   "classified": true,
+   "line": "{\"timestamp\":\"2026-07-04T21:54:39.939Z\",\"ordinal\":1,\"type\":\"event_msg\",\"payload\":{\"type\":\"thread_goal_updated\",\"threadId\":\"019f2f1f-a64a-7602-ac6a-bec09557cd49\",\"goal\":{\"threadId\":\"019f2f1f-a64a-7602-ac6a-bec09557cd49\",\"objective\":\"Ship phase 0 of the example epic and record the decision\",\"status\":\"active\",\"tokensUsed\":0,\"timeUsedSeconds\":0,\"createdAt\":1783202079,\"updatedAt\":1783202079}}}"
+  },
+  {
+   "provider": "codex",
+   "shape": "event_msg/token_count",
+   "version": null,
+   "classified": true,
+   "line": "{\"timestamp\":\"2026-07-08T20:00:01.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":42,\"cached_input_tokens\":0,\"cache_write_input_tokens\":0,\"output_tokens\":7,\"reasoning_output_tokens\":0,\"total_tokens\":49},\"last_token_usage\":{\"input_tokens\":42,\"cached_input_tokens\":0,\"cache_write_input_tokens\":0,\"output_tokens\":7,\"reasoning_output_tokens\":0,\"total_tokens\":49},\"model_context_window\":258400},\"rate_limits\":null}}"
+  },
+  {
+   "provider": "codex",
+   "shape": "event_msg/turn_aborted",
+   "version": null,
+   "classified": true,
+   "line": "{\"timestamp\":\"2026-11-15T11:01:02.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"turn_aborted\",\"turn_id\":\"turn_2\",\"reason\":\"interrupted\"}}"
+  },
+  {
+   "provider": "codex",
+   "shape": "response_item/function_call",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"response_item\",\"timestamp\":\"2026-02-15T17:06:15Z\",\"payload\":{\"type\":\"function_call\",\"name\":\"shell\",\"arguments\":\"{\\\"cmd\\\":\\\"echo a\\\"}\",\"call_id\":\"call_a\"}}"
+  },
+  {
+   "provider": "codex",
+   "shape": "response_item/function_call_output",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"response_item\",\"timestamp\":\"2026-02-15T17:06:17Z\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":\"call_b\",\"output\":\"b\"}}"
+  },
+  {
+   "provider": "codex",
+   "shape": "response_item/message/assistant",
+   "version": null,
+   "classified": true,
+   "line": "{\"timestamp\":\"2026-01-10T11:00:03.000Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"1+1 equals 2.\"}]}}"
+  },
+  {
+   "provider": "codex",
+   "shape": "response_item/message/user",
+   "version": null,
+   "classified": true,
+   "line": "{\"timestamp\":\"2026-11-15T11:01:00.100Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Deploy it.\"}]}}"
+  },
+  {
+   "provider": "codex",
+   "shape": "response_item/message/user/provider_system",
+   "version": null,
+   "classified": true,
+   "line": "{\"timestamp\":\"2026-07-08T20:00:04.000Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"<turn_aborted>\\nMarker-only legacy row.\\n</turn_aborted>\"}]}}"
+  },
+  {
+   "provider": "codex",
+   "shape": "response_item/reasoning",
+   "version": null,
+   "classified": true,
+   "line": "{\"timestamp\":\"2026-11-15T11:00:02.000Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[],\"content\":null,\"encrypted_content\":\"gAAAAB-withheld\"}}"
+  },
+  {
+   "provider": "codex",
+   "shape": "response_item/tool_search_call",
+   "version": null,
+   "classified": true,
+   "line": "{\"timestamp\":\"2026-10-05T02:47:40.000Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"tool_search_call\",\"id\":\"tsc_0316e3cd\",\"call_id\":\"call_FpkYnAV7\",\"status\":\"completed\",\"execution\":\"client\",\"arguments\":{\"query\":\"hatch review\",\"limit\":10}}}"
+  },
+  {
+   "provider": "codex",
+   "shape": "response_item/tool_search_output",
+   "version": null,
+   "classified": true,
+   "line": "{\"timestamp\":\"2026-10-05T02:47:40.100Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"tool_search_output\",\"call_id\":\"call_FpkYnAV7\",\"status\":\"completed\",\"execution\":\"client\",\"tools\":[{\"type\":\"namespace\",\"name\":\"mcp__hatch\",\"description\":\"Stable MCP front door for hatch.\"},{\"type\":\"function\",\"name\":\"hatch_review\"}]}}"
+  },
+  {
+   "provider": "codex",
+   "shape": "response_item/unknown_future_type/system",
+   "version": null,
+   "classified": false,
+   "line": "{\"timestamp\":\"2026-01-01T10:00:02.000Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"unknown_future_type\",\"role\":\"system\",\"content\":[]}}"
+  },
+  {
+   "provider": "codex",
+   "shape": "response_item/web_search_call",
+   "version": null,
+   "classified": true,
+   "line": "{\"timestamp\":\"2026-10-05T02:47:36.896Z\",\"ordinal\":76,\"type\":\"response_item\",\"payload\":{\"type\":\"web_search_call\",\"id\":\"ws_08f28c517b3601bb\",\"status\":\"completed\",\"action\":{\"type\":\"search\",\"query\":\"metal normalized texture coordinates\",\"queries\":[\"metal normalized texture coordinates\",\"metal fragment position viewport\"]}}}"
+  },
+  {
+   "provider": "codex",
+   "shape": "session_meta",
+   "version": "0.53.0",
+   "classified": true,
+   "line": "{\"timestamp\":\"2026-01-01T10:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"ffffffff-ffff-ffff-ffff-ffffffffffff\",\"cwd\":\"/tmp\",\"cli_version\":\"0.53.0\"}}"
+  },
+  {
+   "provider": "codex",
+   "shape": "turn_context",
+   "version": null,
+   "classified": true,
+   "line": "{\"timestamp\":\"2026-07-04T21:54:39.999Z\",\"ordinal\":5,\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"5b568ce3-7976-4732-bf7a-0368df8e69cc\",\"cwd\":\"/tmp/example\",\"approval_policy\":\"never\",\"model\":\"gpt-5.5\",\"effort\":\"high\",\"summary\":\"auto\"}}"
+  },
+  {
+   "provider": "omp",
+   "shape": "compaction",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"compaction\",\"id\":\"omp-compaction-01\",\"parentId\":\"omp-reset-01\",\"timestamp\":\"2026-09-09T00:00:05.500Z\",\"tokensBefore\":1200,\"summary\":\"Retained context\"}"
+  },
+  {
+   "provider": "omp",
+   "shape": "custom/job_result",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"custom\",\"customType\":\"job_result\",\"data\":{\"toolCallId\":\"call_1zp5gVCCxResVUBU5n73nwhV|fc_02b4ac30236da1e0006ab9db9103c887d2b6123966007f9cef\",\"toolName\":\"bash\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"SMOKE-STEP-1\\nSMOKE-STEP-2\\nSMOKE-STEP-3\"}],\"details\":{\"async\":{\"state\":\"completed\",\"jobId\":\"bg_1\",\"type\":\"bash\"},\"timeoutSeconds\":240},\"isError\":false}},\"id\":\"7e1c0d42\",\"parentId\":\"530d1202\",\"timestamp\":\"2026-09-28T03:17:26.881Z\"}"
+  },
+  {
+   "provider": "omp",
+   "shape": "custom/session_exit",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"custom\",\"customType\":\"session_exit\",\"data\":{\"reason\":\"dispose\",\"kind\":\"normal\",\"recordedAt\":\"2026-09-28T03:18:55.945Z\"},\"id\":\"c42f6a86\",\"parentId\":\"fd440117\",\"timestamp\":\"2026-09-28T03:18:55.945Z\"}"
+  },
+  {
+   "provider": "omp",
+   "shape": "custom/tool_execution_start",
+   "version": "19.4.2",
+   "classified": true,
+   "line": "{\"type\":\"custom\",\"customType\":\"tool_execution_start\",\"data\":{\"toolCallId\":\"0_tool_a\",\"toolName\":\"read\",\"startedAt\":\"2026-12-04T00:49:29.034Z\",\"args\":{\"path\":\"/tmp/omp/README.md\"}},\"id\":\"te1\",\"parentId\":\"u1\",\"timestamp\":\"2026-12-04T00:49:29.034Z\",\"runtime\":{\"version\":\"19.4.2\"}}"
+  },
+  {
+   "provider": "omp",
+   "shape": "custom/user_todo_edit",
+   "version": "19.4.2",
+   "classified": true,
+   "line": "{\"type\":\"custom\",\"customType\":\"user_todo_edit\",\"data\":{\"phases\":[{\"name\":\"Tasks\",\"tasks\":[{\"content\":\"Calibrate the prompt\",\"status\":\"in_progress\"},{\"content\":\"Build the dashboard\",\"status\":\"pending\"}]}]},\"id\":\"td1\",\"parentId\":\"te1\",\"timestamp\":\"2026-12-04T00:50:51.285Z\",\"runtime\":{\"version\":\"19.4.2\"}}"
+  },
+  {
+   "provider": "omp",
+   "shape": "custom_message/async-result",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"custom_message\",\"customType\":\"async-result\",\"content\":\"<system-notice>\\nBackground job bg_1 has completed. Resume your work using the result below.\\nSMOKE-STEP-1\\nSMOKE-STEP-2\\nSMOKE-STEP-3\\nWall time: 180.02 seconds\\n</system-notice>\",\"display\":true,\"details\":{\"meta\":{\"source\":{\"type\":\"report\",\"value\":\"background job delivery\"}},\"jobs\":[{\"jobId\":\"bg_1\",\"type\":\"bash\",\"label\":\"sleep 60; echo SMOKE-STEP-1; sleep 60; echo SMOKE-STEP-2; sleep 60; echo SMOKE-STEP-3\",\"durationMs\":180025}]},\"attribution\":\"agent\",\"id\":\"1b42bcbc\",\"parentId\":\"bb8ae34b\",\"timestamp\":\"2026-09-28T03:17:26.181Z\"}"
+  },
+  {
+   "provider": "omp",
+   "shape": "custom_message/goal-mode-context",
+   "version": "19.4.2",
+   "classified": true,
+   "line": "{\"type\":\"custom_message\",\"customType\":\"goal-mode-context\",\"content\":\"<goal_context>\\nGoal mode active.\\n</goal_context>\",\"display\":false,\"id\":\"gc1\",\"parentId\":\"mc1\",\"timestamp\":\"2026-12-04T00:49:18.372Z\",\"runtime\":{\"version\":\"19.4.2\"}}"
+  },
+  {
+   "provider": "omp",
+   "shape": "message/assistant/text",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"message\",\"id\":\"fork-assistant\",\"parentId\":null,\"timestamp\":\"2026-09-30T00:00:03.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"fork output\"}]}}"
+  },
+  {
+   "provider": "omp",
+   "shape": "message/assistant/text+thinking",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"message\",\"id\":\"fd440117\",\"parentId\":\"c7181a83\",\"timestamp\":\"2026-09-28T03:17:42.132Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"\",\"itemId\":\"rs_02b4ac30236da1e0006ab9dc52586487d2862fe5071b9171d9\"},{\"type\":\"text\",\"text\":\"SMOKE-DONE\",\"textSignature\":\"{\\\"v\\\":1,\\\"id\\\":\\\"msg_02b4ac30236da1e0006ab9dc55cf1887d2ac49c4dd1280d956\\\",\\\"phase\\\":\\\"final_answer\\\"}\"}],\"api\":\"openai-responses\",\"provider\":\"openai\",\"model\":\"gpt-6-astra\",\"stopReason\":\"stop\",\"timestamp\":1790565456951}}"
+  },
+  {
+   "provider": "omp",
+   "shape": "message/assistant/text+thinking+toolCall",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"message\",\"id\":\"omp-assistant-01\",\"parentId\":\"omp-user-01\",\"timestamp\":\"2026-09-09T00:00:02.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"Read the native record\"},{\"type\":\"text\",\"text\":\"I will inspect it\"},{\"type\":\"toolCall\",\"id\":\"omp-call-01\",\"name\":\"read\",\"arguments\":{\"path\":\"/tmp/a.txt\"}}],\"provider\":\"openai\",\"model\":\"gpt-5.2\",\"usage\":{\"input\":10,\"output\":4,\"cacheRead\":1,\"cacheWrite\":0,\"totalTokens\":15},\"stopReason\":\"toolUse\"}}"
+  },
+  {
+   "provider": "omp",
+   "shape": "message/assistant/toolCall",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"message\",\"id\":\"omp-asst-1b\",\"parentId\":\"omp-tool-1\",\"timestamp\":\"2026-11-15T12:00:05.500Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"toolCall\",\"id\":\"omp-call-2\",\"name\":\"read\",\"arguments\":{\"path\":\"/tmp/a.txt\",\"i\":\"Read the notes\"}}],\"provider\":\"anthropic\",\"model\":\"model-a\",\"usage\":{\"input\":11,\"output\":2,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":13},\"stopReason\":\"toolUse\"}}"
+  },
+  {
+   "provider": "omp",
+   "shape": "message/toolResult/text",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"message\",\"id\":\"r2\",\"parentId\":\"r1\",\"timestamp\":\"2026-12-04T00:52:00.002Z\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"1_tool_b\",\"toolName\":\"bash\",\"content\":[{\"type\":\"text\",\"text\":\"3 passed\"}]}}"
+  },
+  {
+   "provider": "omp",
+   "shape": "message/user/text",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"message\",\"id\":\"parent-user\",\"parentId\":null,\"timestamp\":\"2026-09-30T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"run the task\"}]}}"
+  },
+  {
+   "provider": "omp",
+   "shape": "mode_change",
+   "version": "19.4.2",
+   "classified": true,
+   "line": "{\"type\":\"mode_change\",\"id\":\"mc3\",\"parentId\":\"mc2\",\"timestamp\":\"2026-12-04T02:00:00.000Z\",\"runtime\":{\"version\":\"19.4.2\"},\"mode\":\"none\"}"
+  },
+  {
+   "provider": "omp",
+   "shape": "model_change",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"model_change\",\"id\":\"omp-model-01\",\"parentId\":\"omp-title-01\",\"timestamp\":\"2026-09-09T00:00:04.500Z\",\"role\":\"assistant\",\"model\":\"gpt-5.2\"}"
+  },
+  {
+   "provider": "omp",
+   "shape": "reset_boundary",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"reset_boundary\",\"id\":\"omp-reset-01\",\"parentId\":\"omp-model-01\",\"timestamp\":\"2026-09-09T00:00:05.000Z\",\"reason\":\"clear\"}"
+  },
+  {
+   "provider": "omp",
+   "shape": "session",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"session\",\"version\":3,\"id\":\"omp_chk_1\",\"timestamp\":\"2026-11-28T16:20:00Z\",\"cwd\":\"/tmp/omp\"}"
+  },
+  {
+   "provider": "omp",
+   "shape": "session_init",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"session_init\",\"id\":\"omp-init-01\",\"parentId\":\"omp-items-1\",\"timestamp\":\"2026-09-09T00:00:00.100Z\",\"role\":\"assistant\"}"
+  },
+  {
+   "provider": "omp",
+   "shape": "thinking_level_change",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"thinking_level_change\",\"id\":\"9246a85f\",\"parentId\":\"5ab7d6cf\",\"timestamp\":\"2026-09-28T03:14:21.505Z\",\"thinkingLevel\":\"high\",\"configured\":null}"
+  },
+  {
+   "provider": "omp",
+   "shape": "title",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"title\",\"v\":1,\"title\":\"OMP fixture\",\"updatedAt\":\"2026-09-09T00:00:00.000Z\",\"pad\":\"\"}"
+  },
+  {
+   "provider": "omp",
+   "shape": "title_change",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"title_change\",\"id\":\"omp-title-01\",\"parentId\":\"omp-tool-01\",\"timestamp\":\"2026-09-09T00:00:04.000Z\",\"title\":\"Updated OMP title\"}"
+  },
+  {
+   "provider": "omp",
+   "shape": "unknown_future_record",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"unknown_future_record\",\"id\":\"omp-unknown-01\",\"parentId\":\"omp-reset-01\",\"timestamp\":\"2026-09-09T00:00:06.000Z\",\"opaque\":{\"keep\":\"raw\"}}"
+  },
+  {
+   "provider": "pi",
+   "shape": "branch_summary",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"branch_summary\",\"id\":\"branch-0001\",\"parentId\":\"compact-0001\",\"timestamp\":\"2026-09-07T00:00:06.000Z\",\"fromId\":\"assistant-0001\",\"summary\":\"Alternative path\"}"
+  },
+  {
+   "provider": "pi",
+   "shape": "compaction",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"compaction\",\"id\":\"compact-0001\",\"parentId\":\"model-0001\",\"timestamp\":\"2026-09-07T00:00:05.000Z\",\"summary\":\"Earlier context\",\"tokensBefore\":1200,\"firstKeptEntryId\":\"user-0001\"}"
+  },
+  {
+   "provider": "pi",
+   "shape": "custom",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"custom\",\"id\":\"custom-0001\",\"parentId\":\"branch-0001\",\"timestamp\":\"2026-09-07T00:00:07.000Z\",\"customType\":\"fixture\",\"data\":{\"state\":\"saved\"}}"
+  },
+  {
+   "provider": "pi",
+   "shape": "custom_message",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"custom_message\",\"id\":\"custom-message-0001\",\"parentId\":\"custom-0001\",\"timestamp\":\"2026-09-07T00:00:08.000Z\",\"customType\":\"fixture\",\"content\":[{\"type\":\"text\",\"text\":\"extension context\"}],\"display\":true}"
+  },
+  {
+   "provider": "pi",
+   "shape": "message/assistant/text",
+   "version": "0.1.0",
+   "classified": true,
+   "line": "{\"type\":\"message\",\"version\":\"0.1.0\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"PI_GOLDEN\"}]}}"
+  },
+  {
+   "provider": "pi",
+   "shape": "message/assistant/text+thinking+toolCall",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"message\",\"id\":\"assistant-0001\",\"parentId\":\"user-0001\",\"timestamp\":\"2026-09-07T00:00:02.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"I should inspect it\"},{\"type\":\"text\",\"text\":\"I will inspect it\"},{\"type\":\"toolCall\",\"id\":\"call-0001\",\"name\":\"read_file\",\"arguments\":{\"path\":\"/tmp/a.png\"}}],\"provider\":\"openrouter\",\"model\":\"model-a\",\"usage\":{\"input\":10,\"output\":4,\"cacheRead\":1,\"cacheWrite\":0,\"totalTokens\":15},\"stopReason\":\"toolUse\"}}"
+  },
+  {
+   "provider": "pi",
+   "shape": "message/assistant/toolCall",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"message\",\"id\":\"assistant-0001\",\"parentId\":\"user-0001\",\"timestamp\":\"2026-10-12T00:00:05.100Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"toolCall\",\"id\":\"call-0001\",\"name\":\"bash\",\"arguments\":{\"command\":\"printf PI_TOOL\"}}],\"api\":\"openai-completions\",\"provider\":\"openrouter\",\"model\":\"model-a\",\"thinkingLevel\":\"off\",\"usage\":{\"input\":20,\"output\":9,\"cacheRead\":0,\"cacheWrite\":0,\"reasoning\":0,\"totalTokens\":29,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"toolUse\",\"rawStopReason\":\"tool_calls\",\"responseId\":\"response-0001\",\"timestamp\":1791763200124,\"durationMs\":4976}}"
+  },
+  {
+   "provider": "pi",
+   "shape": "message/system/string",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"message\",\"id\":\"system-0001\",\"parentId\":\"level-0001\",\"timestamp\":\"2026-10-12T00:00:00.100Z\",\"message\":{\"role\":\"system\",\"content\":\"\",\"sections\":{\"preamble\":\"PI_SYSTEM_PREAMBLE You are a coding assistant.\",\"tools\":\"<tools>\\n- read: Read file contents\\n- bash: Execute bash commands\\n</tools>\",\"cwd\":\"<cwd>\\n/tmp/pi\\n</cwd>\"},\"timestamp\":1791763200100,\"toolsAdded\":[{\"name\":\"read\",\"description\":\"PI_SYSTEM_TOOL_DESCRIPTION for read.\",\"parameters\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\"},\"offset\":{\"type\":\"string\"},\"limit\":{\"type\":\"string\"}}},\"constrainedSampling\":{\"type\":\"json_schema\",\"strict\":\"prefer\"}},{\"name\":\"bash\",\"description\":\"PI_SYSTEM_TOOL_DESCRIPTION for bash.\",\"parameters\":{\"type\":\"object\",\"required\":[\"command\"],\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"string\"}}},\"constrainedSampling\":{\"type\":\"json_schema\",\"strict\":\"prefer\"}}]}}"
+  },
+  {
+   "provider": "pi",
+   "shape": "message/toolResult/image",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"message\",\"id\":\"tool-0001\",\"parentId\":\"assistant-0001\",\"timestamp\":\"2026-09-07T00:00:03.000Z\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"call-0001\",\"toolName\":\"read_file\",\"content\":[{\"type\":\"image\",\"data\":\"AwQ=\",\"mimeType\":\"image/png\"}],\"isError\":true}}"
+  },
+  {
+   "provider": "pi",
+   "shape": "message/toolResult/text",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"message\",\"id\":\"pi-tool-1\",\"parentId\":\"pi-asst-1\",\"timestamp\":\"2026-11-15T12:00:05.000Z\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"pi-call-1\",\"toolName\":\"bash\",\"content\":[{\"type\":\"text\",\"text\":\"42 passed\"}],\"isError\":false}}"
+  },
+  {
+   "provider": "pi",
+   "shape": "message/user/image+text",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"message\",\"id\":\"user-0001\",\"parentId\":null,\"timestamp\":\"2026-09-07T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"inspect the image\"},{\"type\":\"image\",\"data\":\"AQI=\",\"mimeType\":\"image/png\"}]}}"
+  },
+  {
+   "provider": "pi",
+   "shape": "message/user/text",
+   "version": "0.1.0",
+   "classified": true,
+   "line": "{\"type\":\"message\",\"version\":\"0.1.0\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Reply with exactly PI_GOLDEN.\"}]}}"
+  },
+  {
+   "provider": "pi",
+   "shape": "model_change",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"model_change\",\"id\":\"model-0001\",\"parentId\":null,\"timestamp\":\"2026-10-12T00:00:00.090Z\",\"provider\":\"openrouter\",\"modelId\":\"model-a\"}"
+  },
+  {
+   "provider": "pi",
+   "shape": "session",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"session\",\"version\":3,\"id\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"timestamp\":\"2026-11-15T12:00:00.000Z\",\"cwd\":\"/tmp/pi\"}"
+  },
+  {
+   "provider": "pi",
+   "shape": "thinking_level_change",
+   "version": null,
+   "classified": true,
+   "line": "{\"type\":\"thinking_level_change\",\"id\":\"level-0001\",\"parentId\":\"model-0001\",\"timestamp\":\"2026-10-12T00:00:00.090Z\",\"thinkingLevel\":\"off\"}"
+  }
+ ]
+}

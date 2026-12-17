@@ -89,7 +89,7 @@ EOF
     printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/longhouse-engine-$TARGET"
     printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/longhouse-sqlite3-$TARGET"
     local runtime_stage="$dir/runtime-stage"
-    mkdir -p "$runtime_stage/web/dist" "$runtime_stage/config" "$runtime_stage/schemas/transcript_shapes"
+    mkdir -p "$runtime_stage/web/dist" "$runtime_stage/config"
     cat > "$runtime_stage/longhouse-server" <<'EOF'
 #!/usr/bin/env bash
 exit 0

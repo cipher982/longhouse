@@ -1253,6 +1253,7 @@
       "providers": [
         "antigravity",
         "claude",
+        "codex",
         "cursor"
       ]
     },
@@ -1356,6 +1357,16 @@
         "codex",
         "cursor",
         "omp"
+      ]
+    },
+    {
+      "path": "runtime-host/crates/longhouse-runtime/src/shape_canary.rs",
+      "providers": [
+        "claude",
+        "codex",
+        "cursor",
+        "omp",
+        "pi"
       ]
     },
     {

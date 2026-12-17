@@ -28,6 +28,12 @@ discriminator is a finding, not a silently ignored line.
         Add every unseen shape to the catalog as `unclassified`, widen each
         shape's key set and version range. Rows and keys are never removed;
         `required_keys` is maintained by hand from what the parser reads.
+    transcript_census.py vectors [--write]
+        Check (or rewrite) `schemas/transcript-shape-vectors.json`: the shape,
+        version and verdict this file gives each line of the repo's
+        transcript fixtures, which the Runtime Host's Rust port of the shapers
+        (`runtime-host/crates/longhouse-runtime/src/shape_canary.rs`) must
+        reproduce.
 
 The catalog lives in `schemas/transcript_shapes/<provider>.json` and is
 append-only: `first_seen_version` and `last_seen_version` make it the
@@ -59,11 +65,32 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-# The runtime image ships this file alone at /schemas/, where there is no repo
-# root above it; the server only uses the shapers, so fall back to its directory.
-_HERE = Path(__file__).resolve()
-REPO_ROOT = _HERE.parents[2] if len(_HERE.parents) > 2 else _HERE.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 CATALOG_DIR = REPO_ROOT / "schemas" / "transcript_shapes"
+VECTORS_PATH = REPO_ROOT / "schemas" / "transcript-shape-vectors.json"
+# Transcript fixtures in each provider's own JSONL, read by `vectors`. These are
+# the providers whose lines the Runtime Host classifies as it ingests them.
+VECTOR_FIXTURES = {
+    "claude": (
+        "engine/tests/fixtures/golden/claude",
+        "engine/tests/fixtures/adversarial/claude",
+        "server/tests/integration/fixtures/1dd6c481-7d7b-498a-b492-c33c917889b9.jsonl",
+        "server/tests/integration/fixtures/9f0c3c8e-0b6e-4c2d-9b93-5ab2ebf3e101.jsonl",
+        "server/tests_lite/fixtures/provider_interactions",
+        "tests/fixtures/tool-parity/claude-multi-tool-reordered-results.jsonl",
+    ),
+    "codex": (
+        "engine/tests/fixtures/golden/codex",
+        "engine/tests/fixtures/adversarial/codex",
+        "server/tests/integration/fixtures/019a4bea-3f39-7fe1-b132-6c14579e806c.jsonl",
+        "tests/fixtures/tool-parity/codex-multi-call-empty-and-reordered.jsonl",
+    ),
+    "pi": ("engine/tests/fixtures/golden/pi",),
+    "omp": (
+        "engine/tests/fixtures/golden/omp",
+        "server/tests_lite/fixtures/omp_background_result/omp-background-job-result.jsonl",
+    ),
+}
 SUPPORTED_PROVIDERS = (
     "claude",
     "codex",
@@ -548,9 +575,7 @@ def _load_open_readonly():
     where the `zerg` package is not installed, beside a checkout that has the
     file. It reads through the write-ahead log, and reads the main file alone
     when a closed store sits in a directory that cannot be written. Loaded on
-    first use, because the server's shape canary imports this module for the
-    JSONL shapers only and its runtime image ships neither the file nor
-    `zerg.qa`.
+    first use, so the JSONL providers never need it.
     """
     path = REPO_ROOT / "server" / "zerg" / "qa" / "provider_sqlite.py"
     spec = importlib.util.spec_from_file_location("longhouse_provider_sqlite", path)
@@ -955,15 +980,76 @@ def catalog_row(catalog: dict[str, Any], shape: str) -> dict[str, Any] | None:
     return merged
 
 
+def classified(catalog: dict[str, Any], shape: str) -> bool:
+    row = catalog_row(catalog, shape)
+    classification = str((row or {}).get("classification") or "").strip()
+    return bool(classification) and classification != "unclassified"
+
+
 def unclassified(
     catalog: dict[str, Any], observed: dict[str, dict[str, Any]]
 ) -> list[str]:
-    def classified(shape: str) -> bool:
-        row = catalog_row(catalog, shape)
-        classification = str((row or {}).get("classification") or "").strip()
-        return bool(classification) and classification != "unclassified"
+    return sorted(shape for shape in observed if not classified(catalog, shape))
 
-    return sorted(shape for shape in observed if not classified(shape))
+
+def line_shape(provider: str, raw: bytes) -> tuple[str, str | None]:
+    """(shape, CLI version) of one raw transcript line, as the Runtime Host names it."""
+    try:
+        entry = json.loads(raw)
+    except ValueError:
+        entry = None
+    if not isinstance(entry, dict):
+        return "<unparseable>", None
+    shape, _keys, version, _entrypoint = SHAPERS[provider](entry)
+    return shape, version
+
+
+def shape_vectors() -> str:
+    """`schemas/transcript-shape-vectors.json`: the shortest fixture line of each
+    (provider, shape), with the shape, version and verdict this file gives it."""
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    for provider, sources in VECTOR_FIXTURES.items():
+        catalog = load_catalog(provider)
+        for path in iter_files([str(REPO_ROOT / source) for source in sources], provider):
+            for raw in path.read_bytes().splitlines():
+                if not raw.strip():
+                    continue
+                shape, version = line_shape(provider, raw)
+                line = raw.decode("utf-8")
+                key = (provider, shape)
+                if key in rows and len(rows[key]["line"]) <= len(line):
+                    continue
+                rows[key] = {
+                    "provider": provider,
+                    "shape": shape,
+                    "version": version,
+                    "classified": classified(catalog, shape),
+                    "line": line,
+                }
+    document = {
+        "about": "Written by `scripts/qa/transcript_census.py vectors --write` from the transcript fixtures it lists; "
+        "runtime-host/crates/longhouse-runtime/src/shape_canary.rs must give every line the same shape, version and verdict.",
+        "rows": [rows[key] for key in sorted(rows)],
+    }
+    return json.dumps(document, indent=1, ensure_ascii=False) + "\n"
+
+
+def vectors(write: bool) -> int:
+    expected = shape_vectors()
+    if write:
+        VECTORS_PATH.write_text(expected, encoding="utf-8")
+        print(f"wrote {VECTORS_PATH.relative_to(REPO_ROOT)}")
+        return 0
+    current = VECTORS_PATH.read_text(encoding="utf-8") if VECTORS_PATH.exists() else ""
+    if current != expected:
+        print(
+            f"{VECTORS_PATH.relative_to(REPO_ROOT)} is stale: run `python3 scripts/qa/transcript_census.py vectors --write`, "
+            "then make the Runtime Host's shape canary pass `cargo test -p longhouse-runtime --bin longhouse-server shape_canary` in runtime-host/.",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"{VECTORS_PATH.relative_to(REPO_ROOT)}: up to date")
+    return 0
 
 
 def drift(
@@ -1099,11 +1185,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("command", choices=("census", "check", "seed", "accept"))
-    parser.add_argument("--provider", choices=SUPPORTED_PROVIDERS, required=True)
-    parser.add_argument("paths", nargs="+")
+    parser.add_argument("command", choices=("census", "check", "seed", "accept", "vectors"))
+    parser.add_argument("--provider", choices=SUPPORTED_PROVIDERS)
+    parser.add_argument("paths", nargs="*")
     parser.add_argument(
         "--json", action="store_true", help="census: emit JSON instead of a table"
+    )
+    parser.add_argument(
+        "--write", action="store_true", help="vectors: rewrite the file instead of checking it"
     )
     parser.add_argument(
         "--accept-new-keys",
@@ -1111,8 +1200,14 @@ def main(argv: list[str] | None = None) -> int:
         metavar="FILE",
         help="check: write shapes that only gained keys to FILE instead of failing on them",
     )
-    args = parser.parse_args(argv)
+    # Intermixed: `paths` may be empty (for `vectors`), and a plain parse would
+    # then end it before the options that precede the paths.
+    args = parser.parse_intermixed_args(argv)
 
+    if args.command == "vectors":
+        return vectors(args.write)
+    if args.provider is None or not args.paths:
+        parser.error(f"{args.command} needs --provider and at least one PATH")
     if args.command == "accept":
         return accept(args.provider, [Path(path) for path in args.paths])
 

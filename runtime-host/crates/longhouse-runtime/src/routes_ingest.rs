@@ -60,6 +60,7 @@ use crate::object_store::{
     DecodedEnvelopeWire, EnvelopeRecord, ImmutableObjectStore, ObjectStoreError, SealedObject,
 };
 use crate::routes_auth::{authenticate_user, constant_time_eq};
+use crate::shape_canary::{observe_envelope, ShapeCanary};
 use crate::transcript_render::{
     decode_raw_export_cursor_token, decode_render_detail_cursor_token, is_tool_start,
     project_render_events_page, raw_export_cursor_token, read_raw_object, read_render_object,
@@ -193,6 +194,7 @@ pub struct IngestRuntimeState {
     live_permits: Arc<Semaphore>,
     repair_permits: Arc<Semaphore>,
     known_epochs: Mutex<KnownEpochCache>,
+    pub shape_canary: ShapeCanary,
 }
 
 impl Default for IngestRuntimeState {
@@ -241,6 +243,7 @@ impl IngestRuntimeState {
             live_permits: Arc::new(Semaphore::new(live_concurrency.max(1))),
             repair_permits: Arc::new(Semaphore::new(repair_concurrency.max(1))),
             known_epochs: Mutex::new(KnownEpochCache::default()),
+            shape_canary: ShapeCanary::default(),
         }
     }
 
@@ -2338,16 +2341,20 @@ pub async fn commit_storage_v2_envelope_handler(
     };
 
     // Decode envelope wire via `crate::object_store::decode_envelope_wire` (handles zstd/identity,
-    // strict protocol-v2 fields, record decoding, range coverage, and `expected_envelope_id`).
+    // strict protocol-v2 fields, record decoding, range coverage, and `expected_envelope_id`),
+    // and name each record's shape for the shape canary in the same worker.
     let effective_encoding = if content_encoding == "zstd" || content_type == "application/zstd" {
         "zstd"
     } else {
         content_encoding
     };
-    let decoded_wire: DecodedEnvelopeWire = {
+    let (decoded_wire, record_shapes): (DecodedEnvelopeWire, _) = {
         let enc = effective_encoding.to_string();
         match tokio::task::spawn_blocking(move || {
-            decode_envelope_wire(&raw_wire_bytes, Some(enc.as_str()))
+            decode_envelope_wire(&raw_wire_bytes, Some(enc.as_str())).map(|decoded| {
+                let shapes = observe_envelope(&decoded.header, &decoded.records);
+                (decoded, shapes)
+            })
         })
         .await
         {
@@ -2434,6 +2441,12 @@ pub async fn commit_storage_v2_envelope_handler(
         Ok(p) => p,
         Err(resp) => return resp,
     };
+    if let Some(shapes) = record_shapes {
+        state
+            .ingest
+            .shape_canary
+            .record(&parsed.provider, parsed.session_id, shapes);
+    }
 
     // Release decode permit before catalog RPCs so slow commits don't starve live decode slots.
     drop(permit);
@@ -4605,13 +4618,14 @@ pub async fn get_storage_v2_session_native_state_handler(
 // 9. GET /api/agents/ingest-health
 // ---------------------------------------------------------------------------
 
-/// Project bounded `storage.health.v2` catalog facts into the public `IngestHealthResponse`
-/// contract (`server/zerg/services/ingest_health.py` + `agents_backfill.py`).
+/// Project bounded `storage.health.v2` catalog facts and the shape canary's
+/// `unrecognized_shapes` into the public `IngestHealthResponse` contract.
 pub fn shape_ingest_health_response(
     facts: &Value,
     now: DateTime<Utc>,
     threshold_hours: f64,
     online_threshold_minutes: i64,
+    unrecognized_shapes: Value,
 ) -> Value {
     let session_count = facts
         .get("session_count")
@@ -4672,8 +4686,9 @@ pub fn shape_ingest_health_response(
         "session_count": session_count,
         "media_repair_refs": media_repair_refs,
         "media_repair_bytes": media_repair_bytes,
-        "shape_canary": "unavailable",
-        "unrecognized_shapes": [],
+        // The catalogs are compiled in (crate::shape_canary), so the canary is always on.
+        "shape_canary": "on",
+        "unrecognized_shapes": unrecognized_shapes,
         "fidelity_anomalies": [],
         "fidelity_canary_observed": 0,
         "fidelity_canary_overflowed": 0,
@@ -4713,6 +4728,7 @@ pub async fn get_ingest_health_handler(State(state): State<AppState>, req: Reque
         Utc::now(),
         state.ingest.ingest_stale_threshold_hours,
         state.ingest.device_online_threshold_minutes,
+        state.ingest.shape_canary.snapshot(),
     );
     (StatusCode::OK, Json(body)).into_response()
 }
@@ -4924,11 +4940,12 @@ mod tests {
             now,
             4.0,
             15,
+            json!([]),
         );
         assert_eq!(unknown["status"], "unknown");
         assert_eq!(unknown["gap_hours"], Value::Null);
         assert_eq!(unknown["threshold_hours"], 4.0);
-        assert_eq!(unknown["shape_canary"], "unavailable");
+        assert_eq!(unknown["shape_canary"], "on");
         assert_eq!(unknown["unrecognized_shapes"], json!([]));
         assert_eq!(unknown["fidelity_anomalies"], json!([]));
         assert_eq!(unknown["fidelity_canary_observed"], 0);
@@ -4946,6 +4963,7 @@ mod tests {
             now,
             4.0,
             15,
+            json!([]),
         );
         assert_eq!(ok_resp["status"], "ok");
         assert_eq!(ok_resp["gap_hours"], 1.5);
@@ -4965,6 +4983,7 @@ mod tests {
             now,
             4.0,
             15,
+            json!([]),
         );
         assert_eq!(stale["status"], "stale");
         assert_eq!(stale["gap_hours"], 6.0);
@@ -4981,6 +5000,7 @@ mod tests {
             now,
             4.0,
             15,
+            json!([]),
         );
         assert_eq!(offline["status"], "device_offline");
         assert_eq!(offline["gap_hours"], 6.0);
@@ -4995,6 +5015,7 @@ mod tests {
             now,
             0.0,
             15,
+            json!([]),
         );
         assert_eq!(disabled["status"], "ok");
         assert_eq!(disabled["gap_hours"], Value::Null);
@@ -5010,5 +5031,189 @@ mod tests {
         assert!(a.continues_last_commit("ep-1", 128));
         assert!(!a.continues_last_commit("ep-1", 64));
         assert!(!b.epoch_is_known("ep-1"));
+    }
+
+    /// An auth-disabled tenant with its catalog in-process under `root`.
+    fn open_test_tenant(root: &Path) -> crate::context::TenantContext {
+        use crate::auth::AuthConfig;
+        use crate::context::{HostContext, TenantConfig, TenantContext};
+
+        let objects_root = root.join("objects-v2");
+        std::fs::create_dir_all(&objects_root).unwrap();
+        let mut cfg = TenantConfig::from_cli_and_env(
+            Some(root.join("live.db")),
+            None,
+            None,
+            None,
+            None,
+            Some(objects_root),
+            Some("boot-shape-canary".to_string()),
+            AuthConfig {
+                auth_disabled: true,
+                jwt_secret: None,
+                default_owner_id: 1,
+                control_plane_auth: false,
+            },
+        )
+        .unwrap();
+        cfg.data_dir = root.join("data");
+        std::fs::create_dir_all(&cfg.data_dir).unwrap();
+        let tenant = TenantContext::open(Arc::new(HostContext::from_env().unwrap()), cfg).unwrap();
+        rusqlite::Connection::open(root.join("live.db"))
+            .unwrap()
+            .execute(
+                "INSERT OR IGNORE INTO users (id, email, is_active) VALUES (1, 'test@example.com', 1)",
+                [],
+            )
+            .unwrap();
+        tenant
+    }
+
+    /// A protocol-v2 envelope carrying `transcript` from byte 0, one record per line.
+    fn transcript_envelope(tenant_id: &str, provider: &str, transcript: &str) -> Value {
+        let session_id = Uuid::new_v4();
+        let epoch = Uuid::new_v4();
+        let mut records = Vec::new();
+        let mut wire = Vec::new();
+        let mut position = 0u64;
+        for (ordinal, line) in transcript.split_inclusive('\n').enumerate() {
+            wire.push(json!({"source_position": position, "data": line}));
+            records.push(EnvelopeRecord {
+                ordinal: ordinal as u64,
+                source_position: position,
+                data: line.as_bytes().to_vec(),
+            });
+            position += line.len() as u64;
+        }
+        let source = format!("{session_id}.jsonl");
+        let envelope_id = crate::object_store::compute_envelope_id(
+            tenant_id,
+            "test-mac",
+            provider,
+            &source,
+            epoch,
+            "byte_offset",
+            0,
+            position,
+            &records,
+        )
+        .unwrap();
+        json!({
+            "protocol_version": 2,
+            "tenant_id": tenant_id,
+            "machine_id": "test-mac",
+            "session_id": session_id.to_string(),
+            "provider": provider,
+            "opaque_source_id": source,
+            "source_epoch": epoch.to_string(),
+            "predecessor_source_epoch": null,
+            "epoch_opened_at": "2026-12-14T17:00:00Z",
+            "range_kind": "byte_offset",
+            "range_start": 0,
+            "range_end": position,
+            "render": null,
+            "media": [],
+            "session": {
+                "environment": "local",
+                "project": "longhouse",
+                "cwd": "/tmp/longhouse",
+                "git_repo": null,
+                "git_branch": null,
+                "started_at": "2026-12-14T17:00:00Z",
+                "last_activity_at": "2026-12-14T17:00:01Z",
+                "ended_at": null,
+                "origin_kind": null,
+                "hidden_from_default_timeline": false,
+                "launch_actor": null,
+                "launch_surface": null
+            },
+            "records": wire,
+            "expected_envelope_id": envelope_id,
+        })
+    }
+
+    #[tokio::test]
+    async fn ingest_health_lists_the_unclassified_shapes_ingest_saw_and_only_those() {
+        use tower::ServiceExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "longhouse-shape-canary-{}",
+            Uuid::new_v4().simple()
+        ));
+        let tenant = open_test_tenant(&root);
+        let state = tenant.app_state();
+        let app = router().with_state(state.clone());
+
+        // A Codex rollout whose third line is a response_item type the catalog
+        // does not know; its other three shapes are classified.
+        let envelope = transcript_envelope(
+            &state.ingest.archive_tenant_id,
+            "codex",
+            include_str!(
+                "../../../../engine/tests/fixtures/adversarial/codex/unknown_payload_type.jsonl"
+            ),
+        );
+        let committed = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/agents/storage/v2/envelopes")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-longhouse-storage-lane", "live")
+                    .body(Body::from(envelope.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = committed.status();
+        let body = axum::body::to_bytes(committed.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+
+        let health = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/agents/ingest-health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(health.status(), StatusCode::OK);
+        let health: Value = serde_json::from_slice(
+            &axum::body::to_bytes(health.into_body(), 1 << 20)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(health["shape_canary"], "on");
+        let rows = health["unrecognized_shapes"].as_array().unwrap();
+        let named: Vec<(&str, &str, &str, u64)> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row["provider"].as_str().unwrap(),
+                    row["cli_version"].as_str().unwrap(),
+                    row["shape"].as_str().unwrap(),
+                    row["count"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [(
+                "codex",
+                "0.53.0",
+                "response_item/unknown_future_type/system",
+                1
+            )]
+        );
+        assert!(rows[0]["first_seen_at"].as_str().unwrap().ends_with('Z'));
+
+        drop(state);
+        drop(tenant);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

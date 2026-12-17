@@ -93,7 +93,7 @@ runtime_image:
   - 'runtime-host/Cargo.toml'
   - 'runtime-host/Cargo.lock'
   - 'runtime-host/crates/**'
-  - 'schemas/transcript_shapes/**'
+  - 'schemas/transcript_shapes/**'  # the shape canary compiles the catalogs in
   - 'server/**'
   - 'web/**'
   - 'video/src/**'
@@ -101,7 +101,6 @@ runtime_image:
   - 'scripts/ops/runtime-schema.py'
   - 'scripts/ops/oci_registry.py'
   - 'scripts/ops/image-build-identity.py'
-  - 'scripts/qa/transcript_census.py'  # the image copies it to /schemas/ for the shape canary
 
 # Terminal Truth's path list is not here: it is its own workflow's push filter (.github/workflows/terminal-truth.yml).
 

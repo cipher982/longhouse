@@ -9,14 +9,13 @@ usage() {
     cat >&2 <<'EOF'
 Usage: package-runtime-host.sh --target TARGET \
   --server PATH --normalizer PATH --web-dist DIR \
-  --output ARCHIVE [--config-dir DIR] [--schemas-dir DIR] \
-  [--build-identity PATH]
+  --output ARCHIVE [--config-dir DIR] [--build-identity PATH]
 EOF
     exit 2
 }
 
 target="" server="" normalizer="" web_dist="" output=""
-config_dir="config" schemas_dir="schemas" build_identity=".build/build-identity.json"
+config_dir="config" build_identity=".build/build-identity.json"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --target) target="$2"; shift 2 ;;
@@ -25,7 +24,6 @@ while [[ $# -gt 0 ]]; do
         --web-dist) web_dist="$2"; shift 2 ;;
         --output) output="$2"; shift 2 ;;
         --config-dir) config_dir="$2"; shift 2 ;;
-        --schemas-dir) schemas_dir="$2"; shift 2 ;;
         --build-identity) build_identity="$2"; shift 2 ;;
         -h|--help) usage ;;
         *) echo "unknown argument: $1" >&2; usage ;;
@@ -38,11 +36,10 @@ done
 [[ -f "$web_dist/index.html" ]] || { echo "web dist lacks index.html: $web_dist" >&2; exit 1; }
 [[ -f "$build_identity" ]] || { echo "build identity missing: $build_identity" >&2; exit 1; }
 [[ -f "$config_dir/models.json" ]] || { echo "config lacks models.json: $config_dir" >&2; exit 1; }
-[[ -d "$schemas_dir/transcript_shapes" ]] || { echo "schemas lack transcript_shapes: $schemas_dir" >&2; exit 1; }
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
-mkdir -p "$stage/config" "$stage/schemas" "$stage/web/dist"
+mkdir -p "$stage/config" "$stage/web/dist"
 install -m 0755 "$server" "$stage/longhouse-server"
 install -m 0755 "$normalizer" "$stage/longhouse-normalizer"
 install -m 0644 "$build_identity" "$stage/build_identity.json"
@@ -55,7 +52,6 @@ for file in \
     [[ -f "$config_dir/$file" ]] || continue
     install -m 0644 "$config_dir/$file" "$stage/config/$file"
 done
-cp -R "$schemas_dir/transcript_shapes" "$stage/schemas/"
 cp -R "$web_dist/." "$stage/web/dist/"
 
 mkdir -p "$(dirname "$output")"

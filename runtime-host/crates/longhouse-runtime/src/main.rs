@@ -41,6 +41,7 @@ mod routes_streams;
 mod routes_utility;
 mod routes_workspace;
 mod search_backend;
+mod shape_canary;
 mod speed_slos;
 mod tenant_manager;
 mod transcript_render;

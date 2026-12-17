@@ -41,7 +41,7 @@ class ServerCliInstallTests(unittest.TestCase):
         (self.repo / "scripts" / "build" / "generate_build_identity.py").write_text("")
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        for dest in ("runtime-host", "config", "schemas/transcript_shapes", ".build", "scripts/release"):
+        for dest in ("runtime-host", "config", ".build", "scripts/release"):
             (self.repo / dest).mkdir(parents=True)
         for asset in ("scripts/install.sh", "scripts/release/package-runtime-host.sh"):
             shutil.copyfile(ROOT / asset, self.repo / asset)

@@ -68,7 +68,7 @@ RELEASE_INPUTS = (
     "runtime-host/crates/",
     "desktop/", "config/models.json", "config/model-capabilities.json", "config/tool-tiers.json",
     "config/speed-slos.toml", "config/native_device_entrypoints.json", "config/longhouse-antigravity-hook.sh",
-    "config/release-signing-public-key.pem", "schemas/transcript_shapes/", "scripts/qa/transcript_census.py", "scripts/install.sh",
+    "config/release-signing-public-key.pem", "schemas/transcript_shapes/", "scripts/install.sh",
 )
 # The native server now ships in each runtime archive.
 NOT_RELEASE_INPUTS = ("engine/tests/", "engine/README.md")
