@@ -8,6 +8,8 @@ import "./agent-handoff.css";
 interface Props {
   sessionId: string;
   origin: SessionContinuationTarget;
+  currentProvider?: string | null;
+  initialAgent?: string;
   cwd: string;
   draft: string;
   active: boolean;
@@ -15,10 +17,24 @@ interface Props {
   onContinued: (id: string) => void;
 }
 
-export function AgentHandoffDialog({ sessionId, origin, cwd, draft, active, onClose, onContinued }: Props) {
+export function AgentHandoffDialog({
+  sessionId,
+  origin,
+  currentProvider,
+  initialAgent,
+  cwd,
+  draft,
+  active,
+  onClose,
+  onContinued,
+}: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const attempt = useRef<{ key: string; id: string } | null>(null);
-  const [agent, setAgent] = useState(origin.other_providers?.[0] ?? "");
+  const defaultAgent =
+    initialAgent && origin.other_providers?.includes(initialAgent)
+      ? initialAgent
+      : (origin.other_providers?.[0] ?? "");
+  const [agent, setAgent] = useState(defaultAgent);
   const [model, setModel] = useState("");
   const [folder, setFolder] = useState(cwd);
   const [message, setMessage] = useState(draft.trim() || "Continue where the previous agent stopped. Check the current changes first, then finish the remaining work.");
@@ -66,13 +82,19 @@ export function AgentHandoffDialog({ sessionId, origin, cwd, draft, active, onCl
     }
   }
 
+  const targetAgentLabel = agent ? getProviderLabel(agent) : "another agent";
+  const currentAgentLabel = currentProvider ? getProviderLabel(currentProvider) : "current";
+
   return (
     <dialog className="agent-handoff" ref={dialog} aria-labelledby="handoff-title" onCancel={(event) => {
       event.preventDefault();
       if (!sending) onClose();
     }}>
-      <h2 id="handoff-title">Fork to another agent</h2>
-      <p>Both sessions will appear in the sidebar. They can edit the same files on {origin.machine_name}.</p>
+      <h2 id="handoff-title">{agent ? `Fork to ${targetAgentLabel}` : "Fork to another agent"}</h2>
+      <p>
+        You are about to fork this conversation into a new {targetAgentLabel} session on {origin.machine_name}.
+        The original {currentAgentLabel} session stays intact, and both sessions can edit the same files.
+      </p>
       {active && <strong>The original agent is still working. Edits in the same folder could conflict.</strong>}
       <fieldset disabled={sending}>
         <label>Agent

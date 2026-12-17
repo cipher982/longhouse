@@ -232,6 +232,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     @State private var pendingApprovalIntent: String? = nil
     @State private var rememberSkipApproval = false
     @State private var approvalConfirmedSessionId: String? = nil
+    @State private var pendingMachineSwitchTargetId: String? = nil
     let failedInputCount: Int
     let queuedInputCount: Int
     let queuedElsewhereCount: Int
@@ -264,6 +265,8 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     let onSelectContinuationTarget: ((SessionContinuationTarget) -> Void)?
     let onSelectContinuationCwd: ((String) -> Void)?
     let onResetContinuationTarget: (() -> Void)?
+    let handoffOtherProviders: [String]
+    let onSelectOtherProvider: ((String) -> Void)?
     let actionMenu: (_ context: SessionComposerMenuContext) -> ActionMenu
     let attachmentTray: AttachmentTray
 
@@ -307,6 +310,8 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         onSelectContinuationTarget: ((SessionContinuationTarget) -> Void)? = nil,
         onSelectContinuationCwd: ((String) -> Void)? = nil,
         onResetContinuationTarget: (() -> Void)? = nil,
+        handoffOtherProviders: [String] = [],
+        onSelectOtherProvider: ((String) -> Void)? = nil,
         @ViewBuilder actionMenu: @escaping (_ context: SessionComposerMenuContext) -> ActionMenu,
         @ViewBuilder attachmentTray: () -> AttachmentTray
     ) {
@@ -344,6 +349,8 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         self.onSelectContinuationTarget = onSelectContinuationTarget
         self.onSelectContinuationCwd = onSelectContinuationCwd
         self.onResetContinuationTarget = onResetContinuationTarget
+        self.handoffOtherProviders = handoffOtherProviders
+        self.onSelectOtherProvider = onSelectOtherProvider
         self.actionMenu = actionMenu
         self.attachmentTray = attachmentTray()
     }
@@ -393,12 +400,18 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             }
 
             let visibleModelChip = (detail.sendsViaConsole || isRelocated) ? modelChip : nil
+            let hasAgentChoices = !isRelocated && !handoffOtherProviders.isEmpty && onSelectOtherProvider != nil
+            let showMachineBar = continuationTargets.count > 1 || isRelocated || hasAgentChoices
             if inputRowVisible, visibleModelChip != nil, let failedRunLabel {
                 failedRunRow(failedRunLabel)
             }
 
+            if !inputRowVisible && showMachineBar {
+                continuationMachineBar(modelChip: nil)
+            }
+
             if inputRowVisible {
-                if continuationTargets.count > 1 || isRelocated {
+                if showMachineBar {
                     continuationMachineBar(modelChip: visibleModelChip)
                 } else if let visibleModelChip {
                     HStack(spacing: 8) {
@@ -511,6 +524,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             disarmStop()
             pendingApprovalConfirm = false
             pendingApprovalIntent = nil
+            pendingMachineSwitchTargetId = nil
         }
         .onChange(of: selectedContinuationTargetId) { _, _ in
             pendingApprovalConfirm = false
@@ -522,6 +536,30 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         }
         .onChange(of: isStopping) { _, stopping in
             if stopping { disarmStop() }
+        }
+        .alert(
+            resolvedPendingMachineSwitchTarget.map { "Fork to \($0.machineName)?" } ?? "",
+            isPresented: Binding(
+                get: { resolvedPendingMachineSwitchTarget != nil },
+                set: { if !$0 { pendingMachineSwitchTargetId = nil } }
+            ),
+            presenting: resolvedPendingMachineSwitchTarget
+        ) { target in
+            Button("Switch to \(target.machineName)") {
+                pendingMachineSwitchTargetId = nil
+                onSelectContinuationTarget?(target)
+            }
+            Button("Cancel", role: .cancel) {
+                pendingMachineSwitchTargetId = nil
+            }
+        } message: { target in
+            let providerLabel = ProviderBrands.displayName(detail.provider)
+            let originName = detail.targetMachineName ?? detail.deviceId ?? "the current machine"
+            let modeLabel = target.mechanism == "native_fork" ? "full history" : "handoff brief"
+            let runningNote = ["thinking", "executing"].contains(detail.stateFacts.activityState)
+                ? " The original session is still running and this forks its current state."
+                : ""
+            Text("Your next message will start a new linked \(providerLabel) session on \(target.machineName) (\(modeLabel)) in \(target.defaultCwd). The original session on \(originName) stays intact.\(runningNote)")
         }
     }
 
@@ -767,6 +805,13 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         .accessibilityIdentifier("session-chat-run-failed")
     }
 
+    private var resolvedPendingMachineSwitchTarget: SessionContinuationTarget? {
+        guard let id = pendingMachineSwitchTargetId else { return nil }
+        return continuationTargets.first {
+            $0.deviceId == id && !$0.isOrigin && $0.providerAvailable
+        }
+    }
+
     @ViewBuilder
     private func continuationMachineBar(modelChip: ModelChipDisplay?) -> some View {
         let isRelocated = selectedContinuationTarget != nil || selectedContinuationTargetId != nil
@@ -780,28 +825,57 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             ?? (isRelocated ? false : detail.targetMachineOnline)
         HStack(spacing: 8) {
             Menu {
-                ForEach(continuationTargets) { target in
-                    let isSelected = target.isOrigin
-                        ? !isRelocated
-                        : selectedContinuationTargetId == target.deviceId
-                    let detailLabel: String = {
-                        if target.isOrigin {
-                            return target.online ? "current" : "current · asleep"
+                if !continuationTargets.isEmpty {
+                    Section("Run on") {
+                        ForEach(continuationTargets) { target in
+                            let isSelected = target.isOrigin
+                                ? !isRelocated
+                                : selectedContinuationTargetId == target.deviceId
+                            let detailLabel: String = {
+                                if target.isOrigin {
+                                    return target.online ? "current" : "current · asleep"
+                                }
+                                if !target.providerAvailable {
+                                    return target.unavailableReason ?? (target.online ? "unavailable" : "asleep")
+                                }
+                                return target.mechanism == "native_fork" ? "full history" : "handoff brief"
+                            }()
+                            Button {
+                                if target.isOrigin || selectedContinuationTargetId == target.deviceId {
+                                    onSelectContinuationTarget?(target)
+                                } else if target.providerAvailable {
+                                    pendingMachineSwitchTargetId = target.deviceId
+                                }
+                            } label: {
+                                Label(
+                                    "\(target.machineName) · \(detailLabel)",
+                                    systemImage: isSelected ? "checkmark" : (target.online ? "circle.fill" : "circle")
+                                )
+                            }
+                            .disabled(!target.isOrigin && !target.providerAvailable)
                         }
-                        if !target.providerAvailable {
-                            return target.unavailableReason ?? (target.online ? "unavailable" : "asleep")
-                        }
-                        return target.mechanism == "native_fork" ? "full history" : "handoff brief"
-                    }()
-                    Button {
-                        onSelectContinuationTarget?(target)
-                    } label: {
-                        Label(
-                            "\(target.machineName) · \(detailLabel)",
-                            systemImage: isSelected ? "checkmark" : (target.online ? "circle.fill" : "circle")
-                        )
                     }
-                    .disabled(!target.isOrigin && !target.providerAvailable)
+                }
+                if !isRelocated, !handoffOtherProviders.isEmpty, let onSelectOtherProvider {
+                    Section("Agent") {
+                        Button {} label: {
+                            Label(
+                                "\(ProviderBrands.displayName(detail.provider)) · current",
+                                systemImage: "checkmark"
+                            )
+                        }
+                        .disabled(true)
+                        ForEach(handoffOtherProviders, id: \.self) { provider in
+                            Button {
+                                onSelectOtherProvider(provider)
+                            } label: {
+                                Label(
+                                    "\(ProviderBrands.displayName(provider)) · fork",
+                                    systemImage: "arrow.triangle.branch"
+                                )
+                            }
+                        }
+                    }
                 }
             } label: {
                 HStack(spacing: 5) {

@@ -825,18 +825,19 @@ export function SessionChat({
       session.session_state.control.actions.start_turn?.state === "available");
   canPersistConfigRef.current =
     isManagedLocal && !isRelocatedTarget && targetHonorsModelOverride;
-  const hasComposerToolbar =
-    targetHonorsModelOverride || otherAvailableTargets.length > 0;
-  // Offer another model only when the provider said the model was the
-  // problem, and never beside a turn that is running: any other failure (a
-  // crash, a sign-in, a usage limit) has its own headline and its own fix.
-  const [handoffSession, setHandoffSession] = useState<string | null>(null);
+  const [handoffState, setHandoffState] = useState<{ sessionId: string; initialAgent?: string } | null>(null);
   const handoffOrigin = continuationTargets.find((target) =>
     target.is_origin && target.online && target.other_providers?.length,
   );
+  const handoffOtherProviders =
+    handoffOrigin && onContinued && !isRelocatedTarget
+      ? (handoffOrigin.other_providers ?? [])
+      : [];
   const openHandoff = handoffOrigin && onContinued && !isRelocatedTarget
-    ? () => setHandoffSession(session.id)
+    ? (initialAgent?: string) => setHandoffState({ sessionId: session.id, initialAgent })
     : undefined;
+  const hasComposerToolbar =
+    targetHonorsModelOverride || otherAvailableTargets.length > 0 || Boolean(openHandoff);
   const providerFailed = session.session_state.presentation.primary?.key === "provider_error" ||
     ["provider_quota_exceeded", "provider_rate_limited"].includes(session.session_state.run?.end_reason ?? "");
   const offerModelRecovery =
@@ -862,7 +863,8 @@ export function SessionChat({
       ? Boolean(matchingSelectedTarget?.online)
       : targetMachineOnline;
   const showMachineChip = hasComposerToolbar && Boolean(activeMachineName);
-  const hasMultipleMachineTargets = continuationTargets.length > 1;
+  const hasMultipleMachineTargets =
+    continuationTargets.length > 1 || handoffOtherProviders.length > 0;
   const providerDisplayName = session.provider ? getProviderLabel(session.provider) : "agent";
 
   // The runtime evidence icon belongs with the composer's controls when there
@@ -988,24 +990,26 @@ export function SessionChat({
         providerSignInNotice={session.provider_sign_in_notice ?? null}
       />
 
-      {openHandoff && (providerFailed || !targetHonorsModelOverride || showComposerUnavailableState) && (
+      {openHandoff && (providerFailed || showComposerUnavailableState) && (
         <div className="session-chat-agent-action">
-          <button type="button" className="session-chat-model-recovery__action" data-testid="session-agent-recovery" disabled={isSubmitting} onClick={openHandoff}>
+          <button type="button" className="session-chat-model-recovery__action" data-testid="session-agent-recovery" disabled={isSubmitting} onClick={() => openHandoff()}>
             Fork to another agent…
           </button>
         </div>
       )}
-      {handoffSession === session.id && handoffOrigin && onContinued && (
+      {handoffState?.sessionId === session.id && handoffOrigin && onContinued && (
         <AgentHandoffDialog
-          key={session.id}
+          key={`${session.id}:${handoffState.initialAgent ?? ""}`}
           sessionId={session.id}
           origin={handoffOrigin}
+          currentProvider={session.provider}
+          initialAgent={handoffState.initialAgent}
           cwd={session.worktree?.path || session.cwd || ""}
           draft={draft}
           active={isSessionExecuting || isSendLocked}
-          onClose={() => setHandoffSession(null)}
+          onClose={() => setHandoffState(null)}
           onContinued={(id) => {
-            setHandoffSession(null);
+            setHandoffState(null);
             onContinued(id);
           }}
         />
@@ -1176,6 +1180,7 @@ export function SessionChat({
                       providerDisplayName={providerDisplayName}
                       sessionCwd={session.cwd}
                       isRelocatedTarget={isRelocatedTarget}
+                      isSessionExecuting={isSessionExecuting}
                       isMobileComposer={isMobileComposer}
                       hasMultipleMachineTargets={hasMultipleMachineTargets}
                       machinePopoverOpen={machinePopoverOpen}
@@ -1193,6 +1198,8 @@ export function SessionChat({
                       selectedTargetCwd={selectedTargetCwd}
                       setSelectedTargetCwd={setSelectedTargetCwd}
                       onSelectTarget={selectContinuationTarget}
+                      otherProviders={handoffOtherProviders}
+                      onSelectOtherProvider={openHandoff}
                       onOpenResume={onOpenResume}
                       onOpenBranch={onOpenBranch}
                     />
@@ -1200,7 +1207,6 @@ export function SessionChat({
                   {targetHonorsModelOverride ? (
                     <ModelPicker
                       pickerRef={modelPickerRef}
-                      onChangeAgent={openHandoff}
                       deviceId={selectedContinuationTarget?.device_id ?? session.device_id}
                       provider={session.provider}
                       value={selectedModel}

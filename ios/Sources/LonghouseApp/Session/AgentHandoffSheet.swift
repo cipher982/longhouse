@@ -5,6 +5,7 @@ struct AgentHandoffSheet: View {
     let sessionId: String
     let target: SessionContinuationTarget
     let detail: SessionDetail
+    let initialAgent: String?
     let draft: String
     let serverURL: String
     let api: SessionWorkspaceClient?
@@ -34,7 +35,9 @@ struct AgentHandoffSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("Both sessions can edit files on \(target.machineName).")
+                    let targetLabel = agent.isEmpty ? "another agent" : ProviderBrands.displayName(agent)
+                    let currentLabel = ProviderBrands.displayName(detail.provider)
+                    Text("You are about to fork this conversation into a new \(targetLabel) session on \(target.machineName). The original \(currentLabel) session stays intact, and both sessions can edit the same files.")
                     if ["thinking", "executing"].contains(detail.stateFacts.activityState) {
                         Text("The original agent is working. Edits in the same folder could conflict.")
                             .foregroundStyle(Ember.signalAttentionText)
@@ -82,7 +85,7 @@ struct AgentHandoffSheet: View {
                 }
             }
             .disabled(sending)
-            .navigationTitle("Fork to another agent")
+            .navigationTitle(agent.isEmpty ? "Fork to another agent" : "Fork to \(ProviderBrands.displayName(agent))")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -92,7 +95,11 @@ struct AgentHandoffSheet: View {
         }
         .interactiveDismissDisabled(sending)
         .task {
-            agent = target.otherProviders?.first ?? ""
+            if let initialAgent, target.otherProviders?.contains(initialAgent) == true {
+                agent = initialAgent
+            } else {
+                agent = target.otherProviders?.first ?? ""
+            }
             folder = detail.worktree?.path ?? detail.cwd ?? ""
             message = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? "Continue where the previous agent stopped. Check the current changes first, then finish the remaining work."

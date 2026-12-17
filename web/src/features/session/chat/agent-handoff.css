@@ -1,15 +1,4 @@
 .session-chat-agent-action { padding: 4px 0 8px; }
-.model-chip__agent {
-  background: transparent;
-  color: var(--color-brand-primary);
-  border: 0;
-  border-top: 1px solid var(--color-border-primary);
-  padding: 12px;
-  text-align: left;
-  font: inherit;
-  cursor: pointer;
-}
-.model-chip__agent:hover { background: var(--color-signal-attention-soft); }
 .agent-handoff {
   width: min(480px, 94vw);
   max-height: 92dvh;

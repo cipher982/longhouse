@@ -457,8 +457,9 @@ describe("SessionChat", () => {
     expect(await screen.findByLabelText("First message")).toHaveValue("Finish the work");
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(draft).toHaveValue("Finish the work");
-    await user.click(screen.getByTestId("session-model-select").querySelector("summary")!);
-    await user.click(screen.getByTestId("session-model-select").querySelector("button.model-chip__agent")!);
+    await user.click(screen.getByTestId("session-machine-chip"));
+    await user.click(screen.getByTestId("session-agent-option-codex"));
+    expect(screen.getByRole("heading", { name: "Fork to Codex" })).toBeVisible();
     await user.click(await screen.findByText(/Review handoff/));
     expect(screen.getByText("Reviewed proposal")).toBeVisible();
     await user.selectOptions(screen.getByLabelText("Model"), "test-model");
@@ -470,6 +471,58 @@ describe("SessionChat", () => {
     expect(sent[0]).toEqual(sent[1]);
     expect(sent[0]).toMatchObject({ target_provider: "codex", target_device_id: "desk", target_cwd: "/work",
       message: "Finish the work", handoff_digest: "hash", model: "test-model" });
+  });
+
+  it("hides the standalone fork button on healthy live Helm sessions and forks agents from the bottom dropdown", async () => {
+    const user = userEvent.setup();
+    const state = makeSessionStateFacts({ access: "live_control", mode: "helm" });
+    const onContinued = vi.fn();
+    requestMock.mockImplementation((path: string) => {
+      if (path.endsWith("/lock")) return Promise.resolve({ locked: false, fork_available: false });
+      if (path.endsWith("/models")) return Promise.resolve({ providers: [] });
+      if (path.endsWith("/continuation-brief")) {
+        return Promise.resolve({ text: "Current Helm handoff", digest: "digest-helm", estimated_tokens: 42 });
+      }
+      return Promise.reject(new Error("Unexpected request " + path));
+    });
+
+    renderSessionChat({
+      chatMode: "managed_local",
+      onContinued,
+      session: makeSession({
+        provider: "claude",
+        device_id: "cinder",
+        cwd: "/Users/davidrose/git/zerg",
+        capabilities: {
+          composer_enabled: true,
+          input_mode: "helm",
+          can_send_input: true,
+          target_machine_name: "cinder",
+          target_machine_online: true,
+        },
+        session_state: state,
+      }),
+      continuationTargets: [
+        {
+          device_id: "cinder",
+          machine_name: "cinder",
+          online: true,
+          is_origin: true,
+          mechanism: "in_place",
+          default_cwd: "/Users/davidrose/git/zerg",
+          workspaces: [],
+          provider_available: true,
+          other_providers: ["codex", "pi"],
+        },
+      ],
+    });
+
+    expect(screen.queryByTestId("session-agent-recovery")).toBeNull();
+    await user.click(screen.getByTestId("session-machine-chip"));
+    expect(screen.getByTestId("session-agent-options")).toHaveTextContent("Claude");
+    await user.click(screen.getByTestId("session-agent-option-pi"));
+    expect(await screen.findByRole("heading", { name: "Fork to Pi" })).toBeVisible();
+    expect(screen.getByLabelText("Agent")).toHaveValue("pi");
   });
 
   it("offers another model only when the provider said the model was unavailable", async () => {
@@ -6186,9 +6239,19 @@ describe("SessionChat composer status", () => {
     // While on origin during an executing turn, Follow up button is visible.
     expect(screen.getByRole("button", { name: "Follow up" })).toBeTruthy();
 
-    // Relocate to workstation.
+    // Relocate to workstation requires explicit confirmation first; Escape cancels confirmation without closing the popover.
     await user.click(screen.getByTestId("session-machine-chip"));
     await user.click(screen.getByTestId("session-machine-option-workstation"));
+    expect(screen.getByTestId("session-machine-confirm")).toHaveTextContent("Fork to workstation?");
+    expect(screen.getByTestId("session-machine-confirm-cancel")).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByTestId("session-machine-confirm")).toBeNull();
+    expect(screen.getByTestId("session-machine-popover")).toBeVisible();
+    await user.click(screen.getByTestId("session-machine-option-workstation"));
+    await user.click(screen.getByTestId("session-machine-confirm-cancel"));
+    expect(screen.queryByTestId("session-continuation-banner")).toBeNull();
+    await user.click(screen.getByTestId("session-machine-option-workstation"));
+    await user.click(screen.getByTestId("session-machine-confirm-submit"));
 
     // Follow up button must disappear and banner must note origin is running.
     expect(screen.queryByRole("button", { name: "Follow up" })).toBeNull();
@@ -6328,9 +6391,10 @@ describe("SessionChat composer status", () => {
       continuationTargets: onlineTargets,
     });
 
-    // Pick workstation, then workstation drops offline on a target refresh.
+    // Pick workstation (confirming the fork), then workstation drops offline on a target refresh.
     await user.click(screen.getByTestId("session-machine-chip"));
     await user.click(screen.getByTestId("session-machine-option-workstation"));
+    await user.click(screen.getByTestId("session-machine-confirm-submit"));
 
     view.rerender(
       <QueryClientProvider client={view.queryClient}>

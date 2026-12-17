@@ -36,9 +36,13 @@ struct SessionView: View {
     @FocusState private var composerFocused: Bool
     @StateObject private var attachmentStore = ComposerAttachmentStore()
     @State private var pickerSelection: [PhotosPickerItem] = []
+    private struct HandoffSheetRequest: Identifiable {
+        let id = UUID()
+        let initialAgent: String?
+    }
+
     @State private var isShowingPhotoPicker: Bool = false
-    @State private var showHandoff = false
-    @State private var handoffAfterPicker = false
+    @State private var handoffRequest: HandoffSheetRequest?
     @State private var isShowingModelPicker: Bool = false
     @State private var isShowingBugReport = false
     @State private var bugReportAutoStartFix = false
@@ -289,13 +293,14 @@ struct SessionView: View {
                 )
             )
         }
-        .sheet(isPresented: $showHandoff) {
+        .sheet(item: $handoffRequest) { request in
             if let target = handoffTarget, let detail = viewModel.detail {
                 AgentHandoffSheet(
-                    sessionId: sessionId, target: target, detail: detail, draft: composerText,
+                    sessionId: sessionId, target: target, detail: detail,
+                    initialAgent: request.initialAgent, draft: composerText,
                     serverURL: appState.serverURL, api: viewModel.apiFactory(appState.serverURL)
                 ) { child in
-                    showHandoff = false
+                    handoffRequest = nil
                     viewModel.lastCreatedWasContinuation = true
                     viewModel.branchedSessionId = child
                 }
@@ -303,10 +308,6 @@ struct SessionView: View {
         }
         .sheet(isPresented: $isShowingModelPicker, onDismiss: {
             modelPickerRefillsLastMessage = false
-            if handoffAfterPicker {
-                handoffAfterPicker = false
-                showHandoff = true
-            }
         }) {
             NavigationStack {
                 ModelPickerView(
@@ -329,16 +330,6 @@ struct SessionView: View {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
             .presentationBackground(Ember.page)
-            .safeAreaInset(edge: .bottom) {
-                if handoffTarget != nil {
-                    Button("Fork to another agent…") {
-                        handoffAfterPicker = true
-                        isShowingModelPicker = false
-                    }
-                    .foregroundStyle(Ember.gold)
-                    .padding()
-                }
-            }
             .task { await refreshComposerModels() }
         }
         .sheet(isPresented: $isShowingBugReport, onDismiss: finishBugReportDismissal) {
@@ -985,10 +976,12 @@ struct SessionView: View {
                 .font(.caption)
                 .foregroundStyle(Ember.gold)
             }
+            let composerUnavailable = !SessionComposerControlState.isVisible(for: detail) && !viewModel.isRelocationSelected
             if handoffTarget != nil && (detail.stateFacts.primary?.key == "provider_error"
                 || detail.stateFacts.runEndReason == "provider_quota_exceeded"
-                || detail.stateFacts.runEndReason == "provider_rate_limited" || composerModelChip == nil) {
-                Button("Fork to another agent…") { showHandoff = true }
+                || detail.stateFacts.runEndReason == "provider_rate_limited"
+                || composerUnavailable) {
+                Button("Fork to another agent…") { handoffRequest = HandoffSheetRequest(initialAgent: nil) }
                     .foregroundStyle(Ember.gold)
                     .font(.callout.weight(.medium))
                     .accessibilityIdentifier("session-agent-recovery")
@@ -1130,6 +1123,10 @@ struct SessionView: View {
                 composerModelWasChosen = false
                 composerEffortWasChosen = false
                 synchronizeComposerModelFromSessionIfUnchosen()
+            },
+            handoffOtherProviders: handoffTarget?.otherProviders ?? [],
+            onSelectOtherProvider: { provider in
+                handoffRequest = HandoffSheetRequest(initialAgent: provider)
             },
             actionMenu: { menu in
                 SessionComposerActionMenu(

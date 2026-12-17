@@ -4627,6 +4627,91 @@ button.timeline-pane__status-chip:hover {
   font-size: 0.73rem;
 }
 
+.session-machine-popover__section {
+  flex-shrink: 0;
+  border-top: 1px solid var(--color-border-subtle);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.session-machine-popover__section .session-machine-option__detail {
+  padding-left: 0;
+}
+
+.session-machine-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 4px;
+}
+
+.session-machine-confirm__title {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.session-machine-confirm__copy {
+  margin: 0;
+  font-size: 0.77rem;
+  line-height: 1.45;
+  color: var(--color-text-secondary);
+}
+
+.session-machine-confirm__copy strong {
+  color: var(--color-text-primary);
+  white-space: nowrap;
+}
+
+.session-machine-confirm__copy code {
+  font-family: var(--font-family-mono);
+  font-size: 0.72rem;
+}
+
+.session-machine-confirm__warn {
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--color-signal-attention-text);
+}
+
+.session-machine-confirm__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.session-machine-confirm__cancel,
+.session-machine-confirm__submit {
+  border-radius: 7px;
+  padding: 6px 11px;
+  font-family: var(--font-family-base);
+  font-size: 0.76rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.session-machine-confirm__cancel {
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-surface-card);
+  color: var(--color-text-secondary);
+}
+
+.session-machine-confirm__cancel:hover {
+  background: var(--color-surface-elevated);
+  color: var(--color-text-primary);
+}
+
+.session-machine-confirm__submit {
+  border: 1px solid var(--color-brand-primary);
+  background: var(--color-brand-primary);
+  color: var(--color-surface-well);
+  font-weight: 600;
+}
+
 .session-machine-popover__actions {
   flex-shrink: 0;
   border-top: 1px solid var(--color-border-subtle);
