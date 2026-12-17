@@ -167,10 +167,17 @@ the refusal rules for every provider, and each provider's `slash_commands` block
 
 - A command waits for the turn boundary, since it may start a turn of its
   own, unless the provider runs it inside a running turn without one
-  (`slash_commands.runs_mid_turn`, Codex `/goal clear`): Send delivers that
-  at once, Helm through the bridge, Console over the running turn's own
-  connection. The engine test `runs_mid_turn_is_every_command_that_never_starts_a_turn`
-  holds the Codex list equal to `codex_slash.rs`.
+  (`slash_commands.runs_mid_turn`, per mode or for both; Codex `/goal clear`).
+  That control is delivered at once in any turn state, Helm through the
+  bridge, Console over the running turn's own connection, and a steer of it is
+  a Send. A steer of any other command is refused (`steer_refused_command`).
+  Entry grammar: `name` (any arguments), `name *` (needs arguments),
+  `name args` (exactly). The engine test
+  `runs_mid_turn_is_every_command_that_never_starts_a_turn` holds the Codex
+  list equal to `codex_slash.rs`; the Runtime Host reads the list from the
+  generated contract. Add a provider only after its Terminal Truth
+  `mid_turn` case shows the provider's own reply saying the command ran while
+  a turn was held (the Claude mod's `$.command.run` queues until idle).
 - Proof: `make prove CELLS="claude/helm:slash_command"` (also
   `codex/console:slash_command`; the Codex cells send `/goal clear` into a
   held turn).

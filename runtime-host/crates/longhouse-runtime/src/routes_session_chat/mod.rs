@@ -89,6 +89,7 @@ pub use managed_token::{
     issue_managed_session_token, validate_managed_session_token, ManagedSessionToken,
 };
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use axum::http::{HeaderMap, StatusCode};
@@ -420,27 +421,25 @@ pub(super) fn validate_session_input_utf8_size(value: &str) -> Result<(), String
     Ok(())
 }
 
-/// Mirrors `zerg.services.slash_input.is_slash_command`:
-/// `^\s*/(?!/)[A-Za-z0-9_\-:.]+(?:\s|$)`
-pub fn is_slash_command(text: &str) -> bool {
-    let trimmed = text.trim_start();
-    let Some(rest) = trimmed.strip_prefix('/') else {
-        return false;
-    };
+/// A slash command's name and arguments, or `None` for text and `//`
+/// literals. The engine's `longhouse_core::slash_input::classify` decides the
+/// same; a test holds the two equal.
+pub(crate) fn slash_command(text: &str) -> Option<(&str, &str)> {
+    let rest = text.trim_start().strip_prefix('/')?;
     if rest.starts_with('/') {
-        return false;
+        return None;
     }
-    let mut name_len = 0usize;
-    for ch in rest.chars() {
-        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | ':' | '.') {
-            name_len += ch.len_utf8();
-        } else if ch.is_whitespace() {
-            return name_len > 0;
-        } else {
-            return false;
-        }
-    }
-    name_len > 0
+    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    let name = &rest[..end];
+    let valid = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.'));
+    valid.then(|| (name, rest[end..].trim()))
+}
+
+pub fn is_slash_command(text: &str) -> bool {
+    slash_command(text).is_some()
 }
 
 pub(super) fn shlex_quote(s: &str) -> String {
@@ -471,40 +470,72 @@ pub(crate) fn attachments_supported(provider: &str, mode: &str) -> bool {
     )
 }
 
-/// Slash commands a provider runs at once while a turn is running, without
-/// starting a model turn of its own, as its terminal does: Codex's
-/// `/goal clear`. `slash_commands.runs_mid_turn` in
-/// schemas/managed_providers.yml; a test holds the two equal. An entry `name`
-/// matches any arguments, `name args` only those (in any case).
-const SLASH_COMMANDS_RUN_MID_TURN: &[(&str, &[&str])] = &[(
-    "codex",
-    &["goal clear", "goal pause", "rename", "model", "stop", "clean"],
-)];
+/// The generated provider contract (schemas/managed_providers.yml).
+const PROVIDER_CONTRACTS_JSON: &str =
+    include_str!("../../../../../server/zerg/config/managed_provider_contracts.json");
 
-/// Whether a Helm send of `text` goes at once into a running turn because it
-/// is a command the provider runs mid-turn. Every other slash command may
-/// start a turn of its own, so it waits for the turn boundary.
-pub(crate) fn slash_command_runs_mid_turn(provider: &str, text: &str) -> bool {
-    if !is_slash_command(text) {
-        return false;
-    }
-    let provider = provider.trim().to_ascii_lowercase();
-    let Some((_, entries)) = SLASH_COMMANDS_RUN_MID_TURN
-        .iter()
-        .find(|(name, _)| *name == provider)
-    else {
-        return false;
-    };
-    let body = &text.trim_start()[1..];
-    let (name, args) = match body.split_once(char::is_whitespace) {
-        Some((name, args)) => (name, args.trim()),
-        None => (body, ""),
-    };
-    entries.iter().any(|entry| match entry.split_once(' ') {
-        Some((entry_name, entry_args)) => {
-            entry_name == name && entry_args.eq_ignore_ascii_case(args)
+/// `slash_commands.runs_mid_turn` per `(provider, mode)`: the commands a
+/// provider runs inside a running turn without starting one of its own, as
+/// its terminal does (Codex `/goal clear`). A list covers both modes.
+fn runs_mid_turn_entries() -> &'static HashMap<(String, String), Vec<String>> {
+    static ENTRIES: std::sync::OnceLock<HashMap<(String, String), Vec<String>>> =
+        std::sync::OnceLock::new();
+    ENTRIES.get_or_init(|| {
+        let contract: Value =
+            serde_json::from_str(PROVIDER_CONTRACTS_JSON).unwrap_or(Value::Null);
+        let strings = |value: Option<&Value>| -> Vec<String> {
+            value
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut entries = HashMap::new();
+        for item in contract["providers"].as_array().into_iter().flatten() {
+            let Some(provider) = item["provider"].as_str() else {
+                continue;
+            };
+            let raw = &item["slash_commands"]["runs_mid_turn"];
+            for mode in ["helm", "console"] {
+                let listed = if raw.is_object() {
+                    strings(raw.get(mode))
+                } else {
+                    strings(Some(raw))
+                };
+                if !listed.is_empty() {
+                    entries.insert((provider.to_string(), mode.to_string()), listed);
+                }
+            }
         }
-        None => *entry == name,
+        entries
+    })
+}
+
+/// Whether a send of `text` in `mode` is a command the provider runs inside a
+/// running turn without starting one: it is delivered at once, in any turn
+/// state. Every other slash command may start a turn of its own and waits for
+/// the turn boundary. Entry grammar (as `slash_runs_mid_turn` in
+/// managed_provider_contract_manifest.py): `name` matches any arguments or
+/// none, `name *` only with arguments, `name args` only those, in any case.
+pub(crate) fn slash_command_runs_mid_turn(provider: &str, mode: &str, text: &str) -> bool {
+    let Some((name, args)) = slash_command(text) else {
+        return false;
+    };
+    let key = (provider.trim().to_ascii_lowercase(), mode.to_string());
+    let Some(entries) = runs_mid_turn_entries().get(&key) else {
+        return false;
+    };
+    entries.iter().any(|entry| {
+        let (entry_name, entry_args) = entry.split_once(' ').unwrap_or((entry, ""));
+        entry_name == name
+            && (entry_args.is_empty()
+                || (entry_args == "*" && !args.is_empty())
+                || entry_args.eq_ignore_ascii_case(args))
     })
 }
 

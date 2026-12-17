@@ -29,6 +29,11 @@ server/*
 !server/zerg/
 server/zerg/*
 !server/zerg/build_identity.json
+# The Runtime Host compiles in the provider contract (slash commands that run
+# mid-turn, routes_session_chat).
+!server/zerg/config/
+server/zerg/config/*
+!server/zerg/config/managed_provider_contracts.json
 
 !web/
 !web/**

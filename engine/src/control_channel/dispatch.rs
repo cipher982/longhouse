@@ -172,15 +172,35 @@ pub(super) async fn execute_command(
                 // sends goes over the turn's own connection. Any other
                 // command waits for the turn to end.
                 if provider == "codex" && attachments.is_empty() {
-                    refuse_codex_terminal_command(&command)?;
+                    admit_owner_text(&provider, "console", &text, 0)?;
+                    match crate::codex_slash::route("", &command) {
+                        crate::codex_slash::CodexSlash::Refuse(reason) => {
+                            return Err(CommandError {
+                                code: crate::slash_input::REFUSED_CODE.to_string(),
+                                message: reason,
+                            });
+                        }
+                        crate::codex_slash::CodexSlash::Request {
+                            turn: Some(false), ..
+                        } => {}
+                        _ => {
+                            return Err(CommandError {
+                                code: "turn_active".to_string(),
+                                message: format!(
+                                    "/{} may start a turn of its own; it runs when the current turn ends",
+                                    command.name
+                                ),
+                            });
+                        }
+                    }
                     crate::codex_exec::run_codex_console_command(&run_id, command.clone())
                         .await
-                        .map_err(|reason| CommandError {
-                            code: reason.clone(),
+                        .map_err(|code| CommandError {
                             message: format!(
-                                "Codex Console turn {run_id} did not run /{}: {reason}",
+                                "Codex Console turn {run_id} did not run /{}: {code}",
                                 command.name
                             ),
+                            code,
                         })?;
                     let mut result = json!({
                         "provider": provider,

@@ -143,8 +143,8 @@
         "runs_mid_turn": [
           "goal clear",
           "goal pause",
-          "rename",
-          "model",
+          "rename *",
+          "model *",
           "stop",
           "clean"
         ],

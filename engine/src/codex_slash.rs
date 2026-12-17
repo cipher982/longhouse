@@ -238,25 +238,28 @@ mod tests {
     }
 
     /// `slash_commands.runs_mid_turn` (schemas/managed_providers.yml) is what
-    /// the Runtime Host sends at once into a running turn. It must be exactly
+    /// the Runtime Host delivers at once in any turn state. It must be exactly
     /// the commands this router sends without starting a model turn: one
     /// missing waits for the turn to end, one extra would start a turn while
-    /// another is running.
+    /// another is running. Grammar: `name` matches any arguments or none,
+    /// `name *` only with arguments, `name args` only those (any case).
     #[test]
     fn runs_mid_turn_is_every_command_that_never_starts_a_turn() {
         let contract: Value =
             serde_json::from_str(include_str!("managed_provider_contracts.generated.json"))
                 .unwrap();
-        let listed: Vec<String> = contract["providers"]
+        let codex = contract["providers"]
             .as_array()
             .unwrap()
             .iter()
             .find(|item| item["provider"] == "codex")
-            .and_then(|item| item["slash_commands"]["runs_mid_turn"].as_array())
-            .expect("codex slash_commands.runs_mid_turn")
-            .iter()
-            .map(|entry| entry.as_str().unwrap().to_string())
-            .collect();
+            .unwrap();
+        let raw = &codex["slash_commands"]["runs_mid_turn"];
+        let modes: Vec<&Value> = if raw.is_object() {
+            vec![&raw["helm"], &raw["console"]]
+        } else {
+            vec![raw]
+        };
         let never_starts_a_turn = |text: &str| {
             matches!(
                 route("t", &command(text).unwrap()),
@@ -266,29 +269,31 @@ mod tests {
                 }
             )
         };
-        for entry in &listed {
-            // A bare `name` entry matches any arguments; probe it with one.
-            let text = if entry.contains(' ') {
-                format!("/{entry}")
-            } else {
-                format!("/{entry} x")
+        for listed in modes {
+            let listed: Vec<&str> = listed
+                .as_array()
+                .expect("codex slash_commands.runs_mid_turn")
+                .iter()
+                .map(|entry| entry.as_str().unwrap())
+                .collect();
+            let matches = |name: &str, args: &str| {
+                listed.iter().any(|entry| {
+                    let (entry_name, entry_args) = entry.split_once(' ').unwrap_or((entry, ""));
+                    entry_name == name
+                        && (entry_args.is_empty()
+                            || (entry_args == "*" && !args.is_empty())
+                            || entry_args.eq_ignore_ascii_case(args))
+                })
             };
-            assert!(
-                never_starts_a_turn(&text),
-                "{entry} is listed but may start a turn"
-            );
-        }
-        for name in CODEX_COMMANDS {
-            for args in ["", "x", "clear", "pause", "resume"] {
-                let text = format!("/{name} {args}");
-                if never_starts_a_turn(text.trim_end()) {
-                    let form = format!("{name} {args}");
-                    assert!(
+            for name in CODEX_COMMANDS {
+                for args in ["", "x", "clear", "pause", "resume"] {
+                    let text = format!("/{name} {args}");
+                    assert_eq!(
+                        matches(name, args),
+                        never_starts_a_turn(text.trim_end()),
+                        "{} (runs_mid_turn {:?})",
+                        text.trim_end(),
                         listed
-                            .iter()
-                            .any(|entry| entry == name || entry == form.trim_end()),
-                        "{} never starts a turn but runs_mid_turn does not list it",
-                        text.trim_end()
                     );
                 }
             }

@@ -363,62 +363,56 @@ fn permission_decision_shaping_and_managed_session_token_scoping() {
 
 #[test]
 fn slash_commands_a_provider_runs_mid_turn_go_now() {
-    assert!(slash_command_runs_mid_turn("codex", "/goal clear"));
-    assert!(slash_command_runs_mid_turn("codex", "  /goal Clear "));
-    assert!(slash_command_runs_mid_turn("Codex", "/goal pause"));
-    assert!(slash_command_runs_mid_turn("codex", "/rename Proof run"));
-    assert!(slash_command_runs_mid_turn("codex", "/model gpt-6"));
-    assert!(slash_command_runs_mid_turn("codex", "/stop"));
-    // Setting or resuming a goal, compacting or a review may start a turn.
-    assert!(!slash_command_runs_mid_turn("codex", "/goal ship the fix"));
-    assert!(!slash_command_runs_mid_turn("codex", "/goal resume"));
-    assert!(!slash_command_runs_mid_turn("codex", "/compact"));
-    assert!(!slash_command_runs_mid_turn("codex", "/review the diff"));
-    assert!(!slash_command_runs_mid_turn("codex", "/goalclear"));
-    assert!(!slash_command_runs_mid_turn("codex", "//goal clear"));
-    assert!(!slash_command_runs_mid_turn("codex", "goal clear"));
-    // No other provider lists a command it runs mid-turn yet.
-    assert!(!slash_command_runs_mid_turn("claude", "/rename x"));
+    for mode in ["helm", "console"] {
+        let runs = |text: &str| slash_command_runs_mid_turn("codex", mode, text);
+        assert!(runs("/goal clear"));
+        assert!(runs("  /goal Clear "));
+        assert!(runs("/goal pause"));
+        assert!(runs("/rename Proof run"));
+        assert!(runs("/model gpt-6"));
+        assert!(runs("/stop"));
+        // Bare pickers and refusals are not controls; setting or resuming a
+        // goal, compacting or a review may start a turn.
+        assert!(!runs("/rename"));
+        assert!(!runs("/model"));
+        assert!(!runs("/goal ship the fix"));
+        assert!(!runs("/goal resume"));
+        assert!(!runs("/compact"));
+        assert!(!runs("/review the diff"));
+        assert!(!runs("/goalclear"));
+        assert!(!runs("//goal clear"));
+        assert!(!runs("goal clear"));
+    }
+    assert!(slash_command_runs_mid_turn("Codex", "helm", "/goal clear"));
+    assert!(!slash_command_runs_mid_turn("codex", "shadow", "/goal clear"));
 }
 
-/// The table the router reads is the provider contract's
-/// `slash_commands.runs_mid_turn` (schemas/managed_providers.yml), whose Codex
-/// list the engine holds equal to the commands it sends without a turn.
+/// The engine's parser, compiled in as it is, to hold the two equal.
+#[path = "../../../../../engine/crates/longhouse-core/src/slash_input.rs"]
+#[allow(dead_code)]
+mod engine_slash_input;
+
 #[test]
-fn slash_commands_run_mid_turn_match_the_provider_contract() {
-    let contract: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../server/zerg/config/managed_provider_contracts.json"
-    ))
-    .unwrap();
-    let mut from_contract: Vec<(String, Vec<String>)> = contract["providers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|item| {
-            let entries = item["slash_commands"]["runs_mid_turn"].as_array()?;
-            (!entries.is_empty()).then(|| {
-                (
-                    item["provider"].as_str().unwrap().to_string(),
-                    entries
-                        .iter()
-                        .map(|entry| entry.as_str().unwrap().to_string())
-                        .collect(),
-                )
-            })
-        })
-        .collect();
-    from_contract.sort();
-    let mut from_table: Vec<(String, Vec<String>)> = SLASH_COMMANDS_RUN_MID_TURN
-        .iter()
-        .map(|(provider, entries)| {
-            (
-                provider.to_string(),
-                entries.iter().map(|entry| entry.to_string()).collect(),
-            )
-        })
-        .collect();
-    from_table.sort();
-    assert_eq!(from_table, from_contract);
+fn slash_command_parse_matches_the_engine() {
+    for text in [
+        "/goal clear",
+        "  /goal   ship it  ",
+        "/model",
+        "/skill:review now",
+        "/a.b-c_d x",
+        "//goal clear",
+        "/tmp/x is broken",
+        "/",
+        "/ goal",
+        "goal clear",
+        "",
+        "/goal\tclear",
+        "/日本 x",
+    ] {
+        let engine = engine_slash_input::command(text).map(|c| (c.name, c.args));
+        let here = slash_command(text).map(|(n, a)| (n.to_string(), a.to_string()));
+        assert_eq!(here, engine, "{text:?}");
+    }
 }
 
 #[test]

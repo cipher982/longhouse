@@ -3580,10 +3580,8 @@ async fn run_app_server_turn(
                                     params,
                                     turn: Some(false),
                                 } => (jsonrpc::request(id, method, params), reply),
-                                crate::codex_slash::CodexSlash::Refuse(reason) => {
-                                    let _ = reply.send(Err(reason));
-                                    continue;
-                                }
+                                // The engine admits only these; any other
+                                // waits for the turn's end.
                                 _ => {
                                     let _ = reply.send(Err("turn_not_steerable".to_string()));
                                     continue;
@@ -3668,8 +3666,16 @@ async fn run_app_server_turn(
     }
     .await;
     drop(_steer_registration);
-    for (_, (reply, _)) in pending_steers.drain() {
-        let _ = reply.send(Err("turn_ended".to_string()));
+    for (_, (reply, method)) in pending_steers.drain() {
+        // A steer the turn ended under never entered it. A command Codex
+        // received may have run (it does not need the turn), so its outcome
+        // is unknown, never a reason to send it again.
+        let code = if matches!(method.as_str(), "turn/steer" | "turn/interrupt") {
+            "turn_ended"
+        } else {
+            "steer_outcome_unknown"
+        };
+        let _ = reply.send(Err(code.to_string()));
     }
     while let Ok(control) = steer_rx.try_recv() {
         let (ConsoleControl::Steer { reply, .. }

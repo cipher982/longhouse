@@ -69,6 +69,7 @@ fn default_auto_intent() -> String {
     INPUT_INTENT_AUTO.to_string()
 }
 
+#[derive(Clone)]
 pub(super) struct NormalizedInputRequest {
     pub(super) text: String,
     pub(super) intent: String,
@@ -537,6 +538,14 @@ pub(super) async fn steer_console_session_input(
         );
     }
 
+    // A control (Codex `/goal clear`) runs inside the turn as a Send, not a
+    // steer: the receipt and the answer say so, as on Helm.
+    let applied_intent = if slash_command_runs_mid_turn(provider, "console", &req.text) {
+        INPUT_INTENT_AUTO
+    } else {
+        INPUT_INTENT_STEER
+    };
+
     // Persist delivering receipt before sending command.
     let delivery_request_id = Uuid::new_v4().simple().to_string();
     let command_id = console_steer_command_id(run_id, crid);
@@ -550,7 +559,7 @@ pub(super) async fn steer_console_session_input(
                     "session_id": session.id,
                     "provider": provider,
                     "text": req.text,
-                    "intent": INPUT_INTENT_STEER,
+                    "intent": applied_intent,
                     "status": INPUT_STATUS_DELIVERING,
                     "client_request_id": crid,
                     "payload_digest": uploads.map(|u| u.payload_digest.as_str()),
@@ -666,7 +675,7 @@ pub(super) async fn steer_console_session_input(
                 "live_input_id": if receipt_id.is_empty() { Value::Null } else { json!(receipt_id) },
                 "client_request_id": crid,
                 "turn": console_turn_receipt_json(turn, Some(&receipt_id)),
-                "intent": INPUT_INTENT_STEER,
+                "intent": applied_intent,
                 "queued": [],
             });
             let result = msg.get("result").cloned().unwrap_or(Value::Null);
@@ -804,6 +813,37 @@ pub(super) async fn handle_unified_session_input(
         );
     }
 
+    // A slash command is a control the provider runs inside a running turn
+    // without starting one (Codex `/goal clear`), delivered at once in any
+    // turn state, or a command that may start a turn of its own, which waits
+    // for the turn boundary and never enters a running turn as text.
+    let mode = if session.is_console() { "console" } else { "helm" };
+    let control = slash_command_runs_mid_turn(&session.provider, mode, &req.text);
+    if req.intent == INPUT_INTENT_STEER && is_slash_command(&req.text) && !control {
+        return json_err(
+            StatusCode::CONFLICT,
+            json!({
+                "code": "steer_refused_command",
+                "error_code": "steer_refused_command",
+                "message": "This slash command may start a turn of its own, so it cannot enter the running turn; nothing was sent. Send it to run when the turn ends.",
+                "disposition": "rejected",
+                "client_request_id": crid,
+                "retry_with_intent": INPUT_INTENT_FOLLOW_UP,
+            }),
+        );
+    }
+    // A control steered in is a Send: it runs now either way.
+    let as_send;
+    let req = if control && req.intent == INPUT_INTENT_STEER {
+        as_send = NormalizedInputRequest {
+            intent: INPUT_INTENT_AUTO.to_string(),
+            ..req.clone()
+        };
+        &as_send
+    } else {
+        req
+    };
+
     // Console session branch
     if session.is_console() {
         if uploads.is_some() && !attachments_supported(&session.provider, "console") {
@@ -820,14 +860,11 @@ pub(super) async fn handle_unified_session_input(
                 ),
             );
         }
-        // A slash command waits for a turn of its own, except one the
-        // provider runs inside a running turn (Codex `/goal clear`).
         let auto_enters_running = req.intent == INPUT_INTENT_AUTO
             && req.report_id.is_none()
             && !req.model_specified
             && !req.effort_specified
-            && (!is_slash_command(&req.text)
-                || slash_command_runs_mid_turn(&session.provider, &req.text));
+            && (!is_slash_command(&req.text) || control);
         if req.intent == INPUT_INTENT_STEER || auto_enters_running {
             return steer_console_session_input(state, session, owner_id, req, uploads).await;
         }
@@ -962,6 +999,12 @@ pub(super) async fn handle_unified_session_input(
         .as_deref()
         .is_some_and(|s| STEERABLE_ACTIVITY_STATES.contains(&s));
 
+    // A control runs now in any turn state, as typing it into the provider's
+    // terminal would. It opens no turn, so it takes no turn lock and does not
+    // wait behind queued messages: held for the boundary it waited behind the
+    // very goal turn `/goal clear` meant to stop.
+    let command_runs_now = control && req.intent == INPUT_INTENT_AUTO;
+
     if req.intent == INPUT_INTENT_STEER
         && provider_supports_helm_steer(&session.provider)
         && !running_turn
@@ -978,15 +1021,6 @@ pub(super) async fn handle_unified_session_input(
             }),
         );
     }
-
-    // A command the provider runs mid-turn (Codex `/goal clear`) is sent now,
-    // as typing it into the provider's terminal would. It opens no turn, so it
-    // takes no turn lock and does not wait behind queued messages; holding it
-    // for the boundary could hold it for hours, and a goal it would clear keeps
-    // starting new turns.
-    let command_runs_now = running_turn
-        && req.intent == INPUT_INTENT_AUTO
-        && slash_command_runs_mid_turn(&session.provider, &req.text);
 
     let mut effective_intent = req.intent.clone();
     if running_turn
@@ -1044,7 +1078,7 @@ pub(super) async fn handle_unified_session_input(
         .get("queued_count")
         .and_then(Value::as_u64)
         .unwrap_or(0) as usize;
-    if queued_count >= MAX_QUEUED_PER_SESSION {
+    if queued_count >= MAX_QUEUED_PER_SESSION && !command_runs_now {
         if send_lock_held {
             state
                 .session_chat
@@ -1524,13 +1558,7 @@ pub(super) fn normalize_json_input_request(
             "client_request_id must contain 1 to 64 characters",
         ));
     }
-    let mut intent = body.intent.trim().to_string();
-    // A slash command is never text injected into a running turn: a steer of
-    // one is a Send, which runs it now when the provider runs it mid-turn and
-    // otherwise holds it for the turn boundary.
-    if intent == INPUT_INTENT_STEER && is_slash_command(&body.text) {
-        intent = INPUT_INTENT_AUTO.to_string();
-    }
+    let intent = body.intent.trim().to_string();
     let obj = raw.as_object();
     let model_specified = obj.is_some_and(|o| o.contains_key("model"));
     let effort_specified = obj.is_some_and(|o| o.contains_key("effort"));
@@ -1678,7 +1706,7 @@ pub async fn create_session_input_multipart_handler(
         return json_err(StatusCode::UNPROCESSABLE_ENTITY, msg);
     }
 
-    let mut intent = parsed
+    let intent = parsed
         .fields
         .get("intent")
         .map(|s| s.trim().to_string())
@@ -1715,11 +1743,6 @@ pub async fn create_session_input_multipart_handler(
                 None,
             ),
         );
-    }
-
-    // A steer of a slash command is a Send (see normalize_input_request).
-    if intent == INPUT_INTENT_STEER && is_slash_command(&text) {
-        intent = INPUT_INTENT_AUTO.to_string();
     }
 
     let session = match load_owned_session(&state, &session_id, caller.owner_id).await {

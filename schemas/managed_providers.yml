@@ -144,9 +144,10 @@ providers:
     console: run
     # Codex's terminal runs these during a running turn and none starts a
     # model turn (codex-rs/tui SlashCommand::available_during_task; the
-    # engine routes each with turn Some(false)). Helm sends them at once
-    # instead of holding them for the turn boundary.
-    runs_mid_turn: [goal clear, goal pause, rename, model, stop, clean]
+    # engine routes each with turn Some(false)). They are delivered at once,
+    # Helm through the bridge, Console over the running turn's connection.
+    # `name *` needs arguments: a bare /rename or /model is refused.
+    runs_mid_turn: [goal clear, goal pause, rename *, model *, stop, clean]
     pickers: [model, permissions, approvals, review, resume, theme, pets, keymap, title, statusline, config, experimental, approve, skills, hooks, agents, subagents, tui, presets, daybreak, setup-default-sandbox, personality, fast]
     cases:
     - {command: rename, args: TTNAME, expect: ran}

@@ -252,6 +252,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
            runtime-host/crates/longhouse-searchd/src
 COPY runtime-host/crates/ runtime-host/crates/
 COPY config/tool-tiers.json config/speed-slos.toml config/
+# The input router compiles in which slash commands run mid-turn.
+COPY server/zerg/config/managed_provider_contracts.json server/zerg/config/
 # The shape canary compiles in the catalogs of the providers it classifies.
 COPY schemas/transcript_shapes/claude.json schemas/transcript_shapes/codex.json schemas/transcript_shapes/omp.json schemas/transcript_shapes/pi.json schemas/transcript_shapes/
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
