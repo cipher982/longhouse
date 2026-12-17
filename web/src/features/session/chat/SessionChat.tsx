@@ -55,6 +55,7 @@ import {
   useComposerLeafPulse,
   useComposerStatusState,
 } from "./ComposerStatusLine";
+import { AgentTargetPopover } from "./AgentTargetPopover";
 import { MachineTargetPopover } from "./MachineTargetPopover";
 import {
   ComposerTopAlerts,
@@ -826,6 +827,10 @@ export function SessionChat({
   canPersistConfigRef.current =
     isManagedLocal && !isRelocatedTarget && targetHonorsModelOverride;
   const [handoffState, setHandoffState] = useState<{ sessionId: string; initialAgent?: string } | null>(null);
+  const [agentPopoverOpen, setAgentPopoverOpen] = useState(false);
+  useEffect(() => {
+    setAgentPopoverOpen(false);
+  }, [session.id, isRelocatedTarget]);
   const handoffOrigin = continuationTargets.find((target) =>
     target.is_origin && target.online && target.other_providers?.length,
   );
@@ -863,8 +868,7 @@ export function SessionChat({
       ? Boolean(matchingSelectedTarget?.online)
       : targetMachineOnline;
   const showMachineChip = hasComposerToolbar && Boolean(activeMachineName);
-  const hasMultipleMachineTargets =
-    continuationTargets.length > 1 || handoffOtherProviders.length > 0;
+  const hasMultipleMachineTargets = continuationTargets.length > 1;
   const providerDisplayName = session.provider ? getProviderLabel(session.provider) : "agent";
 
   // The runtime evidence icon belongs with the composer's controls when there
@@ -1186,6 +1190,7 @@ export function SessionChat({
                       machinePopoverOpen={machinePopoverOpen}
                       onTogglePopover={() => {
                         if (!machinePopoverOpen) {
+                          setAgentPopoverOpen(false);
                           void queryClient.invalidateQueries({
                             queryKey: ["session-continuation-targets", session.id],
                           });
@@ -1198,10 +1203,23 @@ export function SessionChat({
                       selectedTargetCwd={selectedTargetCwd}
                       setSelectedTargetCwd={setSelectedTargetCwd}
                       onSelectTarget={selectContinuationTarget}
-                      otherProviders={handoffOtherProviders}
-                      onSelectOtherProvider={openHandoff}
                       onOpenResume={onOpenResume}
                       onOpenBranch={onOpenBranch}
+                    />
+                  ) : null}
+                  {openHandoff && handoffOtherProviders.length > 0 && activeMachineName ? (
+                    <AgentTargetPopover
+                      currentProvider={session.provider}
+                      providerDisplayName={providerDisplayName}
+                      machineName={activeMachineName}
+                      otherProviders={handoffOtherProviders}
+                      open={agentPopoverOpen}
+                      onToggle={() => {
+                        if (!agentPopoverOpen) setMachinePopoverOpen(false);
+                        setAgentPopoverOpen((open) => !open);
+                      }}
+                      onClose={() => setAgentPopoverOpen(false)}
+                      onSelectOtherProvider={openHandoff}
                     />
                   ) : null}
                   {targetHonorsModelOverride ? (

@@ -4627,17 +4627,98 @@ button.timeline-pane__status-chip:hover {
   font-size: 0.73rem;
 }
 
-.session-machine-popover__section {
+.session-agent-wrap {
+  position: relative;
   flex-shrink: 0;
-  border-top: 1px solid var(--color-border-subtle);
-  padding-top: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
 }
 
-.session-machine-popover__section .session-machine-option__detail {
-  padding-left: 0;
+@media (max-width: 640px) {
+  .session-agent-wrap {
+    position: static;
+  }
+}
+
+.session-agent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-card);
+  color: var(--color-text-secondary);
+  font-family: var(--font-family-base);
+  font-size: 0.75rem;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.session-agent-chip:hover,
+.session-agent-chip[aria-expanded="true"] {
+  background: var(--color-surface-elevated);
+  color: var(--color-text-primary);
+  border-color: var(--color-border-primary);
+}
+
+.session-agent-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  width: min(280px, calc(100vw - 24px));
+  max-height: min(60vh, 420px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  z-index: 40;
+  background: var(--color-surface-overlay);
+  border: 1px solid var(--color-border-primary);
+  border-radius: 10px;
+  padding: 10px;
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.session-agent-popover__sub {
+  margin: -2px 0 2px;
+  padding: 0 4px;
+  font-size: 0.72rem;
+  color: var(--color-text-muted);
+}
+
+.session-agent-popover__sub strong {
+  color: var(--color-text-secondary);
+  font-weight: 500;
+}
+
+.session-agent-option {
+  flex-shrink: 0;
+  width: 100%;
+  text-align: left;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--color-text-primary);
+  padding: 7px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-family: var(--font-family-base);
+  font-size: 0.8rem;
+}
+
+.session-agent-option:hover {
+  background: var(--color-surface-elevated);
+}
+
+.session-agent-option--selected {
+  background: var(--color-surface-elevated);
+  border-color: var(--color-border-primary);
 }
 
 .session-machine-confirm {

@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import type { SessionContinuationTarget } from "@/shared/api/agents";
-import { getProviderLabel } from "@/shared/lib/providers";
 
 interface MachineTargetPopoverProps {
   machineChipWrapRef: RefObject<HTMLDivElement | null>;
@@ -23,8 +22,6 @@ interface MachineTargetPopoverProps {
   selectedTargetCwd: string;
   setSelectedTargetCwd: Dispatch<SetStateAction<string>>;
   onSelectTarget: (target: SessionContinuationTarget) => void;
-  otherProviders?: string[];
-  onSelectOtherProvider?: (provider: string) => void;
   onOpenResume?: () => void;
   onOpenBranch?: () => void;
 }
@@ -50,8 +47,6 @@ export function MachineTargetPopover({
   selectedTargetCwd,
   setSelectedTargetCwd,
   onSelectTarget,
-  otherProviders = [],
-  onSelectOtherProvider,
   onOpenResume,
   onOpenBranch,
 }: MachineTargetPopoverProps) {
@@ -67,8 +62,6 @@ export function MachineTargetPopover({
             target.provider_available,
         ) ?? null)
       : null;
-  const showAgentChoices =
-    !isRelocatedTarget && otherProviders.length > 0 && Boolean(onSelectOtherProvider);
   useEffect(() => {
     if (effectivePendingTarget) {
       confirmCancelRef.current?.focus();
@@ -349,61 +342,6 @@ export function MachineTargetPopover({
                   </p>
                 </>
               )}
-              {showAgentChoices ? (
-                <div className="session-machine-popover__section">
-                  <div className="session-machine-popover__head">
-                    Agent
-                  </div>
-                  <div
-                    className="session-machine-popover__list"
-                    data-testid="session-agent-options"
-                  >
-                    <button
-                      type="button"
-                      className="session-machine-option session-machine-option--selected"
-                      aria-current="true"
-                      onClick={() => setMachinePopoverOpen(false)}
-                    >
-                      <span className="session-machine-option__row">
-                        <span className="session-machine-option__name">
-                          {providerDisplayName}
-                        </span>
-                        <span className="session-machine-option__meta">
-                          current
-                        </span>
-                      </span>
-                      <span className="session-machine-option__detail">
-                        Current agent on {activeMachineName}
-                      </span>
-                    </button>
-                    {otherProviders.map((providerId) => (
-                      <button
-                        key={providerId}
-                        type="button"
-                        className="session-machine-option"
-                        data-testid={`session-agent-option-${providerId}`}
-                        onClick={() => {
-                          setPendingTargetDeviceId(null);
-                          setMachinePopoverOpen(false);
-                          onSelectOtherProvider?.(providerId);
-                        }}
-                      >
-                        <span className="session-machine-option__row">
-                          <span className="session-machine-option__name">
-                            {getProviderLabel(providerId)}
-                          </span>
-                          <span className="session-machine-option__meta">
-                            fork
-                          </span>
-                        </span>
-                        <span className="session-machine-option__detail">
-                          New session on {activeMachineName} · handoff brief
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
               {onOpenResume || onOpenBranch ? (
                 <div className="session-machine-popover__actions">
                   {onOpenResume ? (

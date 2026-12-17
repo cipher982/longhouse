@@ -823,155 +823,175 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                 : (detail.targetMachineName ?? detail.deviceId ?? "Machine"))
         let activeOnline = selectedContinuationTarget?.online
             ?? (isRelocated ? false : detail.targetMachineOnline)
+        let showMachineMenu = continuationTargets.count > 1 || isRelocated
+        let showAgentMenu = !isRelocated && !handoffOtherProviders.isEmpty && onSelectOtherProvider != nil
         HStack(spacing: 8) {
-            Menu {
-                if !continuationTargets.isEmpty {
-                    Section("Run on") {
-                        ForEach(continuationTargets) { target in
-                            let isSelected = target.isOrigin
-                                ? !isRelocated
-                                : selectedContinuationTargetId == target.deviceId
-                            let detailLabel: String = {
-                                if target.isOrigin {
-                                    return target.online ? "current" : "current · asleep"
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    if showMachineMenu {
+                        Menu {
+                            Section("Run on") {
+                                ForEach(continuationTargets) { target in
+                                    let isSelected = target.isOrigin
+                                        ? !isRelocated
+                                        : selectedContinuationTargetId == target.deviceId
+                                    let detailLabel: String = {
+                                        if target.isOrigin {
+                                            return target.online ? "current" : "current · asleep"
+                                        }
+                                        if !target.providerAvailable {
+                                            return target.unavailableReason ?? (target.online ? "unavailable" : "asleep")
+                                        }
+                                        return target.mechanism == "native_fork" ? "full history" : "handoff brief"
+                                    }()
+                                    Button {
+                                        if target.isOrigin || selectedContinuationTargetId == target.deviceId {
+                                            onSelectContinuationTarget?(target)
+                                        } else if target.providerAvailable {
+                                            pendingMachineSwitchTargetId = target.deviceId
+                                        }
+                                    } label: {
+                                        Label(
+                                            "\(target.machineName) · \(detailLabel)",
+                                            systemImage: isSelected ? "checkmark" : (target.online ? "circle.fill" : "circle")
+                                        )
+                                    }
+                                    .disabled(!target.isOrigin && !target.providerAvailable)
                                 }
-                                if !target.providerAvailable {
-                                    return target.unavailableReason ?? (target.online ? "unavailable" : "asleep")
-                                }
-                                return target.mechanism == "native_fork" ? "full history" : "handoff brief"
-                            }()
-                            Button {
-                                if target.isOrigin || selectedContinuationTargetId == target.deviceId {
-                                    onSelectContinuationTarget?(target)
-                                } else if target.providerAvailable {
-                                    pendingMachineSwitchTargetId = target.deviceId
-                                }
-                            } label: {
-                                Label(
-                                    "\(target.machineName) · \(detailLabel)",
-                                    systemImage: isSelected ? "checkmark" : (target.online ? "circle.fill" : "circle")
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(activeOnline == true ? Color.green : Color.secondary.opacity(0.45))
+                                    .frame(width: 7, height: 7)
+                                Text(activeName)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(selectedContinuationTarget != nil ? Ember.gold : Ember.textSecondary)
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Ember.well, in: Capsule())
+                            .overlay {
+                                Capsule().strokeBorder(
+                                    selectedContinuationTarget != nil ? Ember.gold.opacity(0.55) : Ember.hairline,
+                                    lineWidth: 1
                                 )
                             }
-                            .disabled(!target.isOrigin && !target.providerAvailable)
                         }
+                        .accessibilityIdentifier("session-machine-chip")
                     }
-                }
-                if !isRelocated, !handoffOtherProviders.isEmpty, let onSelectOtherProvider {
-                    Section("Agent") {
-                        Button {} label: {
-                            Label(
-                                "\(ProviderBrands.displayName(detail.provider)) · current",
-                                systemImage: "checkmark"
+
+                    if showAgentMenu, let onSelectOtherProvider {
+                        Menu {
+                            Section("Fork to another agent on \(activeName)") {
+                                Button {} label: {
+                                    Label(
+                                        "\(ProviderBrands.displayName(detail.provider)) · current",
+                                        systemImage: "checkmark"
+                                    )
+                                }
+                                .disabled(true)
+                                ForEach(handoffOtherProviders, id: \.self) { provider in
+                                    Button {
+                                        onSelectOtherProvider(provider)
+                                    } label: {
+                                        Label(
+                                            ProviderBrands.displayName(provider),
+                                            systemImage: "arrow.triangle.branch"
+                                        )
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                ProviderGlyph(provider: detail.provider, size: 13, variant: .bare)
+                                Text(ProviderBrands.displayName(detail.provider))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Ember.textSecondary)
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Ember.well, in: Capsule())
+                            .overlay {
+                                Capsule().strokeBorder(Ember.hairline, lineWidth: 1)
+                            }
+                        }
+                        .accessibilityIdentifier("session-agent-chip")
+                    }
+
+                    if let modelChip {
+                        ModelChip(
+                            display: modelChip,
+                            action: onModelTap
+                        )
+                    }
+
+                    if let target = selectedContinuationTarget {
+                        let effectiveCwd = selectedContinuationCwd.isEmpty ? target.defaultCwd : selectedContinuationCwd
+                        let folderOptions: [String] = {
+                            var seen = Set<String>()
+                            var list: [String] = []
+                            for candidate in [target.defaultCwd] + target.workspaces where !candidate.isEmpty {
+                                if seen.insert(candidate).inserted {
+                                    list.append(candidate)
+                                }
+                            }
+                            return list
+                        }()
+                        let shortCwd = effectiveCwd
+                            .split(separator: "/")
+                            .suffix(2)
+                            .joined(separator: "/")
+                        if folderOptions.count > 1, let onSelectContinuationCwd {
+                            Menu {
+                                ForEach(folderOptions, id: \.self) { folder in
+                                    Button {
+                                        onSelectContinuationCwd(folder)
+                                    } label: {
+                                        Label(
+                                            folder,
+                                            systemImage: folder == effectiveCwd ? "checkmark" : "folder"
+                                        )
+                                    }
+                                }
+                            } label: {
+                                Label(shortCwd.isEmpty ? effectiveCwd : shortCwd, systemImage: "folder")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            .accessibilityIdentifier("session-continuation-folder-menu")
+                        } else {
+                            Text(
+                                target.mechanism == "native_fork"
+                                    ? "Linked · full history"
+                                    : "Linked · handoff brief"
                             )
-                        }
-                        .disabled(true)
-                        ForEach(handoffOtherProviders, id: \.self) { provider in
-                            Button {
-                                onSelectOtherProvider(provider)
-                            } label: {
-                                Label(
-                                    "\(ProviderBrands.displayName(provider)) · fork",
-                                    systemImage: "arrow.triangle.branch"
-                                )
-                            }
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(activeOnline == true ? Color.green : Color.secondary.opacity(0.45))
-                        .frame(width: 7, height: 7)
-                    Text(activeName)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(selectedContinuationTarget != nil ? Ember.gold : Ember.textSecondary)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(Ember.well, in: Capsule())
-                .overlay {
-                    Capsule().strokeBorder(
-                        selectedContinuationTarget != nil ? Ember.gold.opacity(0.55) : Ember.hairline,
-                        lineWidth: 1
-                    )
-                }
-            }
-            .accessibilityIdentifier("session-machine-chip")
-
-            if let modelChip {
-                ModelChip(
-                    display: modelChip,
-                    action: onModelTap
-                )
-            }
-
-            if let target = selectedContinuationTarget {
-                let effectiveCwd = selectedContinuationCwd.isEmpty ? target.defaultCwd : selectedContinuationCwd
-                let folderOptions: [String] = {
-                    var seen = Set<String>()
-                    var list: [String] = []
-                    for candidate in [target.defaultCwd] + target.workspaces where !candidate.isEmpty {
-                        if seen.insert(candidate).inserted {
-                            list.append(candidate)
-                        }
-                    }
-                    return list
-                }()
-                let shortCwd = effectiveCwd
-                    .split(separator: "/")
-                    .suffix(2)
-                    .joined(separator: "/")
-                if folderOptions.count > 1, let onSelectContinuationCwd {
-                    Menu {
-                        ForEach(folderOptions, id: \.self) { folder in
-                            Button {
-                                onSelectContinuationCwd(folder)
-                            } label: {
-                                Label(
-                                    folder,
-                                    systemImage: folder == effectiveCwd ? "checkmark" : "folder"
-                                )
-                            }
-                        }
-                    } label: {
-                        Label(shortCwd.isEmpty ? effectiveCwd : shortCwd, systemImage: "folder")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                        }
+                    } else if isRelocated {
+                        Text("Offline")
+                            .font(.caption)
+                            .foregroundStyle(Ember.ember)
+                            .lineLimit(1)
                     }
-                    .accessibilityIdentifier("session-continuation-folder-menu")
-                } else {
-                    Text(
-                        target.mechanism == "native_fork"
-                            ? "Linked · full history"
-                            : "Linked · handoff brief"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
                 }
-                Spacer(minLength: 0)
-                if let onResetContinuationTarget {
-                    Button("Reset", action: onResetContinuationTarget)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Ember.gold)
-                }
-            } else if isRelocated {
-                Text("Offline")
-                    .font(.caption)
-                    .foregroundStyle(Ember.ember)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                if let onResetContinuationTarget {
-                    Button("Reset", action: onResetContinuationTarget)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Ember.gold)
-                }
-            } else {
-                Spacer(minLength: 0)
+            }
+
+            if isRelocated, let onResetContinuationTarget {
+                Button("Reset", action: onResetContinuationTarget)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Ember.gold)
             }
         }
     }

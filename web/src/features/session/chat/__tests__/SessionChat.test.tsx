@@ -457,7 +457,7 @@ describe("SessionChat", () => {
     expect(await screen.findByLabelText("First message")).toHaveValue("Finish the work");
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(draft).toHaveValue("Finish the work");
-    await user.click(screen.getByTestId("session-machine-chip"));
+    await user.click(screen.getByTestId("session-agent-chip"));
     await user.click(screen.getByTestId("session-agent-option-codex"));
     expect(screen.getByRole("heading", { name: "Fork to Codex" })).toBeVisible();
     await user.click(await screen.findByText(/Review handoff/));
@@ -518,7 +518,12 @@ describe("SessionChat", () => {
     });
 
     expect(screen.queryByTestId("session-agent-recovery")).toBeNull();
+    // Machine chip only shows machines, never agent options.
     await user.click(screen.getByTestId("session-machine-chip"));
+    expect(screen.queryByTestId("session-agent-options")).toBeNull();
+    // Dedicated agent chip shows current + forkable agents.
+    await user.click(screen.getByTestId("session-agent-chip"));
+    expect(screen.queryByTestId("session-machine-popover")).toBeNull();
     expect(screen.getByTestId("session-agent-options")).toHaveTextContent("Claude");
     await user.click(screen.getByTestId("session-agent-option-pi"));
     expect(await screen.findByRole("heading", { name: "Fork to Pi" })).toBeVisible();
