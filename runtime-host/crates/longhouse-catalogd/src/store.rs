@@ -536,7 +536,7 @@ impl CatalogReadStore {
                 if let Some(after_val) = after {
                     let cursor = value_as_cursor_string(after_val);
                     let mut stmt = conn.prepare_cached(
-                        "SELECT envelope_id, outcome, normalizer_revision, (detail IS NOT NULL) AS explained \
+                        "SELECT envelope_id, outcome, normalizer_revision \
                          FROM render_shadow_envelopes \
                          WHERE session_id = ?1 AND envelope_id > ?2 \
                          ORDER BY envelope_id ASC LIMIT ?3",
@@ -547,7 +547,7 @@ impl CatalogReadStore {
                     }
                 } else {
                     let mut stmt = conn.prepare_cached(
-                        "SELECT envelope_id, outcome, normalizer_revision, (detail IS NOT NULL) AS explained \
+                        "SELECT envelope_id, outcome, normalizer_revision \
                          FROM render_shadow_envelopes \
                          WHERE session_id = ?1 \
                          ORDER BY envelope_id ASC LIMIT ?2",
@@ -597,12 +597,19 @@ impl CatalogReadStore {
             }
         };
 
+        // An envelope the shadow will check again: never checked, an error,
+        // or checked under another normalizer revision. The shadow redoes
+        // exactly these, so a listed session always gets a row and with it a
+        // cooldown; listing anything else would sweep it every pass for
+        // nothing. A revision change rechecks a host-rendered provider's
+        // envelopes the host could not render, not every other provider's.
         let unanswered_sql = "( \
             s.envelope_id IS NULL \
-            OR s.outcome IN ('error', 'too_large') \
-            OR (?1 = 1 AND s.outcome IN ('match', 'mismatch', 'revision_skew', 'host_rendered') AND s.normalizer_revision != ?2) \
-            OR (s.outcome IN ('no_witness', 'raw_only') AND s.provider IN ('antigravity', 'claude', 'codex', 'omp', 'pi') \
-                AND (s.detail IS NULL OR (?1 = 1 AND s.normalizer_revision != ?2))) \
+            OR s.outcome = 'error' \
+            OR (?1 = 1 AND s.normalizer_revision != ?2 \
+                AND (s.outcome IN ('match', 'mismatch', 'revision_skew', 'host_rendered') \
+                     OR (s.outcome IN ('no_witness', 'raw_only') \
+                         AND s.provider IN ('antigravity', 'claude', 'codex', 'omp', 'pi')))) \
         )";
 
         let recent_ids: HashSet<String> = self.with_snapshot(deadline, |conn| {
@@ -2024,7 +2031,6 @@ fn map_rebuild_checked_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "envelope_id": row.get::<_, String>(0)?,
         "outcome": row.get::<_, String>(1)?,
         "revision": row.get::<_, String>(2)?,
-        "explained": row.get::<_, i64>(3)? != 0,
     }))
 }
 

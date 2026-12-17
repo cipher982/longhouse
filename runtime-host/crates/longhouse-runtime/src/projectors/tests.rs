@@ -676,6 +676,50 @@ async fn the_turn_index_lists_a_turn_the_semantic_projector_has_not_settled() {
     tenant.shutdown();
 }
 
+/// A tenant with the render shadow and host render on (its boot quiet period
+/// long enough that only the test steps it), whose normalizer is the script
+/// `write_fake_normalizer` puts in `dir`.
+fn open_shadow_tenant(dir: &TempDir, label: &str) -> TenantContext {
+    let host = Arc::new(
+        HostContext::new(crate::context::HostContextConfig {
+            normalizer: crate::normalizer_pool::NormalizerPoolConfig {
+                binary_path: Some(dir.path.join("normalizer.sh")),
+                ..Default::default()
+            },
+            ..crate::context::HostContextConfig::from_env()
+        })
+        .unwrap(),
+    );
+    let projectors = ProjectorsConfig {
+        render_shadow_enabled: true,
+        host_render_enabled: true,
+        render_shadow_boot_quiet_secs: 3_600,
+        ..ProjectorsConfig::default()
+    };
+    open_test_tenant_with_projectors(host, &dir.path, label, Some(projectors))
+}
+
+/// A normalizer that answers an epoch request with `epoch_answer`, one line
+/// each, and anything else (the revision probe) with its revision.
+fn write_fake_normalizer(dir: &TempDir, epoch_answer: &[Value]) {
+    let line = |value: &Value| format!("printf '%s\\n' '{value}'");
+    let epoch_answer: Vec<String> = epoch_answer.iter().map(line).collect();
+    let epoch_answer = epoch_answer.join("\n      ");
+    let probe_answer = line(
+        &json!({"id": null, "error": "bad request", "done": true, "revision": "engine-parser-v5+test"}),
+    );
+    let normalizer = dir.path.join("normalizer.sh");
+    fs::write(
+        &normalizer,
+        format!(
+            "#!/bin/sh\nwhile IFS= read -r line; do\n  case \"$line\" in\n    *'\"provider\":'*)\n      {epoch_answer}\n      ;;\n    *)\n      {probe_answer}\n      ;;\n  esac\ndone\n"
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&normalizer, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 struct RawOnlyShadowFixture {
     // Declared before `dir`, so the tenant closes before its directory goes.
     tenant: TenantContext,
@@ -693,24 +737,7 @@ async fn raw_only_shadow_fixture(
     answered: impl FnOnce(Uuid) -> Uuid,
 ) -> RawOnlyShadowFixture {
     let dir = TempDir::new(label);
-    let normalizer = dir.path.join("normalizer.sh");
-    let host = Arc::new(
-        HostContext::new(crate::context::HostContextConfig {
-            normalizer: crate::normalizer_pool::NormalizerPoolConfig {
-                binary_path: Some(normalizer.clone()),
-                ..Default::default()
-            },
-            ..crate::context::HostContextConfig::from_env()
-        })
-        .unwrap(),
-    );
-    let projectors = ProjectorsConfig {
-        render_shadow_enabled: true,
-        host_render_enabled: true,
-        render_shadow_boot_quiet_secs: 3_600,
-        ..ProjectorsConfig::default()
-    };
-    let tenant = open_test_tenant_with_projectors(host, &dir.path, label, Some(projectors));
+    let tenant = open_shadow_tenant(&dir, label);
     let state = tenant.app_state();
     let session_id = Uuid::new_v4();
     let (epoch, served) = (Uuid::new_v4(), Uuid::new_v4());
@@ -722,34 +749,23 @@ async fn raw_only_shadow_fixture(
         "parser_revision": "engine-parser-v5",
         "ordering_revision": "order-v1",
     });
-    let line = |value: Value| format!("printf '%s\\n' '{value}'");
-    let epoch_answer = [
-        line(json!({"id": "ep", "begin": true, "revision": "engine-parser-v5+test", "generation": generation})),
-        line(json!({"envelope": {"range_start": 0, "render": {"records": []}}})),
-        line(json!({"envelope": {"range_start": end, "render": {"records": [{
-            "event_id": "ev-second",
-            "order_time_us": Utc::now().timestamp_micros(),
-            "source_position": end,
-            "event_subordinal": 0,
-            "role": "user",
-            "content_text": "second",
-            "interaction_kind": "durable_user_message",
-        }]}}})),
-        line(json!({"id": "ep", "envelope_count": 2, "elapsed_us": 1, "done": true, "revision": "engine-parser-v5+test", "generation": generation})),
-    ]
-    .join("\n      ");
-    let probe_answer = line(
-        json!({"id": null, "error": "bad request", "done": true, "revision": "engine-parser-v5+test"}),
+    write_fake_normalizer(
+        &dir,
+        &[
+            json!({"id": "ep", "begin": true, "revision": "engine-parser-v5+test", "generation": generation}),
+            json!({"envelope": {"range_start": 0, "render": {"records": []}}}),
+            json!({"envelope": {"range_start": end, "render": {"records": [{
+                "event_id": "ev-second",
+                "order_time_us": Utc::now().timestamp_micros(),
+                "source_position": end,
+                "event_subordinal": 0,
+                "role": "user",
+                "content_text": "second",
+                "interaction_kind": "durable_user_message",
+            }]}}}),
+            json!({"id": "ep", "envelope_count": 2, "elapsed_us": 1, "done": true, "revision": "engine-parser-v5+test", "generation": generation}),
+        ],
     );
-    fs::write(
-        &normalizer,
-        format!(
-            "#!/bin/sh\nwhile IFS= read -r line; do\n  case \"$line\" in\n    *'\"provider\":'*)\n      {epoch_answer}\n      ;;\n    *)\n      {probe_answer}\n      ;;\n  esac\ndone\n"
-        ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(&normalizer, fs::Permissions::from_mode(0o755)).unwrap();
 
     RawOnlyShadowFixture {
         tenant,
@@ -850,6 +866,55 @@ async fn a_host_render_the_catalog_refuses_is_recorded_for_another_try() {
         )
         .unwrap();
     assert_eq!(outcome, "error");
+}
+
+/// The host cannot render an envelope shipped without a capture witness, so
+/// one sweep that records it settles the session until the normalizer
+/// revision changes. Listing it again would spin the shadow on it every two
+/// seconds: a pass with nothing to do writes no row, so no cooldown starts.
+#[tokio::test]
+async fn a_session_the_shadow_found_no_witness_in_is_not_swept_again() {
+    let label = "render-shadow-no-witness";
+    let dir = TempDir::new(label);
+    write_fake_normalizer(
+        &dir,
+        &[
+            json!({"id": "ep", "error": "no epoch expected", "done": true, "revision": "engine-parser-v5+test"}),
+        ],
+    );
+    let tenant = open_shadow_tenant(&dir, label);
+    let state = tenant.app_state();
+    let session_id = Uuid::new_v4();
+    let (epoch, served) = (Uuid::new_v4(), Uuid::new_v4());
+    commit_claude_line(&state, session_id, epoch, Some(served), 0, "first").await;
+
+    let mut backoff = std::collections::HashMap::new();
+    assert_eq!(
+        step_render_shadow_once(&state, &mut backoff).await.unwrap(),
+        1
+    );
+    let db = rusqlite::Connection::open(dir.path.join(label).join("live.db")).unwrap();
+    let recorded: (String, Option<String>) = db
+        .query_row(
+            "SELECT outcome, detail FROM render_shadow_envelopes WHERE session_id = ?1",
+            [session_id.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(recorded, ("no_witness".to_string(), None));
+
+    // Past the half-hour cooldown a sweep gives every session.
+    db.execute(
+        "UPDATE render_shadow_envelopes SET checked_at = '2000-01-01 00:00:00'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        step_render_shadow_once(&state, &mut backoff).await.unwrap(),
+        0,
+        "a session with nothing left to render is not listed again"
+    );
+    tenant.shutdown();
 }
 
 /// A settled Claude session reads as current, so the projector does not list
