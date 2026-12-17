@@ -470,11 +470,14 @@ pub struct StorageMigrateStatusArgs {
 // ---------------------------------------------------------------------------
 
 fn init_tracing() {
+    use std::io::IsTerminal;
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
+        // Color for a person at a terminal, plain text for a container log.
+        .with_ansi(std::io::stdout().is_terminal())
         .init();
 }
 
