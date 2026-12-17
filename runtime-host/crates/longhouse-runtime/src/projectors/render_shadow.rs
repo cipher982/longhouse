@@ -320,7 +320,10 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
     let mut results: Vec<Value> = Vec::new();
     let mut host_commit_objects: Vec<Value> = Vec::new();
     let mut rebuilt_facts_by_epoch: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    let host_gen_id = Uuid::new_v4().hyphenated().to_string();
+    // The generation the normalizer names for this session: the one ingest seals
+    // inline host renders into, so an envelope rendered here joins the timeline's
+    // generation instead of starting one that can never cover it.
+    let mut host_generation: Option<Value> = None;
 
     for ((_machine, provider, _source, epoch), mut rows) in epochs {
         if cancel.is_cancelled() {
@@ -452,6 +455,7 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
             .and_then(Value::as_str)
             .unwrap_or(&current_rev)
             .to_string();
+        let generation = response.get("generation").filter(|g| g.is_object());
         let per_env_us = (started.elapsed().as_micros() / (rows.len().max(1) as u128)) as i64;
         let answers_by_start: HashMap<i64, &Value> = response
             .get("envelopes")
@@ -511,17 +515,21 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
 
             // If host render authority is enabled and host rebuild supersedes laptop render,
             // seal the host render object atomically in spawn_blocking and queue host commit.
-            if state.projectors.config().host_render_enabled
-                && matches!(outcome, "revision_skew" | "mismatch" | "raw_only")
-                && !rebuilt_records.is_empty()
-            {
+            let host_render = generation.filter(|_| {
+                state.projectors.config().host_render_enabled
+                    && matches!(outcome, "revision_skew" | "mismatch" | "raw_only")
+                    && !rebuilt_records.is_empty()
+            });
+            if let Some(generation) = host_render {
+                let generation_id = generation["generation_id"].as_str().unwrap_or("");
+                let parser_revision = generation["parser_revision"].as_str().unwrap_or("");
                 let seal_root = state.objects_root.clone();
                 let seal_spec = json!({
                     "format_version": 3,
                     "session_id": session_id,
-                    "render_generation": host_gen_id,
-                    "parser_revision": norm_rev,
-                    "ordering_revision": "host-v1",
+                    "render_generation": generation_id,
+                    "parser_revision": parser_revision,
+                    "ordering_revision": generation["ordering_revision"],
                     "machine_id": r.get("machine_id").and_then(Value::as_str).unwrap_or("host"),
                     "provider": provider,
                     "opaque_source_id": r.get("opaque_source_id").and_then(Value::as_str).unwrap_or(""),
@@ -535,7 +543,7 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
                     .unwrap_or(&state.lifecycle.tenant_id)
                     .to_string();
                 let eid_owned = eid.to_string();
-                let rev_owned = norm_rev.clone();
+                let rev_owned = parser_revision.to_string();
                 let seal_task = tokio::task::spawn_blocking(move || {
                     seal_host_render_manifest(
                         &seal_root,
@@ -547,6 +555,7 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
                 });
                 if let Some(Ok(Ok(manifest))) = race_cancel(cancel, seal_task).await {
                     host_commit_objects.push(manifest);
+                    host_generation = Some(generation.clone());
                     if let Some(facts) = answer.get("facts").and_then(Value::as_array) {
                         let non_capture: Vec<Value> = facts
                             .iter()
@@ -571,7 +580,7 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
                         session_id,
                         r,
                         "host_rendered",
-                        Some(format!("generation {host_gen_id}")),
+                        Some(format!("generation {generation_id}")),
                         &norm_rev,
                         Some(per_env_us),
                     ));
@@ -590,28 +599,41 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
         }
     }
 
-    if !host_commit_objects.is_empty() {
-        let rev = state
-            .host
-            .normalizer
-            .cached_revision()
-            .unwrap_or_else(|| "host-v1".to_string());
+    if let Some(generation) = host_generation {
         for chunk in host_commit_objects.chunks(1_000) {
-            let _ = race_cancel(
+            let Some(answer) = race_cancel(
                 cancel,
                 state.catalog.call(
                     "storage.render.host_commit.v2",
                     json!({
                         "session_id": session_id,
-                        "generation_id": host_gen_id,
-                        "parser_revision": rev,
-                        "ordering_revision": "host-v1",
+                        "generation_id": generation["generation_id"],
+                        "parser_revision": generation["parser_revision"],
+                        "ordering_revision": generation["ordering_revision"],
                         "objects": chunk,
                         "promote": true,
                     }),
                 ),
             )
-            .await;
+            .await
+            else {
+                return Ok(None);
+            };
+            let refused = match answer {
+                Ok(answer) if answer.get("written").is_some() => continue,
+                Ok(answer) => answer.to_string(),
+                Err(err) => err.to_string(),
+            };
+            // A render the catalog did not take is not served: record it as an
+            // error so the next sweep renders the envelope again.
+            for row in results
+                .iter_mut()
+                .filter(|r| r["outcome"] == "host_rendered")
+            {
+                row["outcome"] = json!("error");
+                row["detail"] = json!(format!("host commit refused: {refused}"));
+            }
+            return Ok(Some(results));
         }
         for (source_epoch, facts) in rebuilt_facts_by_epoch {
             for chunk in facts.chunks(1_000) {

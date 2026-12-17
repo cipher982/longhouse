@@ -410,6 +410,29 @@ async fn commit_claude_render_object(
     range_start: u64,
     user_text: &str,
 ) -> (i64, u64) {
+    let (revision, range_end, _) = commit_claude_line(
+        state,
+        session_id,
+        epoch,
+        Some(generation),
+        range_start,
+        user_text,
+    )
+    .await;
+    (revision, range_end)
+}
+
+/// Commit one Claude user line, rendered into `generation` or, without one,
+/// raw-only with a capture witness: what ingest lands when it could not render
+/// the envelope inline. Returns the revision, the range end and the envelope id.
+async fn commit_claude_line(
+    state: &AppState,
+    session_id: Uuid,
+    epoch: Uuid,
+    generation: Option<Uuid>,
+    range_start: u64,
+    user_text: &str,
+) -> (i64, u64, String) {
     let store = ImmutableObjectStore::new(state.objects_root.clone());
     let source = "src/claude-session.jsonl";
     let raw_bytes = format!(
@@ -464,6 +487,61 @@ async fn commit_claude_render_object(
         range_start,
         0
     ]);
+    let mut commit = json!({
+        "protocol_version": 2,
+        "ingest_lane": "live",
+        "tenant_id": state.lifecycle.tenant_id,
+        "owner_id": "1",
+        "session_id": session_id.to_string(),
+        "machine_id": "test-mac",
+        "provider": "claude",
+        "opaque_source_id": source,
+        "source_epoch": epoch.to_string(),
+        "predecessor_source_epoch": Value::Null,
+        // Every commit in one epoch names the same opening.
+        "epoch_opened_at": "2026-01-01T00:00:00Z",
+        "range_kind": "byte_offset",
+        "range_start": range_start,
+        "range_end": range_end,
+        "record_hashes": [sha256_hex(&raw_bytes)],
+        "envelope_id": envelope_id,
+        "object_hash": sealed_raw.object_hash,
+        "payload_hash": sealed_raw.payload_hash,
+        "compressed_hash": sealed_raw.object_hash,
+        "object_path": sealed_raw.object_path,
+        "uncompressed_size": sealed_raw.uncompressed_bytes,
+        "compressed_size": sealed_raw.compressed_bytes,
+        "provenance_kind": "native",
+        "render_state": "pending",
+        "media_refs": [],
+        "projectors": ["render-v2"],
+        "render_manifest": Value::Null,
+        "session_facts": {
+            "environment": "production",
+            "project": "longhouse-test",
+            "cwd": "/work/longhouse",
+            "git_repo": Value::Null,
+            "git_branch": "main",
+            "started_at": Utc::now().to_rfc3339(),
+            "last_activity_at": Utc::now().to_rfc3339(),
+            "ended_at": Value::Null,
+            "origin_kind": "managed",
+            "hidden_from_default_timeline": false,
+            "launch_actor": "user",
+            "launch_surface": "cli",
+        },
+        "conversation_resets": [],
+        "provider_facts": [{
+            "kind": "capture.witness",
+            "at": Utc::now().to_rfc3339(),
+            "source_position": range_start,
+            "payload": {},
+        }],
+        "sealed_at": Utc::now().to_rfc3339(),
+    });
+    let Some(generation) = generation else {
+        return finish_claude_commit(state, commit, range_end, envelope_id).await;
+    };
     let render_payload = encode_render_object_payload(&json!({
         "format_version": 3,
         "session_id": session_id.to_string(),
@@ -491,81 +569,45 @@ async fn commit_claude_render_object(
         .seal_render_object(&state.lifecycle.tenant_id, &envelope_id, &render_payload)
         .unwrap();
     let order_key_text = serde_json::to_string(&order_key).unwrap();
+    commit["render_state"] = json!("ready");
+    commit["projectors"] = json!(["semantic-v2"]);
+    commit["provider_facts"] = json!([]);
+    commit["render_manifest"] = json!({
+        "generation_id": generation.to_string(),
+        "parser_revision": "engine-parser-v5",
+        "ordering_revision": "order-v1",
+        "object_id": sealed_render.object_hash,
+        "object_hash": sealed_render.object_hash,
+        "payload_hash": sealed_render.payload_hash,
+        "object_path": sealed_render.object_path,
+        "uncompressed_size": sealed_render.uncompressed_bytes,
+        "compressed_size": sealed_render.compressed_bytes,
+        "event_count": 1,
+        "first_order_key": order_key_text,
+        "last_order_key": order_key_text,
+        "user_messages": 1,
+        "assistant_messages": 0,
+        "tool_calls": 0,
+        "abandoned_events": 0,
+        "first_user_message_preview": user_text,
+        "first_user_message_title_source": user_text,
+        "last_visible_text_preview": user_text,
+        "semantic_projection_version": 0,
+        "render_source": "laptop",
+        "user_turns": [],
+    });
+    finish_claude_commit(state, commit, range_end, envelope_id).await
+}
+
+async fn finish_claude_commit(
+    state: &AppState,
+    params: Value,
+    range_end: u64,
+    envelope_id: String,
+) -> (i64, u64, String) {
     let commit = state
         .catalog
-        .call(
-            "storage.raw_object.commit.v2",
-            json!({
-                "protocol_version": 2,
-                "ingest_lane": "live",
-                "tenant_id": state.lifecycle.tenant_id,
-                "owner_id": "1",
-                "session_id": session_id.to_string(),
-                "machine_id": "test-mac",
-                "provider": "claude",
-                "opaque_source_id": source,
-                "source_epoch": epoch.to_string(),
-                "predecessor_source_epoch": Value::Null,
-                // Every commit in one epoch names the same opening.
-                "epoch_opened_at": "2026-01-01T00:00:00Z",
-                "range_kind": "byte_offset",
-                "range_start": range_start,
-                "range_end": range_end,
-                "record_hashes": [sha256_hex(&raw_bytes)],
-                "envelope_id": envelope_id,
-                "object_hash": sealed_raw.object_hash,
-                "payload_hash": sealed_raw.payload_hash,
-                "compressed_hash": sealed_raw.object_hash,
-                "object_path": sealed_raw.object_path,
-                "uncompressed_size": sealed_raw.uncompressed_bytes,
-                "compressed_size": sealed_raw.compressed_bytes,
-                "provenance_kind": "native",
-                "render_state": "ready",
-                "media_refs": [],
-                "projectors": ["semantic-v2"],
-                "render_manifest": {
-                    "generation_id": generation.to_string(),
-                    "parser_revision": "engine-parser-v5",
-                    "ordering_revision": "order-v1",
-                    "object_id": sealed_render.object_hash,
-                    "object_hash": sealed_render.object_hash,
-                    "payload_hash": sealed_render.payload_hash,
-                    "object_path": sealed_render.object_path,
-                    "uncompressed_size": sealed_render.uncompressed_bytes,
-                    "compressed_size": sealed_render.compressed_bytes,
-                    "event_count": 1,
-                    "first_order_key": order_key_text,
-                    "last_order_key": order_key_text,
-                    "user_messages": 1,
-                    "assistant_messages": 0,
-                    "tool_calls": 0,
-                    "abandoned_events": 0,
-                    "first_user_message_preview": user_text,
-                    "first_user_message_title_source": user_text,
-                    "last_visible_text_preview": user_text,
-                    "semantic_projection_version": 0,
-                    "render_source": "laptop",
-                    "user_turns": [],
-                },
-                "session_facts": {
-                    "environment": "production",
-                    "project": "longhouse-test",
-                    "cwd": "/work/longhouse",
-                    "git_repo": Value::Null,
-                    "git_branch": "main",
-                    "started_at": Utc::now().to_rfc3339(),
-                    "last_activity_at": Utc::now().to_rfc3339(),
-                    "ended_at": Value::Null,
-                    "origin_kind": "managed",
-                    "hidden_from_default_timeline": false,
-                    "launch_actor": "user",
-                    "launch_surface": "cli",
-                },
-                "conversation_resets": [],
-                "provider_facts": [],
-                "sealed_at": Utc::now().to_rfc3339(),
-            }),
-        )
+        .call("storage.raw_object.commit.v2", params)
         .await
         .unwrap();
     assert_eq!(
@@ -578,7 +620,7 @@ async fn commit_claude_render_object(
         .and_then(|seq| seq.parse().ok())
         .or_else(|| commit["commit_seq"].as_i64())
         .unwrap_or_else(|| panic!("raw commit reported no commit_seq: {commit}"));
-    (revision, range_end)
+    (revision, range_end, envelope_id)
 }
 
 async fn session_semantic_version(state: &AppState, session_id: Uuid) -> i64 {
@@ -632,6 +674,129 @@ async fn the_turn_index_lists_a_turn_the_semantic_projector_has_not_settled() {
     assert_eq!(previews, ["first", "second"]);
     assert!(body["objects_decoded"].as_u64().unwrap() >= 1, "{body}");
     tenant.shutdown();
+}
+
+/// A Claude session whose second envelope landed raw-only, swept once by the
+/// render shadow against a normalizer that renders that envelope into
+/// `answered` (the generation it names for the session). Returns the tenant
+/// directory, the generation the timeline serves and the raw-only envelope.
+async fn shadow_a_raw_only_envelope(
+    label: &str,
+    answered: impl FnOnce(Uuid) -> Uuid,
+) -> (TempDir, Uuid, String) {
+    let dir = TempDir::new(label);
+    let normalizer = dir.path.join("normalizer.sh");
+    let host = Arc::new(
+        HostContext::new(crate::context::HostContextConfig {
+            normalizer: crate::normalizer_pool::NormalizerPoolConfig {
+                binary_path: Some(normalizer.clone()),
+                ..Default::default()
+            },
+            ..crate::context::HostContextConfig::from_env()
+        })
+        .unwrap(),
+    );
+    let projectors = ProjectorsConfig {
+        render_shadow_enabled: true,
+        host_render_enabled: true,
+        render_shadow_boot_quiet_secs: 3_600,
+        ..ProjectorsConfig::default()
+    };
+    let tenant = open_test_tenant_with_projectors(host, &dir.path, label, Some(projectors));
+    let state = tenant.app_state();
+    let session_id = Uuid::new_v4();
+    let (epoch, served) = (Uuid::new_v4(), Uuid::new_v4());
+    let (_, end, _) = commit_claude_line(&state, session_id, epoch, Some(served), 0, "first").await;
+    let (_, _, raw_only) = commit_claude_line(&state, session_id, epoch, None, end, "second").await;
+
+    let generation = json!({
+        "generation_id": answered(served).to_string(),
+        "parser_revision": "engine-parser-v5",
+        "ordering_revision": "order-v1",
+    });
+    let line = |value: Value| format!("printf '%s\\n' '{value}'");
+    let epoch_answer = [
+        line(json!({"id": "ep", "begin": true, "revision": "engine-parser-v5+test", "generation": generation})),
+        line(json!({"envelope": {"range_start": 0, "render": {"records": []}}})),
+        line(json!({"envelope": {"range_start": end, "render": {"records": [{
+            "event_id": "ev-second",
+            "order_time_us": Utc::now().timestamp_micros(),
+            "source_position": end,
+            "event_subordinal": 0,
+            "role": "user",
+            "content_text": "second",
+            "interaction_kind": "durable_user_message",
+        }]}}})),
+        line(json!({"id": "ep", "envelope_count": 2, "elapsed_us": 1, "done": true, "revision": "engine-parser-v5+test", "generation": generation})),
+    ]
+    .join("\n      ");
+    let probe_answer = line(
+        json!({"id": null, "error": "bad request", "done": true, "revision": "engine-parser-v5+test"}),
+    );
+    fs::write(
+        &normalizer,
+        format!(
+            "#!/bin/sh\nwhile IFS= read -r line; do\n  case \"$line\" in\n    *'\"provider\":'*)\n      {epoch_answer}\n      ;;\n    *)\n      {probe_answer}\n      ;;\n  esac\ndone\n"
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&normalizer, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut backoff = std::collections::HashMap::new();
+    assert_eq!(
+        step_render_shadow_once(&state, &mut backoff).await.unwrap(),
+        1
+    );
+    tenant.shutdown();
+    (dir, served, raw_only)
+}
+
+/// An envelope ingest could not render inline (its media was not readable yet)
+/// lands raw-only, and the render shadow renders it later. That render joins
+/// the generation the timeline serves, so the envelope's events show up; it
+/// does not start a generation of its own that can never be promoted.
+#[tokio::test]
+async fn an_envelope_the_render_shadow_renders_joins_the_generation_the_timeline_serves() {
+    let label = "render-shadow-joins";
+    let (dir, served, raw_only) = shadow_a_raw_only_envelope(label, |served| served).await;
+    let db = rusqlite::Connection::open(dir.path.join(label).join("live.db")).unwrap();
+    let generations: Vec<(String, String)> = db
+        .prepare("SELECT generation_id, state FROM render_generations ORDER BY generation_id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(generations, [(served.to_string(), "current".to_string())]);
+    let rendered_into: String = db
+        .query_row(
+            "SELECT generation_id FROM render_objects \
+             WHERE source_envelope_id = ?1 AND retired_at IS NULL",
+            [&raw_only],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rendered_into, served.to_string());
+}
+
+/// A host render the catalog refuses is not served, so the shadow records the
+/// envelope as an error for the next sweep instead of as rendered.
+#[tokio::test]
+async fn a_host_render_the_catalog_refuses_is_recorded_for_another_try() {
+    let label = "render-shadow-refused";
+    // Another generation id under the served generation's revisions: the
+    // catalog holds one generation per session and revision, so it refuses.
+    let (dir, _, raw_only) = shadow_a_raw_only_envelope(label, |_| Uuid::new_v4()).await;
+    let db = rusqlite::Connection::open(dir.path.join(label).join("live.db")).unwrap();
+    let outcome: String = db
+        .query_row(
+            "SELECT outcome FROM render_shadow_envelopes WHERE envelope_id = ?1",
+            [&raw_only],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(outcome, "error");
 }
 
 /// A settled Claude session reads as current, so the projector does not list
