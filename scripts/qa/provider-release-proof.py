@@ -1532,6 +1532,15 @@ def _run_antigravity_real_send_proof(
     # The release factory runs on a watched Machine Agent host. Do not launch
     # stock agy --print here: its native transcript is indistinguishable from
     # a real Shadow session. A real-send proof requires an unwatched worker.
+    # Rule: the initiator owns automation classification before the provider
+    # writes a transcript, by pointing the provider's state root at a scratch
+    # dir outside every discovery root, or by running where no Machine Agent
+    # watches. Never infer it afterwards from transcript text, paths or timing,
+    # and never swap the binary or fake a transcript to keep the timeline clean.
+    # The failure that set this rule (2026-07-22): a stock `agy --print` proof
+    # wrote into the real Antigravity brain directory, was imported as a Shadow
+    # session with no test provenance, and showed on the timeline. Antigravity
+    # has no supported state-root override, hence the blocked verdict here.
     artifact = {
         "schema_version": 1,
         "provider": "antigravity",

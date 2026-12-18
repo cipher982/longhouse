@@ -909,6 +909,13 @@ impl CatalogReadStore {
     // -------------------------------------------------------------------------
     // 7. storage.session.title.candidates.v2
     // -------------------------------------------------------------------------
+    // Two candidate sources. Transcript sessions with a user message are
+    // titled from that first message. A fresh root Console session is also
+    // titled from its accepted first prompt (catalogd's durable user-turn
+    // receipt) before any transcript arrives; the first transcript commit then
+    // copies that title into the sessions row. The prompt seeds the title only
+    // and never changes transcript counts: transcript ingest stays the source of
+    // truth for continuations, forks and subagents.
     pub fn list_storage_title_candidates(
         &self,
         limit: i64,

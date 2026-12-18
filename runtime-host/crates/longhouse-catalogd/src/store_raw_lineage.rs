@@ -566,6 +566,8 @@ pub(crate) fn apply_delegation_lineage(
     Ok(())
 }
 
+/// Relink a hidden subagent orphan under its parent once the parent arrives.
+///
 /// A subagent is a turn artifact of its parent, not a session. A child that
 /// ships before its parent lands hidden with the provider's parent id and no
 /// resolved Longhouse id; the parent's own commit adopts it here, because the
@@ -573,6 +575,13 @@ pub(crate) fn apply_delegation_lineage(
 /// come from a managed binding override). A replay re-sends whole sources, so
 /// the same (parent, child, tool call) must yield one binding. A child whose
 /// parent never arrives stays hidden: that is its correct resting state.
+///
+/// Only subagent or task children relink, never forks: a fork is its own
+/// top-level row. The child keeps its own session row, events, source lines
+/// and provider aliases; the only write is the parent pointer, so child
+/// ownership is durable before anything about the child's visibility changes.
+/// Matching is by the exact parent source id or provider session alias, never
+/// by timing or text.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn bind_orphan_subagents_to_parent(
     conn: &Connection,

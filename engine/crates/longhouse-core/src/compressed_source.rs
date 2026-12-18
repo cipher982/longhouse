@@ -5,7 +5,7 @@
 //! it keeps the plain path's source id and its byte offsets are offsets into
 //! the decompressed stream. Reading one means decompressing it; deciding that
 //! one was already shipped must not, because a machine can hold thousands
-//! (741 of 758 rollouts on cinder, 2026-11-11), so that answer comes from the
+//! (741 of 758 rollouts on one dev machine, 2026-11-11), so that answer comes from the
 //! zstd frame and block headers (`declared_content_size`), read by seeking past
 //! each block, whenever every frame records its size.
 
@@ -179,7 +179,11 @@ pub fn content_size(path: &Path) -> Result<u64> {
 
 /// Whether a source whose durable lane stands at `position` has nothing left
 /// to ship. Answered without decompressing whenever the frames declare their
-/// sizes (every Codex rollout sampled on cinder does, 2026-11-11).
+/// sizes (every Codex rollout sampled on a dev machine does, 2026-11-11).
+///
+/// A fully shipped file is not re-checked against its content anchor: that
+/// would mean decompressing every compressed rollout on each process start.
+/// A source with unshipped bytes still goes through the anchor check.
 pub fn fully_shipped(path: &Path, position: u64) -> Result<bool> {
     Ok(position >= content_size(path)?)
 }

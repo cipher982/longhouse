@@ -43,6 +43,26 @@ Reply with JSON only: {\"title\": \"...\"}";
 
 /// Reconcile sessions missing titles once.
 ///
+/// Title rules this worker keeps:
+/// - The model sees only the first durable, title-eligible user message.
+///   Assistant output, tool output and later prompts never rename a session,
+///   and `anchor_title` is write-once (source `ai`, `provider` or `user`).
+/// - The model call runs here, outside catalogd and outside ingest
+///   transactions. A failure records a durable retry (`title_retry_at`), so a
+///   restart, timeout or provider outage converges without another transcript
+///   event.
+/// - Test, e2e, provider-proof and autonomous no-user sessions are not
+///   candidates (`canonical_title_eligible`).
+/// - Clients never see a blank row or a stuck "Naming session": until a title
+///   is ready they render a sanitized prompt fallback that is display only and
+///   is reported as `pending` or `degraded`, never `ready`.
+/// - AI titles are off unless `AI_TITLES_AND_SUMMARIES_ENABLED=1`, because the
+///   first prompt goes to a third-party model.
+/// - Latency target for the AI path: p50 under 750 ms and p90 under 1.5 s from
+///   the first durable user message (a fast lite model measured 463 ms median,
+///   723 ms p90 over 14 calls in July 2026; the configured model has not been
+///   re-measured).
+///
 /// - When `ai_titles_enabled` is true and either OpenRouter key or CP relay is
 ///   configured, uses the catalogd dependency circuit breaker + `state.host.http`
 ///   with a strict bounded timeout (`config.title_timeout_secs`, default 15s).
@@ -141,6 +161,9 @@ pub async fn step_storage_titles_once(state: &AppState) -> Result<usize> {
     Ok(handled)
 }
 
+/// The AI-off path persists the cleaned first prompt as a ready title with
+/// source `provider`; it is not a model title and the write-once anchor still
+/// applies.
 async fn apply_fallback_title(state: &AppState, session_id: &str, first_msg: &str) -> bool {
     {
         let guard = state

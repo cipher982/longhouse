@@ -520,6 +520,13 @@ impl CatalogWriteStore {
         })
     }
 
+    /// `user_hidden_from_timeline` is the owner's "Hide from timeline"
+    /// preference and is separate from `hidden_from_default_timeline`, the
+    /// producer/origin classification. Hiding changes neither `origin_kind`,
+    /// launch provenance, raw objects nor `user_state`, and ingest never clears
+    /// it; direct owner-authorized detail still opens. It is not archive (work
+    /// organization) and not delete, so copy says "Hide from timeline".
+    /// Default visibility needs both flags false.
     #[allow(clippy::too_many_arguments)]
     pub fn update_session_preferences(
         &mut self,

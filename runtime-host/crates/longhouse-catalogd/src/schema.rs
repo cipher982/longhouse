@@ -338,6 +338,17 @@ pub const SCHEMA_TABLES: &[TableSpec] = &[
 	PRIMARY KEY (session_id)
 )",
     },
+    // Identity model (session, thread, run, connection). A session is product
+    // identity (timeline, search, title, archive state). A thread is
+    // Longhouse-owned causal continuity that survives provider quit and resume;
+    // a subagent is a child thread, not a new session. A run is one provider
+    // process invocation, and resuming after a reboot is a new run on the same
+    // thread. A connection is Longhouse's control relationship to a run, so a
+    // dying bridge flips connection state and never touches thread or session
+    // ids. This split exists because one fat session row once carried all of
+    // them, and the bugs "managed looks unmanaged", "subagent shadows parent"
+    // and "resume creates a new session" all came from that collapse. Product
+    // copy says "session"; "thread" and "run" are internal nouns.
     TableSpec {
         name: "live_session_threads",
         create_sql: r"CREATE TABLE live_session_threads (
@@ -361,6 +372,10 @@ pub const SCHEMA_TABLES: &[TableSpec] = &[
 )",
     },
     TableSpec {
+        // Aliases are lookup evidence (provider id, Longhouse override id,
+        // source path, forked-from id), not identity, and are unique per
+        // thread. The one exception is the provider_session_id routing index
+        // below.
         name: "live_session_thread_aliases",
         create_sql: r"CREATE TABLE live_session_thread_aliases (
 	id INTEGER NOT NULL,
@@ -375,6 +390,8 @@ pub const SCHEMA_TABLES: &[TableSpec] = &[
 )",
     },
     TableSpec {
+        // Both boot_id and process_start_time are kept: boot id guards pid reuse
+        // across reboots, start time tells processes apart within one boot.
         name: "live_session_runs",
         create_sql: r"CREATE TABLE live_session_runs (
 	id VARCHAR(36) NOT NULL,
@@ -394,6 +411,11 @@ pub const SCHEMA_TABLES: &[TableSpec] = &[
 )",
     },
     TableSpec {
+        // Capabilities are typed boolean columns, not JSON: small, enumerated,
+        // queryable and action-critical. `capabilities_extra_json` is
+        // diagnostics only. A live process is not proof of control: control
+        // comes from `acquisition_kind` plus the lease columns, never from pid
+        // liveness or heartbeat freshness alone.
         name: "live_session_connections",
         create_sql: r"CREATE TABLE live_session_connections (
 	id INTEGER NOT NULL,
@@ -1550,6 +1572,8 @@ pub const SCHEMA_INDEXES: &[IndexSpec] = &[
     },
     IndexSpec {
         table: "live_session_thread_aliases",
+        // Unique per provider because it routes managed control: two threads
+        // owning one provider session id would make control read-only.
         name: "ux_live_thread_aliases_provider_session_routing",
         create_sql: r"CREATE UNIQUE INDEX ux_live_thread_aliases_provider_session_routing ON live_session_thread_aliases (provider, alias_value) WHERE alias_kind = 'provider_session_id'",
     },

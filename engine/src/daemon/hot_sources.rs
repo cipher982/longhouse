@@ -7,7 +7,13 @@
 //! all while Live work was pending). A session being written is almost always
 //! one that was written in the last few minutes, so re-stating just those every
 //! [`HOT_RECHECK_INTERVAL`] repairs the common case cheaply. Taken from Atuin
-//! Threads' tree watcher (spec: session-capture-hardening.md, task 2).
+//! Threads' tree watcher. Measured with watcher events dropped: an append
+//! reached the host in 1.96 s with this re-check and had not shipped after
+//! 20 s without it (shipper test `test_lost_file_event_is_repaired_by_the_hot_recheck`).
+//! The reconciliation scan still runs at least every `SCAN_OVERDUE_INTERVALS`
+//! intervals while Live work is pending; the re-check ignores the
+//! archive-repair pause and keeps the managed-wake deferral, as live file
+//! events do.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

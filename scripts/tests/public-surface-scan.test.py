@@ -185,7 +185,7 @@ def run_self_tests() -> None:
 
     with tempfile.TemporaryDirectory() as temp_dir:
         root = Path(temp_dir)
-        _write(root / "docs/README.md", "See docs/specs/session-identity-kernel.md for detail.\n")
+        _write(root / "docs/README.md", "See docs/specs/example-spec.md for detail.\n")
         failures = scan(root)
         assert len(failures) == 1, f"private spec fixture: {failures}"
         assert "private spec reference" in failures[0], f"private spec fixture: {failures}"
@@ -199,7 +199,7 @@ def run_self_tests() -> None:
 
     with tempfile.TemporaryDirectory() as temp_dir:
         root = Path(temp_dir)
-        _write(root / "docs/README.md", "Read control-plane/docs/specs/session-identity-kernel.md.\n")
+        _write(root / "docs/README.md", "Read control-plane/docs/specs/example-spec.md.\n")
         assert scan(root) == [], "control-plane-prefixed spec path should pass"
 
 

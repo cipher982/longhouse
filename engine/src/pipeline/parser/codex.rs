@@ -1329,6 +1329,9 @@ pub(super) fn extract_codex_events(
             });
         }
         "web_search_call" | "tool_search_call" => {
+            // (Codex `agent_message` is deliberately not rendered: its payload is
+            // encrypted and delegation already arrives as `sub_agent_activity`
+            // facts.)
             // Provider-run searches. Neither is a function_call, so they fell
             // into the unknown arm and the timeline never showed them. Each
             // becomes a tool call; a web search has no output record, so its

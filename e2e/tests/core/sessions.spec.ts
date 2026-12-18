@@ -479,7 +479,7 @@ test.describe("Sessions Page", () => {
     request,
   }) => {
     // Lineage-based thread grouping (thread_root_session_id /
-    // continued_from_session_id) was removed by the session-identity-kernel
+    // continued_from_session_id) was removed by the session identity
     // cleanup. Each session is now its own thread root, so a query that
     // matches two raw sessions in the same logical thread legitimately
     // surfaces two timeline cards.

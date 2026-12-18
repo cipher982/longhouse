@@ -298,6 +298,31 @@ put a change on this Mac, see `zerg-ship` ("Local dogfood refresh").
   `--resume <id> --fork-session` and cross-device continuation uses it, but
   same-machine Claude branching is not enabled.
 
+## Keeping automation off the timeline
+
+One searchable timeline; purity comes from the producer, never from guessing.
+An unmanaged transcript in a monitored provider root is a human session and
+shows up (day-one import of a new user's history depends on it). Never hide
+sessions by prompt text, age or length.
+
+- Background daemons, watchdogs, cron jobs and canaries must not write
+  transcripts into monitored roots. Isolate the provider's state: Claude
+  `--no-session-persistence` or scratch output (never export a bare
+  `CLAUDE_CONFIG_DIR` without credentials: Claude keys its Keychain login on
+  that directory); Codex run-scoped `CODEX_HOME` plus an explicit API key or
+  scoped `auth.json`; OpenCode run-scoped `XDG_DATA_HOME`; Antigravity has no
+  state-root override, so its real-send proofs need an unwatched worker.
+- A harness that wants a run recorded creates it through
+  `POST /api/agents/sessions` with `launch_actor="automation"` and
+  `launch_surface="ci"` or `"test"`; the server keeps it off the default
+  timeline.
+- Hatch runs use David's real home. Providers that keep a transcript
+  (Claude, Antigravity, Cursor) get a launch label written by Hatch; see
+  `engine/src/launch_label.rs`. Codex and Pi/OMP suppress theirs.
+- Structural provenance may hide a session (scratch path markers,
+  `is_subagent`, `origin_kind`, environment); see `evaluate_origin_visibility`
+  in `runtime-host/crates/longhouse-catalog-core/src/visibility.rs`.
+
 ## Naming
 
 - `detached-ui` is an implementation name, not a mode. `one-shot` or `batch`

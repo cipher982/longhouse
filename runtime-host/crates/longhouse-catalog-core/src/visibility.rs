@@ -119,6 +119,16 @@ pub struct OriginVisibilityDecision {
 }
 
 /// Mirrors `zerg.provider_contract.session_visibility_policy.evaluate_origin_visibility`.
+///
+/// Hide only on durable, positive evidence that a row is automation, test or
+/// worker-only support state. Plain parentage is not enough, and missing or
+/// unknown lineage fails visible: hiding an unknown native transcript would
+/// lose real user work. Never add a prompt-text or transcript-content
+/// heuristic here (`^Reply with exactly LH_*`, `^Hatch execution contract:`
+/// were rejected): purity comes from the producer declaring itself
+/// (`launch_actor`, `launch_surface`, `origin_kind`, a Hatch launch label) or
+/// from structural markers such as scratch cwd paths. A native transcript in a
+/// monitored provider root is a human session by default.
 pub fn evaluate_origin_visibility(facts: &SessionVisibilityFacts) -> OriginVisibilityDecision {
     let mut reasons: Vec<&'static str> = Vec::new();
     let origin_kind = norm_lower(facts.origin_kind.as_deref());
@@ -501,6 +511,26 @@ mod tests {
         });
         assert!(!human.system_hidden);
         assert!(!visible_in_test_scope(&human));
+    }
+
+    #[test]
+    fn unknown_lineage_and_prompt_like_text_fail_visible() {
+        // A parent-less child and a project name that looks like a harness
+        // prompt carry no positive evidence, so the row stays on the timeline.
+        let d = evaluate_origin_visibility(&SessionVisibilityFacts {
+            provider: Some("claude".into()),
+            project: Some("Reply with exactly LH_OK".into()),
+            primary_thread_is_worker_only: false,
+            is_subagent: false,
+            ..Default::default()
+        });
+        assert!(!d.system_hidden);
+        assert!(d.title_origin_eligible);
+        let worker = evaluate_origin_visibility(&SessionVisibilityFacts {
+            is_subagent: true,
+            ..Default::default()
+        });
+        assert_eq!(worker.reason_keys, vec!["worker_only"]);
     }
 
     #[test]

@@ -15,6 +15,17 @@
 //! the file. Unknown origin kinds, a file that names a different session, or
 //! an oversized file are ignored: a label can hide a session, so only an
 //! exact, well-formed one counts.
+//!
+//! Why a label and not a guess: a native transcript in a monitored provider
+//! root is a human session by default, and Longhouse never classifies a session
+//! as automation from its prompt text, path, timing or process ancestry. The
+//! initiator is the only party that knows, so it declares it. Hatch writes the
+//! file on the first stream line that names the provider session and again at
+//! exit; a label that lands after the first batch is applied by the next batch.
+//! Hatch suppresses its transcript for Codex and Pi/OMP and keeps it for
+//! Claude, Antigravity and Cursor, so the label matters for the latter.
+//! The server then hides the session and binds it under the calling session as
+//! a worker (`subagent_parent_session_id`, `is_subagent`), for every provider.
 
 use std::path::{Path, PathBuf};
 
