@@ -2404,14 +2404,18 @@ pub(crate) fn inspect_archive_objects(objects_root: &Path) -> Value {
     let raw = scan_dir_files(&objects_root.join("raw"));
     let render = scan_dir_files(&objects_root.join("render"));
     let media = scan_dir_files(&objects_root.join("media"));
-    let total_files = raw.files + render.files + media.files;
-    let total_bytes = raw.bytes + render.bytes + media.bytes;
+    // Pack files contain several kinds of history. Charge their physical
+    // size once, independently of how many catalog entries they satisfy.
+    let packed = scan_dir_files(&objects_root.join("pack-v1"));
+    let total_files = raw.files + render.files + media.files + packed.files;
+    let total_bytes = raw.bytes + render.bytes + media.bytes + packed.bytes;
     json!({
         "objects_root": objects_root,
         "exists": objects_root.is_dir(),
         "raw": { "files": raw.files, "bytes": raw.bytes },
         "render": { "files": render.files, "bytes": render.bytes },
         "media": { "files": media.files, "bytes": media.bytes },
+        "packed": { "files": packed.files, "bytes": packed.bytes },
         "total_files": total_files,
         "total_bytes": total_bytes,
     })
@@ -2437,6 +2441,10 @@ fn cmd_archive_status(args: ArchiveStatusArgs) -> Result<()> {
         println!(
             "  media:  {} files ({} bytes)",
             report["media"]["files"], report["media"]["bytes"]
+        );
+        println!(
+            "  packed: {} files ({} bytes)",
+            report["packed"]["files"], report["packed"]["bytes"]
         );
         println!(
             "  total:  {} files ({} bytes)",
@@ -2971,6 +2979,12 @@ mod tests {
         assert_eq!(arch["raw"]["files"], 1);
         assert_eq!(arch["raw"]["bytes"], 5);
         assert_eq!(arch["total_files"], 1);
+        fs::create_dir_all(objects_root.join("pack-v1")).unwrap();
+        fs::write(objects_root.join("pack-v1/source.db"), b"123").unwrap();
+        let combined = inspect_archive_objects(&objects_root);
+        assert_eq!(combined["packed"]["bytes"], 3);
+        assert_eq!(combined["total_files"], 2);
+        assert_eq!(combined["total_bytes"], 8);
 
         let _ = fs::remove_dir_all(&tmp);
     }

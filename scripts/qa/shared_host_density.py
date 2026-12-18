@@ -3,6 +3,8 @@
 
     python3 scripts/qa/shared_host_density.py --runtime ./longhouse-server
 
+Allow at least 4096 open files for 50 databases (systemd LimitNOFILE).
+SQLite connections and WALs can exhaust the usual 1024 soft limit.
 Run by hand on a disposable bench host. Each JSON line is a measurement.
 Only the final pass row means eviction, reopen and auth isolation succeeded.
 Memory and IO describe the runtime process. This measures warm empty timeline
