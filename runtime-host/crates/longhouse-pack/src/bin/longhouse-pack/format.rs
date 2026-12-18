@@ -3,7 +3,7 @@
 use super::{digest, Hash};
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use longhouse_pack::{compress, B64, LIMIT, RECORD};
+use longhouse_pack::{compress, compress_legacy, B64, LIMIT, RECORD};
 use rusqlite::{params, Connection};
 use std::collections::{BTreeMap, HashMap};
 
@@ -22,31 +22,43 @@ impl Item {
             size <= LIMIT && digest(&self.data) == self.hash,
             "source hash or size mismatch"
         );
-        if matches!(self.kind, "raw" | "legacy" | "render")
-            && self.data.starts_with(&[0x28, 0xb5, 0x2f, 0xfd])
+
+        if !matches!(self.kind, "raw" | "legacy" | "render")
+            || !self.data.starts_with(&[0x28, 0xb5, 0x2f, 0xfd])
         {
-            if let Ok(Some(n)) = zstd::zstd_safe::get_frame_content_size(&self.data) {
-                if n < LIMIT as u64 {
-                    let decoded = zstd::bulk::decompress(&self.data, n as usize)?;
-                    let sign = if self.data[4] & 4 == 0 { -1 } else { 1 };
-                    let default = if self.kind == "render" { 7 } else { 5 };
-                    let levels = if decoded.len() >= 65536 && self.kind != "legacy" {
-                        [default, 3]
-                    } else {
-                        [3, default]
-                    };
-                    for level in levels {
-                        if compress(&decoded, level * sign)? == self.data {
-                            return Ok((
-                                Self {
-                                    data: decoded,
-                                    ..self
-                                },
-                                size,
-                                level * sign,
-                            ));
-                        }
-                    }
+            return Ok((self, size, 0));
+        }
+        let Ok(Some(n)) = zstd::zstd_safe::get_frame_content_size(&self.data) else {
+            return Ok((self, size, 0));
+        };
+        if n >= LIMIT as u64 {
+            return Ok((self, size, 0));
+        }
+        let decoded = zstd::bulk::decompress(&self.data, n as usize)?;
+        let sign = if self.data[4] & 4 == 0 { -1 } else { 1 };
+        let default = if self.kind == "render" { 7 } else { 5 };
+        let levels = if decoded.len() >= 65536 && self.kind != "legacy" {
+            [default, 3]
+        } else {
+            [3, default]
+        };
+        // The format records the signed level. Try both encoders in the
+        // same order as the reader and only use a recipe on an exact match.
+        type Encoder = fn(&[u8], i32) -> Result<Vec<u8>>;
+        for (encoder, candidates) in [
+            (compress as Encoder, levels),
+            (compress_legacy, [3, default]),
+        ] {
+            for level in candidates {
+                if encoder(&decoded, level * sign)? == self.data {
+                    return Ok((
+                        Self {
+                            data: decoded,
+                            ..self
+                        },
+                        size,
+                        level * sign,
+                    ));
                 }
             }
         }

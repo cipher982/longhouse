@@ -212,3 +212,50 @@ fn rejects_bad_snapshot_and_unsafe_or_existing_destinations() {
     assert!(!build(dest.clone()).status.success());
     assert!(!dest.exists());
 }
+
+#[test]
+fn older_zstd_frames_remain_deduplicated_and_byte_exact() {
+    let tmp = tempfile::tempdir().unwrap();
+    let snapshot = tmp.path().join("db");
+    let db = catalog(&snapshot);
+    let root = tmp.path().join("loose");
+    let packed = tmp.path().join("packed");
+    let payload = (0..4000)
+        .map(|i| {
+            format!(
+                "{{\"counter\":{},\"repeat\":\"{}\"}},",
+                i % 127,
+                "shared-value".repeat(i % 12)
+            )
+        })
+        .collect::<String>();
+    let mut entries = Vec::new();
+    let mut needs_legacy = false;
+    for level in [-3, 3, 7] {
+        let frame = longhouse_pack::compress_legacy(payload.as_bytes(), level).unwrap();
+        needs_legacy |= frame != compress(payload.as_bytes(), level).unwrap();
+        let key = install(&root, "render", &frame);
+        db.execute(
+            "INSERT INTO render_objects VALUES(?,?,?,NULL)",
+            params![key, sha(&frame), frame.len()],
+        )
+        .unwrap();
+        entries.push((key, frame));
+    }
+    drop(db);
+    success(run("build", &snapshot, &root).arg("--output").arg(&packed));
+    let db = Connection::open(packed.join("pack-v1/render.db")).unwrap();
+    let recipes: u64 = db
+        .query_row("SELECT count(*) FROM files WHERE level != 0", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(recipes, 3);
+    assert!(
+        needs_legacy,
+        "test payload must exercise the legacy encoder"
+    );
+    for (key, frame) in entries {
+        assert_eq!(read_packed(&packed, &key, LIMIT).unwrap(), frame);
+    }
+}
