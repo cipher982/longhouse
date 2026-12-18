@@ -718,7 +718,6 @@ function SessionDetailWorkspaceRoute({
   const hasPrecedingHeaderMeta = Boolean(
     coreMetaItems.length > 0 ||
       showHeaderModel ||
-      gitContextLabel ||
       permissionModeLabel ||
       highRateLimits.length > 0,
   );
@@ -886,7 +885,7 @@ function SessionDetailWorkspaceRoute({
             onEndGoal={goalEndAction ?? undefined}
           />
         </div>
-        {identityLabel || gitContextLabel || permissionModeLabel || hasUsageTrigger ? (
+        {identityLabel || permissionModeLabel || hasUsageTrigger ? (
           <div
             className="session-workspace-header__identity"
             data-testid="session-identity"
@@ -924,12 +923,6 @@ function SessionDetailWorkspaceRoute({
                     </>
                   ) : null}
                   {effortLabel && primaryModelLabel ? ` · ${effortLabel}` : ""}
-                </span>
-              ) : null}
-              {gitContextLabel ? (
-                <span className="session-workspace-header__git" data-testid="session-git-context">
-                  {coreMetaItems.length > 0 || showHeaderModel ? " · " : ""}
-                  {gitContextLabel}
                 </span>
               ) : null}
               {permissionModeLabel ? (
@@ -1252,7 +1245,6 @@ function SessionDetailWorkspaceRoute({
               Boolean(displaySession.sync_warning) ||
               showAttentionBanner ||
               primaryModelLabel ||
-              gitContextLabel ||
               permissionModeLabel ||
               contextPercentLabel ||
               costLabel ||
@@ -1319,7 +1311,6 @@ function SessionDetailWorkspaceRoute({
                     </div>
                   ) : null}
                 {primaryModelLabel ||
-                gitContextLabel ||
                 permissionModeLabel ||
                 contextPercentLabel ||
                 costLabel ? (
@@ -1335,11 +1326,6 @@ function SessionDetailWorkspaceRoute({
                             </>
                           ) : null}
                           {effortLabel ? ` · ${effortLabel}` : ""}
-                        </span>
-                      ) : null}
-                      {worktreeName || gitBranch ? (
-                        <span className="session-mobile-hud__item">
-                          {worktreeName ? `wt:${worktreeName}` : `git:${gitBranch}`}
                         </span>
                       ) : null}
                       {permissionModeLabel ? (

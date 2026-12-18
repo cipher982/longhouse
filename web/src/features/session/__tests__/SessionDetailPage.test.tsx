@@ -2163,7 +2163,11 @@ describe("SessionDetailPage — header affordances", () => {
     expect(screen.getByTestId("session-usage")).toHaveTextContent("13% of 1.0M");
     expect(screen.getByTestId("session-cost")).toHaveTextContent("$53.89");
     expect(screen.getByTestId("session-cumulative-duration")).toHaveTextContent("8h 1m");
-    expect(screen.getByTestId("session-git-context")).toHaveTextContent("control-plane wt:claude-fidelity");
+    expect(screen.queryByTestId("session-git-context")).not.toBeInTheDocument();
+    expect(screen.getByTestId("session-identity")).toHaveAttribute(
+      "title",
+      expect.stringContaining("control-plane wt:claude-fidelity"),
+    );
     expect(screen.getByTestId("session-permission-mode")).toHaveTextContent("bypass permissions");
     expect(screen.getByTestId("session-away-recap")).toHaveTextContent("Landed Step 2 projections.");
     expect(screen.getByTestId("session-background-work-toggle")).toHaveTextContent(
@@ -2260,8 +2264,9 @@ describe("SessionDetailPage — header affordances", () => {
       renderSessionDetailPageAt("/timeline/session-codex", { session });
 
       expect(screen.queryByTestId("session-header-state")).not.toBeInTheDocument();
-      expect(screen.getByTestId("session-git-context")).toHaveTextContent("git:(main)");
-      expect(screen.getByTestId("session-git-context").textContent).not.toContain("g55");
+      expect(screen.queryByTestId("session-git-context")).not.toBeInTheDocument();
+      expect(screen.getByTestId("session-identity")).toHaveAttribute("title", expect.stringContaining("git:(main)"));
+      expect(screen.getByTestId("session-identity").textContent).not.toContain("git:");
       expect(screen.getByTestId("session-identity").textContent?.match(/fable 5\.2/g)).toHaveLength(1);
 
       const toggle = screen.getByTestId("session-background-work-toggle");

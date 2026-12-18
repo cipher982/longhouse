@@ -476,12 +476,6 @@
   align-items: center;
   font-variant-numeric: tabular-nums;
 }
-.session-workspace-header__git {
-  max-width: 280px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .session-cron-pill {
   background: transparent;
   cursor: pointer;
@@ -5080,8 +5074,7 @@ button.timeline-pane__status-chip:hover {
 }
 @container session-meta (width < 780px) {
   .session-hud-usage-trigger .session-workspace-header__duration,
-  .session-workspace-header__cost,
-  .session-workspace-header__git {
+  .session-workspace-header__cost {
     display: none;
   }
 }
