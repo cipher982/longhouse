@@ -1,5 +1,5 @@
 /**
- * On-device transcript history (session-view-terminal-parity C5).
+ * On-device transcript history.
  *
  * Keeps the last transcript pages of recently viewed sessions in IndexedDB so
  * a reload or restart paints a session from disk while the network answers.
@@ -18,13 +18,15 @@
 
 /**
  * Budget. A lite transcript measured 1.71 MB raw for 1,306 events across nine
- * real sessions (spec C3), about 1.3 KB per event on the wire; the hydrated
+ * real sessions (2026-10-06), about 1.3 KB per event on the wire; the hydrated
  * objects stored here carry every default field, call it ~1.7 KB per event.
  * A session keeps its tail page plus at most PAGES_PER_SESSION pages of 200
  * events: 4 × 200 × 1.7 KB ≈ 1.4 MB at most, usually far less (most sessions
  * hold one page). 50 sessions × ~0.8 MB typical ≈ 40 MB, so the byte cap below
  * binds before the count cap only when many long sessions were scrolled
- * through, which is the case it exists for.
+ * through, which is the case it exists for. Measured effect: a warm reload
+ * painted the first row in ~900 ms against a 3 s held-back network (cold
+ * ~4,000 ms); `scripts/ui/transcript-cache-probe.ts` re-measures it.
  */
 export const MAX_CACHED_SESSIONS = 50;
 export const MAX_CACHED_BYTES = 40 * 1024 * 1024;

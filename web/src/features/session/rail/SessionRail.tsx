@@ -1,5 +1,5 @@
 /**
- * Session rail (session-view-terminal-parity C8): recent sessions down the
+ * Session rail: recent sessions down the
  * left of the session view, each one keystroke away. Rows stay fixed in place
  * when switching sessions; within-session turn navigation lives on the
  * transcript's right edge (`TurnOutline`). The rail lives outside the

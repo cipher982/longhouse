@@ -22,7 +22,7 @@ before building a census, a feature matrix or a coverage report.
 | How much of a provider's transcript content reaches the served timeline? | `make provider-fidelity-coverage` (`ARGS="--all-live"`), `make fidelity-coverage-gate`; metrics and incident in the header of `scripts/ops/managed_profiler/transcript_coverage.py` |
 | Where does the engine keep or drop a transcript record (thinking, commentary, tool calls, turn end)? | `engine/src/pipeline/parser.rs` (`extract_assistant_events` and the per-provider extractors); signal cells in `managed_providers.yml` `transcript_signals` |
 | Where does the live reply text stop compared with the terminal? | `make terminal-truth` (harness `server/zerg/qa/terminal_truth.py`; the CI lane's header, `.github/actions/terminal-truth/action.yml`, holds the contract). Rules in "Live reply text" below |
-| How are tool calls tiered, translated and collapsed? | `config/tool-tiers.json`, `control-plane/docs/specs/tool-call-parity.md` |
+| How are tool calls tiered, translated and collapsed? | `config/tool-tiers.json`, `web/src/shared/session/model/timelineModel.ts` |
 
 ## How to work
 

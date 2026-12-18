@@ -22,7 +22,7 @@ export function stripMarkdown(text: string): string {
  * blank lines folded so a paragraph break costs a line break, not a blank
  * line of the three the clamp allows. The clamp — not a character cap or a
  * first-line cut — decides how much shows, so the finding later in a thought
- * is still on screen when it fits (timeline-reading-experience.md, Change F).
+ * is still on screen when it fits (the old 90-character cut hid it).
  */
 export function thoughtProse(text: string): string {
   return stripMarkdown(text)

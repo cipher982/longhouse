@@ -101,7 +101,7 @@ IMPORT_BUDGET_S = {"time_to_first_timeline_s": 11.3, "time_to_recent_readable_s"
 # import_bench.py in --remote-url mode runs its engine as this machine; mint the tenant's device token for it
 # (canary_tenant.py mint --device-id ...) or the engine refuses the token.
 IMPORT_BENCH_MACHINE_ID = "8e447278-31b2-42e2-9518-3713dc9ef6cc"
-# session-view-terminal-parity.md C6b measured a cold header at ~19 ms and warm opens at ~55 ms; the budget leaves
+# Measured 2026-10-06 (cached title plus placeholder rows painted on click): a cold header at ~19 ms and warm opens at ~55 ms; the budget leaves
 # room for a slower runner, not for the 865 ms spinner it replaced.
 COLD_OPEN_BUDGET_MS = {"header": 250, "firstRow": 1500}
 # The recall eval (eval/recall) against dogfood, scored on its warm pass, held here so a later change to the

@@ -1,5 +1,5 @@
 /**
- * Phase 4 (Instruments), web-restyle-signal.md. One isolated component +
+ * Instrument (Signal restyle). One isolated component +
  * the ".instrument-sparkline*" CSS block in styles/instruments.css — both
  * deletable together in one commit (along with activityBuckets.ts and
  * toolActivity.ts, which feed it data).

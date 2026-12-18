@@ -63,6 +63,9 @@ pub struct TimelineSessionsQuery {
     pub limit: Option<i64>,
     pub offset: Option<i64>,
     pub sort: Option<String>,
+    // Accepted and ignored: this route only runs the lexical lane. A parameter
+    // that reaches the handler and changes nothing is worse than no parameter,
+    // so do not read it without wiring a real lane choice.
     #[allow(dead_code)]
     pub mode: Option<String>,
     #[allow(dead_code)]
@@ -226,6 +229,10 @@ async fn timeline_sessions_search_impl(
     let hide_autonomous = query.hide_autonomous.unwrap_or(true);
     let include_automation = query.include_automation.unwrap_or(false);
     let include_hidden = query.include_hidden.unwrap_or(false);
+    // A typed query with no explicit range searches all indexed history: only an
+    // explicit `days_back` (the web date picker, a client's range) narrows. The
+    // query-less listing below keeps its recent-window default instead. A
+    // search that silently stopped at the recent window read as "not found".
     let window_start_us = query
         .days_back
         .map(|d| (Utc::now() - ChronoDuration::days(d)).timestamp_micros());

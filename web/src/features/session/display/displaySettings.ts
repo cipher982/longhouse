@@ -1,5 +1,5 @@
 /**
- * Transcript display settings (session-view-terminal-parity C7). Three
+ * Transcript display settings. Three
  * presets plus four controls, kept per device. Terminal is the default: the
  * transcript fills the main column at terminal density. Comfortable is the
  * reading layout this view had before (a ~760px column, 15.5px prose, 1.6

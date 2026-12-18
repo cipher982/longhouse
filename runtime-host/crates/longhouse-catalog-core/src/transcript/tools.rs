@@ -1,6 +1,32 @@
 //! Tool presentation (`tool_presentation.py`), bounded shell command summarizer
 //! (`shell_command_summary.py`), Codex JS exec wrapper scanner, and tool intent
 //! & target extraction.
+//!
+//! Design rules for translating tool activity (why this layer is conservative):
+//! - Three layers. Archive truth is write-once provider evidence and nothing
+//!   here rewrites it. Canonical events are deterministic structural recovery
+//!   (pairing, reviewed wrapper unwrapping) linked back to the enclosing
+//!   evidence; provider-native tool names survive and synthesized children are
+//!   marked extracted. That layer may recover structure but never guesses
+//!   intent, concurrency, child ordering or result attribution. Presentation
+//!   (labels, salience, grouping) is read-time and freely re-versioned
+//!   (PRESENTATION_VERSION); clients never treat it as archive authority.
+//! - A wrapper (a Codex `exec` with forwarded children) may recede behind its
+//!   children only when every child has deterministic identity and provenance,
+//!   every attributed result has evidence-backed pairing, all children and
+//!   results stay reachable one disclosure level down, and nothing claims more
+//!   concurrency or ordering than the wire. Otherwise the wrapper stays
+//!   prominent. Raw transport can distort: one audited Codex session had 23
+//!   stored `exec` wrappers hiding 37 meaningful operations.
+//! - Never omit by default: failures, nonzero exits, unattributed results,
+//!   pending, dropped, orphaned or partially parsed calls, approvals and
+//!   user-input requests, consequential actions, or evidence that a transcript
+//!   or its translation is incomplete.
+//! - A parsed (non-exact) label needs positive and adversarial fixtures; an
+//!   unknown call renders the provider tool name with raw input, never a
+//!   cleaner invented label. Rejected: raw-only display, imitating a provider's
+//!   terminal chrome, persisting universal semantics, LLM intent inference.
+//!   When unsure, show more raw, never prettier lies.
 
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -1795,6 +1821,15 @@ pub struct CallText {
     pub tool_target: Option<String>,
 }
 
+/// One-line text for a call. `authored` (the agent wrote the purpose: Claude's
+/// description on shell and subagent tools, OMP `i`, Antigravity `toolSummary`,
+/// Cursor and OpenCode shell descriptions) always wins over `derived` (built
+/// from the arguments: path, pattern, URL or command line). Codex and Pi write
+/// no purpose, so their rows are always derived. OpenCode's `state.title` is
+/// deliberately not read: on real data it is the shell description when there
+/// is one (already read) and otherwise the raw command, path or pattern.
+/// The server owns all of a call's text; web and iOS render it and never
+/// re-derive it from `tool_input_json`.
 pub fn resolve_tool_intent(
     tool_name: Option<&str>,
     tool_input_json: Option<&Value>,

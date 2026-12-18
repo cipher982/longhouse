@@ -1,5 +1,5 @@
 /**
- * Phase 4 (Instruments), web-restyle-signal.md. One isolated component +
+ * Instrument (Signal restyle). One isolated component +
  * the ".instrument-readout-rail"/".instrument-readout*" CSS block in
  * styles/instruments.css — both deletable together in one commit.
  *
@@ -99,8 +99,8 @@ export function ReadoutRail({
         <div className="instrument-readout" data-testid="readout-waiting-on">
           <span className="instrument-readout__key">Waiting on</span>
           {/* The capsule carries the short tool name only — a 60+ char
-              label would otherwise grow to dominate the rail (see
-              web-restyle-signal item 5). The full label sits underneath as
+              label would otherwise grow to dominate the rail (the rail shows only entries the API serves,
+              and nothing that crowds the capsule). The full label sits underneath as
               plain muted text, clamped to two lines, with the untruncated
               text still reachable via title. */}
           <Nixie value={waitingOn.toolName} dim />

@@ -1,6 +1,5 @@
 /**
  * Does a reload paint the session from disk before the network answers?
- * (session-view-terminal-parity C5)
  *
  * Serves the session-prose-idle fixture, opens the session once so the
  * transcript lands in IndexedDB, then reloads it twice with the transcript

@@ -1,5 +1,5 @@
 /**
- * Phase 4 (Instruments), web-restyle-signal.md. Part of the Sparkline
+ * Instrument data helper (Signal restyle). Part of the Sparkline
  * instrument — delete alongside Sparkline.tsx, toolActivity.ts and the
  * "Sparkline" CSS block in styles/instruments.css in one commit.
  */

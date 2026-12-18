@@ -9,8 +9,8 @@ import { clearComposerDrafts } from "@/features/session/chat/composerDraft";
 import { setTranscriptCacheUser, wipeTranscriptCache } from "@/shared/api/transcriptCache";
 
 /**
- * Keeps recently viewed transcripts on this device (session-view-terminal-parity
- * C5). Scoped to the signed-in user; an explicit sign-out wipes it.
+ * Keeps recently viewed transcripts on this device (see
+ * shared/api/transcriptCache.ts for the budget). Scoped to the signed-in user; an explicit sign-out wipes it.
  */
 export function TranscriptPersistence() {
   const queryClient = useQueryClient();

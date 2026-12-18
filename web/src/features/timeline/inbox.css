@@ -8,8 +8,7 @@
 
   /* Tunable defaults — kept on :root so the InboxTuner debug panel (writes
    * to :root inline) can override them without specificity fights. Row
-   * geometry follows the Ember timeline spec (control-plane/docs/specs/
-   * web-restyle-signal.md, Phase 3): 42px rows, fixed meta columns. */
+   * geometry: 42px rows, fixed meta columns. */
   :where(:root) {
     --inbox-row-font: 13.5px;
     --inbox-row-min-h: 42px;

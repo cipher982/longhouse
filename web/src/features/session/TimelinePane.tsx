@@ -204,7 +204,7 @@ export const TimelinePane = memo(function TimelinePane({
     }
     return null;
   }, [items]);
-  // Narrated steps (timeline-reading-experience.md, Change F): a thought leads,
+  // Narrated steps: a thought leads,
   // and the tool rows that follow it until the next thought or message trail
   // under it as one dim line each. Presentation only: rows keep their own keys
   // and DOM position, so scroll anchoring and open state are untouched. A
@@ -423,8 +423,7 @@ export const TimelinePane = memo(function TimelinePane({
             />
           ) : (
             // A plain block wrapper around just the rows (not the sentinel or
-            // empty/loading states): the trace conductor (item 4,
-            // web-restyle-signal) is an absolutely positioned child of THIS
+            // empty/loading states): the trace conductor is an absolutely positioned child of THIS
             // element rather than of the scrolling `.timeline-pane__list`
             // itself, because an absolutely positioned box sized off `top`/
             // `bottom` takes its height from its containing block's own laid

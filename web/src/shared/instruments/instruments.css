@@ -1,6 +1,9 @@
 /* =============================================================================
-   Instruments — Phase 4 of the web restyle
-   (control-plane/docs/specs/web-restyle-signal.md)
+   Instruments (the Signal restyle; design rules are at the top of
+   app/styles/tokens.css)
+
+   Rule: every instrument is one isolated CSS block plus one component, so any
+   of them can be deleted in one commit. No settings toggles, env vars or modes.
 
    Self-contained on purpose: every value here is hardcoded (gold/flame rgba,
    not --tl-flame/--tl-ash) rather than reading the timeline's local aliases

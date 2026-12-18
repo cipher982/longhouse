@@ -1,5 +1,5 @@
 /**
- * ⌘K session switcher (session-view-terminal-parity C8): type to filter the
+ * ⌘K session switcher: type to filter the
  * rail's recent sessions immediately and search full Longhouse history
  * (lexical + semantic hybrid) on the server, ↑/↓ to move, ↵ to open. The
  * preview reads the same workspace cache entry the session page uses, so a

@@ -1,6 +1,6 @@
 /**
  * Wires the React Query cache to on-device transcript history
- * (`shared/api/transcriptCache.ts`, session-view-terminal-parity C5).
+ * (`shared/api/transcriptCache.ts`).
  *
  * - Writes: the session page's first workspace page, its paged transcript
  *   (newest PAGES_PER_SESSION pages) and any full tool bodies loaded, a moment

@@ -75,7 +75,7 @@ const cancelIdle: (handle: IdleHandle) => void =
 type NetworkInformationLike = { saveData?: boolean; effectiveType?: string };
 
 /** Data Saver or a 2G-class link: leave the bandwidth to what the user is
- * looking at (session-view-terminal-parity C6). */
+ * looking at. */
 export function followAllowed(nav: Navigator | undefined = globalThis.navigator): boolean {
   const connection = (nav as (Navigator & { connection?: NetworkInformationLike }) | undefined)
     ?.connection;

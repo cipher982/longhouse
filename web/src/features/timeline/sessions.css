@@ -1,13 +1,11 @@
 /* Sessions Page Styles */
 
 /*
- * Local Ember aliases (Phase 3 timeline restyle, control-plane/docs/specs/
- * web-restyle-signal.md). tokens.css does not yet name the fire-ramp
- * semantics used by the restyle spec (flame = running/live, ember =
+ * Local Ember aliases. tokens.css does not yet name the fire-ramp
+ * semantics used by the Signal restyle (flame = running/live, ember =
  * attention/blocked/failed, the "strong border" rule midpoint) — these alias
  * the existing intent/border tokens, which already carry the right values
- * (confirmed against artifacts/design-ref/hall.py's P['flame']/P['ember']/
- * P['cool']/P['line2']), so the timeline and inbox reference one name for
+ * so the timeline and inbox reference one name for
  * each rather than re-deriving them per rule. Scoped to :root because
  * inbox.css (loaded after this file) also reads them.
  */

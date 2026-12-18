@@ -69,7 +69,7 @@ struct TranscriptSnapshotStore: Sendable {
     ///     is for the reopen you just navigated away from.
     ///
     /// Caps, from the 2026-10-06 measurement of nine real sessions (1,306
-    /// events; control-plane `session-view-terminal-parity.md` C3): a lite
+    /// events): a lite
     /// page is ~1.3 KB of JSON per event against ~3.3 KB full, and a snapshot
     /// stores each event twice (`events` and `projectionItems`), so ~2.6 KB
     /// per lite event on disk. 8 MB per file keeps ~3,000 events (60 pages

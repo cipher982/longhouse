@@ -268,7 +268,7 @@
   color: rgba(168, 148, 119, 0.66);
 }
 
-/* One-row composer (session-view-terminal-parity C7): [+] [input] [send].
+/* One-row composer: [+] [input] [send].
    The input is the well color with an inset hairline — no card-within-a-
    card — and carries the model and evidence chips along its bottom edge. */
 .session-chat-composer--dock {

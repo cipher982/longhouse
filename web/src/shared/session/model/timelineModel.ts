@@ -30,7 +30,7 @@ import { formatFinalAnswer } from "./finalAnswer";
 import { childrenForToolCall } from "./subagents";
 import { isAntigravityAllTasksStopped } from "./providerNotice";
 
-/** Latest completed activity calls shown when a run is expanded. */
+/** Latest completed activity calls shown when a run is expanded; the rest sit behind "Show N earlier", nothing is permanently hidden. */
 export const EXPLORATION_OVERFLOW_VISIBLE = 8;
 
 /**
@@ -65,6 +65,9 @@ function joinMessageParts(previous: string | null | undefined, next: string | nu
 
 type ActivityCategory = "search" | "read" | "list" | "view" | "edit" | "agent" | "call" | "run" | "wait";
 
+// Counts are calls, zeros are omitted, and the verbs are a closed set that
+// names an observable operation, never inferred intent (no "Planned" or
+// "Understood"). Group labels are derived at read time; nothing is persisted.
 const ACTIVITY_SUMMARY_ORDER: ActivityCategory[] = ["search", "read", "list", "view", "edit", "agent", "call", "run", "wait"];
 const ACTIVITY_SUMMARY_LABEL: Record<ActivityCategory, string> = {
   search: "Searched",
@@ -365,7 +368,17 @@ export function isHumanInteraction(interaction: ToolInteraction): boolean {
   );
 }
 
-/** Completed, attributable calls may join a prose-bounded activity run. */
+/**
+ * Completed, attributable calls may join a prose-bounded activity run (two or
+ * more become one row; replay of long sessions took 95 visible rows to 25).
+ * Running, pending, dropped, orphaned and known-failed calls never join, nor do
+ * human-interaction calls (questions, approvals): errors and anything the user
+ * must answer stay prominent. A known failure is a failed call state, a nonzero
+ * parsed exit, an explicit provider tool-error marker, or an explicit false
+ * success/ok; a result with unknown semantics stays completed evidence.
+ * Group identity is anchored to the first call and provider identity does not
+ * affect grouping, so live state never reshapes an earlier group.
+ */
 export function isActivityEligible(interaction: ToolInteraction): boolean {
   if (!(interaction.presentation?.tool_name ?? interaction.toolName)) return false;
   if ((interaction.children?.length ?? 0) > 0) return false;
@@ -785,6 +798,8 @@ export function getToolExitCode(interaction: ToolInteraction): number | null {
 }
 
 /**
+ * A read-time lens only: raw evidence is untouched and the server never
+ * synthesizes an assistant event for it.
  * Markdown for a final-answer tool call, or null when this is an ordinary tool
  * call (or a final-answer call carrying no payload yet, which still deserves a
  * visible in-flight row).
@@ -950,6 +965,10 @@ export function buildTimelineModel(
   const events: AgentEvent[] = [];
 
   // Pass 1: collect events and pair assistant→tool_result by (session_id, tool_call_id).
+  // FIFO is only for legacy rows with no tool_call_id. Never persist a batch id
+  // for the UI or scrape a provider TUI's grouped summary line: those are not
+  // transcript events, and grouping is always derived here at read time.
+  // The iOS transcript has no pairing code of its own: it runs this model.
   // Scoping to the segment session and resetting the FIFO queue on seam boundaries
   // prevents tool calls from ever pairing across a cross-device continuation seam.
   for (const projectionItem of projectionItems) {

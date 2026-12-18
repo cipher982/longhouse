@@ -1600,7 +1600,11 @@ button.timeline-pane__status-chip:hover {
 }
 
 :root {
-  /* Prose is the primary surface — give it a comfortable but generous
+  /* The timeline is a conversation, not a log: it used to put user and
+       assistant messages ~1300px apart on wide windows. One centered column
+       (user messages compact and right-aligned inside it, tool rows on the
+       same centerline in a wider band) fixes that.
+       Prose is the primary surface — give it a comfortable but generous
        reading width. Tool rows are interleaved detail; they wrap/clamp
        to a narrower band so they don't dominate the eye, and so short
        commands don't stretch across a 160ch viewport. */
@@ -1642,7 +1646,7 @@ button.timeline-pane__status-chip:hover {
   }
 }
 
-/* Item 7 (web-restyle-signal.md): three columns at 1600px+ — the turn
+/* Three columns at 1600px+ — the turn
    outline (below), the transcript (widened here), and the readout rail.
    Between 1180 and 1600 today's two-column layout (transcript + rail, set
    above) is unchanged; below 1180 it's the single centered column. Only
@@ -2934,8 +2938,7 @@ button.timeline-pane__status-chip:hover {
 /* The trace: a branch off the transcript's brass conductor, with a node at
    the joint — page-filled with a gold ring, or flame-filled and glowing
    while the tool is running. Shared by every row kind (tool, context,
-   grouped activity, Thinking) — one lead treatment, per web-restyle-signal
-   item 3. */
+   grouped activity, Thinking) — one lead treatment. */
 .tl-action__head::before,
 .tl-context__head::before,
 .tl-noise__head::before,
@@ -5043,7 +5046,7 @@ button.timeline-pane__status-chip:hover {
   }
 }
 
-/* ===== App-bar header (session-view-terminal-parity C7) =====
+/* ===== App-bar header =====
    The session header renders inside the global app bar's slot
    (app/headerSlot.tsx), so the page has one ~44px top bar. Two lines on
    the left (title, plain meta), state and icon actions on the right. */
@@ -5192,7 +5195,7 @@ button.timeline-pane__status-chip:hover {
   }
 }
 
-/* --- Narrated steps (timeline-reading-experience.md, Change F) ---
+/* --- Narrated steps ---
    A thought leads its step as readable prose: italic, brighter than tool
    text, clamped to three lines. The tool rows that follow it trail beneath as
    one dim mono line each — no border, no trace node of their own — so a
@@ -5531,7 +5534,11 @@ button.timeline-pane__status-chip:hover {
   opacity: 0.7;
 }
 
-/* Colour and opacity only: a live reply has no phase yet, and its row must not resize when it gets one. */
+/* Colour and opacity only: a live reply has no phase yet, and its row must not resize when it gets one.
+   Commentary is subdued, never folded into work: folding it (tried and
+   reverted 2026-12-05) hid substantive mid-turn answers written alongside tool
+   calls, diverged from the iOS transcript and the provider terminals, and hid
+   the only readable trace on harnesses that withhold thinking. */
 .tl-msg--commentary .tl-msg__body {
   color: var(--color-text-secondary);
 }

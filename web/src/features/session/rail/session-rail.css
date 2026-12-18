@@ -1,4 +1,4 @@
-/* Session rail (session-view-terminal-parity C8, flavor A). */
+/* Session rail. */
 .session-rail-frame {
   display: flex;
   flex: 1;

@@ -2969,8 +2969,7 @@ export function buildRailSessionsFixture(active: AgentSession): JsonObject {
  * A long research turn the way OMP records one: few messages, many thoughts,
  * each followed by the shell calls it caused (with OMP's `i` intent), one
  * edit, one failed call and one still running. The frame the narrated-steps
- * layout was built against (control-plane timeline-reading-experience.md,
- * Change F; David's context-fabric session, 2026-10-07).
+ * layout was built against (2026-10-07).
  */
 /**
  * A Claude turn with commentary (host-normalized-transcripts Phase 7): text the

@@ -4,6 +4,25 @@
  * or thought and counts up in place; it never appears or disappears around the
  * reader. Questions, approvals, and every assistant message (commentary or
  * final) are conversation, never folded work.
+ *
+ * Why every assistant message stays out of work: folding commentary
+ * (`agentUpdates`, reverted 2026-12-05) hid substantive mid-turn answers written
+ * alongside tool calls, diverged from the iOS transcript (stackSteps.ts) and
+ * provider terminals, and hid the only readable trace on harnesses that
+ * withhold thinking (Claude Code, Codex).
+ *
+ * Why a stretch is one row: while an agent worked, the page grew a row per call
+ * and thought, live rows came and went around the reader, and finding the next
+ * message took pages of scrolling. A stretch that is keyed by what precedes it
+ * (not by its own first row) survives rows committing out of order. A host that
+ * once committed rows it never served made a whole turn vanish, which is why
+ * nothing the reader has seen may leave the page before its replacement is drawn.
+ * Frontier note: showing live background agents inline under the newest row was
+ * tried and reverted 2026-12-03: when that row shrank or left, the scroller
+ * clamped and a bottom-pinned reader dropped by its height (76 px). The fix
+ * needs the frontier's space held after it shrinks (flex-shrink: 0 on
+ * `.timeline-pane__rows`) until later rows fill it. Replay check:
+ * `make session-replay` (judges every frame for vanished, doubled or pushed rows).
  */
 import {
   isBareWithheldReasoning,

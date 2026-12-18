@@ -2,6 +2,31 @@
  * Design Tokens — Ember
  * Single source of truth for colors, spacing, typography, etc.
  * Edit this file directly - no build step needed.
+ *
+ * Signal design rules for the web app (the standing look; why it exists: the
+ * app used to read as four hue families on one screen, with surfaces within a
+ * few percent lightness of each other):
+ * - An ash ladder carries lightness (soot wells below the page, char cards,
+ *   umber elevated, parchment text); a fire ramp carries meaning: ember =
+ *   attention, blocked, failed, stop; flame = running, live; gold = brand and
+ *   primary action. Idle and ended cool to ash gray, the one cold foil. No
+ *   purple anywhere.
+ * - Tinted, never solid: the primary button is a gold wash with a translucent
+ *   border, state dots sit near 78% opacity, nothing is brighter than the
+ *   prose, and no accent or state tints a whole surface.
+ * - Two voices: Inter for body and labels, JetBrains Mono for machine output.
+ *   The system serif stack (--font-family-serif, no font download) is only for
+ *   the wordmark, session and section titles, and the user's own request in
+ *   italic. Never body copy, never under 18px except the 19px italic ask.
+ * - Tool output wells are darker than the page. Tool rows are one line with a
+ *   hairline below: no left border, no inner box. No decorative grid lines.
+ * - Live quantities are Nixie numerals (see shared/instruments). Nothing on a
+ *   finished timeline row glows.
+ * - Motion: exactly one non-user animation, the ember breathing (about 2.8 s,
+ *   off under prefers-reduced-motion). Nixie digits may flicker two frames on
+ *   change. Do not add other idle motion.
+ * - Copy is sentence case, with sentences instead of dot-joined fragments and
+ *   verbs on buttons.
  */
 
 /* =============================================================================

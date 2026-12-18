@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-RkMLrVSbKBgrngAP3+O5NkbQ5QxPA+VZXpwuzCsL9Bc='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-dKbARxB5DySTCtA1TxCJYDucn5P7o8dT3szmgVA38dQ='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -5239,7 +5239,7 @@ summary:has(> .run-dot) {
 	* blank lines folded so a paragraph break costs a line break, not a blank
 	* line of the three the clamp allows. The clamp — not a character cap or a
 	* first-line cut — decides how much shows, so the finding later in a thought
-	* is still on screen when it fits (timeline-reading-experience.md, Change F).
+	* is still on screen when it fits (the old 90-character cut hid it).
 	*/
 	function thoughtProse(text) {
 		return stripMarkdown(text).split("\n").map((line) => line.trim()).filter(Boolean).join("\n");
@@ -8733,19 +8733,39 @@ summary:has(> .run-dot) {
 	//#endregion
 	//#region src/shared/session/model/shellSalience.ts
 	/**
-	* Content-aware salience for shell tool calls (spec: Change B in
-	* docs/specs/timeline-reading-experience.md).
+	* Content-aware salience for shell tool calls.
 	*
 	* A conservative read-only allowlist demotes commands to the noise tier so
 	* they can join exploration runs; everything the grammar does not
 	* affirmatively recognize stays `null` (= keep the tool's static action
 	* tier). Fail closed at every rule: the classifier detects boring, never
-	* danger, so a miss renders a boring command full-size — the status quo —
+	* danger, so a miss renders a boring command full-size (the status quo)
 	* while a mutation can only demote by passing an explicit read-only shape.
+	* A demoted row is still visible, expandable and grouped, so the classifier
+	* only needs to be roughly right.
 	*
 	* The grammar is handwritten here and runs on every surface: the iOS
 	* transcript document uses this same code through `presentTranscript`.
-	* config/shell-salience-fixtures.json is its conformance corpus.
+	* config/shell-salience-fixtures.json is its conformance corpus, including an
+	* adversarial must-stay-opaque set; any false demotion fails shellSalience.test.ts.
+	*
+	* Allowlist notes (the list itself is `shell_classifier` in
+	* config/tool-tiers.json). These were considered and removed because each can
+	* write or execute: `awk` (system()), `env` (runs its argv), `sqlite3`
+	* (writes), `find` (-delete, -exec), `sort` (-o), `date` (-s), `hostname`
+	* (sets it), `xxd` (-r writes), `file` (-C). `ssh` is always opaque: its
+	* options (`-o ProxyCommand=...`, `-F`) can run local commands, and safe
+	* unwrapping of the remote command needs its own review. `branch` and `remote`
+	* are not git read subcommands because flags make them mutate. Only completed,
+	* zero-exit, untruncated calls demote (see getShellSalience in timelineModel.ts),
+	* so an error never vanishes into a chip.
+	*
+	* Measured on 5,570 real shell commands: 32.7% demote under these rules; the
+	* tightening above cost about 8 points, mostly ssh, find and non-print sed.
+	* Rejected: collapsing all shell calls (hides mutations), a danger denylist
+	* (unbounded long tail), output-length or duration heuristics (unstable and
+	* provider-dependent), and generating the parser from config templates
+	* (untestable, drifts).
 	*/
 	/** Case-insensitive, like every tool-tier lookup: Bash, bash and Cursor's Shell all match. */
 	function isShellTool(toolName) {
@@ -9320,7 +9340,17 @@ summary:has(> .run-dot) {
 	function isHumanInteraction(interaction) {
 		return [interaction.toolName, interaction.presentation?.tool_name].some((name) => name && HUMAN_INTERACTION_TOOLS.has(String(name).toLowerCase())) || /\b(question|approval|permission)\b/.test(normalizedInteractionIdentity(interaction));
 	}
-	/** Completed, attributable calls may join a prose-bounded activity run. */
+	/**
+	* Completed, attributable calls may join a prose-bounded activity run (two or
+	* more become one row; replay of long sessions took 95 visible rows to 25).
+	* Running, pending, dropped, orphaned and known-failed calls never join, nor do
+	* human-interaction calls (questions, approvals): errors and anything the user
+	* must answer stay prominent. A known failure is a failed call state, a nonzero
+	* parsed exit, an explicit provider tool-error marker, or an explicit false
+	* success/ok; a result with unknown semantics stays completed evidence.
+	* Group identity is anchored to the first call and provider identity does not
+	* affect grouping, so live state never reshapes an earlier group.
+	*/
 	function isActivityEligible(interaction) {
 		if (!(interaction.presentation?.tool_name ?? interaction.toolName)) return false;
 		if ((interaction.children?.length ?? 0) > 0) return false;
@@ -9559,6 +9589,8 @@ summary:has(> .run-dot) {
 		return parseLonghouseOutput(interaction.resultEvent.tool_output_text)?.exitCode ?? null;
 	}
 	/**
+	* A read-time lens only: raw evidence is untouched and the server never
+	* synthesizes an assistant event for it.
 	* Markdown for a final-answer tool call, or null when this is an ordinary tool
 	* call (or a final-answer call carrying no payload yet, which still deserves a
 	* visible in-flight row).

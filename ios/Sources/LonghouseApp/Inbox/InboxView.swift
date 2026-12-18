@@ -11,6 +11,18 @@ import WidgetKit
 ///
 /// Every whitespace-separated token must match somewhere, so a two-word query
 /// narrows rather than widens, and token order does not matter.
+///
+/// Search contract for the timeline field. Typing never blanks the list: rows
+/// that do not match leave in place, with no full-screen spinner (a first
+/// keystroke once blanked the timeline for 30-45 s behind a spinner while the
+/// only server path was a dense search over a year). Filtering keeps the list's
+/// own order, never relevance. Server results are a separate labelled overlay
+/// under the filtered rows, reached by an explicit escalation row at the end;
+/// the local result and its count stay on screen. Never claim absence while the
+/// server search is in flight, and the client owns the deadline for that stage
+/// (the server's own allowance is not a UI budget). Meaning search stays an
+/// explicit action: it earns its cost by finding paraphrases lexical matched
+/// weakly, not only when lexical matched nothing.
 func filterTimelineSessions(_ sessions: [SessionSummary], query: String) -> [SessionSummary] {
     let tokens = query.split(whereSeparator: \.isWhitespace).map(String.init)
     guard !tokens.isEmpty else { return sessions }

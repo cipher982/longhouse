@@ -1,5 +1,5 @@
 /**
- * Phase 4 (Instruments), web-restyle-signal.md. Reads the transcript items
+ * Instrument data helper (Signal restyle). Reads the transcript items
  * the session workspace already has loaded — no fetch — to derive the facts
  * ReadoutRail and the session-header Sparkline show. Delete alongside
  * Sparkline.tsx, ReadoutRail.tsx, activityBuckets.ts and the matching CSS

@@ -22,6 +22,12 @@ use super::tools::{
 };
 use super::{sha256_hex_bytes, DecodedRenderObject, RenderObjectSpec, RenderRecord, DETAIL_LITE};
 
+// Lite output is exactly what the collapsed row shows (wrapper header, first 2
+// and last 8 lines, 4,096 characters). Measured 2026-10-06 over nine real
+// workspaces: lite is 2.5x smaller raw and 1.9x gzipped, not the 5x first
+// hoped, because collapsed rows show up to 10 output lines and edits need
+// whole inputs. It is deliberately not a client display setting: trimming on
+// the client would still ship the long version.
 const PREVIEW_HEAD_LINES: usize = 2;
 const PREVIEW_TAIL_LINES: usize = 8;
 const PREVIEW_MAX_CHARS: usize = 4_096;
@@ -2513,6 +2519,10 @@ pub fn truncate_tool_input(value: &Value) -> (Value, bool) {
     }
 }
 
+// Edit inputs are never cut because the collapsed +/- counts need the whole
+// input; a final-answer tool's input IS the answer. A cut shell command never
+// demotes to noise (the web checks `tool_input_truncated`), and a cut edit shows
+// its file without a count.
 fn is_edit_or_final_answer(event: &Map<String, Value>) -> bool {
     let pres = event.get("tool_presentation").and_then(Value::as_object);
     for candidate in [
