@@ -121,6 +121,5 @@ lexical's strength on identifiers/flags. Causal and supersession moved off a
 0-signal floor. This is real, measured improvement, not a fix: paraphrase/causal
 recall is still under 25%. Full implementation history (chunking design, the
 storage-v2 rebuild after the legacy archive DB turned out to be empty, two Sol
-review passes, and the backfill bugs found finishing it) lived in
-`docs/specs/dense-recall-embeddings.md`, deleted per that doc's own instruction
-once this section captured the result — see git history for the working notes.
+review passes, and the backfill bugs found finishing it) lived in a private
+design doc, deleted once this section captured the result.

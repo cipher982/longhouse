@@ -1,6 +1,5 @@
-//! Phase 5b of `docs/specs/session-liveness-honesty.md`: machine-observed
-//! bindings between unmanaged provider-CLI processes and their JSONL
-//! transcripts.
+//! Machine-observed bindings between unmanaged provider-CLI processes and
+//! their JSONL transcripts.
 //!
 //! The scanner answers one question per unmanaged session the user has open
 //! locally: *is a `claude` / `codex` / `antigravity` process actually holding

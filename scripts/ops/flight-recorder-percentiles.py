@@ -6,7 +6,7 @@ Usage:
 
 Defaults to today's flight recorder file under ~/.longhouse/agent/flight-recorder/.
 Use this between simplification iterations to verify the bottleneck stage moved
-(or didn't). Pairs with docs/specs/transcript-hot-plane-simplification.md.
+(or didn't).
 """
 
 from __future__ import annotations

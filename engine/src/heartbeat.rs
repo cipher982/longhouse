@@ -555,8 +555,8 @@ pub fn payload_has_pending_work(payload: &HeartbeatPayload) -> bool {
 }
 
 /// One machine-observed binding of an unmanaged provider CLI process to
-/// its JSONL transcript. See `server/zerg/routers/heartbeat.py` and
-/// `docs/specs/session-liveness-honesty.md` Phase 5.
+/// its JSONL transcript. The scanner that produces it is
+/// `unmanaged_bindings.rs`.
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
 pub struct UnmanagedSessionBinding {
     pub machine_id: String,

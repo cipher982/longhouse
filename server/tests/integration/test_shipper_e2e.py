@@ -1710,8 +1710,7 @@ class TestClaudeShipping:
         assert timestamps == sorted(timestamps), f"Event timestamps not monotonically increasing: {timestamps}"
 
     def test_session_metadata(self, server, tmp_path):
-        # Phase 4 of docs/specs/session-liveness-honesty.md: the engine no
-        # longer ships ended_at, and ingest no longer seeds it from the
+        # The engine no longer ships ended_at, and ingest no longer seeds it from the
         # last-event timestamp. last_activity_at is the canonical recency
         # field now; ended_at is null until a real terminal_signal lands.
         session = _get_session(server, CLAUDE_SESSION_ID)
