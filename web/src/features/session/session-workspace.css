@@ -6581,6 +6581,11 @@ button.tl-task-stream__line {
 
 /* Provider/system seam: hidden runtime notices stay where they happened,
    collapsed to one quiet disclosure until opened. */
+/* Routine: agy restarted between turns and nothing was running. Still one
+   tap from the raw messages, but it reads as background, not as an event. */
+.tl-system-notices--routine:not(.is-expanded) .tl-reasoning__head {
+  opacity: 0.55;
+}
 .tl-system-notices__body {
   display: flex;
   flex-direction: column;

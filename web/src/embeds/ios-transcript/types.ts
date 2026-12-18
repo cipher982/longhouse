@@ -127,6 +127,8 @@ export interface TranscriptItem {
   taskNotification?: Record<string, unknown> | null;
   /** Every notice of one background task, as one row (shared/session/model summarizeTaskStream). */
   taskStream?: TranscriptTaskStream | null;
+  /** Raw text of Antigravity stop notices the server judged routine: agy restarted between turns, nothing ran. */
+  routineNotices?: string[] | null;
   /** Count from "Waiting for N background agents to finish". */
   waitingBackgroundAgents?: number | null;
   /** Provider API error / retry banner metadata. */

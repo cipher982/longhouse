@@ -289,7 +289,23 @@ function taskStreamRow(item: TranscriptItem): string {
       `;
 }
 
+/// agy's stop notices after a turn that finished with nothing running: quiet,
+/// no status dot, one tap from the raw messages.
+function routineNoticeRow(item: TranscriptItem): string {
+  const bodies = item.routineNotices ?? [];
+  const count = bodies.length;
+  const noun = count === 1 ? "notice" : "notices";
+  const raw = bodies.map((body) => `<pre><code>${escapeHtml(body)}</code></pre>`).join("");
+  return `
+        <details class="tool row notice routine-notice" data-testid="session-routine-notices" data-open-key="${escapeHtml(item.id)}">
+          <summary><span class="tool-title">System messages</span><span class="tool-subtitle">${count} ${noun} · agy restarted between turns</span></summary>
+          <div class="details-body">${raw}</div>
+        </details>
+      `;
+}
+
 export function providerNotification(item: TranscriptItem, recovered = false): string {
+  if (item.routineNotices && item.routineNotices.length > 0) return routineNoticeRow(item);
   if (item.taskStream) return taskStreamRow(item);
   if (item.taskNotification) {
     const summary = summarizeTaskNotification(item.taskNotification, item.body);

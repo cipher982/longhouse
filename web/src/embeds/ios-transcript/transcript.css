@@ -816,6 +816,12 @@ summary::-webkit-details-marker {
   white-space: normal;
 }
 
+/* agy's stop notices after a turn that ended with nothing running: background
+   noise, still one tap from the raw messages. */
+.routine-notice:not([open]) > summary {
+  opacity: 0.55;
+}
+
 /* A job's output is log text: wrap it at the failure preview's size rather
    than scroll a wide block sideways. */
 .notice .details-body pre,

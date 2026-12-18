@@ -100,6 +100,41 @@ describe("task streams", () => {
     expect(model.eventIdToRowId.get(2)).toBe("event-1");
   });
 
+  it("draws a routine stop-notice pair on iOS as one quiet row with the raw text, and a mixed pair as before", () => {
+    clock = 0;
+    const stopped = (id: number, reason: string, routine: boolean) =>
+      item({
+        id,
+        role: "system",
+        interaction_kind: "provider_notification",
+        content_text: `[Notice] All your subagents and background tasks have been stopped due to ${reason}.`,
+        task_notification: {
+          task_id: "*",
+          status: "cancelled",
+          source: "antigravity_all_tasks_stopped",
+          reason,
+          ...(routine ? { routine: true } : {}),
+        },
+      });
+    const quiet = presentTranscript({
+      items: [stopped(1, "user force cancellation", true), stopped(2, "server restart", true)],
+    }).filter((row) => row.kind === "providerNotification");
+    expect(quiet).toHaveLength(1);
+    expect(quiet[0].routineNotices).toHaveLength(2);
+    const html = providerNotification(quiet[0]);
+    expect(html).toContain('data-testid="session-routine-notices"');
+    expect(html).toContain("2 notices · agy restarted between turns");
+    expect(html).toContain("stopped due to user force cancellation");
+    expect(html).not.toContain("task-notice-dot");
+
+    clock = 0;
+    const loud = presentTranscript({
+      items: [stopped(1, "user force cancellation", false), stopped(2, "server restart", true)],
+    }).filter((row) => row.kind === "providerNotification");
+    expect(loud[0].routineNotices).toBeUndefined();
+    expect(providerNotification(loud[0])).not.toContain("session-routine-notices");
+  });
+
   it("one record batching a Monitor's events is that Monitor's stream; a batch of several tasks is not", () => {
     clock = 0;
     const batch = monitor(1, "lane", "lane", "round 1", {

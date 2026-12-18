@@ -43,7 +43,7 @@ import {
   formatGoalDuration,
   stripGoalEndMarkers,
 } from "../slashCommands";
-import { summarizeTaskStream } from "./providerNotice";
+import { isRoutineStopNotice, summarizeTaskStream } from "./providerNotice";
 import { describeCompaction } from "./compaction";
 import { collapseUnchanged, lineDiff } from "./diff";
 import { stripLegacyReasoningPrefix } from "./thoughtProse";
@@ -834,6 +834,10 @@ function mapItem(
     case "provider_notification": {
       row = notificationRow(id, item.event.content_text ?? "", { event: item.event });
       if (item.stream) row.taskStream = taskStreamRow(item.stream, clock);
+      const members = item.stream && item.stream.length > 0 ? item.stream : [item.event];
+      if (members.every((member) => isRoutineStopNotice(member.task_notification as Record<string, unknown> | null | undefined))) {
+        row.routineNotices = members.map((member) => member.content_text ?? "");
+      }
       return row;
     }
     case "reasoning": {

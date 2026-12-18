@@ -3,6 +3,7 @@ import { Link, useInRouterContext } from "react-router";
 import {
   formatTime,
   isAntigravityAllTasksStopped,
+  isRoutineStopNotice,
   summarizeApiError,
   summarizeProviderNotice,
   summarizeTaskNotification,
@@ -91,13 +92,21 @@ function SystemNoticesRow({
     ),
   );
   const noticeCount = `${members.length} ${members.length === 1 ? "notice" : "notices"}`;
-  const hint = reasons.length > 0 ? `${noticeCount} · ${reasons.join(", ")}` : noticeCount;
+  // The server marks a notice routine when the turn before it finished with
+  // nothing running: agy was only restarted between turns, nothing was stopped.
+  const routine = members.every((member) => isRoutineStopNotice(member.task_notification));
+  const hint = routine
+    ? `${noticeCount} · agy restarted between turns, nothing was running`
+    : reasons.length > 0
+      ? `${noticeCount} · ${reasons.join(", ")}`
+      : noticeCount;
   const bodyId = `system-notices-body-${first.id}`;
   return (
     <div
       id={`event-${first.id}`}
-      className={`tl-reasoning tl-reasoning--notice tl-system-notices${isSelected ? " is-selected" : ""}${open ? " is-expanded" : ""}`}
+      className={`tl-reasoning tl-reasoning--notice tl-system-notices${routine ? " tl-system-notices--routine" : ""}${isSelected ? " is-selected" : ""}${open ? " is-expanded" : ""}`}
       data-testid="session-system-notices"
+      data-routine={routine ? "true" : undefined}
       data-row-kind="provider-notification"
     >
       <button

@@ -968,3 +968,92 @@ fn deterministic_no_reply_turn_end_flags_only_unexplained_real_turns() {
     let u3_int = items.iter().find(|i| i["event"]["id"] == "u3-int").unwrap();
     assert_ne!(u3_int["event"]["turn_end"]["outcome"], json!("no_reply"));
 }
+
+fn routine_test_event(id: &str, role: &str, extra: Value) -> Value {
+    let mut event = json!({"id": id, "role": role, "interaction_kind": Value::Null});
+    if let (Some(obj), Some(more)) = (event.as_object_mut(), extra.as_object()) {
+        for (key, value) in more {
+            obj.insert(key.clone(), value.clone());
+        }
+    }
+    json!({"kind": "event", "event": event})
+}
+
+fn routine_stop_notice(id: &str, reason: &str) -> Value {
+    routine_test_event(
+        id,
+        "system",
+        json!({
+            "interaction_kind": "provider_notification",
+            "task_notification": {
+                "task_id": "*",
+                "status": "cancelled",
+                "source": "antigravity_all_tasks_stopped",
+                "reason": reason,
+            },
+        }),
+    )
+}
+
+fn routine_flag(items: &[Value], id: &str) -> Option<bool> {
+    items
+        .iter()
+        .find(|item| item["event"]["id"] == json!(id))
+        .and_then(|item| item["event"]["task_notification"].get("routine"))
+        .and_then(Value::as_bool)
+}
+
+#[test]
+fn stop_notices_after_a_clean_turn_end_are_routine_and_others_are_not() {
+    let mut items = vec![
+        // Turn 1 finishes normally with nothing pending.
+        routine_test_event("u1", "user", json!({})),
+        routine_test_event(
+            "a1",
+            "assistant",
+            json!({"turn_end": {"outcome": "completed", "pending_background": null}}),
+        ),
+        // Turn 2: the notices arrive with the next prompt: routine.
+        routine_test_event("u2", "user", json!({})),
+        routine_stop_notice("n2a", "user force cancellation"),
+        routine_stop_notice("n2b", "server restart"),
+        // Turn 2 ends with a background task still open.
+        routine_test_event(
+            "a2",
+            "assistant",
+            json!({"turn_end": {"outcome": "completed", "pending_background": {"count": 1}}}),
+        ),
+        routine_test_event("u3", "user", json!({})),
+        routine_stop_notice("n3", "server restart"),
+        // Turn 3 is cut off mid-tool, with no turn end of its own.
+        routine_test_event(
+            "a3",
+            "assistant",
+            json!({"turn_end": {"outcome": "completed"}}),
+        ),
+        routine_test_event("u4", "user", json!({})),
+        routine_test_event("t4", "tool", json!({})),
+        routine_test_event("u5", "user", json!({})),
+        routine_stop_notice("n5", "user force cancellation"),
+        // An interrupted turn end is never clean.
+        routine_test_event(
+            "a5",
+            "assistant",
+            json!({"turn_end": {"outcome": "interrupted"}}),
+        ),
+        routine_test_event("u6", "user", json!({})),
+        routine_stop_notice("n6", "server restart"),
+    ];
+    // A notice at the top of a page has no turn before it to judge.
+    let mut page_top = vec![routine_stop_notice("p0", "server restart")];
+
+    mark_routine_stop_notices(&mut items);
+    mark_routine_stop_notices(&mut page_top);
+
+    assert_eq!(routine_flag(&items, "n2a"), Some(true));
+    assert_eq!(routine_flag(&items, "n2b"), Some(true));
+    assert_eq!(routine_flag(&items, "n3"), None);
+    assert_eq!(routine_flag(&items, "n5"), None);
+    assert_eq!(routine_flag(&items, "n6"), None);
+    assert_eq!(routine_flag(&page_top, "p0"), None);
+}

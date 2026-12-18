@@ -167,6 +167,14 @@ export function isAntigravityAllTasksStopped(
 }
 
 /**
+ * An all-tasks-stopped notice the server judged routine: the turn before it
+ * finished with nothing running, so agy's restart between turns stopped nothing.
+ */
+export function isRoutineStopNotice(payload: Record<string, unknown> | null | undefined): boolean {
+  return isAntigravityAllTasksStopped(payload) && payload?.routine === true;
+}
+
+/**
  * Antigravity's summary is the job's own description, not a sentence about
  * the job, so the title says which task and what happened: "task-22740
  * cancelled: Launch the training run". A `schedule` timer has no task worth

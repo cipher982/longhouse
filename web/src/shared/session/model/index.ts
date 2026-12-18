@@ -85,6 +85,7 @@ export {
 
 export {
   isAntigravityAllTasksStopped,
+  isRoutineStopNotice,
   summarizeApiError,
   summarizeProviderNotice,
   summarizeTaskNotification,

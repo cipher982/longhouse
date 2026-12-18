@@ -2261,7 +2261,69 @@ pub fn project_page_items(
         .map(|(_, _, item)| item)
         .collect();
     assign_legacy_compaction_keys(&mut items);
+    mark_routine_stop_notices(&mut items);
     (items, turn_ends)
+}
+
+/// Antigravity writes "all your subagents and background tasks have been
+/// stopped" every time a Console turn's `agy acp` process is closed and every
+/// time the next turn starts a fresh one, whether or not anything was running.
+/// A notice is routine when the last thing before it is a turn that finished
+/// normally with no background work left open: then there was nothing to stop.
+/// Clients render routine notices quietly; anything else (a Stop, a crash, an
+/// interrupted turn, work still pending) keeps the notice in full view.
+pub(crate) fn mark_routine_stop_notices(items: &mut [Value]) {
+    let mut clean_turn_end = false;
+    for item in items.iter_mut() {
+        if item.get("kind").and_then(Value::as_str) != Some("event") {
+            continue;
+        }
+        let Some(event) = item.get_mut("event").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let role = event.get("role").and_then(Value::as_str).unwrap_or("");
+        let is_stop_notice = event
+            .get("task_notification")
+            .and_then(|notice| notice.get("source"))
+            .and_then(Value::as_str)
+            == Some("antigravity_all_tasks_stopped");
+        if is_stop_notice {
+            if clean_turn_end {
+                if let Some(notice) = event
+                    .get_mut("task_notification")
+                    .and_then(Value::as_object_mut)
+                {
+                    notice.insert("routine".to_string(), json!(true));
+                }
+            }
+            continue;
+        }
+        if let Some(turn_end) = event.get("turn_end").filter(|value| value.is_object()) {
+            let completed = turn_end.get("outcome").and_then(Value::as_str) == Some("completed");
+            let pending = turn_end
+                .get("pending_background")
+                .is_some_and(|value| !value.is_null())
+                || turn_end
+                    .get("pending_background_agents")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0)
+                    > 0;
+            clean_turn_end = completed && !pending;
+            continue;
+        }
+        // The next prompt carries the notices; it says nothing about what ran.
+        if role == "user" {
+            continue;
+        }
+        // Model output, a tool, or another provider notice after the turn end
+        // means work happened since then.
+        if matches!(role, "assistant" | "tool")
+            || event.get("interaction_kind").and_then(Value::as_str)
+                == Some("provider_notification")
+        {
+            clean_turn_end = false;
+        }
+    }
 }
 
 pub fn build_projection_value(

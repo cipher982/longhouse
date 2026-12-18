@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-iawE33rPvHB1+bsHsAMmTaHt94FOqPby3U8LaPQVD68='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-RkMLrVSbKBgrngAP3+O5NkbQ5QxPA+VZXpwuzCsL9Bc='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -821,6 +821,12 @@ summary::-webkit-details-marker {
 .notice.static .tool-title {
   overflow: visible;
   white-space: normal;
+}
+
+/* agy's stop notices after a turn that ended with nothing running: background
+   noise, still one tap from the raw messages. */
+.routine-notice:not([open]) > summary {
+  opacity: 0.55;
 }
 
 /* A job's output is log text: wrap it at the failure preview's size rather
@@ -5373,6 +5379,13 @@ summary:has(> .run-dot) {
 		return payload?.source === ANTIGRAVITY_ALL_TASKS_STOPPED_SOURCE;
 	}
 	/**
+	* An all-tasks-stopped notice the server judged routine: the turn before it
+	* finished with nothing running, so agy's restart between turns stopped nothing.
+	*/
+	function isRoutineStopNotice(payload) {
+		return isAntigravityAllTasksStopped(payload) && payload?.routine === true;
+	}
+	/**
 	* Antigravity's summary is the job's own description, not a sentence about
 	* the job, so the title says which task and what happened: "task-22740
 	* cancelled: Launch the training run". A `schedule` timer has no task worth
@@ -6128,7 +6141,20 @@ summary:has(> .run-dot) {
         </details>
       `;
 	}
+	function routineNoticeRow(item) {
+		const bodies = item.routineNotices ?? [];
+		const count = bodies.length;
+		const noun = count === 1 ? "notice" : "notices";
+		const raw = bodies.map((body) => `<pre><code>${escapeHtml$1(body)}</code></pre>`).join("");
+		return `
+        <details class="tool row notice routine-notice" data-testid="session-routine-notices" data-open-key="${escapeHtml$1(item.id)}">
+          <summary><span class="tool-title">System messages</span><span class="tool-subtitle">${count} ${noun} · agy restarted between turns</span></summary>
+          <div class="details-body">${raw}</div>
+        </details>
+      `;
+	}
 	function providerNotification(item, recovered = false) {
+		if (item.routineNotices && item.routineNotices.length > 0) return routineNoticeRow(item);
 		if (item.taskStream) return taskStreamRow$1(item);
 		if (item.taskNotification) {
 			const summary = summarizeTaskNotification(item.taskNotification, item.body);
@@ -11399,10 +11425,13 @@ summary:has(> .run-dot) {
 				setIf(row, "body", compaction.summary);
 				return row;
 			}
-			case "provider_notification":
+			case "provider_notification": {
 				row = notificationRow(id, item.event.content_text ?? "", { event: item.event });
 				if (item.stream) row.taskStream = taskStreamRow(item.stream, clock);
+				const members = item.stream && item.stream.length > 0 ? item.stream : [item.event];
+				if (members.every((member) => isRoutineStopNotice(member.task_notification))) row.routineNotices = members.map((member) => member.content_text ?? "");
 				return row;
+			}
 			case "reasoning": {
 				const text = item.event.content_text ?? "";
 				row = baseRow(id, "reasoning");

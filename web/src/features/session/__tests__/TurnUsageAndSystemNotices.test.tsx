@@ -53,6 +53,35 @@ describe("System message seam and turn usage", () => {
     );
   });
 
+  it("reads routine restart notices as background but keeps their raw text", () => {
+    const routine = (event: AgentEvent): AgentEvent =>
+      ({
+        ...event,
+        task_notification: { ...(event.task_notification as Record<string, unknown>), routine: true },
+      }) as AgentEvent;
+    render(<ProviderNoticeRow event={routine(first)} stream={[routine(first), routine(second)]} isSelected={false} />);
+    const row = screen.getByTestId("session-system-notices");
+    expect(row).toHaveAttribute("data-routine", "true");
+    expect(row).toHaveClass("tl-system-notices--routine");
+    expect(row).toHaveTextContent("2 notices · agy restarted between turns, nothing was running");
+    expect(row).not.toHaveTextContent("user force cancellation");
+
+    fireEvent.click(screen.getByRole("button", { name: /Expand system messages/ }));
+    expect(screen.getAllByTestId("session-system-notice")).toHaveLength(2);
+    expect(screen.getAllByTestId("session-system-notice-raw")[0].textContent).toContain("user force cancellation");
+  });
+
+  it("keeps a group loud when any notice in it is not routine", () => {
+    const routineFirst = {
+      ...first,
+      task_notification: { ...(first.task_notification as Record<string, unknown>), routine: true },
+    } as AgentEvent;
+    render(<ProviderNoticeRow event={routineFirst} stream={[routineFirst, second]} isSelected={false} />);
+    const row = screen.getByTestId("session-system-notices");
+    expect(row).not.toHaveAttribute("data-routine");
+    expect(row).toHaveTextContent("2 notices · user force cancellation, server restart");
+  });
+
   it("opens the turn breakdown from the Turn finished footer", () => {
     const turnEnd = {
       duration_ms: 2600,
