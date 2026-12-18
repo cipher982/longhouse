@@ -322,7 +322,7 @@ extension WebTranscriptView {
                 // An echo that exists but is not loaded, or a steer the
                 // server placed among the rows (after the step it arrived
                 // during), is past its steer point.
-                settled: input.inputRowId != nil || input.linkedEventId != nil
+                settled: input.isAnchoredRow || input.linkedEventId != nil
             )
         case .noAnswer: return "No answer from your machine: it may still reach the agent"
         case .stale: return "No recent signal from its machine, so its status is unknown"
@@ -365,8 +365,8 @@ struct DurableUserInputIdentities {
 }
 
 /// A row native owns and where it stands among the transcript's rows
-/// (`OverlayRow` in the document's `types.ts`): at the input row `inputId`
-/// names, or at the tail.
+/// (`OverlayRow` in the document's `types.ts`): where the input row `inputId`
+/// names stands, or at the tail when the server has no row for it.
 struct WebTranscriptOverlayRow: Encodable {
     let row: WebTranscriptOverlayItem
     let inputId: String?

@@ -149,9 +149,10 @@ export interface TranscriptItem {
 export interface OverlayRow {
   row: TranscriptItem;
   /**
-   * The input row (`kind: "input"` in `projection.items`) this row stands at,
-   * by its identity (`inputItemIdentity`). Absent, or an input the server
-   * keeps at the tail or the loaded pages lack: after the transcript.
+   * The input row (`kind: "input"` in `projection.items`) for this row, by
+   * its identity (`inputItemIdentity`): it stands where the server put that
+   * row, among the rows or below every row. Absent, or a row the loaded pages
+   * lack: after the transcript, above a live reply that may be answering it.
    */
   inputId?: string | null;
   /** When it was sent; orders a queued send against the live reply. */

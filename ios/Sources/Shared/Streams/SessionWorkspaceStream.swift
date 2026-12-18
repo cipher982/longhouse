@@ -46,6 +46,10 @@ actor SessionWorkspaceStream {
         /// Admission is serving evidence only when it is explicitly open.
         var runtime_epoch: String? = nil
         var admission: HostAdmission? = nil
+        /// With `inputs=rows`: the fingerprint of the receipts the input rows
+        /// come from now. One unlike the held rows' means a change was missed
+        /// while the stream was down.
+        var inputs_sig: String? = nil
     }
 
     struct WorkspaceChanged: Decodable, Sendable {
@@ -136,6 +140,9 @@ actor SessionWorkspaceStream {
         let revision: Int
         let anchor: String
         let projection: SessionProjectionResponse
+        /// The burst held a receipt, turn or runtime change: an input held
+        /// above the anchor that may still move cannot take this push.
+        var inputsMoved = false
 
         static func decode(_ data: Data) throws -> Self {
             guard let frame = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -149,7 +156,8 @@ actor SessionWorkspaceStream {
             let hydrated = try JSONSerialization.data(withJSONObject: LiteTranscript.hydrateProjection(delta))
             let projection = try JSONDecoder.snakeCase.decode(APISessionProjectionResponse.self, from: hydrated)
             return Self(sessionId: id, sequence: sequence, revision: revision,
-                        anchor: anchor, projection: projection.sessionProjectionResponse)
+                        anchor: anchor, projection: projection.sessionProjectionResponse,
+                        inputsMoved: frame["inputs_moved"] as? Bool ?? false)
         }
     }
 

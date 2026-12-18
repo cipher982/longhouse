@@ -110,7 +110,31 @@ describe("renderTranscript with a served projection", () => {
           overlay: [sent("input-1", "queued", "crid-tail"), sent("input-2", "older", "crid-unloaded")],
         },
       });
-      expect(order()).toEqual(["message", "message", "steps", "message", "sent:queued", "sent:older"]);
+      // As on the web: a send with no server row (in flight) before one the server queued.
+      expect(order()).toEqual(["message", "message", "steps", "message", "sent:older", "sent:queued"]);
+    });
+
+    it("keep a send the server holds at the tail below a live reply, and one it has no row for above it", () => {
+      const asked = { ...ev({ id: 1, role: "user", content_text: "check the build" }), session_id: "a" } as AgentSessionProjectionItem;
+      const live = {
+        ...ev({ id: "synthetic:preview:9" as unknown as number, role: "assistant", content_text: "Streaming reply", event_origin: "live_provisional", timestamp: "2026-11-15T10:00:30Z" }),
+        session_id: "a",
+      } as AgentSessionProjectionItem;
+      const steer = { ...inputItem("steer", "tail"), session_id: "a" } as AgentSessionProjectionItem;
+      render({
+        projection: {
+          items: [asked, live, steer],
+          overlay: [
+            { ...sent("input-steer", "steer now", "steer"), phase: "working" },
+            { ...sent("input-new", "new send"), phase: "working" },
+          ],
+        },
+      });
+      const texts = Array.from(root().children).map((n) => n.textContent ?? "");
+      const at = (needle: string) => texts.findIndex((t) => t.includes(needle));
+      expect(at("Streaming reply")).toBeGreaterThan(-1);
+      expect(at("new send")).toBeLessThan(at("Streaming reply"));
+      expect(at("steer now")).toBeGreaterThan(at("Streaming reply"));
     });
 
     it("keep the server's order among inputs before the same row", () => {

@@ -267,6 +267,7 @@ final class WebTranscriptViewTests: XCTestCase {
                 createdAt: Date(timeIntervalSince1970: 0)
             )
             input.inputRowId = placed ? "r" : nil
+            input.inputRowPlacement = placed ? "anchored" : nil
             return WebTranscriptView.submittedStatus(input)
         }
 

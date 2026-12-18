@@ -79,10 +79,15 @@ struct SubmittedInput: Identifiable, Sendable {
     var linkedEventAt: Date?
     var lastError: String?
     let createdAt: Date
-    /// The server's input row this row stands at (`inputs=rows`): its identity
-    /// when the server placed the input among the transcript rows. Nil waits
-    /// at the tail: the server keeps it there, or has no row for it yet.
+    /// The server's input row for this input (`inputs=rows`), by identity;
+    /// nil while the server has no row for it.
     var inputRowId: String? = nil
+    /// Where that row stands: `anchored` among the transcript rows, `tail`
+    /// below every row, live ones included. A row with neither waits at the
+    /// tail, above a live reply that may be answering it.
+    var inputRowPlacement: String? = nil
+    /// The server placed it among the rows: past a steer's steer point.
+    var isAnchoredRow: Bool { inputRowPlacement == "anchored" }
     /// Another sender's input, served as a row: not this phone's to edit,
     /// retry or discard.
     var isServedReceipt = false
@@ -300,8 +305,10 @@ enum UnrecordedInputs {
     /// them: another sender's sends and steers, background completions and
     /// Longhouse notices. `rows` are the settled input rows of the loaded
     /// pages, in order; an input on a page not loaded yet is not here, so it
-    /// waits for that page. A receipt the latest detail read carries for the
-    /// same input is newer than the page's copy and supplies the row's state.
+    /// waits for that page. Each row's state is its own: reads keep the rows
+    /// that may still change fresh. `receipts` (the detail's list, which a
+    /// compact update can leave behind the rows) only says which inputs are
+    /// linked to their transcript row now, and those are not drawn again.
     /// `excluding` is this client's own sends, which draw themselves at their
     /// row (`ownInputsAtRows`). A queued or failed send of another device is
     /// the queue line's (`QueuedInputIndicator`), not a bubble.
@@ -314,16 +321,19 @@ enum UnrecordedInputs {
         excluding ownClientRequestIds: Set<String>,
         machineName: String? = nil
     ) -> [SubmittedInput] {
-        var latest: [String: SessionInputReceipt] = [:]
-        for receipt in receipts {
-            if let identity = receipt.identity, latest[identity] == nil { latest[identity] = receipt }
-        }
-        let served = rows.compactMap { row -> (receipt: SessionInputReceipt, anchored: Bool)? in
-            guard row.isInputRow, let input = row.input, let identity = input.identity else { return nil }
-            return (latest[identity] ?? input, row.placement != "tail")
+        // A link never reverts, so a detail list older than the rows is still
+        // right about one.
+        let linked = Set(receipts.compactMap { $0.eventId == nil ? nil : $0.identity })
+        let served = rows.compactMap { row -> (receipt: SessionInputReceipt, placement: String)? in
+            guard row.isInputRow, let input = row.input, let identity = input.identity,
+                  // Linked: the transcript row is this input now (the web's
+                  // `inTranscript`), whether or not this page has read that row.
+                  input.eventId == nil, !linked.contains(identity)
+            else { return nil }
+            return (input, row.placement == "tail" ? "tail" : "anchored")
         }
         let shownByNotice = shownByNotifications(receipts: served.map(\.receipt), events: notificationEvents)
-        return served.compactMap { receipt, anchored in
+        return served.compactMap { receipt, placement in
             let origin = receipt.origin ?? "user"
             let isNotice = origin == "wake" || origin == "longhouse"
             let turnRunning = !isNotice && receipt.turnState.map(runningTurnStates.contains) == true
@@ -348,7 +358,8 @@ enum UnrecordedInputs {
                 createdAt: receipt.createdAt.flatMap(LonghouseDateParser.parse) ?? .distantPast
             )
             input.isServedReceipt = true
-            input.inputRowId = anchored ? identity : nil
+            input.inputRowId = identity
+            input.inputRowPlacement = placement
             if receipt.waitingForMachine, !isNotice {
                 input.waitingForMachine = machineName ?? "your machine"
             }
@@ -362,13 +373,15 @@ enum UnrecordedInputs {
         _ inputs: [SubmittedInput],
         rows: [SessionProjectionItem]
     ) -> [SubmittedInput] {
-        let anchored = Set(rows.compactMap { row -> String? in
-            guard row.isInputRow, row.placement != "tail" else { return nil }
-            return row.input?.clientRequestId
-        })
+        var placements: [String: String] = [:]
+        for row in rows where row.isInputRow {
+            guard let id = row.input?.clientRequestId, !id.isEmpty else { continue }
+            placements[id] = row.placement == "tail" ? "tail" : "anchored"
+        }
         return inputs.map { input in
             var placed = input
-            placed.inputRowId = anchored.contains(input.clientRequestId) ? input.clientRequestId : nil
+            placed.inputRowPlacement = placements[input.clientRequestId]
+            placed.inputRowId = placed.inputRowPlacement == nil ? nil : input.clientRequestId
             return placed
         }
     }

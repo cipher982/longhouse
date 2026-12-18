@@ -94,6 +94,43 @@ struct TranscriptPagingTests {
         #expect(await server.latestReads == 1)
     }
 
+    /// A push replaces only what follows its anchor. When its burst moved
+    /// inputs, an input held above the anchor that may still move would keep
+    /// its old state, so the phone reads instead of taking the push.
+    @Test
+    func aPushThatMovedInputsIsNotTakenPastAHeldInputThatMayMove() async throws {
+        let server = try PagedTranscriptServer(rows: 400)
+        let model = await openReaderHoldingOlderPages(server)
+        let anchor = try #require(model.items[230].event?.cursor)
+        await server.append(1)
+        let response = try await server.sessionMobileTailDelta(id: "session-1", afterCursor: anchor, limit: 20)
+        let projection = try #require(response?.projection)
+        let running = SessionInputReceipt(
+            clientRequestId: "web-1", intent: "auto", status: "delivering",
+            createdAt: "2026-12-16T04:00:00Z", eventId: nil, text: "ship it", origin: "user", turnState: "active"
+        )
+        model.lastWorkspaceProjectionItems.insert(
+            SessionProjectionItem(
+                kind: "input", sessionId: "session-1", timestamp: "2026-12-16T04:00:00Z", event: nil,
+                continuedFromSessionId: nil, continuationKind: nil, originLabel: nil,
+                parentOriginLabel: nil, parentContinuationKind: nil, branchedFromEventId: nil,
+                input: running, placement: "anchored"
+            ),
+            at: 200
+        )
+        func push(inputsMoved: Bool) async -> Bool {
+            var delta = SessionWorkspaceStream.ProjectionDelta(
+                sessionId: "session-1", sequence: 3, revision: 7, anchor: anchor, projection: projection
+            )
+            delta.inputsMoved = inputsMoved
+            return await model.applyPushedProjection(delta, api: server, sessionId: "session-1")
+        }
+        #expect(await push(inputsMoved: true) == false)
+        #expect(await push(inputsMoved: false))
+        #expect(model.lastWorkspaceProjectionItems.contains { $0.id == "input:web-1" })
+        #expect(await server.latestReads == 1)
+    }
+
     @Test
     func shortViewportBeforeTheTailArrivesDoesNotStallCursorPaging() async throws {
         let server = try PagedTranscriptServer(rows: 400, reportTotal: false)

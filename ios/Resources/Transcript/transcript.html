@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-XtM8zqxJmh8EU6b4R8zb21h7x05dejC9jRetSR+CAj0='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-iawE33rPvHB1+bsHsAMmTaHt94FOqPby3U8LaPQVD68='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -11493,45 +11493,48 @@ summary:has(> .run-dot) {
 		}
 		return parseMs(timestamp) ?? null;
 	}
-	/**
-	* Where each overlay row the server placed among the transcript rows stands:
-	* the timeline index it goes before (`anchoredIndex`, as on the web), keyed
-	* by the overlay entry. An overlay row whose input the server keeps at the
-	* tail, or that the loaded pages do not hold, is not here.
-	*/
-	function anchoredOverlay(overlay, split, items) {
-		const out = /* @__PURE__ */ new Map();
-		if (!overlay.some((entry) => entry.inputId)) return out;
+	function overlayPlacement(overlay, split, items) {
+		const placement = {
+			anchored: /* @__PURE__ */ new Map(),
+			tail: /* @__PURE__ */ new Set()
+		};
+		if (!overlay.some((entry) => entry.inputId)) return placement;
 		let livePreviewStart = items.length;
 		while (livePreviewStart > 0 && isLivePreviewTimelineItem(items[livePreviewStart - 1])) livePreviewStart -= 1;
 		const rows = /* @__PURE__ */ new Map();
 		split.inputRows.forEach((row, order) => {
-			if (row.placement === "anchored") rows.set(inputItemIdentity(row.input), {
+			rows.set(inputItemIdentity(row.input), {
+				placement: row.placement,
 				after: row.after,
 				order
 			});
 		});
 		for (const entry of overlay) {
 			const row = entry.inputId ? rows.get(entry.inputId) : void 0;
-			if (row) out.set(entry, {
+			if (!row) continue;
+			if (row.placement === "tail") placement.tail.add(entry);
+			else placement.anchored.set(entry, {
 				at: anchoredIndex(row.after, items, livePreviewStart, split.order),
 				order: row.order
 			});
 		}
-		return out;
+		return placement;
 	}
 	/**
 	* Rows native owns, merged in: one the server placed stands where its input
-	* row stands; the rest wait at the tail, a send being answered above the live
-	* reply and the others after it.
+	* row stands, and one it keeps at the tail (queued, failed, a steer still
+	* waiting) stays below every row, as on the web. A send the server has no
+	* row for yet waits at the tail too, above the live reply that may be
+	* answering it.
 	*/
-	function placeOverlay(rows, overlay, anchored) {
+	function placeOverlay(rows, overlay, where) {
+		const { anchored, tail } = where;
 		const placed = overlay.filter((entry) => anchored.has(entry)).sort((a, b) => {
 			const x = anchored.get(a);
 			const y = anchored.get(b);
 			return x.at - y.at || x.order - y.order;
 		});
-		let remaining = overlay.filter((entry) => !anchored.has(entry));
+		let remaining = overlay.filter((entry) => !anchored.has(entry) && !tail.has(entry));
 		const out = [];
 		for (const { row, live, liveMs, at } of rows) {
 			while (placed.length > 0 && anchored.get(placed[0]).at <= at) out.push(placed.shift().row);
@@ -11552,7 +11555,7 @@ summary:has(> .run-dot) {
 			}
 			out.push(row);
 		}
-		out.push(...placed.map((entry) => entry.row), ...remaining.map((entry) => entry.row));
+		out.push(...placed.map((entry) => entry.row), ...remaining.map((entry) => entry.row), ...overlay.filter((entry) => tail.has(entry)).map((entry) => entry.row));
 		return out;
 	}
 	function isLiveAssistantRow(item) {
@@ -11619,7 +11622,7 @@ summary:has(> .run-dot) {
 				at
 			});
 		});
-		return collapsingProviderNotifications(input.overlay?.length ? placeOverlay(rows, input.overlay, anchoredOverlay(input.overlay, split, model.items)) : rows.map((entry) => entry.row));
+		return collapsingProviderNotifications(input.overlay?.length ? placeOverlay(rows, input.overlay, overlayPlacement(input.overlay, split, model.items)) : rows.map((entry) => entry.row));
 	}
 	//#endregion
 	//#region src/embeds/ios-transcript/liteBodies.ts

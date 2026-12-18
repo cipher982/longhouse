@@ -11460,7 +11460,7 @@
             "description": "Present when kind=input (`inputs=rows`): the Longhouse input this row stands for, as GET /inputs serves it"
           },
           "kind": {
-            "description": "Projection item kind: event|seam|action",
+            "description": "Projection item kind: event|seam|action|input (input only with `inputs=rows`)",
             "title": "Kind",
             "type": "string"
           },

@@ -960,41 +960,47 @@ interface PresentedRow {
 }
 
 /**
- * Where each overlay row the server placed among the transcript rows stands:
- * the timeline index it goes before (`anchoredIndex`, as on the web), keyed
- * by the overlay entry. An overlay row whose input the server keeps at the
- * tail, or that the loaded pages do not hold, is not here.
+ * Where the server put each overlay row's input. Anchored: the timeline index
+ * it goes before (`anchoredIndex`, as on the web). Tail: below every row,
+ * live ones included. An overlay row with neither (the server has no row
+ * for it, or the loaded pages lack it) is not here.
  */
-function anchoredOverlay(
+interface OverlayPlacement {
+  anchored: Map<OverlayRow, { at: number; order: number }>;
+  tail: Set<OverlayRow>;
+}
+
+function overlayPlacement(
   overlay: OverlayRow[],
   split: SplitProjection,
   items: readonly TimelineItem[],
-): Map<OverlayRow, { at: number; order: number }> {
-  const out = new Map<OverlayRow, { at: number; order: number }>();
-  if (!overlay.some((entry) => entry.inputId)) return out;
+): OverlayPlacement {
+  const placement: OverlayPlacement = { anchored: new Map(), tail: new Set() };
+  if (!overlay.some((entry) => entry.inputId)) return placement;
   let livePreviewStart = items.length;
   while (livePreviewStart > 0 && isLivePreviewTimelineItem(items[livePreviewStart - 1])) livePreviewStart -= 1;
-  const rows = new Map<string, { after: number; order: number }>();
+  const rows = new Map<string, { placement: "anchored" | "tail"; after: number; order: number }>();
   split.inputRows.forEach((row, order) => {
-    if (row.placement === "anchored") rows.set(inputItemIdentity(row.input), { after: row.after, order });
+    rows.set(inputItemIdentity(row.input), { placement: row.placement, after: row.after, order });
   });
   for (const entry of overlay) {
     const row = entry.inputId ? rows.get(entry.inputId) : undefined;
-    if (row) out.set(entry, { at: anchoredIndex(row.after, items, livePreviewStart, split.order), order: row.order });
+    if (!row) continue;
+    if (row.placement === "tail") placement.tail.add(entry);
+    else placement.anchored.set(entry, { at: anchoredIndex(row.after, items, livePreviewStart, split.order), order: row.order });
   }
-  return out;
+  return placement;
 }
 
 /**
  * Rows native owns, merged in: one the server placed stands where its input
- * row stands; the rest wait at the tail, a send being answered above the live
- * reply and the others after it.
+ * row stands, and one it keeps at the tail (queued, failed, a steer still
+ * waiting) stays below every row, as on the web. A send the server has no
+ * row for yet waits at the tail too, above the live reply that may be
+ * answering it.
  */
-function placeOverlay(
-  rows: PresentedRow[],
-  overlay: OverlayRow[],
-  anchored: Map<OverlayRow, { at: number; order: number }>,
-): PresentedTranscriptItem[] {
+function placeOverlay(rows: PresentedRow[], overlay: OverlayRow[], where: OverlayPlacement): PresentedTranscriptItem[] {
+  const { anchored, tail } = where;
   const placed = overlay
     .filter((entry) => anchored.has(entry))
     .sort((a, b) => {
@@ -1002,7 +1008,7 @@ function placeOverlay(
       const y = anchored.get(b)!;
       return x.at - y.at || x.order - y.order;
     });
-  let remaining = overlay.filter((entry) => !anchored.has(entry));
+  let remaining = overlay.filter((entry) => !anchored.has(entry) && !tail.has(entry));
   const out: PresentedTranscriptItem[] = [];
   for (const { row, live, liveMs, at } of rows) {
     while (placed.length > 0 && anchored.get(placed[0])!.at <= at) {
@@ -1028,7 +1034,11 @@ function placeOverlay(
     }
     out.push(row);
   }
-  out.push(...placed.map((entry) => entry.row), ...remaining.map((entry) => entry.row));
+  out.push(
+    ...placed.map((entry) => entry.row),
+    ...remaining.map((entry) => entry.row),
+    ...overlay.filter((entry) => tail.has(entry)).map((entry) => entry.row),
+  );
   return out;
 }
 
@@ -1098,7 +1108,7 @@ export function presentTranscript(input: PresentTranscriptInput): PresentedTrans
     rows.push({ row, live: isLiveAssistantRow(item), liveMs: sortMs(item) ?? Number.NEGATIVE_INFINITY, at });
   });
   const placed = input.overlay?.length
-    ? placeOverlay(rows, input.overlay, anchoredOverlay(input.overlay, split, model.items))
+    ? placeOverlay(rows, input.overlay, overlayPlacement(input.overlay, split, model.items))
     : rows.map((entry) => entry.row);
   return collapsingProviderNotifications(placed);
 }

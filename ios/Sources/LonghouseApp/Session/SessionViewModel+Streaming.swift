@@ -200,6 +200,12 @@ extension SessionViewModel {
                 if let api = apiFactory(appState.serverURL) {
                     requestRealtimeRefresh(api: api, sessionId: sessionId)
                 }
+            } else if let sig = connected.inputs_sig, let held = heldInputsSig, sig != held,
+                      transcriptRowsReconciled, let api = apiFactory(appState.serverURL) {
+                // A receipt or turn changed while the stream was down, and no
+                // wake replays it: read the input rows again.
+                openWaterfall?.mark("stream_inputs_changed", "on=connect")
+                requestRealtimeRefresh(api: api, sessionId: sessionId)
             }
             let normalizedServerURL = TranscriptSnapshot.normalizedServerURL(appState.serverURL)
             let authGeneration = SharedAuthStore.authGeneration(for: normalizedServerURL)

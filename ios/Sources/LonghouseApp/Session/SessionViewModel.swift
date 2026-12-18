@@ -272,6 +272,8 @@ final class SessionViewModel: ObservableObject {
     let realtimeRefreshRetryDelaysNanoseconds: [UInt64]
     var lastPubsubSeq: Int?
     var lastWorkspaceRevisionFingerprint: String?
+    /// The receipts fingerprint the held input rows were read at (`inputs_sig`).
+    var heldInputsSig: String?
     let initialTailLimit = 50
     /// The server's largest page. Lite pages carry tool bodies as previews, and
     /// a tool-heavy session stacks hundreds of events into a few rows, so
@@ -435,6 +437,7 @@ final class SessionViewModel: ObservableObject {
             subagentsTask = nil
             lastPubsubSeq = nil
             lastWorkspaceRevisionFingerprint = nil
+            heldInputsSig = nil
             streamEpoch = nil
             realtimeWakeSnapshotEventId = nil
             realtimeWakeNeedsFollowUp = false

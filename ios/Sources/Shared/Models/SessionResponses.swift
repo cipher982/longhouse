@@ -48,6 +48,10 @@ struct SessionProjectionItem: Codable, Identifiable, Sendable {
     var input: SessionInputReceipt? = nil
     /// `anchored` (among the rows) or `tail` (after every row), for an input.
     var placement: String? = nil
+    /// The catalog commit the read that served this input row was made at
+    /// (the page's `inputs_seq`). Client-only: of two copies of one input,
+    /// the one read later wins.
+    var readSeq: Int? = nil
 
     var id: String {
         if kind == "event", let event {
@@ -63,6 +67,19 @@ struct SessionProjectionItem: Codable, Identifiable, Sendable {
     }
 
     var isInputRow: Bool { kind == "input" }
+
+    /// An input row that can still change (the server's `input_may_move`):
+    /// a user's input in delivery or whose turn still runs, or a wake or
+    /// notice whose turn has not started (the server moves it to where the
+    /// turn starts). A read that does not reach one leaves it stale.
+    var inputMayMove: Bool {
+        guard isInputRow, let input else { return false }
+        let running = input.turnState.map { !["completed", "failed", "cancelled"].contains($0) } ?? false
+        if (input.origin ?? "user") == "user" {
+            return input.status != "delivered" || running
+        }
+        return running && input.turnStartedAt == nil
+    }
 }
 
 /// Longhouse input rows in held pages (`inputs=rows`). The server places
@@ -71,29 +88,58 @@ struct SessionProjectionItem: Codable, Identifiable, Sendable {
 /// (`settleInputItems`, web/src/shared/api/projectionInputs.ts).
 enum InputRowItems {
     /// An input whose transcript row the list now holds (the row carries its
-    /// request id) is gone; an input held twice stands once, where the later
-    /// copy puts it (held rows come before rows a newer read added); an input
-    /// waiting at the tail stays after every row, new ones included.
+    /// request id) is gone; an input held twice stands once, where the copy
+    /// read later puts it (by `readSeq`; at equal reads the later position,
+    /// since held rows come before rows a newer read added), as the server
+    /// moves an input when its turn starts; an input waiting at the tail stays
+    /// after every row, new ones included.
     static func settle(_ items: [SessionProjectionItem]) -> [SessionProjectionItem] {
         guard items.contains(where: \.isInputRow) else { return items }
         var echoed = Set<String>()
-        var lastAt: [String: Int] = [:]
+        var winner: [String: Int] = [:]
         for (index, item) in items.enumerated() {
             if let id = item.event?.inputOrigin?.clientRequestId, !id.isEmpty { echoed.insert(id) }
-            if item.isInputRow { lastAt[item.id] = index }
+            guard item.isInputRow, item.input != nil else { continue }
+            if let best = winner[item.id], (items[best].readSeq ?? -1) > (item.readSeq ?? -1) { continue }
+            winner[item.id] = index
         }
         var rows: [SessionProjectionItem] = []
         var tail: [SessionProjectionItem] = []
         for (index, item) in items.enumerated() {
-            guard item.isInputRow else {
+            guard item.isInputRow, let input = item.input else {
                 rows.append(item)
                 continue
             }
-            guard let input = item.input, lastAt[item.id] == index else { continue }
+            guard winner[item.id] == index else { continue }
             if let id = input.clientRequestId, echoed.contains(id) { continue }
             if item.placement == "tail" { tail.append(item) } else { rows.append(item) }
         }
         return rows + tail
+    }
+
+    /// Whether a delta replacing the held rows after `anchorAt` drops a held
+    /// input that may still move without carrying it, or the row it became:
+    /// it moved out of the delta's span (a queued follow-up whose turn started
+    /// before the delta's rows), so only a whole read places it. The web's
+    /// `dropsMovingInput`.
+    static func deltaDropsMovingInput(
+        held: [SessionProjectionItem],
+        anchorAt: Int,
+        delta: [SessionProjectionItem]
+    ) -> Bool {
+        guard anchorAt + 1 < held.count else { return false }
+        let carried = Set(delta.filter(\.isInputRow).map(\.id))
+        let echoed = Set((held[...anchorAt] + delta).compactMap { $0.event?.inputOrigin?.clientRequestId })
+        return held[(anchorAt + 1)...].contains { item in
+            guard item.inputMayMove, !carried.contains(item.id) else { return false }
+            return !(item.input?.clientRequestId.map(echoed.contains) ?? false)
+        }
+    }
+
+    /// Transcript rows only: the server's `total` and page offsets count
+    /// these, never the input rows spliced among them.
+    static func transcriptRowCount(_ items: [SessionProjectionItem]) -> Int {
+        items.reduce(0) { $0 + ($1.isInputRow ? 0 : 1) }
     }
 }
 
@@ -110,6 +156,10 @@ struct SessionProjectionResponse: Codable, Sendable {
     var generationId: String? = nil
     var nextCursor: String? = nil
     var hasMore: Bool? = nil
+    /// With `inputs=rows`: the catalog commit the input rows were read at,
+    /// and the fingerprint of the receipts they came from.
+    var inputsSeq: Int? = nil
+    var inputsSig: String? = nil
 }
 
 @propertyWrapper

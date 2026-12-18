@@ -699,6 +699,8 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
     /// Receipts served as input rows (`inputs=rows`), placed the way the
     /// server places a settled one: after the newest row saved by the time it
     /// was accepted, and after inputs accepted earlier at the same place.
+    /// It models settled receipts only (the background-completion fixture);
+    /// tail placement and linked receipts are the server's, tested there.
     private static func withInputRows(
         _ items: [SessionProjectionItem],
         receipts: [SessionInputReceipt],

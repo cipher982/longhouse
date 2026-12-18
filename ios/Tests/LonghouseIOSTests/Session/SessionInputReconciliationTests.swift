@@ -426,11 +426,79 @@ struct SessionInputReconciliationTests {
         ]
         let shown = UnrecordedInputs.servedInputs(rows: rows, excluding: [])
         #expect(shown.map(\.clientRequestId) == ["web-steer", "web-goal"])
-        #expect(shown.map(\.inputRowId) == ["web-steer", nil])
+        #expect(shown.map(\.inputRowId) == ["web-steer", "web-goal"])
+        #expect(shown.map(\.inputRowPlacement) == ["anchored", "tail"])
         #expect(shown.map(\.phase) == [.sent, .working])
         #expect(shown.allSatisfy { $0.isServedReceipt })
-        // A steer the server placed has passed its steer point.
+        // A steer the server placed has passed its steer point; one it keeps
+        // at the tail has not.
         #expect(WebTranscriptView.submittedStatus(shown[0]) == "")
+        let waiting = served("web-wait", text: "and the iOS path", at: "2026-12-08T14:43:30Z", intent: "steer", turnState: "active")
+        let tail = UnrecordedInputs.servedInputs(rows: [inputRow(waiting, placement: "tail")], excluding: [])
+        #expect(tail.map(\.inputRowPlacement) == ["tail"])
+        #expect(tail.map { WebTranscriptView.submittedStatus($0) } == ["Steering at next step"])
+    }
+
+    /// A receipt the server has linked is its transcript row now (the web's
+    /// `inTranscript`): a held row read before the link is not drawn again,
+    /// even when the loaded copy of that transcript row predates the link.
+    @Test
+    func aServedRowWhoseReceiptIsLinkedIsNotDrawnAgain() {
+        let row = inputRow(served("web-1", at: "2026-12-16T04:35:53Z", turnState: "active"))
+        let linked = served("web-1", at: "2026-12-16T04:35:53Z", eventId: "e26", turnState: "failed")
+        #expect(UnrecordedInputs.servedInputs(rows: [row], receipts: [linked], excluding: []).isEmpty)
+        #expect(UnrecordedInputs.servedInputs(rows: [row], excluding: []).count == 1)
+    }
+
+    @Test
+    func anInputMayMoveWhileItsDeliveryOrTurnRuns() {
+        #expect(inputRow(served("a", at: "2026-12-16T04:00:00Z", turnState: "active")).inputMayMove)
+        #expect(!inputRow(served("b", at: "2026-12-16T04:00:00Z", turnState: "completed")).inputMayMove)
+        let delivering = SessionInputReceipt(
+            clientRequestId: "c", intent: "auto", status: "delivering", createdAt: "2026-12-16T04:00:00Z", eventId: nil
+        )
+        #expect(inputRow(delivering, placement: "tail").inputMayMove)
+        // A wake moves to where its turn starts, and no further once it has.
+        #expect(inputRow(served("w", at: "2026-12-16T04:00:00Z", origin: "wake", turnState: "active")).inputMayMove)
+        #expect(!inputRow(served(
+            "w2", at: "2026-12-16T04:00:00Z", origin: "wake", turnState: "active", turnStartedAt: "2026-12-16T04:00:05Z"
+        )).inputMayMove)
+        #expect(!eventItem(userEvent("e", text: "x", at: "2026-12-16T04:00:00Z")).inputMayMove)
+    }
+
+    /// A delta replaces the held rows after its anchor. A held input that may
+    /// still move and that the delta neither carries nor echoes moved out of
+    /// its span, so the phone reads the whole tail instead.
+    @Test
+    func aDeltaThatDropsAMovingInputItDoesNotCarryIsRefused() {
+        let e1 = eventItem(userEvent("e1", text: "a", at: "2026-12-16T04:00:00Z"))
+        let e2 = eventItem(assistantEvent("e2", at: "2026-12-16T04:01:00Z"))
+        let e3 = eventItem(assistantEvent("e3", at: "2026-12-16T04:02:00Z"))
+        let queued = inputRow(served("q", at: "2026-12-16T04:00:30Z", turnState: "queued"), placement: "tail")
+        let settled = inputRow(served("s", at: "2026-12-16T04:00:40Z"))
+        let held = [e1, e2, settled, queued]
+        #expect(InputRowItems.deltaDropsMovingInput(held: held, anchorAt: 1, delta: [e3]))
+        #expect(!InputRowItems.deltaDropsMovingInput(held: held, anchorAt: 1, delta: [e3, queued]))
+        let echo = eventItem(userEvent(
+            id: "echo", origin: SessionInputOrigin(authoredVia: .longhouse, sessionInputId: nil, clientRequestId: "q")
+        ))
+        #expect(!InputRowItems.deltaDropsMovingInput(held: held, anchorAt: 1, delta: [e3, echo]))
+        #expect(!InputRowItems.deltaDropsMovingInput(held: [e1, e2, settled], anchorAt: 1, delta: [e3]))
+        #expect(InputRowItems.transcriptRowCount(held) == 2)
+    }
+
+    @Test
+    func aDeltaAnchorsAboveAnInputThatMayStillMove() throws {
+        let rows = (0..<30).map { eventItem(assistantEvent("e\($0)", at: String(format: "2026-12-16T04:00:%02dZ", $0))) }
+        var settledAt5 = rows
+        settledAt5.insert(inputRow(served("done", at: "2026-12-16T04:00:05Z")), at: 5)
+        let plain = try #require(SessionViewModel.deltaAnchorIndex(in: settledAt5))
+        #expect(plain > 5)
+        var movingAt5 = rows
+        movingAt5.insert(inputRow(served("run", at: "2026-12-16T04:00:05Z", turnState: "active")), at: 5)
+        let anchored = try #require(SessionViewModel.deltaAnchorIndex(in: movingAt5))
+        #expect(anchored < 5)
+        #expect(movingAt5[anchored].event?.cursor == "e\(anchored)")
     }
 
     @Test
@@ -441,7 +509,8 @@ struct SessionInputReconciliationTests {
             inputRow(served("tail", at: "2026-12-16T04:36:00Z", turnState: "queued"), placement: "tail"),
         ]
         let placed = UnrecordedInputs.ownInputsAtRows(mine, rows: rows)
-        #expect(placed.map(\.inputRowId) == ["anchored", nil, nil])
+        #expect(placed.map(\.inputRowId) == ["anchored", "tail", nil])
+        #expect(placed.map(\.inputRowPlacement) == ["anchored", "tail", nil])
         #expect(placed.allSatisfy { !$0.isServedReceipt })
         // The phone that sent it draws its own row; the served one is not drawn twice.
         #expect(UnrecordedInputs.servedInputs(rows: rows, excluding: ["anchored", "tail"]).isEmpty)
@@ -463,16 +532,36 @@ struct SessionInputReconciliationTests {
         #expect(shown.map(\.lastError) == [nil, UnrecordedInputs.lostDetail, nil])
     }
 
-    /// The row says where; the latest detail read says what state the input
-    /// is in, since a delta read may not reach a row above its anchor.
+    /// A row's state is its own. The detail's receipt list can lag the rows
+    /// (a compact update keeps the old one), so it only says which inputs
+    /// are linked now: a stale queued copy there does not hide a running row.
     @Test
-    func theLatestReceiptSuppliesAServedRowsState() {
+    func aServedRowKeepsItsOwnStateAndTheDetailListOnlyHidesLinkedOnes() {
         let row = inputRow(served("web-1", text: "ship it", at: "2026-12-16T04:35:53Z", turnState: "active"))
-        #expect(UnrecordedInputs.servedInputs(rows: [row], excluding: []).map(\.phase) == [.working])
-        let finished = served("web-1", text: "ship it", at: "2026-12-16T04:35:53Z", turnState: "failed")
-        let shown = UnrecordedInputs.servedInputs(rows: [row], receipts: [finished], excluding: [])
-        #expect(shown.map(\.phase) == [.failed])
+        let stale = served("web-1", text: "ship it", at: "2026-12-16T04:35:53Z", turnState: "queued")
+        let shown = UnrecordedInputs.servedInputs(rows: [row], receipts: [stale], excluding: [])
+        #expect(shown.map(\.phase) == [.working])
         #expect(shown.map(\.inputRowId) == ["web-1"])
+        let linked = served("web-1", text: "ship it", at: "2026-12-16T04:35:53Z", eventId: "e9")
+        #expect(UnrecordedInputs.servedInputs(rows: [row], receipts: [stale, linked], excluding: []).isEmpty)
+    }
+
+    /// Two copies of one input meet when pages join (an older or prefetched
+    /// page, a delta): the one read later wins, wherever it stands.
+    @Test
+    func settlingKeepsTheCopyReadLater() {
+        let a = eventItem(userEvent("a", text: "a", at: "2026-12-16T04:00:00Z"))
+        let b = eventItem(assistantEvent("b", at: "2026-12-16T04:01:00Z"))
+        var older = inputRow(served("m", at: "2026-12-16T04:00:30Z", turnState: "completed"))
+        older.readSeq = 9
+        var stale = inputRow(served("m", at: "2026-12-16T04:00:30Z", turnState: "queued"), placement: "tail")
+        stale.readSeq = 7
+        let settled = InputRowItems.settle([a, older, b, stale])
+        #expect(settled.map(\.id) == ["event:a", "input:m", "event:b"])
+        #expect(settled[1].input?.turnState == "completed")
+        // A copy read earlier never displaces a later one, even further down.
+        stale.readSeq = 11
+        #expect(InputRowItems.settle([a, older, b, stale]).map(\.id) == ["event:a", "event:b", "input:m"])
     }
 
     /// The real-reply proof of 2026-12-09: another client started an OMP
@@ -487,10 +576,10 @@ struct SessionInputReconciliationTests {
         #expect(running.map(\.clientRequestId) == ["web-send"])
         #expect(running.map(\.text) == ["PROOFSTART please answer at length"])
         #expect(running.map(\.phase) == [.working])
-        #expect(running.allSatisfy { $0.inputRowId == nil })
+        #expect(running.map(\.inputRowPlacement) == ["tail"])
         let overlay = WebTranscriptView.overlayRows(projectionItems: [], submittedInputs: running)
         #expect(overlay.map(\.phase) == ["working"])
-        #expect(overlay.map(\.inputId) == [nil])
+        #expect(overlay.map(\.inputId) == ["web-send"])
     }
 
     /// Pages join by appending. Held input rows stay true to the server's

@@ -8063,7 +8063,7 @@ export interface components {
             input?: components["schemas"]["QueuedInputSummary"] | null;
             /**
              * Kind
-             * @description Projection item kind: event|seam|action
+             * @description Projection item kind: event|seam|action|input (input only with `inputs=rows`)
              */
             kind: string;
             /**

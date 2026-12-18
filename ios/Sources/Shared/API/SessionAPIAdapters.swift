@@ -662,7 +662,12 @@ extension APISessionProjectionResponse {
             focusSessionId: focusSessionId,
             headSessionId: headSessionId,
             pathSessionIds: pathSessionIds,
-            items: items.map(\.sessionProjectionItem),
+            items: items.map { wire in
+                // Each input row remembers the read that served it.
+                var item = wire.sessionProjectionItem
+                if item.isInputRow { item.readSeq = inputsSeq }
+                return item
+            },
             total: total,
             pageOffset: pageOffset ?? 0,
             branchMode: branchMode ?? "head",
@@ -672,7 +677,9 @@ extension APISessionProjectionResponse {
             // latest window again and history never loaded.
             generationId: generationId,
             nextCursor: nextCursor,
-            hasMore: hasMore
+            hasMore: hasMore,
+            inputsSeq: inputsSeq,
+            inputsSig: inputsSig
         )
     }
 }

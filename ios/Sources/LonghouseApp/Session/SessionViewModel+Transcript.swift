@@ -408,22 +408,25 @@ extension SessionViewModel {
                 events: &mergedEvents
             )
             mergedProjectionItems = InputRowItems.settle(mergedProjectionItems)
+            // The server counts transcript rows, never the input rows among them.
+            let mergedRowCount = InputRowItems.transcriptRowCount(mergedProjectionItems)
             let refreshedLoadedCount: Int
             if tail.projection.total == 0 {
                 // A cursor can still page through a transcript without a
                 // usable total. Track progress by the rows we actually hold.
-                refreshedLoadedCount = mergedProjectionItems.count
+                refreshedLoadedCount = mergedRowCount
             } else if read.isDelta {
                 // A delta replaces only rows after its anchor; every older
                 // page already loaded stays loaded.
                 refreshedLoadedCount = min(
                     tail.projection.total,
-                    max(0, loadedProjectionItemCount + mergedProjectionItems.count - lastWorkspaceProjectionItems.count)
+                    max(0, loadedProjectionItemCount + mergedRowCount
+                        - InputRowItems.transcriptRowCount(lastWorkspaceProjectionItems))
                 )
             } else {
                 refreshedLoadedCount = min(
                     tail.projection.total,
-                    max(0, max(tail.projection.total - tail.projection.pageOffset, mergedProjectionItems.count))
+                    max(0, max(tail.projection.total - tail.projection.pageOffset, mergedRowCount))
                 )
             }
             // A delta leaves the older window alone: its cursor, snapshot
@@ -431,10 +434,13 @@ extension SessionViewModel {
             // So does a full read whose rows join the held history: resetting
             // the cursor to just before the tail made every later older page
             // step back over everything already loaded.
+            // By transcript row: an input row above the first one can be
+            // settled away by a read, and is not the history's edge.
+            let firstRowId = { (items: [SessionProjectionItem]) in items.first(where: { !$0.isInputRow })?.id }
             let keepsHeldHistory = read.isDelta
                 || (sameHead && !read.replacesHeld
-                    && mergedProjectionItems.first?.id == lastWorkspaceProjectionItems.first?.id
-                    && mergedProjectionItems.first?.id != tail.projection.items.first?.id)
+                    && firstRowId(mergedProjectionItems) == firstRowId(lastWorkspaceProjectionItems)
+                    && firstRowId(mergedProjectionItems) != firstRowId(tail.projection.items))
             let refreshedNextCursor = read.replacesHeld
                 ? read.olderCursor
                 : (keepsHeldHistory ? tailNextCursor : tail.projection.nextCursor)
@@ -489,6 +495,7 @@ extension SessionViewModel {
             withAnimation(nil) {
                 lastWorkspaceEvents = mergedEvents
                 lastWorkspaceProjectionItems = mergedProjectionItems
+                if let sig = tail.projection.inputsSig { heldInputsSig = sig }
                 if shouldPublishTranscript {
                     advanceTranscriptInputRevision()
                 }
@@ -853,7 +860,9 @@ extension SessionViewModel {
         var placed: [String: SessionEvent] = [:]
         var changed = false
         for index in items.indices {
-            guard let copy = newer[items[index].id] else { continue }
+            // An input row's place is its slot: a copy goes through
+            // `InputRowItems.settle`, which keeps the one read later.
+            guard let copy = newer[items[index].id], !copy.isInputRow else { continue }
             let held = items[index].event
             if keepFinishedCalls,
                let state = held?.toolCallState, state != .running,
@@ -916,6 +925,14 @@ extension SessionViewModel {
             openWaterfall?.mark("delta_fallback", "reason=does_not_continue")
             return nil
         }
+        // An input that may still move and that the delta neither carries nor
+        // echoes moved out of its span: only a whole read places it.
+        if InputRowItems.deltaDropsMovingInput(
+            held: lastWorkspaceProjectionItems, anchorAt: liveAnchor, delta: delta.projection.items
+        ) {
+            openWaterfall?.mark("delta_fallback", "reason=drops_moving_input")
+            return nil
+        }
         let combined = Array(lastWorkspaceProjectionItems[...liveAnchor]) + delta.projection.items
         let tailWindow = min(initialTailLimit, totalProjectionItemCount)
         let fresh = loadedProjectionItemCount > tailWindow ? Array(combined[liveAnchor...]) : combined
@@ -934,7 +951,11 @@ extension SessionViewModel {
               let lastFullTailReadAt, Date().timeIntervalSince(lastFullTailReadAt) < Self.fullTailReadInterval,
               frame.projection.hasMore == false, !frame.projection.items.isEmpty,
               let anchor = lastWorkspaceProjectionItems.firstIndex(where: { $0.event?.cursor == frame.anchor }),
-              !lastWorkspaceProjectionItems[...anchor].contains(where: { $0.event?.toolCallState == .running })
+              !lastWorkspaceProjectionItems[...anchor].contains(where: { $0.event?.toolCallState == .running }),
+              // The push replaces only what follows its anchor. When its burst
+              // moved inputs, one held above it that may still move would keep
+              // its old state: read from above it instead.
+              !(frame.inputsMoved && lastWorkspaceProjectionItems[...anchor].contains(where: \.inputMayMove))
         else { return false }
         let delta = SessionMobileTailResponse(session: detail, projection: frame.projection,
                                               snapshotEventId: nil, pageAnchor: "start")
@@ -958,7 +979,11 @@ extension SessionViewModel {
         // above it either, and a call left running long ago (Antigravity
         // background tasks) would make every refresh a full read.
         let windowStart = max(0, items.count - deltaRunningWindow)
-        if let running = items[windowStart...].firstIndex(where: { $0.event?.toolCallState == .running }) {
+        // So does an input that may still move (in delivery, or its turn
+        // still running): a delta from below it would leave it stale.
+        if let running = items[windowStart...].firstIndex(where: {
+            $0.event?.toolCallState == .running || $0.inputMayMove
+        }) {
             index = min(index, running - 1)
         }
         while index >= 0 {
@@ -1039,7 +1064,7 @@ extension SessionViewModel {
         }
 
         let freshItemIds = Set(freshTailItems.map(\.id))
-        if let firstFreshItemId = freshTailItems.first?.id,
+        if let firstFreshItemId = freshTailItems.first(where: { !$0.isInputRow })?.id,
            let firstFreshIndex = lastWorkspaceProjectionItems.firstIndex(where: { $0.id == firstFreshItemId }) {
             let olderItems = lastWorkspaceProjectionItems[..<firstFreshIndex].filter {
                 !freshItemIds.contains($0.id)
@@ -1054,6 +1079,7 @@ extension SessionViewModel {
         // An input row stays with the row it follows: the server placed it
         // after that row, and the fresh read holds only inputs after its own
         // first row. One waiting at the tail is the fresh read's.
+        // A seam between them decides nothing.
         var keptRowBefore = true
         let olderItems = lastWorkspaceProjectionItems.filter { item in
             if item.isInputRow {
@@ -1065,7 +1091,7 @@ extension SessionViewModel {
             } else if let action = item.action {
                 kept = item.timestamp < firstFreshEvent.timestamp && !freshActionIds.contains(action.id)
             } else {
-                kept = false
+                return false
             }
             keptRowBefore = kept
             return kept
@@ -1169,7 +1195,21 @@ extension SessionViewModel {
         let expectedCursor = tailNextCursor
         let expectedSnapshotEventId = tailSnapshotEventId
         let existingItemIds = Set(lastWorkspaceProjectionItems.map(\.id))
-        let olderProjectionItems = tail.projection.items.filter { !existingItemIds.contains($0.id) }
+        // The page's rows the reader lacks, and its input rows that stand
+        // above the first row it already holds: one further down stands among
+        // held rows this page only repeats. A held copy of the same input
+        // keeps its place unless this page read it later (`settle`).
+        var olderProjectionItems: [SessionProjectionItem] = []
+        var reachedHeldRow = false
+        for item in tail.projection.items {
+            if item.isInputRow {
+                if !reachedHeldRow { olderProjectionItems.append(item) }
+            } else if existingItemIds.contains(item.id) {
+                reachedHeldRow = true
+            } else {
+                olderProjectionItems.append(item)
+            }
+        }
         // Rows the page shares with the held ones carry the server's copy,
         // which is newer than one held since it slid out of the window or
         // came from the cache (a call that finished since). It takes the
@@ -1183,7 +1223,7 @@ extension SessionViewModel {
             keepFinishedCalls: true
         )
         heldProjectionItems = InputRowItems.settle(heldProjectionItems)
-        guard !olderProjectionItems.isEmpty else {
+        guard InputRowItems.transcriptRowCount(olderProjectionItems) > 0 else {
             if heldRowsChanged {
                 let preview = detail?.transcriptPreview
                 advanceTranscriptInputRevision()
@@ -1249,9 +1289,10 @@ extension SessionViewModel {
         tailNextCursor = tail.projection.nextCursor
         tailHasMore = tail.projection.hasMore
         lastWorkspaceRevisionFingerprint = tail.workspaceRevision?.fingerprint ?? lastWorkspaceRevisionFingerprint
+        let olderRowCount = InputRowItems.transcriptRowCount(olderProjectionItems)
         loadedProjectionItemCount = totalProjectionItemCount == 0
-            ? combinedProjectionItems.count
-            : min(totalProjectionItemCount, loadedProjectionItemCount + olderProjectionItems.count)
+            ? InputRowItems.transcriptRowCount(combinedProjectionItems)
+            : min(totalProjectionItemCount, loadedProjectionItemCount + olderRowCount)
         advanceTranscriptInputRevision()
         lastWorkspaceEvents = combinedEvents
         lastWorkspaceProjectionItems = combinedProjectionItems
@@ -1261,7 +1302,7 @@ extension SessionViewModel {
         }
         reconcileSubmittedInputs(with: lastWorkspaceEvents)
         saveCurrentCache()
-        return olderProjectionItems.count
+        return olderRowCount
     }
 
     func projectionItemsWithTranscriptPreview(
