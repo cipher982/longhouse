@@ -508,6 +508,7 @@ mod tests {
         );
         let cfg = crate::context::TenantConfig {
             tenant_id: "route-probe".to_string(),
+            stored_bytes_ceiling: 0,
             catalog: crate::context::CatalogConfig::InProcess {
                 database_path: tmp.join("live.db"),
                 runtime_boot_id: Some("boot-probe".to_string()),

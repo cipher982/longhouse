@@ -2091,6 +2091,7 @@ mod tests {
             host,
             crate::context::TenantConfig {
                 tenant_id: "frontend-test".to_string(),
+                stored_bytes_ceiling: 0,
                 catalog: crate::context::CatalogConfig::InProcess {
                     database_path: db_path,
                     runtime_boot_id: None,

@@ -3536,7 +3536,9 @@ pub async fn client_ws_handler(
         })
         .unwrap_or_default();
 
+    let guard = state.lifecycle.acquire_in_flight();
     ws.on_upgrade(move |mut socket| async move {
+        let _guard = guard;
         let client_id = Uuid::new_v4().to_string();
         let outbound_rx =
             match state
@@ -4527,6 +4529,7 @@ mod tests {
         let db_path = dir.join("live.db");
         let cfg = TenantConfig {
             tenant_id: tenant_id.to_string(),
+            stored_bytes_ceiling: 0,
             catalog: CatalogConfig::InProcess {
                 database_path: db_path.clone(),
                 runtime_boot_id: Some(format!("boot-{tenant_id}")),

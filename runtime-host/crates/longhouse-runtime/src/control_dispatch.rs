@@ -4044,6 +4044,7 @@ mod tests {
         );
         let cfg = TenantConfig {
             tenant_id: tenant_id.to_string(),
+            stored_bytes_ceiling: 0,
             catalog: CatalogConfig::InProcess {
                 database_path: dir.join("live.db"),
                 runtime_boot_id: Some("boot-test".to_string()),

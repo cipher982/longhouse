@@ -87,6 +87,9 @@ pub enum Command {
 
 #[derive(Debug, Clone, Args)]
 pub struct ServeArgs {
+    /// Private JSON manifest selecting hosted tenants by exact HTTP authority.
+    #[arg(long, env = "LONGHOUSE_TENANT_MANIFEST")]
+    pub tenant_manifest: Option<PathBuf>,
     /// Interface/IP to bind when --bind is not provided
     #[arg(long, env = "LONGHOUSE_SERVER_HOST", default_value = "127.0.0.1")]
     pub host: String,
@@ -827,6 +830,10 @@ async fn cmd_serve(args: ServeArgs) -> Result<()> {
         args.port,
         DEFAULT_SERVE_PORT,
     )?;
+
+    if let Some(path) = args.tenant_manifest.as_deref() {
+        return crate::shared_host::serve(bind_addr, &args, path).await;
+    }
 
     let demo_requested = args.demo || args.demo_fresh;
     let effective_auth_disabled = if demo_requested && bind_addr.ip().is_loopback() {
@@ -2877,6 +2884,7 @@ mod tests {
         };
         let mut tenant_cfg = TenantConfig {
             tenant_id: "local".to_string(),
+            stored_bytes_ceiling: 0,
             catalog: CatalogConfig::InProcess {
                 database_path: PathBuf::from("/tmp/longhouse.db"),
                 runtime_boot_id: None,
@@ -3000,6 +3008,7 @@ mod tests {
             Arc::clone(&host),
             TenantConfig {
                 tenant_id: "demo".to_string(),
+                stored_bytes_ceiling: 0,
                 catalog: CatalogConfig::InProcess {
                     database_path: db_path,
                     runtime_boot_id: Some("demo-boot".to_string()),

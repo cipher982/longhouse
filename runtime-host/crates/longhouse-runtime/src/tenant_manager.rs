@@ -197,15 +197,19 @@ impl TenantManager {
     /// Evict every loaded tenant with zero in-flight operations and `idle_duration() >= idle_ttl`.
     ///
     /// Shuts down each evicted tenant outside the manager mutex and returns their IDs.
-    pub fn evict_idle(&self, idle_ttl: Duration) -> Vec<String> {
-        let victims: Vec<(String, Arc<TenantContext>)> = {
+    pub async fn evict_idle(&self, idle_ttl: Duration) -> Vec<String> {
+        let victims = {
             let mut map = self.tenants.lock();
             let victim_ids: Vec<String> = map
                 .iter()
                 .filter_map(|(id, slot)| match slot {
                     TenantSlot::Active(tenant) => {
                         let lc = tenant.lifecycle();
-                        if lc.in_flight_count() == 0 && lc.idle_duration() >= idle_ttl {
+                        // A caller gets an Arc under this mutex before its request guard exists.
+                        if Arc::strong_count(tenant) == 1
+                            && lc.in_flight_count() == 0
+                            && lc.idle_duration() >= idle_ttl
+                        {
                             Some(id.clone())
                         } else {
                             None
@@ -218,19 +222,46 @@ impl TenantManager {
             let mut removed = Vec::with_capacity(victim_ids.len());
             for id in victim_ids {
                 if let Some(TenantSlot::Active(tenant)) = map.remove(&id) {
-                    removed.push((id, tenant));
+                    // Readers racing eviction must wait for SQLite to release its
+                    // locks before reopening the same database.
+                    let notify = Arc::new(Notify::new());
+                    map.insert(id.clone(), TenantSlot::Opening(Arc::clone(&notify)));
+                    let guard = OpeningGuard {
+                        tenants: &self.tenants,
+                        tenant_id: id,
+                        notify,
+                        armed: true,
+                    };
+                    removed.push((guard, tenant));
                 }
             }
             removed
         };
 
-        let mut evicted_ids = Vec::with_capacity(victims.len());
-        for (id, tenant) in victims {
-            tenant.shutdown();
-            drop(tenant);
-            evicted_ids.push(id);
-        }
-        evicted_ids
+        futures_util::future::join_all(victims.into_iter().map(|(guard, tenant)| async move {
+            // Projectors hold catalog/search handles. Aborting without waiting for
+            // their futures to drop leaves database locks held during reopen.
+            tenant.lifecycle().cancel.cancel();
+            tenant
+                .lifecycle()
+                .tasks
+                .shutdown_and_join(Duration::from_secs(2))
+                .await;
+            let _ = tokio::task::spawn_blocking(move || drop(tenant)).await;
+            guard.tenant_id.clone()
+        }))
+        .await
+    }
+
+    pub fn loaded(&self) -> Vec<Arc<TenantContext>> {
+        self.tenants
+            .lock()
+            .values()
+            .filter_map(|slot| match slot {
+                TenantSlot::Active(t) => Some(Arc::clone(t)),
+                TenantSlot::Opening(_) => None,
+            })
+            .collect()
     }
 
     /// Number of currently active (opened) tenants.
@@ -313,6 +344,7 @@ mod tests {
         let search_db_path = dir.join("search.db");
         TenantConfig {
             tenant_id: tenant_id.to_string(),
+            stored_bytes_ceiling: 0,
             catalog: CatalogConfig::InProcess {
                 database_path: db_path,
                 runtime_boot_id: Some(format!("boot-{tenant_id}")),
@@ -581,7 +613,7 @@ mod tests {
         );
 
         // evict_idle must evict dormant B while keeping busy A alive.
-        let evicted = manager.evict_idle(Duration::from_millis(20));
+        let evicted = manager.evict_idle(Duration::from_millis(20)).await;
         assert_eq!(evicted, vec!["tenant-b".to_string()]);
         assert_eq!(manager.active_count(), 1);
 
@@ -622,7 +654,7 @@ mod tests {
         drop(tenant_b2);
 
         tokio::time::sleep(Duration::from_millis(40)).await;
-        let mut evicted_all = manager.evict_idle(Duration::from_millis(20));
+        let mut evicted_all = manager.evict_idle(Duration::from_millis(20)).await;
         evicted_all.sort();
         assert_eq!(
             evicted_all,

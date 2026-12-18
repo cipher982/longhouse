@@ -461,8 +461,10 @@ pub async fn control_ws_handler(
     let owner_id = principal.owner_id;
     let auth_disabled = state.auth.auth_disabled;
 
-    ws.on_upgrade(move |socket| {
-        handle_control_socket(socket, state, owner_id, token_device_id, auth_disabled)
+    let guard = state.lifecycle.acquire_in_flight();
+    ws.on_upgrade(move |socket| async move {
+        let _guard = guard;
+        handle_control_socket(socket, state, owner_id, token_device_id, auth_disabled).await
     })
 }
 

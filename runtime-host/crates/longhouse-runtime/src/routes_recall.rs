@@ -2259,6 +2259,7 @@ mod tests {
         std::fs::create_dir_all(&data_dir).unwrap();
         TenantConfig {
             tenant_id: tenant_id.to_string(),
+            stored_bytes_ceiling: 0,
             catalog: CatalogConfig::InProcess {
                 database_path: dir.join("live.db"),
                 runtime_boot_id: Some(format!("boot-{tenant_id}")),

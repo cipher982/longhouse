@@ -42,6 +42,7 @@ mod routes_utility;
 mod routes_workspace;
 mod search_backend;
 mod shape_canary;
+mod shared_host;
 mod speed_slos;
 mod tenant_manager;
 mod transcript_latency;
@@ -75,6 +76,7 @@ pub struct RuntimeMetrics {
 
 #[derive(Clone)]
 pub struct AppState {
+    pub stored_bytes_ceiling: u64,
     pub host: Arc<context::HostContext>,
     pub catalog: CatalogBackend,
     pub search: SearchBackend,

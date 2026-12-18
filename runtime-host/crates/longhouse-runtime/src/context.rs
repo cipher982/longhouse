@@ -206,6 +206,7 @@ pub enum SearchConfig {
 
 #[derive(Debug, Clone)]
 pub struct TenantConfig {
+    pub stored_bytes_ceiling: u64,
     pub tenant_id: String,
     pub catalog: CatalogConfig,
     pub search: SearchConfig,
@@ -323,6 +324,10 @@ impl TenantConfig {
 
         Ok(Self {
             tenant_id,
+            stored_bytes_ceiling: env_nonempty("LONGHOUSE_TENANT_STORED_BYTES_CEILING")
+                .map(|value| value.parse::<u64>())
+                .transpose()?
+                .unwrap_or(0),
             catalog,
             search,
             objects_root: resolved_objects_root,
@@ -528,6 +533,7 @@ impl Drop for TenantLifecycle {
 /// sharing a single [`HostContext`], even when their SQLite databases have overlapping
 /// local IDs (`owner_id = 1`, identical session UUIDs, etc.).
 pub struct TenantContext {
+    pub shared_router: tokio::sync::OnceCell<axum::Router>,
     state: AppState,
 }
 
@@ -595,6 +601,7 @@ impl TenantContext {
         let http = host.http.clone();
 
         let state = AppState {
+            stored_bytes_ceiling: config.stored_bytes_ceiling,
             host,
             catalog,
             search,
@@ -634,7 +641,10 @@ impl TenantContext {
             storage: config.storage,
         };
 
-        Ok(Self { state })
+        Ok(Self {
+            state,
+            shared_router: tokio::sync::OnceCell::new(),
+        })
     }
 
     pub fn app_state(&self) -> AppState {
@@ -685,6 +695,7 @@ mod tests {
         let search_db_path = dir.join("search.db");
         TenantConfig {
             tenant_id: tenant_id.to_string(),
+            stored_bytes_ceiling: 0,
             catalog: CatalogConfig::InProcess {
                 database_path: db_path,
                 runtime_boot_id: Some(format!("boot-{tenant_id}")),

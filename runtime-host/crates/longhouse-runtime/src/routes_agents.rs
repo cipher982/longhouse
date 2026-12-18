@@ -583,6 +583,7 @@ mod tests {
             host,
             TenantConfig {
                 tenant_id: "sec-test".to_string(),
+                stored_bytes_ceiling: 0,
                 catalog: CatalogConfig::InProcess {
                     database_path: db_path,
                     runtime_boot_id: Some("sec-boot".to_string()),
