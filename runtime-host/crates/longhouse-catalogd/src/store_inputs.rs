@@ -1086,8 +1086,13 @@ impl CatalogWriteStore {
                         if let Some(linked_cseq) =
                             link_by_identity(conn, receipt_id, &session_id, eid, observed_at)?
                         {
-                            let dto = load_receipt_dto_by_id(conn, receipt_id)?
-                                .unwrap_or(initial_dto);
+                            let dto = load_full_receipt_dto(
+                                conn,
+                                &session_id,
+                                receipt_id,
+                                observed_at,
+                            )?
+                            .unwrap_or(initial_dto);
                             return Ok(json!({
                                 "found": true,
                                 "changed": true,
@@ -1098,10 +1103,12 @@ impl CatalogWriteStore {
                     }
                 }
                 let cseq = Self::current_commit_seq(conn)?;
+                let dto = load_full_receipt_dto(conn, &session_id, receipt_id, observed_at)?
+                    .unwrap_or(initial_dto);
                 return Ok(json!({
                     "found": true,
                     "changed": false,
-                    "receipt": initial_dto,
+                    "receipt": dto,
                     "commit_seq": cseq.to_string(),
                 }));
             }
@@ -1193,8 +1200,13 @@ impl CatalogWriteStore {
                     if let Some(linked_cseq) =
                         link_by_identity(conn, receipt_id, &session_id, eid, observed_at)?
                     {
-                        let dto = load_receipt_dto_by_id(conn, receipt_id)?
-                            .unwrap_or(initial_dto);
+                        let dto = load_full_receipt_dto(
+                            conn,
+                            &session_id,
+                            receipt_id,
+                            observed_at,
+                        )?
+                        .unwrap_or(initial_dto);
                         return Ok(json!({
                             "found": true,
                             "changed": true,
@@ -1206,7 +1218,8 @@ impl CatalogWriteStore {
             }
 
             let commit_seq = Self::advance_commit_seq(conn, observed_at)?;
-            let dto = load_receipt_dto_by_id(conn, receipt_id)?.unwrap_or(initial_dto);
+            let dto = load_full_receipt_dto(conn, &session_id, receipt_id, observed_at)?
+                .unwrap_or(initial_dto);
             Ok(json!({
                 "found": true,
                 "changed": true,

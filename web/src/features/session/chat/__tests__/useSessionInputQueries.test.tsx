@@ -7,11 +7,12 @@ import type { InputRow } from "@/shared/session/model/inputRows";
 import type { PendingManagedLocalInput } from "../inputOutboxStorage";
 
 const fetchSessionInput = vi.fn();
+const fetchSessionLockStatus = vi.fn(async () => null);
 
 vi.mock("@/shared/api/index", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api/index")>()),
   fetchSessionInput: (...args: unknown[]) => fetchSessionInput(...args),
-  fetchSessionLockStatus: vi.fn(async () => null),
+  fetchSessionLockStatus: (...args: unknown[]) => fetchSessionLockStatus(...args),
 }));
 
 import { useSessionInputQueries } from "../useSessionInputQueries";
@@ -36,17 +37,21 @@ function pending(clientRequestId: string): PendingManagedLocalInput {
     text: "check the logs",
     clientRequestId,
     sentAt: "2026-12-16T10:00:00Z",
-    serverInputId: null,
     intent: "auto",
     attachments: [],
     phase: "unknown",
   };
 }
 
-function options(inputRows: InputRow[], pendingManagedLocalInputs: PendingManagedLocalInput[] = []) {
+function options(
+  inputRows: InputRow[],
+  pendingManagedLocalInputs: PendingManagedLocalInput[] = [],
+  overrides: Partial<Parameters<typeof useSessionInputQueries>[0]> = {},
+) {
   return {
     sessionId: "session-1",
     ownsManagedInputs: true,
+    isHelmSession: false,
     isSessionExecuting: false,
     windowActivity: "focused" as const,
     timelineItems: [],
@@ -57,6 +62,7 @@ function options(inputRows: InputRow[], pendingManagedLocalInputs: PendingManage
     autoRetryTimersRef: { current: new Map() },
     hostResumeRetryWaitersRef: { current: new Map() },
     setError: vi.fn(),
+    ...overrides,
   };
 }
 
@@ -69,6 +75,24 @@ function wrapperFor(client: QueryClient) {
 describe("useSessionInputQueries", () => {
   afterEach(() => {
     fetchSessionInput.mockReset();
+    fetchSessionLockStatus.mockClear();
+  });
+
+  it("fetches /lock only for Helm sessions, not Console sessions", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { rerender } = renderHook(
+      ({ isHelmSession }) => useSessionInputQueries(options([], [], { isHelmSession })),
+      {
+        wrapper: wrapperFor(client),
+        initialProps: { isHelmSession: false },
+      },
+    );
+
+    await new Promise((r) => setTimeout(r, 25));
+    expect(fetchSessionLockStatus).not.toHaveBeenCalled();
+
+    rerender({ isHelmSession: true });
+    await waitFor(() => expect(fetchSessionLockStatus).toHaveBeenCalledWith("session-1"));
   });
 
   it("reads a pending send's receipt by request id only until the projection carries its row", async () => {

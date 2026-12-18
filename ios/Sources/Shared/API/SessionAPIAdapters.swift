@@ -598,7 +598,8 @@ extension APIQueuedInputSummary {
             turnState: turn?.state,
             turnStartedAt: turn?.startedAt,
             turnTranscriptStartedAt: turn?.transcriptStartedAt,
-            waitingForMachine: waitingForMachine ?? false
+            waitingForMachine: waitingForMachine ?? false,
+            delivery: delivery
         )
         receipt.liveInputId = liveInputId
         receipt.inputId = id

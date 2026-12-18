@@ -52,7 +52,6 @@ function pendingSend(overrides: Partial<PendingManagedLocalInput>): PendingManag
     text: "fix the login test",
     clientRequestId: "crid-1",
     sentAt: new Date().toISOString(),
-    serverInputId: null,
     intent: "auto",
     attachments: [],
     phase: "submitting",

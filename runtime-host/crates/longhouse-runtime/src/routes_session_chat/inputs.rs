@@ -1015,12 +1015,16 @@ pub(super) async fn handle_unified_session_input(
                     _ => "unknown",
                 };
                 let receipt_summary = project_optional_receipt(state, owner_id, Some(existing));
+                let existing_input_id = existing
+                    .get("archive_session_input_id")
+                    .cloned()
+                    .unwrap_or(Value::Null);
                 return (
                     StatusCode::OK,
                     Json(json!({
                         "outcome": outcome,
                         "disposition": "accepted",
-                        "input_id": Value::Null,
+                        "input_id": existing_input_id,
                         "live_input_id": ex_id,
                         "client_request_id": crid,
                         "turn": Value::Null,
@@ -1578,7 +1582,12 @@ pub(super) fn console_request_changes_active_turn_config(
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
     let norm_model = requested_model.map(str::trim).filter(|s| !s.is_empty());
-    let model_changed = model_specified && norm_model != active_model;
+    let model_same = match (norm_model, active_model) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        (None, None) => true,
+        _ => false,
+    };
+    let model_changed = model_specified && !model_same;
     let effort_changed = effort_specified && resolved_effort != active_effort.as_deref();
     model_changed || effort_changed
 }
@@ -1648,7 +1657,7 @@ pub async fn create_session_input_handler(
         Ok(b) => b,
         Err(err) => {
             return json_err(
-                StatusCode::UNPROCESSABLE_ENTITY,
+                err.status(),
                 format!("Invalid session input payload: {err}"),
             );
         }
@@ -1684,7 +1693,7 @@ pub async fn create_session_input_agents_handler(
         Ok(b) => b,
         Err(err) => {
             return json_err(
-                StatusCode::UNPROCESSABLE_ENTITY,
+                err.status(),
                 format!("Invalid session input payload: {err}"),
             );
         }
@@ -1859,7 +1868,7 @@ pub async fn create_session_input_multipart_handler(
 }
 
 // ---------------------------------------------------------------------------
-// 5, 6, 7. List & cancel inputs (`GET /inputs`, `DELETE /inputs/{id}`, `DELETE /inputs/live/{id}`)
+// 5, 6. List & cancel inputs (`GET /inputs`, `DELETE /inputs/live/{id}`)
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize)]

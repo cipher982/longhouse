@@ -882,11 +882,11 @@ fn console_steer_config_change_detects_only_actual_model_or_effort_deltas() {
         true,
         Some("high"),
     ));
-    // Whitespace / case-normalized identical effort does not block steer.
+    // Whitespace / case-normalized identical model and effort does not block steer.
     assert!(!inputs::console_request_changes_active_turn_config(
         &turn,
         true,
-        Some("  gpt-6.3-astra "),
+        Some("  GPT-6.3-ASTRA "),
         true,
         Some("high"),
     ));

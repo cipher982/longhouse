@@ -7,7 +7,6 @@ import { ManagedLaunchHintCard } from "../ManagedLaunchHintCard";
 
 export function ComposerTopAlerts({
   error,
-  errorShownInTranscript,
   onDismissError,
   isManagedLocal,
   isStalled,
@@ -20,7 +19,6 @@ export function ComposerTopAlerts({
   providerSignInNotice,
 }: {
   error: string | null;
-  errorShownInTranscript: boolean;
   onDismissError: () => void;
   isManagedLocal: boolean;
   isStalled: boolean;
@@ -35,7 +33,7 @@ export function ComposerTopAlerts({
 }) {
   return (
     <>
-      {error && !errorShownInTranscript && (
+      {error && (
         <div className="session-chat-error">
           <span>{error}</span>
           <button type="button" onClick={onDismissError}>

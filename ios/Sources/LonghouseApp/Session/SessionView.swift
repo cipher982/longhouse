@@ -1408,7 +1408,7 @@ struct SessionView: View {
             let ok = await viewModel.startContinuation(
                 sessionId: sessionId,
                 message: trimmed,
-                model: composerModel,
+                model: composerEffectiveSendModel,
                 effort: composerEffectiveSendEffort,
                 appState: appState
             )

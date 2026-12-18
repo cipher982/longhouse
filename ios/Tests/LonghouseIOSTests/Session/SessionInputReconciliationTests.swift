@@ -273,7 +273,7 @@ struct SessionInputReconciliationTests {
     /// Another device's message shows here as it does there: waiting for the
     /// session's machine by name, or starting the agent once that machine has it.
     @Test
-    func anotherDevicesMessageSaysItWaitsOrStartsAsItWouldThere() {
+    func anotherDevicesMessageSaysItWaitsOrStartsAsItWouldThere() throws {
         let waitingReceipt = SessionInputReceipt(
             clientRequestId: "web-1", intent: "auto", status: "delivering",
             createdAt: "2026-12-16T02:36:46Z", eventId: nil, text: "fix the login test",
@@ -323,6 +323,21 @@ struct SessionInputReconciliationTests {
             origin: "user", turnState: "active", delivery: "delivered"
         )
         #expect(!serverDelivered.startsProvider)
+
+        // Decoding through APIQueuedInputSummary -> sessionInputReceipt preserves `delivery`,
+        // so an auto send into an active turn (`delivery: "sending"`) does not trip startsProvider.
+        let sendingJSON = Data(#"""
+        {"live_input_id": "i-6", "client_request_id": "web-6", "text": "status?", "intent": "auto",
+         "status": "delivering", "disposition": "accepted", "delivery_status": "delivering",
+         "delivery": "sending", "waiting_for_machine": false, "created_at": "2026-12-16T02:36:46Z",
+         "attachments": [], "turn": {"turn_id": "t-6", "receipt_id": "r-6", "run_id": "run-6",
+         "state": "active", "origin": "user", "is_fresh": false}}
+        """#.utf8)
+        let adaptedSending = try JSONDecoder.snakeCase
+            .decode(APIQueuedInputSummary.self, from: sendingJSON)
+            .sessionInputReceipt
+        #expect(adaptedSending.delivery == "sending")
+        #expect(!adaptedSending.startsProvider)
     }
 
     private func served(

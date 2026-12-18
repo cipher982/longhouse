@@ -976,7 +976,6 @@ export function SessionChat({
     >
       <ComposerTopAlerts
         error={error}
-        errorShownInTranscript={false}
         onDismissError={() => setError(null)}
         isManagedLocal={isManagedLocal}
         isStalled={isStalled}
