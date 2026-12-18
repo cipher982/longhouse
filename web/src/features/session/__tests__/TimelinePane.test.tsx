@@ -638,7 +638,7 @@ describe("TimelinePane", () => {
 
     expect(screen.getByText("Ran gh run view ×2")).toBeInTheDocument();
     // The group's right column is duration/time now, not a redundant count
-    // pill — the count already lives in the
+    // pill; the count already lives in the
     // summary text asserted above.
     expect(screen.getByTestId("session-timeline-row")).toHaveClass("tl-noise");
   });

@@ -1604,7 +1604,7 @@ button.timeline-pane__status-chip:hover {
        assistant messages ~1300px apart on wide windows. One centered column
        (user messages compact and right-aligned inside it, tool rows on the
        same centerline in a wider band) fixes that.
-       Prose is the primary surface — give it a comfortable but generous
+       Prose is the primary surface: give it a comfortable but generous
        reading width. Tool rows are interleaved detail; they wrap/clamp
        to a narrower band so they don't dominate the eye, and so short
        commands don't stretch across a 160ch viewport. */
@@ -1646,7 +1646,7 @@ button.timeline-pane__status-chip:hover {
   }
 }
 
-/* Three columns at 1600px+ — the turn
+/* Three columns at 1600px+: the turn
    outline (below), the transcript (widened here), and the readout rail.
    Between 1180 and 1600 today's two-column layout (transcript + rail, set
    above) is unchanged; below 1180 it's the single centered column. Only
@@ -2938,7 +2938,7 @@ button.timeline-pane__status-chip:hover {
 /* The trace: a branch off the transcript's brass conductor, with a node at
    the joint — page-filled with a gold ring, or flame-filled and glowing
    while the tool is running. Shared by every row kind (tool, context,
-   grouped activity, Thinking) — one lead treatment. */
+   grouped activity, Thinking): one lead treatment. */
 .tl-action__head::before,
 .tl-context__head::before,
 .tl-noise__head::before,
