@@ -271,10 +271,12 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
         --bin longhouse-server \
     && CARGO_TARGET_DIR=/src/target-rh cargo build \
         --locked --profile ci \
-        --bin longhouse-searchd --bin longhouse-catalogd \
+        --bin longhouse-searchd --bin longhouse-catalogd --bin longhouse-pack --bin longhouse-compact \
     && install -D -m 0755 /src/target-rh/ci/longhouse-server /out/longhouse-server \
     && install -D -m 0755 /src/target-rh/ci/longhouse-searchd /out/longhouse-searchd \
     && install -D -m 0755 /src/target-rh/ci/longhouse-catalogd /out/longhouse-catalogd \
+    && install -D -m 0755 /src/target-rh/ci/longhouse-pack /out/longhouse-pack \
+    && install -D -m 0755 /src/target-rh/ci/longhouse-compact /out/longhouse-compact \
     && /out/longhouse-server --help > /dev/null \
     && /out/longhouse-searchd --help > /dev/null \
     && /out/longhouse-catalogd --help > /dev/null
@@ -320,6 +322,8 @@ COPY --link --chown=1000:1000 --from=frontend-builder /app/web/dist /app/web/dis
 COPY --link --chown=1000:1000 server/zerg/build_identity.json /app/build_identity.json
 # 6. Compiled Rust binaries.
 COPY --link --from=engine-builder /out/longhouse-normalizer /usr/local/bin/longhouse-normalizer
+COPY --link --from=runtime-host-builder /out/longhouse-pack /usr/local/bin/longhouse-pack
+COPY --link --from=runtime-host-builder /out/longhouse-compact /usr/local/bin/longhouse-compact
 COPY --link --from=runtime-host-builder /out/longhouse-server /usr/local/bin/longhouse-server
 COPY --link --from=runtime-host-builder /out/longhouse-searchd /usr/local/bin/longhouse-searchd
 COPY --link --from=runtime-host-builder /out/longhouse-catalogd /usr/local/bin/longhouse-catalogd
@@ -361,6 +365,8 @@ ENV MODELS_CONFIG_PATH="/config/models.json" \
 #    and bundled SQLite satisfies FTS5/contentless_delete/dbstat requirements.
 RUN test ! -x /usr/bin/python3 && test ! -x /usr/bin/python \
     && echo '{}' | /usr/local/bin/longhouse-normalizer | grep -q '"error":"bad request' \
+    && /usr/local/bin/longhouse-pack --help > /dev/null \
+    && /usr/local/bin/longhouse-compact --help > /dev/null \
     && /usr/local/bin/longhouse-server --help > /dev/null \
     && /usr/local/bin/longhouse-server version --json \
     && /usr/local/bin/longhouse-server db sqlite-check \
