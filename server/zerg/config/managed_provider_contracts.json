@@ -344,7 +344,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "c2d96e6197fb009d3cab39c22a3a89c1e6889cce5e1d6b72c2fc623effba43e7"
+              "oracle_digest": "bf7abbb7bc9d0a45d9e0e50637098165ede714a2635340d2d86fb2659cf886c3"
             }
           ]
         },
@@ -372,7 +372,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "c2d96e6197fb009d3cab39c22a3a89c1e6889cce5e1d6b72c2fc623effba43e7"
+              "oracle_digest": "bf7abbb7bc9d0a45d9e0e50637098165ede714a2635340d2d86fb2659cf886c3"
             }
           ]
         },
@@ -1624,7 +1624,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "c2d96e6197fb009d3cab39c22a3a89c1e6889cce5e1d6b72c2fc623effba43e7"
+              "oracle_digest": "bf7abbb7bc9d0a45d9e0e50637098165ede714a2635340d2d86fb2659cf886c3"
             }
           ]
         },
@@ -1652,7 +1652,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "c2d96e6197fb009d3cab39c22a3a89c1e6889cce5e1d6b72c2fc623effba43e7"
+              "oracle_digest": "bf7abbb7bc9d0a45d9e0e50637098165ede714a2635340d2d86fb2659cf886c3"
             },
             {
               "id": "real_print_marker_returned",
@@ -2510,7 +2510,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "c2d96e6197fb009d3cab39c22a3a89c1e6889cce5e1d6b72c2fc623effba43e7"
+              "oracle_digest": "bf7abbb7bc9d0a45d9e0e50637098165ede714a2635340d2d86fb2659cf886c3"
             }
           ]
         },
@@ -2538,7 +2538,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "c2d96e6197fb009d3cab39c22a3a89c1e6889cce5e1d6b72c2fc623effba43e7"
+              "oracle_digest": "bf7abbb7bc9d0a45d9e0e50637098165ede714a2635340d2d86fb2659cf886c3"
             }
           ]
         },
@@ -3368,7 +3368,7 @@
               "max_age_seconds_by_evidence_class": {
                 "scripted_model": 1800
               },
-              "oracle_digest": "c2d96e6197fb009d3cab39c22a3a89c1e6889cce5e1d6b72c2fc623effba43e7"
+              "oracle_digest": "bf7abbb7bc9d0a45d9e0e50637098165ede714a2635340d2d86fb2659cf886c3"
             }
           ]
         },
@@ -3401,7 +3401,7 @@
               "max_age_seconds_by_evidence_class": {
                 "scripted_model": 1800
               },
-              "oracle_digest": "c2d96e6197fb009d3cab39c22a3a89c1e6889cce5e1d6b72c2fc623effba43e7"
+              "oracle_digest": "bf7abbb7bc9d0a45d9e0e50637098165ede714a2635340d2d86fb2659cf886c3"
             }
           ]
         },
@@ -4176,7 +4176,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "c2d96e6197fb009d3cab39c22a3a89c1e6889cce5e1d6b72c2fc623effba43e7"
+              "oracle_digest": "bf7abbb7bc9d0a45d9e0e50637098165ede714a2635340d2d86fb2659cf886c3"
             }
           ]
         },

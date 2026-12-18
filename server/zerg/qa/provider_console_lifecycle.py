@@ -83,7 +83,7 @@ INTERRUPT_OUTPUT_TERMINAL_PROVIDERS = frozenset({"omp"})
 ASSERTION_ID = "console_adapter_release_contract_preserved"
 # Mid-turn steer is its own cell: it never folds into ASSERTION_ID, which is
 # the strict gate on session.turn.start, so a steer failure cannot switch off
-# Console turns (docs/specs/console-full-control.md, A2).
+# Console turns. Its schema `action_gate` is `ceiling`, not `strict`.
 STEER_ASSERTION_ID = "console_turn_steer_preserved"
 STEER_PROVIDERS = frozenset({"codex", "claude", "pi", "omp", "opencode", "antigravity"})
 SUPPORTED_VARIANT = "interrupt_supported"
