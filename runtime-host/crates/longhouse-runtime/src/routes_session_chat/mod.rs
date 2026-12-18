@@ -762,6 +762,24 @@ impl LoadedSession {
         None
     }
 
+    /// Machine/device-token input must never resurrect a closed session or a
+    /// session the user explicitly marked Done.
+    pub(super) fn automated_input_block_reason(&self) -> Option<(&'static str, &'static str)> {
+        if self.session_state.disposition.state == "closed" {
+            return Some((
+                "session_closed",
+                "This session is closed. Automated input cannot reopen a closed session.",
+            ));
+        }
+        if self.session_state.done_at.is_some() && self.session_state.working_set != "open" {
+            return Some((
+                "session_done",
+                "This session is marked Done. Automated input cannot reopen a finished session.",
+            ));
+        }
+        None
+    }
+
     fn capability_available(&self, capability: &str) -> bool {
         let Some(ref ctrl) = self.session_state.control else {
             return false;
@@ -949,6 +967,82 @@ pub(super) fn assert_live_session_action_available(
         StatusCode::CONFLICT,
         "This session does not have a live Longhouse control channel.",
     ))
+}
+
+pub(super) fn require_agent_session_open_for_input(session: &LoadedSession) -> Result<(), Response> {
+    if let Some((code, message)) = session.automated_input_block_reason() {
+        return Err(json_err(
+            StatusCode::CONFLICT,
+            json!({
+                "code": code,
+                "error_code": code,
+                "message": message,
+                "disposition": "rejected",
+            }),
+        ));
+    }
+    Ok(())
+}
+
+fn sanitize_automated_source(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '-'))
+        .take(64)
+        .collect();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+pub(super) fn resolve_automated_input_source(
+    explicit_source: Option<&str>,
+    headers: &HeaderMap,
+    principal: &AgentPrincipal,
+) -> String {
+    if let Some(clean) = explicit_source.and_then(sanitize_automated_source) {
+        return clean;
+    }
+    if let Some(ua) = headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+    {
+        let token = ua
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .split('/')
+            .next()
+            .unwrap_or("");
+        if let Some(clean) = sanitize_automated_source(token) {
+            return clean;
+        }
+    }
+    if let Some(dev) = principal
+        .device_id
+        .as_deref()
+        .and_then(sanitize_automated_source)
+    {
+        return format!("device:{dev}");
+    }
+    "automation".to_string()
+}
+
+/// Machine/device-token input must never speak in the human user's unattributed
+/// voice. Slash commands pass through untouched so provider controls still work.
+pub(super) fn wrap_automated_input_text(text: &str, source: &str) -> String {
+    if is_slash_command(text) {
+        return text.to_string();
+    }
+    let trimmed = text.trim();
+    if trimmed.starts_with("<automated ") && trimmed.ends_with("</automated>") {
+        return text.to_string();
+    }
+    let safe_source = sanitize_automated_source(source).unwrap_or_else(|| "automation".to_string());
+    format!("<automated source=\"{safe_source}\">\n{text}\n</automated>")
 }
 
 pub(super) fn stamp_owner_input_soon(state: &AppState, session_id: &str, owner_id: i64) {

@@ -31,10 +31,11 @@ use super::{
     dispatch_managed_control_command, input_error_detail, is_slash_command, load_owned_session,
     machine_supports_capability, managed_control_command_id, normalize_failure_code,
     parse_uuid_400, project_receipt_summary, provider_supports_helm_steer, ptr_str,
-    require_agent_caller_own_device, require_browser_caller_own_device, resolve_console_effort,
-    slash_command_runs_mid_turn,
-    stamp_owner_input_soon, validate_session_input_utf8_size, verify_device_agents_caller,
-    LoadedSession, ANTIGRAVITY_DURABLE_SEND_CLAIM_WAIT_SECS,
+    require_agent_caller_own_device, require_agent_session_open_for_input,
+    require_browser_caller_own_device, resolve_automated_input_source, resolve_console_effort,
+    slash_command_runs_mid_turn, stamp_owner_input_soon, validate_session_input_utf8_size,
+    verify_device_agents_caller, wrap_automated_input_text, LoadedSession,
+    ANTIGRAVITY_DURABLE_SEND_CLAIM_WAIT_SECS,
     ANTIGRAVITY_DURABLE_SEND_RPC_TIMEOUT_SECS, ANTIGRAVITY_STEER_CLAIM_WAIT_SECS,
     ANTIGRAVITY_STEER_RPC_TIMEOUT_SECS, CONSOLE_STEER_ATTACHMENTS_CAPABILITY,
     CONSOLE_STEER_REPLY_TIMEOUT_SECS, CONSOLE_TURN_STEER_COMMAND, CONTROL_COMMAND_TIMEOUT_SECS,
@@ -830,6 +831,20 @@ pub(super) async fn handle_unified_session_input(
 
     // Console session branch
     if session.is_console() {
+        if session.session_state.disposition.state == "closed" {
+            return json_err(
+                StatusCode::CONFLICT,
+                input_error_detail(
+                    "session_closed",
+                    "This session is closed.",
+                    "rejected",
+                    None,
+                    Some(crid),
+                    None,
+                    None,
+                ),
+            );
+        }
         if uploads.is_some() && !attachments_supported(&session.provider, "console") {
             return json_err(
                 StatusCode::CONFLICT,
@@ -1571,7 +1586,7 @@ pub async fn create_session_input_agents_handler(
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    let req = match normalize_json_input_request(&raw) {
+    let mut req = match normalize_json_input_request(&raw) {
         Ok(r) => r,
         Err(resp) => return resp,
     };
@@ -1586,6 +1601,18 @@ pub async fn create_session_input_agents_handler(
         "send input",
     ) {
         return resp;
+    }
+    if let Err(resp) = require_agent_session_open_for_input(&session) {
+        return resp;
+    }
+    let source = resolve_automated_input_source(
+        raw.get("source").and_then(Value::as_str),
+        &headers,
+        &principal,
+    );
+    req.text = wrap_automated_input_text(&req.text, &source);
+    if let Err(msg) = validate_session_input_utf8_size(&req.text) {
+        return json_err(StatusCode::UNPROCESSABLE_ENTITY, msg);
     }
     handle_unified_session_input(&state, &session, principal.owner_id, &req, None).await
 }
@@ -2104,6 +2131,8 @@ pub async fn cancel_session_input_handler(
 #[derive(Debug, Deserialize)]
 pub struct SessionMessageRequest {
     message: String,
+    #[serde(default)]
+    source: Option<String>,
 }
 
 pub(super) async fn send_live_impl(
@@ -2291,7 +2320,7 @@ pub async fn send_to_live_session_agents_handler(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
     headers: HeaderMap,
-    Json(body): Json<SessionMessageRequest>,
+    Json(mut body): Json<SessionMessageRequest>,
 ) -> Response {
     let principal = match verify_device_agents_caller(&headers, &state).await {
         Ok(p) => p,
@@ -2308,6 +2337,13 @@ pub async fn send_to_live_session_agents_handler(
         "send live input",
     ) {
         return resp;
+    }
+    if let Err(resp) = require_agent_session_open_for_input(&session) {
+        return resp;
+    }
+    if !body.message.is_empty() {
+        let source = resolve_automated_input_source(body.source.as_deref(), &headers, &principal);
+        body.message = wrap_automated_input_text(&body.message, &source);
     }
     send_live_impl(&state, principal.owner_id, &session_id, body).await
 }

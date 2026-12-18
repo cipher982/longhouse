@@ -800,6 +800,44 @@ describe("TimelinePane", () => {
     expect(mark).toHaveAttribute("aria-label", "Delivered");
   });
 
+  it("renders automated input envelopes with their source instead of forging the user bubble", () => {
+    const item: TimelineItem = {
+      kind: "message",
+      event: {
+        ...longhouseMessageItem.event,
+        content_text:
+          '<automated source="sauron:longhouse-ship-watch">\nCI failed on main\n</automated>',
+        input_origin: {
+          authored_via: "longhouse",
+          client_request_id: "r-auto-1",
+        },
+      },
+    };
+    render(
+      <TimelinePane
+        items={[item]}
+        showAbandonedBranches={false}
+        onShowAbandonedBranchesChange={vi.fn()}
+        hasPreviousPage={false}
+        isFetchingPreviousPage={false}
+        onFetchPreviousPage={vi.fn()}
+        loading={false}
+        error={null}
+        selectedKey={null}
+        onSelectKey={vi.fn()}
+      />,
+    );
+
+    const row = screen.getByTestId("session-timeline-row");
+    expect(row).toHaveClass("tl-msg--automated");
+    expect(row).toHaveAttribute("data-automated-source", "sauron:longhouse-ship-watch");
+    expect(screen.getByTestId("session-automated-origin")).toHaveTextContent(
+      "Automated · sauron:longhouse-ship-watch",
+    );
+    expect(screen.getByText("CI failed on main")).toBeInTheDocument();
+    expect(screen.queryByTestId("session-input-origin-longhouse")).not.toBeInTheDocument();
+  });
+
   it("shows a send's images as thumbnails from the served attachment list", () => {
     const item: TimelineItem = {
       kind: "message",

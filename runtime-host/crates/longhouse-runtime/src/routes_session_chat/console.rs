@@ -28,9 +28,11 @@ use super::managed_token::{
     MANAGED_SESSION_SCOPE_HOOK,
 };
 use super::{
-    machine_supports_capability, parse_uuid_400, provider_supports_coordination_tools,
-    resolve_console_effort, shlex_quote, validate_session_input_utf8_size,
-    verify_device_agents_caller, CONSOLE_CONTROL_REPLY_TIMEOUT_SECS,
+    load_owned_session, machine_supports_capability, parse_uuid_400,
+    provider_supports_coordination_tools, require_agent_caller_own_device,
+    require_agent_session_open_for_input, resolve_automated_input_source, resolve_console_effort,
+    shlex_quote, validate_session_input_utf8_size, verify_device_agents_caller,
+    wrap_automated_input_text, CONSOLE_CONTROL_REPLY_TIMEOUT_SECS,
     CONSOLE_INVOCATION_CLOSE_COMMAND, CONSOLE_TURN_INTERRUPT_COMMAND, INPUT_FAILED_STATUS,
     INPUT_INTENT_AUTO, INPUT_OUTCOME_UNKNOWN_STATUS, MANAGED_LOCAL_HOT_LAUNCH_LEASE_SECS,
 };
@@ -757,6 +759,8 @@ pub struct ConsoleTurnCreateRequest {
     model: Option<String>,
     #[serde(default)]
     effort: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
 }
 
 /// The response for a Console turn whose start failed: an unknown outcome
@@ -808,7 +812,24 @@ pub async fn create_console_turn_agents_handler(
             "message and client_request_id are required",
         );
     }
-    if let Err(msg) = validate_session_input_utf8_size(&body.message) {
+    let session = match load_owned_session(&state, &sid, principal.owner_id).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_agent_caller_own_device(
+        &principal,
+        &session,
+        state.auth.auth_disabled,
+        "start a turn",
+    ) {
+        return resp;
+    }
+    if let Err(resp) = require_agent_session_open_for_input(&session) {
+        return resp;
+    }
+    let source = resolve_automated_input_source(body.source.as_deref(), &headers, &principal);
+    let wrapped_message = wrap_automated_input_text(&body.message, &source);
+    if let Err(msg) = validate_session_input_utf8_size(&wrapped_message) {
         return json_err(StatusCode::UNPROCESSABLE_ENTITY, msg);
     }
 
@@ -816,7 +837,7 @@ pub async fn create_console_turn_agents_handler(
     let mut turn_obj = Map::new();
     turn_obj.insert("session_id".to_string(), json!(sid));
     turn_obj.insert("owner_id".to_string(), json!(principal.owner_id));
-    turn_obj.insert("message".to_string(), json!(body.message));
+    turn_obj.insert("message".to_string(), json!(wrapped_message));
     turn_obj.insert(
         "client_request_id".to_string(),
         json!(body.client_request_id.trim()),

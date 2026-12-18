@@ -98,13 +98,14 @@ A commit that spans lanes needs each lane run and verified on its own.
 4. For a request to land on main, run `make ship SHA=<full-sha>` and report
    the landed SHA. Sauron reruns a failed run once and hands a second failure
    to a background CI fixer. Check who owns a failure before opening another fix.
-5. For a request to go live, add `LIVE=dogfood` or `LIVE=canary` to register
-   the destination. The watcher follows superseding runs and checks ancestry
-   and served reads. Keep ownership through the feature smoke test and report
-   any hold. A green workflow can skip a deployment. Verify the actual feature
-   on the requested surface, including any separate phone, package or public
-   site publish. Use `make ui-capture` with a fixture for an early web preview
-   and identify it as a preview. `WAIT=1` waits for a workflow verdict only.
+5. For a request to go live, wait in-turn with `make ship-watch SHA=<full-sha>`
+   (or `make ship SHA=<full-sha> WAIT=1`) and then verify the live commit via
+   `make deploy-status` or `/api/health`. Do not register background session
+   callbacks (`LIVE=` was removed). Keep ownership through the feature smoke
+   test and report any hold. A green workflow can skip a deployment. Verify the
+   actual feature on the requested surface, including any separate phone,
+   package or public site publish. Use `make ui-capture` with a fixture for an
+   early web preview and identify it as a preview.
 6. From a topic worktree, rebase onto `origin/main` first and pass
    `ARGS="--branch main"`; otherwise `ship` pushes the topic branch and nothing
    deploys.

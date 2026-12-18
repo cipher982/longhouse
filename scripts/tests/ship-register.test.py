@@ -192,20 +192,16 @@ def test_a_failing_precheck_refuses_the_push_and_the_override_is_logged() -> Non
         assert sha in log and "scratch proof" in log
 
 
-def test_track_requested_surface_only_on_background_main() -> None:
+def test_live_callback_env_is_rejected_and_pushes_nothing() -> None:
     with tempfile.TemporaryDirectory() as raw:
         bare, work = make_repo(Path(raw))
         before = git(bare, "rev-parse", "main")
-        assert run_ship(work, env_extra={"LIVE": "unknown"}).returncode == 2
-        assert run_ship(work, "--wait", env_extra={"LIVE": "canary"}).returncode == 2
+        for target in ("dogfood", "canary", "unknown"):
+            result = run_ship(work, env_extra={"LIVE": target})
+            assert result.returncode == 2, result.stderr
+            assert "removed" in result.stderr, result.stderr
         assert git(bare, "rev-parse", "main") == before
-        result = run_ship(work, env_extra={"LIVE": "dogfood"})
-        assert result.returncode == 0, result.stderr
-        landed = git(bare, "rev-parse", "main")
-        live = git(bare, "for-each-ref", "--format=%(refname)", "refs/ship-live/")
-        assert live.startswith(f"refs/ship-live/dogfood/{landed}/11111111-2222-3333-4444-555555555555/")
-        assert git(bare, "rev-parse", live) == landed
-        assert "Deployment is unverified" in result.stderr
+        assert git(bare, "for-each-ref", "--format=%(refname)", "refs/ship-live/") == ""
 
 
 if __name__ == "__main__":

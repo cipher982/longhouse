@@ -711,3 +711,114 @@ fn the_receipts_fingerprint_changes_with_the_delivery_phase() {
         super::receipts_signature(&[summary("active", false)])
     );
 }
+
+fn loaded_console_session(closed_at: Option<&str>, done_at: Option<&str>) -> LoadedSession {
+    let sid = Uuid::new_v4();
+    let row = json!({
+        "facts": {
+            "catalog": {
+                "session_id": sid.hyphenated().to_string(),
+                "provider": "claude",
+                "origin_kind": "console",
+                "device_id": "cube-ws",
+                "closed_at": closed_at,
+                "done_at": done_at,
+                "last_console_result_at": "2026-12-16T01:00:00Z",
+            },
+            "heads": [],
+        },
+        "heads_truncated": false,
+        "heads": [],
+    });
+    let proj = project_catalog_session_facts(&row, 1, "2026-12-17T00:00:00Z");
+    LoadedSession {
+        id: sid.hyphenated().to_string(),
+        uuid: sid,
+        provider: "claude".to_string(),
+        device_id: Some("cube-ws".to_string()),
+        device_name: Some("cube-ws".to_string()),
+        cwd: None,
+        project: None,
+        git_repo: None,
+        git_branch: None,
+        summary_title: None,
+        anchor_title: None,
+        provider_session_id: None,
+        primary_thread_id: None,
+        last_activity_at: proj.last_activity_at,
+        command_family: Some("console_turn".to_string()),
+        legacy_facts: json!({}),
+        session_state: proj.session_state,
+        ancestor_session_ids: vec![],
+    }
+}
+
+#[test]
+fn automated_input_rejects_closed_and_done_sessions_but_allows_open_console() {
+    let open = loaded_console_session(None, None);
+    assert_eq!(open.automated_input_block_reason(), None);
+    assert!(require_agent_session_open_for_input(&open).is_ok());
+
+    let done = loaded_console_session(None, Some("2026-12-16T02:00:00Z"));
+    assert_eq!(
+        done.automated_input_block_reason().map(|(code, _)| code),
+        Some("session_done")
+    );
+    let err = require_agent_session_open_for_input(&done).unwrap_err();
+    assert_eq!(err.status(), StatusCode::CONFLICT);
+
+    let closed = loaded_console_session(Some("2026-12-16T02:00:00Z"), None);
+    assert_eq!(
+        closed.automated_input_block_reason().map(|(code, _)| code),
+        Some("session_closed")
+    );
+    let err = require_agent_session_open_for_input(&closed).unwrap_err();
+    assert_eq!(err.status(), StatusCode::CONFLICT);
+}
+
+#[test]
+fn automated_input_source_resolution_and_wrapping() {
+    let principal = AgentPrincipal {
+        owner_id: 1,
+        device_id: Some("cube-ws".to_string()),
+        token_hash: None,
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        axum::http::header::USER_AGENT,
+        axum::http::HeaderValue::from_static("sauron-longhouse-ship-watch/1.0"),
+    );
+
+    assert_eq!(
+        resolve_automated_input_source(Some("sauron:longhouse-ship-watch"), &headers, &principal),
+        "sauron:longhouse-ship-watch"
+    );
+    assert_eq!(
+        resolve_automated_input_source(Some("bad\"<tag>source"), &headers, &principal),
+        "badtagsource"
+    );
+    assert_eq!(
+        resolve_automated_input_source(None, &headers, &principal),
+        "sauron-longhouse-ship-watch"
+    );
+    assert_eq!(
+        resolve_automated_input_source(None, &HeaderMap::new(), &principal),
+        "device:cube-ws"
+    );
+
+    let wrapped = wrap_automated_input_text("CI failed on main", "sauron:longhouse-ship-watch");
+    assert_eq!(
+        wrapped,
+        "<automated source=\"sauron:longhouse-ship-watch\">\nCI failed on main\n</automated>"
+    );
+    // Idempotent: already-wrapped automated text is not double-wrapped.
+    assert_eq!(
+        wrap_automated_input_text(&wrapped, "sauron:longhouse-ship-watch"),
+        wrapped
+    );
+    // Slash commands stay raw controls.
+    assert_eq!(
+        wrap_automated_input_text("/compact", "sauron:longhouse-ship-watch"),
+        "/compact"
+    );
+}

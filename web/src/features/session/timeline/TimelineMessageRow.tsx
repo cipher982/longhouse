@@ -24,6 +24,15 @@ import { AttachedImages, MediaStrip, mediaRefsForEvents, SendAttachments } from 
 import { GoalEndRow, TurnEndRow, type GoalEndSummary } from "./TimelineStructuralRows";
 import { ReceiptMark } from "./ReceiptMark";
 
+const AUTOMATED_ENVELOPE_RE =
+  /^<automated\s+source="([A-Za-z0-9._:/-]{1,64})">\r?\n?([\s\S]*?)\r?\n?<\/automated>$/;
+
+function parseAutomatedEnvelope(text: string): { source: string; body: string } | null {
+  const match = AUTOMATED_ENVELOPE_RE.exec(text.trim());
+  if (!match) return null;
+  return { source: match[1], body: match[2] };
+}
+
 /** The words beside a send's mark: none on the happy path, else the state's
  * own (or the entry's), then the detail. A detail alone reads as a sentence. */
 function sendStatusWords(send: OutboxEntry): { label: string; detail: string | null } {
@@ -77,16 +86,18 @@ export const MessageRow = memo(function MessageRow({
   const basePreview = imageCount > 0 ? (event.content_text ?? "").trim() : getTimelineMessagePreview(event);
   const showsImages = mediaRefs.length > 0 || attachmentUrls.length > 0;
   const preview = isUser && showsImages ? withoutImageTokenLines(basePreview) : basePreview;
+  const automated = isUser ? parseAutomatedEnvelope(preview) : null;
+  const displayPreview = automated ? automated.body : preview;
   const outside = isOutsideActiveContext(event);
   const isAssistant = event.role === "assistant";
   // A row that sorts after its own time (an Antigravity mid-turn steer) shows the time the provider stamped.
   const shownAt = event.item?.provider_time ?? event.timestamp;
   const isLonghouseAuthored =
     event.input_origin?.authored_via === "longhouse" || viaLonghouse || Boolean(send);
-  const short = messagePreview(preview);
-  const isLong = short !== preview;
+  const short = messagePreview(displayPreview);
+  const isLong = short !== displayPreview;
   const [expanded, setExpanded] = useState(false);
-  const rawVisible = expanded ? preview : short;
+  const rawVisible = expanded ? displayPreview : short;
   const visible = isAssistant && event.item?.goal_end ? stripGoalEndMarkers(rawVisible) : rawVisible;
 
   const commandReceipt = isUser
@@ -140,12 +151,22 @@ export const MessageRow = memo(function MessageRow({
       data-testid={send ? "session-outbox-row" : "session-timeline-row"}
       data-row-kind="message"
       data-message-role={event.role}
+      data-automated-source={automated?.source}
       data-outbox-state={send?.state}
       aria-busy={send?.state === "sending" || undefined}
       data-message-phase={resolvedPhase}
-      className={`tl-msg tl-msg--${event.role}${send ? ` tl-msg--outbox tl-msg--outbox-${send.state}` : ""}${isCommentary ? " tl-msg--commentary" : ""}`}
+      className={`tl-msg tl-msg--${event.role}${automated ? " tl-msg--automated" : ""}${send ? ` tl-msg--outbox tl-msg--outbox-${send.state}` : ""}${isCommentary ? " tl-msg--commentary" : ""}`}
     >
-      {isUser ? (
+      {automated ? (
+        <div className="tl-msg__head tl-msg__head--automated">
+          <span
+            className="tl-chip tl-chip--automated"
+            data-testid="session-automated-origin"
+          >
+            Automated · {automated.source}
+          </span>
+        </div>
+      ) : isUser ? (
         <div className="tl-msg__head tl-msg__head--ask">
           <span className="tl-msg__node" aria-hidden="true">
             <span className="tl-msg__node-ring" />
@@ -269,7 +290,7 @@ export const MessageRow = memo(function MessageRow({
                 </span>
               ) : null}
             </span>
-          ) : isLonghouseAuthored ? (
+          ) : isLonghouseAuthored && !automated ? (
             <span className="tl-msg__origin" aria-label="Sent via Longhouse" data-testid="session-input-origin-longhouse">
               via Longhouse
             </span>

@@ -2048,6 +2048,39 @@ button.timeline-pane__status-chip:hover {
   margin-top: 0;
 }
 
+/* Automated/system-injected inputs never masquerade as the human user's
+   right-aligned warm capsule: align left in a neutral bordered card with an
+   explicit Automated source badge. */
+.tl-msg--user.tl-msg--automated {
+  align-items: flex-start;
+}
+.tl-msg--user.tl-msg--automated .tl-msg__head--automated {
+  display: flex;
+  margin-bottom: 4px;
+}
+.tl-chip--automated {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-family: var(--font-family-mono, monospace);
+  font-size: 11px;
+  color: var(--color-text-secondary);
+  background: var(--color-surface-elevated, rgba(255, 255, 255, 0.06));
+  border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.14));
+}
+.tl-msg--user.tl-msg--automated .tl-msg__body {
+  max-width: min(88%, 740px);
+  border-radius: 10px;
+  background: var(--color-surface-elevated, rgba(255, 255, 255, 0.04));
+  border: 1px dashed var(--color-border-subtle, rgba(255, 255, 255, 0.18));
+}
+.tl-msg--user.tl-msg--automated .tl-msg__meta {
+  justify-content: flex-start;
+  text-align: left;
+  padding-right: 0;
+}
+
 /* The right-aligned capsule carries the user identity; hide the left-rail
    ring so it does not float orphaned across the column. */
 .tl-msg__head--ask {
