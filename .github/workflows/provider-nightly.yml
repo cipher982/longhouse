@@ -904,10 +904,21 @@ jobs:
             git diff --quiet "$GITHUB_SHA" FETCH_HEAD -- "$file" || { echo "::error::$file changed on main during the run"; exit 1; }
             git reset -q --hard FETCH_HEAD
           done
-          # a push made with GITHUB_TOKEN triggers no workflows. Dispatch what a push would have started: CI, which
-          # Release follows, and Terminal Truth with its commit status (the pins file is a live-preview path).
+          # A push made with GITHUB_TOKEN triggers no workflows. Dispatch what a push would have started: CI, Terminal
+          # Truth with its commit status (the pins file is a live-preview path) and Release, which starts on push, not
+          # after CI. Without its own Release the commit can never pass Cut Release's canary gate (v0.1.106,
+          # 2026-12-18).
+          sha="$(git rev-parse HEAD)"
+          # A dispatch on `main` runs whatever main points at when GitHub resolves it, and seconds after the push
+          # that was still the parent: CI 50264399975 ran on 50bbe3d instead of the pins commit 47320b4. Wait until
+          # main reads as this commit (a newer push that moved main on starts its own workflows, which cover it).
+          for _ in $(seq 1 30); do
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" != "$sha" ]] || break
+            sleep 2
+          done
           gh workflow run contract-first-ci.yml --ref main
           gh workflow run terminal-truth.yml --ref main
+          gh workflow run release.yml -f sha="$sha" -f dogfood=true
       - name: Stay red while a provider's newest release fails its checks
         run: |
           count="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$RUNNER_TEMP/drift.json")"
