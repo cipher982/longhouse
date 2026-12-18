@@ -56,6 +56,22 @@ pub const APP_SERVER_EXIT_RECONCILE_MS: u64 = 500;
 // only suspicion, so a short clock requires process-level corroboration and an
 // uncorroborated stall must outlast this repo's legitimate multi-minute builds and
 // CI waits.
+// Incident: a Codex 0.144.6 `exec` whose child shell was signal-stopped (state T,
+// reparented to PID 1) was never reaped; no output, no rollout growth, bridge
+// still connected, and the wedge cost 9h41m. Longhouse cannot fix the hang, so
+// it refuses to report it as running: the served label is `Stalled`, claims no
+// cause, and clears on any real progress. Deliberately absent: automatic
+// recovery (SIGCONT bypasses Codex's process manager, interrupt destroys
+// legitimate work, T can be a provider-managed pause), a generic quiet-thinking
+// stall (Codex spends minutes in model-only work), and a catalogd-side
+// watchdog (the projector only sees facts this bridge refreshes every 30s, so
+// it would trust synthetic freshness). 30 minutes can flag a legitimate
+// `sleep 3600`; accepted because the state is reversible and kills nothing.
+// Not progress: keepalives, unchanged thread status, state-file writes, delivery
+// success, app-server liveness. Process corroboration needs a verified
+// app-server PID and start identity and counts descendants and members of its
+// dedicated PGID; a failed scan or identity mismatch is unknown, never
+// corroboration. `blocked` and `needs_user` never stall.
 const CORROBORATED_STALL_MS: u64 = 120_000;
 const PROLONGED_SILENCE_STALL_MS: u64 = 1_800_000;
 // A keepalive tick this far past its 30s schedule means the machine slept or the
@@ -6022,6 +6038,8 @@ impl CodexRuntimeTracker {
             BridgeRuntimeUpdate::Phase { phase, tool_name }
                 if matches!(phase, "thinking" | "running" | "stalled") =>
             {
+                // No notification is sent on entering a stall; the served
+                // `Stalled` phase is the only signal.
                 let _ = entered_stall;
                 Some(BridgeRuntimeUpdate::Phase { phase, tool_name })
             }

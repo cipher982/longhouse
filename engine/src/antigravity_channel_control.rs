@@ -42,7 +42,8 @@ const MESSAGE_TTL_SECS: i64 = 5 * 60;
 const MAX_MESSAGE_BYTES: usize = 512 * 1024;
 /// Matches the retired CLI's `--wait-claimed-secs` default for legacy callers.
 const DEFAULT_WAIT_CLAIMED_SECS: f64 = 15.0;
-/// Default wait budget for mid-turn steers (bounded by the server's shielded task).
+/// Default wait budget for mid-turn steers when the caller passes none (the
+/// Runtime Host passes its own, shorter, claim wait).
 const DEFAULT_STEER_WAIT_CLAIMED_SECS: f64 = 30.0;
 /// Grace window after losing a withdraw rename race for the claimer to finish
 /// writing `claimed_at` into `claimed/claimed-msg-<id>.json`.
@@ -234,7 +235,12 @@ async fn wait_for_claim(claim_path: &Path, wait_claimed_secs: f64) -> Option<Str
 
 /// Enqueue `text` into the Antigravity hook inbox for `session_id` and wait
 /// up to `wait_claimed_secs` for the shipped hook or PTY launcher to claim it.
-/// Withdraws the message atomically via `rename` when unclaimed.
+/// Withdraws the message atomically via `rename` when unclaimed. Rename wins:
+/// the caller gets a retryable `input_not_claimed`, the receipt stays queued and
+/// nothing is delivered twice. If the file is already gone a claimer took it, so
+/// the outcome is polled briefly and otherwise reported `delivery_unknown`.
+/// (A send once expired unclaimed, then the claimer took it anyway: a double
+/// delivery or a lost receipt.)
 #[allow(dead_code)]
 pub async fn send_text(
     session_id: &str,

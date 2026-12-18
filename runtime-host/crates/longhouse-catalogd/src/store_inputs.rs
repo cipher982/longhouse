@@ -369,6 +369,11 @@ fn load_attachment_summaries_by_receipt(
     Ok(out)
 }
 
+/// Any identity link is proof of delivery: it sets the receipt `delivered`,
+/// including one the server had failed as `delivery_unknown` (a hosted session
+/// had the message while its receipt said failed, 2026-12-03). Clients never
+/// match by text or time; identical prompts stay distinct, and the text-and-time
+/// fallback leaves ambiguous matches unlinked rather than guessing.
 fn set_identity_link(
     conn: &Connection,
     receipt_id: &str,

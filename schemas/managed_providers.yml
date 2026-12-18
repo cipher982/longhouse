@@ -954,8 +954,8 @@ providers:
         max_age_seconds: 604800
       # The owner's send reaches Claude as the user's own words through
       # Longhouse's Claude Code mod, not as a channel message Claude Code
-      # labels "NOT from your user" (control-plane
-      # docs/specs/claude-owner-input-delivery.md).
+      # labels "NOT from your user". Haiku 4.5 refused channel-delivered owner
+      # sends as prompt injection (2026-10-10); see engine/src/claude_owner_input.rs.
       - id: claude_helm_owner_send_is_user_input
         scenario_id: claude_helm_lifecycle
         oracle_source: server/zerg/qa/claude_helm_lifecycle.py

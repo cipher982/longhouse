@@ -516,7 +516,9 @@ async fn route_owner_message(
 
 /// How long the Machine Agent keeps reading for the row of a send that had
 /// none when it returned: a send queued behind a running turn opens its turn
-/// only when that turn ends.
+/// only when that turn ends. Pending follow-ups live in engine memory: they go
+/// out on whichever control socket is connected and an engine restart loses
+/// them (the receipt is then settled by the sweeper or a text-and-time link).
 pub const LATE_ECHO_GIVE_UP: Duration = Duration::from_secs(6 * 60 * 60);
 /// How often it reads: quickly while a short turn ends, then calmly.
 const LATE_ECHO_FAST_POLL: Duration = Duration::from_secs(1);

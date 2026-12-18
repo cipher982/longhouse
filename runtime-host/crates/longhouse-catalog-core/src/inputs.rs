@@ -6,7 +6,8 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
-/// A receipt still delivering after this is failed, unless a live Console
+/// Past the slowest bounded engine reply (about 81 s) so a reply still in
+/// flight is not swept. A receipt still delivering after this is failed, unless a live Console
 /// turn (starting, active or draining) owns it: that turn's own end settles it.
 pub const DELIVERING_STALE_AFTER_SECS: i64 = 90;
 /// A failed send is the only record of a message no provider read, so it stays
@@ -16,10 +17,25 @@ pub const RECENT_FAILED_WINDOW_SECS: i64 = 24 * 3600;
 pub const RECENT_CANCELLED_WINDOW_SECS: i64 = 15 * 60;
 pub const RECENT_DELIVERED_WINDOW_SECS: i64 = 5 * 60;
 pub const UNLINKED_DELIVERED_HISTORY_LIMIT: i64 = 50;
+/// How long a queued input waits before it fails as `delivery_expired`.
+/// While a turn is running the claim path keeps pushing queued receipts' expiry
+/// forward (`extend_active_turn_receipts_for_session`), so a long turn does not
+/// expire them; the bound only bites when the session cannot take input at all.
+/// Why a bound exists: holding a message forever trades a reported failure for
+/// an unreported stale delivery, which is the failure the receipt model exists
+/// to remove. Peer messages to OMP once expired 83 times against 35 delivered in
+/// 14 days because turns ran for hours and expiry did not follow the turn. If
+/// the bound moves, move the copy that quotes it with it.
 pub const MAX_DELIVERY_AGE_SECS: i64 = 30 * 60;
 pub const MAX_DELIVERY_ATTEMPTS: i64 = 200;
+/// A nonterminal Console turn counts as current only this long after the later
+/// of its last state change and its run's last report, so a long tool call
+/// stays fresh. A stale turn is shown as "no signal", read slowly, never
+/// abandoned; a terminal state always wins.
 pub const CONSOLE_TURN_FRESHNESS_SECS: i64 = 15 * 60;
 pub const CONTROL_LEASE_TTL_SECS: i64 = 15 * 60;
+/// Bounds only the link by Longhouse's derived event id; a link by a steer's
+/// `input_id` has no bound.
 pub const IDENTITY_LINK_LOOKBACK_SECS: i64 = 24 * 3600;
 pub const TEXT_LINK_CLOCK_SKEW_SECS: i64 = 5;
 
@@ -440,6 +456,13 @@ pub fn resolve_unambiguous_text_links(
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn delivering_sweep_waits_past_the_slowest_bounded_engine_reply() {
+        // The slowest bounded engine reply is about 81 s; sweeping earlier would
+        // fail a send whose reply is still in flight.
+        assert!(DELIVERING_STALE_AFTER_SECS > 81);
+    }
 
     #[test]
     fn input_event_id_matches_python_uuid5() {

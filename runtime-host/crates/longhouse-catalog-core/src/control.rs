@@ -73,6 +73,11 @@ pub fn parse_managed_control_command_id(command_id: &str) -> Option<(&str, &str)
 }
 
 /// Mirrors `zerg.services.send_command_identity.drain_attempt_request_id`.
+///
+/// A requeued receipt's next attempt needs its own command id: a refused attempt
+/// is a finished command to the engine and catalogd, so replaying the same id
+/// would be answered `operation_finished` and drop the message. Only definite
+/// non-deliveries are requeued, so a new id cannot inject the text twice.
 pub fn drain_attempt_request_id(receipt_id: &str, error_json: Option<&str>) -> String {
     let parsed = error_json
         .filter(|s| !s.is_empty())
@@ -502,6 +507,15 @@ pub fn bounded_pause_projection(value: &Value, compact: bool) -> Option<Value> {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn a_requeued_receipt_retries_under_a_new_command_id() {
+        let first = drain_attempt_request_id("r1", None);
+        let transient = r#"{"reason":"transient","attempts":2}"#;
+        let retry = drain_attempt_request_id("r1", Some(transient));
+        assert_eq!(first, "r1");
+        assert_eq!(retry, "r1:retry-2");
+    }
 
     #[test]
     fn managed_control_command_id_hashes_long_seeds() {

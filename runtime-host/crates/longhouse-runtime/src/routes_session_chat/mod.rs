@@ -124,6 +124,9 @@ pub const MAX_QUEUED_PER_SESSION: usize = 50;
 pub const MAX_ATTACHMENTS_PER_INPUT: usize = 4;
 pub const MAX_ATTACHMENT_BYTES: usize = 2 * 1024 * 1024; // 2 MiB
 pub const MAX_MULTIPART_BODY_BYTES: usize = 12 * 1024 * 1024; // 12 MiB
+/// Attachment blobs live 24 h. A queued turn whose blob expired must fail at
+/// staging, before the provider is invoked: never dispatch the text without the
+/// image it refers to.
 pub const BLOB_RETENTION_SECS: i64 = 24 * 3600;
 pub const ALLOWED_ATTACHMENT_MIMES: &[&str] =
     &["image/png", "image/jpeg", "image/webp", "image/gif"];
@@ -136,6 +139,10 @@ pub(super) const CONSOLE_STEER_REPLY_TIMEOUT_SECS: u64 = 45;
 pub(super) const CONSOLE_ANSWER_PAUSE_TIMEOUT_SECS: u64 = 20;
 pub(super) const MANAGED_ANSWER_PAUSE_TIMEOUT_SECS: u64 = 30;
 pub(super) const NATIVE_STATE_EXPORT_TIMEOUT_SECS: u64 = 60;
+// The engine's claim wait must end before the RPC timeout, so its
+// withdraw-or-claim answer arrives before the dispatcher gives up. The earlier
+// shape had the HTTP deadline (15 s) cancel a send 227 ms before the engine's
+// matching 15 s claim wait ended, leaving the receipt `delivering` (2026-11-16).
 pub(super) const ANTIGRAVITY_DURABLE_SEND_CLAIM_WAIT_SECS: f64 = 12.0;
 pub(super) const ANTIGRAVITY_DURABLE_SEND_RPC_TIMEOUT_SECS: u64 = 25;
 pub(super) const ANTIGRAVITY_STEER_CLAIM_WAIT_SECS: f64 = 12.0;

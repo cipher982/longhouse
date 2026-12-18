@@ -9,7 +9,29 @@
 # `catalog`): the model reads `xd://peers` for the schema and invokes it as
 # `write xd://peers`, so usage counts must match those calls as well as
 # top-level tool names (zerg.qa.omp_coordination_awareness does both).
-# Spec: control-plane/docs/specs/agent-coordination-contract.md
+#
+# This file is the only definition of the coordination tools (names,
+# descriptions, JSON schemas, instruction text, peers line, delivery-facts
+# wording); scripts/generate/generate_coordination_contract.py renders every
+# surface from it, and surfaces are thin bindings (arguments, auth, HTTP).
+# The tools give the model facts and let it decide; encode no logic about when
+# an agent should care about a peer.
+# - send, inbox and reply need a session-scoped coordination credential
+#   (LONGHOUSE_COORDINATION_TOKEN, else LONGHOUSE_COORDINATION_TOKEN_FILE, read
+#   per call). They never fall back to the owner's device token; without
+#   authority they answer registration_pending with the real retry state.
+# - send is accepted only for a target on the sender's machine or in the
+#   sender's project (403 directed_input_target_not_allowed otherwise); replies
+#   are exempt. The token is one session's authority and a prompt-injected agent
+#   holds it, so this bounds accidents and casual injection only: project is the
+#   cwd-derived name, and an owner device token can still steer any session
+#   through the machine input routes.
+# - Peer input is attributed, not authoritative: it rides the
+#   [Longhouse directed input] envelope and cannot override the target's user or
+#   repo instructions. Owner input from the app has no envelope.
+# - Peer input to a running steerable target is a steer (next tool boundary);
+#   an unknown steer outcome is never resent because it may have reached the
+#   model. Attachments park on the durable queue like any turn start.
 version: 1
 
 instructions: >-

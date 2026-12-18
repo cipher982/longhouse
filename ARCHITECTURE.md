@@ -129,8 +129,8 @@ A persistent no-terminal process is not a fourth mode and not a valid Helm launc
   step-level facts. Antigravity, OpenCode and the Vercel AI SDK use the same word.
 - **Steer point** - where a message sent into a running turn enters it: the next
   tool boundary for Claude, the next model request for Antigravity. Each
-  provider's steer point is in the delivery contract
-  (`control-plane/docs/specs/peer-input-delivery-contract.md`). A turn boundary
+  provider's steer point is in the `managed-provider-cli` skill and
+  `schemas/managed_providers.yml`. A turn boundary
   is different: the turn has ended and the agent is idle.
 - **Send, steer, follow up** - Send is the user's action (the composer button;
   intent `auto`). The server applies it as a steer into a running turn (at the

@@ -9,8 +9,13 @@
 //! provider's TUI expects to receive (which keys submit, settle delays, phase
 //! checks) stays in its launcher.
 //!
-//! Cursor Helm (`cursor_helm_launcher`) is the first user; Claude Helm is next
-//! (control-plane `docs/specs/claude-owner-input-delivery.md`).
+//! Cursor Helm (`cursor_helm_launcher`) is the first user. Claude Helm owner
+//! input uses the Claude Code mod instead (`claude_owner_input`); typing into a
+//! PTY Longhouse owns stays the fallback if the mod route breaks. If it is ever
+//! revived: hold while the local line is non-empty and never send Esc or
+//! clear-line over a draft; send multiline as bracketed paste; a leading `/`,
+//! `!` or `#` switches Claude's input mode; settle delays must be measured for
+//! Claude, not copied from Cursor's.
 
 use std::ffi::CString;
 use std::os::fd::RawFd;
@@ -215,6 +220,10 @@ struct PtyWriterInner {
 }
 
 /// Maximum time an unsubmitted local keystroke may hold off a remote write.
+///
+/// Incident (2026-11-16): terminal probe replies (`OSC 10/11`, `DCS >|`) were
+/// counted as typing and Kitty Enter was swallowed, so wake was blocked forever
+/// and a web send to an idle Antigravity session vanished.
 ///
 /// Tracking a modern TUI's exact line buffer from raw stdin bytes is unsound in
 /// general (history recall, readline kills, vim mode, slash menus, IME). Even
@@ -495,8 +504,7 @@ impl PtyWriter {
             .is_pending_at(now)
     }
 
-    // Claude Helm's owner input is the first caller (step 2 of the
-    // claude-owner-input-delivery spec); Cursor's TUI writes do not wait.
+    // Reserved for a Claude Helm PTY route; Cursor's TUI writes do not wait.
     #[allow(dead_code)]
     /// Wait up to `timeout` for the user's draft to clear. True when it did
     /// (or none was pending); false means the user is still typing and a
@@ -525,8 +533,7 @@ impl PtyWriteGuard<'_> {
         write_all(self.master, bytes)
     }
 
-    // Claude Helm's multiline owner input is the first caller (step 2 of the
-    // claude-owner-input-delivery spec); Cursor sends its text unbracketed.
+    // Reserved for a Claude Helm PTY route; Cursor sends its text unbracketed.
     #[allow(dead_code)]
     /// Write `text` as one bracketed paste, so newlines in it do not submit.
     /// Only for a TUI that enabled paste mode; the caller sends the submit key.

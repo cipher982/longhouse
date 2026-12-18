@@ -7,8 +7,34 @@
 //! `$.prompt.submit({ text, asUser: true })`. `longhouse claude` loads
 //! Longhouse's mod (`engine/assets/claude-mod`) with `--plugin-dir`; the mod
 //! runs `longhouse-engine claude-owner-input watch`, which streams this
-//! session's owner inputs, and reports each step with `... ack`
-//! (control-plane `docs/specs/claude-owner-input-delivery.md`, option e).
+//! session's owner inputs, and reports each step with `... ack`.
+//!
+//! Why a mod: Claude Code wraps every channel message in "This is NOT from your
+//! user ... untrusted external data" by the message's origin kind (`peer`,
+//! `channel`, `plugin` and others are wrapped; `human` is not), and a channel
+//! message is always `channel`. Telling the model in the channel instructions
+//! that the owner sent it was not enough: Haiku 4.5 refused owner sends as
+//! prompt injection (2026-10-10). Settings hooks cannot do it (a Stop block
+//! reads as hook feedback, `additionalContext` as a system reminder), and no
+//! Claude Code setting maps a channel to `human`. Console input is already a
+//! genuine user message. Typing into a PTY Longhouse owns (`pty_relay`) is the
+//! fallback if the mod route breaks. Spike on 2.1.296: a mod's `asUser`
+//! submit reaches the model as bare user text, and submitting over a local
+//! draft leaves the draft untouched, so no draft arbitration is needed.
+//!
+//! Limits of the mod route, all Claude Code behaviour:
+//! - `$.prompt.submit` always queues at priority `later`, so it is a turn
+//!   start, never mid-turn; steers stay on the lifecycle hook path.
+//! - It refuses text starting with `/` and takes no attachments; slash
+//!   commands go through `$.command.run` (`slash_input.rs` decides what is one).
+//! - A queued prompt Claude Code later discards (session end, `/clear`) is
+//!   recorded `failed` in the ledger after the send was reported accepted.
+//!   Waiting for the turn start instead would hold a busy session's send for
+//!   the whole running turn.
+//! - The engine, not the mod, owns delivery acknowledgement: module state
+//!   resets when a mod reloads, and an in-memory dedupe resubmitted a message.
+//!   The mod claims an input by atomic rename before submitting, so an input
+//!   the engine withdrew is never submitted.
 //!
 //! The engine owns delivery, in one directory per session,
 //! `<state_root>/sessions/<session>.owner-input/`:
@@ -42,7 +68,10 @@ pub const PATH_MOD: &str = "claude_mod";
 /// The owner's input goes through the channel, labelled as outside input.
 pub const PATH_CHANNEL: &str = "channel";
 
-/// The first Claude Code with `$.prompt.submit({ asUser: true })`.
+/// The first Claude Code with `$.prompt.submit({ asUser: true })`. Below it, or
+/// with managed settings that turn mods off, the launch falls back to the
+/// channel, says so in the terminal, and every send result names the route and
+/// reason (`owner_input_path`, `owner_input_reason`).
 pub const MIN_CLAUDE_CODE_VERSION: (u64, u64, u64) = (2, 1, 287);
 
 /// The mod's name. Claude Code shows "Prompt from the longhouse plugin" above

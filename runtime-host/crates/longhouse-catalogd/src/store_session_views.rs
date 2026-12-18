@@ -44,6 +44,7 @@ use crate::store_visibility_ws::{
     console_turn_from_row, live_console_turn_dto, ConsoleTurnRow, CONSOLE_TURN_COLS,
 };
 
+// NOTE: the core constant of the same name is 90 s; this local copy sweeps at 180 s.
 const DELIVERING_STALE_AFTER_SECS: i64 = 180;
 const MAX_DELIVERY_AGE_SECS: i64 = 30 * 60;
 const ACTIVE_TURN_EXPIRY_REFRESH_STEP_SECS: i64 = 5 * 60;
@@ -349,6 +350,10 @@ fn sweep_stale_delivering_for_session(
     Ok(rows_to_fail.len())
 }
 
+/// Keeps queued receipts alive while a turn runs. Directed input to a target
+/// mid-turn used to expire at `MAX_DELIVERY_AGE_SECS` because OMP turns run for
+/// hours; the expiry only counts time the session could have taken the input.
+/// Receipts owned by a queued Console turn behind a live one are left alone.
 fn extend_active_turn_receipts_for_session(
     conn: &Connection,
     session_id: &str,

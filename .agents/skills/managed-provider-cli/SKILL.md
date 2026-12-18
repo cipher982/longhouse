@@ -24,9 +24,11 @@ runtime.
 ## Steer, turn start and follow-up
 
 The sender picks the intent. The target's phase decides only when the message
-lands, never whether it survives. Contract:
-`control-plane/docs/specs/peer-input-delivery-contract.md`. Vocabulary (turn,
-step, steer point): the `ARCHITECTURE.md` glossary.
+lands, never whether it survives. Vocabulary (turn, step, steer point): the
+`ARCHITECTURE.md` glossary. Neither path may report an acknowledgement as a
+delivery: on 2026-09-28 a mid-turn OMP send was answered with `deliverAs:
+"followUp"` (a queue in the provider's memory), finalized `delivered`, and lost
+when the provider exited, three times, with no way for the sender to tell.
 
 | Intent | Delivery | Receipt |
 |---|---|---|
@@ -41,6 +43,33 @@ step, steer point): the `ARCHITECTURE.md` glossary.
 - Longhouse does not use a provider's own in-memory follow-up queue (OMP/Pi
   `deliverAs: "followUp"`): it dies with the turn. A Longhouse follow-up is
   durable in Longhouse.
+- Steer never queues and never silently becomes a turn start. Steerable means
+  activity `thinking` or `executing` (`STEERABLE_ACTIVITY_STATES`), the one set
+  the composer, the capability and the router gate share; a Console turn also
+  needs `<provider>.turn_steer`. Turn start is committed to the input queue and
+  dispatched only at an observed turn boundary with nothing older queued.
+- A slash command waits for the boundary (it may start a turn) unless the
+  provider runs it mid-turn (`slash_commands.runs_mid_turn` in
+  `managed_providers.yml`, Codex `/goal clear`): that one goes at once and takes
+  no turn lock, because holding it behind the goal turn it meant to stop held
+  `/goal clear` for the whole turn (2026-12-17). Steering any other slash command
+  is `409 steer_refused_command`.
+- Peer (directed) input to a running steerable target is a steer, keeping the
+  attributed envelope. A definite steer refusal falls back to a follow-up; an
+  unknown outcome is never resent. Peer input to OMP used to wait for a turn
+  boundary and expired (83 expired against 35 delivered in 14 days) because OMP
+  turns run for hours.
+- The ordering decision and the direct dispatch hold the same per-session lock
+  the queue drain takes, for OMP and Pi too. Without it a newer message
+  overtook a receipt the drain had claimed, and two direct sends both saw an
+  empty queue. The provider owns when text lands; Longhouse owns the order.
+- A requeued receipt's next attempt uses a new command id
+  (`<receipt>:retry-<attempts>`): a refused attempt is a finished command to the
+  engine and catalogd, so the same id would answer `operation_finished` and drop
+  the message. Only definite non-deliveries are requeued.
+- Clients show the server's `delivery` phase and never derive it. Web and iOS
+  once derived it separately and disagreed (a Console turn with no recent signal
+  read "saved" on web and polled forever on iOS, 2026-12-17).
 - `delivered` means the provider has the input, not that the model saw it.
   Confirm with `longhouse-server tail <id>`.
 - Agent-to-agent messages use the coordination tools (`send`, `inbox`, `reply`).
