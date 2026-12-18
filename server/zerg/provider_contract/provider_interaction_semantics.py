@@ -1042,7 +1042,7 @@ def _compaction_boundary_record(
     Every provider records a compaction as a marker, a summary, or both
     (Claude writes ``compact_boundary`` and then an ``isCompactSummary`` user
     row). Each one classifies here; clients fold a boundary and its adjacent
-    summary into one row. ``control-plane/docs/specs/context-compaction.md``.
+    summary into one row (by the engine's `item.compaction.key`).
     """
 
     if raw is None:

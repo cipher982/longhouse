@@ -25,7 +25,7 @@ user's turn (the session's current turn still starts at the person's prompt once
 OpenCode's synthetic continuation as something the person typed.
 
 Cursor is not a cell here: its CLI reaches only Cursor's servers, and the fake cursor-agent cannot produce a real
-compaction (its store shape is checked against real stores instead; spec context-compaction.md).
+compaction (its store shape is checked against real stores instead).
 """
 
 from __future__ import annotations

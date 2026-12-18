@@ -45,7 +45,9 @@ class SessionTranscriptFacts(FrozenModel):
     render_revision: int | None = None
     # The commit that last changed anything the transcript rows show: the one
     # coordinate clients compare to know their rows are behind
-    # (transcript-revision-sync.md). 0 before the first transcript write.
+    # (every writer that changes a row or its decoration advances it in the same
+    # transaction, `advance_transcript_revision` in catalogd; runtime, title and
+    # read-state writes never do). 0 before the first transcript write.
     transcript_revision: int = 0
     last_append_at: datetime | None = None
     searchable: bool = False
