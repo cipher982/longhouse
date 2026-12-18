@@ -18,9 +18,9 @@ use super::projection::*;
 use super::render_cache::*;
 use super::*;
 use longhouse_core::state_contract::{
-    SessionActionAvailability, SessionActivityFacts, SessionControlActions,
-    SessionControlFacts, SessionDelegationFacts, SessionDispositionFacts, SessionHostFacts,
-    SessionPresentation, SessionPresentationSignal, SessionTranscriptFacts,
+    SessionActionAvailability, SessionActivityFacts, SessionControlActions, SessionControlFacts,
+    SessionDelegationFacts, SessionDispositionFacts, SessionHostFacts, SessionPresentation,
+    SessionPresentationSignal, SessionTranscriptFacts,
 };
 
 fn dummy_session_state(resume_available: bool) -> SessionStateFacts {
@@ -221,6 +221,75 @@ fn derive_machine_health_classifies_healthy_degraded_broken_and_offline() {
     let offline = derive_machine_health(&row(&stale, 0, json!({})), 180, now);
     assert_eq!(offline.status, "offline");
     assert!(offline.is_offline);
+
+    let stalled = derive_machine_health(
+        &row(
+            &fresh,
+            0,
+            json!({"shipping_progress": {"stalled": true, "seconds_without_progress": 95}}),
+        ),
+        180,
+        now,
+    );
+    assert_eq!(stalled.status, "degraded");
+    assert_eq!(stalled.status_reason, "ship_stalled");
+
+    let unreadable = derive_machine_health(
+        &row(
+            &fresh,
+            0,
+            json!({"storage_v2_outbox": {"error": "sqlite corrupt"}}),
+        ),
+        180,
+        now,
+    );
+    assert_eq!(unreadable.status, "broken");
+    assert_eq!(unreadable.status_reason, "storage_v2_outbox_unreadable");
+}
+
+#[test]
+fn session_sync_warning_only_surfaces_active_faults_with_openapi_shape() {
+    let now = Utc::now();
+    let fresh = format_utc(now - ChronoDuration::seconds(10));
+    let row = |spool_dead: i64, report: Value| {
+        json!({"device_id": "cube-ws", "received_at": fresh, "spool_dead": spool_dead,
+            "raw_json": report.to_string()})
+    };
+
+    // Recovered transient connect/server errors in the 10m window must not flash "Sync stalled".
+    let transient = derive_machine_health(&row(0, json!({"ship_connect_errors_10m": 6})), 180, now);
+    assert!(session_sync_warning_from_health(&transient).is_none());
+
+    let stalled = derive_machine_health(
+        &row(
+            0,
+            json!({"shipping_progress": {"stalled": true, "seconds_without_progress": 120}}),
+        ),
+        180,
+        now,
+    );
+    let stalled_warn = session_sync_warning_from_health(&stalled).expect("stalled warning");
+    assert_eq!(
+        object_keys(&stalled_warn),
+        openapi_property_keys("SessionSyncWarningResponse")
+    );
+    assert_eq!(stalled_warn["status"], "degraded");
+    assert_eq!(stalled_warn["device_id"], "cube-ws");
+    assert_eq!(
+        stalled_warn["headline"],
+        "Transcript sync stalled on cube-ws"
+    );
+    assert_eq!(stalled_warn["detail"], "No upload progress for 120s");
+
+    let broken = derive_machine_health(&row(2, json!({})), 180, now);
+    let broken_warn = session_sync_warning_from_health(&broken).expect("broken warning");
+    assert_eq!(broken_warn["status"], "broken");
+    assert_eq!(broken_warn["device_id"], "cube-ws");
+    assert_eq!(broken_warn["headline"], "Transcript sync broken on cube-ws");
+    assert!(broken_warn["detail"]
+        .as_str()
+        .unwrap()
+        .contains("2 failed upload(s)"));
 }
 
 /// Catalog rows carry scalar columns plus `raw_json`; the engine's own report
@@ -302,10 +371,7 @@ fn runtime_display_matches_openapi_contract_for_managed_idle_without_activity() 
     assert_eq!(display["is_managed_local_truth"], json!(true));
     assert_eq!(display["is_live"], json!(false));
 
-    let caps = build_session_capabilities_json(
-        &json!({"catalog": {"provider": "codex"}}),
-        &ss,
-    );
+    let caps = build_session_capabilities_json(&json!({"catalog": {"provider": "codex"}}), &ss);
     assert_eq!(caps["live_control_available"], json!(false));
     assert_eq!(caps["composer_enabled"], json!(false));
 }
@@ -590,7 +656,8 @@ fn render_object_cache_hits_evicts_lru_by_entries_and_bytes_and_isolates_tenants
     assert!(by_entries.get("h3").is_some());
 
     // 2. Byte budget cap: allow 2 objects of ~2 KiB each, evict LRU on 3rd.
-    let sample_size = estimate_decoded_render_object_bytes(&make_test_decoded_render_object("s", 1024));
+    let sample_size =
+        estimate_decoded_render_object_bytes(&make_test_decoded_render_object("s", 1024));
     let by_bytes = RenderObjectCache::new(16, sample_size * 2 + 16);
     let b1 = make_test_decoded_render_object("b1", 1024);
     let b2 = make_test_decoded_render_object("b2", 1024);
@@ -634,7 +701,9 @@ fn summary_projects_the_update_report_from_catalog_heartbeat_json() {
     assert_eq!(h.update_status["state"], "restart_pending");
     assert_eq!(h.update_status["installed_version"], "0.1.105");
     assert!(h.update_status.get("private_field").is_none());
-    assert!(derive_machine_health(&json!({}), 180, Utc::now()).update_status.is_null());
+    assert!(derive_machine_health(&json!({}), 180, Utc::now())
+        .update_status
+        .is_null());
 }
 
 fn openapi_property_keys(component: &str) -> std::collections::BTreeSet<String> {

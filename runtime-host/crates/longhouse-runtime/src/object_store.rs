@@ -121,6 +121,8 @@ const MAX_RENDER_TEXT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_RENDER_SHORT_TEXT_BYTES: usize = 255;
 const MAX_RENDER_KIND_BYTES: usize = 64;
 const MAX_INTENT_BYTES: usize = 2_048;
+const MAX_COMMAND_NAME_BYTES: usize = 64;
+const MAX_COMMAND_DESCRIPTION_CHARS: usize = 500;
 const MAX_COMPACTION_ID_BYTES: usize = 255;
 const MAX_COMPACTION_COVERS: usize = 256;
 
@@ -384,9 +386,8 @@ pub fn encode_envelope_preimage(
             "a non-empty range must contain records".to_string(),
         ));
     }
-    let record_count = u32::try_from(record_hashes.len()).map_err(|_| {
-        ObjectStoreError::Validation("record count exceeds u32".to_string())
-    })?;
+    let record_count = u32::try_from(record_hashes.len())
+        .map_err(|_| ObjectStoreError::Validation("record count exceeds u32".to_string()))?;
 
     let mut preimage = Vec::with_capacity(
         ENVELOPE_DOMAIN.len()
@@ -453,14 +454,9 @@ pub fn compute_envelope_id(
     Ok(sha256_hex(&preimage))
 }
 
-fn push_u32_bytes(
-    target: &mut Vec<u8>,
-    bytes: &[u8],
-    field: &str,
-) -> Result<(), ObjectStoreError> {
-    let len = u32::try_from(bytes.len()).map_err(|_| {
-        ObjectStoreError::Validation(format!("{field} exceeds u32 byte length"))
-    })?;
+fn push_u32_bytes(target: &mut Vec<u8>, bytes: &[u8], field: &str) -> Result<(), ObjectStoreError> {
+    let len = u32::try_from(bytes.len())
+        .map_err(|_| ObjectStoreError::Validation(format!("{field} exceeds u32 byte length")))?;
     target.extend_from_slice(&len.to_be_bytes());
     target.extend_from_slice(bytes);
     Ok(())
@@ -500,11 +496,9 @@ pub fn decode_envelope_wire(
 
     let raw_payload_bytes = match encoding.as_str() {
         "identity" => bytes.to_vec(),
-        "zstd" => decompress_zstd_bounded_with_window(
-            bytes,
-            MAX_WIRE_BODY_BYTES,
-            ZSTD_MAX_WINDOW_LOG,
-        )?,
+        "zstd" => {
+            decompress_zstd_bounded_with_window(bytes, MAX_WIRE_BODY_BYTES, ZSTD_MAX_WINDOW_LOG)?
+        }
         _ => {
             return Err(ObjectStoreError::UnsupportedEncoding(
                 "storage-v2 accepts zstd or identity envelope bodies".to_string(),
@@ -798,12 +792,18 @@ pub fn encode_raw_object_payload(
     }
 
     let mut header = Map::new();
-    header.insert("envelope_id".to_string(), Value::String(computed_envelope_id));
+    header.insert(
+        "envelope_id".to_string(),
+        Value::String(computed_envelope_id),
+    );
     header.insert(
         "format_version".to_string(),
         Value::Number((RAW_FORMAT_VERSION as u64).into()),
     );
-    header.insert("machine_id".to_string(), Value::String(machine_id.to_string()));
+    header.insert(
+        "machine_id".to_string(),
+        Value::String(machine_id.to_string()),
+    );
     header.insert(
         "opaque_source_id".to_string(),
         Value::String(opaque_source_id.to_string()),
@@ -813,8 +813,14 @@ pub fn encode_raw_object_payload(
         Value::String(provenance_kind.to_string()),
     );
     header.insert("provider".to_string(), Value::String(provider.to_string()));
-    header.insert("range_end".to_string(), Value::String(range_end.to_string()));
-    header.insert("range_kind".to_string(), Value::String(range_kind.to_string()));
+    header.insert(
+        "range_end".to_string(),
+        Value::String(range_end.to_string()),
+    );
+    header.insert(
+        "range_kind".to_string(),
+        Value::String(range_kind.to_string()),
+    );
     header.insert(
         "range_start".to_string(),
         Value::String(range_start.to_string()),
@@ -831,7 +837,10 @@ pub fn encode_raw_object_payload(
         "source_epoch".to_string(),
         Value::String(source_epoch.hyphenated().to_string()),
     );
-    header.insert("tenant_id".to_string(), Value::String(tenant_id.to_string()));
+    header.insert(
+        "tenant_id".to_string(),
+        Value::String(tenant_id.to_string()),
+    );
 
     let header_bytes = canonical_json_bytes(&Value::Object(header))?;
     if header_bytes.len() > MAX_RAW_HEADER_BYTES {
@@ -840,11 +849,8 @@ pub fn encode_raw_object_payload(
         ));
     }
 
-    let expected_len = RAW_OBJECT_MAGIC.len()
-        + 8
-        + header_bytes.len()
-        + records.len() * 12
-        + total_record_bytes;
+    let expected_len =
+        RAW_OBJECT_MAGIC.len() + 8 + header_bytes.len() + records.len() * 12 + total_record_bytes;
     if expected_len > MAX_RAW_ENCODED_BYTES {
         return Err(ObjectStoreError::PayloadTooLarge(
             "encoded raw object exceeds its bound".to_string(),
@@ -871,9 +877,7 @@ pub fn encode_raw_object_payload(
 
 /// Encode a deterministic canonical storage-v2 render object JSON payload
 /// matching `server/zerg/storage_v2/render_objects.py::encode_render_object` byte-for-byte.
-pub fn encode_render_object_payload(
-    spec: &serde_json::Value,
-) -> Result<Vec<u8>, ObjectStoreError> {
+pub fn encode_render_object_payload(spec: &serde_json::Value) -> Result<Vec<u8>, ObjectStoreError> {
     let obj = spec.as_object().ok_or_else(|| {
         ObjectStoreError::Validation("render object spec must be a JSON object".to_string())
     })?;
@@ -888,7 +892,8 @@ pub fn encode_render_object_payload(
 
     let session_id = require_canonical_uuid(obj.get("session_id"), "session_id")?;
     let render_generation = require_canonical_uuid(
-        obj.get("render_generation").or_else(|| obj.get("generation_id")),
+        obj.get("render_generation")
+            .or_else(|| obj.get("generation_id")),
         "render_generation",
     )?;
     let parser_revision = require_nonempty_str(obj.get("parser_revision"), "parser_revision", 128)?;
@@ -1077,7 +1082,10 @@ pub fn encode_render_object_payload(
         "format_version".to_string(),
         Value::Number((RENDER_FORMAT_VERSION as u64).into()),
     );
-    payload.insert("machine_id".to_string(), Value::String(machine_id.to_string()));
+    payload.insert(
+        "machine_id".to_string(),
+        Value::String(machine_id.to_string()),
+    );
     payload.insert(
         "opaque_source_id".to_string(),
         Value::String(opaque_source_id.to_string()),
@@ -1591,9 +1599,7 @@ impl ImmutableObjectStore {
             #[cfg(unix)]
             opts.mode(0o600);
             let mut file = opts.open(&temp_path).map_err(|err| {
-                ObjectStoreError::Io(format!(
-                    "failed creating temp file for {rel_path}: {err}"
-                ))
+                ObjectStoreError::Io(format!("failed creating temp file for {rel_path}: {err}"))
             })?;
             #[cfg(unix)]
             {
@@ -1815,8 +1821,8 @@ fn verify_raw_payload_header_matches(
             "raw object payload has invalid version or header length".to_string(),
         ));
     }
-    let header: Value =
-        serde_json::from_slice(&payload[prefix_size..prefix_size + header_len]).map_err(|err| {
+    let header: Value = serde_json::from_slice(&payload[prefix_size..prefix_size + header_len])
+        .map_err(|err| {
             ObjectStoreError::Validation(format!("raw object header JSON is invalid: {err}"))
         })?;
     let Some(obj) = header.as_object() else {
@@ -1838,26 +1844,25 @@ fn verify_raw_payload_header_matches(
 }
 
 fn compress_zstd_framed(payload: &[u8], level: i32) -> Result<Vec<u8>, ObjectStoreError> {
-    let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), level).map_err(|err| {
-        ObjectStoreError::Io(format!("zstd encoder init failed: {err}"))
-    })?;
-    encoder.include_checksum(true).map_err(|err| {
-        ObjectStoreError::Io(format!("zstd checksum setup failed: {err}"))
-    })?;
+    let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), level)
+        .map_err(|err| ObjectStoreError::Io(format!("zstd encoder init failed: {err}")))?;
+    encoder
+        .include_checksum(true)
+        .map_err(|err| ObjectStoreError::Io(format!("zstd checksum setup failed: {err}")))?;
     encoder
         .set_pledged_src_size(Some(payload.len() as u64))
         .map_err(|err| {
             ObjectStoreError::Io(format!("zstd pledged src size setup failed: {err}"))
         })?;
-    encoder.include_contentsize(true).map_err(|err| {
-        ObjectStoreError::Io(format!("zstd content size setup failed: {err}"))
-    })?;
-    encoder.write_all(payload).map_err(|err| {
-        ObjectStoreError::Io(format!("zstd compress write failed: {err}"))
-    })?;
-    encoder.finish().map_err(|err| {
-        ObjectStoreError::Io(format!("zstd compress finish failed: {err}"))
-    })
+    encoder
+        .include_contentsize(true)
+        .map_err(|err| ObjectStoreError::Io(format!("zstd content size setup failed: {err}")))?;
+    encoder
+        .write_all(payload)
+        .map_err(|err| ObjectStoreError::Io(format!("zstd compress write failed: {err}")))?;
+    encoder
+        .finish()
+        .map_err(|err| ObjectStoreError::Io(format!("zstd compress finish failed: {err}")))
 }
 
 fn decompress_zstd_bounded_with_window(
@@ -1922,7 +1927,9 @@ fn validate_raw_record_coverage(
                     ));
                 }
                 pos = pos.checked_add(rec.data.len() as u64).ok_or_else(|| {
-                    ObjectStoreError::Validation("byte-offset record range overflows u64".to_string())
+                    ObjectStoreError::Validation(
+                        "byte-offset record range overflows u64".to_string(),
+                    )
                 })?;
             }
             if pos != range_end {
@@ -1977,12 +1984,11 @@ fn require_nonempty_str<'a>(
 }
 
 fn require_canonical_uuid(value: Option<&Value>, field: &str) -> Result<Uuid, ObjectStoreError> {
-    let text = value.and_then(Value::as_str).ok_or_else(|| {
-        ObjectStoreError::Validation(format!("{field} must be a canonical UUID"))
-    })?;
-    let parsed = Uuid::parse_str(text).map_err(|_| {
-        ObjectStoreError::Validation(format!("{field} must be a canonical UUID"))
-    })?;
+    let text = value
+        .and_then(Value::as_str)
+        .ok_or_else(|| ObjectStoreError::Validation(format!("{field} must be a canonical UUID")))?;
+    let parsed = Uuid::parse_str(text)
+        .map_err(|_| ObjectStoreError::Validation(format!("{field} must be a canonical UUID")))?;
     if parsed.hyphenated().to_string() != text {
         return Err(ObjectStoreError::Validation(format!(
             "{field} must be a canonical UUID"
@@ -2003,10 +2009,7 @@ fn require_strict_i64(value: Option<&Value>, field: &str) -> Result<i64, ObjectS
     })
 }
 
-fn require_u64_or_decimal_str(
-    value: Option<&Value>,
-    field: &str,
-) -> Result<u64, ObjectStoreError> {
+fn require_u64_or_decimal_str(value: Option<&Value>, field: &str) -> Result<u64, ObjectStoreError> {
     match value {
         Some(Value::Number(n)) => n.as_u64(),
         Some(Value::String(s)) => s.parse::<u64>().ok(),
@@ -2018,15 +2021,23 @@ fn require_u64_or_decimal_str(
 }
 
 fn validate_render_item(item: &Value) -> Result<(), ObjectStoreError> {
-    let map = item
-        .as_object()
-        .filter(|m| !m.is_empty())
-        .ok_or_else(|| {
-            ObjectStoreError::Validation("render item facts are not a known shape".to_string())
-        })?;
+    let map = item.as_object().filter(|m| !m.is_empty()).ok_or_else(|| {
+        ObjectStoreError::Validation("render item facts are not a known shape".to_string())
+    })?;
     for (field, val) in map {
         match field.as_str() {
             "compaction" => validate_compaction(val)?,
+            "command" => validate_command(val)?,
+            "goal_end" => {
+                let s = val.as_str().ok_or_else(|| {
+                    ObjectStoreError::Validation("render item goal_end is not a known value".into())
+                })?;
+                if !matches!(s, "complete" | "cancelled") {
+                    return Err(ObjectStoreError::Validation(
+                        "render item goal_end is not a known value".into(),
+                    ));
+                }
+            }
             "kind" => {
                 let s = val.as_str().ok_or_else(|| {
                     ObjectStoreError::Validation("render item kind is not a known value".into())
@@ -2149,6 +2160,52 @@ fn validate_render_item(item: &Value) -> Result<(), ObjectStoreError> {
     Ok(())
 }
 
+fn validate_command(value: &Value) -> Result<(), ObjectStoreError> {
+    let map = value.as_object().ok_or_else(|| {
+        ObjectStoreError::Validation("render item command is not a known shape".to_string())
+    })?;
+    for key in map.keys() {
+        if !matches!(key.as_str(), "name" | "description" | "recognized") {
+            return Err(ObjectStoreError::Validation(
+                "render item command is not a known shape".to_string(),
+            ));
+        }
+    }
+    let name = map.get("name").and_then(Value::as_str).unwrap_or("");
+    if name.is_empty()
+        || name.len() > MAX_COMMAND_NAME_BYTES
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'.'))
+    {
+        return Err(ObjectStoreError::Validation(
+            "render item command name is not a command name".to_string(),
+        ));
+    }
+    if let Some(description) = map.get("description") {
+        if !description.is_null() {
+            let s = description.as_str().ok_or_else(|| {
+                ObjectStoreError::Validation(
+                    "render item command description is blank or exceeds its bound".to_string(),
+                )
+            })?;
+            if s.trim().is_empty() || s.chars().count() > MAX_COMMAND_DESCRIPTION_CHARS {
+                return Err(ObjectStoreError::Validation(
+                    "render item command description is blank or exceeds its bound".to_string(),
+                ));
+            }
+        }
+    }
+    if let Some(recognized) = map.get("recognized") {
+        if !recognized.is_null() && !recognized.is_boolean() {
+            return Err(ObjectStoreError::Validation(
+                "render item command recognized must be a boolean".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_compaction(value: &Value) -> Result<(), ObjectStoreError> {
     let map = value.as_object().ok_or_else(|| {
         ObjectStoreError::Validation("render item compaction is not a known shape".to_string())
@@ -2250,9 +2307,9 @@ fn is_valid_input_id(value: &str) -> bool {
     if !(first.is_ascii_alphanumeric() || first == b'_') {
         return false;
     }
-    bytes[1..].iter().all(|&b| {
-        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-')
-    })
+    bytes[1..]
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
 }
 
 /// Serialize `value` as compact UTF-8 JSON with recursively sorted object keys,
@@ -2267,8 +2324,7 @@ fn canonical_json_bytes(value: &Value) -> Result<Vec<u8>, ObjectStoreError> {
 fn write_canonical_json(value: &Value, out: &mut Vec<u8>) -> Result<(), serde_json::Error> {
     match value {
         Value::Object(map) => {
-            let sorted: BTreeMap<&str, &Value> =
-                map.iter().map(|(k, v)| (k.as_str(), v)).collect();
+            let sorted: BTreeMap<&str, &Value> = map.iter().map(|(k, v)| (k.as_str(), v)).collect();
             out.push(b'{');
             for (idx, (k, v)) in sorted.into_iter().enumerate() {
                 if idx > 0 {
@@ -2307,10 +2363,8 @@ mod tests {
     use serde_json::json;
 
     fn temp_objects_root(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "longhouse-object-store-{label}-{}",
-            Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("longhouse-object-store-{label}-{}", Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -2532,9 +2586,11 @@ mod tests {
             json!([{"source_position": 0, "data_b64": BASE64_STANDARD.encode(&non_utf8)}]),
             &expected_b64_id,
         );
-        let decoded_b64 =
-            decode_envelope_wire(&serde_json::to_vec(&envelope_b64).unwrap(), Some("identity"))
-                .unwrap();
+        let decoded_b64 = decode_envelope_wire(
+            &serde_json::to_vec(&envelope_b64).unwrap(),
+            Some("identity"),
+        )
+        .unwrap();
         assert_eq!(decoded_b64.records[0].data, non_utf8);
     }
 
@@ -2584,7 +2640,8 @@ mod tests {
 
         // Record carrying both data and data_b64
         let mut dual = envelope.clone();
-        dual["records"] = json!([{"source_position": 0, "data": "hello\n", "data_b64": "aGVsbG8K"}]);
+        dual["records"] =
+            json!([{"source_position": 0, "data": "hello\n", "data_b64": "aGVsbG8K"}]);
         assert!(matches!(
             decode_envelope_wire(&serde_json::to_vec(&dual).unwrap(), None),
             Err(ObjectStoreError::Validation(_))
@@ -2626,7 +2683,11 @@ mod tests {
         let sealed = store.seal_raw_object("42", env_id, &raw_payload).unwrap();
         assert_eq!(
             sealed.object_path,
-            format!("raw/v2/{}/{}.zst", &sealed.object_hash[..2], sealed.object_hash)
+            format!(
+                "raw/v2/{}/{}.zst",
+                &sealed.object_hash[..2],
+                sealed.object_hash
+            )
         );
         assert_eq!(sealed.payload_hash, sha256_hex(&raw_payload));
         assert_eq!(sealed.uncompressed_bytes, raw_payload.len() as u64);
@@ -2761,12 +2822,8 @@ mod tests {
         );
 
         // Roundtrip directly through transcript_render::read_render_object!
-        let decoded = read_render_object(
-            store.root(),
-            &sealed.object_path,
-            &sealed.object_hash,
-        )
-        .unwrap();
+        let decoded =
+            read_render_object(store.root(), &sealed.object_path, &sealed.object_hash).unwrap();
         assert_eq!(decoded.object_hash, sealed.object_hash);
         assert_eq!(decoded.payload_hash, sealed.payload_hash);
         assert_eq!(decoded.spec.format_version, 3);
@@ -2819,7 +2876,11 @@ mod tests {
         let sealed = store.put_media_blob(&digest, &png_bytes).unwrap();
         assert_eq!(
             sealed.object_path,
-            format!("media/v2/sha256/{}/{}/{digest}.bin", &digest[..2], &digest[2..4])
+            format!(
+                "media/v2/sha256/{}/{}/{digest}.bin",
+                &digest[..2],
+                &digest[2..4]
+            )
         );
         assert_eq!(sealed.object_hash, digest);
         assert_eq!(sealed.payload_hash, digest);
@@ -2914,7 +2975,10 @@ mod tests {
         {
             let outside_file = outside.join(format!("{hash}.bin"));
             fs::write(&outside_file, data).unwrap();
-            let link_dir = root.join("media/v2/sha256").join(&hash[..2]).join(&hash[2..4]);
+            let link_dir = root
+                .join("media/v2/sha256")
+                .join(&hash[..2])
+                .join(&hash[2..4]);
             fs::create_dir_all(&link_dir).unwrap();
             let link_path = link_dir.join(format!("{hash}.bin"));
             std::os::unix::fs::symlink(&outside_file, &link_path).unwrap();
@@ -2986,7 +3050,11 @@ mod tests {
 
         // Tenant B's store cannot see Tenant A's object
         assert!(matches!(
-            store_b.read_verified_bytes(&sealed.object_path, &sealed.object_hash, MAX_RAW_COMPRESSED_BYTES),
+            store_b.read_verified_bytes(
+                &sealed.object_path,
+                &sealed.object_hash,
+                MAX_RAW_COMPRESSED_BYTES
+            ),
             Err(ObjectStoreError::NotFound(_))
         ));
 
@@ -3039,5 +3107,48 @@ mod tests {
                 MAX_RAW_COMPRESSED_BYTES
             )
             .unwrap());
+    }
+
+    #[test]
+    fn validate_render_item_accepts_and_checks_command_and_goal_end() {
+        let max_desc = "a".repeat(MAX_COMMAND_DESCRIPTION_CHARS);
+        validate_render_item(&json!({
+            "command": {
+                "name": "goal",
+                "description": max_desc,
+            }
+        }))
+        .unwrap();
+        validate_render_item(&json!({
+            "command": {
+                "name": "gaol",
+                "recognized": false,
+            }
+        }))
+        .unwrap();
+        validate_render_item(&json!({"goal_end": "complete"})).unwrap();
+        validate_render_item(&json!({"goal_end": "cancelled"})).unwrap();
+
+        assert!(validate_render_item(&json!({
+            "command": {"name": "goal", "extra": 1}
+        }))
+        .is_err());
+        assert!(validate_render_item(&json!({
+            "command": {"name": "/goal"}
+        }))
+        .is_err());
+        assert!(validate_render_item(&json!({
+            "command": {"name": "goal", "description": "   "}
+        }))
+        .is_err());
+        assert!(validate_render_item(&json!({
+            "command": {"name": "goal", "description": "a".repeat(MAX_COMMAND_DESCRIPTION_CHARS + 1)}
+        }))
+        .is_err());
+        assert!(validate_render_item(&json!({
+            "command": {"name": "goal", "recognized": "no"}
+        }))
+        .is_err());
+        assert!(validate_render_item(&json!({"goal_end": "paused"})).is_err());
     }
 }

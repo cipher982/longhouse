@@ -37,7 +37,6 @@ pub struct MachineModelsQuery {
     pub limit: Option<i64>,
 }
 
-
 // ---------------------------------------------------------------------------
 // 13. Machines Directory, Health, Summary, Import-Status, Models & Backlog
 // ---------------------------------------------------------------------------
@@ -95,7 +94,10 @@ fn machine_update_summary(report: Option<&Value>, version: Option<&str>) -> Valu
     let Some(r) = report.filter(|v| v.as_object().is_some_and(|m| !m.is_empty())) else {
         return Value::Null;
     };
-    let state = match (r["restart_required"].as_bool(), r["update_available"].as_bool()) {
+    let state = match (
+        r["restart_required"].as_bool(),
+        r["update_available"].as_bool(),
+    ) {
         (Some(true), _) => "restart_pending",
         (_, Some(true)) => "available",
         (_, Some(false)) => "current",
@@ -157,6 +159,20 @@ pub fn derive_machine_health(
     let ship_rate_limited_10m = i64_field(&report, "ship_rate_limited_10m").unwrap_or(0);
     let parse_errors_1h = i64_field(row, "parse_errors_1h").unwrap_or(0);
 
+    let outbox_error = report
+        .pointer("/storage_v2_outbox/error")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let ship_stalled = report
+        .pointer("/shipping_progress/stalled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let stalled_secs = report
+        .pointer("/shipping_progress/seconds_without_progress")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+
     let mut reasons = Vec::new();
     let mut actions = Vec::new();
     let (status, status_reason, status_summary) = if is_offline {
@@ -167,6 +183,14 @@ pub fn derive_machine_health(
             "heartbeat_stale".to_string(),
             format!("No heartbeat in {}s", age_secs),
         )
+    } else if let Some(err) = outbox_error {
+        reasons.push("storage_v2_outbox_unreadable".to_string());
+        actions.push("inspect_storage_outbox".to_string());
+        (
+            "broken".to_string(),
+            "storage_v2_outbox_unreadable".to_string(),
+            format!("Durable upload queue unreadable: {err}"),
+        )
     } else if spool_dead > 0 {
         reasons.push("spool_dead_letters".to_string());
         actions.push("inspect_spool".to_string());
@@ -174,6 +198,18 @@ pub fn derive_machine_health(
             "broken".to_string(),
             "spool_dead_letters".to_string(),
             format!("{spool_dead} failed upload(s) in dead-letter queue"),
+        )
+    } else if ship_stalled {
+        reasons.push("ship_stalled".to_string());
+        actions.push("inspect_transport".to_string());
+        (
+            "degraded".to_string(),
+            "ship_stalled".to_string(),
+            if stalled_secs > 0 {
+                format!("No upload progress for {stalled_secs}s")
+            } else {
+                "Transcript uploads are stalled".to_string()
+            },
         )
     } else if ship_server_errors_10m > 0 || ship_connect_errors_10m > 0 {
         reasons.push("recent_ship_errors".to_string());
@@ -1105,7 +1141,9 @@ pub async fn agents_machines_summary_handler(
     Query(query): Query<MachinesSummaryQuery>,
     req: Request,
 ) -> Response {
-    if let Some(token) = req.headers().get("x-agents-token")
+    if let Some(token) = req
+        .headers()
+        .get("x-agents-token")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| s.starts_with("zms_"))
@@ -1969,8 +2007,8 @@ pub async fn agents_machine_archive_backlog_handler(
         );
     };
 
-    let archive_repair = derive_machine_health(row, DEFAULT_HEARTBEAT_STALE_SECS, Utc::now())
-        .archive_repair;
+    let archive_repair =
+        derive_machine_health(row, DEFAULT_HEARTBEAT_STALE_SECS, Utc::now()).archive_repair;
 
     (
         StatusCode::OK,

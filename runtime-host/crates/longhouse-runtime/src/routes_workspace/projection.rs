@@ -784,8 +784,8 @@ fn control_unavailable_sentence(state: &SessionStateFacts) -> String {
     if state.disposition.state == "closed" {
         return "This session is closed.".to_string();
     }
-    let run_ended = state.mode == "helm"
-        && state.run.as_ref().is_some_and(|r| r.lifecycle == "ended");
+    let run_ended =
+        state.mode == "helm" && state.run.as_ref().is_some_and(|r| r.lifecycle == "ended");
     if run_ended && !matches!(state.host.state.as_str(), "offline" | "stale") {
         if resume_available {
             return "This session's run has ended. Resume it to keep going.".to_string();
@@ -819,10 +819,12 @@ fn control_unavailable_sentence(state: &SessionStateFacts) -> String {
         };
     }
     if matches!(state.host.state.as_str(), "offline" | "stale") {
-        return "The machine running this session is offline. Sending resumes when it reconnects.".to_string();
+        return "The machine running this session is offline. Sending resumes when it reconnects."
+            .to_string();
     }
     if reattach_available {
-        return "Longhouse isn't attached to this session. Reattach to steer it from here.".to_string();
+        return "Longhouse isn't attached to this session. Reattach to steer it from here."
+            .to_string();
     }
     if connection == "degraded" {
         return "Longhouse's control link to this session stopped answering.".to_string();
@@ -932,18 +934,16 @@ pub(crate) fn build_session_capabilities_json(
         );
 
     let mut start_turn_blocked_by: Option<&str> = None;
-    if (console
-        || (mode == "helm"
-            && state
-                .run
-                .as_ref()
-                .is_some_and(|r| r.lifecycle == "ended")))
+    if (console || (mode == "helm" && state.run.as_ref().is_some_and(|r| r.lifecycle == "ended")))
         && !start_turn_available
     {
         start_turn_blocked_by = Some(match start_turn_reason {
             Some(
-                candidate @ ("session_closed" | "machine_offline" | "adapter_unavailable"
-                | "execution_target_missing" | "native_thread_missing"),
+                candidate @ ("session_closed"
+                | "machine_offline"
+                | "adapter_unavailable"
+                | "execution_target_missing"
+                | "native_thread_missing"),
             ) => candidate,
             _ => "adapter_unavailable",
         });
@@ -1644,12 +1644,10 @@ pub(super) fn build_session_response_json(
     out.insert("permission_mode".to_string(), json!(permission_mode));
     out.insert(
         "execution_lifetime".to_string(),
-        json!(
-            resolved
-                .legacy_facts
-                .get("readiness")
-                .and_then(|r| str_field(r, "execution_lifetime"))
-        ),
+        json!(resolved
+            .legacy_facts
+            .get("readiness")
+            .and_then(|r| str_field(r, "execution_lifetime"))),
     );
     out.insert("provider_title".to_string(), json!(hud.provider_title));
     out.insert("worktree".to_string(), json!(hud.worktree));
@@ -1868,20 +1866,52 @@ pub(super) async fn load_session_hud_extras(
                 {
                     let summary =
                         derive_machine_health(row, DEFAULT_HEARTBEAT_STALE_SECS, Utc::now());
-                    if matches!(summary.status.as_str(), "broken" | "degraded") {
-                        sync_warning = Some(json!({
-                            "status": summary.status,
-                            "reason": summary.status_reason,
-                            "summary": summary.status_summary,
-                            "device_id": summary.device_id,
-                        }));
-                    }
+                    sync_warning = session_sync_warning_from_health(&summary);
                 }
             }
         }
     }
 
     (storage, provider_facts, media_refs, sync_warning)
+}
+
+/// Session-level sync warning matching `SessionSyncWarningResponse` in OpenAPI.
+/// Only active queue breakage or stalled shipping surfaces on sessions; transient
+/// 10-minute error counters after shipping recovered must not flash "Sync stalled".
+pub(super) fn session_sync_warning_from_health(
+    summary: &super::machines::DerivedMachineHealth,
+) -> Option<Value> {
+    if summary.is_stale || summary.is_offline {
+        return None;
+    }
+    let has_sync_fault = |r: &str| {
+        matches!(
+            r,
+            "storage_v2_outbox_unreadable" | "ship_stalled" | "spool_dead" | "spool_dead_letters"
+        )
+    };
+    let active = has_sync_fault(summary.status_reason.as_str())
+        || summary.reasons.iter().any(|r| has_sync_fault(r.as_str()));
+    if !active {
+        return None;
+    }
+    let is_broken = summary.status == "broken"
+        || summary.status_reason == "storage_v2_outbox_unreadable"
+        || summary
+            .reasons
+            .iter()
+            .any(|r| r == "storage_v2_outbox_unreadable");
+    let headline = if is_broken {
+        format!("Transcript sync broken on {}", summary.device_id)
+    } else {
+        format!("Transcript sync stalled on {}", summary.device_id)
+    };
+    Some(json!({
+        "status": if is_broken { "broken" } else { "degraded" },
+        "device_id": summary.device_id,
+        "headline": headline,
+        "detail": summary.status_summary,
+    }))
 }
 
 /// The session's messages as every reader sees them: the same rows and the
