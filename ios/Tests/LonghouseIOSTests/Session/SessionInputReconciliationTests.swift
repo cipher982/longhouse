@@ -853,6 +853,7 @@ struct SessionInputReconciliationTests {
         #expect(SessionViewModel.submittedPhase(for: state(nil, status: "queued")) == .queued)
         #expect(SessionViewModel.submittedPhase(for: state(nil, status: "failed")) == .failed)
         #expect(SessionViewModel.submittedPhase(for: state(nil, status: "delivering")) == .submitting)
+        #expect(SessionViewModel.submittedPhase(for: state(nil, status: "queued", turnState: "starting")) == .working)
     }
 
     @Test

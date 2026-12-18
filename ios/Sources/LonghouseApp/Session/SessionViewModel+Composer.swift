@@ -304,13 +304,15 @@ extension SessionViewModel {
     /// What the server's `delivery` means for this phone's own send. The server
     /// decides where the send stands; this only picks the row that draws it.
     /// A stopped-after-delivery turn arrives as `delivered`, and a receipt with
-    /// no `delivery` (an older server) reads as `sending`.
+    /// no `delivery` (an older server) reads from its receipt status.
     static func submittedPhase(for receipt: SessionInputReceiptState) -> SubmittedInputPhase {
         let turnState = receipt.turn?.state.lowercased() ?? ""
         let turnRuns = workingConsoleTurnStates.contains(turnState)
         // A server older than the phone sends no `delivery`; its receipt
-        // status is close enough until the server catches up.
-        switch receipt.delivery ?? receipt.deliveryStatus?.lowercased() ?? "sending" {
+        // status is close enough until the server catches up, except that a
+        // Console turn it already started outranks a status still at queued.
+        let olderServerStatus = receipt.deliveryStatus?.lowercased() ?? "sending"
+        switch receipt.delivery ?? (turnRuns && olderServerStatus == "queued" ? "starting" : olderServerStatus) {
         case "queued": return .queued
         case "starting": return .working
         case "delivered": return turnRuns && receipt.eventId == nil ? .working : .sent
