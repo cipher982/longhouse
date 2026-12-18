@@ -3700,8 +3700,7 @@ export interface components {
          *
          *     Rows that share ``key`` are parts of one compaction; a marker's ``covers``
          *     lists the other keys its summary may carry. Every count is one the
-         *     provider recorded, except those named in ``derived``. Spec:
-         *     control-plane/docs/specs/context-compaction.md.
+         *     provider recorded, except those named in ``derived``.
          */
         CompactionResponse: {
             /**

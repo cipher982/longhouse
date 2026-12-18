@@ -1,5 +1,5 @@
 {
- "comment": "OpenCode compactions as opencode 1.19.6 wrote them (make prove opencode/helm:compaction, 2026-12-10; ids shortened, marker words replaced): /compact (a user message holding only a compaction part, auto false, then an assistant message summary: true, mode and agent compaction, parentID that message, finish stop), then an automatic compaction mid-turn after a step reporting 195k tokens (auto true, overflow false), its summary, and OpenCode's synthetic continuation (a user text part, synthetic: true, metadata.compaction_continue) before the turn's answer. Message tokens are as stored: input excludes the cache read. Spec: control-plane/docs/specs/context-compaction.md.",
+ "comment": "OpenCode compactions as opencode 1.19.6 wrote them (make prove opencode/helm:compaction, 2026-12-10; ids shortened, marker words replaced): /compact (a user message holding only a compaction part, auto false, then an assistant message summary: true, mode and agent compaction, parentID that message, finish stop), then an automatic compaction mid-turn after a step reporting 195k tokens (auto true, overflow false), its summary, and OpenCode's synthetic continuation (a user text part, synthetic: true, metadata.compaction_continue) before the turn's answer. Message tokens are as stored: input excludes the cache read.",
  "messages": [
   {
    "id": "msg_01",

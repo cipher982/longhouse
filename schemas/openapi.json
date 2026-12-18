@@ -640,7 +640,7 @@
         "type": "object"
       },
       "CompactionResponse": {
-        "description": "One context compaction record, as the provider wrote it.\n\nRows that share ``key`` are parts of one compaction; a marker's ``covers``\nlists the other keys its summary may carry. Every count is one the\nprovider recorded, except those named in ``derived``. Spec:\ncontrol-plane/docs/specs/context-compaction.md.",
+        "description": "One context compaction record, as the provider wrote it.\n\nRows that share ``key`` are parts of one compaction; a marker's ``covers``\nlists the other keys its summary may carry. Every count is one the\nprovider recorded, except those named in ``derived``.",
         "properties": {
           "covers": {
             "description": "Other keys that name this same compaction",
