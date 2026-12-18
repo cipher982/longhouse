@@ -1299,11 +1299,30 @@ async fn read_all_raw_jsonl_for_session(
         }
     }
 
-    const MAX_AGGREGATE_RAW_EXPORT_BYTES: usize = 64 * 1024 * 1024;
+    // The export is built in memory. Every record carries 12 framing bytes in
+    // its object, so the objects' uncompressed sizes bound the JSONL from above
+    // and a session past the budget is refused before any object is read.
+    // Archives replicate such a session object by object (/objects/manifest).
+    const MAX_AGGREGATE_RAW_EXPORT_BYTES: i64 = 64 * 1024 * 1024;
+    let raw_bytes: i64 = all_descriptors
+        .iter()
+        .filter_map(|desc| i64_field(desc, "uncompressed_size"))
+        .sum();
+    if raw_bytes > MAX_AGGREGATE_RAW_EXPORT_BYTES {
+        return Err(json_err(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({
+                "code": "raw_export_too_large",
+                "message": "This session is too large to export in one response. Replicate it with /objects/manifest.",
+                "raw_bytes": raw_bytes,
+                "limit_bytes": MAX_AGGREGATE_RAW_EXPORT_BYTES,
+            }),
+        ));
+    }
     let objects_root = resolve_objects_root(state);
     let expected_session_id = session_id;
     let jsonl_bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, ObjectReadError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(raw_bytes as usize);
         for desc in &all_descriptors {
             let Some(obj_path) = str_field(desc, "object_path") else {
                 continue;
@@ -1321,13 +1340,6 @@ async fn read_all_raw_jsonl_for_session(
             for rec in decoded.spec.records {
                 if rec.data.is_empty() {
                     continue;
-                }
-                if buf.len().saturating_add(rec.data.len()).saturating_add(1)
-                    > MAX_AGGREGATE_RAW_EXPORT_BYTES
-                {
-                    return Err(ObjectReadError::SizeExceeded(
-                        "aggregate raw session export exceeds memory budget".to_string(),
-                    ));
                 }
                 buf.extend_from_slice(&rec.data);
                 if !rec.data.ends_with(b"\n") {
