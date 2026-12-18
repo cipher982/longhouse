@@ -1,9 +1,10 @@
 # Longhouse docs
 
-Public documentation and operational runbooks for Longhouse. Detailed private
-architecture and control-plane specifications are maintained outside this
-repository; this directory must not link to paths that are absent from the
-public checkout.
+Public documentation and operational runbooks for Longhouse. The rules for how
+Longhouse behaves live in the code that enforces them: schemas under
+`schemas/`, named constants with a comment saying why, comments at the
+enforcement point, and tests named after the rule. This directory must not link
+to paths that are absent from the public checkout.
 
 **Start with the top-level docs instead:**
 
@@ -16,10 +17,6 @@ public checkout.
 
 - [`contracts/truth-plane.md`](contracts/truth-plane.md) - public truth-plane
   contract
-
-Private implementation specifications are intentionally not mirrored here.
-When working in the shared workspace, use the private control-plane spec index
-as the routing map for those documents.
 
 ## Runbooks
 

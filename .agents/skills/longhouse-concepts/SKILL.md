@@ -7,7 +7,7 @@ description: Where an existing Longhouse check, matrix, gate or proof lives, and
 
 Longhouse already has most of the measuring and gating systems an agent is
 tempted to build. Read `~/git/zerg/control-plane/docs/concepts-index.md` before
-you write a plan that adds one. It lists each system with its make target, spec
+you write a plan that adds one. It lists each system with its make target, code
 or skill, grouped by area (provider transcripts, session state, shipping, provider
 checks, iOS, testing, performance, hosted, agents).
 
@@ -15,7 +15,8 @@ The index is generated from `control-plane/scripts/workspace_index/concepts.toml
 To add or change an entry, edit that file and run `make workspace-index` from
 `control-plane/`; `make validate-workspace-index` checks that every cited path,
 make target, spec and skill exists. Register a new system there when you build
-it, so the next agent finds it.
+it, so the next agent finds it. Its rules belong in its code (header comment,
+named constants, tests), not in a separate design doc.
 
 ## Launch gates and funnels
 
