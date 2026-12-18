@@ -258,8 +258,13 @@ def wait(fake: FakeGitHub, *, rerun_failed: bool = False, fields: tuple[str, ...
 def test_resuming_an_existing_tag_never_pushes_or_deletes_it() -> None:
     assert "needs.plan.outputs.resume == 'true' && needs.plan.outputs.version" in WORKFLOW
     assert "Pin the candidate\n        if: needs.plan.outputs.resume != 'true'" in WORKFLOW
-    assert "Unpin the candidate\n        if: always() && needs.plan.outputs.resume != 'true'" in WORKFLOW
     assert '--delete "refs/heads/$CANDIDATE_REF"' in WORKFLOW
+
+
+def test_a_failed_run_keeps_the_candidate_branch_for_its_rerun() -> None:
+    """Recreating the branch after main changed a workflow file is a workflow write the run's token may not make
+    (v0.1.106 attempt 3), so only a green run unpins."""
+    assert "Unpin the candidate\n        if: success() && needs.plan.outputs.resume != 'true'" in WORKFLOW
 
 
 def test_a_missing_publish_run_is_dispatched_once_on_the_tag() -> None:
