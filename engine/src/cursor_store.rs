@@ -5,6 +5,91 @@
 //! renderer decides which message or block shapes it understands. The emitted
 //! records are deterministic wrappers around exact SQLite values, so unknown
 //! Cursor material remains re-renderable evidence instead of a decode failure.
+//!
+//! # What Cursor writes to disk (reverse engineered; nothing upstream documents it)
+//!
+//! Per conversation, keyed by a stable `conversationUuid` (Cursor calls it
+//! `agentId`):
+//!
+//! ```text
+//! ~/.cursor/chats/<workspaceHash>/<conversationUuid>/
+//!     meta.json          {schemaVersion, createdAtMs, title, updatedAtMs}
+//!     store.db           SQLite content-addressed blob DAG: the real transcript
+//!     store.db-wal/-shm  present for a live session
+//!     prompt_history.json  what a person typed (see `CursorPromptHistory`)
+//! ~/.cursor/projects/<workspaceSlug>/agent-transcripts/<conversationUuid>/<conversationUuid>.jsonl
+//!     LOSSY projection; raw evidence only, never the render source
+//! ~/.cursor/ai-tracking/ai-code-tracking.db   conversation_summaries (title, model, mode)
+//! ```
+//!
+//! The agent-transcripts JSONL holds only `user`/`assistant` messages with
+//! `text` and `tool_use` blocks plus `{"type":"turn_ended","status":...}`
+//! lines: no `tool_result`, no timestamps, no reasoning, no `tool_call_id`.
+//! Measured on one live Helm session (2026-09): 265 `tool_use` in both
+//! sources, but 0 vs 265 `tool_result`, 0 vs 90 typed reasoning blocks, and one
+//! distinct event time across 2h11m. That is why the store is the only render
+//! authority (see `cursor_projection_is_raw_only`).
+//!
+//! `store.db` has two tables: `meta(key TEXT PRIMARY KEY, value TEXT)` and
+//! `blobs(id TEXT PRIMARY KEY, data BLOB)` where `id` is the sha256 hex of
+//! `data`. `meta['0']` is a hex-encoded JSON string holding the session root:
+//! `agentId`, `latestRootBlobId`, `name`, `mode`, `createdAt` (epoch ms),
+//! `lastUsedModel`, and on newer stores `isRunEverything` and `approvalMode`
+//! (older ones omit them).
+//!
+//! The root blob is protobuf. Only the fields this module reads are
+//! load-bearing; the others are preserved as raw bytes and never interpreted:
+//!
+//! | field | meaning |
+//! | --- | --- |
+//! | 1 | repeated 32-byte message-blob ids, in transcript order |
+//! | 13 | repeated 32-byte compaction-archive ids, oldest first |
+//! | 3, 8 | repeated ids on longer sessions (8 looks like a parent/branch-head chain); meaning unproven |
+//! | 5, 10, 15, 18 | small metadata, flags, per-turn context (nested protobuf of file paths) |
+//! | 9 | workspace: a 32-byte id on newer stores, `file://<path>` text on older ones |
+//!
+//! A naive wire parser (varints and length-delimited fields, error on any
+//! other wire type) extracts field 1; no `.proto` is needed.
+//!
+//! Each field 1 id resolves to a complete UTF-8 JSON message
+//! (`{"role": "system"|"user"|"assistant"|"tool", "content": ...}`). Its first
+//! byte is `{` (0x7b), which a protobuf parser misreads as field 15 with wire
+//! type 3 (start-group): that is a trap, not the encoding. Block types are
+//! hyphenated (`text`, `reasoning`, `redacted-reasoning`, `tool-call`,
+//! `tool-result`), not Anthropic's `tool_use`. Calls and results pair on
+//! `toolCallId`, and the `tool` message's top-level `id` equals it, so no
+//! synthetic ids are needed. Several `tool-call` blocks in one assistant
+//! message each get their own `tool` message, in order, right after it.
+//!
+//! Cursor also writes its own text into `role="user"` records: harness
+//! preambles and auto-continuations wrapped in the same `<user_query>` envelope
+//! as a real prompt (see `CURSOR_INJECTION_TAGS` and `CursorPromptHistory`).
+//! `prompt_history.json` elides pastes as `[Pasted text #1 +83 lines]` while
+//! the store holds them expanded.
+//!
+//! Legacy stores (pre-2026, composer-1) chunk message content into protobuf
+//! group blobs (field 15, wire type 3) with the JSON split across repeated
+//! field 4 fragments. They are not decoded: a blob that does not parse as a
+//! JSON message is skipped by the renderer.
+//!
+//! There are no per-message timestamps anywhere on disk (a 2026-06-30 spike
+//! checked every surface). Tool results carry durations only
+//! (`highLevelToolCallResult.output.success.executionTime`);
+//! `ai-code-tracking.db` has real epoch-ms rows only for code-writing turns
+//! (4,767 rows with 58 distinct timestamps over 14.3h in the sample) and its
+//! `requestId` does not join to message `requestId`s; only the live
+//! `--print --output-format stream-json` stream has a per-event clock, and
+//! `--print` writes `store.db` whole at exit. So order comes from root field 1
+//! and time is rebuilt (`cursor_message_clocks`): a user prompt takes its own
+//! `<timestamp>` stamp, sharpened by `prompt_history`-style receipts, and every
+//! other message follows the one before it by a millisecond. Never fabricate
+//! per-event times beyond that. Merging the JSONL for timing was rejected: it
+//! adds no timing and drops data.
+//!
+//! Identity is `conversationUuid` / `meta['0'].agentId`. Paths, workspace hash,
+//! title and "newest store after launch" are diagnostics, never identity or
+//! binding proof. Capture is source fidelity: every `meta` value and `blobs`
+//! row is kept as exact bytes, including rows no decoder understands.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -187,7 +272,8 @@ pub fn root_reference_records(
 
 /// Read the Cursor store through SQLite's WAL-aware read-only URI mode.
 ///
-/// This never checkpoints or changes Cursor's database. A malformed root is a
+/// This never checkpoints or changes Cursor's database: a live interactive
+/// session flushes `store.db` per turn and Cursor owns the WAL. A malformed root is a
 /// renderer concern, not a source-capture failure: the raw meta/blob rows are
 /// still returned with an explicit ordering gap.
 #[cfg(test)]
@@ -955,6 +1041,8 @@ fn hex_nibble(byte: u8) -> Result<u8> {
     }
 }
 
+/// Root field 1: the ordered message-blob ids, which is the transcript order.
+/// Order never comes from blob ids, SQLite row order or timestamps.
 pub(crate) fn parse_root_message_blob_ids(bytes: &[u8]) -> Result<Vec<String>> {
     Ok(blob_id_fields(bytes, "root", &[1])?
         .into_iter()

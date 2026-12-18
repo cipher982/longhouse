@@ -5,6 +5,36 @@
 //! the agent settles. The JSON event stream is projected live while
 //! Pi's native JSONL remains the only durable transcript. Native identity is
 //! reserved before spawn and exact session files are verified for every resume.
+//!
+//! Why RPC and not `pi -p --mode json`: print mode takes no input after launch,
+//! so a running Console turn could not be steered (moved 2026-09-28). RPC prints
+//! no session header, so identity is confirmed from `get_state`'s `sessionId`;
+//! the process stays up after `agent_settled`, so Longhouse ends it then and
+//! counts that exit as success. `agent_end` is not the settle point: it can
+//! precede a retry, compaction or follow-up, so settle on `agent_settled` and a
+//! confirmed process and output drain.
+//!
+//! Console keeps Pi's stock tools, context files, auth, selected model and
+//! project trust. Rejected for production: `--no-tools`, `--no-context-files`,
+//! forced OpenRouter, and auto-trusting project extensions headlessly (project
+//! trust only gates loading project extensions; it is not a tool permission).
+//! Pi has no tool permission prompts or sandbox, so its Console permission
+//! entry (`console_permission.rs`) adds no flag. A steer is delivered after the
+//! current tool calls finish and before the next model call, not by token-level
+//! preemption.
+//!
+//! Resume: a fresh launch may preallocate a UUID with `--session-id`, but that
+//! flag creates when missing, so it is never a resume check. A resume resolves
+//! and verifies the recorded file and header id and passes `--session <exact
+//! path>`. There is no `--continue`, prefix lookup, newest-file selection or
+//! implicit creation when history is missing.
+//!
+//! Runtime: Pi's normal distribution is npm on Node. The standalone binaries
+//! are Bun-compiled, which would change the runtime under test, so Node and Bun
+//! builds are not treated as equivalent. Node's `zlib.createZstdDecompress`
+//! arrived in 23.8.0 and was backported to 22.15.0 (23.6.1 lacks it), so qualify
+//! the actual Pi, Node and HTTP combination; do not patch Pi or Undici or swap
+//! the user's runtime.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};

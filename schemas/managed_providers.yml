@@ -1986,7 +1986,7 @@ providers:
         required_evidence_classes: [scripted_model]
         max_age_seconds: 1800
         max_age_seconds_by_evidence_class: {scripted_model: 1800}
-    # Console on `agy acp` (antigravity-parity.md step 2). The factory proves these on the scripted Gemini
+    # Console on `agy acp` (engine/src/antigravity_acp.rs says why ACP and not print mode). The factory proves these on the scripted Gemini
     # endpoint (no billed key needed), so they gate a release like every other provider's Console cells.
     session.turn.start:
       disposition: implemented
@@ -2000,7 +2000,7 @@ providers:
       - <<: *console_release_interrupt_supported
         scenario_id: antigravity_console_adapter_lifecycle
         minimum_scenario_revision: 25
-        # The CI Gemini key is free tier, so these cells run on the scripted model only (antigravity-parity.md step 6).
+        # The CI Gemini key is free tier, so these cells run on the scripted model only.
         acceptable_evidence: [scripted_model]
         required_evidence_classes: [scripted_model]
         max_age_seconds_by_evidence_class: {scripted_model: 1800}
@@ -2776,7 +2776,7 @@ providers:
     helm:
       live_reply_text: known_bad
       source: none
-      reason: "Cursor Helm has no reliable live text source (checked 2026-12-08). Hooks: no Cursor hook fires per chunk; afterAgentResponse carries a message only once it is complete (https://cursor.com/docs/hooks). Store: an interactive cursor-agent flushes store.db per turn, not as the reply streams (control-plane/docs/specs/cursor-transcript-format.md). Terminal: the only streaming copy is the TUI's redrawn screen, which would need a terminal emulator and screen-region rules to turn back into reply text, wrapped at the user's terminal width; the transcript spec rejects terminal text as evidence of what was said, and no other provider's live text comes from its screen. --stream-partial-output streams deltas only in --print, which is Console."
+      reason: "Cursor Helm has no reliable live text source (checked 2026-12-08). Hooks: no Cursor hook fires per chunk; afterAgentResponse carries a message only once it is complete (https://cursor.com/docs/hooks). Store: an interactive cursor-agent flushes store.db per turn, not as the reply streams (see engine/src/cursor_store.rs). Terminal: the only streaming copy is the TUI's redrawn screen, which would need a terminal emulator and screen-region rules to turn back into reply text, wrapped at the user's terminal width; Longhouse does not accept terminal text as evidence of what was said (engine/src/cursor_visibility.rs), and no other provider's live text comes from its screen. --stream-partial-output streams deltas only in --print, which is Console."
   transcript_signals:
     message.phase:
       disposition: implemented

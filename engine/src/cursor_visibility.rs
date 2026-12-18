@@ -3,6 +3,33 @@
 //! Cursor's store is a lossless artifact archive, not a presentation log.  The
 //! managed Helm hooks and Console stream both supply stronger turn boundaries
 //! and committed response receipts used by the renderer.
+//!
+//! Why the store cannot be shown as is: Cursor can persist several assistant
+//! artifacts for one reconnecting request while its TUI shows one response.
+//! Measured on `2026.07.17-3e2a980` with a Grok model lane (2026-07-21): four
+//! assistant artifacts per turn, some divergent or malformed, no
+//! `afterAgentResponse`, `stop(error)`, and the TUI showing one response then
+//! `WritableIterable is closed`. A healthy Codex lane wrote one artifact plus
+//! `afterAgentResponse` and `stop(completed)`.
+//!
+//! Rules that follow:
+//! - Assistant text is projected only when the `afterAgentResponse.text`
+//!   receipt decomposes exactly across that turn's store text blocks; a
+//!   missing or ambiguous match stays raw-only. Reasoning blocks without a
+//!   receipt stay raw-only.
+//! - `stop(completed)` and `afterAgentResponse` arrive in either order, so
+//!   correlate by generation id, never by arrival order.
+//! - A failed turn is a turn outcome (one `provider_notification` row), not a
+//!   run failure: the Cursor process survives it and takes the next prompt.
+//!
+//! Rejected on purpose: "keep the first consecutive text-only assistant
+//! response" (retry artifacts can be duplicated, divergent or malformed, so
+//! there is no evidence the first is right, and it breaks legitimate
+//! multi-message and tool-mediated turns); promoting terminal-shown but
+//! uncommitted text to an assistant message without an upstream event binding
+//! it to a content id (a raw PTY substring does not prove presentation, since
+//! TUIs redraw). `scripts/qa/cursor-visibility-evidence.py` replays a terminal
+//! byte stream against JSONL artifacts and hook digests for investigation.
 
 use std::collections::HashMap;
 use std::fs;

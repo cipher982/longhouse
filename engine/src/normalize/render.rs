@@ -174,6 +174,26 @@ pub(crate) fn render_record(
     })
 }
 
+/// A provider's native "new chat" command (`/clear`, `/new`) starts a fresh
+/// provider conversation while the CLI process keeps running. One managed
+/// Longhouse session survives it (same process and control lease); every
+/// top-level provider conversation becomes an ordered, append-only alias on the
+/// same primary thread, and the newest alias by the source's native activity
+/// time (not commit arrival time) is the resume and control head. This inserts
+/// the one synthetic system record, `Conversation reset`, before the new
+/// source's first record. Sidechains, forks and subagents never rotate the head
+/// or create a boundary, and a reset never deletes or rewrites raw history.
+///
+/// Incident, 2026-07-30: a Claude Helm session rotated its native id on
+/// `/clear` and both JSONL sources shipped into one Longhouse session, but the
+/// durable alias kept only the pre-reset id, so resume would have reopened the
+/// old conversation. Rejected: a new Longhouse session per reset with a
+/// predecessor link, and a managed shell session with child conversation
+/// records. Context isolation is proven by source and identity separation,
+/// never by asking the model whether it remembers the earlier turn.
+///
+/// Deploy order is server before engine: older validators reject the optional
+/// `provider_session_id` session-fact key instead of ignoring it.
 pub(crate) fn insert_conversation_reset_boundary(
     records: &mut Vec<StorageV2RenderRecord>,
     source_epoch: Uuid,
@@ -199,6 +219,8 @@ pub(crate) fn insert_conversation_reset_boundary(
         .min()
         .map(|value| value.saturating_sub(1))
         .unwrap_or(fallback_time);
+    // Hashing session, source epoch, source position and both native ids keeps
+    // replay idempotent while A-to-B-to-A-to-B transitions stay distinct.
     let event_id = Uuid::new_v5(
         &Uuid::NAMESPACE_URL,
         format!(

@@ -969,6 +969,10 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
         source_epoch::active_source_revision(conn, "cursor", &opaque_source_id)?;
     let parser_replay_required =
         existing_len > 0 && active_render_revision.as_deref() != Some(CURSOR_PARSER_REVISION);
+    // A new epoch (replay from ordinal zero) opens only for a parser revision
+    // bump, a non-prefix rewrite of the root's field 1 list, or a changed store
+    // incarnation. A WAL checkpoint does not, and a root that merely extends
+    // the old one stays in the same epoch.
     let source_len_before_capture = if parser_replay_required
         || root_relation == cursor_store_root::CursorRootOrderRelation::Rewrite
         || !file_identities_match(active_incarnation.as_deref(), Some(incarnation.as_str()))

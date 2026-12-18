@@ -441,6 +441,13 @@ pub(super) fn build_machine_directory_entry(
                 .and_then(Value::as_str)
                 .map(String::from)
         };
+        // Intended contract, not built here yet: a provider whose engine
+        // readiness is `not_authenticated` or `cli_missing` would be listed in
+        // `launch.unavailable_providers` (with the engine's remediation) instead
+        // of `launch.providers`, `blocked_by` would be `providers_not_ready` when
+        // none is ready, and Console create would refuse it with 409
+        // `provider_not_ready`. This builder always sends empty readiness and
+        // unavailable lists; only `provider_available` below reads readiness.
         let (blocked_by, status_tone, status_label) = if !launch_providers.is_empty() {
             (Value::Null, "live", "Ready")
         } else if supports.is_empty() {

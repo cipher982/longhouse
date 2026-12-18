@@ -14,6 +14,28 @@
 //! `session/prompt`, Stop is `session/cancel`, images are native `image`
 //! prompt parts.
 //!
+//! Why ACP and not `agy --print` plus a hook-inbox steer (both were proven
+//! to work): over ACP, steer, Stop and images are protocol calls, as with
+//! Codex app-server and Pi/OMP RPC, and do not depend on a hook firing. The
+//! trade is that Console passes `--dangerously-skip-permissions`: without it
+//! headless agy auto-denies tools instead of pausing, so a Console turn could
+//! never use one. Helm passes through exactly what the user typed. Answering
+//! agy's `ask_question` and permission prompts is out of scope because
+//! Console runs in bypass.
+//!
+//! Upstream facts the adapter relies on (agy 1.5.9, probed 2026-11-14):
+//! resume needs the full conversation id (a short prefix silently starts a new
+//! conversation); a backgrounded call stays `in_progress` until the command
+//! ends and nothing marks when it went to the background (see `OpenCall`);
+//! turn duration, recap and title are not in the transcript, only on the print
+//! result, the ACP stream, `session_info_update` and `session/list`; agy has no
+//! fork command, no cancel or image frame on stream-json stdin and no
+//! login/status subcommand. A tool's child process outlives a killed process
+//! group unless the group is reaped. Against an HTTP 429 endpoint agy retries
+//! the model call (5 attempts in 40 s), writes one `ERROR_MESSAGE` per attempt,
+//! then ends `ERROR`; a scripted model that always answers with a tool call
+//! makes agy loop past 1000 steps, which is a script hazard, not a bug here.
+//!
 //! Two upstream quirks shape turn-end detection (observed on agy 1.5.9):
 //!
 //! * a model or quota error arrives as an ordinary `agent_message_chunk`

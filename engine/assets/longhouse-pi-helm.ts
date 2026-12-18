@@ -1261,6 +1261,8 @@ export default function (pi: ExtensionAPI) {
     write(sessionFrame({ kind: "activity", phase, tool_name: toolName }, ctx));
   };
 
+  // A mid-turn text send is refused instead of parked in the provider's
+  // in-memory `followUp` queue, which is not delivery and is lost on a crash.
   const turnActive = (provider: string) =>
     Object.assign(new Error(`${provider} provider is mid-turn; send waits for the turn boundary`), { code: "turn_active" });
   const isTurnActive = (error: unknown) =>

@@ -3,6 +3,25 @@
 //! OMP is Pi-shaped, but its native archive and identity rules are separate.
 //! Fresh runs let OMP create its source and capture the exact path it reports;
 //! cold resumes use only a validated retained file and native id.
+//!
+//! One stock `omp --mode rpc` process runs per user turn (prompt and images as
+//! an RPC `prompt` over stdin, steer as an RPC `steer`). It moved off
+//! `-p --mode json` on 2026-09-28 because print mode takes no input after
+//! launch, so a running Console turn could not be steered. Console passes
+//! `--auto-approve`, its entry in the one Console permission table
+//! (`console_permission.rs`); Helm adds no permission flag and keeps the user's
+//! own approval UI.
+//!
+//! Completion needs a terminal outcome, drained output, exact source binding
+//! and process exit; an exit code alone is not proof. The native JSONL archive
+//! never records the live `agent_end` frame, so the RPC stream is the
+//! settlement source and nothing here may manufacture an archive terminal
+//! record. Do not copy Pi's `agent_settled` semantics: OMP settles from
+//! `agent_end` (an explicit `isTerminal` wins over `willContinue`), streaming
+//! state, queued messages and async work.
+//!
+//! Rejected: forcing OpenRouter, `--no-tools`, `--no-context-files` or
+//! trusted-only extension loading in production.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};

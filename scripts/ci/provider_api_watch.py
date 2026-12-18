@@ -9,6 +9,11 @@ CLI on PATH (an interactive session in a pseudo-terminal, scratch HOME, no model
 compares it. A changed surface means the provider may now offer what the feature needs: someone builds the feature or
 records the new surface as reviewed. Either way nobody forgets the feature.
 
+The watch compares an API surface, not a behavior: Longhouse cannot call an API that does not exist yet, so a new name is
+the earliest signal. Turning the feature on is a code change, proven by the existing slash-command cells. OMP slash
+commands for 19.1 were deleted rather than kept behind a version probe, because self-updating installs only run the
+newest release.
+
 REPORT is JSON {watch_id: {"provider", "feature", "state": "unchanged" | "changed" | "unobserved", "recorded",
 "observed", "detail"}}. Every entry that is not "unchanged" also prints a `::error title=Provider watch: ...`
 workflow annotation (Sauron's longhouse-provider-drift job emails it) and makes the exit status 1, so the nightly stays

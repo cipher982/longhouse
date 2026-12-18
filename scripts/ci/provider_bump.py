@@ -18,6 +18,14 @@ REPORT is JSON, one entry per provider that stayed behind: its pin, the release,
 `::error title=Provider drift: NAME PIN -> RELEASE::...` workflow annotation per entry (what Sauron's
 longhouse-provider-drift job reads) and a Markdown table for the job summary, and exits 0 either way: the caller
 decides what a drift means. Standard library only.
+
+Why it is built this way. A held pin was never tested again: on 2026-11-30 CI had gone blind to OMP (an agent held the
+pin at 19.1.0 after the nightly failed on 19.2.1) while every self-updating install moved on to 19.4.0, whose removed
+editor API made the Longhouse extension refuse to load. So there are no holds and no per-version capability matrix
+(session capabilities plus a reason cover partial loss, and Shadow is what remains when control is gone). The alert is
+an email, not a public GitHub issue (making things public is the owner's call), and it wakes no agent: alert-woken
+Sauron turns were switched off on 2026-10-07 after they removed a container and pushed unmeasured changes. Local
+health does not compare installed CLI versions with these pins.
 """
 
 from __future__ import annotations

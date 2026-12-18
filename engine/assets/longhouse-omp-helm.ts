@@ -1844,6 +1844,8 @@ export default function (pi: any) {
           await deliverIdleSend(literalMessage(content));
           transcriptEventId = await sentEntryId(() => ctx.sessionManager?.getEntries?.(), await userMessage);
         } else
+          // Refuse rather than park the text in OMP's in-memory `followUp`
+          // queue, where it would be lost on a crash and is not delivery.
           throw Object.assign(
             new Error("OMP provider is mid-turn; send waits for the turn boundary"),
             { code: "turn_active" },

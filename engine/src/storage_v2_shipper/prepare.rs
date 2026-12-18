@@ -933,6 +933,16 @@ fn prepare_file_envelope(
             &provider_session_id,
         )?;
     }
+    // How each provider rotates its native id (who authorizes a new head):
+    // Claude `/clear` (eager id): the `SessionStart` hook binds the new JSONL.
+    // Codex `/clear` (eager): the app-server thread binding; generic source
+    // rollover adds the boundary and alias. OpenCode `/new` (lazy `ses_*` on
+    // the first prompt): an authenticated, workspace-scoped `/global/event`
+    // session-created event, child sessions excluded. Cursor `/clear` (lazy):
+    // the foreground `sessionStart` or first foreground `beforeSubmitPrompt`;
+    // background-agent hooks are rejected. Antigravity `/clear` (lazy): the hook
+    // binds the new transcript before publishing presence (no reattach).
+    // OpenCode and Cursor briefly hold a fresh source while the claim rotates.
     let conversation_reset = previous_provider_session_id
         .as_deref()
         .is_some_and(|previous| previous != provider_session_id.as_str());

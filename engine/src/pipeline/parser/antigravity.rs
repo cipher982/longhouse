@@ -1243,7 +1243,8 @@ fn extract_antigravity_record(
     {
         // The summary the conversation resumes from after a compaction. Its
         // token counts are the summarising call's: the input it read and the
-        // summary it wrote.
+        // summary it wrote. So `pre_tokens` is the true size of the conversation
+        // only if the summariser read all of it.
         let count = |value: &Option<Value>| value.as_ref().and_then(Value::as_u64);
         let pre = count(&obj.input_tokens)
             .map(|input| input + count(&obj.cache_read_tokens).unwrap_or(0));

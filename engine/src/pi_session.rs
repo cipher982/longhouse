@@ -3,6 +3,14 @@
 //! This module deliberately knows only Pi's session layout. Longhouse claims,
 //! source bindings, and process ownership remain in their existing contracts;
 //! callers pass an already-verified file here when those contracts provide one.
+//!
+//! Discovery reads Pi's native session root (`~/.pi/agent/sessions` by
+//! default) and honors Pi's agent and session directory settings and explicit
+//! launch overrides. The header UUID is the provider-thread identity; entry
+//! `id`/`parentId` is native lineage; Longhouse session and run identity stay
+//! separate from both. Pi and OMP share infrastructure only where both
+//! contracts prove identical behavior: extract shared code when a second
+//! implementation shows identical semantics, not from assumed overlap.
 
 use std::collections::BTreeMap;
 use std::fs::File;

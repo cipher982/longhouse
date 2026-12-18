@@ -4,6 +4,14 @@
 //! the launch transaction, a private Unix channel, and the exact process group
 //! it spawned. The extension is process-scoped and uses Pi's native
 //! ExtensionAPI; no Pi settings or global extension directories are changed.
+//!
+//! Helm is the stock interactive TUI in the invoking terminal plus a
+//! launch-scoped extension (`-e`). A headless RPC process behind a replacement
+//! terminal was rejected; the August 2026 RPC/OpenRouter crash was an
+//! HTTP-runtime problem, not a reason to exclude Helm. There is no provider
+//! fork, global extension install, implicit Shadow takeover or live-TUI attach.
+//! Remote-channel reconnection is not terminal reattachment: a cold resume opens
+//! a new TUI only after the old execution owner has ended.
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};

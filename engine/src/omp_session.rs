@@ -3,6 +3,25 @@
 //! OMP is Pi's sibling, not a Pi installation. Keep its archive layout and
 //! opaque native-id rules here so discovery and shipping cannot reuse Pi's
 //! provider semantics accidentally.
+//!
+//! Archives live under the XDG data root:
+//! `$XDG_DATA_HOME/omp/sessions/<encoded-cwd>/<timestamp>_<id>.jsonl`, named
+//! profiles under `$XDG_DATA_HOME/omp/profiles/<profile>/sessions/`, blobs under
+//! `$XDG_DATA_HOME/omp/blobs`. Discovery also reads pre-XDG `$HOME/.omp` roots,
+//! enumerates profile roots without relying only on the ambient `OMP_PROFILE`,
+//! and honors explicit Longhouse overrides. OMP reads the Pi-compatible
+//! `PI_CONFIG_DIR`, `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR` and
+//! `PI_PROFILE` as its own configuration authority, so managed launches
+//! preserve them instead of picking a different auth, extension, skill or
+//! session root.
+//!
+//! The header `session.id` is opaque provider identity. The Longhouse identity
+//! derives from that native id, never from the path or filename, so a verified
+//! file move does not fork the session; ambiguous duplicate native ids are not
+//! merged. Continuation needs a nonempty, valid file whose native id and
+//! workspace match the recorded binding, and fails before OMP's
+//! create-if-missing resume can run. OMP rewrites its title slot in place at the
+//! same size; that is the one known non-append mutation of the archive.
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};

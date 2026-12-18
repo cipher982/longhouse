@@ -2,6 +2,16 @@
 //!
 //! OMP owns the TUI and native JSONL. Longhouse owns only this process group,
 //! the exact source binding, and the authenticated local control socket.
+//!
+//! Helm is the stock OMP TUI plus a launch-scoped extension (`-e`). Rejected:
+//! a terminal emulator replacement, and ACP as a live-TUI attach path. There is
+//! no provider fork, global extension install, implicit Shadow takeover or
+//! live-terminal reattach; a cold resume starts a new owner only after the
+//! prior owner is terminal. Fork, coordination and remote approval are separate
+//! capabilities, not implied by Helm or Console support, and there is no
+//! reload for a broken extension inside a running provider: report control
+//! unavailable and keep the TUI. Remote permission answering stays
+//! provider-local; Longhouse invents no approval UI.
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};

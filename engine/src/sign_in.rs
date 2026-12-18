@@ -7,6 +7,22 @@
 //! machine; the engine only relays the URL/code out and, for paste-back flows,
 //! the user's code in. Only argv declared in the managed provider manifest
 //! (`sign_in`) is ever run.
+//!
+//! Each provider may declare a `sign_in` block in `schemas/managed_providers.yml`
+//! (`disposition`, `argv`, `flow` of `device_code` or `paste_code`, optional
+//! `prerequisite`), validated by `_validate_sign_in` in
+//! `server/zerg/provider_contract/managed_provider_contract_manifest.py`. The
+//! engine advertises `<provider>.sign_in` only when the block is implemented
+//! and the CLI is on PATH. Machine commands are `provider.sign_in.start
+//! {provider}`, `provider.sign_in.code {attempt_id, code}` and
+//! `provider.sign_in.cancel {attempt_id}`. A finished attempt triggers an
+//! immediate readiness re-probe, so the next `readiness_update` marks the
+//! provider ready.
+//!
+//! Attempts live only in this process's memory: a restart ends them and the
+//! user starts again. One attempt per provider. GitHub `gh`, OMP, OpenCode and
+//! Cursor have no `sign_in` block; add one when their headless login shape is
+//! observed.
 
 use std::collections::HashMap;
 use std::ffi::OsString;

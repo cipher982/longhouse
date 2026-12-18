@@ -287,6 +287,12 @@ cheap-model turn) and moves each pin only when that provider's own checks pass
 stays visible, is retested nightly, keeps the `bump` job red with a "Provider
 drift" annotation, and Sauron's `longhouse-provider-drift` job emails it. Fix the
 break, and the next nightly moves the pin. Other gates: `longhouse-concepts`.
+Rules behind that: Longhouse never takes down the user's provider process (if its
+part fails, the provider keeps running and Longhouse steps down; OMP Helm's missed
+extension check-in aborts the launch, releases the claim and prints OMP's own
+reason, `engine/tests/omp_helm_startup.rs`); a lost capability is refused with a
+reason, never a crash; Helm extensions import only `node:` built-ins and the
+provider's package root (`engine/assets/extension-imports.test.ts`).
 
 `make provider-parity` prints every provider's features in four honest states:
 `impl` (built and checked), `gap` (not built), `n/a` (the provider lacks the API

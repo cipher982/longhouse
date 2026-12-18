@@ -291,6 +291,11 @@ pub async fn steer_text_with_wait(
     .await
 }
 
+/// Helm steer and interrupt both land at an invocation boundary, because the
+/// hook inbox is read only on a model invocation. One long tool call therefore
+/// delays both; product copy must not promise immediacy. Images go as file
+/// paths in the injected message (the model opens the path with `read_file`).
+///
 /// Text of an interrupt message. The hook never injects it: it only needs a
 /// non-empty body to claim, and answers with `terminationBehavior` instead.
 const INTERRUPT_TEXT: &str = "Longhouse interrupt";
