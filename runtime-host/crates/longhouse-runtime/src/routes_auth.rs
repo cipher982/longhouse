@@ -1,11 +1,35 @@
 //! Sign-in routes (`/api/auth/*`), the one credential resolver every route uses,
 //! and the cookie, origin and rate-limit guards around them.
 //!
-//! Contract: control-plane `docs/specs/hosted-identity.md`. Every credential is an
-//! opaque token whose SHA-256 hash is a catalog row: `lhs_` sign-in sessions and
+//! The hosted control plane authenticates a person at sign-in and tells the tenant who it was,
+//! once. From then on the tenant alone decides whether a request is signed in. Every credential
+//! is an opaque token whose SHA-256 hash is a catalog row: `lhs_` sign-in sessions and
 //! read-only `lhp_` probe sessions in `auth_sessions`, `zdt_` machine tokens in
 //! `device_tokens`. No request depends on the control plane; it is consulted only to
-//! exchange a one-use sign-in code for the person's identity.
+//! exchange a one-use sign-in code for the person's identity. Self-host uses the same
+//! sessions; only the sign-in door differs (password or Google ID token on the tenant itself).
+//!
+//! Why: the earlier design verified signed tokens against keys fetched over the network, and
+//! the cache, fallback and refresh machinery around that dependency caused an outage where a
+//! cancelled key refresh wedged all browser auth for 70 minutes while every health check stayed
+//! green. Do not reintroduce a signed, refreshable or control-plane-verified request credential.
+//!
+//! Rules that follow:
+//! - An invalid, unknown or expired credential is 401 and always means "sign in again"; clients
+//!   never retry or refresh. 503 from auth means only that this tenant's own catalog is down.
+//! - `/api/auth/status` answers 200 with `authenticated: false` for a bad credential, not 401.
+//! - A credential is the session cookie or `Authorization: Bearer`; an Authorization header is
+//!   terminal (a malformed one never falls back to the cookie).
+//! - Revocation is instant and local (delete the row). The control plane reaches tenant sessions
+//!   only through the two `/api/internal/auth/*` routes. Identity changes made at the control
+//!   plane (name, avatar) arrive at the next sign-in.
+//! - A control-plane outage stops new sign-ins only; signed-in browsers and phones keep working.
+//! - The native (iOS) handoff keeps PKCE: its code arrives over a custom URL scheme another app
+//!   could claim, and the native accept route is public.
+//! - Monitoring uses a `probe` session as an ordinary bearer through the public URL: it must load
+//!   `/api/auth/status` (authenticated), the timeline list and the first session's detail.
+//!   `/api/livez` and `/api/readyz` stay local process and dependency checks and never run that
+//!   journey.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
@@ -50,6 +74,11 @@ pub const DEVICE_TOKEN_PREFIX: &str = "zdt_";
 
 /// The cookie outlives any session; the catalog's idle rule decides validity.
 const SESSION_COOKIE_MAX_AGE: i64 = 400 * 24 * 60 * 60;
+/// Minting a device token or approving `longhouse auth` needs a sign-in this recent (the session's
+/// `created_at`), so a stolen browser cookie cannot create a permanent credential. On a hosted
+/// tenant "sign in again" is a fresh handoff, which prompts only if the control-plane session is
+/// gone: a stolen tenant cookie cannot mint, a stolen control-plane session still can. A device
+/// token can never mint another (`refuse_device_credential`).
 pub const RECENT_LOGIN_MAX_AGE_SECONDS: i64 = 600;
 pub const DEVICE_TOKEN_TOUCH_INTERVAL_SECONDS: i64 = 3600;
 

@@ -73,6 +73,31 @@ Startup logs carry `Startup step complete: initialize_database elapsed_ms=...` a
 `residual_agents_migrations` and `agents_fts`. Use those timings as first evidence
 before guessing about locks, FTS, migrations or health checks.
 
+## Hosted auth
+
+A hosted tenant owns its sessions: the control plane is only the sign-in door, so a control-plane
+outage stops new sign-ins and nothing else. Every credential is an opaque token (`lhs_` browser or
+iOS session, `lhp_` read-only probe, `zdt_` machine) whose hash is a row in the tenant's own
+catalog. Reading a symptom: 401 means sign in again (the row is gone or idle past 30 days; no
+client retries or refreshes), 503 `catalog_unavailable` means the tenant's own catalog is down, 403
+`read_only_credential` means a probe session tried to write, 403 `reauth_required` means the
+sign-in is older than 10 minutes. To test the user path as the owner would, mint a probe session
+through the tenant's internal route (`POST /api/internal/auth/sessions` with `{"kind":"probe"}`
+and the tenant's internal token) and send it as a bearer to `/api/auth/status` (must say
+`authenticated: true`), the timeline list and one session detail. `/api/livez` and `/api/readyz`
+are local checks and never prove this path; a green health check with failing sign-in is the
+failure shape to look for.
+
+## Slow tenant that is not CPU-bound
+
+A tenant's memory limit is a cgroup limit that counts page cache. A tenant with a large SQLite
+working set under a limit near its anonymous size thrashes the cache: look for `memory.max` events
+and `workingset_refault_file` growing in its cgroup `memory.stat` while IO pressure stays low. Size
+the limit from the working set. Separately, a catalog on copy-on-write btrfs fragments heavily
+(millions of extents for a 12 GB file); reading it in order is a random read per extent
+(about 4-5 MB/s), so anything that reads a whole database while the tenant is stopped or busy
+(hashing, copying) is slow. Never use the `autodefrag` mount option on that volume.
+
 ## DB doctor and optimize
 
 `longhouse-server` is on PATH in the runtime image. (An image from before the

@@ -21,7 +21,8 @@ pub struct AuthConfig {
     pub control_plane_auth: bool,
 }
 
-/// A `probe` session may read but never change anything.
+/// A `probe` session may read but never change anything. The `lhp_` prefix carries the kind, so
+/// this check needs no catalog lookup on every request.
 pub async fn probe_read_only(req: Request, next: Next) -> Response {
     let mutating = !matches!(*req.method(), Method::GET | Method::HEAD);
     if mutating

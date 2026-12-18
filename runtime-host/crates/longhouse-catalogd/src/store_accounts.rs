@@ -13,7 +13,8 @@ use crate::store::{CatalogReadStore, StoreError};
 use crate::writer_runtime::CatalogWriteStore;
 
 const DEVICE_TOKEN_LIMIT_PER_OWNER: i64 = 1_000;
-/// A sign-in session ends after this many days without use.
+/// A sign-in session ends after this many days without use. There is no refresh, rotation or
+/// absolute lifetime on purpose: the only way a session ends is idle expiry or deleting its row.
 pub const SESSION_IDLE_DAYS: i64 = 30;
 /// `last_used_at` is written at most this often.
 const SESSION_TOUCH_INTERVAL_SECONDS: i64 = 3_600;

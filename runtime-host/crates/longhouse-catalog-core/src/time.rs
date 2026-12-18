@@ -58,9 +58,11 @@ pub fn format_sqlite_naive_utc(dt: DateTime<Utc>) -> String {
     format!("{}.{:06}", dt.format("%Y-%m-%d %H:%M:%S"), micros)
 }
 
-/// Mirrors `zerg.auth.device_token_policy.device_token_expired`.
-///
-/// Epoch: 2026-12-06T00:00:00Z, max idle: 90 days.
+/// A machine token dies after 90 days without use (idle, renewed on use; `last_used_at` is
+/// stamped at most hourly on any authenticated request). Idle rather than absolute because a hard
+/// expiry would stop every healthy machine on day 90; a machine that was off for a quarter runs
+/// `longhouse auth` again. Tokens created before the policy shipped count from the epoch
+/// (2026-12-06T00:00:00Z) at the earliest.
 pub fn device_token_expired(
     created_at: Option<DateTime<Utc>>,
     last_used_at: Option<DateTime<Utc>>,
