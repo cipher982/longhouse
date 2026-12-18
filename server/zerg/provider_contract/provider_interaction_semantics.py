@@ -5,6 +5,33 @@ raw record remains durable evidence, but Longhouse must not treat every such
 record as a conversational prompt. This module is deliberately mechanical:
 provider-specific markers establish facts, while an unknown slash command stays
 an ordinary user message until a provider contract proves otherwise.
+
+Rules (tests: ``tests_lite/test_provider_interaction_semantics.py``):
+
+- Raw provider history is archived unchanged; forensic reads and raw export keep control records.
+- Only ``durable_user_message`` and ``unknown_user_input`` are title-eligible (``_TITLE_ELIGIBLE_KINDS``). Titles,
+  user-message counts, previews, summaries, search, embeddings, worklog, render objects, observation rebuilds and turn
+  boundaries all consume this one projection. A Claude session that began with ``/effort high`` was once titled
+  "Effort level settings" because of this.
+- A record is excluded only on exact native evidence. A global "starts with ``/``" filter was rejected: some providers
+  send custom slash commands to the model, and a user may type one on purpose. Telling the title prompt to ignore
+  ``/effort``, or letting the title model decide whether to wait, was rejected too: title generation is a one-shot
+  side effect and an LLM defer decision would be a second, provider-dependent state machine. An ambiguous event defers
+  the title or leaves it unset.
+- Missing raw companions stay ``semantic_recovery_pending`` (retryable); evidence past a replay bound is
+  ``semantic_recovery_permanent`` and quarantined until a new source revision or explicit repair. Neither is
+  reclassified from render text.
+
+What local controls leave on disk (observed 2026-08-02 on Claude 2.1.219, Codex 0.144.6, OpenCode 1.17.20):
+Claude persists ``/effort``, ``/model`` and ``/clear`` as user-role rows: a ``local-command-caveat`` row
+(``isMeta: true``), a ``command-name``/``command-message``/``command-args`` row and a ``local-command-stdout`` row,
+then the real prompt as its own row, with no model turn. Claude ties the envelope to its caveat by a shared
+``promptId``; many real transcripts omit it, so the classifier falls back to the native ``uuid``/``parentUuid``
+chain, and a prompt that merely quotes the tags stays eligible. Codex ``/model`` leaves no user-message row (the
+rollout holds model context and cancellation records). OpenCode ``/help`` leaves no row and ``/new`` writes a native
+session-boundary event. Cursor model selection lives in the system/init/result stream, never a user prompt. PTY text
+carries terminal control bytes, so startup gates must be matched after normalization or through provider state, not
+as literal strings.
 """
 
 from __future__ import annotations

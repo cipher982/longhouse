@@ -15,7 +15,7 @@ What it reproduces, and where each shape comes from:
   blobs are JSON (system, the user-context message, ``<timestamp>`` + ``<user_query>`` prompts, assistant ``text`` /
   ``reasoning`` / ``tool-call`` blocks, ``tool`` results); the root blob is protobuf whose repeated field 1 lists the
   message ids in order. ``meta.json`` sits beside it. Shapes: real stores on the maintainer's workspace (cursor-agent
-  2026.11-12), control-plane/docs/specs/cursor-transcript-format.md, schemas/transcript_shapes/cursor.json,
+  2026.11-12), engine/src/cursor_store.rs, schemas/transcript_shapes/cursor.json,
   engine/tests/fixtures/golden/cursor/store_items.json.
 - The lossy projection, ``~/.cursor/projects/<slug>/agent-transcripts/<id>/<id>.jsonl``: user and assistant messages
   with ``text`` and ``tool_use`` blocks, and ``{"type":"turn_ended","status":...}`` (golden/cursor/items.jsonl).

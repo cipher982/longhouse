@@ -4624,7 +4624,7 @@
         "helm": {
           "live_reply_text": "known_bad",
           "source": "none",
-          "reason": "Cursor Helm has no reliable live text source (checked 2026-12-08). Hooks: no Cursor hook fires per chunk; afterAgentResponse carries a message only once it is complete (https://cursor.com/docs/hooks). Store: an interactive cursor-agent flushes store.db per turn, not as the reply streams (control-plane/docs/specs/cursor-transcript-format.md). Terminal: the only streaming copy is the TUI's redrawn screen, which would need a terminal emulator and screen-region rules to turn back into reply text, wrapped at the user's terminal width; the transcript spec rejects terminal text as evidence of what was said, and no other provider's live text comes from its screen. --stream-partial-output streams deltas only in --print, which is Console."
+          "reason": "Cursor Helm has no reliable live text source (checked 2026-12-08). Hooks: no Cursor hook fires per chunk; afterAgentResponse carries a message only once it is complete (https://cursor.com/docs/hooks). Store: an interactive cursor-agent flushes store.db per turn, not as the reply streams (see engine/src/cursor_store.rs). Terminal: the only streaming copy is the TUI's redrawn screen, which would need a terminal emulator and screen-region rules to turn back into reply text, wrapped at the user's terminal width; Longhouse does not accept terminal text as evidence of what was said (engine/src/cursor_visibility.rs), and no other provider's live text comes from its screen. --stream-partial-output streams deltas only in --print, which is Console."
         }
       },
       "transcript_signals": {
@@ -6383,7 +6383,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "fb2ae2cdebb2ada87062edb134984cec95f1b2d6b25fcc62da535e62c277afe4"
+              "oracle_digest": "6bf08da292a6ea65f90dd750c7c63cb8efc23f38f718251a23b4b9008bebcdb4"
             }
           ]
         },
@@ -6410,7 +6410,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "fb2ae2cdebb2ada87062edb134984cec95f1b2d6b25fcc62da535e62c277afe4"
+              "oracle_digest": "6bf08da292a6ea65f90dd750c7c63cb8efc23f38f718251a23b4b9008bebcdb4"
             }
           ]
         },

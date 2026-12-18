@@ -3,8 +3,9 @@
 The shared Console lifecycle drives a real `agy acp` through the real Machine Agent and Runtime Host. This module
 supplies the model: a loopback scripted Gemini server (``scripted_model_server``) answering the lifecycle's own
 prompts, and a scratch agy profile that reaches only that endpoint (``scripted_model_profiles``). It exists because
-the CI Gemini key is free tier: a live-token cell would fail on quota, not on Longhouse. Nothing here judges the
-model; the cell asserts the provider binary, the adapter and the lifecycle (antigravity-parity.md, step 6).
+the CI Gemini key is free tier (0 requests a day on the Pro and Argon/Carbon models, 20 on the flash models, checked
+2026-11-14): a live-token cell would fail on quota, not on Longhouse. Live-token proofs need a billed key. Nothing
+here judges the model; the cell asserts the provider binary, the adapter and the lifecycle.
 
 Request matching. agy puts the person's prompt in a user message and appends a system message after it, so the
 fixture matches the user text (``match_scope: any_user``) and a conversation's history keeps every earlier prompt in

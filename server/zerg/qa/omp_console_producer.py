@@ -133,7 +133,9 @@ def model_identity(value: object) -> str | None:
     id with the route in a separate ``provider`` field. Only a thinking level is
     stripped: ``:batch``/``:free`` name different OpenRouter endpoints. Mirrors
     ``provider_factory.assurance._model_identity``; launch argv is still compared
-    exactly elsewhere.
+    exactly elsewhere. Different base ids and explicit reasoning mismatches still
+    fail closed. An exact-string check once rejected a real Pi 0.99.1 receipt
+    for this reason (2026-09-30).
     """
 
     if not isinstance(value, str) or not value.strip():
