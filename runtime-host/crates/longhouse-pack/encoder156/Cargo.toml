@@ -1,0 +1,15 @@
+# Source pin only. Cargo does not permit linking two versions of zstd-sys.
+# The parent build selects compression sources without building this crate.
+[workspace]
+
+[package]
+name = "pack-encoder-source"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "source.rs"
+
+[dependencies]
+zstd-sys = { version = "=2.0.13", default-features = false }

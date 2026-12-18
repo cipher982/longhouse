@@ -110,7 +110,22 @@ pub fn read_verified_compressed(
     expected_object_hash: &str,
     max_bytes: usize,
 ) -> Result<Vec<u8>, ObjectReadError> {
-    let path = safe_object_path(objects_root, object_path, Some(expected_object_hash))?;
+    let path = match safe_object_path(objects_root, object_path, Some(expected_object_hash)) {
+        Err(missing @ ObjectReadError::NotFound(_)) => {
+            return longhouse_pack::read_packed(objects_root, object_path, max_bytes).map_err(
+                |err| {
+                    if longhouse_pack::is_missing(&err) {
+                        missing
+                    } else {
+                        ObjectReadError::CorruptPayload(format!(
+                            "cannot read packed {object_path}: {err}"
+                        ))
+                    }
+                },
+            );
+        }
+        result => result?,
+    };
     let file = fs::File::open(&path).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             ObjectReadError::NotFound(format!("object not found: {object_path}"))

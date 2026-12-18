@@ -146,6 +146,12 @@ MANIFESTS = (
     "runtime-host/crates/longhouse-catalogd/Cargo.toml",
     "runtime-host/crates/longhouse-core/Cargo.toml",
     "runtime-host/crates/longhouse-runtime/Cargo.toml",
+    "runtime-host/crates/longhouse-pack/Cargo.toml",
+    "runtime-host/crates/longhouse-pack/build.rs",
+    "runtime-host/crates/longhouse-pack/encoder156/Cargo.toml",
+    "runtime-host/crates/longhouse-pack/encoder156/Cargo.lock",
+    "runtime-host/crates/longhouse-pack/encoder156/source.rs",
+    "runtime-host/crates/longhouse-pack/encoder156/encoder.c",
     "runtime-host/crates/longhouse-search-core/Cargo.toml",
     "runtime-host/crates/longhouse-searchd/Cargo.toml",
 )

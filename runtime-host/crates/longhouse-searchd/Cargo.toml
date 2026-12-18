@@ -16,6 +16,7 @@ chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 libc = "0.2"
 longhouse-core = { path = "../longhouse-core" }
+longhouse-pack = { path = "../longhouse-pack" }
 longhouse-search-core = { path = "../longhouse-search-core" }
 parking_lot = "0.12"
 rusqlite = { version = "0.40", default-features = false, features = ["bundled", "cache", "fallible_uint", "hooks"] }

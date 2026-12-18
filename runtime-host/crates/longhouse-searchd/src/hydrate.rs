@@ -222,13 +222,7 @@ impl RenderHydrator {
         if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
         }
-        let path = self
-            .root
-            .join("render")
-            .join("v2")
-            .join(&digest[..2])
-            .join(format!("{digest}.zst"));
-        let decoded = Arc::new(load_render_object(&path, digest)?);
+        let decoded = Arc::new(load_render_object(&self.root, digest)?);
         // Charge record slots, all owned string buffers, and both cache keys.
         // Allocator and hash table overhead are outside this payload budget.
         let size = decoded.capacity() * size_of::<RenderRecord>()
@@ -258,8 +252,15 @@ impl RenderHydrator {
     }
 }
 
-fn load_render_object(path: &Path, expected_hash: &str) -> Option<Vec<RenderRecord>> {
-    let compressed = fs::read(path).ok()?;
+fn load_render_object(root: &Path, expected_hash: &str) -> Option<Vec<RenderRecord>> {
+    let key = format!("render/v2/{}/{expected_hash}.zst", &expected_hash[..2]);
+    let compressed = match fs::read(root.join(&key)) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            longhouse_pack::read_packed(root, &key, 8 << 20).ok()?
+        }
+        Err(_) => return None,
+    };
     let actual_hash = hex_lower(&Sha256::digest(&compressed));
     if actual_hash != expected_hash {
         return None;
@@ -282,6 +283,47 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(format!("{digest}.zst")), blob).unwrap();
         digest
+    }
+
+    #[test]
+    fn packed_render_supplies_search_snippets_without_loose_file() {
+        let root = std::env::temp_dir().join(format!("searchd-pack-{}", uuid::Uuid::new_v4()));
+        let digest = store_object(&root, json!({"content_text":"from archive"}));
+        let file = root.join(format!("render/v2/{}/{digest}.zst", &digest[..2]));
+        let data = fs::read(&file).unwrap();
+        let mut item = (data.len() as u32).to_le_bytes().to_vec();
+        item.extend_from_slice(&data);
+        fs::create_dir(root.join("pack-v1")).unwrap();
+        let db = rusqlite::Connection::open(root.join("pack-v1/render.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE blocks(id INTEGER PRIMARY KEY, data BLOB);
+            CREATE TABLE files(kind TEXT,digest BLOB,size INTEGER,level INTEGER,address INTEGER);",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO blocks VALUES (1,?)",
+            [zstd::bulk::compress(&item, 3).unwrap()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO files VALUES ('render',?,?,0,4294967296)",
+            (Sha256::digest(&data).to_vec(), data.len()),
+        )
+        .unwrap();
+        drop(db);
+        fs::remove_file(&file).unwrap();
+        let mut cache = RenderHydrator::new(root.clone());
+        assert_eq!(
+            cache.read_object(&digest).unwrap()[0]
+                .content_text
+                .as_deref(),
+            Some("from archive")
+        );
+        fs::write(&file, b"corrupt").unwrap();
+        assert!(RenderHydrator::new(root.clone())
+            .read_object(&digest)
+            .is_none());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

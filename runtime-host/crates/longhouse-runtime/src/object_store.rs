@@ -1307,7 +1307,13 @@ impl ImmutableObjectStore {
         let rel_path = media_object_relative_path(sha256)?;
         let path = match self.resolve_existing_path(&rel_path, sha256) {
             Ok(p) => p,
-            Err(ObjectStoreError::NotFound(_)) => return Ok(None),
+            Err(ObjectStoreError::NotFound(_)) => {
+                return match self.read_media_blob(sha256, MAX_MEDIA_BYTES) {
+                    Ok(bytes) => Ok(Some(bytes.len() as u64)),
+                    Err(ObjectStoreError::NotFound(_)) => Ok(None),
+                    Err(err) => Err(err),
+                };
+            }
             Err(err) => return Err(err),
         };
         let meta = fs::metadata(&path).map_err(|err| {
@@ -1355,7 +1361,21 @@ impl ImmutableObjectStore {
         expected_sha256: &str,
         max_bytes: usize,
     ) -> Result<Vec<u8>, ObjectStoreError> {
-        let path = self.resolve_existing_path(rel_path, expected_sha256)?;
+        let path = match self.resolve_existing_path(rel_path, expected_sha256) {
+            Err(missing @ ObjectStoreError::NotFound(_)) => {
+                return longhouse_pack::read_packed(&self.objects_root, rel_path, max_bytes)
+                    .map_err(|err| {
+                        if longhouse_pack::is_missing(&err) {
+                            missing
+                        } else {
+                            ObjectStoreError::Corrupt(format!(
+                                "cannot read packed {rel_path}: {err}"
+                            ))
+                        }
+                    });
+            }
+            result => result?,
+        };
         let file = File::open(&path).map_err(|err| {
             if err.kind() == io::ErrorKind::NotFound {
                 ObjectStoreError::NotFound(format!("object not found: {rel_path}"))
@@ -2844,6 +2864,50 @@ mod tests {
             encode_render_object_payload(&bad_order),
             Err(ObjectStoreError::Validation(_))
         ));
+    }
+
+    #[test]
+    fn packed_history_reads_through_all_object_paths_and_loose_corruption_is_not_masked() {
+        let root = temp_objects_root("pack");
+        let _cleanup = DirCleanup(root.clone());
+        let store = ImmutableObjectStore::new(root.clone());
+        let media = b"fixture";
+        let hash = sha256_hex(media);
+        let packed = root.join("pack-v1");
+        fs::create_dir_all(&packed).unwrap();
+        let mut record = (media.len() as u32).to_le_bytes().to_vec();
+        record.extend_from_slice(media);
+        let frame = zstd::bulk::compress(&record, 3).unwrap();
+        for name in ["source.db", "render.db"] {
+            let db = rusqlite::Connection::open(packed.join(name)).unwrap();
+            db.execute_batch("CREATE TABLE blocks(id INTEGER PRIMARY KEY, data BLOB);
+                CREATE TABLE files(kind TEXT,digest BLOB,size INTEGER,level INTEGER,address INTEGER);").unwrap();
+            db.execute("INSERT INTO blocks VALUES(1,?)", [&frame])
+                .unwrap();
+            for kind in ["media", "raw", "render"] {
+                db.execute(
+                    "INSERT INTO files VALUES(?,?,7,0,4294967296)",
+                    (kind, Sha256::digest(media).to_vec()),
+                )
+                .unwrap();
+            }
+        }
+        assert_eq!(store.head_media_blob(&hash).unwrap(), Some(7));
+        assert_eq!(store.read_media_blob(&hash, 7).unwrap(), media);
+        assert!(store.read_media_blob(&hash, 6).is_err());
+        for key in [
+            raw_object_relative_path(&hash).unwrap(),
+            render_object_relative_path(&hash).unwrap(),
+        ] {
+            let read = || crate::transcript_render::read_verified_compressed(&root, &key, &hash, 7);
+            assert_eq!(read().unwrap(), media);
+            fs::create_dir_all(root.join(&key).parent().unwrap()).unwrap();
+            fs::write(root.join(&key), b"corrupt").unwrap();
+            assert!(read().is_err());
+        }
+        let written = store.put_media_blob(&hash, media).unwrap();
+        fs::write(root.join(written.object_path), b"corrupt").unwrap();
+        assert!(store.read_media_blob(&hash, 7).is_err());
     }
 
     #[test]

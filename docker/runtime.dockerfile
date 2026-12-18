@@ -202,6 +202,9 @@ COPY runtime-host/crates/longhouse-catalog-core/Cargo.toml runtime-host/crates/l
 COPY runtime-host/crates/longhouse-catalogd/Cargo.toml runtime-host/crates/longhouse-catalogd/
 COPY runtime-host/crates/longhouse-core/Cargo.toml runtime-host/crates/longhouse-core/
 COPY runtime-host/crates/longhouse-runtime/Cargo.toml runtime-host/crates/longhouse-runtime/
+COPY runtime-host/crates/longhouse-pack/Cargo.toml runtime-host/crates/longhouse-pack/
+COPY runtime-host/crates/longhouse-pack/build.rs runtime-host/crates/longhouse-pack/
+COPY runtime-host/crates/longhouse-pack/encoder156/ runtime-host/crates/longhouse-pack/encoder156/
 COPY runtime-host/crates/longhouse-search-core/Cargo.toml runtime-host/crates/longhouse-search-core/
 COPY runtime-host/crates/longhouse-searchd/Cargo.toml runtime-host/crates/longhouse-searchd/
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
@@ -211,11 +214,13 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
              runtime-host/crates/longhouse-catalogd/src \
              runtime-host/crates/longhouse-core/src/bin \
              runtime-host/crates/longhouse-runtime/src \
+             runtime-host/crates/longhouse-pack/src \
              runtime-host/crates/longhouse-search-core/src \
              runtime-host/crates/longhouse-searchd/src; \
     printf '' > runtime-host/crates/longhouse-catalog-core/src/lib.rs; \
     printf '' > runtime-host/crates/longhouse-catalogd/src/lib.rs; \
     printf '' > runtime-host/crates/longhouse-core/src/lib.rs; \
+    printf '' > runtime-host/crates/longhouse-pack/src/lib.rs; \
     printf '' > runtime-host/crates/longhouse-search-core/src/lib.rs; \
     printf '' > runtime-host/crates/longhouse-searchd/src/lib.rs; \
     printf 'fn main() {}\n' > runtime-host/crates/longhouse-core/src/bin/golden_parity.rs; \
@@ -248,6 +253,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
            runtime-host/crates/longhouse-catalogd/src \
            runtime-host/crates/longhouse-core/src \
            runtime-host/crates/longhouse-runtime/src \
+           runtime-host/crates/longhouse-pack/src \
            runtime-host/crates/longhouse-search-core/src \
            runtime-host/crates/longhouse-searchd/src
 COPY runtime-host/crates/ runtime-host/crates/

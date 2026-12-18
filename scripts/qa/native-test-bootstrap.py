@@ -394,6 +394,12 @@ def main() -> int:
             # cargo offline; a fresh hosted VM has an empty registry, which only wisp's warm
             # cache hid.
             subprocess.run(
+                ["cargo", "fetch", "--manifest-path", "runtime-host/crates/longhouse-pack/encoder156/Cargo.toml", "--locked"],
+                cwd=ROOT,
+                env=environment,
+                check=True,
+            )
+            subprocess.run(
                 ["cargo", "fetch", "--manifest-path", "runtime-host/Cargo.toml", "--locked"],
                 cwd=ROOT,
                 env=environment,

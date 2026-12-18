@@ -92,6 +92,9 @@ COPY runtime-host/crates/longhouse-catalog-core/Cargo.toml runtime-host/crates/l
 COPY runtime-host/crates/longhouse-catalogd/Cargo.toml runtime-host/crates/longhouse-catalogd/
 COPY runtime-host/crates/longhouse-core/Cargo.toml runtime-host/crates/longhouse-core/
 COPY runtime-host/crates/longhouse-runtime/Cargo.toml runtime-host/crates/longhouse-runtime/
+COPY runtime-host/crates/longhouse-pack/Cargo.toml runtime-host/crates/longhouse-pack/
+COPY runtime-host/crates/longhouse-pack/build.rs runtime-host/crates/longhouse-pack/
+COPY runtime-host/crates/longhouse-pack/encoder156/ runtime-host/crates/longhouse-pack/encoder156/
 COPY runtime-host/crates/longhouse-search-core/Cargo.toml runtime-host/crates/longhouse-search-core/
 COPY runtime-host/crates/longhouse-searchd/Cargo.toml runtime-host/crates/longhouse-searchd/
 RUN set -eu; \
@@ -101,16 +104,19 @@ RUN set -eu; \
       runtime-host/crates/longhouse-catalogd/src \
       runtime-host/crates/longhouse-core/src \
       runtime-host/crates/longhouse-runtime/src \
+      runtime-host/crates/longhouse-pack/src \
       runtime-host/crates/longhouse-search-core/src \
       runtime-host/crates/longhouse-searchd/src; \
     printf '' > runtime-host/crates/longhouse-catalog-core/src/lib.rs; \
     printf '' > runtime-host/crates/longhouse-catalogd/src/lib.rs; \
     printf '' > runtime-host/crates/longhouse-core/src/lib.rs; \
+    printf '' > runtime-host/crates/longhouse-pack/src/lib.rs; \
     printf '' > runtime-host/crates/longhouse-search-core/src/lib.rs; \
     printf '' > runtime-host/crates/longhouse-searchd/src/lib.rs; \
     printf 'fn main() {}\n' > runtime-host/crates/longhouse-catalogd/src/main.rs; \
     printf 'fn main() {}\n' > runtime-host/crates/longhouse-runtime/src/main.rs; \
     printf 'fn main() {}\n' > runtime-host/crates/longhouse-searchd/src/main.rs; \
+    cargo fetch --manifest-path runtime-host/crates/longhouse-pack/encoder156/Cargo.toml --locked && \
     (cd runtime-host && cargo fetch --locked && \
       CARGO_TARGET_DIR="$rh_target" cargo build --locked --offline --profile ci-test \
         --bin longhouse-catalogd --bin longhouse-searchd --bin longhouse-server); \
@@ -119,6 +125,7 @@ RUN set -eu; \
       runtime-host/crates/longhouse-catalogd/src \
       runtime-host/crates/longhouse-core/src \
       runtime-host/crates/longhouse-runtime/src \
+      runtime-host/crates/longhouse-pack/src \
       runtime-host/crates/longhouse-search-core/src \
       runtime-host/crates/longhouse-searchd/src \
       "$rh_target"/ci-test/longhouse* \

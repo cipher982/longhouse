@@ -779,6 +779,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "hex"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
 name = "http"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1187,6 +1193,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "longhouse-pack"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "cc",
+ "clap",
+ "hex",
+ "rayon",
+ "rusqlite",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "zstd",
+ "zstd-sys",
+]
+
+[[package]]
 name = "longhouse-runtime"
 version = "0.1.88"
 dependencies = [
@@ -1202,6 +1226,7 @@ dependencies = [
  "longhouse-catalog-core",
  "longhouse-catalogd",
  "longhouse-core",
+ "longhouse-pack",
  "longhouse-search-core",
  "longhouse-searchd",
  "ort",
@@ -1247,6 +1272,7 @@ dependencies = [
  "clap",
  "libc",
  "longhouse-core",
+ "longhouse-pack",
  "longhouse-search-core",
  "parking_lot",
  "rusqlite",

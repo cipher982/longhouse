@@ -26,6 +26,7 @@ libc = "0.2"
 longhouse-catalog-core = { path = "../longhouse-catalog-core" }
 longhouse-catalogd = { path = "../longhouse-catalogd" }
 longhouse-core = { path = "../longhouse-core" }
+longhouse-pack = { path = "../longhouse-pack" }
 longhouse-search-core = { path = "../longhouse-search-core" }
 longhouse-searchd = { path = "../longhouse-searchd" }
 ort = { version = "2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic"], optional = true }
@@ -40,6 +41,7 @@ thiserror = "2"
 tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"], optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "sync", "time", "macros", "io-util", "process"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
@@ -47,4 +49,3 @@ zstd = "0.13"
 
 [dev-dependencies]
 tokio-tungstenite = "0.29"
-tower = { version = "0.5", features = ["util"] }

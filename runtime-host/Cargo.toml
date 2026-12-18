@@ -4,6 +4,7 @@ members = [
     "crates/longhouse-catalog-core",
     "crates/longhouse-catalogd",
     "crates/longhouse-core",
+    "crates/longhouse-pack",
     "crates/longhouse-runtime",
     "crates/longhouse-search-core",
     "crates/longhouse-searchd",
