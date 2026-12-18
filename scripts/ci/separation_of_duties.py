@@ -9,7 +9,7 @@ commit may therefore touch only one of these classes:
             vocabulary both sides read, so it moves the verdict like the oracles do)
   subject   server/zerg/** (the rest), engine/**, schemas/**, config/**
   guard     the code that enforces this rule and the verifier boundary (GUARD_FILES), and, as later phases of
-            control-plane docs/specs/multi-agent-dev-loop-speed.md (change 6) land, the replay guard and corpus
+            the replay guard and corpus land
 
 Files in none of these (web, ios, docs, tests, workflows, the boundary allowlist, the generated contract manifests in
 DERIVED_FILES) combine with anything. The
@@ -144,7 +144,7 @@ def check(base: str | None, head: str, root: Path = ROOT) -> int:
         print(
             f"separation-of-duties: {bad} commit(s) refused. A commit may change the verifier, the product it judges, "
             "or the guard, never two of them: split it into separate commits (verifier first when the product change "
-            "depends on it) and land each. Spec: control-plane docs/specs/multi-agent-dev-loop-speed.md, change 6.",
+            "depends on it) and land each.",
             file=sys.stderr,
         )
         return 1
