@@ -2070,6 +2070,14 @@ impl DeferredNotices {
     }
 }
 
+/// A new Helm launch makes one bounded registration attempt and starts the provider
+/// even when it fails, retrying in the background under the same identity (4xx
+/// policy or auth failures stop at once, transient ones retry for the provider's
+/// lifetime). Coordination authority is never injected into a running bridge
+/// later: that would create a mutable credential lifecycle across provider
+/// processes for a case a relaunch already covers, so coordination fails closed
+/// until relaunch. Notices are buffered (`DeferredNotices`) so the retry thread
+/// never writes over the provider's TUI.
 pub struct ManagedRegistrationRetry {
     pub provider_alive: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,

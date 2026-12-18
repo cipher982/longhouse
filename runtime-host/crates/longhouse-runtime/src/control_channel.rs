@@ -43,6 +43,15 @@ const CLOSE_DEVICE_TAKEN: u16 = 4409;
 const CLOSE_UNAUTHORIZED: u16 = 4401;
 const CLOSE_SERVICE_RESTART: u16 = 1012;
 
+/// Write admission and process identity, served on `/api/health`, the control
+/// channel hello ack and each SSE `connected` frame (`schemas/host_link.yml`).
+///
+/// `runtime_epoch` is a random per-process id that clients compare only for
+/// equality: a new epoch means a different process answered, so caches are
+/// invalidated and backoff reset, but it never ends an "updating" claim by
+/// itself. Only serving evidence does (`admission: open`, a reopen event or an
+/// accepted write). A planned restart is a claim with a horizon: it may calm an
+/// outage for a bounded time and must never hide one.
 #[derive(Debug)]
 pub struct RuntimeAdmission {
     pub runtime_epoch: String,

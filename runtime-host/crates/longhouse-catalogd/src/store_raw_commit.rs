@@ -1264,6 +1264,11 @@ impl CatalogWriteStore {
             let mut s_launch_surface = sf_str("launch_surface");
             let mut s_render_state: Option<String> = Some(input.render_state.clone());
 
+            // Launch provenance is sticky: a recorded actor (managed launch, Console
+            // session, or the provider) is never overwritten and an actor-less envelope
+            // never clears one. Only a session with no provenance at all, on a machine
+            // credential marked automation, is stamped "automation" (which hides it by
+            // default); origin_kind and launch_surface are left alone.
             if s_launch_actor.as_deref().unwrap_or("").is_empty() {
                 let recorded_actor = existing_session
                     .as_ref()

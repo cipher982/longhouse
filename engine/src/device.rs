@@ -5303,7 +5303,8 @@ fn run_restart_command(
                 && command.program == "launchctl"
                 && command.args.first().is_some_and(|arg| arg == "kickstart") =>
         {
-            // launchctl 113 means the inspected service is not registered.
+            // launchctl 113 means the inspected service is not registered (an unloaded
+            // launchd definition made kickstart fail this way on a dogfood Mac).
             // Load its existing definition; do not regenerate it or treat
             // permission failures and unknown service state as absence.
             let path = existing_service.ok_or(failure.message)?;

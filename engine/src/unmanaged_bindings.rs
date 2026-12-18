@@ -57,6 +57,9 @@ const TRANSCRIPT_MTIME_WINDOW: chrono::Duration = chrono::Duration::hours(24);
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const LSOF_CALL_TIMEOUT: Duration = Duration::from_secs(2);
 /// Stop starting more optional work after this cooperative per-pass budget.
+/// Status publication must not wait on optional Shadow discovery: an unbounded
+/// pass took 16.6 s and the Shadow refresh failed at 22.7 s, which aged the
+/// projection past its 60 s freshness bound.
 /// Expiry is non-authoritative, not an empty or complete process inventory.
 const UNMANAGED_REFRESH_BUDGET: Duration = Duration::from_secs(10);
 

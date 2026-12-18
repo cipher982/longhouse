@@ -50,6 +50,13 @@ use crate::state::session_phase::PhaseLedgerRow;
 
 const HEARTBEAT_POST_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_MACHINE_EVIDENCE_FACTS_PER_FAMILY: usize = 2_048;
+/// The Runtime Host reads machine evidence only through the rows a heartbeat's
+/// `identities` array names, so the engine ships just those rows (changed rows
+/// take slots first) and omits the rest. Omitting a row deletes nothing:
+/// freshness is a read-time lease on the host. Measured 2026-10: the full-state
+/// heartbeat was 2.09 MB (4,735 fact rows); referenced rows only came to 229 KB
+/// raw, 54 KB gzip. Server-side revisions and deltas were rejected: more
+/// protocol and server state to save bytes the host never used.
 const MAX_REDUCER_EVIDENCE_FACTS: usize = 256;
 /// Keep a rotating repair slice available while changed facts churn.
 const ROTATING_EVIDENCE_REFRESH_BUDGET: usize = MAX_REDUCER_EVIDENCE_FACTS / 4;
@@ -463,6 +470,9 @@ pub struct ShippingProgress {
 // Leave a small publication/observer margin inside the 60s product target.
 // Native status publication and its consumer add latency after the daemon's
 // monotonic observation crosses the boundary.
+// A real pending-work stall was measured detected at 51.6 to 56.5 s with this alarm.
+// Pending work is required: no pending work means no stall, however old the last upload,
+// (one reported "stall" was really 6,299 queued scans still draining, not an idle false positive).
 const SHIPPING_PROGRESS_STALL_THRESHOLD_SECS: u64 = 55;
 
 #[derive(Debug, Clone, Copy)]
@@ -1198,7 +1208,9 @@ fn allocated_database_bytes(conn: &rusqlite::Connection) -> anyhow::Result<u64> 
 /// The digest covers fields that change session identity, ownership, control,
 /// or visible state. It deliberately excludes observation timestamps and
 /// freshness counters so frequent heartbeats can refresh liveness without
-/// forcing the Runtime Host to re-run snapshot cleanup work.
+/// forcing the Runtime Host to re-run snapshot cleanup work. A trigger that hashed
+/// `activity.observed_at` once re-sent a 2 MB heartbeat the moment each POST
+/// finished (one Mac: 9,859 sends over 1 s in a day, 2026-10-06).
 ///
 /// Activity is folded in explicitly. `ResolvedLocalSession::phase` is always
 /// `None` in production — phases live in the ledger, not the resolved session

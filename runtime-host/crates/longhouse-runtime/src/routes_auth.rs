@@ -74,11 +74,12 @@ pub const DEVICE_TOKEN_PREFIX: &str = "zdt_";
 
 /// The cookie outlives any session; the catalog's idle rule decides validity.
 const SESSION_COOKIE_MAX_AGE: i64 = 400 * 24 * 60 * 60;
-/// Minting a device token or approving `longhouse auth` needs a sign-in this recent (the session's
-/// `created_at`), so a stolen browser cookie cannot create a permanent credential. On a hosted
-/// tenant "sign in again" is a fresh handoff, which prompts only if the control-plane session is
-/// gone: a stolen tenant cookie cannot mint, a stolen control-plane session still can. A device
-/// token can never mint another (`refuse_device_credential`).
+/// Step-up window: minting a device token, approving `longhouse auth`, starting an export or
+/// deleting an account needs a sign-in this recent (the session's `created_at`). A stolen browser
+/// cookie must not create a permanent credential, hand over every transcript or destroy them. On a
+/// hosted tenant "sign in again" is a fresh handoff, which prompts only if the control-plane
+/// session is gone: a stolen tenant cookie cannot mint, a stolen control-plane session still can.
+/// A device token can never mint another (`refuse_device_credential`).
 pub const RECENT_LOGIN_MAX_AGE_SECONDS: i64 = 600;
 pub const DEVICE_TOKEN_TOUCH_INTERVAL_SECONDS: i64 = 3600;
 

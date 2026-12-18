@@ -413,6 +413,12 @@ pub fn create_catalog_snapshot(
 }
 
 impl CatalogWriteStore {
+    /// Mark or unmark a machine credential as automation.
+    ///
+    /// Marking also reclassifies that owner's existing sessions for the machine
+    /// whose `launch_actor` is null and which are not Console sessions, in this one
+    /// write transaction (the caller then mirrors each id to searchd). Unmarking
+    /// clears only the flag: history is not guessed back to visible.
     pub fn set_device_automation(
         &mut self,
         owner_id: i64,

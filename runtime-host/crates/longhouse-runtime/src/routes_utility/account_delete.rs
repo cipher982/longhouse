@@ -38,6 +38,10 @@ struct SessionDeleteReport {
     partial: Vec<String>,
 }
 
+/// One row per store, so a report can say exactly what is left: `deleted`,
+/// `nothing_there`, `incomplete` (named in `partial`), and `ages_out` for backups,
+/// which are never reported as deleted. The two archive tiers are always
+/// `nothing_there` here: this runtime has no older archive store to purge.
 fn build_deletion_tiers(
     live_touched: bool,
     search_touched: bool,
@@ -555,6 +559,10 @@ pub(super) async fn delete_user_account_handler(
         );
     }
 
+    // Order matters. Revoke every device token first (a machine that keeps shipping would
+    // re-create what is being deleted), purge every store, delete export archives (each is a
+    // full copy), and only when nothing is left ask the control plane to close the tenant.
+    // There is no soft delete or grace period: the Privacy copy promises immediacy.
     // 1. Revoke all owner device tokens first so machines stop shipping immediately.
     let mut device_tokens_revoked = 0usize;
     if let Ok(list_res) = state

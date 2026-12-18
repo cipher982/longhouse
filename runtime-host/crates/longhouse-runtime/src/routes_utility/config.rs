@@ -53,6 +53,9 @@ pub(super) const MAX_REPORT_FILES: usize = 4;
 pub(super) const MAX_REPORT_DESCRIPTION_CHARS: usize = 10_000;
 pub(super) const MAX_REPORT_CONTEXT_BYTES: usize = 128 * 1024;
 
+// An export is a full copy of the owner's transcripts, so it is fetched only through the owner's
+// authenticated session (never a bearer link), expires after this long, and every deletion path
+// removes all of an owner's exports first.
 pub(super) const EXPORT_TTL_HOURS: i64 = 24;
 pub(super) const EXPORT_MAX_MEDIA_BYTES: usize = 64 * 1024 * 1024;
 pub(super) const DELETE_MAX_OBJECT_BYTES: usize = 64 * 1024 * 1024;
@@ -66,6 +69,16 @@ pub(super) const MACHINE_SUMMARY_KEY_PURPOSE: &[u8] = b"longhouse/machine-summar
 
 pub(super) const FUNNEL_SCHEMA: &str = "longhouse.tenant-funnel.v1";
 
+/// Deletion never claims backups are deleted: the off-site key cannot delete, and
+/// the backup tail is stated instead. Retention keeps 14 daily, 8 weekly, 12 monthly
+/// and 2 annual snapshots (plus hourly and latest), so a transcript removed from live
+/// storage can sit in backups for up to about two years, plus up to a week until
+/// weekly maintenance collects unreferenced blocks. Never publish "backups expire
+/// within 30 days": making that true would mean zeroing the other tiers and cutting
+/// recovery depth on the only off-site copy. If a hard ceiling is wanted, drop the
+/// annual tier and say "up to 12 months". When the retention policy changes, change
+/// this note and the same wording in `web/src/features/auth/DataSettingsPage.tsx`,
+/// the Privacy, Security and Terms pages under `web/src/features/marketing/legal/`.
 pub(super) const BACKUP_RETENTION_NOTE: &str =
     "Encrypted off-site backups of hosted workspaces are not edited. \
 Snapshots keep 14 daily, 8 weekly, 12 monthly and 2 annual copies, so deleted data can remain in a \

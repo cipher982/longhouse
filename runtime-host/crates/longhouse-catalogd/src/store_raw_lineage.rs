@@ -95,6 +95,15 @@ pub(crate) fn resolve_session_owner_id(
     Ok(None)
 }
 
+/// Whether an unrevoked machine credential of this owner is marked automation.
+///
+/// The credential's authority classifies a session, never its content: matching
+/// each automation source by preamble text or folder name meant every new source
+/// stayed visible in the timeline until someone wrote another matcher (an email
+/// agent shipped by `ship --file` had 29 visible sessions in 3 days, 2026-10-07).
+/// Called inside the storage commit's own write transaction, not from the
+/// request's auth snapshot, so an envelope authenticated just before the mark
+/// cannot slip past both the backfill and ingest.
 pub(crate) fn machine_is_automation(
     conn: &Connection,
     owner_id: Option<&str>,
@@ -882,4 +891,32 @@ pub(crate) fn caller_session_id(
         .optional()
         .map_err(StoreError::from)?;
     Ok(found)
+}
+
+#[cfg(test)]
+mod automation_tests {
+    use super::machine_is_automation;
+    use rusqlite::Connection;
+
+    fn conn_with_tokens() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE device_tokens (owner_id INTEGER, device_id TEXT, revoked_at TEXT, automation INTEGER);
+             INSERT INTO device_tokens VALUES (1, 'auto-box', NULL, 1);
+             INSERT INTO device_tokens VALUES (1, 'plain-box', NULL, 0);
+             INSERT INTO device_tokens VALUES (1, 'revoked-box', '2026-01-01', 1);",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn automation_machine_is_scoped_to_owner_and_an_unrevoked_credential() {
+        let conn = conn_with_tokens();
+        assert!(machine_is_automation(&conn, Some("1"), "auto-box").unwrap());
+        assert!(!machine_is_automation(&conn, Some("1"), "plain-box").unwrap());
+        assert!(!machine_is_automation(&conn, Some("1"), "revoked-box").unwrap());
+        assert!(!machine_is_automation(&conn, Some("2"), "auto-box").unwrap());
+        assert!(!machine_is_automation(&conn, None, "auto-box").unwrap());
+    }
 }

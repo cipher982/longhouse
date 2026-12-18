@@ -1038,6 +1038,11 @@ async fn cmd_serve(args: ServeArgs) -> Result<()> {
     let shutdown_state = state.clone();
     let app = build_router(state, enforce_local_host);
 
+    // The bound port is what the host agent's probe and every client treat as
+    // "serving". A tenant is capped at its CPU quota, and boot work (storage
+    // workers, searchd) throttled the first browser timeline reads past the 3.25 s
+    // catalog budget for about 7 s after every bind (2026-12-14), so keep boot work
+    // out of the first seconds; the web app waits on `catalog_unavailable` for the rest.
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
         .with_context(|| format!("bind TCP listener on {bind_addr}"))?;

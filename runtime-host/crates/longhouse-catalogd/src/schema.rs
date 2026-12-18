@@ -15,6 +15,9 @@ use uuid::Uuid;
 
 use crate::store::StoreError;
 
+// Startup trusts this transactionally maintained accounting generation instead of
+// rescanning every object: on a 50 GB catalog the rescan made catalogd startup take 78 s
+// (a 502 window during reprovision) against about 3 s when the generation matches.
 pub const STORAGE_TELEMETRY_ACCOUNTING_GENERATION: &str = "storage-telemetry-v2";
 pub const SESSION_RENDER_STATE_GENERATION: &str = "session-render-state-v1";
 pub const SUBAGENT_PARENT_GENERATION: &str = "subagent-parent-retired-v1";

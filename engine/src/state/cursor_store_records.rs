@@ -16,6 +16,7 @@ pub use crate::normalize::cursor::{cursor_record_hash, CursorRawRecord};
 /// Keep each receipt-backed payload cleanup small enough that it cannot hold
 /// SQLite's writer for the lifetime of the store. The next invocation starts
 /// after rows already cleared, so repeated batches make forward progress.
+/// An unbounded payload-cleanup UPDATE once stalled the installed engine.
 pub const CURSOR_DRAIN_BATCH_RECORDS: u64 = 128;
 pub const CURSOR_DRAIN_BATCH_BYTES: u64 = 4 * 1024 * 1024;
 

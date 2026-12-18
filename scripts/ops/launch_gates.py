@@ -907,7 +907,17 @@ def gate_quiet_dogfood(ctx: Context) -> Result:
 
 
 def gate_deploy_calm(ctx: Context) -> Result:
-    """Dogfood's last CALM_DAYS complete UTC days each under the user-visible error budget (Sauron's daily receipt)."""
+    """Dogfood's last CALM_DAYS complete UTC days each under the user-visible error budget (Sauron's daily receipt).
+
+    An error minute is a minute in which the edge served at least one 5xx on a user path (pages
+    and assets; not agent ingest, beacons, health, internal or metrics routes), so it counts what
+    a browser got, edge-generated 502s included. The producer pages on a non-schema deploy with
+    writes closed over 30 s or 3 or more error minutes in its window, a failed or stuck deploy
+    (writes closed 240 s without a reopen), and a day past 15 error minutes. The 15-minute budget
+    (1% of a day) was set from the 2026-12-02..09 baseline of 19 to 68 error minutes a day, mostly
+    around deploys; the background rate unrelated to deploys was 1 to 27 a day (median 8), so the
+    budget leaves room for that and none for deploys. A schema deploy pages only when it fails.
+    """
     gate = "deploy-calm"
     result = Result(
         gate,

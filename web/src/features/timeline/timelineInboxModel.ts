@@ -93,7 +93,8 @@ function explicitAutomationClassification(
  * Automation is declared provenance only. The server owns classification
  * (launch provenance, automation machine credentials) and hides what it
  * classifies; no client guesses from a folder name, so web and iOS agree
- * (control-plane docs/specs/automation-machine-credentials.md).
+ * (the Runtime Host stamps `launch_actor = "automation"` from the machine
+ * credential, see `machine_is_automation` in the catalogd).
  */
 export function isAutomationSession(
   session: TimelineSessionCard["head"],
