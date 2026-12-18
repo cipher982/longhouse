@@ -205,7 +205,7 @@ async function getCurrentUser(): Promise<User | null> {
 
 /** Returns whether this browser is signed out afterwards. */
 async function logoutFromServer(everywhere: boolean): Promise<boolean> {
-  const suffix = everywhere ? '?everywhere=1' : '';
+  const suffix = everywhere ? '?everywhere=true' : '';
   try {
     const response = await fetchAuth(`${config.apiBaseUrl}/auth/logout${suffix}`, {
       method: 'POST',

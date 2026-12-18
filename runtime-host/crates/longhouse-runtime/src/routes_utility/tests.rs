@@ -56,9 +56,27 @@ async fn sign_session_jwt(state: &AppState, owner_id: i64) -> String {
 fn open_test_tenant(
     name: &str,
     auth_disabled: bool,
+    utility_cfg: UtilityConfig,
+    internal_secret: Option<String>,
+    enable_e2e_reset: bool,
+) -> TestTenant {
+    open_test_tenant_with(
+        name,
+        auth_disabled,
+        utility_cfg,
+        internal_secret,
+        enable_e2e_reset,
+        |_| {},
+    )
+}
+
+fn open_test_tenant_with(
+    name: &str,
+    auth_disabled: bool,
     mut utility_cfg: UtilityConfig,
     internal_secret: Option<String>,
     enable_e2e_reset: bool,
+    configure: impl FnOnce(&mut TenantConfig),
 ) -> TestTenant {
     let root = make_temp_dir(name);
     let db_path = root.join("live.db");
@@ -107,6 +125,7 @@ fn open_test_tenant(
     utility_cfg.e2e_reset_enabled = enable_e2e_reset;
 
     tenant_cfg.utility = utility_cfg;
+    configure(&mut tenant_cfg);
     let ctx = TenantContext::open(host, tenant_cfg).unwrap();
     let state = ctx.app_state();
     let router = router().with_state(state.clone());
@@ -1664,4 +1683,97 @@ async fn tenant_sessions_sign_in_read_only_probe_and_sign_out() {
     );
     let (st, _, _) = send_req(&app, get("/api/timeline/sessions", "lhs_not-a-session")).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
+}
+
+
+/// A fake control plane's sign-out-everywhere route: answers `status` and records
+/// each call's internal token and body.
+async fn fake_control_plane(status: StatusCode) -> (String, Arc<std::sync::Mutex<Vec<(String, Value)>>>) {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = calls.clone();
+    let cp = Router::new().route(
+        "/api/identity/sign-out-everywhere",
+        axum::routing::post(move |headers: HeaderMap, axum::Json(body): axum::Json<Value>| {
+            let recorded = recorded.clone();
+            async move {
+                let token = headers
+                    .get("x-internal-token")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                recorded.lock().unwrap().push((token, body));
+                status
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, cp).await.unwrap() });
+    (url, calls)
+}
+
+#[tokio::test]
+async fn logging_out_everywhere_ends_the_control_plane_sign_ins_first() {
+    let secret = test_secret(&["internal", "everywhere", "0123456789"]);
+    for (cp_status, signed_out) in [
+        (StatusCode::SERVICE_UNAVAILABLE, false),
+        (StatusCode::NO_CONTENT, true),
+    ] {
+        let (cp_url, calls) = fake_control_plane(cp_status).await;
+        let tenant = open_test_tenant_with(
+            "everywhere",
+            false,
+            UtilityConfig::default(),
+            Some(secret.clone()),
+            false,
+            |cfg| {
+                cfg.auth_runtime.control_plane_url = Some(cp_url.clone());
+                cfg.auth_runtime.instance_id = Some("everywhere".into());
+            },
+        );
+        let app = crate::build_router(tenant.state.clone(), false);
+        let owner_id = seed_owner(&tenant.state, "owner@test.local", "ADMIN").await;
+        let here = crate::routes_auth::test_session_token(&tenant.state, owner_id).await;
+        let phone = crate::routes_auth::test_session_token(&tenant.state, owner_id).await;
+
+        let (st, headers, body) = send_req(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/auth/logout?everywhere=true")
+                .header(header::AUTHORIZATION, format!("Bearer {here}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            &[(secret.clone(), json!({"tenant": "everywhere"}))]
+        );
+        if signed_out {
+            assert_eq!(st, StatusCode::NO_CONTENT);
+        } else {
+            // Nothing changed, so this browser keeps its cookie and can try again.
+            assert_eq!(st, StatusCode::BAD_GATEWAY);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap()["detail"]["code"],
+                "control_plane_unreachable"
+            );
+            assert!(headers.get(header::SET_COOKIE).is_none());
+        }
+        for token in [&here, &phone] {
+            let (st, _, _) = send_req(
+                &app,
+                Request::builder()
+                    .uri("/api/timeline/sessions")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            let expected = if signed_out { StatusCode::UNAUTHORIZED } else { StatusCode::OK };
+            assert_eq!(st, expected);
+        }
+    }
 }

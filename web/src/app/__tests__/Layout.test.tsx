@@ -100,36 +100,26 @@ describe("Layout mobile navigation", () => {
 });
 
 describe("Layout user menu logout", () => {
-  it("shows one Log out button on hosted tenants (no separate 'Log out everywhere')", () => {
+  function openMenu(ssoUrl: string | null) {
+    const logout = vi.fn().mockResolvedValue(true);
     authMocks.useAuth.mockReturnValue({
-      user: {
-        email: "david010@example.com",
-        display_name: "David",
-        role: "ADMIN",
-      },
-      logout: vi.fn(),
+      user: { email: "owner@example.com", display_name: "Owner", role: "ADMIN" },
+      logout,
     });
     authMocks.useAuthMethods.mockReturnValue({
-      data: {
-        sso_url: "https://control.longhouse.ai",
-        sso_login_url: "https://control.longhouse.ai/auth/start",
-      },
+      data: { sso_url: ssoUrl, sso_login_url: ssoUrl ? `${ssoUrl}/auth/start` : null },
     });
-
     renderLayout();
-    // Open the user dropdown
-    const avatar = screen.getByTitle("Account menu");
-    avatar.click();
+    screen.getByTitle("Account menu").click();
+    return logout;
+  }
 
-    const logoutButtons = screen.getAllByRole("button", { name: /^Log out$/ });
-    expect(logoutButtons).toHaveLength(1);
-
-    // No "Log out everywhere" — the single button does both jobs
-    expect(screen.queryByRole("button", { name: "Log out everywhere" })).not.toBeInTheDocument();
-
-    // Switch account is still there for explicit re-login
-    expect(screen.getByRole("button", { name: "Switch account" })).toBeInTheDocument();
-
+  it("offers Log out and Log out everywhere on hosted tenants", () => {
+    openMenu("https://control.longhouse.ai");
+    // The closed mobile drawer is hidden, so each action is found once.
+    expect(screen.getByRole("button", { name: /^Log out$/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Log out everywhere" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Switch account" })).not.toBeInTheDocument();
     // Plan and billing live on the control plane's dashboard, which would
     // otherwise send an account with a running Longhouse straight back here.
     expect(screen.getByRole("link", { name: "Plan and billing" })).toHaveAttribute(
@@ -138,32 +128,32 @@ describe("Layout user menu logout", () => {
     );
   });
 
-  it("shows one Log out button on self-host tenants (no CP at all)", () => {
-    authMocks.useAuth.mockReturnValue({
-      user: {
-        email: "selfhost@example.com",
-        display_name: "Self Host",
-        role: "ADMIN",
-      },
-      logout: vi.fn(),
-    });
-    authMocks.useAuthMethods.mockReturnValue({
-      data: {
-        sso_url: null,
-        sso_login_url: null,
-      },
-    });
-
-    renderLayout();
-    const avatar = screen.getByTitle("Account menu");
-    avatar.click();
-
-    const logoutButtons = screen.getAllByRole("button", { name: /^Log out$/ });
-    expect(logoutButtons).toHaveLength(1);
-
-    // No CP-only buttons on self-host
-    expect(screen.queryByRole("button", { name: "Log out everywhere" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Switch account" })).not.toBeInTheDocument();
+  it("offers the same two on self-host tenants, without the control plane", () => {
+    openMenu(null);
+    expect(screen.getByRole("button", { name: /^Log out$/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Log out everywhere" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Plan and billing" })).not.toBeInTheDocument();
+  });
+
+  it("logs out this browser only, then signs out of the control plane here", async () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign, replace: vi.fn(), href: "https://me.longhouse.ai/timeline" });
+    const logout = openMenu("https://control.longhouse.ai");
+    await userEvent.click(screen.getByRole("button", { name: /^Log out$/ }));
+    expect(logout).toHaveBeenCalledWith();
+    expect(assign).toHaveBeenCalledWith(expect.stringContaining("https://control.longhouse.ai/auth/logout?return_to="));
+    vi.unstubAllGlobals();
+  });
+
+  it("logs out everywhere on the server and needs no control-plane page", async () => {
+    const assign = vi.fn();
+    const replace = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign, replace, href: "https://me.longhouse.ai/timeline" });
+    const logout = openMenu("https://control.longhouse.ai");
+    await userEvent.click(screen.getByRole("button", { name: "Log out everywhere" }));
+    expect(logout).toHaveBeenCalledWith(true);
+    expect(assign).not.toHaveBeenCalled();
+    expect(replace).toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 });

@@ -34,7 +34,7 @@ use crate::env_config::{lookup_is_falsey, lookup_is_truthy, lookup_nonempty, loo
 use crate::google_jwks::{
     normalize_instance_id, now_epoch_f64, now_epoch_i64, GoogleJwksVerifier, GoogleTokenError,
 };
-use crate::http_util::peer_from_extensions;
+use crate::http_util::{json_err, peer_from_extensions};
 use crate::AppState;
 
 // ---------------------------------------------------------------------------
@@ -1805,7 +1805,7 @@ async fn resolve_password_user(state: &AppState) -> Result<Value, Response> {
 }
 
 // ---------------------------------------------------------------------------
-// Control-plane code exchange (the only control-plane call)
+// Control-plane calls: the sign-in code exchange and sign-out everywhere
 // ---------------------------------------------------------------------------
 
 /// Why an exchange failed: the control plane's status (0 when it could not be
@@ -1891,6 +1891,52 @@ async fn exchange_handoff_code(
         _ => {
             tracing::error!("control plane sign-in answer has no user identity");
             Err(unreachable)
+        }
+    }
+}
+
+/// End every control-plane sign-in of this tenant's owner. A browser still signed in
+/// there would mint a fresh sign-in here on its next visit, so a tenant alone cannot
+/// sign its owner out everywhere. `Ok` without a control plane (self-hosted).
+async fn end_control_plane_sessions(state: &AppState) -> Result<(), Response> {
+    let cfg = &state.auth_runtime.config;
+    let Some(cp_url) = cfg.control_plane_url.as_deref() else {
+        return Ok(());
+    };
+    let tenant = hosted_instance_id(cfg)?;
+    let unreachable = || {
+        json_err(
+            StatusCode::BAD_GATEWAY,
+            json!({
+                "code": "control_plane_unreachable",
+                "message": "Could not reach the Longhouse sign-in service. Nothing was signed out.",
+            }),
+        )
+    };
+    let Some(secret) = internal_api_secret(state) else {
+        tracing::error!("sign out everywhere needs INTERNAL_API_SECRET");
+        return Err(unreachable());
+    };
+    match state
+        .http
+        .post(format!(
+            "{}/api/identity/sign-out-everywhere",
+            cp_url.trim_end_matches('/')
+        ))
+        .header("X-Internal-Token", secret)
+        .json(&json!({"tenant": tenant}))
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => Ok(()),
+        Ok(resp) => {
+            tracing::warn!(status = resp.status().as_u16(), "control plane refused sign out everywhere");
+            Err(unreachable())
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "control plane sign out everywhere failed");
+            Err(unreachable())
         }
     }
 }
@@ -2333,8 +2379,10 @@ pub async fn google_sign_in_handler(
     sign_in_response(&headers, peer, &state, user).await
 }
 
-/// `POST /api/auth/logout[?everywhere=1]`: delete the presented session, or every
-/// `web` and `ios` session of its owner, and clear the cookie.
+/// `POST /api/auth/logout[?everywhere=true]`: delete the presented session, or every
+/// `web` and `ios` session of its owner and every control-plane sign-in, and clear
+/// the cookie. Everywhere ends the control-plane sign-ins first: if that fails,
+/// nothing changed and this browser can try again.
 pub async fn logout_handler(
     State(state): State<AppState>,
     Query(query): Query<LogoutQuery>,
@@ -2369,6 +2417,11 @@ pub async fn logout_handler(
         token.map(|t| json!({"owner_id": Value::Null, "token_hash": sha256_hex(&t)}))
     };
     if let Some(params) = params {
+        if query.everywhere {
+            if let Err(resp) = end_control_plane_sessions(&state).await {
+                return resp;
+            }
+        }
         if state
             .catalog
             .call("auth.session.delete.v2", params)

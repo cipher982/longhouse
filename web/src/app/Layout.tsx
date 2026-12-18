@@ -135,10 +135,12 @@ function WelcomeHeader({
   };
 
 
+  // Log out ends this browser's sign-in. On a hosted tenant that includes the
+  // control plane's: a browser still signed in there gets signed straight back in.
   const handleLogout = async () => {
     const confirmed = await confirm({
       title: 'Log out?',
-      message: 'You will need to sign in again to access this instance.',
+      message: 'You will need to sign in again in this browser. Your other devices stay signed in.',
       confirmLabel: 'Log out',
       cancelLabel: 'Stay signed in',
       variant: 'default',
@@ -148,43 +150,32 @@ function WelcomeHeader({
     const returnTo = window.location.pathname + window.location.search + window.location.hash;
     const completed = await logout();
     if (!completed) return;
-    if (!requestNativeAuth(returnTo)) {
+    const cpLogoutUrl = controlPlaneLogoutUrl(window.location.href);
+    if (cpLogoutUrl) {
+      window.location.assign(cpLogoutUrl);
+    } else if (!requestNativeAuth(returnTo)) {
       window.location.replace(buildLoginUrl(returnTo));
     }
   };
 
+  // The server ends every sign-in, the control plane's included, before it
+  // answers, so there is nothing left to clear here.
   const handleLogoutEverywhere = async () => {
     const confirmed = await confirm({
       title: 'Log out everywhere?',
-      message: 'This signs you out of this instance and the control plane.',
+      message: 'This signs you out in every browser and on every phone, including this one.',
       confirmLabel: 'Log out everywhere',
       cancelLabel: 'Cancel',
       variant: 'warning',
     });
     if (!confirmed) return;
     closeUserMenu();
-    const returnTo = window.location.href;
+    const returnTo = window.location.pathname + window.location.search + window.location.hash;
     const completed = await logout(true);
     if (!completed) return;
-    const cpLogoutUrl = controlPlaneLogoutUrl(returnTo);
-    if (cpLogoutUrl) window.location.assign(cpLogoutUrl);
-  };
-
-  const handleSwitchAccount = async () => {
-    const confirmed = await confirm({
-      title: 'Switch account?',
-      message: 'You will be redirected to sign in with a different account.',
-      confirmLabel: 'Switch account',
-      cancelLabel: 'Cancel',
-      variant: 'default',
-    });
-    if (!confirmed) return;
-    closeUserMenu();
-    const returnTo = window.location.href;
-    const completed = await logout(true);
-    if (!completed) return;
-    const cpLogoutUrl = controlPlaneLogoutUrl(returnTo);
-    if (cpLogoutUrl) window.location.assign(cpLogoutUrl);
+    if (!requestNativeAuth(returnTo)) {
+      window.location.replace(buildLoginUrl(returnTo));
+    }
   };
 
   const navItems = getNavItems();
@@ -282,25 +273,12 @@ function WelcomeHeader({
                 Plan and billing
               </a>
             )}
-            {/*
-              For hosted tenants, the single "Log out" button clears both
-              the tenant session and the CP session in one shot, so the
-              SSO bridge can't silently re-sign the user in. For self-host
-              tenants there is no CP, so we use the same handler without
-              the CP-clearing step.
-            */}
-            <button
-              type="button"
-              className="user-menu-item"
-              onClick={controlPlaneBase ? handleLogoutEverywhere : handleLogout}
-            >
+            <button type="button" className="user-menu-item" onClick={handleLogout}>
               Log out
             </button>
-            {controlPlaneBase && (
-              <button type="button" className="user-menu-item" onClick={handleSwitchAccount}>
-                Switch account
-              </button>
-            )}
+            <button type="button" className="user-menu-item" onClick={handleLogoutEverywhere}>
+              Log out everywhere
+            </button>
           </div>
         </div>
       </div>
@@ -375,27 +353,21 @@ function WelcomeHeader({
             className="mobile-nav-logout"
             onClick={async () => {
               closeMobileNav();
-              if (controlPlaneBase) {
-                await handleLogoutEverywhere();
-              } else {
-                await handleLogout();
-              }
+              await handleLogout();
             }}
           >
             Log out
           </button>
-          {controlPlaneBase && (
-            <button
-              type="button"
-              className="mobile-nav-logout"
-              onClick={async () => {
-                closeMobileNav();
-                await handleSwitchAccount();
-              }}
-            >
-              Switch account
-            </button>
-          )}
+          <button
+            type="button"
+            className="mobile-nav-logout"
+            onClick={async () => {
+              closeMobileNav();
+              await handleLogoutEverywhere();
+            }}
+          >
+            Log out everywhere
+          </button>
         </div>
       )}
     </nav>
