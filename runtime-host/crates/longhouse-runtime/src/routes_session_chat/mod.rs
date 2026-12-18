@@ -1041,6 +1041,12 @@ pub(super) fn wrap_automated_input_text(text: &str, source: &str) -> String {
     if trimmed.starts_with("<automated ") && trimmed.ends_with("</automated>") {
         return text.to_string();
     }
+    // A `//` literal is unescaped downstream only while it leads the text; once
+    // wrapped it no longer does, so drop the escaping slash here.
+    let text = match text.trim_start().strip_prefix("//") {
+        Some(rest) => format!("/{rest}"),
+        None => text.to_string(),
+    };
     let safe_source = sanitize_automated_source(source).unwrap_or_else(|| "automation".to_string());
     format!("<automated source=\"{safe_source}\">\n{text}\n</automated>")
 }

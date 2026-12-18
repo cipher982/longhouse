@@ -821,4 +821,10 @@ fn automated_input_source_resolution_and_wrapping() {
         wrap_automated_input_text("/compact", "sauron:longhouse-ship-watch"),
         "/compact"
     );
+    // A `//` literal is text: wrapped, with the escaping slash dropped, because
+    // the downstream unescape only sees a literal that leads the text.
+    assert_eq!(
+        wrap_automated_input_text("//ttlit hello", "sauron:longhouse-ship-watch"),
+        "<automated source=\"sauron:longhouse-ship-watch\">\n/ttlit hello\n</automated>"
+    );
 }
