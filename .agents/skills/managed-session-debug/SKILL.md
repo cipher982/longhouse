@@ -73,6 +73,17 @@ both are null and `blocked` appears nowhere. The trace also shows the hook's ope
 receipt. A real Claude Helm session cannot be driven from macOS (Keychain prompts);
 use a Linux canary or a session that already has the hook.
 
+## Cut off by machine sleep
+
+A turn that ends on a vague error inside a recorded machine sleep (or within
+two minutes after the wake) is served as `machine_slept`, stamped when the
+machine slept, not when the provider wrote its line. If a session shows
+"Provider unavailable" with the words "went to sleep", the classification or the
+sleep record is wrong: check the machine's recorded sleeps
+(`machine.sleeps.read.v2`) and `provider_failure.rs`. The engine holds one
+`caffeinate -i` while a managed session is working (`daemon/keep_awake.rs`);
+closing the lid still sleeps the Mac.
+
 ## Session ran unregistered
 
 A session that never appears hosted, or has no coordination authority, may have lost

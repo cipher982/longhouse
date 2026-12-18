@@ -21,6 +21,10 @@ pub const SHADOW_STATE_HEALTH_SAMPLE_LIMIT: usize = 100;
 pub const SHADOW_STATE_HEALTH_WINDOW_SECS: i64 = 15 * 60;
 pub const SESSION_CONNECTION_LIMIT: usize = 1;
 pub const CONTROL_LEASE_TTL_SECS: i64 = 15 * 60;
+/// A vague terminal provider error written during a machine sleep, or within
+/// this long after its wake, is served as `machine_slept` and stamped when the
+/// machine slept rather than when the provider wrote the line (the 2026-12-09
+/// line landed seven minutes after the reply was cut).
 pub const SLEEP_ERROR_AFTER_WAKE_SECS: i64 = 120;
 
 pub const LATEST_PROVIDER_FACT_LIMITS: &[(&str, i64)] = &[

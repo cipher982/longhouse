@@ -1701,6 +1701,11 @@ fn write_background_owner_cache(cache_path: &Path, cache: &BackgroundOwnerCache)
 
 /// Give each command in a complete registry the subagent that started it, when
 /// a subagent did (`parent_agent_id`, as a nested subagent carries its parent).
+///
+/// Background work is counted once: a command a subagent started belongs to
+/// that agent. Without the owner, the strip counted a finished subagent as
+/// "waiting on its own work" and counted that work again, a shell loop that
+/// could never finish ("1 agent, 2 commands running", 2026-12-09).
 fn attach_background_owners(home: &Path, session_id: &str, input: &Value, snapshot: &mut Value) {
     let Some(items) = snapshot.get_mut("items").and_then(Value::as_array_mut) else {
         return;

@@ -47,6 +47,16 @@ pub struct SessionBranchCreateRequest {
 }
 
 /// `POST /api/sessions/{session_id}/branches`
+///
+/// Branch create and the first turn are one idempotent request (prompt plus
+/// `client_request_id`); availability is revalidated here at execution time.
+/// The machine and folder are never client-supplied: the continuation contract
+/// lives on the parent's machine, so a branch is same-machine and same-folder
+/// or refused. Two branches off one parent are independent conversations that
+/// share a prefix, so there is no fencing between them. Clients keep one
+/// request id across retries of the same text and mint a new one when the text
+/// changes; minting one per tap defeated deduplication after a dropped
+/// response.
 pub async fn create_session_branch_handler(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
@@ -68,6 +78,9 @@ pub async fn create_session_branch_handler(
         Err(resp) => return resp,
     };
 
+    // One gate: read the same served `branch` action the button reads, never a
+    // second copy of the Resume predicate. Branch is refused exactly when
+    // Resume is unavailable, for every reason.
     let branch_action = parent
         .session_state
         .control
@@ -1434,6 +1447,17 @@ pub struct SessionContinuationCreateRequest {
 }
 
 /// `POST /api/sessions/{session_id}/continuations`
+///
+/// One explicit, atomic, idempotent action (keyed by `client_request_id`) that
+/// continues a session on another online machine and always creates a linked
+/// child Console session (`parent_session_id`, `parent_thread_id`,
+/// `branch_kind`: `continuation`, or `fork` when the agent changes). The origin
+/// machine may be asleep. `LiveSessionInputReceipt.text` keeps only what the user typed;
+/// the brief or relocation note lives in the turn's `provider_prompt_prefix`
+/// (first turn only) so archive, titles and search never show it. Uncommitted
+/// working-tree edits are not shipped: the relocation note warns that they
+/// stayed on the origin machine. Mechanism choice: see
+/// `CROSS_DEVICE_NATIVE_FORK_PROVIDERS`.
 pub async fn create_session_continuation_handler(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,

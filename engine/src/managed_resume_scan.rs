@@ -12,6 +12,13 @@ use uuid::Uuid;
 
 use crate::process_identity::ProcessFact;
 
+/// How long one contract observation stays valid. Retained contracts are kept
+/// past this by the Runtime Host for a longer bounded horizon, because the
+/// heartbeat identity budget cannot refresh hundreds of contracts per payload.
+/// A contract is launch provenance and continuation input, never liveness or
+/// control proof: catalog facts own those.
+const CONTRACT_OBSERVATION_MINUTES: i64 = 20;
+
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
 pub struct ResumeContractObservation {
     pub provider: String,
@@ -185,7 +192,7 @@ fn scan_dir(
             source: "managed_resume_contract_scan".to_string(),
             raw_locator: format!("{provider}/{session_id}"),
             observed_at: now.to_rfc3339(),
-            valid_until: (now + Duration::minutes(20)).to_rfc3339(),
+            valid_until: (now + Duration::minutes(CONTRACT_OBSERVATION_MINUTES)).to_rfc3339(),
         });
     }
 }
@@ -512,6 +519,12 @@ fn validate_common(
     Ok(())
 }
 
+/// A contract whose launch directory is gone is unusable for continuation.
+/// Providers lose the environment they were launched in (a session whose cwd
+/// was deleted made Claude's hook runner fail with `ENOENT ... posix_spawn
+/// '/bin/sh'`, which read as a Longhouse hook failure though `/bin/sh` was
+/// fine), so the contract is checked directly and the reason names the broken
+/// piece (`workspace_missing`), never a generic unhealthy state.
 fn valid_directory(value: Option<&Value>) -> Result<String, &'static str> {
     let value = nonempty(value).ok_or("workspace_missing")?;
     let canonical = fs::canonicalize(&value).map_err(|_| "workspace_missing")?;

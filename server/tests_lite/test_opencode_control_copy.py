@@ -33,10 +33,9 @@ EXPECTED_COPY = {
         "Terminal-originated OpenCode Helm send/interrupt/terminate exists",
         "Managed OpenCode Helm send/interrupt is a product contract",
     ],
-    # docs/specs/managed-provider-session-contract.md carried the same claim
-    # until 2026-07-31, when the specs moved to the private repo. The public
-    # repo cannot assert copy in a file it no longer contains; the six public
-    # surfaces above are the ones a user actually reads.
+    # The same claim was once in a spec that lived in the private repo. The
+    # public repo cannot assert copy in a file it does not contain; the six
+    # public surfaces above are the ones a user actually reads.
 }
 
 

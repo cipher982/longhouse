@@ -733,6 +733,13 @@ const TERMINAL_REASON_TERMINAL_CLOSED: &str =
 const TERMINAL_REASON_UNKNOWN: &str = "unknown";
 const FAILURE_PROVIDER_TRANSPORT_LOST: &str = "provider_transport_lost";
 
+/// Maps a terminal reason onto the shared vocabulary (`user_closed`,
+/// `bridge_stop`, `provider_exit`, `process_gone`, `owner_gone`,
+/// `provider_signal` for compatibility, `unknown`). An unrecognized value
+/// becomes `unknown` and the raw text is kept (`raw_bridge_terminal_reason`).
+/// It must never be rewritten to `bridge_stop`: in the 2026-08-02 Codex
+/// crash a wrapper's `clean_tui_exit` was silently turned into `bridge_stop`,
+/// so the timeline could not tell provider death from a requested exit.
 fn normalize_bridge_terminal_reason(value: Option<&str>) -> String {
     match value.map(str::trim).filter(|reason| !reason.is_empty()) {
         Some(TERMINAL_REASON_BRIDGE_STOP) => TERMINAL_REASON_BRIDGE_STOP.to_string(),
@@ -7252,6 +7259,10 @@ fn record_first_failure(state: &mut BridgeStateFile, kind: &str, detail: &str) {
     state.first_failure_detail = Some(detail.chars().take(1000).collect());
 }
 
+/// Records that the bridge lost its upstream connection. This is a degraded
+/// connection, not a closed run: process death is never inferred from a lost
+/// transport, and the first failure observation is kept so later teardown
+/// cannot overwrite the cause.
 fn mark_provider_transport_lost(context: &mut BridgeContext, detail: &str) -> Result<()> {
     record_first_failure(&mut context.state, FAILURE_PROVIDER_TRANSPORT_LOST, detail);
     context.state.status = "degraded".to_string();
@@ -7259,6 +7270,9 @@ fn mark_provider_transport_lost(context: &mut BridgeContext, detail: &str) -> Re
     write_state_file(&context.state_file, &context.state)
 }
 
+/// The TUI lost its relay (`terminal_disconnected`). This is a non-terminal
+/// observation: it never closes the run, and the bounded TUI reattach loop may
+/// still bring the terminal back.
 fn mark_tui_detached(context: &mut BridgeContext) -> Result<()> {
     context.state.owner_pid = None;
     context.state.owner_process_start_time = None;

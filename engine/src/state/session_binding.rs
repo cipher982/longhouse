@@ -18,10 +18,13 @@ use rusqlite::{Connection, OptionalExtension};
 /// The state is liveness evidence, and only liveness evidence writes it: the
 /// managed scan's process observation of a run, a launch claim being projected
 /// (`set_state_for_owner`) or released (`mark_exited`), or a new or changed
-/// ownership assertion, which starts `active`. Finding the transcript file again is ownership evidence at
-/// most, never liveness: a file still sitting on disk says nothing about whether
-/// the run that wrote it is alive, so rediscovery neither revives an exited
-/// binding nor rewrites an unchanged one (`bind_for_thread`).
+/// ownership assertion, which starts `active`. Finding the transcript file
+/// again is ownership evidence at most, never liveness: a file still sitting on
+/// disk says nothing about whether the run that wrote it is alive, so
+/// rediscovery neither revives an exited binding nor rewrites an unchanged one
+/// (`bind_for_thread`). Incident: when rediscovery wrote `state`, one pass
+/// flipped 366 rows and a later one 170, reviving exited bindings and putting
+/// their paths back in the reconciler's working set.
 pub const BINDING_STATE_ACTIVE: &str = "active";
 pub const BINDING_STATE_EXITED: &str = "exited";
 

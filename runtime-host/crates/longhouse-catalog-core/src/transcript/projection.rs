@@ -2165,9 +2165,14 @@ pub fn project_page_items(
     if !projected_with_ts.is_empty() && !machine_sleeps.is_empty() {
         let first_ts = projected_with_ts.iter().map(|e| e.0).min().unwrap();
         let last_ts = projected_with_ts.iter().map(|e| e.0).max().unwrap();
+        // A sleep row is shown only for a sleep of a minute or more (shorter
+        // ones are dark wakes) that came within 15 minutes of the session's own
+        // activity. It is placed once across pages: on the page the sleep began
+        // in, on the tail when it began after the newest event, or on the page
+        // that opens within the post-wake error window.
         let min_sleep = ChronoDuration::seconds(60);
         let recent_work = ChronoDuration::minutes(15);
-        let err_after_wake = ChronoDuration::seconds(120);
+        let err_after_wake = ChronoDuration::seconds(crate::heads::SLEEP_ERROR_AFTER_WAKE_SECS);
         let name = machine_name.unwrap_or("The machine");
 
         for (slept_at, woke_at) in machine_sleeps {

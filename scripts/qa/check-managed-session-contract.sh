@@ -94,6 +94,10 @@ for scan_root in [root / "server/zerg", root / "engine", root / "scripts", root 
                 line = text.count("\n", 0, match.start()) + 1
                 fail(f"{rel(path)}:{line} references provider-owned managed-session contract storage")
 
+# Why: a managed provider session whose launch cwd is deleted while it is live
+# fails inside the provider (Claude's hook runner reported ENOENT on
+# posix_spawn '/bin/sh' although /bin/sh existed), and the error then blames the
+# Longhouse hook. So QA must stop the session before removing its temp cwd.
 # QA may use a temporary cwd only when its teardown is explicitly marked as
 # stopping the managed provider before cleanup.
 temp_mark = "longhouse-managed-session-temp-cwd-ok"

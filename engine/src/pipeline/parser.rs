@@ -334,6 +334,13 @@ pub fn parse_source(
     Ok(result)
 }
 
+/// Unwraps a continuation first turn back to what the user typed.
+///
+/// The server-authored brief or relocation note travels in a
+/// `<longhouse_continuation_context>` block ahead of `<longhouse_user_message>`
+/// in the prompt only. The archive, live timeline, titles and search must show
+/// just the user's text, for every provider, so the receipt stores the typed
+/// text alone and the wrapper is stripped on parse.
 pub(crate) fn strip_longhouse_continuation_wrapper(text: &str) -> Option<&str> {
     const CTX_OPEN: &str = "<longhouse_continuation_context>";
     const CTX_CLOSE: &str = "</longhouse_continuation_context>";

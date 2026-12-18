@@ -1869,6 +1869,15 @@ impl CatalogWriteStore {
     }
 
     /// `session.launch.local.resume.v2` — writer.
+    ///
+    /// One provider-neutral transaction for every provider's Resume, keyed by a
+    /// client `resume_attempt_id` scoped to `(session_id, thread_id)`: one
+    /// winner, a replay of the same id gets the winner's run, and a different
+    /// attempt against a live run is refused. Providers add only contract
+    /// validation and the native selector, never a second resume framework.
+    /// Resume keeps `(session_id, thread_id)` and creates a new run and
+    /// connection; earlier runs and their terminal evidence stay immutable.
+    /// Unclaimed queued input stays queued: Resume must not claim it.
     pub fn resume_local_launch(&self, resume: &Map<String, Value>) -> Result<Value, StoreError> {
         let session_id = resume
             .get("session_id")
@@ -2331,7 +2340,11 @@ impl CatalogWriteStore {
                 retire_orphaned_open_run(conn, &orid, observed_at)?;
             }
 
-            // 6. Settle stale delivering Helm receipts
+            // 6. Settle stale delivering Helm receipts.
+            // Longhouse never replays uncertain input after a run dies: the
+            // last action may have had external side effects, so the user
+            // retries explicitly. Receipts already bound to a console turn are
+            // settled by that turn's own path.
             let delivery_unknown_err = serde_json::to_string(&json!({
                 "code": "delivery_unknown",
                 "message": "Input was not carried across the managed-session recovery boundary; retry explicitly.",

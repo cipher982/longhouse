@@ -7,6 +7,16 @@
 
 use serde_json::Value;
 
+/// Failure classes a machine sleep may re-explain as `machine_slept`. Only a
+/// vague failure (server, network, crash, other) is explained by a sleep: a
+/// usage limit, rejected sign-in or missing model keeps its own class even when
+/// it lands during a sleep, because sleeping did not cause it.
+///
+/// Incident, 2026-12-09: a laptop idle-slept mid-reply and Claude Code wrote
+/// "API Error: Your computer went to sleep mid-response". That line matched the
+/// server class, so it showed as "Provider unavailable" although the provider
+/// was fine. The server describes a failure once (`describe_failure`) and every
+/// surface shows what it serves, so there is no second classification table.
 pub const SLEEP_EXPLAINABLE_CLASSES: &[&str] = &["server", "network", "crash", "other"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

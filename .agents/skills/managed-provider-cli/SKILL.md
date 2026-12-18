@@ -269,6 +269,35 @@ Tests: `make test-engine` for launcher, bridge and relay;
 `make test TEST=tests_lite/test_local_runtime_installer.py` for the installer. To
 put a change on this Mac, see `zerg-ship` ("Local dogfood refresh").
 
+## Resume, crash recovery and branches
+
+- A provider run ending does not end the Longhouse session or thread. Clean exit
+  and crash take the same Resume (`session.launch.local.resume.v2`, one
+  provider-neutral transaction); a crash only adds first-cause evidence and
+  prominent copy. Resume keeps `(session_id, thread_id)` and makes a new run.
+  Reattach reconnects to a still-live run and starts no process. Never label
+  one as the other. A run that may be alive but cannot be inspected (host
+  expired, failed inventory, sleeping machine) offers neither.
+- Never auto-restart a provider or replay uncertain input: the last action may
+  have had side effects. Input delivering to a run that died settles `failed`
+  with `delivery_unknown`. Text typed in a stock TUI is the provider's, so if it
+  is absent from provider evidence the UI says "not recorded", never "saved".
+- Web and iOS never start a Helm provider process. `resume-intent` re-checks
+  eligibility and returns the terminal command and machine; it persists
+  nothing. A remote headless Helm launch was rejected because it would silently
+  change session mode.
+- Rejected for Codex: intercepting the TUI's private WebSocket to capture local
+  keystrokes (a second provider client with replay ambiguity), and plain
+  `codex --remote` for cold Resume (it can create a fresh thread). The stock TUI
+  owns `thread/resume`; the bridge waits for the pinned thread in
+  `thread/loaded/list` and fails explicitly rather than racing a second resume.
+- A branch forks at the provider, never resumes the parent's thread (the
+  provider-session alias index is unique, and Codex resume appends to the
+  parent's rollout). Fork is its own capability (`fork_thread` in
+  `schemas/managed_providers.yml`); `can_resume` never implies it. Claude has
+  `--resume <id> --fork-session` and cross-device continuation uses it, but
+  same-machine Claude branching is not enabled.
+
 ## Naming
 
 - `detached-ui` is an implementation name, not a mode. `one-shot` or `batch`

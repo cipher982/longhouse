@@ -16,6 +16,11 @@ const HEARTBEAT_STALE_SECONDS: i64 = 120;
 const ACTIVITY_OBSERVATION_LEASE_SECONDS: i64 = 15;
 const MAX_OBSERVATION_DELAY_SECONDS: i64 = 60;
 const PHASE_SUPERSEDED_SKEW_SECONDS: i64 = 30;
+/// How long a retained continuation (launch contract) head still offers Resume
+/// after the Machine Agent last observed it. The heartbeat identity budget
+/// cannot refresh hundreds of contracts per payload, so heads are kept well past
+/// their short observation expiry for this bounded horizon. A retained contract
+/// is continuation input, never liveness or control proof.
 const CONTINUATION_RETENTION_HOURS: i64 = 12;
 
 use longhouse_catalog_core::heads::SLEEP_ERROR_AFTER_WAKE_SECS;
@@ -1788,6 +1793,10 @@ pub fn project_catalog_session_facts(
         as_obj(facts.and_then(|f| f.get("resume"))),
         now,
     );
+    // Branch is gated by Resume (same continuation contract, same reasons) plus
+    // its own capability: `fork_thread` in the provider schema. `can_resume`
+    // never implies fork, and the same-thread continuation oracle must not be
+    // reused for branches.
     let branch_action = if resume_action.state != "available" {
         SessionActionAvailability::unavailable(
             resume_action

@@ -398,6 +398,26 @@ impl CatalogWriteStore {
         })
     }
 
+    /// `session.branch.create.v2`: a child Console session that forks the
+    /// parent at the provider.
+    ///
+    /// The child is never seeded with the parent's provider session id. The
+    /// alias index `(provider, alias_value)` for `provider_session_id` is
+    /// unique, so two Longhouse threads cannot own one provider id: the alias
+    /// conflict would be caught and logged, the child's second turn would find
+    /// nothing to resume and start a fresh provider thread, and the branch
+    /// would silently forget everything. Resume is not a fork either (Codex
+    /// resume appends to the parent's rollout in place). So the first turn
+    /// carries `fork_from_provider_thread_id`, a turn field of its own that is
+    /// set on the first turn only: putting it in `provider_config` would
+    /// re-send it every turn and fork repeatedly. After the fork the child
+    /// binds its own returned id and later turns resume that thread.
+    ///
+    /// Lineage (`parent_session_id`, `branch_kind`) is written here, at create
+    /// time, because no storage row exists yet for a fresh branch. The child
+    /// is not a subagent (`is_subagent` stays 0), so it shows in the default
+    /// timeline without touching visibility policy. Device and cwd come from
+    /// the parent thread, never from the caller.
     pub fn create_branch_session(
         &mut self,
         data: &Map<String, Value>,

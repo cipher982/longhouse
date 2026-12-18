@@ -176,6 +176,18 @@ pub(super) const EXPORT_NATIVE_STATE_COMMAND: &str = "session.export_native_stat
 pub(super) const ANTIGRAVITY_NATIVE_FORK_CAPABILITY: &str = "antigravity.native_fork";
 
 pub(super) const DIRECTED_INPUT_PROVIDERS: &[&str] = &["claude", "codex", "omp", "opencode", "cursor", "pi"];
+// Cross-device continuation picks one explicit mechanism from the provider's
+// store format. `native_fork` (the target machine downloads the parent's
+// verbatim raw transcript and the provider CLI forks it into a fresh child id)
+// is only for providers whose open file fork was probed across directories and
+// fresh homes: Claude and Codex. Closed-store providers (Cursor) and providers
+// not yet proven (Pi, OMP, OpenCode), or a Claude/Codex parent with no raw
+// archive yet, get a `handoff_brief`: a fresh native Console session whose first
+// turn carries a bounded brief built from normalized events, with a
+// deterministic file/command ledger (never an LLM summary) and a recall pointer
+// to the parent session. Antigravity forks through its own exported native
+// state (`NATIVE_STATE_FORK_PROVIDERS`). Transcript shipping stays one-way from
+// each machine to Longhouse; no two-way sync of provider stores.
 pub(super) const CROSS_DEVICE_NATIVE_FORK_PROVIDERS: &[&str] = &["claude", "codex"];
 pub(super) const NATIVE_STATE_FORK_PROVIDERS: &[&str] = &["antigravity"];
 

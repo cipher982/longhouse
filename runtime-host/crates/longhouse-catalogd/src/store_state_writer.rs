@@ -1379,6 +1379,12 @@ pub fn bind_control_evidence_identities(
     ))
 }
 
+/// Ends a bound open run on exact terminal evidence. The evidence is process
+/// truth from the Machine Agent (owned-child exit, or a complete PID plus start
+/// identity snapshot it debounced): no elapsed timeout invents process death,
+/// and a run that may be alive but cannot be inspected is not ended here. An
+/// already ended run is left alone, so later teardown cannot overwrite a proven
+/// terminal cause, and ended runs stay immutable (Resume makes a new run).
 pub fn apply_exact_run_terminal_evidence(
     conn: &Connection,
     facts: &[ReducerFact],
