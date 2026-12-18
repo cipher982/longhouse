@@ -16,8 +16,8 @@ test noticing at once.
   `route_inventory.rs` and to `schemas/routes.json`: a `cargo test` there fails
   on a served route missing from the JSON, or a JSON route not served.
   `make validate-web-api-routes` checks the web client only calls routes in that JSON.
-- **Generated code:** `schemas/openapi.json` is edited by hand; I found nothing that
-  derives it from the handlers. `make generate-sdk` builds
+- **Generated code:** `schemas/openapi.json` is edited by hand; nothing derives it
+  from the handlers. `make generate-sdk` builds
   `web/src/generated/openapi-types.ts` and the iOS DTOs from it, and
   `make validate-sdk` fails on drift. Never edit the generated files; change the
   schema and regenerate in the same change.
