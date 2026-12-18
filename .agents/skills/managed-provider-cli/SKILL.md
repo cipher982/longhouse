@@ -316,9 +316,10 @@ sessions by prompt text, age or length.
   `POST /api/agents/sessions` with `launch_actor="automation"` and
   `launch_surface="ci"` or `"test"`; the server keeps it off the default
   timeline.
-- Hatch runs use David's real home. Providers that keep a transcript
-  (Claude, Antigravity, Cursor) get a launch label written by Hatch; see
-  `engine/src/launch_label.rs`. Codex and Pi/OMP suppress theirs.
+- An agent launcher that runs a provider CLI in the user's real home writes
+  a launch label for providers that keep a transcript (Claude, Antigravity,
+  Cursor); see `engine/src/launch_label.rs`. Codex and Pi/OMP runs suppress
+  their transcript instead.
 - Structural provenance may hide a session (scratch path markers,
   `is_subagent`, `origin_kind`, environment); see `evaluate_origin_visibility`
   in `runtime-host/crates/longhouse-catalog-core/src/visibility.rs`.
