@@ -2079,6 +2079,14 @@ pub fn project_catalog_session_facts(
     let last_result_outcome = str_field(catalog, "last_console_result_outcome");
     let last_user_input_dt = opt_wire_dt(catalog.and_then(|c| c.get("last_user_input_at")));
 
+    // Console has no terminal to exit, so "Done" is the user's desk-close.
+    // `done_at` is a timestamp, not a boolean: a result that settles after it
+    // keeps the session open with no dispatch race, and a result that landed
+    // milliseconds before the click is not buried. A session never jumps
+    // between sections on its own: it stays in `open` until Done (Console) or
+    // the terminal exits (Helm). Unread is derived here, never stored, and is
+    // kept apart from `presentation.primary` so Live Activities do not flicker
+    // from Finished to Idle when the result is read.
     let working_set = if disposition.state == "closed" {
         "history"
     } else if mode != "console" && run.as_ref().is_some_and(|r| r.lifecycle == "ended") {
@@ -3122,6 +3130,50 @@ mod tests {
         );
         assert_eq!(open.session_state.working_set, "open");
         assert_eq!(open.session_state.presentation.signal.state, "attention");
+    }
+
+    #[test]
+    fn console_done_is_a_timestamp_and_a_newer_result_reopens_and_marks_unread() {
+        let project = |result: Option<&str>, read: Option<&str>, done: Option<&str>| {
+            let row = json!({
+                "facts": {
+                    "catalog": {
+                        "session_id": "s-desk",
+                        "provider": "claude",
+                        "origin_kind": "console",
+                        "started_at": "2026-12-04T00:00:00Z",
+                        "last_activity_at": "2026-12-04T02:00:00Z",
+                        "last_console_result_at": result,
+                        "last_console_result_outcome": result.map(|_| "completed"),
+                        "last_read_at": read,
+                        "done_at": done
+                    }
+                },
+                "heads": [],
+                "heads_truncated": false
+            });
+            let state = project_catalog_session_facts(&row, 1, "2026-12-04T03:00:00Z")
+                .session_state;
+            (state.working_set, state.unread)
+        };
+        let open_unread = ("open".to_string(), true);
+        // Not done: a result nobody has read stays on the Open row as unread.
+        assert_eq!(project(Some("2026-12-04T02:00:00Z"), None, None), open_unread);
+        // Reading clears unread without moving the row.
+        assert_eq!(
+            project(Some("2026-12-04T02:00:00Z"), Some("2026-12-04T02:01:00Z"), None),
+            ("open".to_string(), false)
+        );
+        // Done at or after the last result closes it; a result that settles
+        // after done_at reopens it with no need to clear done_at.
+        assert_eq!(
+            project(Some("2026-12-04T02:00:00Z"), None, Some("2026-12-04T02:00:00Z")),
+            ("history".to_string(), false)
+        );
+        assert_eq!(
+            project(Some("2026-12-04T02:30:00Z"), None, Some("2026-12-04T02:00:00Z")),
+            open_unread
+        );
     }
 
     #[test]

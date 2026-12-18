@@ -29,8 +29,12 @@ test noticing at once.
   explicit structured interaction exists.
 - **Evidence, not inference:** a run row records an attempt. Liveness, readiness,
   control and run lifecycle are independent; missing or expired evidence reads
-  as unknown, never as ended, idle or disconnected
-  (`control-plane/docs/specs/managed-run-ownership-horizon.md`).
+  as unknown, never as ended, idle or disconnected. Age says when a claim
+  expires, never that an execution ended: `ended_at` needs terminal evidence
+  (exact process exit) or an explicit replacement of the owner. Resume,
+  reattach and "is it running" read the claim horizon (control lease, runtime
+  phase freshness, process identity on the same boot, launch contract
+  `valid_until`), not `ended_at IS NULL`.
 - **No silent fallbacks or mode switches:** behavior and capability gates are
   explicit.
 - **Config:** `config/models.json` owns model and embedding config.

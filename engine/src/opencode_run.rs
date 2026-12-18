@@ -10,6 +10,25 @@
 //! the outcome: every tick reconciles from `GET /session/{id}/message` and
 //! `/session/status`, and missing evidence reads as unknown, not as finished.
 //! The durable transcript comes from OpenCode's own database (`opencode_db`).
+//!
+//! Why `opencode serve` over HTTP, probed on opencode 1.18.32/33:
+//! - `opencode run --attach` is broken upstream (exits 0 after `step_start`
+//!   while the server finishes the turn). One transport only: a CLI plus a
+//!   server would be two processes with conflicting completion signals.
+//! - Use the v1 API (`prompt_async`, `/session/{id}/message`,
+//!   `/session/status`, `/event`, `/abort`). The newer `/api/session/*`
+//!   surface was unfinished (`wait` answered 503; a session created through it
+//!   ran no step in 22 s). Re-probe each release; its durable event log would
+//!   be the better recovery primitive if it lands.
+//! - `GET /session/status` omits idle sessions, so a session idle at attach has
+//!   no status row. Absent means idle (a Helm first send once never dispatched
+//!   because this was read as "unknown").
+//! - Two serves started in the same instant on a fresh data dir race
+//!   (`database is locked`); `--port` is honoured.
+//! - Turn end is "status idle and every assistant message parented at a message
+//!   this turn submitted (prompt and each steer) is complete with
+//!   `finish != tool-calls`". After a steer the continuation is parented at the
+//!   steer, so the prompt's reply alone is not the turn.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
@@ -1996,7 +2015,10 @@ fn interrupt_server_group(
 // went idle, `StartedNewTurn` when the turn had already produced its final
 // answer, and neither when the evidence is missing (`steer_outcome_unknown`).
 // Never compensated with an abort: the text was delivered, and the run simply
-// follows the turn it started.
+// follows the turn it started (post-then-abort is compensation, not atomicity).
+// Known upstream races, both milliseconds wide: the gap between the busy check
+// and the post, and a steer landing between a step finishing and the loop's
+// next read, which OpenCode can mark answered without the model seeing it.
 
 /// How long a posted steer may take to show up in the session's messages.
 const STEER_VISIBLE_WITHIN: Duration = Duration::from_secs(5);

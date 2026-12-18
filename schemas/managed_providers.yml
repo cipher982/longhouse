@@ -249,7 +249,7 @@ providers:
         minimum_scenario_revision: 1
         acceptable_evidence: [live_token]
         max_age_seconds: 604800
-    # Mid-turn steer on a running Console turn (docs/specs/console-full-control.md).
+    # Mid-turn steer on a running Console turn.
     # `ceiling`, not `strict`: a steer failure never gates session.turn.start.
     session.turn.steer:
       disposition: implemented
@@ -986,7 +986,7 @@ providers:
         minimum_scenario_revision: 6
         acceptable_evidence: [live_token]
         max_age_seconds: 604800
-    # Mid-turn steer on a running Console turn (docs/specs/console-full-control.md).
+    # Mid-turn steer on a running Console turn.
     # `ceiling`, not `strict`: a steer failure never gates session.turn.start.
     session.turn.steer:
       disposition: implemented
@@ -1553,7 +1553,7 @@ providers:
     # cannot refuse a steer that arrives after the turn ended (it starts a turn), so
     # the adapter reports `steered` or `started_new_turn` from OpenCode's own message
     # timestamps and never claims `steered` without proof the session stayed busy
-    # (docs/specs/console-full-control.md, B3). `ceiling`, not `strict`: a steer
+    # ("B3"). `ceiling`, not `strict`: a steer
     # failure never gates session.turn.start.
     session.turn.steer:
       disposition: implemented
@@ -3073,7 +3073,7 @@ providers:
         minimum_scenario_revision: 8
       - <<: *pi_helm_lifecycle_assertion
         id: pi_helm_stale_owner_refused
-    # Mid-turn steer on a running Console turn (docs/specs/console-full-control.md).
+    # Mid-turn steer on a running Console turn.
     # `ceiling`, not `strict`: a steer failure never gates session.turn.start.
     session.turn.steer:
       disposition: implemented
@@ -3649,7 +3649,7 @@ providers:
         minimum_scenario_revision: 13
       - <<: *omp_helm_lifecycle_assertion
         id: omp_helm_stale_owner_refused
-    # Mid-turn steer on a running Console turn (docs/specs/console-full-control.md).
+    # Mid-turn steer on a running Console turn.
     # `ceiling`, not `strict`: a steer failure never gates session.turn.start.
     session.turn.steer:
       disposition: implemented

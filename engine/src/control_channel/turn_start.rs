@@ -826,8 +826,10 @@ pub(super) async fn execute_turn_start(
                 staged_agy.disarm_drop();
             }
             // Every Console adapter records its spawned invocation claim
-            // before returning the acknowledgement; see item 8 of
-            // console-session-lifecycle.md.
+            // before returning the acknowledgement, so Stop can reach the
+            // process from then on. Starting the provider and delivering the
+            // prompt come after and end only on a signal (ready, reply, exit,
+            // Stop); no clock declares a start failed.
             Ok(result)
         }
         Err(err) => {

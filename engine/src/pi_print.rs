@@ -319,6 +319,11 @@ pub async fn start_pi_print_turn(config: PiPrintRunConfig) -> Result<PiPrintRunS
         let _ = registry.mark_failed(&config.run_id, &error.to_string());
         return Err(error);
     }
+    // Stock Pi (0.73.1) prints no `ready` frame, so waiting for one would hang
+    // every Pi launch; commands go out at spawn. That is safe only because the
+    // writes happen right away: Pi tolerated write-at-spawn with a 450 KB frame
+    // (5 of 5) but wedged on a large frame written after 6 s idle. OMP is the
+    // opposite and must wait for `ready` (see `console_rpc::ready_frame`).
     // Identity first: RPC mode prints no session header, so `get_state`'s
     // sessionId is what confirms the reserved native session.
     let commands = [

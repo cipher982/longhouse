@@ -25,7 +25,10 @@ pub const USER_STOP_INPUT_GRACE: Duration = Duration::from_secs(2);
 /// a follow-up run by itself the moment it finishes one when a background
 /// result is waiting (measured at 45 ms); ending the process at the idle signal
 /// killed that run. The fence only delays the process exit: the turn already
-/// settled at the idle signal.
+/// settled at the idle signal. (2026-12-05: two subagent reports finished
+/// while Claude was still writing a reply; at the reply's `result` nothing was
+/// running, the process group was killed, and the follow-up run that would
+/// have read them died in flight.)
 pub fn drain_fence() -> Duration {
     if cfg!(test) {
         Duration::from_millis(300)
@@ -346,6 +349,9 @@ struct State {
     /// consumes (Claude `--replay-user-messages`), and the echo has not come
     /// back yet. Until it does, an idle signal ends work the provider started
     /// on its own (a resume-time orphan notice, a wake), not this user turn.
+    /// (2026-10-07: Claude's resume-time orphan notice emitted a `result`
+    /// before it read the queued message; ending the turn on it lost two
+    /// messages. A process that exits before the echo fails the turn.)
     awaiting_input_ack: bool,
     closing: bool,
     /// Whether and how the provider starts runs by itself (a background

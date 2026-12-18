@@ -288,7 +288,12 @@ pub(crate) fn starting_console_turn_dto(
     }
 }
 
-/// Mirrors `zerg.catalogd.store_mixins._console_turns._settle_console_turn`.
+/// The adapter's terminal signal is a Console turn's only result, and it is
+/// applied here inside the same transaction as `apply_session_runtime`: turn
+/// result, run end, released connections, unread stamp and the next FIFO claim
+/// commit together. A two-transaction path could serve an ended run under an
+/// `active` turn and wedge the thread's FIFO. Console runs have no local
+/// process, so their liveness horizon is the dispatch turn state.
 ///
 /// `prompt_delivered` is false when the turn became active before its
 /// provider held the prompt; its receipt then stays sending until

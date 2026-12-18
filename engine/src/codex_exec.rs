@@ -3784,7 +3784,8 @@ async fn shutdown_codex_console_worker_pool_within(budget: Duration) {
     let (workers, unclaimed_groups) = {
         let mut pool = console_worker_pool().lock().await;
         // A Machine Agent restart is invisible to a running turn
-        // (console-session-lifecycle.md, item 5). The live worker registry is
+        // (the engine ends a provider process only for an explicit Stop or the
+        // normal close; a reboot is the exception). The live worker registry is
         // authoritative: every registered invocation carries a durable claim
         // written at spawn, and the next engine adopts its process by PID,
         // start time and boot identity or settles it. Shutdown never decides

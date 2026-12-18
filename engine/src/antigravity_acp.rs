@@ -1,8 +1,7 @@
 //! Antigravity Console turns over `agy acp` (Agent Client Protocol, JSON-RPC
 //! over stdio).
 //!
-//! One `agy acp` process per Console turn, so Console stays turn-scoped
-//! (`turn-scoped-console-execution.md`). The engine drives the protocol the
+//! One `agy acp` process per Console turn, so Console stays turn-scoped. The engine drives the protocol the
 //! way Pi and OMP Console are driven over RPC: the provider reads its commands
 //! from a FIFO in the run directory that it opens read-write itself (it never
 //! sees EOF, so the turn survives a Machine Agent restart), and its stdout goes

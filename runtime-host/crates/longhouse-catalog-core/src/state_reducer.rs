@@ -21,6 +21,12 @@ pub const MAX_REDUCER_FACTS: usize = 256;
 pub const MAX_RAW_LOCATOR_BYTES: usize = 2_048;
 pub const MAX_VALUE_JSON_BYTES: usize = 16 * 1024;
 pub const MAX_DELEGATION_VALUE_JSON_BYTES: usize = 64 * 1024;
+/// How long a control attachment stamp counts as a live claim on a provider
+/// thread. Age says when a claim expires; it never proves an execution ended
+/// (`ended_at` needs terminal evidence or an explicit owner replacement).
+/// Resume and "is it running" read this horizon, not `ended_at IS NULL`: a
+/// bare run row once refused two Helm resumes for a day with a 409 and left
+/// thousands of open runs on machines silent for days.
 pub const DEFAULT_MANAGED_CONTROL_LEASE_TTL_MS: i64 = 15 * 60 * 1000;
 
 pub const ACTIVITY_RUNNING_KINDS: &[&str] = &[

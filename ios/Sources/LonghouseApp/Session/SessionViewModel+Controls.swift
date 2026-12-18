@@ -187,8 +187,7 @@ extension SessionViewModel {
         }
     }
 
-    /// Read-on-open acknowledgement for Console results
-    /// (console-unread-acknowledgement spec): acknowledge exactly the result
+    /// Read-on-open acknowledgement for Console results: acknowledge exactly the result
     /// this client rendered. Fire-and-forget; the server is a max-write no-op
     /// when already read.
     static func unreadReadThrough(

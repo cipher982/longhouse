@@ -276,8 +276,7 @@ function SessionDetailWorkspaceRoute({
   });
   const handleSelectTurn = useCallback((turn: TurnOutlineTurn) => seekTurn(turn.eventId), [seekTurn]);
 
-  // Read-on-open acknowledgement for Console results
-  // (console-unread-acknowledgement spec).
+  // Read-on-open acknowledgement for Console results (see useMarkSessionRead).
   useMarkSessionRead({
     sessionId,
     sessionState: session?.session_state,

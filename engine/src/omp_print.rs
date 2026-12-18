@@ -3579,6 +3579,10 @@ fn message_text(message: &Value) -> String {
     }
 }
 
+/// If a steer lands while a command is still running, OMP moves the command
+/// to the background, may answer the steer twice, and delivers the command's
+/// result as an `async-result` notice instead of a tool row. All of that is
+/// correct, not a duplicate to filter.
 fn is_omp_async_result(event: &Value) -> bool {
     event.get("type").and_then(Value::as_str) == Some("custom_message")
         && (event.get("customType").and_then(Value::as_str) == Some("async-result")

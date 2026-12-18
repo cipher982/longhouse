@@ -571,6 +571,13 @@ pub(super) fn provider_supports_coordination_tools(provider: &str) -> bool {
     DIRECTED_INPUT_PROVIDERS.contains(&provider.trim().to_ascii_lowercase().as_str())
 }
 
+/// Reasoning effort is chosen by Longhouse at launch, like the model, and is
+/// stored in the thread's `provider_config` as `effort`. A provider with no
+/// levels refuses one. A level is explicit: nothing is inferred from provider
+/// memory (Codex, OMP and Pi keep an effort once one is sent, so "send
+/// nothing" cannot mean default). The provider may still clamp it downward; what
+/// ran is read from the transcript, not from this value. The same level table
+/// is repeated in `control_dispatch.rs` and catalogd `store_console_turns.rs`.
 pub(super) fn resolve_console_effort(
     provider: &str,
     raw: Option<&str>,

@@ -1,6 +1,5 @@
 /**
- * Read-on-open acknowledgement for Console results
- * (control-plane/docs/specs/console-unread-acknowledgement.md).
+ * Read-on-open acknowledgement for Console results.
  *
  * Fires POST /sessions/{id}/read with the result timestamp this client
  * actually rendered — acknowledgement is bounded to what was seen, and only

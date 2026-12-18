@@ -865,6 +865,10 @@ pub(crate) fn assemble_session_facts(
     // 4. Raw transcript heads & render revisions
     let mut raw_transcript_by_sid: HashMap<String, (Option<i64>, Option<String>)> = HashMap::new();
     {
+        // One bound JSON array through `json_each` keeps a single cached,
+        // indexed plan. A scope built as a UNION ALL of ~160 literal SELECTs was
+        // re-parsed per statement (~25 ms each vs ~2.5 ms) and the writer hold
+        // delayed user sends.
         let ids_json = serde_json::to_string(&session_ids).unwrap_or_else(|_| "[]".into());
         let mut stmt = conn
             .prepare_cached(

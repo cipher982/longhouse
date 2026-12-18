@@ -85,6 +85,11 @@ const HEARTBEAT_RAW_JSON_MAX_BYTES: usize = 512 * 1024;
 const DEFAULT_MACHINE_HEARTBEAT_STALE_AFTER_SECS: &str = "120";
 const DEFAULT_MANAGED_SESSION_LEASE_TTL_MS: i64 = 15 * 60 * 1000;
 const MAX_MANAGED_SESSION_LEASE_TTL_MS: i64 = 60 * 60 * 1000;
+// A machine's process snapshot may support an absence claim ("no such process")
+// only while it is complete, carries one boot identity and is at most this old
+// and this far ahead of the host clock. Otherwise absence fails closed and only
+// positive observations apply. The engine re-enumerates every 45 s
+// (`MANAGED_CERTIFICATE_KEEPALIVE_SECS`) so an idle machine stays inside 90 s.
 const MACHINE_SCOPE_MAX_AGE_SECS: i64 = 90;
 const MACHINE_SCOPE_CLOCK_SKEW_SECS: i64 = 10;
 
