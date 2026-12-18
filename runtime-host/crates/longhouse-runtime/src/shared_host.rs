@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use anyhow::{anyhow, ensure, Context, Result};
 use axum::body::Body;
-use axum::extract::{Request, State};
-use axum::http::{header, uri::Authority, StatusCode};
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::{header, uri::Authority, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
 use futures_util::StreamExt;
@@ -68,9 +68,9 @@ impl Manifest {
         ensure!(meta.is_file(), "tenant manifest must be a regular file");
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
             ensure!(
-                meta.permissions().mode() & 0o077 == 0,
+                meta.permissions().mode() & 0o077 == 0 && meta.nlink() == 1,
                 "tenant manifest must be private"
             );
         }
@@ -142,8 +142,17 @@ impl Entry {
         let dir = root.join(&self.subdomain);
         validate_dir(&dir)?;
         let origin = format!("https://{}", self.host);
+        // Existing single-file tenants use longhouse.db directly. Never
+        // shadow their history with an empty database on first pool startup.
+        let live = dir.join("longhouse-live.db");
+        let single = dir.join("longhouse.db");
+        let catalog = if live.try_exists()? || !single.try_exists()? {
+            live
+        } else {
+            single
+        };
         let mut cfg = TenantConfig::from_cli_and_env(
-            Some(dir.join("longhouse-live.db")),
+            Some(catalog),
             None,
             None,
             Some(dir.join("search.db")),
@@ -182,7 +191,9 @@ impl Entry {
             app_public_url: Some(origin.clone()),
             public_site_url: Some(origin.clone()),
             allowed_cors_origins: Some(origin.clone()),
-            trusted_proxy_hops: 2,
+            // The hosted Caddy projection replaces X-Forwarded-For with
+            // {client_ip}. The listener must only be reachable by that proxy.
+            trusted_proxy_hops: 1,
             cookie_secure_override: true,
             ..Default::default()
         };
@@ -296,13 +307,39 @@ async fn start_router(state: AppState) -> Result<Router> {
     Ok(build_router(state, false))
 }
 
-async fn dispatch(State(host): State<Arc<SharedHost>>, req: Request) -> Response {
+async fn dispatch(State(host): State<Arc<SharedHost>>, mut req: Request) -> Response {
     let Some(name) = request_host(&req) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
+    if host.draining.is_cancelled() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    // The runtime image probes localhost from inside the container. This
+    // checks the listener and manifest without opening any tenant databases.
+    // A probe with a tenant Host must still pass that tenant's real /readyz.
+    if name == "localhost"
+        && req.method() == Method::GET
+        && req.uri().path() == "/api/readyz"
+        && crate::routes_health::is_trusted_health_request_with(
+            req.headers(),
+            req.extensions()
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|p| p.0),
+            None,
+            false,
+        )
+    {
+        return StatusCode::OK.into_response();
+    }
     let Some(cfg) = host.tenants.get(&name) else {
         return StatusCode::MISDIRECTED_REQUEST.into_response();
     };
+    // Auth and origin checks must see the same canonical hostname, including
+    // for HTTP/2 requests carrying only :authority.
+    req.headers_mut().insert(
+        header::HOST,
+        HeaderValue::from_str(&name).expect("validated DNS name"),
+    );
     let config = Arc::clone(cfg);
     let result = host
         .manager
@@ -552,6 +589,16 @@ mod tests {
         assert_eq!(user["user"]["email"], "alpha@example.org");
         assert_eq!(host.manager.active_count(), 1);
         let state = host.manager.loaded()[0].app_state();
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("192.0.2.42"));
+        assert_eq!(
+            crate::routes_auth::get_client_ip(
+                &headers,
+                None,
+                state.auth_runtime.config.trusted_proxy_hops
+            ),
+            "192.0.2.42"
+        );
         assert_eq!(state.stored_bytes_ceiling, 4096);
         assert_eq!(state.storage.archive_tenant_id, "alpha");
         assert_eq!(
@@ -569,6 +616,40 @@ mod tests {
         );
         host.drain().await;
         host.manager.shutdown_all();
+    }
+
+    #[tokio::test]
+    async fn local_container_probe_does_not_wake_tenants_or_trust_forwarded_requests() {
+        let fixture = Fixture::new();
+        let host = fixture.host();
+        let app = host.router();
+        let probe = |peer: &str| {
+            Request::get("/api/readyz")
+                .header(header::HOST, "localhost:8000")
+                .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()))
+        };
+        for (request, expected) in [
+            (probe("127.0.0.1:1234"), StatusCode::OK),
+            (probe("192.0.2.12:1234"), StatusCode::MISDIRECTED_REQUEST),
+            (
+                probe("127.0.0.1:1234").header("x-forwarded-for", "127.0.0.1"),
+                StatusCode::MISDIRECTED_REQUEST,
+            ),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), expected);
+        }
+        assert_eq!(host.manager.active_count(), 0);
+        host.drain().await;
+        let resp = app
+            .oneshot(probe("127.0.0.1:1234").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
@@ -594,6 +675,23 @@ mod tests {
             assert!(resp.status().is_client_error());
         }
         assert_eq!(host.manager.active_count(), 0);
+    }
+
+    #[test]
+    fn existing_single_file_and_split_catalogs_keep_their_paths() {
+        let fixture = Fixture::new();
+        for account in ["alpha", "bravo"] {
+            fs::write(fixture.root.join(account).join("longhouse.db"), []).unwrap();
+        }
+        fs::write(fixture.root.join("bravo/longhouse-live.db"), []).unwrap();
+        let host = fixture.host();
+        for (name, filename) in [("alpha", "longhouse.db"), ("bravo", "longhouse-live.db")] {
+            let cfg = &host.tenants[&format!("{name}.example.org")];
+            let CatalogConfig::InProcess { database_path, .. } = &cfg.catalog else {
+                panic!("expected in-process catalog")
+            };
+            assert_eq!(database_path, &cfg.data_dir.join(filename));
+        }
     }
 
     #[test]
