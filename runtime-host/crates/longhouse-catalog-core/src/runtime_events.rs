@@ -2024,6 +2024,15 @@ fn pi_print_preview_candidate(
     let turn_id = opt_payload_str(payload, "turn_id");
     let observed_at = payload_observed_at(event);
     if raw_type == "message_update" || raw_type == "message_end" {
+        // Pi restates the person's prompt (and tool results) as messages too;
+        // only the assistant's message is reply text, as for OMP.
+        let role = raw
+            .get("message")
+            .and_then(|m| m.get("role"))
+            .and_then(Value::as_str);
+        if role.is_some_and(|role| role != "assistant") {
+            return None;
+        }
         let item_id = opt_payload_str(payload, "item_id").or_else(|| {
             raw.get("message")
                 .and_then(Value::as_object)
@@ -2914,6 +2923,44 @@ pub fn delegation_freshness_window(raw_ms: Option<i64>) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pi restates the person's prompt as a `message_end` with role `user`.
+    /// That prompt is never reply text: a Console turn whose prompt arrived
+    /// wrapped as `<automated ...>` once streamed it as the reply's first
+    /// preview. Only the assistant's message is.
+    #[test]
+    fn a_pi_prompt_echo_is_not_reply_text() {
+        let pi_event = |message: Value| RuntimeEventInput {
+            runtime_key: "rk".into(),
+            session_id: Some("s1".into()),
+            thread_id: None,
+            run_id: Some("r1".into()),
+            provider: "pi".into(),
+            device_id: None,
+            source: "pi_print".into(),
+            kind: "progress_signal".into(),
+            phase: None,
+            tool_name: None,
+            occurred_at: Utc::now(),
+            freshness_ms: None,
+            dedupe_key: "d1".into(),
+            payload: json!({
+                "progress_kind": "pi_print_stream",
+                "seq": 3,
+                "event": {"type": "message_end", "message": message},
+            })
+            .as_object()
+            .cloned()
+            .unwrap(),
+        };
+        let prompt = "<automated source=\"x\">\nhello\n</automated>";
+        let user = pi_event(json!({"role": "user", "content": [{"type": "text", "text": prompt}]}));
+        assert!(live_preview_candidate_from_runtime_event(&user, "o1").is_none());
+        let reply = json!({"role": "assistant", "content": [{"type": "text", "text": "the reply"}]});
+        let cand = live_preview_candidate_from_runtime_event(&pi_event(reply), "o2")
+            .expect("reply preview");
+        assert_eq!(cand.preview_text, "the reply");
+    }
 
     fn trigger(value: Value) -> Map<String, Value> {
         value.as_object().cloned().expect("trigger object")
