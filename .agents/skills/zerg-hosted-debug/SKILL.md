@@ -7,8 +7,8 @@ description: Debug a live hosted Longhouse tenant (a hosted Runtime Host): a ses
 
 For managed-session latency and badge questions start with `managed-session-debug`.
 Longhouse history is the product: never prune archived session data as a recovery
-shortcut unless the maintainer approves the loss. Data tiers (Source, Facts, Reconstruction
-base, Ephemeral) are in `control-plane/docs/specs/production-storage-lifecycle.md`.
+shortcut unless the maintainer approves the loss. Data tiers and storage rules are under
+"Storage rules" below.
 
 ## Where things run
 
@@ -149,3 +149,41 @@ process health (the API must stop returning `branch_projection_pending`).
   and verify FTS.
 - Change nothing on the runtime host from a diagnosis session beyond the commands above; deploys
   and deploys go through the Release workflow (`zerg-ship`).
+
+## Storage rules
+
+A Runtime Host has two filesystems with independent capacity signals: boot (OS, Docker
+images, logs, caches) and tenant data (SQLite, archives, media, backup staging). Disposable
+boot state may be reclaimed automatically; tenant data may not.
+
+Data tiers:
+
+- Source: user transcripts, the only copy of something unregenerable. Never deleted.
+- Facts: small SQLite rows. Backed up and restore-tested.
+- Reconstruction base: what makes the rest safely deletable (a build store). Backed up.
+- Ephemeral: workspaces, caches, staging. Capped, destroyed at terminal state, never backed up.
+
+Derived work never competes with source work, and backup or replication never blocks
+publication or the control path. A machine's backfill is source work that still yields to live
+commits (the `history` writer lane).
+
+- Local disk is the only live tier for SQLite, search indexes and content-addressed objects.
+  Remote storage holds backups only: no remote raw authority, no cold-read cache, no tiering.
+  Do not start tiering until measured projected use of the data filesystem passes 60% or
+  restore time becomes the binding constraint.
+- Deleting junk is not tiering and needs no threshold: bytes nothing serves and nothing needs
+  to rebuild history (retired render objects, files no catalog row names, dead stores) are
+  removed when found (`longhouse-server db reclaim-retired-render`). Raw history is never
+  junk: retired raw stays until a record-level proof shows every record lives on elsewhere.
+- Automated capacity recovery never deletes tenant SQLite, archive chunks, object stores,
+  media or named Docker volumes: no `docker system prune --volumes`, no wildcard deletes of
+  tenant paths. Image collection is host-local.
+- Capacity gates fail closed before a large pull, build, migration or backup stage. A
+  collector failure never turns a successful tenant rollout into a rollback.
+- Backup success means the expected live databases and blob roots are in a fresh, restorable
+  snapshot; exit code zero is not enough. Large SQLite scratch goes on the tenant-data
+  filesystem, never `/tmp`. To prove a restore without disk space, stream the snapshot object
+  through `sha256sum`.
+- Rollback authority is an immutable image digest, never a mutable tag.
+- Do not move Docker's data root onto the tenant-data volume (disposable images would compete
+  with SQLite staging), and do not treat a bigger disk as the fix for unbounded retention.

@@ -20,6 +20,45 @@
 //! - Strict path-traversal protection and canonical lowercase 64-char SHA-256
 //!   verification on every read and write.
 //! - Bounded decompression and payload size checks matching Python.
+//!
+//! Product invariants this store exists to hold (design for a first user who
+//! arrives with months of history on several machines while running live
+//! sessions):
+//! - Immutable raw objects are the durable, replayable history. The catalog
+//!   records identities, manifests, progress and current facts and does not copy
+//!   every raw record into SQL; render, search and recall are asynchronous
+//!   projections rebuilt from raw. Raw acknowledgement is parser-independent:
+//!   a parse, render or search failure never makes durable raw bytes be resent.
+//! - No acknowledged-byte loss across API, worker, container or ordinary host
+//!   restart. The customer's machine is not the backup: a corrupt derived store
+//!   is rebuilt from raw, never by asking the customer to reship.
+//! - Live control, presence, transcript, timeline and detail keep reserved
+//!   capacity; historical import and repair never consume it.
+//! - A visible session is readable, explicitly `syncing`, or explicitly
+//!   degraded; never an empty or 404 placeholder. No hidden fallback: a degraded
+//!   store reports its state and never quietly queries a legacy store or the
+//!   customer's machine.
+//! - Hashes and URLs are never cross-tenant bearer tokens, and there is no
+//!   cross-tenant dedupe.
+//! - Deletion reaches the catalog, raw/render/media objects, indexes, replicas
+//!   and backup expiry. Logical deletion is immediate; a delete marker is not a
+//!   physical purge. A restore of a later tombstone snapshot must not resurrect a
+//!   deleted session.
+//! - The filesystem is the only raw authority. Backup plus a tested restore is
+//!   the launch stopping point; do not add a second acknowledgement authority
+//!   (remote object storage as raw authority) without customer or operational
+//!   evidence. A remote adapter that cannot do conditional create must only hold
+//!   content-addressed backup blobs and manifests, full-hash-verify every read,
+//!   and never sit on the raw acknowledgement path. Keep immutable envelopes
+//!   unpacked; reconsider packing only past about 1,000,000 cataloged objects per
+//!   tenant (about 100x one heavy user's inventory of 9,947 sources and 24 GB,
+//!   which scanned in 724 ms).
+//! - Change the architecture only on evidence: direct upload only after proxied
+//!   ingress is measured as the bottleneck; replace SQLite search only if
+//!   contention breaks product SLOs after isolation and tuning; a shared catalog
+//!   database only if per-tenant catalog operations are the bottleneck; drop
+//!   per-tenant containers only with proven savings and equal fault, auth, backup
+//!   and rollback isolation.
 
 #![allow(dead_code)]
 

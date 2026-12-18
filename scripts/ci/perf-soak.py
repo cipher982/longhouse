@@ -1087,6 +1087,22 @@ def _profile_engine(pid: int, run_dir: Path, name: str, seconds: float) -> dict[
 def _budgets(
     platform_name: str, scenario_name: str, *, desktop_app_measured: bool
 ) -> dict[str, dict[str, Any]]:
+    """Steady-state cost ceilings, set from a measured laptop on 2026-10-12.
+
+    Why they exist: in October 2026 macOS listed Longhouse.app under "Using
+    Significant Energy". The engine averaged 74% of a core and wrote 8.5 MB/s
+    (609 GB in 21.5 h), nearly all idle overhead nobody measured: a 2.9 MB status
+    file rewritten 2.8 times a second, `ps` spawned several times a second,
+    directories re-read and re-hashed per tick. The throughput proof did not
+    catch it because it measures work done, not the cost of sitting there.
+
+    Hosted-macOS runners are noisy (idle 2.1-3.9% on identical code), so the
+    regression rule compares against the median of recent runs, not the last one.
+
+    Not planned, on purpose: a hosted continuous profiler, per-PR perf gates,
+    auto-applying releases on `notify` machines (product policy, not energy),
+    shortening managed-state retention (it would break cold continuation).
+    """
     idle = scenario_name == "idle"
     budgets: dict[str, dict[str, Any]] = {
         "engine.cpu_percent": {"limit": 5.0 if idle else 40.0, "unit": "%", "comparison": "<"},

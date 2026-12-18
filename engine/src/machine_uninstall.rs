@@ -9,6 +9,11 @@
 //!
 //! What already reached the Runtime Host is not touched: sessions uploaded
 //! earlier stay in that archive until deleted there.
+//!
+//! Order matters: the device token is revoked on the Runtime Host before it is
+//! deleted locally, and it is kept if the host is unreachable (unless
+//! `--local-only`), because deleting it first would leave a live credential
+//! nobody holds.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

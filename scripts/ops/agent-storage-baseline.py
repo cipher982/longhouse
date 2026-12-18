@@ -5,9 +5,16 @@ The 2026-09-17 incident was measured by hand: the agent database had grown to
 831 MB with 626 MB of interior free space inside `cursor_store_raw_record`,
 write-lock waits reached 2.7 s with five sessions live, and the OMP Helm
 launcher's required identity binding lost that race into a permanent degraded
-state. `machine-agent-storage-lifetimes.md` changes how payload bytes are
+state. Moving payload bytes out of SQLite into sealed files changed how they are
 stored, so the same numbers have to be reproducible before and after rather
 than re-derived from memory.
+
+Targets after the change: write-lock wait p99 under 50 ms with maintenance
+forced, exactly one writer process on the database, and zero storage-caused
+`degraded` sessions. Before it, with five live sessions: wait p50 203 ms, 18%
+over 1 s, max 2.7 s; after one compaction, p50 0 ms and max 93 ms (that VACUUM
+held the write lock about 25 minutes, which is why there is no routine online
+VACUUM).
 
 A baseline that cannot say "I could not measure this" is worse than no baseline:
 an empty database, a build without `dbstat`, and a checkpointed WAL all look

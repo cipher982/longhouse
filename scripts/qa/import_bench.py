@@ -10,6 +10,19 @@ While the import runs, a live probe appends a marker to a fresh transcript every
 few seconds and times append-to-readable on the host, so the result shows what a
 live session experiences under import load (SLA: p95 under 10 s).
 
+Service levels the product holds while an onboarding import runs in the
+background (p95 target / hard boundary; measure under import load, not idle):
+timeline first page 300 ms / 1 s; session detail first page 500 ms / 2 s; cold
+session first page 1 s / 5 s; recent lexical search 500 ms / 2 s; all-history
+lexical search 1 s / 5 s; append to durable ack 2 s / 10 s; ack to canonical UI
+visibility 250 ms / 1 s.
+
+How to compare runs: run-to-run spread on a shared host is about 15%, and a
+single end-to-end p99 is not comparable between runs (two probes of provably
+faster code gave 396 ms and 772 ms). Compare per-stage timings and writer
+holds instead. Other tenants
+restarting on the same host share its disk and distort a concurrent bench.
+
 Examples:
   python3 scripts/qa/import_bench.py --name baseline-shaped \
     --image ghcr.io/cipher982/longhouse-runtime:<baseline-sha> --shaped

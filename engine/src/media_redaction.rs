@@ -63,6 +63,10 @@ pub const SHRINK_MIN_BYTES: usize = 150 * 1024;
 /// 1280 px at JPEG quality 75 left 45% of the bytes of JPEG sources and 28% of
 /// PNG sources; Claude's own vision input tops out near 1568 px.
 pub const SHRINK_MAX_EDGE: u32 = 1280;
+/// PNG becomes JPEG because PNG re-saved as PNG at 1280 px kept 77% of the
+/// bytes, against 28% as JPEG. Other points measured: 1568 px at quality 80
+/// kept 44% overall, 1024 px at quality 70 kept 22%; 1280 px at 75 (31%) was
+/// the pick. GIFs and images that do not decode are kept as they are.
 pub const SHRINK_JPEG_QUALITY: u8 = 75;
 /// A result is kept only when it saves at least a tenth.
 const SHRINK_KEEP_PERCENT: usize = 90;

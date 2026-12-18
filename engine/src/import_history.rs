@@ -1,5 +1,5 @@
 //! What counts as imported history, and what the Machine Agent does differently
-//! for it (control-plane `import-budget.md`).
+//! for it.
 //!
 //! A source is history when its last write is more than a day old: it is being
 //! shipped because the machine was connected, not because a session is running.
@@ -15,6 +15,34 @@
 //!   machine (`media_redaction::ImageShrinkScope`), and the raw record that
 //!   carried the inline image is stored as its redacted line (below). The
 //!   source file is never written.
+//!
+//! Why history is its own class: before this, one large import could fill the
+//! plan and leave the user unable to sync the next session, because the only
+//! brake was the disk ceiling that refuses live uploads too. Order is newest
+//! first per provider (the scheduler's recent-scan window), not one global
+//! recency list, and a stop is "newest first within the in-flight window":
+//! sessions in flight when the host refuses finish out of order.
+//!
+//! What a history source loses, exactly, and only for lines carrying an inline
+//! image: the original pixels (at most 1280 px, JPEG quality 75, transparency
+//! flattened onto white, stored media type `image/jpeg` while the transcript
+//! line may still say `image/png`); and the original bytes of that raw line.
+//! The media object records `original_line_sha256` and the placeholder records
+//! the original base64 length so a copy on the user's machine can be matched,
+//! but the host cannot rebuild the original line. After the machine loses its
+//! local state, the host's first and last object for such a source no longer
+//! hash to the local bytes, so the agent will not adopt the host's epoch and
+//! ships the source again as a new one. Text, tool and timestamp records, every
+//! image (none is dropped) and anything live or recent are untouched.
+//!
+//! Images are stored twice if left alone (inside the byte-exact raw record,
+//! which zstd cannot shrink, and as a content-addressed media object), and
+//! inline images were 38% of one heavy user's transcript bytes; that is why
+//! history is rewritten and live work is not.
+//!
+//! Cursor and OpenCode sources are SQLite databases, so file age cannot call
+//! them history: they use `is_wal_db_history` (newest mtime of the database and
+//! its WAL) and `is_timestamp_ms_history` (per-session `updated_ms`).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -28,10 +56,15 @@ pub const IMPORT_HEADER_VALUE: &str = "history";
 /// the import budget is spent.
 pub const BUDGET_REACHED_CODE: &str = "import_budget_reached";
 
-/// A source untouched for this long is history.
+/// A source untouched for this long is history. A session already running at
+/// install time is old by this rule and does not ship; the next one does.
 const HISTORY_MIN_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const HISTORY_MIN_AGE_MS: i64 = 24 * 60 * 60 * 1_000;
 /// Longest a budget hold lasts before the next probe, whatever the host asked.
+/// The host normally asks for 15 minutes; the hold ends by asking again, so
+/// history resumes on its own when space is freed or the budget is raised, with
+/// no user action (the held sources are still pending on the machine). Only a
+/// history client holds: a hold on any client would stall live work too.
 pub const MAX_BUDGET_HOLD: Duration = Duration::from_secs(60 * 60);
 
 /// When the budget hold ends, in Unix milliseconds; 0 when there is none. One

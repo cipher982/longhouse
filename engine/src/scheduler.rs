@@ -43,7 +43,11 @@ const LIVE_RESERVED: usize = LIVE_IN_FLIGHT_CAP;
 /// host could take more. In-flight data must be at least bandwidth x RTT
 /// (1 Gbit/s at 158 ms is about 20 MB), so stop-and-wait backfill ran far
 /// below link speed; `SCAN_IN_FLIGHT_CAP` below is tied to this constant
-/// because raising only one of the two lanes does nothing.
+/// because raising only one of the two lanes does nothing. Going from 8 to 16
+/// (with the host's catalog RPC gate 8 to 32 and two repair workers per lane)
+/// gave about 30% more per uploader on the import bench, run-to-run spread about
+/// 15%. One uploader tops out near 40 MB/s of transcript at about 34 ms of CPU
+/// per MB, so one core ships about 30 MB/s.
 pub const BACKLOG_CAP: usize = 16;
 const SCAN_IN_FLIGHT_CAP: usize = BACKLOG_CAP;
 

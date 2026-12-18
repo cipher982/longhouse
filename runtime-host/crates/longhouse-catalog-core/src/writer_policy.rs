@@ -3,6 +3,50 @@
 //! Mirrors `zerg.catalogd.writer_lanes` and `zerg.catalogd.writer_stats` with
 //! zero I/O or OS dependencies so every fairness and backpressure invariant is
 //! unit-tested deterministically.
+//!
+//! What limits one host's import rate, and what was tried (import bench, 2 GB
+//! real corpus, transcript MB/s; wire is 2.67x with base64, 1.17x with UTF-8
+//! `data`): one session about 11 MB/s (a source's envelopes are strictly serial);
+//! one uploader 38-42 MB/s (in-flight cap); one host 53-62 MB/s, set by this
+//! single writer thread at 97-100% busy, about 25 ms per `commit_raw_object`.
+//! Several tenants on one machine topped out near 89 MB/s at four, then fell
+//! (per-core speed, shared disk).
+//!
+//! Ruled out with numbers, so do not retry them without new evidence: more
+//! cores and fourfold larger envelopes (no change while one process was the
+//! limit); group commit of eight envelopes (WAL bytes per envelope 578 to 388
+//! KiB, time 23.4 to 23.9 ms, so WAL writes are not the cost); a 256 MB page
+//! cache plus 8 GB mmap (23.4 to about 22 ms, not worth the memory; on a 15.6 GB
+//! network-disk VM 64 MiB cache plus 1 GiB mmap took write p90 from 67 ms to
+//! 1027 ms through read amplification); more
+//! raw workers per lane for the parse; moving projectors to their own process
+//! (within noise across nine runs); concurrent-writer SQLite forks (Turso MVCC,
+//! `BEGIN CONCURRENT`, HC-tree: not production-ready drop-ins).
+//!
+//! Priority scheduling inside a lane is also out: writer instrumentation showed
+//! `queue wait 0ms` on 900 ms holds, so the cost was execution, not waiting. A
+//! lane stays FIFO; separate lanes (interactive, primary, history, derived) are
+//! the only priority. Hot reads should be pinned to indexes that match what the
+//! caller knows (`INDEXED BY`) because production planner statistics were once
+//! stale: one session-id lookup held the writer 142 ms until it used an index
+//! (under 1 ms after). A retired session (source replacement) is never a parent:
+//! a retired predecessor sharing the successor's provider-native id left 26
+//! subagents unbound and cost about 0.9 s of writer hold per append.
+//!
+//! Decision (2026-11-12): stop here. The remaining lever is committing only the
+//! raw ledger row and deriving session, render, projector and lineage state in
+//! batches afterwards, about 1.5x by estimate (25 to 15 ms per envelope),
+//! unmeasured. The cost is a committed-but-not-derived state every reader must
+//! handle, an inline path for live sessions beside a deferred one for imports,
+//! idempotent replay after a crash and conflict checks moved out of the commit:
+//! a large permanent surface for a gain only uploaders above about 150 Mbit/s
+//! see, once, on first import. Splitting live state, ledger and search into
+//! separate SQLite files, and a different writer language, fall to the same
+//! argument. Revisit if an onboarding user's import is slow on a link faster
+//! than the host, or many machines shipping to one tenant make the writer limit
+//! live traffic. Pipelining inside one session (the 11 MB/s tier) was left out
+//! on purpose: it needs two pending batches per source in the engine's durable
+//! state and matters only for single sessions over about 100 MB.
 
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, VecDeque};

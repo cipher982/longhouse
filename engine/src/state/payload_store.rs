@@ -17,6 +17,37 @@
 //! than a silent empty ship; and a payload is only removed after the row that
 //! referenced it is gone, which is the one ordering that cannot lose bytes.
 //!
+//! The agent's storage has four lifetimes with different owners and failure
+//! tolerances, and they must not share one file's fate:
+//!
+//! - the metadata ledger (shipper SQLite, owned by the daemon only) holds only
+//!   what cannot be re-derived or re-scanned;
+//! - frozen payloads (this module) are sealed files beside the database;
+//! - launch authority is a per-session claim file (`managed_source_claim.rs`):
+//!   launchers write, the daemon projects;
+//! - presentation rows live in the ledger but are disposable: losing them costs
+//!   a re-scan, never a re-ship.
+//!
+//! Write order for a payload: seal the file, fsync file and directory, commit
+//! the metadata row, POST, then commit the validated receipt and the cursor
+//! advance in one transaction, then unlink. Byte-offset lanes can resync from
+//! the host after a loss; ordinal lanes (Cursor) and the synthetic
+//! `(hash -> position)` map cannot, so they must never be lost.
+//!
+//! Rejected on purpose, so nobody rebuilds them: a hash-chained append-only
+//! ledger as delivery authority (it re-implements transaction recovery,
+//! indexing, torn-tail handling and GC outside SQLite); out-of-order,
+//! hash-addressed ingest (`accepted_through` contiguity is what lets render
+//! objects, media refs and paged raw reads use ranges as coordinates); deleting
+//! epochs, lineage, supersession or receipts (they model mutable provider
+//! sources: rewrite, truncation, reset, parser revision); and treating
+//! everything outside the lane table as derivable (ownership reservations, the
+//! ordinal map, pending bytes, captured-but-unenveloped records and cold-resume
+//! launch contracts cannot be recovered by re-scanning). Do not put payload
+//! bytes back into SQLite or revive a routine online VACUUM: after payloads
+//! moved out the file was 152 MB with 26 MB reclaimable, and a one-time rebuild
+//! would have risked the unregenerable cursors for nothing.
+//!
 //! Absence never means acknowledged. A row whose file is missing is a fault the
 //! caller must handle loudly — the only other explanation is a bug, because
 //! nothing deletes a payload before its row.

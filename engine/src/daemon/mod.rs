@@ -1682,6 +1682,9 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
             );
         }
 
+        // No SQLite work, parsing, hashing, fsync or HTTP inside the arms of
+        // this `biased` select: a slow arm starves every arm declared after it.
+        // Maintenance runs on a blocking task with its own connection.
         tokio::select! {
             biased;
 

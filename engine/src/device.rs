@@ -921,7 +921,11 @@ fn print_shipping_source_evidence(source: &Value) {
 }
 
 /// Re-derive durability from the source files and the sealed payload files and
-/// compare it with what this machine and the host claim. Read-only.
+/// compare it with what this machine and the host claim. Read-only. Each epoch
+/// is re-derived from source and compared against the lane cursor and host
+/// receipts; an unverifiable epoch is named, never counted as a pass. A live
+/// proof against a locked archive and a crash-point matrix at every
+/// file/row/POST/receipt boundary have not been recorded.
 pub fn cmd_durability_audit(
     receipts: Option<&Path>,
     sample_bytes: Option<u64>,

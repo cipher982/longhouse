@@ -2268,7 +2268,10 @@ struct LocalStatePass {
 }
 
 /// Failing passes: the first and every 100th are logged, and the first good
-/// pass after a run of failures logs the recovery.
+/// pass after a run of failures logs the recovery. A broken shipper database
+/// once made each presence pass warn once per retained binding intent: 2.4
+/// million lines in an hour (2026-12-01). Binds are one per transcript per pass.
+/// Corruption at runtime clears only on a restart or `longhouse machine repair`.
 static LOCAL_STATE_ERRORS: std::sync::LazyLock<crate::error_tracker::ErrorTracker> =
     std::sync::LazyLock::new(crate::error_tracker::ErrorTracker::new);
 

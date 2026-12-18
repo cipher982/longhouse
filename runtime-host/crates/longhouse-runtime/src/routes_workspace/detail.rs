@@ -1608,6 +1608,43 @@ pub async fn agents_session_archive_bundle_handler(
 // ---------------------------------------------------------------------------
 // 9. Raw Object Replication Manifest & Fetch Routes
 // ---------------------------------------------------------------------------
+//
+// Contract for a replica (the archive sync reads these; do not weaken it):
+//
+// - The unit is one immutable object, so per-request work is bounded by a fixed
+//   unit, never by session size. The older `archive-bundle` route read every
+//   raw object of a session, buffered it and ran SHA-256, gzip and base64 inline
+//   on one request: a 1.72 GB session (2,902 objects) took 30.6 s, stalled every
+//   route on the tenant for 26.7 s and missed a launch's 2 s registration
+//   deadline. Gzip here runs about 44 MB/s, which matches. A cooperative request
+//   timeout cannot preempt synchronous work, so it protected nothing.
+// - The manifest is metadata only, paged, and reports `deleted` so a replica can
+//   drop its copy. The fetch returns the stored zstd bytes after the hash check
+//   (corruption is a 503, never served), never decompressed, never exposing the
+//   object path. Raw objects are already bounded and self-verifying: the stored
+//   `object_hash` is the SHA-256 of the compressed bytes.
+// - A missing or deleted object is a plain 404. The tombstone lookup is not
+//   owner-scoped, so a distinct "deleted" status would leak another owner's
+//   deleted session; replicas learn about deletion from the manifest.
+// - There are no tenant-side receipts: the replica's own catalog is the record
+//   of what it holds and the audit diffs it against this inventory. Accepting
+//   self-reports would add an unverifiable write path into the single writer.
+// - A replica publishes a revision as current only when every object of that
+//   revision's inventory is durable there; a partial revision counted as current
+//   would be skipped forever. The manifest cursor is source-ordered, so an
+//   object that sorts before a saved cursor is missed unless the consumer
+//   re-lists on revision change and diffs.
+// - The decompressed object is not JSONL: it is a magic number, a header and
+//   framed records. Session metadata is not in object headers; it comes from
+//   the catalog.
+// - This is replica freshness, not disaster recovery: object copies do not
+//   cover catalog recovery metadata or media.
+// - The bundle route was not given a size cap: a 413 is not retryable and the
+//   sync withholds its run watermark when any session fails, so a cap would stop
+//   all archive progress until the replica moves to these routes.
+// - Known gaps: the fetch returns the whole object through the catalog worker
+//   (bounded by `MAX_RAW_COMPRESSED_BYTES`, 40 MiB, not streamed), and
+//   `/export` still walks a whole session in one request.
 
 pub async fn agents_session_objects_manifest_handler(
     State(state): State<AppState>,

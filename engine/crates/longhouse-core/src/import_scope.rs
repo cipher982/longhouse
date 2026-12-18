@@ -30,6 +30,26 @@
 //! resolution (the Claude presence hook) settles the same answer without
 //! writing it (`config::import_scope_in`), so an absent file is never read as
 //! "everything" on a machine that could be protected.
+//!
+//! Decisions behind the shape (do not relax them without a reason as strong):
+//!
+//! - Default: the installer, Desktop setup and `longhouse-server onboard` record
+//!   "all" (everything on the machine, newest first, a hosted workspace stops at
+//!   its import budget and the rest stays on the machine); an install with no
+//!   terminal also takes "all". An abandoned question at the install prompt
+//!   (Ctrl-C, ended input) records "from now on", so a person who did not answer
+//!   never imports old work. The engine alone, with no machine choice recorded
+//!   (a bare `longhouse-engine connect`), still starts "from now on".
+//! - Fail closed: an unreadable scope file or state database never resolves to
+//!   "everything". Guessing "history" would import a stranger's archive;
+//!   guessing "none" would strand what a machine already sent. Only an engine
+//!   run by hand with no machine state is unrestricted.
+//! - Widening backfills; narrowing stops. Narrowing never deletes what was
+//!   uploaded, and envelopes already queued still drain.
+//! - A session already running at install time is old and does not ship; the
+//!   next session does. New sessions always ship.
+//! - A release that predates scopes imports all history; `install.sh` warns
+//!   before connecting.
 
 #![allow(dead_code)] // The facade and the engine each use a different half.
 

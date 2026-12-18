@@ -888,6 +888,12 @@ fn source_stat(metadata: &std::fs::Metadata) -> SourceStat {
 
 /// Walk the bound working set off the event loop.
 ///
+/// Measured 2026-09-18 on one machine (296 codex, 210 claude, 66 antigravity,
+/// 63 cursor, 42 opencode observations): a full reconciliation takes 4.3 to
+/// 8.4 s, dominated by Codex state-file reads at 0.5 to 8 ms each. Reaching a
+/// 1 s target needs a cache inside the ownership-decision pass; that was
+/// deliberately not built, so do not expect this walk to get cheap by tuning.
+///
 /// What it must not do is run *on* the loop: the reviewers' objection to a
 /// timer inside a biased `select!` is that sustained events still starve it.
 pub(super) fn maybe_start_reconcile_scan(
