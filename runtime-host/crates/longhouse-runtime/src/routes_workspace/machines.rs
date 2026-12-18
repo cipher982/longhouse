@@ -418,7 +418,7 @@ pub(super) fn derive_operations_by_provider(supports: &[String]) -> BTreeMap<Str
 /// - An offline entry never claims last-known capability or readiness: current
 ///   capability is live truth, and there is no last-known capability cache.
 /// - `device_id` is an opaque routing identity. Clients never humanize or strip
-///   it (never infer `cube` from `cube-canary`). An offline entry's
+///   it (never infer `studio` from `studio-canary`). An offline entry's
 ///   `machine_name` falls back to its `device_id`; there is no display-name
 ///   store, and renaming means enrolling a new machine (the Machine Agent
 ///   refuses to ship under a different device than the one its local history
