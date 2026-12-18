@@ -178,6 +178,11 @@ the refusal rules for every provider, and each provider's `slash_commands` block
   generated contract. Add a provider only after its Terminal Truth
   `mid_turn` case shows the provider's own reply saying the command ran while
   a turn was held (the Claude mod's `$.command.run` queues until idle).
+- The provider's answer to a command (`{name, ran, turn_started}`) is stored on
+  its receipt (`command`) on every path: the direct send, the queue drain, a
+  Console steer (all through `session.input.finish.v2`) and a Codex Console
+  turn that starts with a command (the run's `prompt_delivered` signal carries
+  it). Clients read it from the receipt, never from a page's memory.
 - Proof: `make prove CELLS="claude/helm:slash_command"` (also
   `codex/console:slash_command`; the Codex cells send `/goal clear` into a
   held turn).

@@ -456,17 +456,7 @@ pub(super) async fn steer_console_session_input(
         if req.intent == INPUT_INTENT_AUTO {
             return enqueue_console_turn_input(state, session, owner_id, req, uploads).await;
         }
-        return json_err(
-            StatusCode::CONFLICT,
-            json!({
-                "code": "steer_requires_active_turn",
-                "error_code": "steer_requires_active_turn",
-                "message": "This session has no running turn to steer; nothing was sent.",
-                "disposition": "rejected",
-                "client_request_id": crid,
-                "retry_with_intent": INPUT_INTENT_FOLLOW_UP,
-            }),
-        );
+        return steer_refused(STEER_REQUIRES_ACTIVE_TURN, crid);
     };
 
     let provider = str_field(turn, "provider").unwrap_or(&session.provider);
@@ -805,17 +795,7 @@ pub(super) async fn handle_unified_session_input(
     let mode = if session.is_console() { "console" } else { "helm" };
     let control = slash_command_runs_mid_turn(&session.provider, mode, &req.text);
     if req.intent == INPUT_INTENT_STEER && is_slash_command(&req.text) && !control {
-        return json_err(
-            StatusCode::CONFLICT,
-            json!({
-                "code": "steer_refused_command",
-                "error_code": "steer_refused_command",
-                "message": "This slash command may start a turn of its own, so it cannot enter the running turn; nothing was sent. Send it to run when the turn ends.",
-                "disposition": "rejected",
-                "client_request_id": crid,
-                "retry_with_intent": INPUT_INTENT_FOLLOW_UP,
-            }),
-        );
+        return steer_refused(STEER_REFUSED_COMMAND, crid);
     }
     // A control steered in is a Send: it runs now either way.
     let as_send;
@@ -1008,17 +988,7 @@ pub(super) async fn handle_unified_session_input(
         && provider_supports_helm_steer(&session.provider)
         && !running_turn
     {
-        return json_err(
-            StatusCode::CONFLICT,
-            json!({
-                "code": "steer_requires_active_turn",
-                "error_code": "steer_requires_active_turn",
-                "message": "This session has no active turn to steer; nothing was sent.",
-                "disposition": "rejected",
-                "client_request_id": crid,
-                "retry_with_intent": INPUT_INTENT_FOLLOW_UP,
-            }),
-        );
+        return steer_refused(STEER_REQUIRES_ACTIVE_TURN, crid);
     }
 
     let mut effective_intent = req.intent.clone();
@@ -1490,6 +1460,31 @@ pub(super) async fn handle_unified_session_input(
 /// The slash command answer an input POST returns: the provider's command
 /// name, whether it answered the command itself (`ran`, false for a command
 /// merely typed into a terminal), and whether it opened a model turn when known.
+const STEER_REQUIRES_ACTIVE_TURN: (&str, &str) = (
+    "steer_requires_active_turn",
+    "This session has no running turn to steer; nothing was sent.",
+);
+const STEER_REFUSED_COMMAND: (&str, &str) = (
+    "steer_refused_command",
+    "This slash command may start a turn of its own, so it cannot enter the running turn; nothing was sent. Send it to run when the turn ends.",
+);
+
+/// A steer refused before anything was sent, in either mode: the client may
+/// send the same input to run when the turn ends.
+fn steer_refused((code, message): (&str, &str), crid: &str) -> Response {
+    json_err(
+        StatusCode::CONFLICT,
+        json!({
+            "code": code,
+            "error_code": code,
+            "message": message,
+            "disposition": "rejected",
+            "client_request_id": crid,
+            "retry_with_intent": INPUT_INTENT_FOLLOW_UP,
+        }),
+    )
+}
+
 /// [`command_ack_json`] for a Machine Agent reply that names a slash command.
 pub(super) fn command_reply(data: &Value) -> Option<Value> {
     let name = str_field(data, "command")
