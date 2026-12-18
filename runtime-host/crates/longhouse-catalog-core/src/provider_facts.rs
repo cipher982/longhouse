@@ -350,6 +350,11 @@ pub fn validate_provider_fact(
                 return Err("session.goal facts need a non-empty status".to_string());
             }
         }
+        // The provider title is write-once downstream: the first one freezes the
+        // anchor (title_source = provider) and later ones stay facts only. Claude
+        // rewrites `ai-title` on every prompt (714 writes in one session) but the
+        // text changed in 1 of 289 titled sessions, so renaming on each write
+        // would churn for nothing.
         "session.title" => {
             if !payload
                 .get("title")

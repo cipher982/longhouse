@@ -45,6 +45,17 @@ struct PreviewPublicationMeta {
     text: String,
 }
 
+/// The live fast path fans a preview out before catalogd applies the batch, so
+/// it must not queue behind the single catalog writer. Instead each hub keeps the
+/// head it last published per session and lane (reply, thinking, each tool or
+/// subagent call) and publishes only what the projection's own acceptance rule
+/// (`candidate_should_replace`) would take against that head: the same
+/// observation never shows twice and a straggler never rewinds the client. The
+/// heads are process-local; a restart starts a new `stream_epoch`, clients
+/// refetch, and at most one preview repeats. Known limit: an equal timestamp
+/// across different items passes the gate, so two items minted in the same
+/// microsecond look like a replay. Engine timestamps are per event, so only test
+/// fixtures hit this.
 #[derive(Debug)]
 pub struct LivePreviewHub {
     tx: broadcast::Sender<PreviewEvent>,

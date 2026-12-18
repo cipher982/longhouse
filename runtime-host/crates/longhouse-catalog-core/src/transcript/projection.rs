@@ -1371,6 +1371,9 @@ fn aggregate_turn_usage(facts: &[&Value], provider: Option<&str>) -> Option<Valu
             .get("thinking_tokens")
             .and_then(Value::as_i64)
             .unwrap_or(0);
+        // The explicit `context_tokens` key wins. Codex sets it from its own
+        // `last_token_usage.total_tokens`, not a sum of input classes, because
+        // OpenAI's input classes overlap.
         if let Some(v) = payload.get("context_tokens").and_then(Value::as_i64) {
             context_tokens = Some(v);
         }

@@ -20,6 +20,10 @@ pub const MAX_MACHINE_EVIDENCE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_REDUCER_FACTS: usize = 256;
 pub const MAX_RAW_LOCATOR_BYTES: usize = 2_048;
 pub const MAX_VALUE_JSON_BYTES: usize = 16 * 1024;
+// A delegation registry is a list of named tasks, so it gets a larger budget than
+// scalar facts. A heartbeat with an over-budget value is refused whole. A 20-task
+// registry once overflowed a shared 4 KiB cap and turned the whole parent runtime
+// batch into an HTTP 500.
 pub const MAX_DELEGATION_VALUE_JSON_BYTES: usize = 64 * 1024;
 /// How long a control attachment stamp counts as a live claim on a provider
 /// thread. Age says when a claim expires; it never proves an execution ended

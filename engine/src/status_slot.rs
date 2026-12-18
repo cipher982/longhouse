@@ -308,6 +308,12 @@ impl StatusSlot {
 /// completes a turn therefore advances `seq` with it (the OMP Helm launcher does,
 /// `record_activity`), since the host cannot tell a completion at the same `seq`
 /// from what it already holds.
+///
+/// Why the daemon omits a preview the host already accepted: OMP restates its
+/// phase every 20 s, and keying delivery on the slot version re-sent the
+/// identical preview about three times a minute for as long as a session sat
+/// idle. The phase still ships. The host's own replay gate stays, for resends
+/// caused by a lost response.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviewIdentity {
     run_id: String,

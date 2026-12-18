@@ -1,16 +1,34 @@
 #!/usr/bin/env python3
 """Measure whether provider-native session content reached the served projection.
 
-This is the coverage half of the provider fidelity harness
-(``control-plane/docs/specs/provider-fidelity-harness.md``). Existing SLA
-metrics measure how fast content that arrived got painted; they cannot see a
-session that stopped propagating, because nothing asserts completeness.
+This is the coverage half of the provider fidelity harness. Existing SLA
+metrics (``config/session-propagation-sla.toml``) measure how fast content that
+arrived got painted; they cannot see a session that stopped propagating, because
+nothing asserts completeness. A session that serves 16% of its content and then
+goes dark passes all of them. Coverage must be 1.0 before latency tuning means
+anything, and one provider's failure never yields an overall pass.
 
-The join is deterministic and needs no screenshot or model: the provider
-transcript is the record of what the terminal showed, the served projection is
-the record of what Longhouse published, and both sides key events by the
-provider-native identity the engine itself derived (record id + part suffix for
-prose and reasoning, tool call id for tool events).
+Metrics, per event class (user, assistant_text, thinking, tool_call, tool_result):
+- ``provider_native_to_served_<class>_coverage``: served / provider records in the
+  window. Only 1.0 passes.
+- ``provider_native_unpropagated_max_age_ms``: age of the oldest provider record
+  with no served counterpart. It fires during a stall, not after a user notices.
+- ``served_session_ended_while_provider_alive``: reporting ``ended_at`` while the
+  provider process lives is a lie, not lag.
+
+Reading the numbers: a ``--watch-seconds`` run minutes after a Machine Agent cold
+restart over ~6,000 sources measured p50 520-660 s, p95 ~1,420 s. That is the
+Machine Agent queueing behind multi-hundred-megabyte backlog files, not a network
+hop; read it as "how stale is what the user sees", not as a transport benchmark.
+The incident that motivated this (an OMP Helm session): the engine shipped 129,072
+of 781,604 bytes after one source-epoch roll and the path was never scheduled
+again, with no pending envelope, spool row or warning; separately the projection
+dropped OMP reasoning at read time (42 stored, 23 served).
+
+Known gap: the served-to-client render hop covers presence only, not per-event
+paint, because the live stream's invalidation frames carry `0` or a provisional
+event id rather than the latest event. Pasted-image fidelity is not measured here
+(the `image-fidelity` simlab scenario in `scripts/qa/simlab.py` is the probe).
 
 Usage (live):
     scripts/ops/managed_profiler/transcript_coverage.py \\

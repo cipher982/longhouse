@@ -59,4 +59,20 @@ assertion outcomes, raw references, and the old/new diff. Common setup failures:
 `baseline_missing`, `insufficient_coverage` (completed without every required
 assertion), `provider_release_proof_drift` (comparable artifacts disagree).
 
+Rules that hold for any provider proof:
+
+- A runner failure is not provider incompatibility, a model explanation cannot
+  create a passing assertion, and a baseline comparison cannot turn missing
+  evidence into proof.
+- Every provider binary path is explicit. An omitted build fails as
+  `undeclared_provider_build`; a missing path as `provider_binary_not_found`. The
+  harness never searches the ambient `PATH`.
+- Hermetic fakes prove Longhouse behavior, not that the current upstream provider
+  still behaves the same way.
+- Cursor releases are forward-only: builds can be observed, never requested by
+  version.
+- An entrypoint digest misses npm payload trees, sibling assets, symlink targets,
+  interpreters, plugins and self-updated files; build identity needs the whole
+  install closure.
+
 Validation: `make validate-provider-cli-canaries`, then `make test`.

@@ -23,7 +23,8 @@ OUTPUT_PATH = ROOT / "server" / "zerg" / "config" / "managed_provider_contracts.
 # adapter_sources when a proof is produced.)
 ENGINE_OUTPUT_PATH = ROOT / "engine" / "src" / "managed_provider_contracts.generated.json"
 # Omit UI/surface and harness-only expectations from the engine copy so
-# surface/doc/test edits do not churn the binary or recompile Cargo.
+# surface/doc/test edits do not churn the binary or recompile Cargo
+# (`transcript_signal_surfaces` is Stage 3: what catalogd, the API and Web/iOS render).
 ENGINE_OMITTED_KEYS = frozenset(
     {"oracle_digest", "live_stream_signals", "transcript_signal_surfaces", "fields"}
 )

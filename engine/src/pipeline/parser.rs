@@ -884,6 +884,10 @@ fn extract_events(
             Some("turn_duration") => {
                 // Claude writes `turn_duration` when a turn finishes on its own; an
                 // interrupted turn writes none (it ends at the interrupt marker instead).
+                // `claude --print` uses the `sdk-cli` entrypoint, which never writes this
+                // record (0 of 134 print-mode files against 301 of 322 interactive, measured
+                // 2026-11), so Console sessions have no Claude turn timing and a proof of
+                // this signal must use Helm or Shadow.
                 events.push(turn_end_event(
                     format!("{msg_uuid}-turn-end"),
                     obj.parent_uuid.clone(),

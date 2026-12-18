@@ -915,6 +915,10 @@ pub(crate) fn canonical_transcript_hint<'a>(provider: &str, path: &'a Path) -> C
 /// session. A watcher event can still wake the authoritative parent archive,
 /// whose `INVOKE_SUBAGENT`/task evidence is the only source Longhouse can
 /// interpret without inventing a child identity.
+/// The child does not name its parent; the parent's `INVOKE_SUBAGENT` result
+/// (`conversationId`, `logAbsoluteUri`) is the only authoritative edge. Do not
+/// recover lineage by scanning sibling `brain/*/` transcripts from the child:
+/// that put a 126-directory scan on the shipper hot path for every child parse.
 /// This is a layout-scoped watcher rule, not a claim about every Antigravity
 /// release or a substitute for a current native source receipt.
 fn antigravity_task_log_parent_transcript(path: &Path) -> Option<PathBuf> {

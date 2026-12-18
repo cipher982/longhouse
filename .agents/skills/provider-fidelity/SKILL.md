@@ -15,12 +15,12 @@ before building a census, a feature matrix or a coverage report.
 
 | Question | Look at |
 |---|---|
-| Which transcript signals does each provider give us, which do we ingest, which are served? | `make provider-parity`; contract in `control-plane/docs/specs/provider-signal-parity.md` |
+| Which transcript signals does each provider give us, which do we ingest, which are served? | `make provider-parity` (`scripts/ops/provider_parity.py`); validated by `make validate-managed-provider-contracts` |
 | Does provider X support operation Y (launch, steer, resume, a signal)? What is its disposition and canary? | `schemas/managed_providers.yml` (`transcript_signals`, `transcript_signal_surfaces`, per-operation `disposition`) |
 | Did a provider update start writing a record shape nobody classified? | `scripts/qa/transcript_census.py` and the append-only catalog `schemas/transcript_shapes/` (one JSON per provider) |
 | Is real usage on a host writing a shape the catalog does not classify? | `unrecognized_shapes` in `GET /api/agents/ingest-health` (`runtime-host/crates/longhouse-runtime/src/shape_canary.rs`, a port of the census shapers held to it by `schemas/transcript-shape-vectors.json`); the private Sauron job `longhouse-shape-canary` pages on it |
-| How much of a provider's transcript content reaches the served timeline? | `make provider-fidelity-coverage` (`ARGS="--all-live"`), `make fidelity-coverage-gate`; design in `control-plane/docs/specs/provider-fidelity-harness.md` |
-| Where does the engine keep or drop a transcript record (thinking, commentary, tool calls, turn end)? | `engine/src/pipeline/parser.rs` (`extract_assistant_events` and the per-provider extractors); signal definitions in `control-plane/docs/specs/provider-transcript-signals.md` |
+| How much of a provider's transcript content reaches the served timeline? | `make provider-fidelity-coverage` (`ARGS="--all-live"`), `make fidelity-coverage-gate`; metrics and incident in the header of `scripts/ops/managed_profiler/transcript_coverage.py` |
+| Where does the engine keep or drop a transcript record (thinking, commentary, tool calls, turn end)? | `engine/src/pipeline/parser.rs` (`extract_assistant_events` and the per-provider extractors); signal cells in `managed_providers.yml` `transcript_signals` |
 | Where does the live reply text stop compared with the terminal? | `make terminal-truth`; `control-plane/docs/specs/terminal-truth-baseline.md` |
 | How are tool calls tiered, translated and collapsed? | `config/tool-tiers.json`, `control-plane/docs/specs/tool-call-parity.md` |
 
@@ -45,3 +45,42 @@ before building a census, a feature matrix or a coverage report.
 - Treating "the parser skips it" as a bug in the parser. First check whether the
   signal is declared `upstream_absent` or `not_implemented` in
   `managed_providers.yml`; the disposition is the intended behavior.
+
+## Rules that are easy to break
+
+- **Signal contract.** `transcript_signals` per provider cover upstream support and
+  ingest; `transcript_signal_surfaces` (provider-neutral) says whether catalogd, the
+  API and Web/iOS render it (`implemented`, `not_implemented`, `internal_only`) and
+  must cite a `surface_proof` file or an `owner_action`. Every provider with
+  `turn.usage` implemented declares `native | derived | absent` per usage field.
+  A signal `trigger` is load-bearing: a single-turn run never produces a recap,
+  compaction, absorbed queue entry or interrupt; `none_reliable` means fixture only.
+- **The catalog fingerprints the full nested discriminator path** (Claude
+  `system.subtype`, `attachment.type`, `content[].type`; Codex `event_msg.payload.type`,
+  `item_completed.item.type`, `response_item.payload.type`). A top-level fingerprint
+  folds every Codex `event_msg` into one shape. The golden corpus must have no
+  unclassified shape. Claude Code is a bun-compiled binary: `strings` finds signal
+  literals, but literals over-approximate, so only a live transcript confirms.
+- **Turn structure is measured, not guessed.** The model's stop signal is not the
+  harness turn end (200 local Claude sessions: 6,405 `end_turn` messages against 6,189
+  `system/turn_duration` records). Codex writes `phase: commentary | final_answer`;
+  Claude, Pi and OMP carry it in the stop reason. Reasoning visibility is a harness
+  choice (same model: text thinking under OMP, signature-only under Claude Code).
+  Never infer phase from text, guess Claude `context_window` from a slug shared by
+  200k and 1M variants, or render withheld reasoning as if it had text.
+- **Delegation is its own fact family, not activity.** A hook carrying `agent_id` never
+  writes parent presence (suppress, never retarget). `unknown` is the default;
+  `none` means the registry was read and empty. Only an explicit registry replaces
+  the head; expiry means unknown, never completed. Live membership is never inferred
+  from lineage, archive timestamps or process existence. Cursor has no lineage key:
+  never invent a child id. OMP `bg_N` handles are task ids, not session ids.
+- **No per-page catalog read for facts.** Two extra list reads made catalogd's read
+  lane reject requests; facts ride the coalesced session read.
+- **When a check needs a real model.** Only when the thing proven lives on the
+  provider's side of the wire (CLI auth, a release changing what it writes). Whether
+  Longhouse launches, delivers input to, ships and serves a provider is proved with the
+  real provider binary and a scripted model endpoint: Terminal Truth on every push,
+  `make prove` for one cell. Whether a model obeys a steer is not Longhouse's concern.
+  A provider with a server-side model loop (Cursor) has `not_measurable` harness cells.
+  Verifier files (`server/zerg/qa/**`, `server/zerg/provider_contract/**`) and subject
+  files go in separate commits (`scripts/ci/separation_of_duties.py`).
