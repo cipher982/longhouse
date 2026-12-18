@@ -1171,6 +1171,11 @@ export function useSessionWorkspace(
         projectionDelta: true,
         wakeRows: true,
         includeState: true,
+        // Skip the stream's initial invalidation only once this page holds a
+        // workspace read of its own: a cache seed alone is stale paint, and
+        // skipping on it once hid the event behind a notification. The server
+        // does not yet compare the fingerprint below, so this ordering is the
+        // guard. `replay_gap` always means "refresh the durable tail".
         skipInitial: workspaceReady,
         knownWorkspaceFingerprint: knownWorkspaceFingerprintRef.current,
         ...(streamEpochRef.current

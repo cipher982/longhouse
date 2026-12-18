@@ -46,9 +46,12 @@ none; use the local `session_phase_state` ledger (engine section) and the served
 ## The badge is not the transcript
 
 Timeline rows come from the transcript and are near real time. The badge
-(`presentation.primary`) comes from a separate axis: provider-hook observations
-with a 10-minute window. A session working for minutes can still read
-`Idle`, or "Last observed idle".
+(`presentation.primary`) comes from a separate axis: provider observations
+with a short lease (15 s from the newest of receipt and the engine's
+`status_assertion`, which restates a live slot every 5 s without changing
+phase). When the lease passes the served activity is `unknown` and the label
+reads "Last observed ...", never Idle or Ended. A session working for minutes
+can still read `Idle`, or "Last observed idle".
 
 - A wait is only ever a keyed interaction. `needs_answer` and `needs_approval`
   require a pending interaction row; a provider saying it is blocked is not enough,
@@ -60,6 +63,26 @@ with a 10-minute window. A session working for minutes can still read
   that no other PermissionRequest hook answered, publishes it; `PostToolUse` and
   `PostToolUseFailure` retire both. They ride the durable runtime-events lane. A lost hook is retired
   when the provider continues or its run ends.
+- A turn end marks where the main loop stopped, not that the session is done: a
+  task notice or wake can start the model again. The turn end carries a sealed
+  `pending_background` record of what was still running at that point ("Turn
+  ended 12:09 AM . 2 commands kept running"); the live count is a separate field
+  from served delegation. A wait on background work is the served primary
+  `delegated_work` ("Waiting on 2 commands") while `activity.state` stays
+  `thinking`, so read the primary, not `activity.state`. A command hung for
+  hours reads as a wait with its age on the BACKGROUND line; Longhouse never
+  synthesizes a stall. Turn ends written before their provider's seal shipped
+  carry no record; replaying the session's facts through
+  `session.provider_facts.insert.v2` seals them.
+- Only the main loop sets activity: events with a `parent_tool_use_id` are
+  subagent work and belong on the delegation axis. A Console process outlives its
+  runs (each background-task wake opens a new run), so Console activity binds to
+  the latest run, not the open one.
+- The slot lane carries replaceable status (phase, tool, preview). A flood
+  there is bounded by the number of sessions; an outbox of many thousands of
+  files is a different lane (durable records) and means a producer is
+  resending, as an OMP reconnect loop did on 2026-09-17 (551,920 files, served
+  activity frozen 1h45m).
 - A hook provider publishes on transitions, so its last phase stays current for the
   contract window. A quiet badge does not mean the session stopped.
 

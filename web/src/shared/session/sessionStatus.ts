@@ -1,7 +1,8 @@
 /**
  * The one client reading of the server's status vocabulary.
  *
- * The server authors every status word (`session_state_contract._primary`:
+ * The server authors every status word (the primary ladder in `state_projector.rs`,
+`assemble_presentation`, and `schemas/session_state_contract.yml`:
  * "Thinking", "Using Bash", "Needs your answer", "Waiting on 1 background agent",
  * ...). A client shows `presentation.primary.label` verbatim and adds only a
  * duration. The one thing the client decides for itself is freshness: a work
@@ -10,6 +11,13 @@
  *
  * The session header, the composer, the runtime strip, the Hearth and the
  * live-status lab all read status through these functions.
+ *
+ * Do not repair badge state in a client (for example by scanning the loaded
+ * transcript tail): that is a second state machine with pagination and ordering
+ * bugs. The same reader-clock rules live in iOS `SessionStateFacts.ledgerEvidence`;
+ * a change to one is a change to both: the activity verdict has no transport
+ * term (a connecting or disconnected viewer socket belongs on the connection
+ * line), unknown renders quiet, and an expired window is reconciled by a refetch.
  */
 import type { SessionStateFacts } from "@/shared/api/agents";
 import type { ActivityEvidence } from "./activityEvidence";

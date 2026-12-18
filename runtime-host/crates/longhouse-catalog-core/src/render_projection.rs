@@ -173,7 +173,15 @@ pub fn later_batch_closes(open_call_id: &str, new_call_id: &str) -> bool {
     b1 != b2
 }
 
-/// Mirrors `zerg.storage_v2.turn_state.fold_turn_state`.
+/// Fold a sealed render tail onto the session's turn state (`sessions.turn_state`).
+///
+/// The turn clock measures a wake: after a turn end, a provider notification that
+/// wakes the model starts a new turn, so the fold starts it at the newest
+/// notification before the model resumed (`lead_wake_at_us`, else the remembered
+/// `wake_at_us`, else the resume time). Before this a wake counted as the
+/// previous turn. A call is open when it belongs to the current turn, has no
+/// result, and the model has not spoken since. This runs at seal time only; reads
+/// serve the folded state (`turn` in the session state contract).
 pub fn fold_turn_state(
     state: Option<&Map<String, Value>>,
     tail: Option<&Map<String, Value>>,

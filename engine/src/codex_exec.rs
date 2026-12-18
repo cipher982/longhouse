@@ -4701,6 +4701,9 @@ impl CodexExecRuntimeSink {
 
 const EVENT_PUMP_COALESCE_WINDOW: Duration = Duration::from_millis(8);
 const EVENT_PUMP_MAX_BATCH: usize = 128;
+// Measured on one 420 s Codex Console turn (2026-08-23): 7,918 runtime events
+// attempted, 601 dropped on a full preview queue, 34 rejected. Preview events
+// carry cumulative `live_text`, so bytes grow O(n^2) in message length.
 const EVENT_PUMP_QUEUE_CAPACITY: usize = 256;
 const EVENT_PUMP_CRITICAL_CAPACITY: usize = 64;
 const EVENT_PUMP_POST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -4713,6 +4716,21 @@ const EVENT_PUMP_POST_ATTEMPTS: u32 = 3;
 const EVENT_PUMP_DRAIN_BUDGET: Duration =
     Duration::from_secs((EVENT_PUMP_POST_TIMEOUT.as_secs() + 1) * EVENT_PUMP_POST_ATTEMPTS as u64);
 
+/// Whether a batch must take the never-drop queue.
+///
+/// Durability is decided by reconstructability, not importance: the transcript
+/// is rebuildable from the provider's rollout, a turn ending is not. So state
+/// bearing events and completed tool items or messages stay never-drop; only
+/// previews and phase may coalesce or drop under backpressure (quality degrades,
+/// correctness does not). Completed items stay critical until the archive repair
+/// paths can rebuild them; removing this lane without that would make them
+/// droppable. Activity and phase are deliberately not durable: a self-expiring
+/// fact cannot also be guaranteed delivery, and a progress signal newer than a
+/// terminal could clear terminal state.
+///
+/// Termination is an actuator: a terminal settles the Console FIFO and
+/// dispatches the next turn, so terminate only on a durable terminal or exact
+/// machine evidence the process is gone, never on a lease expiry.
 fn events_are_critical(events: &[Value]) -> bool {
     events.iter().any(|event| {
         event_is_state_bearing(event)

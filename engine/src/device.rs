@@ -15,6 +15,11 @@ use std::time::SystemTime;
 
 const NATIVE_DEVICE_ENTRYPOINTS_JSON: &str =
     include_str!("../../config/native_device_entrypoints.json");
+// Scoped freshness: engine pulse (this file's age), projection generation, last
+// full reconciliation and per-row observation time are separate clocks. A fresh
+// pulse with old evidence means "alive, reconciling"; only a stale pulse means
+// stopped. Raising these thresholds to hide a slow scan was rejected: fix the
+// producer instead.
 const ENGINE_FRESH_SECONDS: u64 = 30;
 const ENGINE_STALE_SECONDS: u64 = 60;
 const PROJECTION_STALE_SECONDS: u64 = 60;

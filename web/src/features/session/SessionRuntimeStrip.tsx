@@ -29,6 +29,25 @@ import {
 } from "./SessionLedger";
 import "./SessionLedger.css";
 
+/**
+ * The one home for live state on the session detail page. Rules:
+ * - Status is not a control. Self-changing state is plain text in this strip,
+ *   directly above the composer and never inside the composer box. Lines, in
+ *   order: NEEDS YOU, NOW (main loop, with "Time in this turn"), the idle line,
+ *   goal, plan, BACKGROUND. The strip disappears when empty. Four places showed
+ *   live state at once before (a tail card, chips, a dropdown-looking roster, a
+ *   head line) and the roster looked like a control.
+ * - The NOW line names the main loop alone (`presentation.primary.main_label`,
+ *   the label without the background suffix); BACKGROUND carries the count.
+ * - A chevron marks only a value picker; reveal uses the words Show and Hide.
+ * - Stop beside Send stops the turn. Stopping background work lives on the
+ *   BACKGROUND line, opens a panel and asks once ("Stop all of it"); there is no
+ *   per-item stop because no API exists.
+ * - The transcript record is never edited: the turn-end footer is past tense
+ *   ("2 agents kept running"), live progress lives only here.
+ * - Waiting on background work is read from the served primary
+ *   (`delegated_work`), not from `activity.state`, which stays `thinking`.
+ */
 interface SessionRuntimeStripProps {
   session: AgentSession;
   interaction: Pick<

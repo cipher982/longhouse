@@ -1286,6 +1286,10 @@ fn hex_encode(bytes: &[u8]) -> String {
     s
 }
 
+/// Stream-side workspace revision. It hashes the pending interaction id so a
+/// pause request moves the fingerprint even when nothing else does (a pause
+/// request once did not, and a cached tail hid the question). Keep it aligned
+/// with `build_workspace_revision` in `routes_workspace/projection.rs`.
 fn build_workspace_revision_json(
     snap: &OwnedSessionSnapshot,
     legacy_facts: &Value,
@@ -2368,9 +2372,41 @@ fn build_machines_sse_stream(
 // 3. GET /api/timeline/sessions/{session_id}/workspace/stream
 // ---------------------------------------------------------------------------
 
+/// The workspace stream is an invalidation channel (plus optional previews and
+/// deltas), never transcript truth: REST owns the complete durable payloads.
+/// Rules that keep a client from rendering a stale tail:
+///
+/// - Cached transcript state is instant paint only. Opening a session always
+///   schedules a durable tail refresh; there is no "fresh enough" age.
+/// - `Last-Event-ID` / pubsub sequence is process-local and ring-buffered, a
+///   latency optimization only. It resets on a Runtime Host restart, so a
+///   persisted client sequence can be ahead of or collide with the new process.
+///   `stream_epoch` detects that, and `replay_gap` always means "refresh the
+///   durable tail".
+/// - Do not derive correctness from "REST returns the latest pubsub seq": REST
+///   reads the DB, an event commits and publishes, REST returns the post-publish
+///   seq, and the client subscribes past an event its snapshot lacks.
+/// - Rejected: sending the initial snapshot over SSE (heavier mobile
+///   reconnects, duplicates REST building inside an SSE lifecycle, drifts toward
+///   a second transcript transport); a true transcript delta stream (needs a
+///   durable ordered delta log first); poll-only detail (stays only as the
+///   fallback while the stream is down).
+///
+/// Incident: a notification-driven iOS open painted a cached tail that ended
+/// before a large assistant message and a pause-request question. The client
+/// treated the warm cache as fresh and attached with `skip_initial=true`, so the
+/// event behind the notification was never seen, and the workspace signature did
+/// not move when a pause request appeared.
 #[derive(Debug, Deserialize, Clone, Default)]
 pub struct WorkspaceStreamQuery {
+    /// Skips the initial `workspace_changed`. Honored whenever the stream epoch
+    /// matches; a mismatched epoch forces the initial invalidation.
     pub skip_initial: Option<bool>,
+    /// Web sends this with `skip_initial`, but the server does not compare it
+    /// today: only `stream_epoch` gates `skip_initial`. The intended rule (skip
+    /// only when the fingerprint matches the revision read at connect, before any
+    /// wait) is not enforced, so a client's own REST read must precede the
+    /// attach.
     #[allow(dead_code)]
     pub known_workspace_fingerprint: Option<String>,
     pub stream_epoch: Option<String>,

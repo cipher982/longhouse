@@ -2,6 +2,153 @@ schema_version: 1
 state_contract_version: 4
 presentation_policy_version: 10
 
+# ---------------------------------------------------------------------------
+# Semantics every consumer of this contract inherits
+#
+# There is no combined "session status". The kernel keeps independent facts,
+# each with its own authority and clock: disposition and run lifecycle,
+# provider activity, control (ownership, connection, action grants), pending
+# interaction, transcript convergence, host and process observation. Labels
+# and action availability are versioned projections over those facts. A
+# projection is never written back as evidence or read by another projection.
+# Why: real sessions vary the axes independently (a Shadow session with fresh
+# activity and no control; a Helm session keeping control after its activity
+# evidence expires; transcript lag while the provider is idle; a question
+# pending after activity becomes unknown). A flattened enum either lies or
+# grows a value for every cross-product.
+#
+# So `activity unknown + healthy send-capable control` renders
+# "Activity unknown . Live control", never Ready or Idle. Ready is not a
+# Helm/Shadow word (it mixes control reachability with provider quiescence);
+# the one exception is a Console session with an owned, connected, startable
+# turn. Mode (Shadow, Helm, Console) is provenance: it never grants an action
+# or proves liveness.
+#
+# Fact rules
+#   disposition  Closure (closed_at, close_reason user_closed|api_closed) is
+#                explicit and monotonic. Provider quiet, host expiry, process
+#                disappearance and transcript age never close a session.
+#                Deletion is a catalog tombstone, not a disposition.
+#   run          starting|running|ended|unknown. `ended` needs an explicit
+#                matching exit, or omission from a newer complete process
+#                snapshot for the same process identity. Heartbeat or lease
+#                expiry yields unknown, never ended. Work after `ended` is a
+#                new run_id; an ended run never reopens. Reconnecting control
+#                for the same run changes connection evidence only.
+#   activity     One bounded head per (run_id, source). Provider idle and
+#                needs_user both normalize to quiescent and render Idle: a
+#                bare needs_user phase is not proof the user owes an answer.
+#                blocked and stalled are accepted only from explicit provider
+#                evidence; Longhouse never synthesizes a stall. Unknown raw
+#                phases stay in raw_kind and never coerce to a known value.
+#                Expiry changes presentation only: the API serves
+#                activity.state = unknown and keeps the stored observation.
+#   control      Lease expiry is unknown, not disconnected. Unowned Shadow is
+#                not_applicable. Reattach is an action, not a connection
+#                state. Actions are advisory UI facts: every command
+#                revalidates lease generation, authorization, provider support
+#                and grants transactionally. No cached capability authorizes
+#                a write.
+#   interaction  Only an unresolved, answerable interaction renders Needs your
+#                answer / Needs approval / Needs you. Clients show the served
+#                label and do not reword it. Transcript progress never
+#                resolves an interaction; an explicit resolution event does.
+#                The Timeline "Needs attention" shelf (unread Console results)
+#                and the broad presentation.signal attention axis are separate
+#                things: clients must not infer answerability from the signal.
+#   transcript   current|lagging|unknown from source, durable and render
+#                revisions. Lag is never provider activity and never renders
+#                as Working.
+#   turn         `turn.active_call_count` null is unknown, not zero. A call is
+#                running when it belongs to the current turn, has no result
+#                and the model has not spoken since. Folded at seal time onto
+#                sessions.turn_state, never on a read, so `turn` lags the
+#                activity axis by one ship: read the count and lead call only
+#                while activity.state is executing, and the turn clock only
+#                while the session works.
+#   host/process May influence run lifecycle and diagnostics. They never
+#                manufacture activity or grant control.
+#
+# Reducer invariants (each is a rule the reducers and projector must keep)
+#   1. Control evidence cannot change provider activity.
+#   2. Activity evidence cannot grant control or close a session.
+#   3. Transcript progress cannot establish provider activity.
+#   4. TTL expiry cannot produce an explicit negative fact.
+#   5. Session closure and run termination are monotonic.
+#   6. Evidence for run N cannot mutate run N+1.
+#   7. Source sequence is compared only within its declared source epoch;
+#      never invent an epoch, sequence or provider time for a source without.
+#   8. Duplicate evidence is idempotent; the same source position with
+#      different content is a typed conflict.
+#   9. Signal time outranks write time inside a trusted ordering domain.
+#  10. A projection consumes facts, never labels, tones or another projection.
+#  11. UI labels never write facts.
+#  12. Replay reproduces current heads.
+# Ephemeral activity and lease state may restore as unknown; closure, run
+# endings, interactions, inputs and tombstones survive restore as catalog
+# facts.
+#
+# Presentation rules the primary_keys ladder does not state
+#   - There is deliberately no `blocked` rung. A block is the provider's
+#     statement about itself; headlining it asserted that the user owed an
+#     answer on an observation with no key. A past block reaches the reader
+#     as "Last observed ...".
+#   - An executing label is the tool's canonical status phrase from
+#     config/tool-tiers.json, or "N calls running"; never the raw tool name or
+#     a command line.
+#   - English labels are server-owned; stable keys ship beside them.
+#     presentation.primary is null when there is no current run.
+#   - The server owns TTL policy and serves valid_until. A client may demote a
+#     rendered fact when that passes; it may never pick a longer TTL, promote a
+#     fact, infer a negative, grant an action, or feed a demotion back.
+#   - The reader owns the clock (web `activityClaimIsStale`, iOS
+#     `ledgerEvidence`; a change to one is a change to both). The activity
+#     verdict has no transport term: a viewer socket that is connecting or
+#     disconnected belongs on the connection line, never on the activity claim
+#     (`connecting` is every open's first frame; scoring it opened every
+#     session on a red card). Unknown renders quiet; warm tone is reserved for
+#     a state with an owner and an action (question, approval, stall with a
+#     live window, auth requirement, control fault, machine offline). Expiry is
+#     reconciled, not guessed: when a window passes the client refetches and
+#     the server answers from its own clock. That is the only path that clears
+#     a wedged session's card, since a wedged turn ships no further frame.
+#   - A host observed offline or stale may retract an unexpired work claim but
+#     never adds an alarm; the warm escalation lives on the access axis
+#     (machine_offline). Transcript lag is neutral and never recolours a
+#     primary label.
+#   - Every displayed timestamp belongs to the fact behind that label
+#     (activity observation, lease time, revision time). List-row ages read
+#     "50m ago", never a bare duration.
+#   - Waiting on background work is a statement on the delegation axis
+#     (delegated_work with blocks_parent), not a `waiting` activity state.
+#     Rejected: while a provider waits, the turn is still open, so every
+#     control gate (steer, send lock, interrupt, working set) would treat
+#     `waiting` exactly like `thinking` (about 25 branch sites across server,
+#     web and iOS), and a wait on the activity axis splits one claim across two
+#     clocks so it can outlive the delegation items it names. The cost: every
+#     person-facing reader takes the wait from the served primary, never from
+#     activity.state, which stays thinking. Revisit if a producer ever waits on
+#     something that is not delegation (a rate-limit backoff).
+#
+# Access label (presentation only; never reducer input or authorization)
+#   Helm and Shadow: live_control (owned, current connection, at least one live
+#   interactive action), reattach, observe_only (no owned control, fresh live
+#   transcript), search_only (durable history only), or a typed degraded label
+#   when the user can act on a real control fault. Console holds no lease; its
+#   question is "can Longhouse start a turn here?", projected from
+#   start_turn.reason: available -> live_control, machine_offline (the only
+#   Console blocker with an attention tone), adapter_unavailable (key console_no_turn_path,
+#   "Can't send"), execution_target_missing (key console_no_target, "No target"). Running Console through the Helm
+#   ladder produced "Control degraded" for a healthy machine that merely lacked
+#   a turn adapter, so the sentence under the chip is derived from the typed
+#   blocker, never from a collapsed "control is offline" state. A closed
+#   session has no access label in any mode, decided from disposition
+#   (user_closed writes closed_at and leaves ended_at NULL, so a blocker
+#   computed from ended_at once showed Live control beside Closed). Only an
+#   owned Console dispatch path answers the Console question: archive and
+#   active-list rows are Console-moded with no control and use the Helm ladder.
+# ---------------------------------------------------------------------------
+
 # Canonical state vocabulary. Provider adapters may retain raw evidence, but
 # every product surface projects only these values.
 enums:

@@ -35,6 +35,15 @@ use crate::text::truncate_tail_chars;
 
 const BRIDGE_RUNTIME_SOURCE: &str =
     crate::state::session_phase::PhaseSource::CodexBridgeWs.as_str();
+// Spacing of the per-frame `codex_app_server_jsonrpc` progress event. Measured
+// on six live Console turns: 23-25 workspace frames per turn, 4-6 per second in
+// bursts. At 1500 ms previews cannot meet a 100-300 ms paint target and only
+// about half of Console's frames are removed; a 250 ms leading-edge plus
+// trailing latest-wins throttle (cap 4 workspace wakes per second per session,
+// lifecycle, binding and terminal never throttled) was proposed instead and is
+// not built. The raw mirror doubles as Console's liveness heartbeat (every frame
+// bumps `last_progress_at`), so deleting it needs a throttled heartbeat in its
+// place or a long silent tool call flaps to stale.
 const DEFAULT_PROGRESS_THROTTLE_MS: u64 = 1500;
 const LIVE_RUNTIME_EVENT_TIMEOUT: Duration = Duration::from_millis(1500);
 const LIVE_RUNTIME_EVENT_SLOW_LOG_MS: u128 = 500;

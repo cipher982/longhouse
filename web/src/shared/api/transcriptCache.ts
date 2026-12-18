@@ -4,8 +4,10 @@
  * Keeps the last transcript pages of recently viewed sessions in IndexedDB so
  * a reload or restart paints a session from disk while the network answers.
  * The cache is instant paint only: whatever it seeds is marked stale, so
- * opening a session still does the durable refresh
- * (session-viewport-freshness-epic.md). It never decides a session is fresh.
+ * opening a session still does the durable refresh (see the workspace stream
+ * rules in `routes_streams.rs`, `WorkspaceStreamQuery`). It never decides a
+ * session is fresh: there is no "fresh enough" age, and a failed refresh keeps
+ * the cached content with a non-blocking note.
  *
  * Records are scoped to the Runtime Host origin plus the signed-in user, so
  * two accounts on one browser never read each other's transcripts. Signing

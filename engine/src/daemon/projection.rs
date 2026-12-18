@@ -1,4 +1,39 @@
 //! The local status projection behind engine-status.json and the heartbeat.
+//!
+//! The Machine Agent owns one local projection. The menu bar, `local-health`,
+//! the Runtime Host heartbeat and doctor read it; none rediscovers processes or
+//! reinterprets historical state. Rules this file and its callers keep:
+//!
+//! - Publication and the heartbeat snapshot the retained projection and never
+//!   run provider discovery, `ps`, `lsof`, health probes or title discovery
+//!   inline. Missing unmanaged evidence is published as empty or last-known with
+//!   unknown provenance. (July 2026: every status tick reran broad discovery,
+//!   managed scans took 0.8-2 s and unmanaged binding refresh averaged 1.8 s up
+//!   to 48 s, the status file advanced every 4-6 s instead of every tick, and the
+//!   engine sat at 56-90% of a core.)
+//! - A scan produces a complete candidate that the event loop accepts
+//!   atomically. A failed or partial pass leaves the previous coherent
+//!   projection in place; reconciliation never clears current sessions.
+//! - Observation is not authority to terminate. A missing TUI, dead bridge,
+//!   failed probe, missing process inventory or stale state file is evidence,
+//!   never permission to kill or delete, and unknown beats a false live or dead
+//!   claim. A dead Codex bridge with a live app server is orphan evidence, not
+//!   dead. Managed pids are never reclassified as unmanaged because the binary
+//!   is a stock CLI.
+//! - Claude dead-state reaping runs only from a successful full reconciliation
+//!   with a valid process inventory and keeps its grace period; a slower scan
+//!   cadence must not make it more aggressive.
+//! - The menu bar's `LocalStatusMonitor` fingerprints exclude pulse and
+//!   generated-at churn but include reconciliation state and session or control
+//!   changes, so one-second writes do not rerender the panel.
+//!
+//! Rejected: a new daemon or database to cache the projection, trusting
+//! filesystem events without reconciliation, collapsing provider evidence into
+//! one alive boolean, auto-deleting historical bridge files, and letting the
+//! macOS app discover processes. Design targets: awake idle engine under 2%
+//! sustained CPU, reduce plus serialize plus atomic write under 20 ms (p95) for
+//! 100 records, correct projection within a few seconds of a normal wake. The
+//! tick budget actually enforced is `LOCAL_STATUS_BUDGET_MS`.
 
 use super::*;
 

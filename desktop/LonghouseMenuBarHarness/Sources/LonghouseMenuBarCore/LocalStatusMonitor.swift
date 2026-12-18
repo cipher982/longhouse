@@ -2,6 +2,12 @@ import Dispatch
 import Darwin
 import Foundation
 
+/// Reads the engine's local status projection; it never discovers processes
+/// itself. The presentation fingerprint excludes pulse and generated-at churn
+/// (the engine rewrites the file every status tick) but includes reconciliation state and
+/// session or control changes, so a pulse does not rerender the panel and a
+/// real change always does. A fresh pulse with old evidence means "alive,
+/// reconciling"; only a stale pulse means the engine stopped.
 final class LocalStatusMonitor: @unchecked Sendable {
     struct Projection: Sendable {
         let sessions: [SessionState]

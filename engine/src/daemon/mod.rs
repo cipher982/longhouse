@@ -183,6 +183,10 @@ const LOCAL_STATUS_BUDGET_MS: u64 = LOCAL_STATUS_INTERVAL_SECS * 1000 / 4;
 /// a minute with a count of how many ticks were over preserves the signal and
 /// removes the spam; reporting every tick did the opposite of both.
 const LOCAL_STATUS_BUDGET_REPORT_INTERVAL: Duration = Duration::from_secs(60);
+/// Awake cadence of the shared managed-observation pass (one process inventory
+/// shared across provider adapters), plus immediate passes on launch, state and
+/// control signals. This is the staleness bound for unsignaled Codex/OpenCode TUI
+/// attach and detach, so do not raise it without accepting a staler badge.
 const MANAGED_OBSERVATION_INTERVAL_SECS: u64 = 5;
 const STATUS_OWNER_SNAPSHOT_MAX_AGE: Duration =
     Duration::from_secs(MANAGED_OBSERVATION_INTERVAL_SECS);
@@ -201,6 +205,9 @@ const STATUS_MANAGED_OWNER_REFRESH_BATCH_SIZE: usize =
 /// beat carries a claim that is still true.
 const MANAGED_CERTIFICATE_KEEPALIVE_SECS: u64 = 45;
 pub(crate) const MANAGED_FULL_RECONCILIATION_INTERVAL_SECS: u64 = 60;
+/// Wake from sleep is detected by wall-clock minus monotonic elapsed time on a
+/// timer tick. A wake only schedules one coalesced reconciliation; it never
+/// infers that a session ended.
 const WAKE_GAP_THRESHOLD_SECS: u64 = 5;
 const MACHINE_PRESENCE_INTERVAL_SECS: u64 = 60;
 /// Read only by a `qa-fault-injection` engine (every CI test build): the

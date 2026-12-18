@@ -1545,7 +1545,9 @@ const WORKER_STALE_AFTER: Duration = Duration::from_secs(15 * 60);
 const WORKER_RESTATE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// The delegation kind of a backgrounded call, as the server names the same
-/// work when it reads it from the transcript (`_ANTIGRAVITY_TASK_KINDS`).
+/// work when it reads it from the transcript (`task_kind` in the catalog's
+/// `provider_facts.rs`); the session label, background line and turn-end footer
+/// count kinds with the same nouns.
 /// `None` for a subagent call: the worker scan reports those, with their
 /// records, and knows when they are done.
 fn background_call_kind(tool_name: &str) -> Option<&'static str> {
@@ -1568,6 +1570,16 @@ fn background_call_kind(tool_name: &str) -> Option<&'static str> {
 /// model is silent, no foreground tool runs and any of that is at work, the
 /// turn is waiting on it, not thinking, and the delegation snapshot says so
 /// (`blocks_parent`). Model output ends that; the work it names stays listed.
+///
+/// The wait is a statement on the delegation axis, not an activity state: every
+/// person-facing reader takes it from the served primary (`delegated_work`,
+/// "Waiting on 2 commands"), while `activity.state` stays `thinking`. Longhouse
+/// still never synthesizes a stall: a command hung for ten hours reads as a
+/// wait, and the background line shows how long the oldest piece has run (from
+/// the producer's own `started_at`). The same run's background work ends with the
+/// run: the end of the turn clears it. Incident 2026-12-10: a Console row read
+/// `Thinking 9h 56m` while two backgrounded commands had hung on exit and agy kept
+/// the prompt open.
 struct ParentWait {
     last_model_at: Instant,
     scanned_at: Option<Instant>,

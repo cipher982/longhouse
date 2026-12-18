@@ -1013,7 +1013,15 @@ const CRITICAL_RUNTIME_EVENT_KINDS: [&str; 4] = [
 /// three orders of magnitude.
 ///
 /// Semantic reduction — knowing that one preview supersedes another — belongs
-/// to the producer, which does know its own meaning. That is Phase B.
+/// to the producer, which does know its own meaning (see `status_slot.rs`).
+///
+/// Rejected while draining the 2026-09-17 backlog (446k files cleared in about
+/// 14 minutes with producers still running, ~11k files/s across 8 workers
+/// against ~42/s before): moving the outbox aside (strands a record
+/// mid-rename), coalescing by session (drops transitions the server acts on),
+/// treating an unreadable file size as worst case (dead-lettered ~3,900 live
+/// events; the real cause was a concurrent removal), and a single-threaded 50k
+/// cap (could not outrun the producer).
 fn duplicate_statement_key(event: &Value) -> Option<String> {
     let kind = event.get("kind").and_then(Value::as_str)?;
     if !matches!(kind, "phase_signal" | "progress_signal") {

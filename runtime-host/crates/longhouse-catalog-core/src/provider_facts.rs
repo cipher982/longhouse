@@ -1,13 +1,30 @@
 //! Pure functional domain rules for session provider facts, turn-end pending background
 //! task sealing, and terminal task-notification extraction.
 //!
-//! Mirrors:
-//! - `zerg.services.background_tasks` (`pending_at_turn_ends`, `count_by_kind`,
-//!   `task_kind`, `task_notification_entries`)
-//! - `zerg.catalogd.handlers.validators` (`_validate_provider_fact`,
-//!   `_partition_provider_facts`, `_validate_provider_facts`)
-//! - `zerg.catalogd.store_mixins._runtime_delegation`
-//!   (`_normalize_task_notification_terminal_status`, `_extract_terminal_task_notifications`)
+//! A stopped loop is not a finished session. A turn end marks where the main
+//! loop stopped (the model answered without calling a tool, or was stopped); a
+//! task notice or wake can start the model again. So a turn end records what was
+//! still running at that point, and the record is never restated from live
+//! state: catalogd seals it when it writes the end (`pending_at_turn_ends`, written
+//! by `sealed_turn_pending_facts` in catalogd as a `turn.pending_background`
+//! fact beside the end). Reads serve the sealed `turn_end.pending_background`;
+//! none recounts. A sealed record and the live count are two facts about two
+//! times and stay two fields. The footer reads "Turn ended 12:09 AM . 2 commands
+//! kept running", never "Turn finished". Timers count: a timer set to wake the
+//! loop means the loop did not stop for good.
+//!
+//! Incident (2026-12-10): an Antigravity Console session read `Thinking 9h 56m`
+//! with Stop lit while its transcript said `Turn finished`. The model had
+//! answered with two backgrounded commands still running; both printed results
+//! and hung on exit, the agent kept the prompt open ten hours, and the parser had
+//! marked a turn end at every answer-only reply. About 2,800 of 3,950
+//! answer-only planner steps (465 transcripts) were followed by a task notice or
+//! another system message that woke the model again, not by new input.
+//!
+//! Turn ends written before their provider's seal shipped carry no seal and read
+//! as plain ends (or as Claude's own agent count); replaying a session's facts
+//! through `session.provider_facts.insert.v2` seals them, and nothing does that
+//! automatically.
 
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
@@ -18,6 +35,7 @@ use crate::time::parse_sqlite_utc;
 pub const TURN_PENDING_BACKGROUND: &str = "turn.pending_background";
 pub const TASK_FACT_KINDS: &[&str] = &["delegation.background", "delegation.task_notification"];
 pub const TURN_ENDING_KINDS: &[&str] = &["turn.end", "turn.duration"];
+/// Cap on open task ids carried in one seal; the newest are kept.
 pub const SEALED_OPEN_TASK_LIMIT: usize = 256;
 pub const PROVIDER_FACT_PAYLOAD_MAX_BYTES: usize = 8 * 1024;
 pub const CAPTURE_FACT_PAYLOAD_MAX_BYTES: usize = 64 * 1024;
@@ -127,9 +145,18 @@ fn newest_capped(open_tasks: &[(String, String)]) -> Vec<(String, String)> {
     }
 }
 
-/// Mirrors `zerg.services.background_tasks.pending_at_turn_ends`.
+/// Fold task starts and notices, in source order, into the tasks still open at
+/// each turn end's position (oldest start first, capped at `SEALED_OPEN_TASK_LIMIT`).
 ///
-/// Preserves Python dict insertion order (oldest start first, capped at `SEALED_OPEN_TASK_LIMIT`).
+/// `open_before` is the newest earlier seal, so the next end folds on from it
+/// instead of from the start of the source. A seal is written where work was
+/// running and where it all stopped; a source with no background work gets none.
+/// Antigravity starts are `task-N` handles; Claude's are `backgroundTaskId` (a
+/// Bash command sent to the background) and async Agent `agentId`, ended by a
+/// `<task-notification>`, a `TaskStop` result, or the resume notice listing every
+/// orphaned id (`*`). Census 2026-12-10: 20 of 1,203 shell starts and 0 of 302
+/// agent starts never closed. Where the provider counts its own agents (Claude
+/// `pendingBackgroundAgentCount`) that count replaces the sealed agent count.
 pub fn pending_at_turn_ends(
     task_facts: &[(i64, String, Value)],
     turn_end_positions: &[i64],
@@ -200,7 +227,10 @@ pub fn pending_at_turn_ends(
     result
 }
 
-/// Mirrors `zerg.services.background_tasks.count_by_kind`.
+/// Open tasks counted by kind. The session label, background line and turn-end
+/// footer must name kinds with the same nouns (see `counted_delegation_kinds` in
+/// `transcript/projection.rs`; the engine's live work uses `shell` for
+/// `run_command`).
 pub fn count_by_kind(open_tasks: &[(String, String)]) -> BTreeMap<String, usize> {
     let mut kinds = BTreeMap::new();
     for (_, kind) in open_tasks {

@@ -2261,17 +2261,7 @@ impl ClaudePrintSink {
     }
 }
 
-/// Map a Claude stream-json event to a runtime phase.
-///
-/// Assistant messages carrying `tool_use` blocks mean the provider is
-/// executing a tool; a `user` event in print mode is a tool result coming
-/// back, after which the model is thinking again.
-///
-/// Only the main loop speaks for the session's phase. A background subagent's
-/// events carry a `parent_tool_use_id`; counting them here made a session whose
-/// main loop sat in a ten-minute tool read "Thinking" with the subagent's
-/// command, and an idle main loop read "Running a command". Subagent work is
-/// reported on the delegation axis (`background_tasks_changed`), not here.
+/// True for an event emitted by a subagent rather than the main loop.
 fn has_parent_tool_use_id(event: &Value) -> bool {
     event
         .get("parent_tool_use_id")
@@ -2390,6 +2380,17 @@ async fn flush_batched_stream_events(
     }
 }
 
+/// Map a Claude stream-json event to a runtime phase.
+///
+/// Assistant messages carrying `tool_use` blocks mean the provider is
+/// executing a tool; a `user` event in print mode is a tool result coming
+/// back, after which the model is thinking again.
+///
+/// Only the main loop speaks for the session's phase. A background subagent's
+/// events carry a `parent_tool_use_id`; counting them here made a session whose
+/// main loop sat in a ten-minute tool read "Thinking" with the subagent's
+/// command, and an idle main loop read "Running a command". Subagent work is
+/// reported on the delegation axis (`background_tasks_changed`), not here.
 fn claude_phase_from_event(event: &Value) -> Option<(&'static str, Option<String>)> {
     if has_parent_tool_use_id(event) {
         return None;

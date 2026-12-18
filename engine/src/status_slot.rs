@@ -6,6 +6,23 @@
 //! 2026-09-17 that reached 551,920 files and froze every session's served
 //! status for 1h45m.
 //!
+//! Replaceable status (phase, tool, attachment, live preview tail) lives in a
+//! slot: one per session, overwritten, no fsync, bounded by the number of
+//! sessions. Semantic records (a run's terminal, an identity binding, an
+//! interaction open or resolve, a launch failure) stay in the durable outbox:
+//! append-only, ordered, deduped by key, fsynced, never merged or dropped.
+//!
+//! Wrappers write the slot under an exclusive per-session lock that refuses an
+//! observation older than the one held. A daemon-owned socket was rejected: a
+//! daemon restart would blank every session, and a terminal must never block on
+//! the daemon. Three lanes deliberately stay outside the slot: the Claude hook
+//! outbox (a hook record carries durable identity claims, so a lossy slot is
+//! wrong and splitting phase out would double writes per hook event), Shadow
+//! heartbeat activity (no launcher and so no slot), and the Codex bridge's ordered
+//! stream (its phases must stay ordered with its other events). Previews are
+//! ephemeral: after a Runtime Host restart the display is rebuilt from the
+//! durable transcript.
+//!
 //! A slot is one file per session, overwritten in place. It is written with a
 //! temp file and a rename so a reader never sees half a value, but it is not
 //! fsynced: losing the newest status to a crash costs nothing, because the
@@ -458,6 +475,13 @@ pub fn runtime_events_since(slot: &StatusSlot, stated: Option<&PreviewIdentity>)
 /// says nothing between its own events. This is the Machine Agent saying so
 /// anyway, which is what keeps a ten-minute tool call current without inventing
 /// a phase: the assertion carries the phase and its observation time unchanged.
+///
+/// Why renewal exists: with hook events as the only renewal, a 15 s lease would
+/// have served `unknown` for 34% of in-turn time across 58,533 Claude turns
+/// (hook gaps: median 7 s, p90 30 s, 23% over 15 s). The badge keeps the last
+/// observed phase with its age instead. Re-sending the `phase_signal` was
+/// rejected: it advances `runtime_version`, which the projector debounce
+/// watches, so an unchanged phase would schedule rebuilds forever.
 pub const STATUS_ASSERTION_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The assertion a live slot states: the same status, restated, with no phase.

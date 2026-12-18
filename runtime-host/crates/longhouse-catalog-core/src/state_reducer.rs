@@ -1,8 +1,11 @@
 //! Pure machine-evidence validation, state-writer scalar materialization, and
 //! heartbeat lease/idempotency rules.
 //!
-//! Mirrors `zerg/machine_evidence.py`, pure parts of `zerg/catalogd/state_writer.py`,
-//! and lease state helpers in `zerg/services/managed_control_state.py`.
+//! Evidence identity is checked once here, at ingest (shape of the dedupe key and
+//! evidence hash); catalogd hashes its own writes. The projector re-hashes only
+//! control heads on read, because they grant authority. Axis rules (control
+//! cannot change activity, ended runs never reopen, TTL expiry never produces a
+//! negative fact) are in `schemas/session_state_contract.yml`.
 
 use std::collections::{BTreeMap, HashSet};
 

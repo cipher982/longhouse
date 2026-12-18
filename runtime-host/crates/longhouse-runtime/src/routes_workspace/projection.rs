@@ -1735,6 +1735,18 @@ pub(super) fn attach_session_headers(resp: &mut Response, resolved: &ResolvedSes
     }
 }
 
+/// The workspace revision a client holds with its snapshot: a stable fingerprint
+/// of session id, newest durable event, catalog `commit_seq` and runtime version
+/// (identical reads give identical fingerprints). Any new viewport-visible state
+/// must move one of these inputs or be added here, or a client comparing
+/// revisions can skip a change. The pause-request, managed-control and live
+/// preview slots in the JSON are null or zero here and stay out of the hash, so
+/// they only move the fingerprint through `commit_seq`; the stream's own builder
+/// (`build_workspace_revision_json` in `routes_streams.rs`) hashes the pending
+/// interaction id explicitly. A pause request once failed to move the signature
+/// and a stale cached tail hid the question.
+/// A durable monotonic workspace cursor would be cleaner than a fingerprint but
+/// is a larger runtime contract; the fingerprint was the pragmatic primitive.
 pub(super) fn build_workspace_revision(
     resolved: &ResolvedSession,
     latest_event_id: Option<&str>,

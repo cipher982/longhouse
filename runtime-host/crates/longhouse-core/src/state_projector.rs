@@ -1,9 +1,19 @@
-//! Pure Rust canonical session-state projector.
+//! Pure Rust canonical session-state projector: the only implementation of
+//! the session state contract.
 //!
-//! Mirrors `server/zerg/services/session_state_facts_projector.py`,
-//! `server/zerg/services/session_state_contract.py`,
-//! `server/zerg/services/live_catalog_timeline.py`, and
-//! `server/zerg/services/tool_presentation.py` with byte-identical JSON parity.
+//! The semantics (independent fact axes, reducer invariants, presentation and
+//! access-label rules) are written down in `schemas/session_state_contract.yml`;
+//! this file is where they are enforced. Rules that are not obvious from the
+//! code sit on the function or constant that holds them.
+//!
+//! Projection happens on every read and again per stream subscriber, through
+//! two catalogd round trips, and a row ships as several overlapping shapes
+//! (`session_state`, `runtime_display`, `timeline_card`, flat aliases). A state
+//! change costs ~150-600 ms against a ~25-50 ms network floor (2026-12-04
+//! review). The cheaper design is to project once on write into a per-session
+//! state row and stream a compact delta; it is not built. The one read-time
+//! computation that design must keep is machine staleness, so a silent machine
+//! never keeps reading `Running`.
 
 use crate::state_contract::*;
 use chrono::{DateTime, Duration, NaiveDateTime, SecondsFormat, Utc};
@@ -12,9 +22,22 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+/// Machine-offline grace. It is separate from the 15 s activity lease: a paused
+/// engine makes the host stale and activity unknown while the run stays running.
 const HEARTBEAT_STALE_SECONDS: i64 = 120;
+/// How long a re-asserted activity observation stays served: 15 s from the
+/// newest of its receipt and the engine's last `status_assertion`. Short on
+/// purpose, because freshness is "is the machine still reporting", not "how long
+/// should a phase last". A lease renewed only by hook events would have served
+/// `unknown` for 34% of in-turn time at 15 s (25% at 60 s, 11% at 300 s) across
+/// 58,533 Claude turns, because hook gaps are median 7 s, p90 30 s, 23% over
+/// 15 s. The engine therefore re-asserts every `STATUS_ASSERTION_INTERVAL` (5 s)
+/// without changing phase. Expiry is `activity unknown`, never Idle or Ended.
 const ACTIVITY_OBSERVATION_LEASE_SECONDS: i64 = 15;
+/// An observation received more than this long after it was made earns no
+/// receipt anchor, so a drained backlog (or a replay) cannot look busy.
 const MAX_OBSERVATION_DELAY_SECONDS: i64 = 60;
+/// A transcript this far past the observed phase supersedes the phase claim.
 const PHASE_SUPERSEDED_SKEW_SECONDS: i64 = 30;
 /// How long a retained continuation (launch contract) head still offers Resume
 /// after the Machine Agent last observed it. The heartbeat identity budget
@@ -634,6 +657,13 @@ fn authority_rank(family: &str, authority_class: &str) -> Option<u8> {
     }
 }
 
+/// Provider phase to the canonical activity state.
+///
+/// `needs_user` and `blocked` both land on `quiescent`: a wait is a claim about
+/// the user, and only a keyed pending interaction (question, approval) licenses
+/// it. The Claude hook emits no blocked/needs_user activity of its own. A phase
+/// outside this list is `unknown` and its raw kind stays in `raw_kind`; it is
+/// never coerced onto a known state.
 fn activity_state_from_kind(kind: &str) -> &'static str {
     match kind {
         "thinking" | "compacting" => "thinking",
@@ -720,6 +750,10 @@ fn select_effective_head<'a>(
             continue;
         }
         if family == "control" {
+            // Only control heads are re-hashed on read, because they grant
+            // authority. Re-hashing every head cost ~3.6 ms per busy session
+            // (~140 ms per 40-row page); other families are hashed once when
+            // catalogd writes them.
             let expected_hash = head.get("evidence_hash").and_then(Value::as_str);
             if canonical_evidence_hash(&value).as_deref() != expected_hash {
                 continue;
@@ -1503,6 +1537,13 @@ pub fn project_catalog_session_facts(
     } else {
         latest_run_id.clone()
     };
+    // A Console process outlives its runs: every background-task wake opens a new
+    // run under the same `claude --print` process. Console activity therefore
+    // binds to the latest run, not the open one, so the gap between wakes keeps
+    // the main loop's last observation instead of discarding it (a Console row
+    // once read `Idle 6h ago` mid-turn, 2026-12-04). Helm and Shadow bind to the
+    // open run only, and a machine assertion renews only an open run's evidence
+    // (`runtime_asserted_at` below).
     let activity_run_id = if mode == "console" {
         latest_run_id.as_deref()
     } else {
@@ -2387,6 +2428,12 @@ fn project_pending_interaction(
     })
 }
 
+/// `active_call_count` is `None` (unknown) when the sealed turn state carries no
+/// open-call list, which is not the same as zero calls. The turn state is folded
+/// at seal time (`render_projection::fold_turn_state`), never recomputed on a
+/// read, so it lags the activity axis by one ship. A started Console turn, or a
+/// thinking/executing run newer than the sealed turn, moves `started_at`
+/// forward.
 fn project_turn_facts(
     turn_state_val: Option<&Value>,
     activity_state: &str,
@@ -2902,6 +2949,26 @@ fn assemble_presentation(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_bare_needs_user_or_blocked_phase_is_quiescent_never_a_wait() {
+        // A wait is a claim about the user; only a keyed pending interaction
+        // licenses it, so these phases must not become a stronger state.
+        assert_eq!(activity_state_from_kind("needs_user"), "quiescent");
+        assert_eq!(activity_state_from_kind("blocked"), "quiescent");
+        assert_eq!(activity_state_from_kind("idle"), "quiescent");
+    }
+
+    #[test]
+    fn an_unknown_raw_phase_never_coerces_to_a_known_activity_state() {
+        assert_eq!(activity_state_from_kind("invented_phase"), "unknown");
+        assert_eq!(last_seen_label("invented_phase"), None);
+    }
+
+    #[test]
+    fn a_past_block_reads_as_last_observed_not_as_a_headline() {
+        assert_eq!(last_seen_label("blocked"), Some("Last observed blocked"));
+    }
 
     #[test]
     fn tool_status_phrase_covers_known_tools_commands_and_mcp() {

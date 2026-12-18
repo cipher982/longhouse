@@ -22,8 +22,11 @@ test noticing at once.
   migration. Heavy historical rewrites are explicit operator commands
   (`zerg-hosted-debug`, "Heavy migrations"), never startup work.
 - **Served state:** session state (idle, working, needs input) and command
-  authority come from catalogd fact snapshots (`live_catalog_timeline`,
-  `session_state_facts_projector`). `session_runtime_state` is legacy evidence,
+  authority come from catalogd fact snapshots projected by
+  `runtime-host/crates/longhouse-core/src/state_projector.rs`; the contract's
+  semantics (independent axes, reducer invariants, access label rules) are in
+  `schemas/session_state_contract.yml`. A projection never feeds another
+  projection or writes back as evidence. `session_runtime_state` is legacy evidence,
   not authority. In local-health, `control_path`, `liveness_model` and `state`
   are independent, and an ordinary provider `needs_user` is Idle unless an
   explicit structured interaction exists.

@@ -1,6 +1,8 @@
-//! Canonical session-state contract types matching
-//! `server/zerg/services/session_state_contract.py` (state_contract_version = 4,
-//! presentation_policy_version = 10).
+//! Canonical session-state contract types, matching
+//! `schemas/session_state_contract.yml` (the contract's vocabulary, field lists
+//! and semantics; `scripts/generate/generate_session_state_contract.py` checks
+//! the two agree). Bump `STATE_CONTRACT_VERSION` when a fact's shape changes and
+//! `PRESENTATION_POLICY_VERSION` when a label or the primary ladder changes.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

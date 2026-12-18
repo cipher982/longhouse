@@ -15,6 +15,10 @@ pub const PAUSE_KIND_STRUCTURED_QUESTION: &str = "structured_question";
 pub const PAUSE_KIND_PERMISSION_PROMPT: &str = "permission_prompt";
 pub const PAUSE_KIND_PLAN_APPROVAL: &str = "plan_approval";
 
+/// Reply transports whose dialog lives in the provider's own execution (a
+/// terminal prompt), not in Longhouse. A lost hook resolution for one of these
+/// is retired by the provider continuing or the run ending
+/// (`EXECUTION_TERMINAL_STATES`).
 pub const EXECUTION_OWNED_REPLY_TRANSPORTS: &[&str] =
     &["managed_push", "console_push", "terminal"];
 
