@@ -89,6 +89,13 @@ permissions:
   packages: read
   statuses: read
 
+# Serialized and never cancelled: a cancelled run would leave a tenant half deployed, and Hosted Live QA relies on
+# nothing else deploying to the canary tenant while it runs (when QA ran beside every push's canary deploy, 19 of 100
+# runs failed only because a newer push replaced the canary mid-run; canary deploy 47 s, QA run 5.8 min). Rejected:
+# holding canary deploys behind QA (freezes the canary 6-8 min per push), coalescing to the newest SHA (drops the
+# commit someone wants qualified), a fresh tenant per SHA (DNS-less tenant, device token and provisioning wait on
+# every push). Starts on push to main, not on CI's workflow_run: nothing a GITHUB_TOKEN causes starts a workflow
+# except dispatches (a QA run dispatched that way woke the old promoter 0 of 23 times).
 concurrency:
   group: release-${{ github.repository }}
   cancel-in-progress: false

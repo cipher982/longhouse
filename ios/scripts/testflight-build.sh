@@ -13,7 +13,8 @@
 # Why the archive is not signed by Xcode: automatic signing signs an archive for
 # development, so on a machine whose keychain holds no development identity (every hosted
 # runner) it creates a new "Apple Development: Created via API" certificate per run, which
-# dies with the VM and counts toward Apple's cap; revoking it emails the account holder.
+# dies with the VM and counts toward Apple's cap (ten hit it on 2026-10-06 and broke archives); revoking it emails the
+# account holder on every build.
 # Why the ad-hoc signature: export takes each bundle's entitlement request from the
 # archived signature, so an unsigned archive exports without aps-environment and the app
 # group (push and the widget's shared data break silently). Both were observed 2026-10-07.

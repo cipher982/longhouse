@@ -87,8 +87,10 @@ jobs:
           ref: ${{ inputs.sha || github.sha }}
           fetch-depth: 1
 
-      # The persistent BuildKit daemon on cube holds the layer cache (control-plane
-      # docs/specs/runtime-image-build.md); a build imports and exports nothing.
+      # A persistent BuildKit daemon holds the layer cache; a build imports and exports nothing. Rejected: a `type=local`
+      # cache in an ephemeral builder, which cost ~22 s (up to 60) to import and 16-46 s to export (mode=max) per build, grew
+      # 7 to 29 GB in 6 h and was evicted whole twice in one day. Push to published fell from 257 s to 42 s median.
+      # No sealed second copy of the image: the registry holds every image and rollback is by digest.
       - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
         with:
           driver: remote

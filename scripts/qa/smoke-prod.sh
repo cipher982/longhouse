@@ -65,6 +65,8 @@ curl() {
     command curl --retry 2 --retry-all-errors --retry-delay 1 "$@"
 }
 # How long a degraded-but-ready runtime may take to settle after a restart before the health contract fails.
+# Seven canary jobs on 2026-12-07 failed on a bare "degraded" seconds after the deploy; the log now names the checks
+# that degraded it (the public /api/health body carries their names in `reasons`, never their detail).
 SMOKE_HEALTH_SETTLE_SECONDS="${SMOKE_HEALTH_SETTLE_SECONDS:-120}"
 SMOKE_HEALTH_SETTLE_INTERVAL="${SMOKE_HEALTH_SETTLE_INTERVAL:-5}"
 SMOKE_CP_UNAVAILABLE_SECONDS="${SMOKE_CP_UNAVAILABLE_SECONDS:-180}"

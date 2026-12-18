@@ -100,7 +100,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--skip-demo",
         action="store_true",
         help="Skip only the public demo live check; the canary live check still runs. "
-        "The demo now moves on its own production ring (release-rings.md) and no "
+        "The demo now moves on its own production ring and no "
         "longer has to match the release candidate.",
     )
     parser.add_argument("--skip-release", action="store_true")

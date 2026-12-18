@@ -546,6 +546,14 @@ jobs:
     # `Scheme:only:Id` or `Scheme:skip:Id`); any command-line filter replaces the test plan's own
     # skippedTests, so a split lane repeats them, and scripts/tests/ios-test-lanes.test.py fails
     # if the lanes stop covering IOS_MERGE_TEST_SCHEMES in ios/ios.mk or drop a skip.
+    # Tried and rejected for the iOS lane (measured on the bench Mac, 3 to 6 cores): booting the simulator during the
+    # compile (1,157 s vs 1,047 s, both CPU-bound); -parallel-testing-enabled with two workers (579 s vs 398 s serial for
+    # the UI scheme); stride slicing with -enumerate-tests (the runner start cost 208 s per lane; split by class instead);
+    # splitting across hosted VMs (each pays ~8 min before its first UI test and they queue behind the account's 5
+    # concurrent macOS jobs); caching DerivedData or SwiftPM (131 s of a 1,233 s job, and DerivedData paths embed the
+    # per-run scratch directory). When a UI test is red, inject the fault (a 300 ms stream delay, SIGSTOP of the
+    # simulator's WebKit GPU process for 12 s) instead of loading the CPU: load never reproduced a timing failure in 50
+    # runs, injection did. Fix the wait, then prove it under the same injection.
     runs-on: macos-latest
     # The timeout was 25 and cancelled healthy runs (the v0.1.56 and v0.1.58
     # release gates); 40 leaves headroom over the slowest success.

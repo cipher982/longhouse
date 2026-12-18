@@ -641,7 +641,7 @@ test-shipper-e2e: ## Shipper pipeline E2E (engine → API → DB)
 # Deliberately not test-isolation-dispatched (not test-/qa-/provider-/ci-
 # prefixed): it needs real network to fetch a public GitHub release, which
 # the sandboxed `test-*` guests run with `--network none` and never have.
-# release-rings.md: prove the candidate server still works for the engine that is actually running on users' machines
+# Prove the candidate server still works for the engine that is actually running on users' machines
 # right now (the newest published release that isn't the candidate's own already-tagged version). The host downloads
 # the release (the test guest has no network); the guest runs it (test-engine-compat).
 engine-compat: ## Previous released engine and facade against the candidate server (ARGS="--engine-tag vX --server-sha SHA": that release's engine against an older server): shipping for each launch-tier provider, send/interrupt, Console turn (writes .build/engine-compat/receipt.json; skips when no previous release exists for this platform)

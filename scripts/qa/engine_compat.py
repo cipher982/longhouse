@@ -13,6 +13,13 @@ serving users, into .build/engine-compat/server, and runs that checkout's own su
 The receipt's source_sha is the release's commit. Promote Machine Release records it and refuses to promote without it.
 A server older than the suite has nothing to run: the receipt says `skipped`, which promotes nothing.
 
+Coverage: shipping for every launch-tier provider in managed_providers.yml (a server test fails when a provider is
+promoted to launch tier without a fixture), Helm launch/send/interrupt/terminate for Claude, Codex, OpenCode and
+Cursor, and a Console turn for Claude and Codex. Not covered: the fault matrix (it tests the facade against a
+misbehaving host, not version skew), Console turns for other providers, anything needing a real provider CLI. Only the
+previous release is proven, not an engine two releases behind. It gates no Release deploy; it gates user-tenant
+promotion (and, in the other direction, machine release promotion).
+
 Exit 0 when the receipt says passed, or skipped because nothing exists to test; 1 otherwise.
 """
 

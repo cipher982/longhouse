@@ -1,8 +1,9 @@
 name: Promote User Tenants
 
 # The only path that moves user tenants (every hosted tenant except dogfood and demo). Release never does: a commit
-# reaches user tenants only when a person dispatches this workflow with its full SHA. Spec:
-# control-plane docs/specs/release-rings.md, "Promoting to user tenants".
+# reaches user tenants only when a person dispatches this workflow with its full SHA.
+# Why manual: users' Machine Agents lag the server, and a tenant restart interrupts a person's live sessions, so every
+# real run restarts every user tenant (hence max_per_day, batches, and no automatic trigger).
 #
 #   gh workflow run promote-user-tenants.yml -f sha=<full sha>                       dry run first: gates + plan, sends nothing
 #   gh workflow run promote-user-tenants.yml -f sha=<full sha> -f dry_run=false      the real promotion

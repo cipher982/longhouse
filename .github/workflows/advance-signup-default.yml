@@ -4,7 +4,9 @@ name: Advance Signup Default
 # when a person ran Promote User Tenants, so it fell weeks behind the engine and a new user's workspace refused its
 # uploads. Every few hours this finds the newest commit that has green CI, a passed canary deploy and smoke, no failed
 # QA or engine-compat receipt, and a full dogfood soak, and moves the default to it (a pointer-only production
-# promotion; no tenant restarts). Spec: control-plane docs/specs/release-rings.md, "New-signup default".
+# promotion; no tenant restarts).
+# Why: a stranger walk on 2026-12-06 created a workspace on a 70 day old image that rejected every upload, because only
+# a manual Promote User Tenants run ever moved the production pointer (15 days stale).
 #
 #   gh workflow run advance-signup-default.yml                       dry run
 #   gh workflow run advance-signup-default.yml -f dry_run=false      move it now

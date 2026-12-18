@@ -1,7 +1,6 @@
 name: Promote Machine Release
 
-# Moves a soaked CLI and Machine Agent release from candidate to latest. Spec: control-plane
-# docs/specs/release-rings.md, "Machines".
+# Moves a soaked CLI and Machine Agent release from candidate to latest.
 #
 # Cut Release publishes each release as a GitHub prerelease. `releases/latest` (the installer, every Machine Agent on
 # the stable channel) does not name it; a machine with {"channel": "candidate"} in ~/.longhouse/agent/update-control.json

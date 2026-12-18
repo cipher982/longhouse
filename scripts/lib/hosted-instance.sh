@@ -424,7 +424,7 @@ payload = {
     "image": image,
     # A JSON array, possibly empty. An explicit empty list (not an omitted
     # field) is what tells the control plane a production promotion has zero
-    # targets and is a pointer-only promotion (release-rings.md change 3).
+    # targets and is a pointer-only promotion.
     "target_instance_ids": json.loads(target_ids_json),
     "source_sha": source_sha,
     "build_identity": build_identity,
@@ -1138,7 +1138,7 @@ lh_hosted_reprovision() {
   lh_hosted_wait_for_deployment "$LH_DEPLOYMENT_ID" "${LH_HOSTED_REPROVISION_TIMEOUT:-900}" "$image" "$instance_id"
 }
 
-# Production promotion (release-rings.md change 2): unlike lh_hosted_reprovision,
+# Production promotion: unlike lh_hosted_reprovision,
 # the target set is zero-to-many explicit instance ids (a JSON array, possibly
 # "[]" for a pointer-only promotion) rather than exactly one, so there is no
 # single expected_target to verify against -- callers rely on the deployment's

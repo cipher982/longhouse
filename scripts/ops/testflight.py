@@ -430,6 +430,9 @@ def _ensure_internal_group(app_id: str, config: dict) -> dict:
         ),
         None,
     )
+    # All builds, not per-build attach: App Store Connect refuses attaching an internal group to a build
+    # (422 "Cannot add internal group to a build"). Account holder and admin users are its testers; a phone whose
+    # TestFlight uses a different Apple ID sees nothing until the invitation is opened on it.
     wanted = {"hasAccessToAllBuilds": True, "feedbackEnabled": True}
     if match is None:
         created = call(

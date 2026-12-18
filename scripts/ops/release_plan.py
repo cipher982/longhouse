@@ -437,6 +437,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--schema-now", action="store_true", help="deploy a schema range outside the quiet window")
     p.add_argument("--schema-now-confirm", default="", help="today's UTC date, YYYY-MM-DD, required with --schema-now")
     p.add_argument("--wait-ci", type=int, default=0, help="seconds a gated range waits for green CI on SHA")
+    # release.yml does not pass this today (a8ff710d66: deploy as soon as the image is built). A 5 minute window did
+    # not merge pushes that land 10 to 20 minutes apart (2026-12-06: gaps of 11, 14 and 17 minutes became 4 restarts;
+    # 20 minutes would have made them 1), and the wait delayed every lone push. Engine source outside the normalizer's
+    # closure restarts nothing either way (normalizer_closure.py), so bursts cost restarts only for runtime inputs.
     p.add_argument("--settle", type=int, default=0, help="seconds a push-triggered release waits for a newer push")
     sub.add_parser("prepare").add_argument("--sha", required=True)
     sub.add_parser("window-dispatch")

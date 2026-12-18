@@ -60,7 +60,7 @@ use crate::build_identity;
 const RELEASES_LATEST_URL: &str = "https://github.com/cipher982/longhouse/releases/latest";
 
 /// The release list, newest first, prereleases included. Only the `candidate` channel reads it: `/releases/latest`
-/// never names a prerelease, which is the point of a candidate (release-rings.md, "Machines").
+/// never names a prerelease, which is the point of a candidate.
 const RELEASES_LIST_URL: &str =
     "https://api.github.com/repos/cipher982/longhouse/releases?per_page=30";
 

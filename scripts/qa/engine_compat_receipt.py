@@ -2,7 +2,7 @@
 """Write the per-commit receipt of the previous-release engine smoke.
 
 `make engine-compat` runs the newest released `longhouse` and `longhouse-engine`
-against the candidate server built from this commit (release-rings.md): a
+against the candidate server built from this commit: a
 transcript shipped for every launch-tier provider, then Helm launch, send and
 interrupt for each provider and a Console turn through the Runtime Host, all
 against scripted provider binaries. The Release workflow records this receipt in

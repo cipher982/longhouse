@@ -63,7 +63,7 @@ REPO_ROOT = BACKEND_DIR.parent  # repo root
 # -- unless LONGHOUSE_ENGINE_BIN names an explicit override (the repo-wide
 # convention for "use this engine instead", e.g. scripts/qa/*.py and
 # server/zerg/services/cursor_hooks.py). The engine/server compatibility
-# smoke (release-rings.md change 5) points this at a previously *released*
+# smoke points this at a previously *released*
 # engine binary to prove the candidate server still accepts it.
 _engine_bin_override = os.environ.get("LONGHOUSE_ENGINE_BIN", "").strip()
 if _engine_bin_override:

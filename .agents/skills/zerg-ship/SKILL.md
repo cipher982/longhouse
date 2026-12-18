@@ -175,6 +175,13 @@ no `pgrep`/`curl` loops. `gh api rate_limit` is free.
   the image's, fails the job. The replacement has a new `release-canary-<stamp>` name (names are never reused);
   every workflow resolves the newest active one itself. Set the repository variable `HOSTED_CANARY_SUBDOMAIN` to it
   afterwards so `make deploy-status` and the ship monitor read the right host. It never applies to david010.
+- Rebuilding the canary by hand (normally never needed), with the canary control plane's admin token:
+  `canary_tenant.py create --prefix release-canary` (waits until it serves, prints the name), then
+  `canary_tenant.py deprovision --subdomain <old>`. The host agent accepts only `release-canary-*` and `rh-*`, and
+  the control plane's `app.env` must allow the CI device-token route for those prefixes
+  (`CONTROL_PLANE_CI_DEVICE_TOKEN_SUBDOMAINS=release-canary-*,rh-*`).
+- Rollback: dogfood never moves backwards or sideways without `rollback=true`, which always takes the QA gate.
+  Do not roll back across a forward schema migration without a backup and an owner decision.
 
 ## Promoting to user tenants
 
@@ -189,7 +196,7 @@ qa=true -f engine_compat=true`; the refusal prints the command. It moves tenants
 time, checks `/api/health/served` after each, and stops at the first failure. Never
 dispatch it for a SHA nobody asked to promote. `make engine-compat` runs the previous-release
 check by hand (about a minute on the `ci` VM, `scripts/ops/remote.sh run make engine-compat`).
-The release-rings spec lives in the control-plane repo's specs folder.
+The gates are in the docstrings of `scripts/ops/release_plan.py` and `scripts/ops/promote_user_tenants.py`; the control plane itself enforces the production soak.
 
 ## Moving a surface by hand
 
@@ -241,10 +248,18 @@ work, or when David asks), not on every change. `make testflight` dispatches
 `ios-testflight.yml` on a GitHub-hosted Mac (`make help` lists its options; `INTERNAL_ONLY=1`
 skips the public group and Beta App Review). Building needs the iOS 26 SDK. `make
 testflight-status` shows builds, review state and the public link
-https://testflight.apple.com/join/CmEd5kY7 (needs `ASC_API_*`; spec
-`control-plane/docs/specs/ios-testflight-distribution.md`). Public publishing fails
+https://testflight.apple.com/join/CmEd5kY7 (needs `ASC_API_*`). Public publishing fails
 when the group's link differs from the one in
 `web/src/features/marketing/landing/links.ts`. Do not ask David to build in Xcode.
+
+Procedure and traps: `ios/scripts/testflight-build.sh --upload` archives unsigned, checks
+(`ios/scripts/check-archive.sh`), signs and uploads; the build number is the commit count of the shipped SHA, so the
+checkout needs full history. `scripts/ops/testflight.py wait-build` then `publish` (idempotent; beta text and review
+details come from `ios/testflight/beta.toml`; `publish --internal-only` skips everything public). The workflow log
+is public, so output carries counts only. The build log must show `"revoked_dev_certs": 0`; non-zero means the
+unsigned archive path regressed (`testflight.py dev-certs` lists them). Beta App Review is per marketing version;
+a build expires after 90 days; sign-in is our own account service in a system web sheet (Guideline 4.8 risk: if
+rejected, add Sign in with Apple, not a workaround).
 
 ## Local dogfood refresh
 

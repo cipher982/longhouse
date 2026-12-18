@@ -11,8 +11,8 @@ its time and its compute over the last N days", from GitHub's API only:
 
 Read-only. Needs `gh` auth. Use `--repo cipher982/longhouse-control-plane` for
 the private repo (workflow names differ, the ship-path section is skipped).
-Compare two eras with `--since`. Full method and the 2026-09-29 numbers:
-control-plane docs/specs/build-compute-pipeline.md.
+Compare two eras with `--since`. Use it before claiming a CI speedup or
+regression (queue time = started_at - created_at, nearest-rank percentiles).
 """
 
 from __future__ import annotations

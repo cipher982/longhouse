@@ -110,6 +110,10 @@ if [ "$has_xdist_arg" -eq 0 ]; then
     # launcher: `-n auto` would count the Docker VM's CPUs instead (16 workers
     # in an 8-CPU guest, slower and 3x the memory). A worker costs ~0.7 GiB;
     # the guests are sized at 1 GiB or more per CPU (2/4g, 4/13g, 8/8g).
+    # One worker per CPU is the optimum (8 CPUs: serial 214 s, 8 workers 39.5 s, 16 workers 47 to 55 s). The supported
+    # envelope is at most twice the CPUs; at 3x a catalogd 1 s deadline trips. The suite has no order or shared-state
+    # dependence (37 shuffled full runs at 2 to 24 workers): a July "xdist unsafe" hang was CPU contention on a shared
+    # host, not xdist. The same 3,349 tests took 1,002 s on a contended host and 41 s on a dedicated 14 vCPU guest.
     # A single file or node (LONGHOUSE_TEST_TARGET) stays serial: worker
     # startup costs more than it saves. PYTEST_XDIST_WORKERS overrides either
     # way, 0 forces serial, and an explicit -n argument runs exactly as typed.

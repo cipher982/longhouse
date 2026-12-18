@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Download the previously released longhouse-engine binary for this platform.
 
-Backs the engine/server compatibility smoke (release-rings.md change 5): CI
+Backs the engine/server compatibility smoke: CI
 proves the candidate server still accepts the engine that is actually running
 on users' laptops right now, which is the newest published GitHub release
 that is *not* the candidate's own version -- the candidate's own version tag

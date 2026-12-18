@@ -27,6 +27,16 @@ Fields:
                 .github/workflows/release.yml), "dev" for everything else.
                 Display strings treat "main" like "dev" (0.2.0-dev+b672fcca).
 
+Why this exists: two different commits used to present identically ("0.1.15-local" from the CLI, the app and
+/api/health), so no surface could answer "what commit am I running?". Every display therefore shows the commit:
+"0.2.0 (b672fcca)" for a release, "0.2.0-dev+b672fcca[.dirty]" otherwise; never bare semver on a non-release build.
+Each artifact carries its own copy (engine via build.rs, which rejects a staged commit that differs from HEAD; the
+server via `longhouse-server version --json`; the desktop and iOS apps bundle it; the runtime image adds an OCI
+revision label). A shared file in the home directory could make two different builds report the same commit.
+One release number covers every component: split semvers serve independent cadences or external consumers, which
+Longhouse has neither of, and an unsplit repo is easier to keep than a drifted one is to unsplit. Cost: an iOS rebuild
+when iOS did not change.
+
 Exit non-zero if we cannot determine any field — fail loudly, never
 paper over a broken provenance.
 """
