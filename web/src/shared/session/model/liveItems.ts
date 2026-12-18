@@ -183,7 +183,7 @@ function readSaved(items: readonly AgentSessionProjectionItem[]): Saved {
 
 /**
  * Whether a live reply's saved row is drawn. No provider names the saved row
- * on the stream (only OpenCode part ids could, see transcript-revision-sync),
+ * on the stream (only OpenCode part ids could),
  * so the row is found by its words, or by order: the provider writes a reply
  * after everything before it, so a saved reply newer than the live one's
  * first frame is that reply or one after it. A user row is not the agent's:

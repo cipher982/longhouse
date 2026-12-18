@@ -7,7 +7,13 @@
 //! flag, every number is a provider field (or a sum of them, named in
 //! `derived`), and a Claude summary is paired with its marker only through
 //! Claude's `parentUuid` chain. OpenCode and Cursor build the same facts in
-//! their own renderers. Spec: control-plane/docs/specs/context-compaction.md.
+//! their own renderers.
+//!
+//! Known gap: the parser is stateless across chunks, so a summary whose key is
+//! not in its own chunk takes the first ancestor the chunk cannot see, which is
+//! exact for any two-chunk split. A Claude compaction shipped in three or more
+//! chunks (marker, attachments and summary each alone) shows as two rows;
+//! Claude writes them in one burst, so that needs two ship cuts inside it.
 
 use std::collections::HashMap;
 
@@ -26,6 +32,8 @@ const MAX_CHAIN: usize = 64;
 /// a record over them would fail its whole envelope, so it is never written.
 const MAX_ID_BYTES: usize = 255;
 const MAX_TRIGGER_CHARS: usize = 32;
+// Must stay inside the host's render validation (`MAX_COMPACTION_COVERS` in
+// the runtime's object_store.rs): an oversized list would fail the whole envelope.
 const MAX_COVERS: usize = 256;
 
 /// A provider id usable as a compaction key: not blank, within the server's limit.

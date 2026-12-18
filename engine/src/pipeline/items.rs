@@ -24,7 +24,6 @@ pub enum ItemKind {
     /// The provider compacted the conversation: its boundary marker, the
     /// summary it resumed from, or both in one row. Every provider's
     /// compaction row carries it, with `compaction` saying which.
-    /// Spec: control-plane/docs/specs/context-compaction.md.
     Compaction,
 }
 
@@ -185,7 +184,9 @@ pub enum CompactionSummary {
 /// One compaction as the provider recorded it. Every number is the
 /// provider's, or computed from several of its fields (named in `derived`);
 /// a number the provider did not record is absent, never estimated. Rows
-/// sharing `key` are one compaction. Spec: context-compaction.md.
+/// sharing `key` are one compaction. Clients fold by `key` (a marker's
+/// `covers` resolves aliases), so never pair a marker with a summary by
+/// adjacency, text length or a label string: v1 did and mispaired them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompactionFacts {
     /// The provider's own id for the compaction (Claude's marker uuid,

@@ -5659,7 +5659,7 @@ fn the_skipped_record_stand_in_is_one_notice_for_every_provider() {
 }
 
 // ---------------------------------------------------------------------------
-// Context compaction (spec: context-compaction.md)
+// Context compaction
 // ---------------------------------------------------------------------------
 
 /// Claude's real shape (441 compactions, 2026-12-10): the marker, then

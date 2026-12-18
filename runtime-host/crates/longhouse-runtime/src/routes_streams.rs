@@ -2378,6 +2378,9 @@ pub struct WorkspaceStreamQuery {
     pub preview_kinds: Option<String>,
     pub projection_delta: Option<bool>,
     pub include_state: Option<bool>,
+    /// Accepted for clients that still ask (web sends `wake_rows=true`), but
+    /// the host does not put rows on the wake: it pushes `projection_delta`
+    /// when `projection_delta=true`, otherwise the client reads.
     #[allow(dead_code)]
     pub wake_rows: Option<bool>,
     /// `rows`: deltas carry Longhouse inputs as transcript rows, and a

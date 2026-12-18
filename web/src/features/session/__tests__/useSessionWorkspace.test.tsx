@@ -247,7 +247,7 @@ describe("useSessionWorkspace", () => {
   it("never folds rows whose served ids differ, even when their engine ids match", () => {
     // An Antigravity parent and two workers shipped into it all mint
     // `antigravity-step-0-user`; the server names the workers' sources, so
-    // each prompt is its own row (transcript-revision-sync.md, "Row identity").
+    // each prompt is its own row.
     seedHookMocks(0);
     const prompt = (id: string, second: number, text: string) => ({
       kind: "event",

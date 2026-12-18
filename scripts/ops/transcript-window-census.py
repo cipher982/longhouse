@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure whether a served transcript row depends on the read that served it.
 
-The transcript replica contract (control-plane/docs/specs/transcript-replica.md)
+The transcript replica design (see web/src/shared/transcript/replica.ts)
 needs every served row to be a stored fact. This census measures, on a live
 Runtime Host and read-only, how far today's reads are from that:
 

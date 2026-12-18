@@ -3,9 +3,10 @@
 //! The host holds, per source epoch, the raw records of every accepted
 //! envelope and each envelope's `capture.witness` fact. Rebuilding an
 //! envelope's render parses the stored bytes with the captured witness and no
-//! access to the laptop: no filesystem, git, clock or local state. The Phase 2
-//! check of `host-normalized-transcripts.md` holds this equal to the render
-//! the laptop shipped.
+//! access to the laptop: no filesystem, git, clock or local state. The
+//! fixture tests in `storage_v2_shipper/rebuild_tests.rs` hold this equal to the
+//! render the laptop shipped (every fixture, shipped whole and in small
+//! envelopes; stripping the witness or media fails them).
 
 // The Machine Agent binary only reaches this through its tests; the hosted normalizer binary runs it.
 #![allow(dead_code)]

@@ -59,6 +59,16 @@ pub fn source_tag(machine_id: &str, opaque_source_id: &str) -> String {
 }
 
 /// The id a row is served under, before copies are folded.
+///
+/// A served id must be unique within its session, but engine ids built from a
+/// record's place are unique only within one source file, and a session can
+/// hold several (workers shipped into a parent, a resumed Claude conversation
+/// in a second file, one conversation shipped from two files). Clients keep one
+/// row per id, so before this rule 183 dogfood sessions hid 16,071 rows. The
+/// primary source holds the session's first row and keeps engine ids; any other
+/// source's row is `src-<8 hex of machine and source>:<engine id>` (a prefix,
+/// so a prompt's `-text-N` fragments still extend its id). Ids are otherwise
+/// permanent: never from a clock, the text or the render generation.
 pub fn served_row_id(
     event_id: &str,
     machine_id: &str,
@@ -203,6 +213,9 @@ pub fn build_turns(
             continue;
         }
         let at = entry.key.0;
+        // A copy is another source's row carrying a primary row's engine id at
+        // the same time. Only copies of the primary fold across sources, so
+        // parallel workers that share a step id and a second stay apart.
         let is_primary_copy =
             served_raw != entry.event_id && primary_turns.contains(&(entry.event_id.to_string(), at));
         if is_primary_copy || seen.contains(&(served_raw.clone(), at)) {
@@ -210,6 +223,9 @@ pub fn build_turns(
         }
         seen.insert((served_raw.clone(), at));
 
+        // Guard: a repeat within one response is named by its place. Engines
+        // should not mint repeats inside one source file (Antigravity step
+        // reuse and Gemini `logs.json` are named by byte offset and session).
         let event_id = if named.contains(&served_raw) {
             format!("pos-{}.{}:{served_raw}", entry.key.5, entry.key.6)
         } else {

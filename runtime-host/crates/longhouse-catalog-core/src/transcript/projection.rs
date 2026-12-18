@@ -929,6 +929,9 @@ fn served_compaction(
     Some(Value::Object(served))
 }
 
+/// Renders from before the engine wrote `item.compaction` (no capture witness,
+/// before 2026-11-15) pair a marker with the summary next to it. New renders
+/// carry the provider's own key, so this path only serves old history.
 fn assign_legacy_compaction_keys(items: &mut [Value]) {
     let mut prev_marker_key: Option<String> = None;
     for item in items.iter_mut() {

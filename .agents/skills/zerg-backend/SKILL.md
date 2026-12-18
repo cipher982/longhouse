@@ -42,8 +42,11 @@ test noticing at once.
   `longhouse_session` cookie; `/api/agents/*` uses `X-Agents-Token`.
 - **Data movement:** every transfer path keeps bandwidth x RTT in flight and
   compresses what compresses; stop-and-wait or an uncompressed stream is a
-  defect. Measure wire throughput before and after
-  (`control-plane/docs/specs/transcript-shipping-throughput.md`).
+  defect. Measure wire throughput before and after. Goal is time to a useful
+  timeline, not just time to fully imported: measure first timeline and
+  recent sessions readable as well as full import (`make import-bench`, on a
+  throttled and a fast link). Do not request-count storage-v2 writes (see
+  `verify_agents_caller_without_rate_limit`).
 - **Limits:** before raising a cap, timeout, grace period or budget, measure what
   grew and why, and write down the arithmetic for the new value and its margin.
 - **Core database:** SQLite is the only one. Hosted account, billing and

@@ -822,7 +822,7 @@ export function buildSessionDetailStressFixture(): SessionDetailFixture {
       tool_call_id: "head-tool-3",
     }),
     // Real `old_string`/`new_string` shape so the collapsed row can show a diff
-    // stat and the expanded row a diff (transcript-action-visibility R2/R3).
+    // stat and the expanded row a diff.
     makeEvent(2071, "assistant", "2026-04-15T15:18:40Z", {
       tool_name: "Edit",
       tool_input_json: {
@@ -2972,7 +2972,7 @@ export function buildRailSessionsFixture(active: AgentSession): JsonObject {
  * layout was built against (2026-10-07).
  */
 /**
- * A Claude turn with commentary (host-normalized-transcripts Phase 7): text the
+ * A Claude turn with commentary (commentary leads and its tools trail): text the
  * normalizer marked commentary, because its message stopped to call tools,
  * leads the tool rows after it; the answer stands at full weight.
  */

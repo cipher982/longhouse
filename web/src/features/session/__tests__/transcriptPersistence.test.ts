@@ -111,7 +111,7 @@ describe("transcript persistence", () => {
     expect(queryFn).toHaveBeenCalledTimes(1);
     expect(client.getQueryState(pagesKey)?.dataUpdatedAt).toBe(1);
     // The disk tail vouches for no revision, so the page reads the transcript
-    // as soon as the server says where it is (transcript-revision-sync.md).
+    // as soon as the server says where it is.
     const seeded = client.getQueryData<InfiniteData<Page>>(pagesKey);
     expect(seeded?.pages.at(-1)?.items).toEqual(disk.projection?.items);
     expect(seeded?.pages.at(-1)?.transcript_revision).toBeUndefined();

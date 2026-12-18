@@ -235,7 +235,18 @@ export function isToolInteractionFailed(interaction: ToolInteraction): boolean {
   return hasStructuredFailure(interaction.resultEvent?.tool_output_text);
 }
 
-/** Bounds for inline tool output previews on collapsed rows. */
+/**
+ * Bounds for the inline preview of a failure the work stopped on, shown without
+ * a click. Two head lines because the head matters for a one-line megabyte JSON
+ * error or a stack trace headed at the top; eight tail lines for a shell
+ * error's last words; 4 KB cap so one `make test-ci` log of 10k lines cannot
+ * dominate. One failure predicate drives group exclusion, error styling, the
+ * `exit N` chip and this preview; dropped and orphan results are not in it,
+ * because their "output" is a placeholder, not error text. Rendering
+ * unbounded output stays rejected. Failure previews are `role="note"`, never
+ * `role="alert"`: alerting on every historical failure is hostile to screen
+ * readers.
+ */
 const TOOL_OUTPUT_PREVIEW_HEAD_LINES = 2;
 const TOOL_OUTPUT_PREVIEW_TAIL_LINES = 8;
 const TOOL_OUTPUT_PREVIEW_MAX_CHARS = 4096;
@@ -424,8 +435,7 @@ const EDIT_SUMMARY_VISIBLE_FILES = 2;
  * Header copy: `Edited timelineModel.ts +4 −1 · +1 more · Read 14 · Ran 1`.
  *
  * Edits name their files instead of collapsing to a bare count — a file change
- * is the work product and must be legible without expanding (see
- * `docs/specs/transcript-action-visibility.md`).
+ * is the work product and must be legible without expanding.
  */
 export function formatActivitySummary(interactions: ToolInteraction[]): string {
   const counts = Object.fromEntries(ACTIVITY_SUMMARY_ORDER.map((category) => [category, 0])) as Record<ActivityCategory, number>;

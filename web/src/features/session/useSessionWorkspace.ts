@@ -355,11 +355,20 @@ export function useSessionWorkspace(
   knownWorkspaceFingerprintRef.current = knownWorkspaceFingerprint;
   const workspaceReady = workspaceData !== undefined;
 
-  // Transcript sync (control-plane spec transcript-revision-sync.md): the page
-  // holds the transcript at a revision, and every source that reports the
-  // server's revision (the stream's frames, a workspace snapshot) goes through
-  // one comparison. The transcript is read when, and only when, the server's
-  // revision is newer than the one held.
+  // Transcript sync: the page holds the transcript at a revision, and every
+  // source that reports the server's revision (the stream's frames, a
+  // workspace snapshot) goes through one comparison. The transcript is read
+  // when, and only when, the server's revision is newer than the one held.
+  // Why: on 2026-11-15 a detail page froze mid-session because it decided
+  // whether to re-read by classifying stream frames. A reattach's first
+  // `workspace_changed` (latest_event_id 0, no change_kind) looked like "not a
+  // transcript change", and one hung read blocked every later wake. Nothing
+  // but "server revision > held revision" may decide; the lane runs one round
+  // with at most one queued, and a round that ends still behind retries with
+  // backoff (a turn's last reply can be the last report for a long while).
+  // A read never replaces a tail with a lower revision in the same generation,
+  // and a delta at or below the held revision is a no-op that counts as
+  // applied (treating it as a miss would turn every duplicate into a full read).
   const observeTranscriptRevisionRef = useRef<
     ((revision: number | null | undefined, options?: { follows?: boolean }) => void) | null
   >(null);

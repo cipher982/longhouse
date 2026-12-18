@@ -294,8 +294,8 @@ export function agentSessionProjectionPagesOptions(
     initialData: initialPage
       ? { pages: [initialPage], pageParams: [{ anchor: "tail" }] }
       : undefined,
-    // The held tail's transcript_revision decides when to read again
-    // (transcript-revision-sync.md): useSessionWorkspace compares it with
+    // The held tail's transcript_revision decides when to read again:
+    // useSessionWorkspace compares it with
     // every revision the server reports and calls
     // refreshAgentSessionProjectionTail. There is no built-in refetch: React
     // Query refetches an infinite query from its first page param, which is
@@ -345,7 +345,7 @@ const isRetainedParam = (param: unknown): boolean =>
 
 /**
  * The same transcript: rows from one can be joined to rows from the other.
- * A row's id is permanent (transcript-revision-sync.md, "Row identity"), so a
+ * A row's id is permanent (see `engine/tests/row_identity_contract.rs`), so a
  * rebuild into another render generation is the same transcript: its rows
  * replace the held copies by id, and held cursors keep reading where their
  * rows kept their place. Only another head session is another transcript.

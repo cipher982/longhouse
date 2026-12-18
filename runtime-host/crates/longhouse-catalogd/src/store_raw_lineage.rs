@@ -566,6 +566,13 @@ pub(crate) fn apply_delegation_lineage(
     Ok(())
 }
 
+/// A subagent is a turn artifact of its parent, not a session. A child that
+/// ships before its parent lands hidden with the provider's parent id and no
+/// resolved Longhouse id; the parent's own commit adopts it here, because the
+/// engine cannot resolve provider identity to a Longhouse id (a shipped id may
+/// come from a managed binding override). A replay re-sends whole sources, so
+/// the same (parent, child, tool call) must yield one binding. A child whose
+/// parent never arrives stays hidden: that is its correct resting state.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn bind_orphan_subagents_to_parent(
     conn: &Connection,

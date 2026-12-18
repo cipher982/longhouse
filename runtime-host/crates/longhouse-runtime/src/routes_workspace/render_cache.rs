@@ -137,6 +137,11 @@ pub(super) async fn read_storage_v2_events_page_with_inputs(
         .and_then(Value::as_bool)
         .unwrap_or(false)
     {
+        // Any cursor from a generation other than the current one is refused,
+        // even if its row survived the rebuild at the same order key. Row ids
+        // are permanent across generations, so clients recover by finding
+        // their held row by id from a fresh tail, not by renewing the cursor
+        // here.
         return Err((
             StatusCode::CONFLICT,
             Json(json!({

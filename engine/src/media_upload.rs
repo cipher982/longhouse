@@ -32,6 +32,12 @@ const MIN_UPLOAD_BYTES_PER_SECOND: u64 = 256 * 1024;
 /// that blows past the shared pool (`SHIPPING_IN_FLIGHT_CAP`,
 /// `shipping/client.rs`) and starts churning connections instead of reusing
 /// them.
+///
+/// Measured: this tripled in-flight media PUTs (7 to 20) but did not shorten a
+/// 28 ms, 36 Mbit/s import that serial uploads already filled to 80%. On a
+/// low-RTT, bandwidth-capped link concurrency only adds queueing; it pays on
+/// high-RTT links. Media must land before the envelope POST (content
+/// addressing makes partial progress safe).
 const MEDIA_UPLOAD_CONCURRENCY: usize = 6;
 
 /// The deadline a body of this size can actually be sent in.

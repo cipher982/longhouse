@@ -28,6 +28,21 @@ pub struct MediaSessionRefInput {
     pub ref_key: String,
 }
 
+/// Raise `transcript_revision` of each session to `commit_seq`: the catalog
+/// commit that last changed anything a transcript row shows. It draws from the
+/// global commit sequence, so it only rises (0 before the first transcript
+/// write), and clients compare it with the one they hold to decide whether to
+/// read. A writer that changes a row or its decoration must call this in its
+/// own transaction: envelope commits, render generation recompute or
+/// promotion, a semantic repair that re-seals an object or corrects an
+/// abandoned count, provider facts backfilled for held bytes, an input receipt
+/// linked to its user row, and a media object that changes (for every session
+/// with an active ref). Writes that change no row must NOT call it: settling
+/// objects, runtime, title and read-state writes. Doing so would make every
+/// open page re-read several times a second during a turn. A render
+/// generation's `commit_seq` was rejected as the coordinate: facts on raw-only
+/// envelopes, input links written after the render commit, late media and
+/// semantic repairs change rows without moving it.
 pub fn advance_transcript_revision(
     conn: &Connection,
     session_ids: &[String],

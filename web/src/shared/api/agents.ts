@@ -424,7 +424,7 @@ export interface AgentSessionProjectionResponse {
   /**
    * The served render revision this page's rows are at least as new as (the
    * commit that last changed the rendered rows). The client reads again only
-   * when the server reports a newer one: transcript-revision-sync.md.
+   * when the server reports a newer one.
    */
   transcript_revision?: number | null;
   /**
@@ -1201,7 +1201,8 @@ export interface SessionWorkspaceStreamChange {
 
 /**
  * The rows one ingest commit appended, as a read at `transcript_revision`
- * returns them (server: zerg/services/wake_rows.py). They continue the
+ * returns them. The Rust Runtime Host accepts `wake_rows` but does not send
+ * rows on the wake yet, so this is always absent today. They continue the
  * transcript at `base_revision`; `tool_states` are the new states of calls
  * held before them that this commit finished.
  */
@@ -1458,7 +1459,9 @@ export async function fetchSessionSubagents(
  * tail reads took 0.8-3.6 s on 2026-11-15 and a live read is bounded by a few
  * 4.25 s catalog calls, so 20 s is only reached by a dead request. Without it
  * one hung read kept the transcript lane busy for good while the header lane
- * kept updating (transcript-revision-sync.md).
+ * kept updating. A false abort costs one backoff retry, not a frozen page.
+ * A shorter per-round abort (near 6 s) was rejected: it would cut live reads
+ * measured at up to 3.6 s under load.
  */
 export const PROJECTION_READ_DEADLINE_MS = 20_000;
 

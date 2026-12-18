@@ -154,7 +154,7 @@ export function startTranscriptPersistence(
     if (!record?.workspace || queryClient.getQueryData(workspaceKey(sessionId)) !== undefined) return;
     // A disk copy vouches for no revision: without one the page treats its
     // transcript as unknown and reads it as soon as the server reports where
-    // the transcript is (transcript-revision-sync.md). `updatedAt` from disk
+    // the transcript is. `updatedAt` from disk
     // keeps the workspace stale, so the mounted page refetches it too.
     const tail = record.workspace.projection
       ? { ...record.workspace.projection, transcript_revision: undefined }

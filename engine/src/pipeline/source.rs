@@ -17,7 +17,17 @@
 //!   cannot answer from shipped data is a capture gap by construction, and
 //!   [`RecordingWitness`] lists which ones a parse actually consulted.
 //!
-//! See `docs/specs/host-normalized-transcripts.md` (control-plane), Phase 1.
+//! The split this makes: laptops capture, hosts interpret. The Machine Agent
+//! ships raw provider bytes losslessly plus what only the laptop can read
+//! (media bytes, import scope, local store snapshots, bindings); its own parse
+//! serves live duties (titles, hooks, previews, control) and is a hint, never
+//! the served record. The host re-runs this same parser over the shipped bytes
+//! and the captured witness, so a fix to interpretation reaches stored renders
+//! instead of living in a read-time layer (reasoning, Codex `phase` and
+//! commentary-versus-final were once lost because interpretation was split
+//! across four places). The witness is the first fact of each envelope, its
+//! `capture.*` facts are stored beside raw, never served, and a rebuild never
+//! drops them. Presentation is written once, in the shared TypeScript model.
 
 use std::cell::RefCell;
 #[cfg(test)]

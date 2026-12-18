@@ -42,12 +42,12 @@ pub struct StorageV2Capabilities {
     #[serde(default)]
     pub source_resume_path: Option<String>,
     /// The Runtime Host builds the render from raw and the capture witness
-    /// (host-normalized-transcripts Phase 4), so a witnessed envelope need
+    /// (the host render path in `normalize/rebuild.rs`), so a witnessed envelope need
     /// not carry the laptop's render. Absent on older hosts.
     #[serde(default)]
     pub host_render: bool,
     /// The host validates and serves canonical item facts on render records
-    /// (host-normalized-transcripts Phase 5). An older host rejects the
+    /// (item facts, `pipeline/items.rs`). An older host rejects the
     /// field, so the engine strips it there.
     #[serde(default)]
     pub render_item_facts: bool,

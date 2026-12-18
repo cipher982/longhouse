@@ -9,7 +9,11 @@ import { formatCompactTokens, formatTurnDuration } from "./formatters";
  * The server serves each compaction record with the provider's own key for
  * the compaction; the timeline folds the records that share a key into one
  * item. Nothing here reads a label or guesses from text.
- * Spec: control-plane/docs/specs/context-compaction.md.
+ *
+ * One compaction is one row. Detail shows only numbers the provider wrote; a
+ * number computed from several provider fields (`derived`) carries a tooltip
+ * saying so. The summary sits behind a toggle when the provider wrote it
+ * readably; Codex's is encrypted. There is no compaction state in the header.
  */
 export interface CompactionDescription {
   title: string;

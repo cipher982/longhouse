@@ -338,7 +338,7 @@ extension SessionViewModel {
                 throw CancellationError()
             }
             // A rebuild into another render generation keeps every row's id
-            // (transcript-revision-sync.md, "Row identity"); only another head
+            // (engine/tests/row_identity_contract.rs); only another head
             // session is another transcript.
             let sameHead = heldTailHeadSessionId == tail.projection.headSessionId
             if !read.isDelta {

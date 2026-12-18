@@ -172,7 +172,7 @@ pub(crate) fn render_cursor_records(
         let blocks = cursor_message_blocks(&message);
         let phase = cursor_message_phase(&message);
         // Cursor writes the summary it continues from after a compaction as
-        // a user message; nobody typed it. Spec: context-compaction.md.
+        // a user message; nobody typed it.
         let is_compaction_summary = message
             .pointer("/providerOptions/cursor/isSummary")
             .and_then(Value::as_bool)
@@ -538,8 +538,7 @@ mod compaction_tests {
 
     /// Cursor's summary is a user blob flagged `providerOptions.cursor.isSummary`
     /// whose content is one string (114 real blobs, 2026-12-10). It rendered as a
-    /// user bubble; it is the provider's compaction. Spec:
-    /// control-plane/docs/specs/context-compaction.md.
+    /// user bubble; it is the provider's compaction.
     #[test]
     fn summary_blob_renders_as_a_compaction_row_not_a_user_message() {
         let fixture: Value = serde_json::from_str(include_str!(

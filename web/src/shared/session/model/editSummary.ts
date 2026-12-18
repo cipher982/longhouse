@@ -1,6 +1,21 @@
 /**
- * Edit-shape detection and diff stats for the timeline (see
- * `docs/specs/transcript-action-visibility.md`).
+ * Edit-shape detection and diff stats for the timeline.
+ *
+ * Principle: show what the agent did, collapse what it looked at. File edits
+ * are the work product, so a collapsed group names them with stats
+ * (`Edited timelineModel.ts +4 −1 · TimelinePane.tsx +40 −11 · +1 more`: unique
+ * basenames in first-seen order, first two, then `+N more`; a file list is a
+ * set, so first-plus-last would read `A · A`). Reads, greps and polls are
+ * cheap to re-derive. The `edit` category is inferred here from tool names and
+ * labels; promoting it into the server contract was judged larger than the
+ * defect. Grouping boundaries are unchanged: pulling edits out of mixed groups
+ * was rejected because `edit read edit read` would give one row per call.
+ *
+ * Fail closed: `old_string`+`new_string` gives a line diff, write/create with
+ * known content `+N`, delete with known content `−N`, `apply_patch` is
+ * hunk-counted, anything else shows the file name with no stat. Never
+ * fabricate a stat. A standalone edit's header stat and its diff body come
+ * from one cached computation so they cannot disagree.
  *
  * A collapsed row must be able to say *which file changed and how much* without
  * a click, so stats are needed from `formatActivitySummary()` — which runs on

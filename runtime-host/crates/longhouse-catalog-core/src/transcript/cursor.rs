@@ -41,6 +41,8 @@ impl RenderDetailCursor {
     }
 }
 
+/// A 4-byte tag of the row's id carried in a cursor. `/event-bodies` uses it to
+/// pick the right row when several share a source position.
 pub fn render_event_tag(event_id: &str) -> [u8; 4] {
     let digest = Sha256::digest(event_id.as_bytes());
     [digest[0], digest[1], digest[2], digest[3]]

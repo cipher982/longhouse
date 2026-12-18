@@ -884,7 +884,10 @@ mod tests {
 }
 
 /// Default WAL size threshold above which maintenance runs `PRAGMA wal_checkpoint(TRUNCATE)`
-/// (matches `server/zerg/catalogd/server.py::CATALOGD_WAL_RECLAIM_BYTES` = 256 MiB).
+/// (256 MiB). The passive checkpoint alone could not reset the WAL while the
+/// writer stayed busy, and a first import grew it to 1.9 GB against a 120 MB
+/// catalog; a disk scan landing on that peak read it as stored history. The
+/// TRUNCATE runs on the writer's own turn with a short reader wait.
 pub const DEFAULT_WAL_RECLAIM_BYTES: u64 = 256 * 1024 * 1024;
 
 pub fn wal_reclaim_bytes_from_env() -> u64 {

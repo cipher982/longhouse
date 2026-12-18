@@ -1,7 +1,8 @@
 /**
  * A session's transcript as the client holds it: one contiguous window of
  * stored rows, from some row to the head, at one revision
- * (control-plane/docs/specs/transcript-replica.md, contract 8).
+ * (contract 8 of the transcript replica design: server rows are stored facts,
+ * sync is one rule on web and iOS).
  *
  * Every function here is pure. The server's rows are stored facts, so a change
  * set names every row a commit changed and applying it needs no knowledge of

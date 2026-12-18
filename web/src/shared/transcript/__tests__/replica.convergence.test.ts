@@ -1,5 +1,5 @@
 /**
- * The acceptance test for contract 8 (transcript-replica.md): whatever the
+ * The acceptance test for contract 8: whatever the
  * server did and however the frames arrived, one sync leaves the replica equal
  * to the server's log over the replica's window.
  *

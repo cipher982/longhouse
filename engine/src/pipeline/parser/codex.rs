@@ -157,6 +157,18 @@ pub(super) fn codex_payload_parentage(payload: &CodexPayload) -> CodexPayloadPar
 // Codex extraction
 // ---------------------------------------------------------------------------
 
+/// Codex records one user interrupt twice: a typed `event_msg` with
+/// `payload.type = "turn_aborted"` and a model-visible synthetic user message
+/// `<turn_aborted>...</turn_aborted>`. Ingested naively the marker would render
+/// as if the person typed it. A lifecycle or control artifact is an action
+/// (`turn_interrupted`), never a chat message: the marker right after a typed
+/// `turn_aborted` is its synthetic twin and is suppressed; a marker with no typed
+/// row (sessions ingested before the allowlist) still becomes the action. Only
+/// the engine and host parse the marker, clients never do. Never infer an
+/// interrupt from assistant prose or generic errors: OpenCode maps
+/// `MessageAbortedError`, Claude interrupts count only at the Longhouse control
+/// layer, and Antigravity has no structured evidence yet. Actions are projected
+/// from existing rows, with no durable actions table.
 const CODEX_TURN_ABORTED_PREFIX: &str = "<turn_aborted>";
 const CODEX_INTERNAL_CONTEXT_PREFIX: &str = "<codex_internal_context";
 pub(super) const CODEX_TURN_INTERRUPTED_TEXT: &str = "User interrupted the turn";

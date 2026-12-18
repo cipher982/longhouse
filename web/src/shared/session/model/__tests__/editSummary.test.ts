@@ -1,5 +1,5 @@
 /**
- * Edit-shape detection and diff stats (`docs/specs/transcript-action-visibility.md`).
+ * Edit-shape detection and diff stats.
  */
 import { describe, expect, it, vi } from "vitest";
 import { DIFF_CELL_BUDGET, formatEditStat, getEditStat } from "..";

@@ -222,6 +222,16 @@ pub async fn verify_agents_caller(
 
 /// Verify an agent caller without spending the generic API bucket. Routes that
 /// own a dedicated lane (runtime events, heartbeat) enforce that lane themselves.
+///
+/// Storage-v2 writes must stay on this path. A first import is thousands of
+/// small writes, and counting them against the 600 requests/60 s bucket held a
+/// 2.15 GB import to exactly 600 writes a minute while the host idled (51
+/// minutes, 14,911 HTTP 429s; each 429 mid-envelope failed the envelope and
+/// re-uploaded it, 29.5k writes for 5.9k of work, and starved live runtime
+/// event batches). Writes admit on real resources instead (lane-isolated
+/// worker pools with live capacity reserved, catalog `resource_exhausted`,
+/// disk and stored-byte admission). Removing the count took that import from
+/// 3,060 s to 460-500 s.
 pub async fn verify_agents_caller_without_rate_limit(
     headers: &HeaderMap,
     state: &AppState,

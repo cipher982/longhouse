@@ -721,6 +721,8 @@ fn parse_rows_with_context(
             source_offset,
             &mut events,
         )?;
+        // An automatic compaction's summary ends no turn: OpenCode keeps working
+        // after it. `/compact`'s summary does, because OpenCode stops there.
         let continues_after_summary = opencode_is_compaction_summary(&message_data, role)
             && message_data
                 .get("parentID")
@@ -1123,6 +1125,17 @@ const IN_FLIGHT_STALE_MS: i64 = 2 * 60 * 60 * 1000;
 /// process and not about any session that points at the project.
 const SHARED_PROJECT_ID: &str = "global";
 
+/// Why the stream is append-shaped: a day on one dogfood host shipped 173.9 MB
+/// across 2,037 OpenCode epochs for sessions that were 96.6 MB, because 99.6%
+/// of rotations were only the shared `global` project's `worktree` changing
+/// (bytes actually new: 1.3 MB of 191.7 MB) and because hashing the whole
+/// session made a growing one cost quadratic bytes (100 turns: 200 epochs,
+/// 161 MB). Keying rows by a `time_updated` watermark does not work either:
+/// OpenCode rewrites most rows as work finishes (85% of tool parts, 99.6% of
+/// reasoning parts, 52% of text parts are written twice), `time_updated` moves
+/// on identical rewrites, and the host cannot take a second version of a render
+/// record (rotation is the only supersede and it replays the session). Accepted
+/// cost: a running tool call appears when it ends, not when it starts.
 const STREAM_REVISION_PREFIX: &str = "opencode-stream-v2:";
 
 /// Parts at most this large are parsed to tell whether they are in flight.

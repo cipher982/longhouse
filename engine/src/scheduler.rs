@@ -40,7 +40,10 @@ const LIVE_RESERVED: usize = LIVE_IN_FLIGHT_CAP;
 /// backpressure and the live-latency guard still shrink archive request sizes,
 /// but do not reduce this concurrency budget. At eight, an import from a fast
 /// link kept about 5.6 envelopes in flight and shipped about 40 MB/s while the
-/// host could take more (write-path-first-principles.md, "Bottleneck tiers").
+/// host could take more. In-flight data must be at least bandwidth x RTT
+/// (1 Gbit/s at 158 ms is about 20 MB), so stop-and-wait backfill ran far
+/// below link speed; `SCAN_IN_FLIGHT_CAP` below is tied to this constant
+/// because raising only one of the two lanes does nothing.
 pub const BACKLOG_CAP: usize = 16;
 const SCAN_IN_FLIGHT_CAP: usize = BACKLOG_CAP;
 

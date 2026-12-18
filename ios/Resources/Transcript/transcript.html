@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-dKbARxB5DySTCtA1TxCJYDucn5P7o8dT3szmgVA38dQ='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-YgQGEd06GG5+JsNoWN1HvTiOgvIdQV0YpxdkKZy0N7Q='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -9280,7 +9280,18 @@ summary:has(> .run-dot) {
 		if (interaction.resultEvent?.tool_output_failed) return true;
 		return hasStructuredFailure(interaction.resultEvent?.tool_output_text);
 	}
-	/** Bounds for inline tool output previews on collapsed rows. */
+	/**
+	* Bounds for the inline preview of a failure the work stopped on, shown without
+	* a click. Two head lines because the head matters for a one-line megabyte JSON
+	* error or a stack trace headed at the top; eight tail lines for a shell
+	* error's last words; 4 KB cap so one `make test-ci` log of 10k lines cannot
+	* dominate. One failure predicate drives group exclusion, error styling, the
+	* `exit N` chip and this preview; dropped and orphan results are not in it,
+	* because their "output" is a placeholder, not error text. Rendering
+	* unbounded output stays rejected. Failure previews are `role="note"`, never
+	* `role="alert"`: alerting on every historical failure is hostile to screen
+	* readers.
+	*/
 	var TOOL_OUTPUT_PREVIEW_HEAD_LINES = 2;
 	var TOOL_OUTPUT_PREVIEW_MAX_CHARS = 4096;
 	function boundToolOutputPreview(text) {
@@ -9387,8 +9398,7 @@ summary:has(> .run-dot) {
 	* Header copy: `Edited timelineModel.ts +4 −1 · +1 more · Read 14 · Ran 1`.
 	*
 	* Edits name their files instead of collapsing to a bare count — a file change
-	* is the work product and must be legible without expanding (see
-	* `docs/specs/transcript-action-visibility.md`).
+	* is the work product and must be legible without expanding.
 	*/
 	function formatActivitySummary(interactions) {
 		const counts = Object.fromEntries(ACTIVITY_SUMMARY_ORDER.map((category) => [category, 0]));
@@ -10319,7 +10329,7 @@ summary:has(> .run-dot) {
 	}
 	/**
 	* Whether a live reply's saved row is drawn. No provider names the saved row
-	* on the stream (only OpenCode part ids could, see transcript-revision-sync),
+	* on the stream (only OpenCode part ids could),
 	* so the row is found by its words, or by order: the provider writes a reply
 	* after everything before it, so a saved reply newer than the live one's
 	* first frame is that reply or one after it. A user row is not the agent's:

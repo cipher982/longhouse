@@ -153,6 +153,10 @@ pub fn evaluate_origin_visibility(facts: &SessionVisibilityFacts) -> OriginVisib
     ) {
         reasons.push("internal_canary");
     }
+    // Every site that recomputes visibility (ingest, the corpus-wide reconcile
+    // sweep, resume) must pass `is_subagent`, or the sweep reveals hidden
+    // workers in the default timeline again (2026-08-26: 35 of the first 50
+    // timeline rows on the dogfood host were subagents).
     if facts.primary_thread_is_worker_only || facts.is_subagent {
         reasons.push("worker_only");
     }

@@ -7,7 +7,7 @@
 //! pages by it, so a parser revision that renamed rows would make every open
 //! page see new rows where it held old ones. This snapshots the ids of every
 //! golden transcript: a change that renames a row fails here and has to be a
-//! decision (`transcript-revision-sync.md`, "Row identity").
+//! decision.
 //!
 //! ```bash
 //! UPDATE_GOLDENS=1 cargo test -p longhouse-engine --test row_identity_contract

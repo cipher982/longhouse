@@ -1092,7 +1092,11 @@ pub(crate) fn parse_compaction_archive(bytes: &[u8]) -> Result<CursorCompactionA
 /// blob takes the first place Cursor lists it; the current root alone keeps
 /// its own order exactly, so a root with no compaction is unchanged.
 /// Checked against 38 real stores holding 114 compactions (2026-12-10): every
-/// summary placed, typed prompts in time order. Spec: context-compaction.md.
+/// summary placed, typed prompts in time order.
+/// Cursor stores identical bytes as one blob, so a message repeated word for
+/// word across compactions shows at its first place only. A compaction also
+/// replays the whole epoch: each new root carries a new system prompt, so the
+/// order is not a prefix extension.
 pub(crate) fn cursor_conversation_order(
     archives: &[CursorCompactionArchive],
     root_ids: &[String],
