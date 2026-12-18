@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
 import sys
 import urllib.error
 from pathlib import Path
@@ -241,3 +242,70 @@ def test_a_search_restart_503_is_retried_once_after_retry_after():
             expected_sha="a" * 40,
         )
     assert urlopen.call_count == 2
+
+
+def test_expansion_prompts_omit_labels_and_identifiers(monkeypatch, capsys):
+    evaluator = _module()
+    query = evaluator.Query("revealing-id", "causal", "what happened", ["gold-session"], "revealing note")
+    monkeypatch.setattr(evaluator, "load_queries", lambda: ([query], {"excluded"}))
+    monkeypatch.setattr(sys, "argv", ["run_eval.py", "--export-prompts"])
+    assert evaluator.main() == 0
+    assert json.loads(capsys.readouterr().out) == {"q001": "what happened"}
+
+
+@pytest.mark.parametrize(
+    "bad", [{}, {"q001": []}, {"q001": [" "]}, {"q001": ["ORIGINAL"]}, {"q001": ["a", " a "]}, {"q001": list("abcdefghijkl")}]
+)
+def test_expansions_must_cover_every_prompt_with_one_to_eleven_distinct_alternates(bad):
+    with pytest.raises(ValueError):
+        _module()._validate_expansions({"q001": "original"}, bad)
+
+
+def test_fusion_deduplicates_each_ballot_and_caps_the_union():
+    evaluator = _module()
+    rankings = [["a", "a", "shared", *list("cdefghijkl")], ["b", "shared"]]
+    fused = evaluator._fuse(rankings, 10)
+    assert fused[:3] == ["shared", "a", "b"]
+    assert len(set(fused)) == len(fused) == 10
+
+
+def test_compare_retrieval_pairs_prompts_and_gates_each_subquery(tmp_path, monkeypatch, capsys):
+    evaluator = _module()
+    query = evaluator.Query("label", "exact", "original", ["gold"])
+    monkeypatch.setattr(evaluator, "load_queries", lambda: ([query], {"excluded"}))
+    monkeypatch.setattr(evaluator, "DEFAULT_MIN_CATEGORY_HITS_AT_10", {"exact": 1})
+    monkeypatch.setenv("LONGHOUSE_EVAL_TOKEN", "fixture")
+    expansions = tmp_path / "expansions.json"
+    expansions.write_text(json.dumps({"q001": ["a", "b"]}))
+    sha = "a" * 40
+    argv = ["run_eval.py", "--expansions", str(expansions), "--workers", "2", "--expected-sha", sha, "--json"]
+    monkeypatch.setattr(sys, "argv", argv)
+
+    def search(text, *, mode, **params):
+        if text == "b" and mode == "auto":
+            raise ValueError("incomplete coverage")
+        return {
+            "lanes": ["lexical"] if mode == "lexical" else ["lexical", "dense"],
+            "results": [{"session_id": "excluded-session"}, {"session_id": "gold-session"}],
+            "coverage": _coverage(),
+            "degraded": [{"code": "search_cut_short"}] if text == "a" else [],
+            "_diagnostics": {"server_commit": sha, "embedding_model": "test", "projector": "test"},
+        }
+
+    with patch.object(evaluator, "search_recall", side_effect=search) as requests:
+        assert evaluator.main() == 1
+    output = json.loads(capsys.readouterr().out)
+    assert output["workers"] == 2
+    assert output["searches_per_multi_prompt"] == [3]
+    arms = output["arms"]
+    for mode in ("lexical", "auto"):
+        assert sorted(c.args[0] for c in requests.call_args_list if c.kwargs["mode"] == mode) == ["a", "b", "original", "original"]
+        assert arms[f"{mode}_single"]["gate"] == "pass"
+        assert arms[f"{mode}_single"]["cut_short"] == 0
+    assert arms["lexical_multi"]["gate"] == "pass"
+    assert arms["lexical_multi"]["queries"][0]["returned"] == ["gold-ses"]
+    assert arms["lexical_multi"]["cut_short"] == 1
+    assert arms["lexical_multi"]["metadata"]["corpus_coverage"]["response_count"] == 3
+    assert arms["auto_multi"]["gate"] == "fail"
+    assert arms["auto_multi"]["errors"] == 1
+    assert arms["auto_multi"]["recall_at_10"] == 0

@@ -20,6 +20,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import wait
 from dataclasses import dataclass
 from dataclasses import field
 from datetime import UTC
@@ -99,6 +101,7 @@ class Result:
     # searchd stopped the lexical walk at its time budget (degraded code
     # search_cut_short): the ranking covered only the newest matches it reached.
     cut_short: bool = False
+    additional_coverage: list[dict[str, object]] = field(default_factory=list)
 
     def gold_rank(self) -> int | None:
         """1-based rank of the first gold session, or None if absent.
@@ -224,7 +227,7 @@ class Report:
         return {"consistent": False, "observed": observed}
 
     def _coverage_snapshots(self) -> list[dict[str, object]]:
-        return [result.coverage for result in self.results if result.coverage is not None]
+        return [snapshot for result in self.results for snapshot in (result.coverage, *result.additional_coverage) if snapshot is not None]
 
     def server_commits(self) -> list[str]:
         return sorted({result.server_commit for result in self.results if result.server_commit is not None})
@@ -427,9 +430,88 @@ def _local_git_sha() -> str:
         return "unknown"
 
 
+def _validate_expansions(prompts: dict[str, str], data: object) -> list[list[str]]:
+    if not isinstance(data, dict) or data.keys() != prompts.keys():
+        raise ValueError("expansion keys must match --export-prompts exactly")
+    rows = []
+    for key, original in prompts.items():
+        variants = data[key]
+        if not isinstance(variants, list) or not 1 <= len(variants) <= 11 or not all(isinstance(q, str) and q.strip() for q in variants):
+            raise ValueError(f"{key} needs 1 to 11 non-empty alternate queries")
+        texts = [original, *(q.strip() for q in variants)]
+        if len({" ".join(q.casefold().split()) for q in texts}) != len(texts):
+            raise ValueError(f"{key} repeats a query (the original is always included)")
+        rows.append(texts)
+    return rows
+
+
+def _fuse(rankings: list[list[str]], limit: int) -> list[str]:
+    # Equal-weight reciprocal rank fusion. A session gets one vote per search.
+    # Stable ties favor the original prompt, independent of completion order.
+    scores: dict[str, float] = {}
+    for ranking in rankings:
+        for rank, session in enumerate(dict.fromkeys(ranking), 1):
+            scores[session] = scores.get(session, 0.0) + 1 / (10 + rank)
+    return sorted(scores, key=scores.get, reverse=True)[:limit]
+
+
+def _retrieve(
+    query: Query,
+    texts: list[str],
+    strategy: str,
+    pool: ThreadPoolExecutor,
+    excluded: set[str],
+    **params,
+) -> Result:
+    started = time.monotonic()
+    try:
+        search = STRATEGIES[strategy]
+        if len(texts) == 1:
+            payloads = [search(texts[0], **params)]
+        else:
+            futures = [pool.submit(search, text, **params) for text in texts]
+            # Drain even after a failure so slow variants cannot spill into the next arm.
+            wait(futures)
+            payloads = [future.result() for future in futures]
+        diagnostics = payloads[0]["_diagnostics"]
+        if any(p["_diagnostics"] != diagnostics for p in payloads):
+            raise ValueError("serving or embedding metadata changed between alternate queries")
+        rankings = []
+        for payload in payloads:
+            ids = [str(match.get("session_id") or "") for match in payload["results"]]
+            if not all(ids):
+                raise ValueError("recall result missing session id")
+            rankings.append(_without_excluded_sessions(ids, excluded))
+        returned = _fuse(rankings, params["limit"])
+        return Result(
+            query,
+            returned,
+            time.monotonic() - started,
+            lanes=tuple(payloads[0]["lanes"]),
+            embedding_model=diagnostics.get("embedding_model"),
+            embedding_dims=int(diagnostics["embedding_dims"]) if diagnostics.get("embedding_dims") else None,
+            embedding_revision=diagnostics.get("embedding_revision"),
+            projector=diagnostics.get("projector"),
+            coverage=payloads[0].get("coverage"),
+            additional_coverage=[p["coverage"] for p in payloads[1:] if p.get("coverage") is not None],
+            server_commit=diagnostics.get("server_commit"),
+            cut_short=any(
+                isinstance(note, dict) and note.get("code") == "search_cut_short"
+                for p in payloads
+                for note in [*(p.get("partial") or []), *(p.get("degraded") or [])]
+            ),
+        )
+    except Exception as exc:  # noqa: BLE001 - any failed variant makes this prompt a miss
+        return Result(query, [], time.monotonic() - started, error=str(exc))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--strategy", default="auto", choices=sorted(STRATEGIES))
+    parser.add_argument("--strategy", choices=sorted(STRATEGIES), help="Defaults to auto, or lexical and auto with --expansions.")
+    comparison = parser.add_mutually_exclusive_group()
+    comparison.add_argument("--export-prompts", action="store_true", help="Emit only numbered prompts for blind expansion.")
+    comparison.add_argument("--expansions", type=Path, help="Compare single and expanded retrieval with a JSON file of alternate queries.")
+    parser.add_argument("--workers", type=int, default=4, help="Parallel requests per expanded prompt (1 to 12).")
     parser.add_argument("--limit", type=int, default=10)
     parser.add_argument("--days", type=int, default=365)
     parser.add_argument("--verbose", action="store_true", help="Show every miss.")
@@ -453,6 +535,30 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    queries, excluded = load_queries()
+    if not queries:
+        print("No queries labelled yet.")
+        return 2
+
+    prompts = {f"q{i:03d}": query.query for i, query in enumerate(queries, 1)}
+    if args.export_prompts:
+        print(json.dumps(prompts, indent=2))
+        return 0
+
+    strategy = args.strategy or "auto"
+    arms = {strategy: strategy}
+    expansions = []
+    if args.expansions:
+        if not 1 <= args.workers <= 12:
+            parser.error("--workers must be between 1 and 12")
+        try:
+            raw = args.expansions.read_bytes()
+            expansions = _validate_expansions(prompts, json.loads(raw))
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        strategies = [args.strategy] if args.strategy else ["lexical", "auto"]
+        arms = {f"{mode}_{kind}": mode for mode in strategies for kind in ("single", "multi")}
+
     evaluator_git_sha = _local_git_sha()
     expected_sha = args.expected_sha or evaluator_git_sha
     if not _FULL_GIT_SHA.fullmatch(expected_sha):
@@ -465,151 +571,54 @@ def main() -> int:
         print(f"No device token. Set LONGHOUSE_EVAL_TOKEN or create {TOKEN_PATH}.")
         return 2
 
-    queries, excluded = load_queries()
-    if not queries:
-        print("No queries labelled yet.")
-        return 2
-
-    search = STRATEGIES[args.strategy]
-
-    def sweep() -> Report:
-        report = Report(strategy=args.strategy)
-        for query in queries:
-            started = time.monotonic()
-            try:
-                payload = search(
-                    query.query,
-                    base_url=base_url,
-                    token=token,
-                    limit=args.limit,
-                    days=args.days,
-                    expected_sha=expected_sha,
-                )
-                returned = [str(match.get("session_id") or "") for match in payload["results"]]
-                # Sessions that produced this work discuss retrieval itself and would
-                # match every query about retrieval.
-                returned = _without_excluded_sessions(returned, excluded)
-                report.results.append(
-                    Result(
-                        query,
-                        returned,
-                        time.monotonic() - started,
-                        lanes=tuple(payload["lanes"]),
-                        embedding_model=payload["_diagnostics"].get("embedding_model"),
-                        embedding_dims=(
-                            int(payload["_diagnostics"]["embedding_dims"]) if payload["_diagnostics"].get("embedding_dims") else None
-                        ),
-                        embedding_revision=payload["_diagnostics"].get("embedding_revision"),
-                        projector=payload["_diagnostics"].get("projector"),
-                        coverage=payload.get("coverage"),
-                        server_commit=payload["_diagnostics"].get("server_commit"),
-                        cut_short=any(
-                            isinstance(note, dict) and note.get("code") == "search_cut_short"
-                            for note in [*(payload.get("partial") or []), *(payload.get("degraded") or [])]
-                        ),
+    def sweep() -> dict[str, Report]:
+        reports = {name: Report(mode) for name, mode in arms.items()}
+        order = list(reports)
+        with ThreadPoolExecutor(max_workers=args.workers if expansions else 1) as pool:
+            for i, query in enumerate(queries):
+                for name in order:
+                    report = reports[name]
+                    texts = expansions[i] if name.endswith("_multi") else [query.query]
+                    report.results.append(
+                        _retrieve(
+                            query,
+                            texts,
+                            report.strategy,
+                            pool,
+                            excluded,
+                            base_url=base_url,
+                            token=token,
+                            limit=args.limit,
+                            days=args.days,
+                            expected_sha=expected_sha,
+                        )
                     )
-                )
-            except Exception as exc:  # noqa: BLE001 - report, never abort the sweep
-                report.results.append(Result(query, [], time.monotonic() - started, error=str(exc)))
-        return report
+                # Rotate which arm sees an uncached prompt. Arms never overlap.
+                order = order[1:] + order[:1]
+        return reports
 
-    # A cold pass first, unscored, so the scored pass measures ranking rather than
-    # what the page cache held. Its errors and latency are still reported and
-    # gated: a cold request that fails is a real failure.
-    cold = sweep() if args.warmup else None
-    report = sweep()
-
-    p50, p95 = report.latencies()
-    gate_failures = report.gate_failures(
-        max_false_negative_rate=args.max_false_negative_rate,
-        min_recall_at_5=args.min_recall_at_5,
-        min_category_hits_at_10=DEFAULT_MIN_CATEGORY_HITS_AT_10,
-    )
-    if p95 > args.max_p95_s:
-        gate_failures.append(f"p95 latency {p95:.2f}s exceeds {args.max_p95_s:.2f}s")
-    if cold is not None and cold.errors():
-        gate_failures.append(f"{len(cold.errors())} query(s) errored on the cold pass")
-    query_set_sha256 = hashlib.sha256(QUERIES_PATH.read_bytes()).hexdigest()
-    metadata = {
-        "evaluated_at": datetime.now(UTC).isoformat(),
-        "base_url": base_url,
-        "git_sha": evaluator_git_sha,
-        "expected_server_sha": expected_sha,
-        "observed_server_commits": report.server_commits(),
-        "query_set_sha256": query_set_sha256,
-        "query_count": len(report.results),
-        "limit": args.limit,
-        "days": args.days,
-        "expected_lanes": {
-            "lexical": ["lexical"],
-            "semantic": ["dense"],
-            "auto": ["lexical", "dense"],
-        }[args.strategy],
-        "embedding_space": report.embedding_metadata(),
-        "observed_projectors": report.projectors(),
-        "corpus_coverage": report.corpus_coverage_metadata(),
-        "error_count": len(report.errors()),
-        "thresholds": {
-            "max_false_negative_rate": args.max_false_negative_rate,
-            "min_recall_at_5": args.min_recall_at_5,
-            "min_category_hits_at_10": DEFAULT_MIN_CATEGORY_HITS_AT_10,
-            "max_p95_s": args.max_p95_s,
-        },
+    cold = sweep() if args.warmup else {}
+    reports = sweep()
+    summaries = {
+        name: _summary(report, cold.get(name), args, base_url, evaluator_git_sha, expected_sha) for name, report in reports.items()
     }
-    if args.json:
-        print(
-            json.dumps(
-                {
-                    "strategy": report.strategy,
-                    "recall_at_5": round(report.recall_at(5), 3),
-                    "recall_at_10": round(report.recall_at(10), 3),
-                    "false_negative_rate": round(report.false_negative_rate(), 3),
-                    "correct_abstention_rate": round(report.correct_abstention_rate(), 3),
-                    "p50_s": round(p50, 3),
-                    "p95_s": round(p95, 3),
-                    "cold": None
-                    if cold is None
-                    else {
-                        "p50_s": round(cold.latencies()[0], 3),
-                        "p95_s": round(cold.latencies()[1], 3),
-                        "errors": len(cold.errors()),
-                        "cut_short": sum(1 for result in cold.results if result.cut_short),
-                        "error_details": [{"query_id": result.query.id, "error": result.error} for result in cold.errors()],
-                    },
-                    "by_category_at_5": report.by_category(5),
-                    "by_category_at_10": report.by_category(10),
-                    "errors": len(report.errors()),
-                    "cut_short": sum(1 for result in report.results if result.cut_short),
-                    "error_details": [
-                        {
-                            "query_id": result.query.id,
-                            "category": result.query.category,
-                            "error": result.error,
-                        }
-                        for result in report.errors()
-                    ],
-                    # Per query, so a score change can be traced to the queries that moved.
-                    "queries": [
-                        {
-                            "id": result.query.id,
-                            "category": result.query.category,
-                            "gold_rank": result.gold_rank(),
-                            "returned": [session_id[:8] for session_id in result.returned],
-                            "latency_s": round(result.latency_s, 3),
-                            "cut_short": result.cut_short,
-                            "error": result.error,
-                        }
-                        for result in report.results
-                    ],
-                    "gate": "pass" if not gate_failures else "fail",
-                    "gate_failures": gate_failures,
-                    "metadata": metadata,
-                },
-                indent=2,
-            )
-        )
-        return 0 if not gate_failures else 1
+    if expansions:
+        output = {
+            "expansions_sha256": hashlib.sha256(raw).hexdigest(),
+            "workers": args.workers,
+            "searches_per_multi_prompt": [len(row) for row in expansions],
+            "arms": summaries,
+        }
+        print(json.dumps(output, indent=2))
+        return int(any(summary["gate_failures"] for summary in summaries.values()))
 
+    report = reports[strategy]
+    summary = summaries[report.strategy]
+    gate_failures = summary["gate_failures"]
+    if args.json:
+        print(json.dumps(summary, indent=2))
+        return int(bool(gate_failures))
+    p50, p95 = report.latencies()
     print(f"\nstrategy: {report.strategy}   queries: {len(report.results)}\n")
     print(f"  recall@5                 {report.recall_at(5):.1%}")
     print(f"  recall@10                {report.recall_at(10):.1%}")
@@ -650,6 +659,99 @@ def main() -> int:
         return 1
     print("  RELEASE GATE PASSED")
     return 0
+
+
+def _summary(
+    report: Report,
+    cold: Report | None,
+    args,
+    base_url: str,
+    evaluator_git_sha: str,
+    expected_sha: str,
+) -> dict:
+    p50, p95 = report.latencies()
+    gate_failures = report.gate_failures(
+        max_false_negative_rate=args.max_false_negative_rate,
+        min_recall_at_5=args.min_recall_at_5,
+        min_category_hits_at_10=DEFAULT_MIN_CATEGORY_HITS_AT_10,
+    )
+    if p95 > args.max_p95_s:
+        gate_failures.append(f"p95 latency {p95:.2f}s exceeds {args.max_p95_s:.2f}s")
+    if cold is not None and cold.errors():
+        gate_failures.append(f"{len(cold.errors())} query(s) errored on the cold pass")
+    query_set_sha256 = hashlib.sha256(QUERIES_PATH.read_bytes()).hexdigest()
+    metadata = {
+        "evaluated_at": datetime.now(UTC).isoformat(),
+        "base_url": base_url,
+        "git_sha": evaluator_git_sha,
+        "expected_server_sha": expected_sha,
+        "observed_server_commits": report.server_commits(),
+        "query_set_sha256": query_set_sha256,
+        "query_count": len(report.results),
+        "limit": args.limit,
+        "days": args.days,
+        "expected_lanes": {
+            "lexical": ["lexical"],
+            "semantic": ["dense"],
+            "auto": ["lexical", "dense"],
+        }[report.strategy],
+        "embedding_space": report.embedding_metadata(),
+        "observed_projectors": report.projectors(),
+        "corpus_coverage": report.corpus_coverage_metadata(),
+        "error_count": len(report.errors()),
+        "thresholds": {
+            "max_false_negative_rate": args.max_false_negative_rate,
+            "min_recall_at_5": args.min_recall_at_5,
+            "min_category_hits_at_10": DEFAULT_MIN_CATEGORY_HITS_AT_10,
+            "max_p95_s": args.max_p95_s,
+        },
+    }
+    return {
+        "strategy": report.strategy,
+        "recall_at_5": round(report.recall_at(5), 3),
+        "recall_at_10": round(report.recall_at(10), 3),
+        "false_negative_rate": round(report.false_negative_rate(), 3),
+        "correct_abstention_rate": round(report.correct_abstention_rate(), 3),
+        "p50_s": round(p50, 3),
+        "p95_s": round(p95, 3),
+        "cold": None
+        if cold is None
+        else {
+            "p50_s": round(cold.latencies()[0], 3),
+            "p95_s": round(cold.latencies()[1], 3),
+            "errors": len(cold.errors()),
+            "cut_short": sum(1 for result in cold.results if result.cut_short),
+            "error_details": [{"query_id": result.query.id, "error": result.error} for result in cold.errors()],
+        },
+        "by_category_at_5": report.by_category(5),
+        "by_category_at_10": report.by_category(10),
+        "errors": len(report.errors()),
+        "cut_short": sum(1 for result in report.results if result.cut_short),
+        "error_details": [
+            {
+                "query_id": result.query.id,
+                "category": result.query.category,
+                "error": result.error,
+            }
+            for result in report.errors()
+        ],
+        # Per query, so a score change can be traced to the queries that moved.
+        "queries": [
+            {
+                "id": result.query.id,
+                "category": result.query.category,
+                "gold_rank": result.gold_rank(),
+                "returned": [session_id[:8] for session_id in result.returned],
+                "latency_s": round(result.latency_s, 3),
+                "cut_short": result.cut_short,
+                "error": result.error,
+            }
+            for result in report.results
+        ],
+        "gate": "pass" if not gate_failures else "fail",
+        "gate_failures": gate_failures,
+        "metadata": metadata,
+    }
 
 
 if __name__ == "__main__":

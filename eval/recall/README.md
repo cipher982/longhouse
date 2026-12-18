@@ -84,6 +84,28 @@ Every response must also report the exact serving commit requested with
 `--expected-sha` (the evaluator checkout SHA by default), so a split deployment
 cohort cannot produce one blended quality score.
 
+## Compare single and expanded queries
+
+Run `uv run --no-project python eval/recall/run_eval.py --export-prompts` and
+give an agent only the resulting JSON. Save its alternate searches in a JSON
+object with the same keys, for example `{"q001": ["first alternative", "second alternative"]}`.
+Each prompt needs 1–11 distinct alternatives. The evaluator adds the original.
+
+```bash
+uv run --no-project python eval/recall/run_eval.py --expansions "$FILE" --workers 4 --expected-sha "$SHIPPED_SHA" --json
+```
+
+This compares lexical and hybrid (`auto`) search with and without the same
+alternatives. Use `--strategy lexical` to run only the lexical pair. The evaluator
+rotates the order for each prompt. It combines session rankings by reciprocal
+rank fusion (k=10), counts each session once per search and keeps ten cards
+by default. It measures wall time for the searches and fusion. Account for the
+agent's generation time and cost separately.
+
+The JSON includes the expansion file hash, searches per prompt and each arm's
+scores. A failed search counts as a miss for the whole prompt in that arm.
+Each arm runs the usual gates and any failure makes the command exit nonzero.
+
 ## Rules
 
 **Label before implementing.** Queries added after seeing a strategy's results
