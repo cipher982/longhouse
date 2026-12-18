@@ -217,6 +217,57 @@ pub(crate) fn mark_console_prompt_delivered(
     Ok(changed > 0)
 }
 
+/// The provider's answer to the command this run started with
+/// (`{name, ran, turn_started?}`), kept on the run's receipt as a command
+/// sent into a running turn keeps its own. Anything else is ignored.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_console_command_answer(
+    conn: &Connection,
+    run_id: &str,
+    session_id: &str,
+    thread_id: &str,
+    provider: &str,
+    device_id: &str,
+    command: &Value,
+    now: DateTime<Utc>,
+) -> Result<bool, StoreError> {
+    let Some(obj) = command.as_object() else {
+        return Ok(false);
+    };
+    let name_ok = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .is_some_and(|n| !n.trim().is_empty() && n.len() <= 64);
+    if !name_ok
+        || !obj.get("ran").is_some_and(Value::is_boolean)
+        || obj.get("turn_started").is_some_and(|v| !v.is_boolean())
+        || obj.keys().any(|k| !matches!(k.as_str(), "name" | "ran" | "turn_started"))
+    {
+        return Ok(false);
+    }
+    let changed = conn
+        .execute(
+            "UPDATE live_session_input_receipts \
+             SET command_json = ?6, updated_at = ?7 \
+             WHERE id = ( \
+                 SELECT receipt_id FROM live_console_turns \
+                 WHERE run_id = ?1 AND session_id = ?2 AND thread_id = ?3 \
+                   AND provider = ?4 AND device_id = ?5 \
+                 LIMIT 1)",
+            params![
+                run_id,
+                session_id,
+                thread_id,
+                provider,
+                device_id,
+                command.to_string(),
+                format_sqlite_naive_utc(now)
+            ],
+        )
+        .map_err(StoreError::from)?;
+    Ok(changed > 0)
+}
+
 pub(crate) fn starting_console_turn_dto(
     conn: &Connection,
     thread_id: &str,
@@ -1489,6 +1540,7 @@ mod tests {
                 client_request_id TEXT,
                 status TEXT NOT NULL,
                 error_json TEXT,
+                command_json TEXT,
                 updated_at TEXT
             );
             CREATE TABLE live_console_turns (
@@ -1764,6 +1816,54 @@ mod tests {
             "delivered",
             "a repeated signal changes nothing"
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_command_a_run_started_with_keeps_the_providers_answer_on_its_receipt() {
+        let (dir, db) = omp_turn_sending("console-command-answer");
+        let answer = json!({"name": "goal", "ran": true, "turn_started": false});
+        apply(
+            &db,
+            run_event(
+                "progress_signal",
+                json!({
+                    "progress_kind": longhouse_catalog_core::runtime_events::PROMPT_DELIVERED_PROGRESS_KIND,
+                    "command": answer,
+                }),
+            ),
+        );
+        let conn = Connection::open(&db).unwrap();
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT command_json FROM live_session_input_receipts LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let stored: Value = serde_json::from_str(stored.as_deref().unwrap()).unwrap();
+        assert_eq!(stored, answer);
+        assert_eq!(receipt(&db).0, "delivered");
+
+        // A malformed answer is dropped, not stored over the real one.
+        apply(
+            &db,
+            run_event(
+                "progress_signal",
+                json!({
+                    "progress_kind": longhouse_catalog_core::runtime_events::PROMPT_DELIVERED_PROGRESS_KIND,
+                    "command": {"name": "goal"},
+                }),
+            ),
+        );
+        let kept: String = conn
+            .query_row(
+                "SELECT command_json FROM live_session_input_receipts LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&kept).unwrap(), answer);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

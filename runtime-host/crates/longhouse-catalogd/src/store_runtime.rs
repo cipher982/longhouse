@@ -41,7 +41,8 @@ use uuid::Uuid;
 
 use crate::store::StoreError;
 use crate::store_console_turns::{
-    mark_console_prompt_delivered, settle_console_turn, starting_console_turn_dto,
+    mark_console_prompt_delivered, record_console_command_answer, settle_console_turn,
+    starting_console_turn_dto,
     thread_has_active_helm_ownership,
 };
 use crate::store_directed_prefs::{resolve_session_owner_id, session_explicitly_belongs_to_owner};
@@ -1409,6 +1410,18 @@ pub(crate) fn settle_console_turns_from_runtime(
                     dev,
                     observed_at,
                 )?;
+                if let Some(command) = event.payload.get("command") {
+                    record_console_command_answer(
+                        conn,
+                        rid,
+                        sid,
+                        tid,
+                        &event.provider,
+                        dev,
+                        command,
+                        observed_at,
+                    )?;
+                }
             }
             continue;
         }

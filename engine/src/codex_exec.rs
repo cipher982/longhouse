@@ -3435,9 +3435,19 @@ async fn run_app_server_turn(
     } else if let Some((method, params, turn)) = command_request {
         sink.post_provider_binding(provider_thread_id, thread_path)
             .await;
+        let command_name = crate::slash_input::command(prompt).map(|c| c.name);
         match run_codex_command(rpc, sink, projection, method, params, turn).await {
-            Ok(Some(turn_id)) => turn_id,
+            Ok(Some(turn_id)) => {
+                if let Some(name) = &command_name {
+                    sink.post_command_answer(name, Some(true)).await;
+                }
+                turn_id
+            }
             Ok(None) => {
+                if let Some(name) = &command_name {
+                    sink.post_command_answer(name, (turn == Some(false)).then_some(false))
+                        .await;
+                }
                 // The command opened no model turn: the run ends here.
                 if let Some(reply) = start_reply.take() {
                     let _ = reply.send(Ok(()));
@@ -4072,6 +4082,35 @@ impl CodexExecRuntimeSink {
                 "progress_kind": "console_latency_stage",
                 "stage": stage,
                 "metrics": metrics,
+                "turn_id": self.turn_id,
+                "client_request_id": self.client_request_id,
+            }
+        })])
+        .await;
+    }
+
+    /// Codex answered the command this run started with: the provider took
+    /// it, and whether it opened a model turn. Hosted keeps the answer on the
+    /// message's receipt, as it does for a command sent into a running turn.
+    async fn post_command_answer(&self, name: &str, turn_started: Option<bool>) {
+        let mut command = json!({ "name": name, "ran": true });
+        if let Some(started) = turn_started {
+            command["turn_started"] = json!(started);
+        }
+        self.post_events(vec![json!({
+            "runtime_key": format!("codex:{}", self.session_id),
+            "session_id": self.session_id,
+            "run_id": self.run_id,
+            "thread_id": self.thread_id,
+            "provider": "codex",
+            "device_id": self.machine_name,
+            "source": CODEX_EXEC_RUNTIME_SOURCE,
+            "kind": "progress_signal",
+            "occurred_at": Utc::now().to_rfc3339(),
+            "dedupe_key": format!("console:command-answer:{}", self.run_id),
+            "payload": {
+                "progress_kind": crate::omp_print::PROMPT_DELIVERED_PROGRESS,
+                "command": command,
                 "turn_id": self.turn_id,
                 "client_request_id": self.client_request_id,
             }
