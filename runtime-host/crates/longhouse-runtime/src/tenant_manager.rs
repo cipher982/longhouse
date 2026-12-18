@@ -29,40 +29,56 @@ enum TenantSlot {
 
 /// Cleanup guard ensuring an `Opening` slot is removed and waiters are woken if the
 /// opening task returns an error or is cancelled mid-flight.
-struct OpeningGuard<'a> {
-    tenants: &'a Mutex<HashMap<String, TenantSlot>>,
+struct OpeningGuard {
+    tenants: Arc<Mutex<HashMap<String, TenantSlot>>>,
     tenant_id: String,
     notify: Arc<Notify>,
-    armed: bool,
 }
 
-impl Drop for OpeningGuard<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            let mut map = self.tenants.lock();
-            if matches!(
-                map.get(&self.tenant_id),
-                Some(TenantSlot::Opening(cur)) if Arc::ptr_eq(cur, &self.notify)
-            ) {
-                map.remove(&self.tenant_id);
-            }
-            drop(map);
-            self.notify.notify_waiters();
+impl OpeningGuard {
+    fn publish(self, tenant: TenantContext) -> Result<Arc<TenantContext>> {
+        let mut map = self.tenants.lock();
+        if !matches!(
+            map.get(&self.tenant_id),
+            Some(TenantSlot::Opening(cur)) if Arc::ptr_eq(cur, &self.notify)
+        ) {
+            return Err(anyhow!("tenant opening interrupted by shutdown"));
         }
+        let tenant = Arc::new(tenant);
+        tenant.lifecycle().touch_activity();
+        map.insert(
+            self.tenant_id.clone(),
+            TenantSlot::Active(Arc::clone(&tenant)),
+        );
+        Ok(tenant)
+    }
+}
+
+impl Drop for OpeningGuard {
+    fn drop(&mut self) {
+        let mut map = self.tenants.lock();
+        if matches!(
+            map.get(&self.tenant_id),
+            Some(TenantSlot::Opening(cur)) if Arc::ptr_eq(cur, &self.notify)
+        ) {
+            map.remove(&self.tenant_id);
+        }
+        drop(map);
+        self.notify.notify_waiters();
     }
 }
 
 /// Process-wide registry managing active [`TenantContext`] instances sharing one [`HostContext`].
 pub struct TenantManager {
     host: Arc<HostContext>,
-    tenants: Mutex<HashMap<String, TenantSlot>>,
+    tenants: Arc<Mutex<HashMap<String, TenantSlot>>>,
 }
 
 impl TenantManager {
     pub fn new(host: Arc<HostContext>) -> Self {
         Self {
             host,
-            tenants: Mutex::new(HashMap::new()),
+            tenants: Arc::default(),
         }
     }
 
@@ -120,45 +136,25 @@ impl TenantManager {
                     }
                 }
                 Ok(notify) => {
-                    let mut guard = OpeningGuard {
-                        tenants: &self.tenants,
+                    let guard = OpeningGuard {
+                        tenants: Arc::clone(&self.tenants),
                         tenant_id: tenant_id.to_string(),
-                        notify: Arc::clone(&notify),
-                        armed: true,
+                        notify,
                     };
                     let host = Arc::clone(&self.host);
                     let cfg_fn = make_config
                         .take()
                         .expect("make_config must only be consumed once");
 
-                    let open_res = tokio::task::spawn_blocking(move || {
+                    // A disconnected caller drops the JoinHandle but cannot
+                    // stop SQLite startup. The blocking task owns the slot
+                    // until it publishes the tenant or finishes unwinding.
+                    return tokio::task::spawn_blocking(move || {
                         let cfg = cfg_fn()?;
-                        TenantContext::open(host, cfg)
+                        guard.publish(TenantContext::open(host, cfg)?)
                     })
                     .await
                     .map_err(|e| anyhow!("tenant open task panicked or was cancelled: {e}"))?;
-
-                    match open_res {
-                        Ok(tenant) => {
-                            let tenant = Arc::new(tenant);
-                            tenant.lifecycle().touch_activity();
-                            {
-                                let mut map = self.tenants.lock();
-                                map.insert(
-                                    tenant_id.to_string(),
-                                    TenantSlot::Active(Arc::clone(&tenant)),
-                                );
-                            }
-                            guard.armed = false;
-                            notify.notify_waiters();
-                            return Ok(tenant);
-                        }
-                        Err(err) => {
-                            // Dropping `guard` removes the Opening slot and wakes any waiters.
-                            drop(guard);
-                            return Err(err);
-                        }
-                    }
                 }
             }
         }
@@ -227,10 +223,9 @@ impl TenantManager {
                     let notify = Arc::new(Notify::new());
                     map.insert(id.clone(), TenantSlot::Opening(Arc::clone(&notify)));
                     let guard = OpeningGuard {
-                        tenants: &self.tenants,
+                        tenants: Arc::clone(&self.tenants),
                         tenant_id: id,
                         notify,
-                        armed: true,
                     };
                     removed.push((guard, tenant));
                 }
@@ -460,6 +455,43 @@ mod tests {
         let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap_or(json!({}));
         (status, body)
+    }
+
+    #[tokio::test]
+    async fn disconnect_does_not_release_the_slot_while_sqlite_is_opening() {
+        let root = std::env::temp_dir().join(format!("tenant-disconnect-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let manager = Arc::new(TenantManager::new(make_test_host()));
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (resume, paused) = std::sync::mpsc::channel();
+        let first = tokio::spawn({
+            let manager = manager.clone();
+            let root = root.clone();
+            async move {
+                manager
+                    .get_or_open("tenant", move || {
+                        entered.send(()).unwrap();
+                        paused.recv_timeout(Duration::from_secs(5))?;
+                        Ok(make_tenant_config(&root, "tenant"))
+                    })
+                    .await
+            }
+        });
+        started.await.unwrap();
+        first.abort();
+        assert!(first.await.is_err());
+        resume.send(()).unwrap();
+        let tenant = tokio::time::timeout(
+            Duration::from_secs(5),
+            manager.get_or_open("tenant", || Err(anyhow!("duplicate tenant open"))),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(tenant.lifecycle().tenant_id, "tenant");
+        drop(tenant);
+        manager.shutdown_all();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
