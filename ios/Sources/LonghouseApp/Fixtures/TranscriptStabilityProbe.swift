@@ -4,7 +4,7 @@ import OSLog
 import WebKit
 
 /// Measures, inside the real WKWebView, whether the row a reader is looking at
-/// moves when content changes around it (L2 of specs/ios-transcript-stability.md).
+/// moves when content changes around it (L2 of the layers listed in scripts/qa/ios-transcript-stability/scenarios.ts).
 ///
 /// The reader holds still once the probe starts (the UI test finishes its drag
 /// first), so the anchor row's position on screen must not change. That is the

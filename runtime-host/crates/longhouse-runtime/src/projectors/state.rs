@@ -463,6 +463,20 @@ impl ProjectorsRuntimeState {
 
     /// Non-blocking enqueue onto the tenant's bounded APNs push queue.
     /// Returns `false` if the queue is full (never blocks request handlers).
+    ///
+    /// Rules for whatever produces a request (the attention policy is not built
+    /// in this host yet): the server owns one attention projection and clients
+    /// never re-derive eligibility. One buzz per human decision: only when the
+    /// user can act now (blocked, needs an answer, plus one reminder after 15
+    /// minutes); `needs_user` alone is usually the provider's normal idle prompt
+    /// and is not an alerting state. Time Sensitive (`time_sensitive`) is
+    /// opt-in and reserved for blocked and needs-answer; never a critical alert.
+    /// Presence suppresses, absence only permits (never proof the user is away),
+    /// and terminal focus and iOS background presence are never inferred. Every
+    /// suppressed or queued decision writes a `notification_events` row with the
+    /// reason. Each event class has its own debounce stamp: sharing one caused
+    /// cross-suppression between blocked and long-run pushes. Session attention
+    /// and ops alerts never share a channel.
     pub fn enqueue_apns_push(&self, req: ApnsPushRequest) -> bool {
         match self.apns_tx.try_send(req) {
             Ok(()) => true,

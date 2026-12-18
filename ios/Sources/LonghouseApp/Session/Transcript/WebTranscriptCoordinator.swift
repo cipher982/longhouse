@@ -408,6 +408,10 @@ extension WebTranscriptView {
                 // Writing the offset under a finger, momentum or a bounce moves
                 // the page out from under the reader.
                 guard !self.readerIsMoving(scrollView) else { return }
+                // These native pin writes are kept on purpose:
+                // testViewportResizeRepinsFrozenNativeContentOffset proves they
+                // re-sync UIScrollView and nothing showed they cause movement.
+                // Removing them needs a measurement first.
                 guard abs(scrollView.contentOffset.y - target) > 0.5 else { return }
                 scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: target), animated: false)
             }

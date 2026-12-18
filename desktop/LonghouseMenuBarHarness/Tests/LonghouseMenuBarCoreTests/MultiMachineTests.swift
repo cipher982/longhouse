@@ -4,9 +4,12 @@ import Testing
 @testable import LonghouseMenuBarCore
 
 /// The menu bar lists live sessions from every machine on the account
-/// (control-plane/docs/specs/macos-menu-bar-state-model.md, decision of
-/// 2026-11-23). This Mac's engine stays the source of local rows; other
-/// machines' rows and status come from the server.
+/// (decision of 2026-11-23). This Mac's engine stays the source of local rows;
+/// other machines' rows exist while the server says the session is managed (not
+/// Shadow) and its run is starting or running, come from the server session
+/// stream (open whenever signed in, not filtered by device) and are never
+/// written to the on-disk cache. Another machine's row leads its subtitle with
+/// the machine name and offers Open only; attention counts every machine.
 struct MultiMachineTests {
     private static let collectedAt = "2026-04-21T18:35:00Z"
 

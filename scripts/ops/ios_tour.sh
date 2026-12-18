@@ -29,6 +29,19 @@
 #                       is up and slows the app past XCUITest's timeouts on the
 #                       bench; leaks are checked after the tour instead.
 #   SIM_UDID / PHONE_DEVICE  pick the simulator or phone
+#
+# Reading the numbers:
+#   - Times measured by XCUITest are ceilings: a 16.5 s "launch" was a test-runner
+#     hang, not the app.
+#   - Simulator timing is relative only. About 5 s per tour is Swift runtime
+#     reflection (swift_conformsToProtocolMaybeInstantiateSuperclasses) that costs
+#     about 10 ms on the phone; in seven 500 ms+ simulator hangs the main thread
+#     was on CPU 1.85 s of 10.3 s, none of it app code. Judge speed on the phone.
+#   - The SwiftUI instrument (TOUR_SWIFTUI=1) is too heavy for an 8 GB bench: it
+#     slowed the tour and broke symbolication.
+#   - Recording all processes and parsing the XML in memory swapped the 8 GB
+#     bench off the network; trace_summary.py streams for that reason.
+#   - Footprint check after a tour (2026-09-23): 61 MB, peak 65 MB, no retain cycles.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

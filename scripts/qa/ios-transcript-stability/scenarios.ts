@@ -1,5 +1,50 @@
 // Each scenario plays one kind of content change against the transcript and
 // reports numbers. A check fails the run when its value is over its budget.
+//
+// The contract these scenarios hold (iOS transcript stability):
+//  1. The row being read does not move unless the reader moved it or sent a
+//     message (which goes to the bottom). Any content change (stream token,
+//     tool output, image, older history, grouping, keyboard, control card
+//     resize) leaves the anchor row within 1 pt; above 2 pt is a failure.
+//  2. Pinned stays pinned: after every render call returns, no sampled frame
+//     shows a gap above 2 pt between the last row and the viewport bottom.
+//  3. Open is calm: no reflow after first paint except appending at the live
+//     edge, and the final position is the tail.
+//  4. Updates keep UI state: open disclosures, horizontal scroll in code blocks
+//     and tables, text selection, and row DOM identity above the changed
+//     region (so images are not re-decoded). See ui_state_survives_update.
+//  5. Nothing is drawn while the page moves (finger, momentum, bounce,
+//     scroll-to-top): `scrollY` trails the real offset then, so a correction
+//     would move the reader. Native holds payloads until it rests.
+//  6. Work is one row from its first step (stackSteps.ts); nothing folds or
+//     unfolds around the reader.
+//  7. One JS owner of scroll position (scroll.ts); media boxes are reserved so
+//     images never change height on load.
+//  8. Update cost p95 at 20 Hz streaming <= 16.7 ms (advisory, stream_update_cost).
+// A passing screenshot is never the only proof. These scenarios run the shipped
+// transcript.html in Playwright WebKit at 390x640 with a per-frame sampler.
+// Layers: this is L1 (same engine family as WKWebView, not the same version);
+// L2 is WebTranscriptViewportLockTests (the simulator's own WebKit, drift read
+// from the native scroll view); L3 is StabilityTourUITests on seeded real data;
+// L4 is a vision model reading frames, and a repeating finding becomes a metric
+// here. L1 alone missed the iOS 27 double correction, hence L2.
+//
+// Baseline that justified the keyed in-place reconcile (old whole-innerHTML
+// renderer, 2026-11-08): late images above with no declared size drifted the
+// anchor 523 pt; a tool row below the fold receiving 40 lines drifted 606 pt;
+// pinned late images left a 298 pt gap for a frame; code scroll, selection and
+// row identity were all lost across an unrelated update; stream update p95 was
+// 21 ms at 120 rows (now 7-9 ms). The negative controls (declared-size images,
+// append while scrolled up) passed on the old renderer, so the harness
+// discriminates.
+//
+// Known gaps: an anchor row straddling the top edge that itself grows pushes
+// rows below it (the anchor is the topmost visible row); attached thumbs have
+// no reserved box; anchors are picked only 150-450 pt from the top. Inside an
+// open work row the anchor is the innermost keyed row at the top edge: a call
+// above the reader changing height moved the reader 585 pt before
+// (reflow_inside_open_work).
+// Cleanup: the harness closes its browsers and contexts in `finally`.
 import { assistantItem, conversation, streamingBody, toolItem, userItem, type Frame, type Harness, type Item } from "./lib.ts";
 
 export interface Check {

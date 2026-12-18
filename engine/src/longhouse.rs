@@ -3345,6 +3345,9 @@ fn launch_managed_opencode(args: OpencodeLaunchArgs) -> anyhow::Result<()> {
                 "detached"
             },
         ]);
+    // Nested provider processes must not inherit coordination authority: set
+    // the token only when this launch holds one for this session, otherwise
+    // remove it from the child environment.
     match coordination_token.as_deref() {
         Some(value) => start.env("LONGHOUSE_COORDINATION_TOKEN", value),
         None => start.env_remove("LONGHOUSE_COORDINATION_TOKEN"),

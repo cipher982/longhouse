@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * iOS transcript stability check (L1, specs/ios-transcript-stability.md).
+ * iOS transcript stability check (L1; the contract is in scenarios.ts).
  *
  * Plays content changes against the shipped transcript document in Playwright
  * WebKit at phone size and fails when the row being read moves, the pinned

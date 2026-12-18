@@ -283,6 +283,15 @@ struct MachineSelectionView: View {
             }
         }
         .emberListGround()
+        // A pushed list, never a Menu, wheel or inline dropdown: the first build
+        // used a Menu, and SwiftUI tinted the selection accent blue, shrank
+        // "Ready" to caption size and merged the routing id and block reason
+        // into one wrapping label. Passing API and snapshot tests did not catch
+        // it. Rows keep separate fields (status symbol, name, human status,
+        // selected check); unavailable rows stay visible and are not selectable.
+        // Accent colour is only for the selected check, focus and the primary
+        // action. Visual QA must capture this open state in light, dark and
+        // accessibility Dynamic Type.
         .navigationTitle("Choose Machine")
         .navigationBarTitleDisplayMode(.inline)
     }

@@ -288,6 +288,12 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
               />
             ) : null}
             <div className="new-session__chips">
+              {/* A listbox, not a native <select>: a select cannot show grouped
+                  availability with secondary copy. Rows keep separate fields (never
+                  name plus blocked_by in one string), control_down reads Offline,
+                  unavailable rows stay visible but not selectable, and picking
+                  another machine resets workspace, provider and errors to that
+                  machine's backend defaults. Never filter machines by name prefix. */}
               <details ref={machinePickerRef} className="launch-chip" data-testid="launch-machine-select">
                 <summary aria-haspopup="listbox" aria-label={`Machine: ${chosenMachine?.machine_name ?? "choose"}`}>
                   <span className={`launch-machine-status ${selectedMachine ? "is-ready" : "is-offline"}`} aria-hidden="true" />

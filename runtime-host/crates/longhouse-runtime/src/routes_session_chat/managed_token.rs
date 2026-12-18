@@ -327,6 +327,14 @@ pub(super) fn verify_permission_gate_caller(
     Err(json_err(StatusCode::UNAUTHORIZED, "Missing X-Agents-Token"))
 }
 
+/// Machine clients send `X-Agents-Token`: a device token (`zdt_*`) normally, or
+/// for a managed launch a signed session credential (`zst_*`) with one narrow
+/// scope (`hook` or `coordination`) that binds owner, device and session.
+/// `X-Longhouse-Session-Id` is context, never authority: when present it must
+/// match the session in the credential or the request is refused (403).
+/// Directed input requires the coordination scope; a device token alone cannot
+/// send, read an inbox or reply.
+///
 /// Authenticate a directed-input coordination caller (requires `zst_` with
 /// `scp == "coordination"`, verified against optional `X-Longhouse-Session-Id` header
 /// and matching the actor session's owner and device_id).

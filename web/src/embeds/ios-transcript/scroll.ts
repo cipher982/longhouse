@@ -18,6 +18,14 @@
 // later, so a correction is never visible as a jump. Native renders nothing
 // while the reader's finger or momentum is moving the page, because `scrollY`
 // is stale here then.
+//
+// Why opt out rather than rely on WebKit (iOS 27.0 simulator, row movement in
+// points): with both on, 30 older rows moved the reader 8,201 and a growing row
+// above 1,639. WebKit alone is right for those (0.2-0.4) but loses its place at
+// scroll offset 0 (8,622) and when its anchor row is rebuilt (8,812). The page
+// alone is right for all of them except mid-scroll (36), which native fixes by
+// not rendering while the page moves. Playwright's WebKit did not show the
+// double correction, which is why the simulator-WebKit tests exist.
 let stickToBottom = true;
 
 interface Anchor {

@@ -26,6 +26,24 @@ private let menuBarSessionDiscoveryReasons: Set<String> = [
 ]
 
 
+/// One reducer drives the header, the status item badge and the panel accent,
+/// in this priority order:
+///  1. repair (red): a current promise is broken and a concrete repair exists
+///     (local agent stopped with retained work, immutable source blocked,
+///     promised control path lost). Durability outranks session input because
+///     it can affect many sessions.
+///  2. needsUser: a session awaits input or permission.
+///  3. inspect: a persistent limitation that does not threaten current durable work.
+///  4. unavailable (gray, "Unknown"): evidence stale or unavailable after the
+///     wake grace period. An unknown row-level phase never becomes a global red.
+///  5. normal (unbadged): fresh facts, including active work, young pending
+///     records, transient retry and archive scanning.
+/// Archive projection is historical maintenance: it never degrades this, never
+/// badges the status item and never displaces a session headline. No count
+/// combines spool, immutable outbox, hook outbox and archive projection.
+/// Copy states observations with their plane, scope and age ("Retry scheduled
+/// in 18s"), marks last-known evidence after sleep, and never claims recovery
+/// without observed progress.
 public enum MenuBarPromotion: String, Equatable, Sendable {
     case normal
     case needsUser
@@ -337,6 +355,7 @@ extension HealthSnapshot {
         } else {
             systemPromotion = .normal
         }
+        // Repair beats needs-you; needs-you beats every other system state.
         let promotion: MenuBarPromotion = systemPromotion == .repair
             ? .repair
             : needsUser > 0 ? .needsUser : systemPromotion

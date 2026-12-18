@@ -127,6 +127,13 @@ abandoned request still occupies the writer.
 the distribution. Successful `Shipped storage-v2 source envelope` lines in the same
 window prove the host was up.
 
+If every session on a plainly online machine reads "the machine running this
+session is offline", suspect the heartbeat stamp being refused (a rejected stamp
+makes the machine read offline to every client after the 120 s staleness window),
+not the machine. Heartbeat refusals are logged at `debug` by the Machine Agent, so
+check the host side first. Evidence rides in its own field with its own budget
+precisely so oversized evidence cannot do this (it did on 2026-09-17).
+
 ## Hook check
 
 Claude hooks must be local-only and fast: write presence/binding state and exit 0.

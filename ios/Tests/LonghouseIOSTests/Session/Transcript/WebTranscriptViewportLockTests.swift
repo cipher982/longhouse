@@ -7,7 +7,7 @@ import XCTest
 
 /// The reader's viewport holds still while the transcript changes, measured on
 /// the native scroll view in the simulator's own WebKit (L2 of
-/// specs/ios-transcript-stability.md).
+/// scripts/qa/ios-transcript-stability/scenarios.ts).
 @MainActor
 final class WebTranscriptViewportLockTests: XCTestCase, WKNavigationDelegate {
     private var window: UIWindow!

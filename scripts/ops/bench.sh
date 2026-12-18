@@ -6,7 +6,7 @@
 #
 #   scripts/ops/bench.sh sync                 mirror this checkout to the bench
 #   scripts/ops/bench.sh run <command...>     sync, then run it in the mirror
-#   scripts/ops/bench.sh start <command...>   same, detached on the bench; prints a job id
+#   scripts/ops/bench.sh start <command...>   same, detached on the bench (a sleeping laptop cannot kill the job); prints a job id
 #   scripts/ops/bench.sh collect <job> [--wait]  fetch a job's outputs (wait for it first)
 #   scripts/ops/bench.sh prune                remove mirrors unused for BENCH_MIRROR_DAYS (14); sync does this too
 #   scripts/ops/bench.sh ssh                  a shell in the mirror

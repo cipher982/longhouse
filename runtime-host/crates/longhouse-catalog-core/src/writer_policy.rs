@@ -104,6 +104,11 @@ pub fn is_valid_revision(value: i64) -> bool {
 pub enum WriterLane {
     Interactive,
     Primary,
+    /// Backfill yields to live work: commits from a machine's repair lane
+    /// (`ingest_lane=repair`, header `X-Longhouse-Storage-Lane: repair`) land
+    /// here, after primary work, one turn per `FAIR_SHARE` primary items,
+    /// alternating with derived work and capped at half the queue. A full lane
+    /// answers a retryable `resource_exhausted` and the engine resends.
     History,
     Derived,
 }

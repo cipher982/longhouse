@@ -1,7 +1,7 @@
 import XCTest
 
 /// Opt-in, read-only tour of real sessions for the transcript stability work
-/// (specs/ios-transcript-stability.md, L3). It opens the top sessions of a
+/// (L3 of the layers listed in scripts/qa/ios-transcript-stability/scenarios.ts). It opens the top sessions of a
 /// Runtime Host and drags toward older messages in short bursts with pauses, the
 /// way a person reads back, so lazy media and older history arrive while the
 /// reader is mid-page. With `LONGHOUSE_STABILITY_LOG=1` the app logs, per

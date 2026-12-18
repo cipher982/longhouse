@@ -101,3 +101,9 @@ desktop/LonghouseMenuBarHarness/
 - The menu bar should answer: **what Longhouse-owned things are alive on this Mac right now, and do I need to do anything?**
 - Prefer explicit session/process truth over passive telemetry summaries.
 - Use the menu bar for small, high-confidence actions (`reattach`, `stop`, `open`) and escalate to the full app for heavier workflows.
+- The menu bar answers two questions: which agent sessions are alive on the user's machines (every machine on the account, not only this Mac), and does the user need to do anything. It is not a telemetry dashboard or a narrator; current sessions outrank historical maintenance (archive scanning never badges or degrades).
+- Opening the app is never a dead end: it opens the status window, opens Longhouse in the browser, or shows the repair path (`longhouse local-health`, `longhouse machine repair`). The shell installer and `Longhouse.app` must leave the machine in the same state.
+- Keep the health axes separate (sessions, control, durable upload, transport, freshness, archive projection) instead of one health scalar. The attention order, panel layout and copy rules are on `MenuBarPromotion` (`MenuBarPresentation.swift`) and `MenuBarPanelView`.
+- Copy: state observations ("Retry scheduled in 18s"), never intent or filler. Do not use `WATCHING`, `quietly`, `should` or `What's happening` as status.
+- Not building: Stop from the panel, desktop notifications, status lines for other machines' engines, Homebrew Cask as a separate lifecycle.
+- `MODE=test` covers the reducer and `MultiMachineTests.swift`; `MODE=render-fixtures` renders every combined state, including `two-machine`.

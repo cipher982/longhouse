@@ -10,6 +10,7 @@ public enum MenuBarPanelLayout {
     /// Session rows scroll inside this height so actions below stay on screen.
     public static let sessionAreaMaximumHeight: CGFloat = 300
     /// Up to this many idle sessions show as rows; more fold into one line.
+    /// Folding is by state, never by age.
     public static let inlineQuietLimit = 5
     /// The whole body below the header scrolls past this, so the panel never
     /// exceeds `maximumWindowHeight` (760 = 12+12 padding, ~56 header, 10 gap,
@@ -139,10 +140,20 @@ public struct MenuBarFailureView: View {
     }
 }
 
-/// The menu bar panel ("Hearth", `macos-menu-bar-state-model.md`). Order:
-/// header, stale banner, a repair card, the focus card for the session that
-/// needs the user, live sessions as fires, quiet sessions folded into one
-/// line, then system health as one line (or a card when something is wrong).
+/// The menu bar panel ("Hearth"). Order: header, stale banner, a repair card,
+/// the focus card for the session that needs the user (never a working one),
+/// live sessions as fires, quiet sessions folded into one line, then system
+/// health as one line (or a card when something is wrong), then one muted
+/// background-activity line when archive maintenance exists.
+///
+/// Rules: the header is reduced from current facts ("1 session needs you",
+/// "Updating status after wake…"), with no count subline. Clicking a row opens
+/// the session in Longhouse. A chevron means "expands here" and appears only on
+/// the quiet fold and the health line. The panel has no Stop for sessions:
+/// ending one belongs to Longhouse, not a glance surface. Only live work
+/// animates (one shared clock), a hidden panel draws nothing, and fixture
+/// renders are one deterministic frame. Fallback row titles are honest
+/// ("Codex session in longhouse"), never "Naming session…".
 public struct MenuBarPanelView: View {
     private let snapshot: HealthSnapshot
     private let history: [SnapshotHistorySample]

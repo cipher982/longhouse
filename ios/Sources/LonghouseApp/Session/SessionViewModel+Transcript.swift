@@ -631,6 +631,11 @@ extension SessionViewModel {
     /// none did (another head session, or a rebuild that moved the rows), the
     /// join reads back from the latest window until it meets a held row. A
     /// failed read throws, and the held rows stay as they are.
+    ///
+    /// Why: a session lost its place through paging. A call left `running`
+    /// long ago forced a full tail read per refresh, each full read reset the
+    /// older cursor, and more than 50 new events dropped the loaded history.
+    /// A full read must never drop held rows.
     private func joinHeldHistory(
         api: SessionWorkspaceClient,
         sessionId: String,

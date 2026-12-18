@@ -1,7 +1,10 @@
 import SwiftUI
 
-/// Colours of the hearth. Amber is the flame's own colour and the only one in
-/// the panel that asks for the user (`needsYou`).
+/// Colours of the hearth. Amber (#FFB44A, `flame`) is the flame's own colour and
+/// the only one in the panel that asks for the user (`needsYou`). Session state
+/// is drawn as fire because shape and motion read before words: one flame per
+/// working agent, height for how hard it works, a low flame with amber text for
+/// an agent waiting on the user. Words carry identity, never state alone.
 enum HearthPalette {
     static let flameCore = Color(.sRGB, red: 1.0, green: 0.945, blue: 0.769)
     static let flame = Color(.sRGB, red: 1.0, green: 0.706, blue: 0.290)

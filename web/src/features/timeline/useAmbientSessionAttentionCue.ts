@@ -10,6 +10,9 @@ type NavigatorWithBadge = Navigator & {
   clearAppBadge?: () => Promise<void>;
 };
 
+// This cue (hidden-tab title, favicon, app badge) is ambient: it never buzzes.
+// Interrupting pushes are decided by the server, not derived here.
+
 /**
  * Sessions that need the user, across every session list a page is showing.
  *

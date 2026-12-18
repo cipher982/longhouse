@@ -1,8 +1,14 @@
 /**
  * Presentation helpers for the Machines page and the machine page. The status
  * words and tone themselves are served (`MachineSummary.status`, decided in
- * server/zerg/services/machine_status.py) so every client shows the same line;
- * the contract is control-plane/docs/specs/machines-surface.md.
+ * `routes_workspace/machines.rs` in the Runtime Host) so every client shows the
+ * same line. Loading rules: the directory and summary load in parallel;
+ * directory-backed identity, connection and launch actions render as soon as the
+ * directory arrives, while activity and sync show as loading, never as invented
+ * zeros. A failed summary keeps the directory facts; a failed refresh labels
+ * retained facts with their last-known time and offers Retry; a failed directory
+ * read never keeps an unqualified green online count. `data-ready` follows
+ * directory content, `data-screenshot-ready` waits for the summary to settle.
  */
 import type { MachineActivity, MachineDirectoryEntry, MachineSync } from "@/shared/api/index";
 import { parseUTC } from "@/shared/lib/dateUtils";

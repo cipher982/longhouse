@@ -3,7 +3,13 @@ import Darwin
 import Foundation
 
 /// Reads the engine's local status projection; it never discovers processes
-/// itself. The presentation fingerprint excludes pulse and generated-at churn
+/// itself. The menu bar is a live projection, not a periodically refreshed
+/// diagnostic: one cold-start snapshot, Runtime Host commits over the session
+/// stream, and this file watch for the local engine. Timers only update clocks
+/// and detect dead connections; they never deliver data, and `local-health
+/// --json` is the cold-start fallback, not the transport. Targets: local fact
+/// to render under 50 ms, committed Runtime Host fact under 250 ms, reconnect to
+/// a correct snapshot under 1 s. The presentation fingerprint excludes pulse and generated-at churn
 /// (the engine rewrites the file every status tick) but includes reconciliation state and
 /// session or control changes, so a pulse does not rerender the panel and a
 /// real change always does. A fresh pulse with old evidence means "alive,

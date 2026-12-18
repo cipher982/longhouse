@@ -1095,6 +1095,11 @@ pub fn parse_hhmm(raw: &str) -> Option<String> {
     Some(text.to_string())
 }
 
+// Notification preferences are deliberately thin: `apns_enabled` (global kill
+// switch), per-session mute, `time_sensitive_blocked` (default off),
+// one quiet-hours window and `notify_only_when_away` (default off). Per-channel,
+// per-provider or per-project routing and schedules beyond one window were
+// rejected for launch: each is a matrix cell to migrate later.
 fn load_notification_prefs_json(user: &Value) -> Value {
     let prefs = user.get("prefs").and_then(Value::as_object);
     let apns_enabled = prefs

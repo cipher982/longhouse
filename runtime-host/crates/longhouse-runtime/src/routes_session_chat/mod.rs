@@ -197,6 +197,8 @@ pub(super) const BRIEF_MAX_FILES: usize = 25;
 pub(super) const BRIEF_MAX_COMMANDS: usize = 12;
 pub(super) const BRIEF_MAX_COMMAND_CHARS: usize = 120;
 pub(super) const BRIEF_EVENTS_FETCH_LIMIT: usize = 200;
+// Live opens read a median of 2 manifest objects (p90 5, p99 47), so one page
+// covers nearly every open and the rest continue by keyset.
 pub(super) const RENDER_MANIFEST_PAGE_LIMIT: usize = 64;
 
 pub(super) const MEDIA_URL_TOKEN_TTL_SECS: i64 = 24 * 3600;

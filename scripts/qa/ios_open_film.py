@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["pillow", "numpy"]
 # ///
-"""L3 of specs/ios-transcript-stability.md: film a real session opening in the
+"""L3 of the layers listed in scripts/qa/ios-transcript-stability/scenarios.ts: film a real session opening in the
 iOS Simulator and measure how the page fills in.
 
     scripts/qa/ios_open_film.py --udid <sim udid> --session <longhouse id> [--seconds 14] [--out DIR]

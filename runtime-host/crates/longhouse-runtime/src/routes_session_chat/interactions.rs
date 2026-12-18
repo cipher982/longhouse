@@ -1183,6 +1183,15 @@ fn require_directed_input_target_allowed(
     ))
 }
 
+// Directed-input delivery rules: persist the envelope first; the managed
+// session-input receipt is the only delivery path, so an absent receipt means
+// no live delivery attempt was made. A target with a running, steerable turn
+// gets a steer, otherwise a durable turn start; a cold session is never started
+// or resumed just to deliver. Observe-only or unavailable targets keep the input
+// durable without claiming an attempt. Inbound and outbound inputs are
+// recovered by the stable `after_id` cursor; replies correlate by
+// `reply_to_id`, not acknowledgement state, and only the target session may
+// reply.
 async fn create_directed_input_for_actor(
     state: &AppState,
     owner_id: i64,

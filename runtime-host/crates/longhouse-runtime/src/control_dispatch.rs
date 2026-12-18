@@ -104,6 +104,11 @@ const SIGN_IN_ACTION_TIMEOUT_SECS: u64 = 15;
 
 const DIRECTED_INPUT_PROVIDERS: &[&str] = &["claude", "codex", "omp", "opencode", "cursor", "pi"];
 
+// Fields of the engine's heartbeat that readers (machine health, summary,
+// import status) consume. A field the engine sends but this list omits is
+// dropped before catalog persistence: that is why a healthy machine once read
+// "Shipping progress evidence unavailable" (`shipping_progress` was missing).
+// Add a field here when a new reader needs it.
 const HEARTBEAT_READER_FIELDS: &[&str] = &[
     "archive_backlog",
     "history_import",
@@ -1900,6 +1905,18 @@ async fn heartbeat_handler_inner(state: AppState, req: Request) -> Response {
 
     let now = Utc::now();
 
+    // Liveness and evidence travel separately because their failure modes must
+    // not be shared. The liveness stamp (device, received_at, ship counters,
+    // is_offline) is validated strictly by catalogd, and a rejected stamp makes
+    // the machine read offline to every client, so nothing variable-size rides
+    // inside it. Machine evidence has its own field and its own 4 MiB budget:
+    // bad or oversized evidence costs evidence, never the heartbeat. Incident
+    // 2026-09-17: evidence rode `raw_json`, one machine's grew past 512 KiB, and
+    // every heartbeat from it was refused with a non-retryable catalog error. The
+    // Machine Agent logged the failure at debug, so after the 120 s staleness
+    // window every session on a plainly online Mac read "the machine running
+    // this session is offline".
+    //
     // Evidence admission: shape + size budget before catalog RPC.
     let (pre_catalog_disposition, machine_evidence): (Option<&'static str>, Value) =
         match obj.get("machine_evidence") {

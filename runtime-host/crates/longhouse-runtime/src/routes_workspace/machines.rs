@@ -401,6 +401,33 @@ pub(super) fn derive_operations_by_provider(supports: &[String]) -> BTreeMap<Str
     map
 }
 
+/// One directory entry per machine: a device that has an enrollment or a live
+/// control connection (a device token that only calls the API, such as a
+/// service credential or canary, is not a machine: `include_tokenless=false`).
+/// Rules the clients rely on:
+/// - `launch` is the only input for launch eligibility and defaults; clients
+///   must not re-derive it from `supports` or `control_operations_by_provider`,
+///   which stay as raw evidence for diagnostics and scripts. The removed
+///   `can_launch_codex`, `launchable_providers` and `launch_blocked_by` fields
+///   must not come back. The `blocked_by` vocabulary is `control_down`,
+///   `providers_not_ready`, `no_launch_support`, `engine_too_old`,
+///   `auth_failed` and `runtime_unreachable`; do not add speculative variants.
+///   `blocked_by` is null exactly when `providers` is non-empty, and
+///   `default_provider` is Codex when offered, otherwise the first offered
+///   provider (product policy, not model judgment).
+/// - An offline entry never claims last-known capability or readiness: current
+///   capability is live truth, and there is no last-known capability cache.
+/// - `device_id` is an opaque routing identity. Clients never humanize or strip
+///   it (never infer `cube` from `cube-canary`). An offline entry's
+///   `machine_name` falls back to its `device_id`; there is no display-name
+///   store, and renaming means enrolling a new machine (the Machine Agent
+///   refuses to ship under a different device than the one its local history
+///   was built under, `machine_identity_changed`).
+/// - Offline is normal and gray (`off` tone), never red; red is only for a
+///   fault someone must repair.
+/// - Disposable QA, CI, benchmark and smoke identities must revoke their
+///   credentials when done (benchmark credentials once leaked as durable
+///   machines because their producer skipped revocation).
 pub(super) fn build_machine_directory_entry(
     device_id: &str,
     enrollment: Option<&Value>,
@@ -560,6 +587,10 @@ async fn machines_directory_impl(state: AppState, owner_id: i64) -> Response {
             build_machine_directory_entry(&did, enrolled_by_id.get(&did), connected_by_id.get(&did))
         })
         .collect();
+    // Launchable, then connected but blocked, then offline; within a group by
+    // case-insensitive name, then device id. Never by last-seen recency, so a
+    // picker does not reshuffle when one machine reconnects. Clients may
+    // preselect the last-used ready machine but must not reorder the list.
     machines.sort_by(|a, b| {
         let rank = |entry: &Value| -> u8 {
             let has_launch = entry
@@ -774,6 +805,10 @@ async fn machines_summary_impl(
         .get("observed_at")
         .and_then(|v| parse_dt(v, true))
         .unwrap_or_else(Utc::now);
+    // A machine is a device that has run a Machine Agent: connected now, or with
+    // a heartbeat retained within 30 days. Before 2026-11-29 every unrevoked
+    // token was listed, so four service credentials showed as dead machines; an
+    // offline machine is last seen at its newest heartbeat, not its token use.
     let recent_after = format_utc(observed_at - ChronoDuration::days(30));
 
     let heartbeats_payload = state
@@ -919,6 +954,9 @@ async fn machines_summary_impl(
                 }
             }
         }
+        // Counts come from the same served heads as the Timeline (only
+        // `working_set == "open"`; the SQL open flag is a superset), so the two
+        // never disagree. Show at most five live briefs.
         let live_count = live_sessions.len();
         live_sessions.truncate(5);
 
@@ -973,6 +1011,10 @@ async fn machines_summary_impl(
             })
         });
 
+        // One status word and tone for every client (web, iOS, launch chooser).
+        // Live work wins here; otherwise the Machine Agent's sync report decides.
+        // Ordinary offline is gray (`off`); red (`fault`) is only for a sync
+        // fault someone has to repair.
         let status_json = if live_count > 0 {
             json!({
                 "tone": "live",

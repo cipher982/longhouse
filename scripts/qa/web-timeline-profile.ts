@@ -13,7 +13,9 @@
  * (bun install at the repo root).
  *
  * Run by hand: a throttled profile of a real payload is a measurement to read,
- * not a pass/fail gate, and CI has no real timeline to feed it.
+ * not a pass/fail gate, and CI has no real timeline to feed it. Last reading
+ * (1.6 MB real payload, 4x CPU throttle): first content 600-770 ms, worst long
+ * task about 140 ms; judged fine and left alone.
  */
 import { chromium } from "../playwright-store-auto.mjs";
 import { readFileSync, existsSync } from "node:fs";

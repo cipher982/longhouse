@@ -13,6 +13,14 @@ use std::process::Command;
 use std::time::Duration;
 use std::time::SystemTime;
 
+// The installed device product is two paired Rust binaries: `longhouse` (the
+// public device command) and `longhouse-engine` (the Machine Agent, provider
+// bridges and health evidence). The Runtime Host is a separate service that runs
+// where the web app and database live; the device installer never installs
+// Python, `uv` or a server command. This JSON is the single list of device
+// commands and provider launchers. Provider binaries stay user-owned, and a
+// provider is either offered as a complete native surface or not offered, never
+// routed through a second implementation.
 const NATIVE_DEVICE_ENTRYPOINTS_JSON: &str =
     include_str!("../../config/native_device_entrypoints.json");
 // Scoped freshness: engine pulse (this file's age), projection generation, last

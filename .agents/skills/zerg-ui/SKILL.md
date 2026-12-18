@@ -19,7 +19,7 @@ adds a served field, add it to the fixtures so the captured frame shows it.
 | iOS screen on real data | `make sim-deploy SESSION=<id>` then `make sim-shot LABEL=<name>` | bench |
 | iOS screen in a fixed state | `make ios-ui-shot TEST=<Suite>/<test>` | wisp (dispatched) |
 | iOS ingest and recovery | `make simlab-run`; `simlab.py up/run` on the bench to iterate | wisp (dispatched) |
-| iOS transcript jumping while content loads or streams | `make ios-transcript-stability`. Spec: `control-plane/docs/specs/ios-transcript-stability.md`. Add a scenario in `scripts/qa/ios-transcript-stability/scenarios.ts` for each jump found | here |
+| iOS transcript jumping while content loads or streams | `make ios-transcript-stability`. Contract and layers: header of `scripts/qa/ios-transcript-stability/scenarios.ts`. Add a scenario in `scripts/qa/ios-transcript-stability/scenarios.ts` for each jump found | here |
 | iOS chat opening on real data (video, time to settle, jumps) | `scripts/qa/ios_open_film.py --udid <sim> --session <id>` after `sim.sh deploy` | bench |
 | One web page or scene | `make ui-capture PAGE=<page> SCENE=<scene>` (PNG plus accessibility snapshot) | here |
 | Every web page and state | `make ui-gallery` (contact sheet at desktop, wide and phone) | here |
@@ -140,15 +140,22 @@ never re-rendered, so look there before blaming a style.
   David's own phone.
 - `scripts/ops/bench.sh run <cmd>` runs on wisp and copies `$BENCH_OUT` to
   `/tmp/agents/bench/<stamp>/`.
-- `~/bench/corpus/home` on wisp holds 100 recent Claude transcripts;
-  `simlab.py up --build --seed-corpus ~/bench/corpus/home` ships them through a real
-  Machine Agent into the scratch host, never David's instance. Refresh by rsyncing
-  newer `~/.claude/projects` files there.
+- `simlab.py up --build --seed-corpus <dir>` ships a directory of real transcripts
+  through a real Machine Agent into the scratch host, never David's instance. The
+  corpus that lived on the bench was removed (personal transcripts, and the bench now
+  runs CI) and not restored; a new one is needed before a realistic tour.
 - `scripts/ops/ios_tour.sh` runs the read-only `testLiveDogfoodTour` under
   Instruments, for example `bench.sh run 'python3 scripts/qa/simlab.py up --build
   --seed-corpus ~/bench/corpus/home && scripts/ops/ios_tour.sh; python3
   scripts/qa/simlab.py down'`.
-- Simulator Debug profiles find hotspots; judge speed on the phone.
+- Simulator Debug profiles find hotspots; judge speed on the phone. Every perf change
+  carries a before/after number from the same seeded run: main-thread hang count and
+  time, main-thread CPU, inclusive CPU of the touched functions. Simulator hangs are
+  mostly not app code (about 5 s per tour sits in SwiftUI layout reflection, about
+  10 ms on the phone), so reopen `SessionViewModel`/`SessionView` restructuring only
+  with a device trace that shows hangs. Session open on the phone is network-bound
+  (tail 417-705 ms, TimelineBuilder 7-8 ms, WebKit render 8-18 ms). Harness lessons
+  are in the `ios_tour.sh` header.
 - Keep `sim.sh` and `phone.sh` builds at zero compiler warnings (a "nearly matches
   optional requirement" warning once meant WebKit never called a delegate method;
   check with `otool -oV <app>/Longhouse.debug.dylib | grep <selector>`). For

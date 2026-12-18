@@ -118,6 +118,9 @@ impl CatalogReadStore {
 
     fn new_readonly_connection(db_path: &Path) -> Result<Connection, StoreError> {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        // No cache_size or mmap_size here on purpose: a 64 MB cache saved about
+        // 0.5 ms per session read and nothing on the timeline, and mmap is
+        // capped at 2 GiB by SQLITE_MAX_MMAP_SIZE and showed no gain.
         let conn = Connection::open_with_flags(db_path, flags)?;
         conn.execute_batch(
             "PRAGMA query_only = ON;\

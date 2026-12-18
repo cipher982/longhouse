@@ -85,6 +85,15 @@ impl ImportRateTracker {
     }
 }
 
+/// First import is a visible, resumable state: a machine with tens of
+/// thousands of past sessions (one owner had about 25,000, 8.5 GB) backfills for
+/// hours, and the Machine Agent ships the newest seven days first so recent
+/// sessions are usable at once. History counts as complete only when the
+/// machine reports `current`. A machine that stopped reporting (`away`) reads
+/// `waiting_for_machine` (asleep), never stuck or broken, and a backfilling
+/// tenant reads healthy in machine health and deploy readiness. The rate comes
+/// from successive heartbeats held in process memory (`ImportRateTracker`) and
+/// refills within two reports after a restart.
 fn map_import_state(history_state: &str, away: bool) -> &'static str {
     if history_state == "current" {
         return "current";

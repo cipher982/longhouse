@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Verify the public installer can install a paired native device CLI without
-# any Python or uv executable available to it.
+# any Python or uv executable available to it. From a fresh home with python,
+# python3, uv and pip trapped on PATH it installs the pair, pairs against a local
+# Runtime Host fixture, writes the Machine Agent service, reads native health and
+# reinstalls. The installer activates a verified pair together, replaces it
+# atomically on reinstall and refuses to overwrite an unrecognized executable or
+# application at the install path. Provider tests use fake upstream binaries.
 set -euo pipefail
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then

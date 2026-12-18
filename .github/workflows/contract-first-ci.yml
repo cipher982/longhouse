@@ -747,7 +747,7 @@ jobs:
       #
       # Replays content changes (history arriving, images, streaming, keyboard,
       # rotation) against the iOS transcript document in WebKit and fails when
-      # the row being read moves (specs/ios-transcript-stability.md, L1).
+      # the row being read moves (L1; contract in scripts/qa/ios-transcript-stability/scenarios.ts).
       - name: Replay content changes against the iOS transcript document
         if: ${{ !cancelled() && (needs.changes.outputs.session_replay == 'true' || needs.changes.outputs.ios == 'true' || github.event_name == 'workflow_dispatch') }}
         timeout-minutes: 15
