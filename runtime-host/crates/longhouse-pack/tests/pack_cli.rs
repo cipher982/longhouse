@@ -113,6 +113,23 @@ fn packs_duplicates_and_media_rebuilds_mixed_inputs_and_restores_history() {
     fs::write(path("tenant/archive/file.zst"), &old).unwrap();
     fs::write(path("tenant/unrelated"), b"skip").unwrap();
     let packed = path("packed");
+    let coverage = success(&mut run("coverage", &snapshot, &root));
+    let totals: serde_json::Value = serde_json::from_slice(&coverage).unwrap();
+    assert_eq!(totals["packed"], 0);
+    assert_eq!(totals["loose"], 4);
+    fs::create_dir(path("lost-pack")).unwrap();
+    assert!(!run("coverage", &snapshot, &path("lost-pack"))
+        .output()
+        .unwrap()
+        .status
+        .success());
+    fs::create_dir(root.join("pack-v1")).unwrap();
+    assert!(!run("coverage", &snapshot, &root)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    fs::remove_dir(root.join("pack-v1")).unwrap();
     let proof = success(
         run("build", &snapshot, &root)
             .arg("--output")

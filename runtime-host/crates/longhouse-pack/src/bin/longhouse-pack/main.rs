@@ -24,7 +24,7 @@ struct Cli {
 enum Command {
     /// Emit NUL-separated paths missing from a prior packed base. Ignores loose files.
     Missing(Input),
-    /// Check a newer catalog against a checksummed pack plus loose files.
+    /// Verify loose objects and any checksummed base pack against a frozen catalog.
     Coverage(Input),
     /// Create a new objects-v2 tree. Rerun against packed + loose objects to compact again.
     Build {

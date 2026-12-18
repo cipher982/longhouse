@@ -67,18 +67,31 @@ fn exact(catalog: &Connection, db: &Connection, kinds: &[&'static str]) -> Resul
 /// unconditionally, so a damaged loose copy must fail even if the pack is good.
 pub fn mixed(input: &Input, catalog: &Connection, missing: bool) -> Result<Value> {
     let root = input.objects.canonicalize()?;
-    let proof = proof(&root)?;
+    let base = root.join("pack-v1");
+    let proof = if base.try_exists()? || base.is_symlink() {
+        Some(proof(&root)?)
+    } else {
+        ensure!(!missing, "missing requires a prior pack");
+        None
+    };
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     let (mut packed, mut loose) = (0u64, 0u64);
     for (name, kinds) in [("source", SOURCE.as_slice()), ("render", RENDER.as_slice())] {
-        let path = root.join("pack-v1").join(format!("{name}.db"));
-        ensure!(
-            path.is_file() && !path.is_symlink() && proof[name]["sha256"] == file_hash(&path)?,
-            "wrong {name} checksum"
-        );
-        let db = readonly(&path)?;
+        let db = if let Some(proof) = &proof {
+            let path = base.join(format!("{name}.db"));
+            ensure!(
+                path.is_file() && !path.is_symlink() && proof[name]["sha256"] == file_hash(&path)?,
+                "wrong {name} checksum"
+            );
+            Some(readonly(&path)?)
+        } else {
+            None
+        };
         for &kind in kinds {
-            let files = inventory(&db, kind)?;
+            let files = match &db {
+                Some(db) => inventory(db, kind)?,
+                None => HashMap::new(),
+            };
             let mut seen = HashSet::new();
             entries(catalog, kind, |key, hash, size| {
                 let path = root.join(key);
