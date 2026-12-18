@@ -128,6 +128,12 @@ pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfi
             let mut bus_rx = st.catalog.subscribe_events();
             let mut current_wait = idle_poll;
             while !cancel.is_cancelled() {
+                if st.ingest.budget.pause_derived(st.stored_bytes_ceiling) {
+                    if cancel_sleep(&cancel, Duration::from_secs(1)).await {
+                        break;
+                    }
+                    continue;
+                }
                 if let Some(rx) = bus_rx.as_mut() {
                     while matches!(rx.try_recv(), CatalogTryRecv::Item(_)) {}
                 }
@@ -178,6 +184,12 @@ pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfi
             let mut bus_rx = st.catalog.subscribe_events();
             let mut current_wait = idle_poll;
             while !cancel.is_cancelled() {
+                if st.ingest.budget.pause_derived(st.stored_bytes_ceiling) {
+                    if cancel_sleep(&cancel, Duration::from_secs(1)).await {
+                        break;
+                    }
+                    continue;
+                }
                 if let Some(rx) = bus_rx.as_mut() {
                     while matches!(rx.try_recv(), CatalogTryRecv::Item(_)) {}
                 }
@@ -233,6 +245,12 @@ pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfi
             let mut bus_rx = st.catalog.subscribe_events();
             let mut current_wait = idle_poll;
             while !cancel.is_cancelled() {
+                if st.ingest.budget.pause_derived(st.stored_bytes_ceiling) {
+                    if cancel_sleep(&cancel, Duration::from_secs(1)).await {
+                        break;
+                    }
+                    continue;
+                }
                 if let Some(rx) = bus_rx.as_mut() {
                     while matches!(rx.try_recv(), CatalogTryRecv::Item(_)) {}
                 }
@@ -287,6 +305,12 @@ pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfi
             }
             let mut backoff: HashMap<String, Instant> = HashMap::new();
             while !cancel.is_cancelled() {
+                if st.ingest.budget.pause_derived(st.stored_bytes_ceiling) {
+                    if cancel_sleep(&cancel, Duration::from_secs(1)).await {
+                        break;
+                    }
+                    continue;
+                }
                 let wait = match step_render_shadow_once(&st, &mut backoff).await {
                     Ok(n) if n > 0 => Duration::from_secs(2),
                     Ok(_) => idle_wait,
@@ -412,7 +436,7 @@ pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfi
     }
 
     // 8. Storage telemetry snapshot loop
-    if cfg.storage_telemetry_enabled {
+    if cfg.storage_telemetry_enabled || state.stored_bytes_ceiling != 0 {
         let guard = state.projectors.acquire_task_guard();
         let st = state.clone();
         let interval = Duration::from_secs(cfg.storage_telemetry_interval_secs.max(1));
@@ -420,8 +444,11 @@ pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfi
             let _guard = guard;
             let cancel = st.lifecycle.cancel.clone();
             while !cancel.is_cancelled() {
-                let _ = step_storage_telemetry_once(&st).await;
-                if cancel_sleep(&cancel, interval).await {
+                let delay = match step_storage_telemetry_once(&st).await {
+                    Ok(sample) if !sample.is_null() && sample["last_error"].is_null() => interval,
+                    _ => interval.min(Duration::from_secs(30)),
+                };
+                if cancel_sleep(&cancel, delay).await {
                     break;
                 }
             }

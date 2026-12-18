@@ -89,6 +89,7 @@ use crate::transcript_render::{
     ObjectReadError, RawExportCursor, RenderDetailCursor, RenderObjectSpec, RenderRecord,
 };
 use crate::AppState;
+mod quota;
 
 // ---------------------------------------------------------------------------
 // Wire & storage bounds (matching `server/zerg/routers/agents_storage_v2.py`)
@@ -209,6 +210,7 @@ impl KnownEpochCache {
 /// has isolated permits, epoch caches, and thresholds with zero process-global state.
 #[derive(Debug)]
 pub struct IngestRuntimeState {
+    pub(crate) budget: quota::Budget,
     pub archive_tenant_id: String,
     pub ingest_stale_threshold_hours: f64,
     pub device_online_threshold_minutes: i64,
@@ -263,6 +265,7 @@ impl IngestRuntimeState {
             device_online_threshold_minutes: device_online_threshold_minutes.max(1),
             live_permits: Arc::new(Semaphore::new(live_concurrency.max(1))),
             repair_permits: Arc::new(Semaphore::new(repair_concurrency.max(1))),
+            budget: quota::Budget::default(),
             known_epochs: Mutex::new(KnownEpochCache::default()),
             shape_canary: ShapeCanary::default(),
         }
@@ -2309,6 +2312,10 @@ pub async fn commit_storage_v2_envelope_handler(
     req: Request,
 ) -> Response {
     let started = Instant::now();
+    let importing = req
+        .headers()
+        .get("x-longhouse-import")
+        .is_some_and(|v| v == "history");
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
@@ -2602,6 +2609,8 @@ pub async fn commit_storage_v2_envelope_handler(
     let render_spec_for_seal = final_render_spec.clone();
     let tenant_for_seal = tenant_id.clone();
 
+    let admission = state.ingest.clone();
+    let ceiling = state.stored_bytes_ceiling;
     let sealed_res = tokio::task::spawn_blocking(
         move || -> Result<(SealedRawResult, Option<SealedObject>), Response> {
             let store = ImmutableObjectStore::new(objects_root);
@@ -2610,17 +2619,12 @@ pub async fn commit_storage_v2_envelope_handler(
             let raw_payload = encode_raw_object_payload(&header_for_seal, &records_for_seal)
                 .map_err(map_object_store_err)?;
             let sealed_obj = store
-                .seal_raw_object(&tenant_for_seal, &envelope_id_for_seal, &raw_payload)
+                .prepare_raw_object(&tenant_for_seal, &envelope_id_for_seal, &raw_payload)
                 .map_err(map_object_store_err)?;
             let record_hashes: Vec<String> = records_for_seal
                 .iter()
                 .map(|r| sha256_hex_bytes(&r.data))
                 .collect();
-            let sealed_raw = SealedRawResult {
-                sealed: sealed_obj,
-                record_hashes,
-            };
-
             // Seal immutable render object when present via `encode_render_object_payload` + `seal_render_object`.
             let sealed_render = if let Some(ref rspec) = render_spec_for_seal {
                 let render_val = serde_json::to_value(rspec).map_err(|err| {
@@ -2633,13 +2637,34 @@ pub async fn commit_storage_v2_envelope_handler(
                 let render_payload =
                     encode_render_object_payload(&render_val).map_err(map_object_store_err)?;
                 let sealed_r = store
-                    .seal_render_object(&tenant_for_seal, &envelope_id_for_seal, &render_payload)
+                    .prepare_render_object(&tenant_for_seal, &envelope_id_for_seal, &render_payload)
                     .map_err(map_object_store_err)?;
                 Some(sealed_r)
             } else {
                 None
             };
 
+            // Reserve both frames before publishing either. The blocking
+            // worker owns the reservation even if the client disconnects.
+            let source = sealed_obj.meta.uncompressed_bytes;
+            let stored = sealed_obj.meta.compressed_bytes
+                + sealed_render
+                    .as_ref()
+                    .map_or(0, |r| r.meta.compressed_bytes);
+            let reservation = admission
+                .budget
+                .reserve(ceiling, stored, source, importing)?;
+            let sealed_raw = SealedRawResult {
+                sealed: sealed_obj.persist(&store).map_err(map_object_store_err)?,
+                record_hashes,
+            };
+            if let Some(p) = reservation {
+                p.commit(stored, source);
+            }
+            let sealed_render = sealed_render
+                .map(|r| r.persist(&store))
+                .transpose()
+                .map_err(map_object_store_err)?;
             Ok((sealed_raw, sealed_render))
         },
     )
@@ -3170,6 +3195,10 @@ pub async fn put_storage_v2_media_handler(
     Query(query): Query<PutMediaQuery>,
     req: Request,
 ) -> Response {
+    let importing = req
+        .headers()
+        .get("x-longhouse-import")
+        .is_some_and(|v| v == "history");
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
@@ -3273,6 +3302,25 @@ pub async fn put_storage_v2_media_handler(
         );
     }
 
+    let reservation = match state.ingest.budget.reserve(
+        state.stored_bytes_ceiling,
+        data.len() as u64,
+        data.len() as u64,
+        importing,
+    ) {
+        Ok(p) => p,
+        Err(resp) => {
+            // A retry of an already durable upload requires no new space.
+            if let Ok((_, media, existing)) =
+                read_verified_media_bytes_internal(&state, &media_hash, principal.owner_id).await
+            {
+                if existing == data {
+                    return (StatusCode::OK,Json(json!({"v":2,"sha256":media_hash,"mime_type":media.get("mime_type"),"byte_size":data.len(),"created":false,"commit_seq":media.get("commit_seq")}))).into_response();
+                }
+            }
+            return resp;
+        }
+    };
     let byte_size = data.len();
     let object_path = media_object_relative_path(&media_hash);
     let objects_root = state.objects_root.clone();
@@ -3340,6 +3388,9 @@ pub async fn put_storage_v2_media_handler(
         Err(err) => return map_catalog_error(&err),
     };
 
+    if let Some(p) = reservation {
+        p.commit(byte_size as u64, byte_size as u64);
+    }
     let Some(media) = result.get("media").and_then(Value::as_object) else {
         return storage_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -4454,6 +4505,15 @@ pub async fn put_storage_v2_session_native_state_handler(
     }
 
     let session_dir = native_state_session_dir(&state.data_dir, principal.owner_id, session_id);
+    let reservation = match state.ingest.budget.reserve(
+        state.stored_bytes_ceiling,
+        MAX_NATIVE_STATE_COMPRESSED_BYTES as u64,
+        0,
+        false,
+    ) {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
     let blob_dest = session_dir.join(format!("{provider}.db.zst"));
     let meta_dest = session_dir.join(format!("{provider}.meta.json"));
 
@@ -4588,7 +4648,12 @@ pub async fn put_storage_v2_session_native_state_handler(
     .await;
 
     match commit_res {
-        Ok(Ok(())) => (StatusCode::OK, Json(meta)).into_response(),
+        Ok(Ok(())) => {
+            if let Some(p) = reservation {
+                p.commit(total_bytes as u64, 0);
+            }
+            (StatusCode::OK, Json(meta)).into_response()
+        }
         _ => storage_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "native_state_storage_failed",
@@ -5218,6 +5283,117 @@ mod tests {
             "records": wire,
             "expected_envelope_id": envelope_id,
         })
+    }
+
+    #[tokio::test]
+    async fn stored_ceiling_applies_before_sealing_and_keeps_live_uploads_open_after_import_budget()
+    {
+        use tower::ServiceExt;
+        let root = std::env::temp_dir().join(format!("budget-{}", Uuid::new_v4()));
+        let host = Arc::new(crate::context::HostContext::from_env().unwrap());
+        let tenant = open_test_tenant(&root, host);
+        let mut state = tenant.app_state();
+        state.stored_bytes_ceiling = 100;
+        let upload = |history: bool| {
+            let bytes = b"this payload is more than forty bytes long";
+            let mut req = Request::builder()
+                .method("PUT")
+                .uri(format!(
+                    "/api/agents/storage/v2/media/{}",
+                    sha256_hex_bytes(bytes)
+                ))
+                .header(header::CONTENT_TYPE, "image/png")
+                .header("x-longhouse-storage-lane", "repair");
+            if history {
+                req = req.header("x-longhouse-import", "history");
+            }
+            req.body(Body::from(bytes.to_vec())).unwrap()
+        };
+        let app = router().with_state(state.clone());
+        crate::projectors::step_storage_telemetry_once(&state)
+            .await
+            .unwrap();
+        let response = app.clone().oneshot(upload(true)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response.headers()["x-longhouse-storage-admission-state"],
+            "import_budget_reached"
+        );
+        assert_eq!(response.headers()["retry-after"], "900");
+        state
+            .ingest
+            .budget
+            .refresh((0, 0), 90, 0, Duration::from_secs(60));
+        let response = app.clone().oneshot(upload(false)).await.unwrap();
+        assert_eq!(
+            response.headers()["x-longhouse-storage-admission-state"],
+            "stored_byte_ceiling"
+        );
+        assert!(!state.objects_root.join("media").exists());
+        state
+            .ingest
+            .budget
+            .refresh((0, 0), 0, 0, Duration::from_secs(60));
+        assert_eq!(
+            app.oneshot(upload(false)).await.unwrap().status(),
+            StatusCode::OK
+        );
+        drop(state);
+        drop(tenant);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn exhausted_import_allows_live_and_replays_durable_envelopes_at_capacity() {
+        use tower::ServiceExt;
+        let root =
+            std::env::temp_dir().join(format!("longhouse-limit-{}", Uuid::new_v4().simple()));
+        let tenant = open_test_tenant(
+            &root,
+            Arc::new(crate::context::HostContext::from_env().unwrap()),
+        );
+        let mut state = tenant.app_state();
+        let limit = 1_000_000;
+        state.stored_bytes_ceiling = limit;
+        let app = router().with_state(state.clone());
+        let envelope = transcript_envelope(
+            &state.ingest.archive_tenant_id,
+            "codex",
+            include_str!(
+                "../../../../engine/tests/fixtures/adversarial/codex/unknown_payload_type.jsonl"
+            ),
+        );
+        let req = |import: bool| {
+            let mut b = Request::builder()
+                .method("POST")
+                .uri("/api/agents/storage/v2/envelopes")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-longhouse-storage-lane", "live");
+            if import {
+                b = b.header("x-longhouse-import", "history");
+            }
+            b.body(Body::from(envelope.to_string())).unwrap()
+        };
+        let b = &state.ingest.budget;
+        b.refresh((0, 0), 0, limit / 2, Duration::from_secs(60));
+        let denied = app.clone().oneshot(req(true)).await.unwrap();
+        assert_eq!(
+            denied.headers()["x-longhouse-storage-admission-state"],
+            "import_budget_reached"
+        );
+        assert!(!state.objects_root.join("raw").exists());
+        assert_eq!(
+            app.clone().oneshot(req(false)).await.unwrap().status(),
+            StatusCode::OK
+        );
+        b.refresh(b.checkpoint(), limit, limit, Duration::from_secs(60));
+        assert_eq!(
+            app.oneshot(req(true)).await.unwrap().status(),
+            StatusCode::OK
+        );
+        drop(state);
+        drop(tenant);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

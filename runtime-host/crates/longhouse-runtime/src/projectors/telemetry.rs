@@ -14,8 +14,8 @@ use serde_json::{json, Map, Value};
 use crate::context::TenantCancel;
 use crate::AppState;
 
-use super::state::StorageTelemetryState;
 use super::race_cancel;
+use super::state::StorageTelemetryState;
 
 const MAX_IO_SAMPLES: usize = 64;
 const IO_LEDGER_DIR: &str = ".longhouse-metrics";
@@ -37,6 +37,7 @@ const IO_TRACKED_FILES: &[&str] = &[
 /// non-blocking disk traversal inside `spawn_blocking`.
 pub async fn step_storage_telemetry_once(state: &AppState) -> Result<Value> {
     let cancel = &state.lifecycle.cancel;
+    let before = state.ingest.budget.checkpoint();
     let cat_res = race_cancel(
         cancel,
         state
@@ -60,8 +61,18 @@ pub async fn step_storage_telemetry_once(state: &AppState) -> Result<Value> {
     let Some(disk_join) = race_cancel(cancel, disk_task).await else {
         return Ok(Value::Null);
     };
-    let (disk_bytes, disk_files, objects_dir_bytes, sqlite_bytes) =
-        disk_join.unwrap_or((0, 0, 0, 0));
+    let (disk_bytes, disk_files, objects_dir_bytes, sqlite_bytes) = disk_join??;
+    if state.stored_bytes_ceiling != 0 {
+        if let Some((_, Some(source))) = summary.as_ref().map(compute_storage_totals_from_summary) {
+            let interval = state.projectors.config().storage_telemetry_interval_secs;
+            state.ingest.budget.refresh(
+                before,
+                disk_bytes.saturating_add(objects_dir_bytes),
+                source,
+                std::time::Duration::from_secs(interval.saturating_mul(2).max(30)),
+            );
+        }
+    }
 
     {
         let mut guard = state
@@ -159,84 +170,53 @@ fn measure_tenant_disk_usage(
     data_dir: &Path,
     objects_root: &Path,
     cancel: &TenantCancel,
-) -> (u64, u64, u64, u64) {
-    let mut disk_bytes: u64 = 0;
-    let mut disk_files: u64 = 0;
-    let mut sqlite_bytes: u64 = 0;
-    let canonical_objects = fs::canonicalize(objects_root).ok();
-
-    let mut stack = vec![data_dir.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        if cancel.is_cancelled() {
-            break;
-        }
-        if let Some(ref co) = canonical_objects {
-            if fs::canonicalize(&dir).ok().as_ref() == Some(co) {
-                continue;
-            }
-        }
-        let Ok(entries) = fs::read_dir(&dir) else {
+) -> std::io::Result<(u64, u64, u64, u64)> {
+    // Missing files are normal under concurrent ingest and reclamation. A
+    // failed read of an existing subtree cannot yield a trusted quota sample.
+    let mut totals = (0u64, 0u64, 0u64, 0u64);
+    let mut stack = vec![
+        (data_dir.to_path_buf(), false),
+        (objects_root.to_path_buf(), true),
+    ];
+    let objects = fs::canonicalize(objects_root).ok();
+    while let Some((dir, is_object)) = stack.pop() {
+        if !is_object && objects.is_some() && fs::canonicalize(&dir).ok() == objects {
             continue;
+        }
+        let entries = match fs::read_dir(&dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            result => result?,
         };
-        for entry in entries.flatten() {
+        for entry in entries {
             if cancel.is_cancelled() {
-                break;
+                return Err(std::io::ErrorKind::Interrupted.into());
             }
-            let Ok(ft) = entry.file_type() else {
-                continue;
+            let entry = entry?;
+            let meta = match entry.metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                result => result?,
             };
-            if ft.is_symlink() {
-                continue;
-            }
-            if ft.is_dir() {
-                stack.push(entry.path());
-            } else if ft.is_file() {
-                if let Ok(meta) = entry.metadata() {
-                    let len = meta.len();
-                    disk_bytes = disk_bytes.saturating_add(len);
-                    disk_files = disk_files.saturating_add(1);
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    if name.ends_with(".db")
-                        || name.ends_with(".db-wal")
-                        || name.ends_with(".db-shm")
+            if meta.is_dir() {
+                stack.push((entry.path(), is_object));
+            } else if meta.is_file() {
+                if is_object {
+                    totals.2 = totals.2.saturating_add(meta.len());
+                } else {
+                    totals.0 = totals.0.saturating_add(meta.len());
+                    totals.1 += 1;
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    if [".db", ".db-wal", ".db-shm"]
+                        .iter()
+                        .any(|s| name.ends_with(s))
                     {
-                        sqlite_bytes = sqlite_bytes.saturating_add(len);
+                        totals.3 = totals.3.saturating_add(meta.len());
                     }
                 }
             }
         }
     }
-
-    let mut objects_dir_bytes: u64 = 0;
-    let mut obj_stack = vec![objects_root.to_path_buf()];
-    while let Some(dir) = obj_stack.pop() {
-        if cancel.is_cancelled() {
-            break;
-        }
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            if cancel.is_cancelled() {
-                break;
-            }
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            if ft.is_symlink() {
-                continue;
-            }
-            if ft.is_dir() {
-                obj_stack.push(entry.path());
-            } else if ft.is_file() {
-                if let Ok(meta) = entry.metadata() {
-                    objects_dir_bytes = objects_dir_bytes.saturating_add(meta.len());
-                }
-            }
-        }
-    }
-
-    (disk_bytes, disk_files, objects_dir_bytes, sqlite_bytes)
+    Ok(totals)
 }
 
 fn measure_tracked_db_files(data_dir: &Path) -> Value {

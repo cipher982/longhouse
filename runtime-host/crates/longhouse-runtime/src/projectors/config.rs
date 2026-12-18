@@ -116,7 +116,7 @@ impl Default for ProjectorsConfig {
             apns_bundle_id: "ai.longhouse.ios".to_string(),
             apns_use_sandbox: true,
             storage_telemetry_enabled: false,
-            storage_telemetry_interval_secs: 15,
+            storage_telemetry_interval_secs: 300,
             io_ledger_enabled: false,
             io_ledger_interval_secs: 600,
             io_ledger_boot_quiet_secs: 0,
@@ -224,7 +224,9 @@ impl ProjectorsConfig {
 
         let storage_telemetry_enabled = env_bool("LONGHOUSE_STORAGE_TELEMETRY_ENABLED", !testing);
         let storage_telemetry_interval_secs =
-            env_u64("LONGHOUSE_STORAGE_TELEMETRY_REFRESH_SECONDS", 15).max(1);
+            // A full physical census can touch millions of files. Ingest
+            // accounts for writes between samples without walking the tree.
+            env_u64("LONGHOUSE_STORAGE_TELEMETRY_REFRESH_SECONDS", 300).max(1);
 
         let io_ledger_enabled = env_bool("LONGHOUSE_IO_LEDGER_ENABLED", !testing);
         let io_ledger_interval_secs = env_u64("LONGHOUSE_IO_LEDGER_INTERVAL_SECONDS", 600).max(10);

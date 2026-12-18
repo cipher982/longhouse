@@ -240,6 +240,27 @@ impl fmt::Display for ObjectStoreError {
 
 impl std::error::Error for ObjectStoreError {}
 
+pub(crate) struct PreparedObject {
+    pub(crate) meta: SealedObject,
+    compressed: Vec<u8>,
+    max: usize,
+}
+
+impl PreparedObject {
+    pub(crate) fn persist(
+        self,
+        store: &ImmutableObjectStore,
+    ) -> Result<SealedObject, ObjectStoreError> {
+        store.atomic_write_if_absent(
+            &self.meta.object_path,
+            &self.meta.object_hash,
+            &self.compressed,
+            self.max,
+        )?;
+        Ok(self.meta)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SealedObject {
     /// Relative POSIX path under `objects_root`.
@@ -1152,6 +1173,16 @@ impl ImmutableObjectStore {
         envelope_id: &str,
         canonical_payload: &[u8],
     ) -> Result<SealedObject, ObjectStoreError> {
+        self.prepare_raw_object(tenant_id, envelope_id, canonical_payload)?
+            .persist(self)
+    }
+
+    pub(crate) fn prepare_raw_object(
+        &self,
+        tenant_id: &str,
+        envelope_id: &str,
+        canonical_payload: &[u8],
+    ) -> Result<PreparedObject, ObjectStoreError> {
         validate_tenant_id(tenant_id)?;
         if !is_lower_sha256(envelope_id) {
             return Err(ObjectStoreError::Validation(
@@ -1181,19 +1212,16 @@ impl ImmutableObjectStore {
 
         let object_hash = sha256_hex(&compressed);
         let object_path = raw_object_relative_path(&object_hash)?;
-        self.atomic_write_if_absent(
-            &object_path,
-            &object_hash,
-            &compressed,
-            MAX_RAW_COMPRESSED_BYTES,
-        )?;
-
-        Ok(SealedObject {
-            object_path,
-            object_hash,
-            payload_hash,
-            compressed_bytes: compressed.len() as u64,
-            uncompressed_bytes: canonical_payload.len() as u64,
+        Ok(PreparedObject {
+            meta: SealedObject {
+                object_path,
+                object_hash,
+                payload_hash,
+                compressed_bytes: compressed.len() as u64,
+                uncompressed_bytes: canonical_payload.len() as u64,
+            },
+            compressed,
+            max: MAX_RAW_COMPRESSED_BYTES,
         })
     }
 
@@ -1205,6 +1233,16 @@ impl ImmutableObjectStore {
         render_object_id: &str,
         canonical_payload: &[u8],
     ) -> Result<SealedObject, ObjectStoreError> {
+        self.prepare_render_object(tenant_id, render_object_id, canonical_payload)?
+            .persist(self)
+    }
+
+    pub(crate) fn prepare_render_object(
+        &self,
+        tenant_id: &str,
+        render_object_id: &str,
+        canonical_payload: &[u8],
+    ) -> Result<PreparedObject, ObjectStoreError> {
         validate_tenant_id(tenant_id)?;
         if render_object_id.len() > MAX_RENDER_SHORT_TEXT_BYTES
             || render_object_id.contains('\0')
@@ -1243,19 +1281,16 @@ impl ImmutableObjectStore {
 
         let object_hash = sha256_hex(&compressed);
         let object_path = render_object_relative_path(&object_hash)?;
-        self.atomic_write_if_absent(
-            &object_path,
-            &object_hash,
-            &compressed,
-            MAX_RENDER_COMPRESSED_BYTES,
-        )?;
-
-        Ok(SealedObject {
-            object_path,
-            object_hash,
-            payload_hash,
-            compressed_bytes: compressed.len() as u64,
-            uncompressed_bytes: canonical_payload.len() as u64,
+        Ok(PreparedObject {
+            meta: SealedObject {
+                object_path,
+                object_hash,
+                payload_hash,
+                compressed_bytes: compressed.len() as u64,
+                uncompressed_bytes: canonical_payload.len() as u64,
+            },
+            compressed,
+            max: MAX_RENDER_COMPRESSED_BYTES,
         })
     }
 
