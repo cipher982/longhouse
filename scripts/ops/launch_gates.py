@@ -6,7 +6,33 @@
                                           [--url URL] [--details-file F]   store one launch receipt
     scripts/ops/launch-readiness.py run GATE [-- ARGS...]                  run a gate's existing check and record it
 
-Spec: control-plane/docs/specs/launch-readiness.md. Each gate reuses a check that already exists (the stranger runs,
+Launch-ready means every gate passes at once for the current release candidate: the newest published GitHub release, a
+prerelease included (drafts are not published). A gate is only ever a reader of a check that already exists; when that
+check has no durable record, its run writes a launch receipt. A gate with no receipt says NEVER RUN, one whose check
+does not exist says NOT BUILT and names what is missing, and unknown is never a pass. Exit status: 0 all pass, 1 something
+failed, 2 nothing failed but something could not be read. The table replaces five partial gates that each said something
+different (phase-gate prose, the paid-opening prose, the SHA-only `make launch-readiness`, the Launch Gate workflow and an
+untouched stranger run that last passed 27 releases earlier).
+
+Decisions: the table extends this file rather than adding another tool, and the build-alignment gate is the existing
+exact-SHA check unchanged, so Cut Release keeps calling it. The README's claims set the parity bar: "every provider in
+every mode" means a `gap` or `n/a` behind a claimed operation fails the gate, and the fix is to build it or narrow the
+claim. The hosted stranger run must pass on two consecutive releases because one pass after 27 untested releases says
+little about the next. Gates owned by other work (drills, billing, paging, export) are receipt readers on purpose. Not
+goals: a dashboard, running the gates on a schedule (each producer keeps its own cadence), or gating Release and promotion
+on this table (it answers "can we launch"; the rings answer "can this commit move").
+
+Receipt writers (gate directory -> writer): hosted-stranger-run and selfhost-stranger-run -> the stranger runs;
+billing-rehearsal -> the billing rehearsal (its export and close-account stages also feed leave-cleanly);
+stripe-live-config -> `make stripe-live-check` (details.mode must be live); host-loss-drill and synthetic-page -> whoever
+runs the drill, with `record`; deploy-calm -> Sauron's daily job (subject is the day); prove-cells, import-speed and
+cold-open -> `run`; recall-eval -> `make recall-eval`. Do not write receipt JSON by hand: use `record`, or
+`stranger_run.record_launch_receipt` from a control-plane script. Receipt shape (`longhouse.launch-receipt.v1`): gate,
+passed, recorded_at, subject (a commit), release, summary (one line for the table), url (evidence), host, details
+(free-form; a Run's stage list goes in details.stages). A receipt transcribed from a written record says so in its summary.
+Write-once; the newest decides.
+
+Each gate reuses a check that already exists (the stranger runs,
 launch-readiness's build alignment, the Launch Gate and Verify Machine Upgrade workflows, the provider nightly's
 receipts, `make prove`, the provider parity matrix, import-bench, the recall eval, the cold-open probe, the recovery
 rehearsal, the control plane's ops alerts, Sauron's deploy-calm measure). This file only reads what they recorded, or runs them and records.

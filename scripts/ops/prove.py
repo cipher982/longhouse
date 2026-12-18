@@ -49,7 +49,10 @@ CLIs never run on this Mac, and never in David's workspace (``cube-ws``). On the
 
 Not built: ``TARGET=factory`` (the factory checking a priority prove request between cells) and ``TARGET=wisp``
 (macOS-only cells; no provider cell needs macOS today). Both refuse by name instead of falling back.
-Spec: control-plane/docs/specs/multi-agent-dev-loop-speed.md, change 5.
+Timings with the engine cached: 33 to 38 s for one Console cell, 47 s for one Helm cell, 250 s fully cold. Terminal Truth
+groups stay serial because the host is shared and the harness measures timing. Teardown runs on every exit path because a
+first version leaked 30 /dev/shm/sem.mp-* semaphores per killed host (``reap_semaphores``). Exit 1 on any failed,
+unknown or unrunnable cell or dirty cleanup.
 """
 
 from __future__ import annotations
@@ -258,7 +261,7 @@ def orchestrate(args: argparse.Namespace) -> int:
     if args.target != "proof":
         print(
             f"prove: TARGET={args.target} is not built. `proof` runs on {PROOF_HOST} (Linux, scripted model); the factory "
-            "priority request and a macOS target are recorded as next in control-plane/docs/specs/multi-agent-dev-loop-speed.md.",
+            "priority request and a macOS target are not built.",
             file=sys.stderr,
         )
         return 2

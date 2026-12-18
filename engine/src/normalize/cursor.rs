@@ -29,7 +29,9 @@ pub(crate) struct CursorRenderInputs {
     /// Text and reasoning blocks no provider receipt authorizes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub suppressed: Vec<(usize, usize)>,
-    /// Text a failed or aborted turn produced.
+    /// Text a failed or aborted turn produced. It is served as `branch_kind=abandoned`, never as a
+    /// successful reply (Cursor's store kept ten assistant rows of one failed run). Only uniquely
+    /// aligned prose lands here; ambiguous alignment and reasoning stay raw-only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub abandoned: Vec<(usize, usize)>,
     /// The newest turn failed and nothing has superseded it.

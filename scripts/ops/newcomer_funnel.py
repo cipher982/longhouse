@@ -1,6 +1,24 @@
 """The newcomer funnel: each stage a new person goes through, a time target for it, and what the stranger runs measured.
 
-Spec: control-plane docs/specs/newcomer-funnel.md. Shown by `launch-readiness.py funnel` (`make funnel`).
+Shown by `launch-readiness.py funnel` (`make funnel`); tests are scripts/tests/newcomer-funnel.test.py.
+
+Targets live here, beside the step mapping, so the report and the target cannot drift. Only passing runs give times; a
+failed run counts at the stage where it stopped, which for a robot is the drop-off. A person's end-to-end target is 15
+minutes to the second value moment (own history seen, then an agent steered from the phone), checked by watching real
+testers, not here. Design rule behind the stages: value before decisions. Every question asked before the history appears
+(address, payment, import scope) costs people, so the default answer is the one most people want and the question moves
+later or goes away.
+
+Stages in order: find Longhouse (no robot), sign up, get a Longhouse, connect a computer, see your history (value 1),
+steer from the phone (value 2), come back on a later day (real testers only), pay (paid path only), leave. What a newcomer
+needs at the edges, which the stranger runs do not cover: a verification mail that can be resent from anywhere; resuming a
+signup left during provisioning; plain words when there is no capacity; saying so on the connect page for an unsupported
+machine (Windows without WSL, Intel Mac, Alpine); a background agent that works through a corporate proxy; telling the
+person what to install when no agent CLI exists; signing in a signed-out agent CLI from the web; newest-first import when
+history exceeds the plan; a warning before secrets in old history are imported; distinct names for two machines with one
+hostname; saying a sleeping machine is asleep and what happens to the message; a usable phone path without TestFlight;
+a way to keep working a session started with plain `claude`; connecting a headless server without a browser; and leaving
+with nothing left behind and the data exportable.
 
 The stranger runs (control-plane scripts/ops/stranger_run.py and stranger_selfhost.py) record each of their steps'
 seconds in a launch receipt. A funnel stage is the sum of the steps a person goes through in it; steps that only set up

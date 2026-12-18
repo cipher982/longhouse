@@ -1,10 +1,70 @@
 #!/usr/bin/env python3
 """Profile managed-provider session propagation from local process truth to timeline truth.
 
-This is the first implementation slice for
-docs/specs/managed-session-propagation-profiler.md. Codex is the reference
-driver; provider-specific drivers are added only when their native control and
-transcript evidence is already proven.
+Codex is the reference driver; provider-specific drivers are added only when their
+native control and transcript evidence is already proven. Budgets live in
+config/session-propagation-sla.toml, run it with `make session-propagation-sla`,
+and `make test-session-propagation-sla` holds the deterministic tests.
+
+The point: say which layer lied. The same session is compared across provider truth
+(process, transcript), machine truth (local health, hook outbox, bridge or channel
+state), reducer input, Runtime Host truth and client truth (timeline REST, timeline SSE,
+browser card), and the report names the layer where truth changed first, arrived late
+or was wrong.
+
+Rules the profiler holds to:
+- Profile classes are separate and never blended into one number: cold timeline (browser
+  launch, auth, JS boot, first query, paint: catches broken deploys, never the realtime
+  SLA), warm realtime (create, live output, close), durable archive, honest degradation,
+  fidelity. A warm run may trigger its action only after /timeline loaded, the initial
+  sessions request returned and the SSE stream delivered its first event after open
+  (`warm_ready_at`); otherwise it is a cold run or a setup failure.
+- Managed sessions have two lanes. The control path (bridge or channel) owns current UI
+  truth; transcript ingest owns history. A card that is truthful before the archive
+  catches up is intended; a live UI that waits for ingest is a failure. For managed Codex
+  the bridge is the clock and the rollout JSONL is the ledger.
+- Lifecycle is eventful on the primary path: a managed graceful shutdown whose first
+  terminal event is a lease or heartbeat inference (`engine_attached_lease` and similar)
+  fails; those are backstops. Detached is not closed, offline is not closed: closed needs
+  the provider or control process gone, or a terminal lifecycle event.
+- Preconditions are not regressions. Provider or environment trouble (Codex hooks needing
+  review, provider 529s, the hosted runtime SHA changing mid-run, slow hosted ingest) makes
+  a run blocked or contaminated, never a propagation verdict. For Codex hook trust read
+  structured `hooks/list`, not the TUI log; trust only Longhouse-installed hooks and only
+  behind an explicit operator flag.
+- Clocks: the harness wall clock is the report clock. Monotonic time only orders events
+  inside one process and is never subtracted across processes or machines. Local versus
+  host skew is sampled (`measure_remote_clock_skew_ms`); sub-second claims are approximate
+  when it is unknown.
+- Gating: per-PR gates enforce correctness only (reducers, report parsing, fixture-backed
+  card semantics). Latency is warn-only until a metric is promoted in the TOML. Never gate
+  per-PR on cold paint, hostile SSH or sleep cases, or one run's p95: one sub-second run
+  proves a path exists, not a distribution.
+
+Why it is built this way:
+- Timeline SSE is measured by a direct SSE client on the browser's endpoint, never a
+  headless browser: rendering adds cold-start, layout and client-state flake that is not
+  the SSE contract. Browser card timing is its own layer (`sse_to_paint` separates a late
+  stream from a slow client). Close-SSE watcher metrics measure the profiler's extra
+  observer, not the open page's stream, so they are diagnostic and never the close SLA.
+- Probe prompts carry a per-run nonce matched by substring; exact model compliance is not
+  the metric. Prefer a deterministic tool or action probe.
+- The artifact stays Longhouse-native JSONL. An OTLP export may only be a derived view and
+  may not flatten `execution_home`, `managed_transport`, `source` or `event`.
+- Hostile shutdown and SSH cases need a real PTY: SIGTERM to a provider pid is not the
+  same fact as closing a terminal.
+- Codex bridge `last_turn_status` can be stale: a stale bridge field is a bridge finding,
+  not proof the turn is running. An app-server child with no bridge `.sock` or `.json` is
+  an orphan.
+- Claude: Ctrl-C can mean interrupt, so graceful close uses `/exit`. A matching terminal
+  string is not a response because Claude echoes the injected prompt first; wait for an
+  assistant message in the local transcript (`make managed-claude-poc`). Measured
+  2026-05-12: channel send to a durable Haiku reply about 3.3 s; `/exit` removed the
+  process in about 600 ms but hosted never closed the session, which is why the wrapper
+  (`claude_channel_wrapper`, `provider_exit`) and Machine Agent scan (`claude_channel_scan`,
+  `process_gone` or `channel_state_gone`) close lanes exist.
+- No hidden fallbacks that make the profiler pass; no benchmarking of model quality or
+  provider speed.
 """
 
 from __future__ import annotations

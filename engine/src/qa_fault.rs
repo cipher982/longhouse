@@ -11,7 +11,10 @@
 
 /// Where the provider factory leaves a fault selection for a QA engine, inside the sandbox it runs the producer in.
 /// This is the engine-only channel: the producer is never told a fault is active, it only sees an engine that
-/// misbehaves, and its own oracle has to notice (spec multi-agent-dev-loop-speed.md, change 6, blind fault injection).
+/// misbehaves, and its own oracle has to notice. Blind on purpose: once control-only tolerance is gone, an honest
+/// producer must turn "dispatch accepted and the expected effect never came" into a false target assertion with a
+/// typed code, or every blind control reads inconclusive and a product that silently drops a send looks like a
+/// harness bug.
 #[cfg(feature = "qa-fault-injection")]
 pub const FAULT_CONFIG_PATH: &str = "/run/longhouse-qa/fault.json";
 

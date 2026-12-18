@@ -618,7 +618,7 @@ def _pending_signature(checks: list[Check]) -> tuple[tuple[str, str, str], ...]:
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] in ("gates", "record", "run", "funnel"):
-        # The launch gates (control-plane docs/specs/launch-readiness.md): every gate, read from its receipt.
+        # The launch gates (scripts/ops/launch_gates.py): every gate, read from its receipt.
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import launch_gates  # noqa: PLC0415
 

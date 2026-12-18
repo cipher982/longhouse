@@ -382,7 +382,11 @@ def window_dispatch() -> dict:
 
 
 def terminal_truth_state(commit: str) -> tuple[int, str]:
-    """(exit code, message) for one look at the verdict of `commit`."""
+    """(exit code, message) for one look at the verdict of `commit`.
+
+    Reads the per-status listing, not GitHub's combined-status endpoint: the combined one omits who posted each status, so
+    every real status would have read as posted by nobody and been refused (a test fixture's fake `gh` once hid this).
+    """
     statuses = gh_json("api", f"repos/{REPO}/commits/{commit}/statuses?per_page=100")
     rows = [s for s in statuses or [] if s.get("context") == CONTEXT]
     row = rows[0] if rows else None  # newest first

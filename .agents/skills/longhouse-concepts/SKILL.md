@@ -16,3 +16,12 @@ To add or change an entry, edit that file and run `make workspace-index` from
 `control-plane/`; `make validate-workspace-index` checks that every cited path,
 make target, spec and skill exists. Register a new system there when you build
 it, so the next agent finds it.
+
+## Launch gates and funnels
+
+- "Can we launch?": `make launch-readiness GATES=1` (`scripts/ops/launch_gates.py`, header holds the gate list's rules).
+  Every gate reads a receipt of an existing check; no receipt is `NEVER RUN`, no check is `NOT BUILT`, unknown is never a pass.
+- "How long does a newcomer take?": `make funnel` (`scripts/ops/newcomer_funnel.py`, targets in code). A person's times come
+  from the private control plane's tester funnel, not from here.
+- Session propagation (which layer lied about a managed session): `make session-propagation-sla`
+  (`scripts/ops/profile-managed-session-propagation.py` docstring, budgets in `config/session-propagation-sla.toml`).

@@ -21,7 +21,9 @@ As a hook it gates only pushes to refs/heads/main, and only with ``LONGHOUSE_PRE
 ``LONGHOUSE_PREPUSH_GATE=done:<sha>`` says ship.sh already gated that exact commit. An unreachable ci VM fails the
 gate: a push that was not checked says so instead of looking checked.
 
-Control-plane spec: multi-agent-dev-loop-speed.md, change 2.
+Why it diffs the committed tree against origin/main (not HEAD~1): the old `make affected-check` read the working tree
+and missed two of the three red-main commits of 2026-11-15, because it saw other sessions' dirty files instead of the
+commit being pushed. The ci VM runs it so the gate never builds on, or runs provider CLIs on, the maintainer's Mac.
 """
 
 from __future__ import annotations
@@ -262,7 +264,7 @@ def hook(argv: list[str]) -> int:
         base = remote_sha if remote_sha != ZERO and subprocess.run(
             ["git", "cat-file", "-e", f"{remote_sha}^{{commit}}"], cwd=ROOT, capture_output=True).returncode == 0 else "origin/main"
         # Separation of duties is not skippable and needs no ci VM: no commit may change both the verifier and the code
-        # it judges (scripts/ci/separation_of_duties.py, spec multi-agent-dev-loop-speed.md change 6).
+        # it judges (scripts/ci/separation_of_duties.py).
         if not separation_ok(base, local_sha):
             status = 1
             continue

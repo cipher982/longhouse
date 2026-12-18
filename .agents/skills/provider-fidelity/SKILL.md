@@ -21,7 +21,7 @@ before building a census, a feature matrix or a coverage report.
 | Is real usage on a host writing a shape the catalog does not classify? | `unrecognized_shapes` in `GET /api/agents/ingest-health` (`runtime-host/crates/longhouse-runtime/src/shape_canary.rs`, a port of the census shapers held to it by `schemas/transcript-shape-vectors.json`); the private Sauron job `longhouse-shape-canary` pages on it |
 | How much of a provider's transcript content reaches the served timeline? | `make provider-fidelity-coverage` (`ARGS="--all-live"`), `make fidelity-coverage-gate`; metrics and incident in the header of `scripts/ops/managed_profiler/transcript_coverage.py` |
 | Where does the engine keep or drop a transcript record (thinking, commentary, tool calls, turn end)? | `engine/src/pipeline/parser.rs` (`extract_assistant_events` and the per-provider extractors); signal cells in `managed_providers.yml` `transcript_signals` |
-| Where does the live reply text stop compared with the terminal? | `make terminal-truth`; `control-plane/docs/specs/terminal-truth-baseline.md` |
+| Where does the live reply text stop compared with the terminal? | `make terminal-truth` (harness `server/zerg/qa/terminal_truth.py`; the CI lane's header, `.github/actions/terminal-truth/action.yml`, holds the contract). Rules in "Live reply text" below |
 | How are tool calls tiered, translated and collapsed? | `config/tool-tiers.json`, `control-plane/docs/specs/tool-call-parity.md` |
 
 ## How to work
@@ -84,3 +84,27 @@ before building a census, a feature matrix or a coverage report.
   A provider with a server-side model loop (Cursor) has `not_measurable` harness cells.
   Verifier files (`server/zerg/qa/**`, `server/zerg/provider_contract/**`) and subject
   files go in separate commits (`scripts/ci/separation_of_duties.py`).
+
+## Live reply text (Terminal Truth rules)
+
+- Providers write their transcript or session file only at message, item or step end, so files are the durable
+  record, never the live signal. Live text comes from each provider's stream (Codex bridge, Claude mod `turn.step`,
+  Antigravity conversation DB, Pi/OMP/OpenCode events). Claude's `MessageDisplay` hook was rejected: registering it
+  makes Claude's own TUI hold unterminated text until the block ends.
+- Capture everything, collapse by default: reply, thinking, tool arguments and running tool output are all captured
+  at the engine and host; what a client shows is a presentation choice. Do not drop a signal because a view does not
+  show it yet.
+- A terminal mirror (relaying PTY bytes to xterm.js) was tried and parked: a PTY has one size, so a phone-width resize
+  resizes the owner's terminal; 165 columns at 390 px is unreadable or cut off; a late joiner after an alternate
+  screen sees a blank screen. Terminal capture has one job, the reference screen inside the harness. No screen
+  recording or OCR.
+- Provider limits (say "not live for this provider", do not show a late item as live): Claude tool output while
+  running, Antigravity foreground command output, Claude Helm subagent text, Antigravity Console thinking, OpenCode
+  subagent text, Codex Console subagent text. `--forward-subagent-text` on Claude Console was tried and reverted:
+  child messages still arrive whole at the child's end.
+- Cursor cannot use the scripted model (its model loop is server-side), so it is not in the Terminal Truth cells.
+- Harness checks itself with `make terminal-truth-selfcheck` (a fake TUI with a redrawn spinner; a stub lane that
+  serves everything at stream end must be reported late). The state lane reads an idle baseline first
+  (`observer_dirty`) and reports `observer_blind`, never "absent", if it never read the workspace.
+- A first harness version read only the first listed session and wrongly called the live lane dead: Helm creates a
+  managed session beside the file-discovered one, so every lane reads every session of the cell.

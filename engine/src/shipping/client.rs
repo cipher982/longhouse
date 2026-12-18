@@ -419,6 +419,8 @@ impl ShipperClient {
     /// Create a new client with specific compression algorithm.
     pub fn with_compression(config: &ShipperConfig, compression: CompressionAlgo) -> Result<Self> {
         let mut default_headers = HeaderMap::new();
+        // Always send a user agent: presence POSTs without one were blocked at the edge (403, error 1010)
+        // while curl to the same URL worked.
         default_headers.insert(
             USER_AGENT,
             HeaderValue::from_str(&format!("longhouse-engine/{}", env!("CARGO_PKG_VERSION")))

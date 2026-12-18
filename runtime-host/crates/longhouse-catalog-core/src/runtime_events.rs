@@ -802,6 +802,7 @@ const PREVIEW_KIND_REPLY: &str = "reply";
 const PREVIEW_KIND_THINKING: &str = "thinking";
 const PREVIEW_KIND_TOOL: &str = "tool";
 const PREVIEW_KIND_SUBAGENT: &str = "subagent";
+// Reasoning accumulates per session here and is cut at this many characters.
 const THINKING_MAX_CHARS: usize = 8000;
 const LIVE_PREVIEW_SOURCES: &[&str] = &[
     "codex_bridge_live",

@@ -181,7 +181,10 @@ fi
 # Optimistic landing. Other agents push to the same branch all day, so a plain push of SHA is usually rejected as
 # non-fast-forward. Instead of making the author rebase by hand (and race again), replay SHA's commits on the newest
 # origin/BRANCH in memory -- git merge-tree --write-tree plus git commit-tree, no working tree or index touched -- and
-# push that. Only a real conflict stops the landing. Control-plane spec multi-agent-dev-loop-speed.md, change 3.
+# push that. Only a real conflict stops the landing.
+# Why optimistic landing and fix-forward, not a merge queue: with no users, a briefly red main fixed forward costs less than a
+# serialized queue at a 17-minute CI. A failing post-push check wakes the author; nothing reverts. An auto-revert bot was
+# removed 2026-11-22 after 2 of its 4 reverts in 14 days were wrong. Reconsider a queue only if red main persists.
 land_commit() {  # land_commit <onto> <sha>: prints the commit to push; returns 2 on a conflict, 1 on anything else
   local onto="$1" sha="$2" base tip c tree out new
   if git -C "$ROOT" merge-base --is-ancestor "$onto" "$sha"; then echo "$sha"; return 0; fi

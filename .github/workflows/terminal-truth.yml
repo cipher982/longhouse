@@ -1,7 +1,6 @@
 # ROLE: Terminal Truth on main: the stock provider CLIs in Console and Helm against the scripted model, live reply text
 # and live thinking, tool and subagent rows, terminal to client. The steps are the composite action
-# .github/actions/terminal-truth, which Provider Nightly also calls. Plan and measurements:
-# control-plane/docs/specs/terminal-truth-ci-gate.md.
+# .github/actions/terminal-truth, which Provider Nightly also calls (its header holds the contract and sizing).
 #
 # Its own workflow, not a job of CI. As a CI job (2026-11-22 to 2026-12-03) it was CI's long pole: about 20 of a 44
 # minute run, and CI holds one concurrency group on main, so every later push waited for it and the canary deploy

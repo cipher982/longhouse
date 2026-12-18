@@ -151,6 +151,12 @@ impl LivePreviewHub {
     /// Filter one applied runtime batch to what subscribers have not seen and
     /// publish it in observed-time order. One head per session and lane keeps a
     /// replay or straggler from rewinding reply text, thinking, or a tool call.
+    /// Order is per lane, not per session: one head per session dropped frames when a batch
+    /// held a tool start and a reply snapshot (each item counts its own `seq` from 1), or when
+    /// a reply post arrived after a call post stamped earlier. A resent post republishes nothing.
+    /// The hub does not replay previews to a first connection: a frame published before a
+    /// client subscribes is gone for it, and it sees a tool or subagent start only when the
+    /// durable row lands (1 to 2 s for Codex Helm).
     pub fn publish_batch(&self, owner_id: i64, previews: Vec<Value>) -> Vec<Value> {
         let mut latest: Vec<((String, String), (Value, PreviewPublicationMeta))> = Vec::new();
         let mut block_seq = 0usize;
@@ -259,6 +265,11 @@ impl LivePreviewHub {
 
 /// Parse `preview_kinds` query parameter into the accepted set beyond the default
 /// reply/tool/subagent kinds.
+///
+/// Old clients must not get worse: thinking goes only to a stream that asks for it
+/// (`preview_kinds=thinking`) and is never stored or returned by the polled API, so a client
+/// that predates preview kinds can neither show thinking as the reply nor fail to decode it.
+/// Tool and subagent frames keep the old tool-shaped fields; `kind` is an extra key.
 #[derive(Debug, Clone, Default)]
 pub struct PreviewKindFilter {
     extra: HashSet<String>,

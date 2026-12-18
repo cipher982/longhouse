@@ -9,7 +9,25 @@
 #   .github/workflows/provider-nightly.yml    job terminal-truth-mutations: the whole gate with the mutation checks (a
 #                                             wrong row run again alone, as on a push); job suite: the cells on candidate provider pins, then the
 #                                             transcript census.
-# Plan and measurements: control-plane/docs/specs/terminal-truth-ci-gate.md.
+#
+# Contract of the gate: every non-pass fails, preflight included (a cell that could not run is not a pass, and all declared
+# cells must run). The verdict names the stage where the text stopped (preflight, provider_emitted, engine_posted,
+# host_published, stream_delivered; live-kinds cells add kind and state_shown); stage logic is in
+# server/zerg/qa/terminal_truth_verdicts.py, budgets in schemas/terminal-truth-budget.json. Provider versions are pinned so
+# a red cell in commit CI is Longhouse's or the runner's, never a surprise provider update; the nightly measures new releases
+# on candidate pins and commits them when green. A passing status on a live-preview commit gates release and dogfood deploy
+# (scripts/ops/release_plan.py terminal-truth, scripts/ops/terminal_truth_cover.py).
+#
+# Why it is sized this way (measured 2026-11-13/14): a shard is one `terminal_truth run` with its own Machine Agent, scripted
+# model and HOME; two shards per Runtime Host is the most that passed (see server/zerg/qa/terminal_truth_parallel.py). A
+# shard starts only when memory has room. The embedding lane is on in one shard only: on in every host, five rows needed
+# reruns and the model takes a host from 184 MiB to 1.1 GiB. The harness itself once cost more CPU than the product (walking
+# the whole HOME 33 times a second); it now reads only each provider's transcript folders five times a second. Rejected, with
+# the reason: narrowing the trigger paths further (it would have skipped 1 of 214 commits); sccache (cargo already reuses
+# keyed /ci-cache); a per-SHA cache namespace (1.9 min median gate queue does not justify it; non-main refs use
+# /ci-cache/terminal-truth-branch so a branch run cannot wipe main's caches); booting a provider once and snapshotting its
+# memory (needs nested virtualisation, and provider start was 9% of the work). Not in scope: stand-in provider binaries,
+# an input-hash result cache, real-model runs in commit CI (Cursor stays on demand).
 #
 # One run is 58 unmutated cell runs (14 reply cells in two scenarios, 29 thinking, tool and subagent cells, one unmutated
 # cell a mutation needs with other options) and, with mutations on, 43 mutation checks (41 known defects put back one at a

@@ -40,9 +40,13 @@ const TURN_INITIALIZE_BUDGET: Duration = Duration::from_secs(5);
 /// The machine-global warm worker nobody waits on. On a fresh 4-vCPU Mac
 /// still importing history the prewarm and then the first turn both timed out
 /// at 5 s (stranger run 10041621cd97), and under import-like load
-/// `initialize` took over 20 s in 4/15 tries (control-plane spec
-/// stranger-run.md F11). A prewarm that dies at 5 s leaves every later turn
-/// cold; 60 s = 3x that measured 20 s tail.
+/// `initialize` took over 20 s in 4/15 tries. The cause is a one-time cold
+/// first launch of a freshly downloaded binary (macOS first-exec assessment
+/// about 5.4 s plus code page-in on a busy disk; 20.8 s after VM boot during a
+/// real import), not Codex startup (about 50 ms; 56 ms once the binary has run)
+/// and not I/O priority. A prewarm that dies at 5 s leaves every later turn
+/// cold; 60 s = 3x that measured 20 s tail. A turn that arrives while the prewarm
+/// starts waits on it instead of starting a second `codex`.
 const PREWARM_INITIALIZE_BUDGET: Duration = Duration::from_secs(60);
 const DEFAULT_CODEX_BIN: &str = "codex";
 // Both come from the one Console permission table (`console_permission`).

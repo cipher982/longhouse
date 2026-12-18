@@ -57,7 +57,15 @@ Cell syntax, scenarios and how a run works: the header of `scripts/ops/prove.py`
   `PROOF_PRODUCERS` (`scripts/ops/prove.py`), which happens after a real run.
 - A summary that says `DIRTY` instead of `cleanup clean` counts as a failure.
   Evidence lands in `/tmp/agents/prove/<run>/` and stays on the proof host 24 h.
-- Measurements and open work: `control-plane/docs/specs/multi-agent-dev-loop-speed.md`.
+- `make prove` timings with the engine cached: 33 to 38 s for one Console cell, 47 s for one Helm cell, 250 s fully
+  cold. It exits 1 on any failed, unknown or unrunnable cell or a dirty cleanup. `TARGET=factory` and `TARGET=wisp`
+  are not built and refuse by name. Terminal Truth groups run serially because the host is shared and the harness
+  measures timing.
+- The pre-push gate (`make prepush-gate`, `make ship ARGS=--gate`) is opt-in; its separation-of-duties part is not:
+  no commit may change both the verifier (`server/zerg/qa/**`) and the code it judges, so commit the verifier first.
+- Terminal Truth CI: every non-pass fails, provider versions are pinned in `scripts/ci/terminal-truth-providers.toml`,
+  and a wrong row is rerun once alone (the first result stays in the record). The budget file is
+  `schemas/terminal-truth-budget.json` and it is not raised without a new 20-run record.
 
 ## Attributing a failure first
 
@@ -138,6 +146,16 @@ revision; a dirty worktree is refused and there is no local fallback.
   `make test-terminal-fidelity-web` and `make test-terminal-fidelity-ios`
   ([maintainer testing runbook](../../../docs/runbooks/maintainer-testing.md)). Real
   execution, rendered pixels and connection recovery are separate proof obligations.
+  Acceptance: every pass needs the selected session identity, each expected assistant reply exactly once and in
+  order, the final reply rendered, the right mode and control affordance, and no source mutation (SHA-256 of the native
+  source before and after viewing). Synthetic Shadow recovery does not qualify real provider execution; a served API
+  marker does not prove pixels; OCR of a user prompt does not prove an assistant reply; termination is not background
+  suspension; a loopback failure is not a cellular simulation. Network recovery needs the observed disconnect and a
+  fresh stream connection after restoration, with the offline reply rendered without a new session-open (a restored
+  DOM alone is weaker and must be labelled so). A percentile needs repeated samples; one observation is never p95.
+  Record failed or unavailable providers explicitly. `make simlab-run SCENARIOS="interrupted-client-recovery
+  client-network-recovery"` is the deterministic recovery pair; `python -m zerg.cli.historical_convergence` qualifies
+  that a cohort's search and embeddings reached captured target revisions.
 
 ## Waiting on GitHub
 

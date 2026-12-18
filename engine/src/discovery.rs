@@ -887,6 +887,9 @@ pub(crate) fn matching_provider_names_for_path(
 /// Antigravity's transcript.jsonl truncates tool output and stringifies args.
 /// Use its full native transcript for discovery, hooks and Console. Resolve
 /// summary hints even before the full file arrives; never fall back to lossy data.
+/// The short file marked 19 of 215 steps of one run truncated. Console and discovery once
+/// picked different files and the served workspace showed every event twice; the fix is
+/// source selection here, never a filter in the UI.
 pub(crate) fn canonical_transcript_hint<'a>(provider: &str, path: &'a Path) -> Cow<'a, Path> {
     if provider.eq_ignore_ascii_case("antigravity")
         && path
