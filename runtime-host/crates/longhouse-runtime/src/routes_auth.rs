@@ -1931,7 +1931,10 @@ async fn end_control_plane_sessions(state: &AppState) -> Result<(), Response> {
     {
         Ok(resp) if resp.status().is_success() => Ok(()),
         Ok(resp) => {
-            tracing::warn!(status = resp.status().as_u16(), "control plane refused sign out everywhere");
+            tracing::warn!(
+                status = resp.status().as_u16(),
+                "control plane refused sign out everywhere"
+            );
             Err(unreachable())
         }
         Err(err) => {

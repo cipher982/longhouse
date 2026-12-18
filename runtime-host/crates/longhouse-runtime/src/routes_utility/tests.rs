@@ -1685,26 +1685,29 @@ async fn tenant_sessions_sign_in_read_only_probe_and_sign_out() {
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 }
 
-
 /// A fake control plane's sign-out-everywhere route: answers `status` and records
 /// each call's internal token and body.
-async fn fake_control_plane(status: StatusCode) -> (String, Arc<std::sync::Mutex<Vec<(String, Value)>>>) {
+async fn fake_control_plane(
+    status: StatusCode,
+) -> (String, Arc<std::sync::Mutex<Vec<(String, Value)>>>) {
     let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
     let recorded = calls.clone();
     let cp = Router::new().route(
         "/api/identity/sign-out-everywhere",
-        axum::routing::post(move |headers: HeaderMap, axum::Json(body): axum::Json<Value>| {
-            let recorded = recorded.clone();
-            async move {
-                let token = headers
-                    .get("x-internal-token")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("")
-                    .to_string();
-                recorded.lock().unwrap().push((token, body));
-                status
-            }
-        }),
+        axum::routing::post(
+            move |headers: HeaderMap, axum::Json(body): axum::Json<Value>| {
+                let recorded = recorded.clone();
+                async move {
+                    let token = headers
+                        .get("x-internal-token")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    recorded.lock().unwrap().push((token, body));
+                    status
+                }
+            },
+        ),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -1772,7 +1775,11 @@ async fn logging_out_everywhere_ends_the_control_plane_sign_ins_first() {
                     .unwrap(),
             )
             .await;
-            let expected = if signed_out { StatusCode::UNAUTHORIZED } else { StatusCode::OK };
+            let expected = if signed_out {
+                StatusCode::UNAUTHORIZED
+            } else {
+                StatusCode::OK
+            };
             assert_eq!(st, expected);
         }
     }
