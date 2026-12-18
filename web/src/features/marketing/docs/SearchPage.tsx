@@ -56,10 +56,9 @@ export default function SearchPage() {
 
       <h2>Recall</h2>
       <p>
-        Recall is semantic search: it finds sessions by meaning, not just
-        keywords. When you search for "how did I handle rate limiting," recall
-        finds sessions where you solved rate limiting even if those exact words
-        were never used.
+        Recall finds matching passages across your sessions. Start with a
+        keyword or phrase you remember, such as <code>rate limit</code>.
+        Open a result to read the surrounding conversation.
       </p>
       <CodeBlock title="terminal">
         {`curl "http://localhost:8080/api/agents/recall?query=how+did+I+handle+auth+token+refresh"
@@ -67,9 +66,9 @@ curl "http://localhost:8080/api/agents/recall?query=fixed+the+CI+pipeline"`}
       </CodeBlock>
       <div className="docs-callout">
         <p>
-          <strong>Recall vs. search:</strong> Search matches exact keywords.
-          Recall matches meaning. Use search when you know the exact term;
-          use recall when you remember what happened but not the words.
+          If you see <strong>By meaning</strong>, you can also search for a
+          concept. For example, a search for <code>rate limit</code> can find
+          a discussion of HTTP 429 errors.
         </p>
         <p>
           <strong>See also:</strong> the wall query,{" "}

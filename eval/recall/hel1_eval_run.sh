@@ -21,7 +21,7 @@ start=$(date +%s)
 docker run -d --name "$C" --memory 10g --cpus ${EVAL_CPUS:-6} -p 127.0.0.1:$PORT:8000 \
   -v "$DATA:/data" \
   -e SINGLE_TENANT=1 -e AUTH_DISABLED=1 -e DATABASE_URL=sqlite:////data/longhouse.db \
-  -e LONGHOUSE_EMBED_MODEL_DIR=/opt/longhouse/embedding-model \
+  -e LONGHOUSE_EMBEDDINGS_ENABLED=1 -e LONGHOUSE_EMBED_MODEL_DIR=/opt/longhouse/embedding-model \
   -e FERNET_SECRET="$FK" -e JWT_SECRET=search-eval-throwaway-jwt-0001 \
   -e INTERNAL_API_SECRET=search-eval-throwaway-internal-0001 \
   -e LLM_DISABLED=1 -e AI_TITLES_AND_SUMMARIES_ENABLED=0 -e LONGHOUSE_ALLOW_PUBLIC_NO_AUTH=1 -e OWNER_EMAIL="$OWNER_EMAIL" \

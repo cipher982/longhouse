@@ -397,7 +397,10 @@ pub async fn serve(addr: SocketAddr, args: &ServeArgs, path: &Path) -> Result<()
         .context("shared hosting requires --data-dir")?;
     let manifest = Manifest::read(path)?;
     let idle = Duration::from_secs(manifest.idle_seconds);
-    let host = Arc::new(HostContext::from_env()?);
+    // An instance grant cannot authorize the other tenants in a shared process.
+    let mut host_config = crate::context::HostContextConfig::from_env();
+    host_config.embedder = Default::default();
+    let host = Arc::new(HostContext::new(host_config)?);
     let shared = Arc::new(SharedHost::new(
         host.clone(),
         root,

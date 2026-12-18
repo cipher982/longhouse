@@ -646,9 +646,9 @@ export default function SessionsPage() {
               onClick={() => setRecallOpen((v) => !v)}
               aria-expanded={recallOpen}
               aria-controls="recall-panel"
-              aria-label="Recall: search inside conversations by meaning"
+              aria-label="Search conversations with Recall"
               data-testid="recall-toggle"
-              title="Search inside conversations by meaning"
+              title="Search inside conversations"
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="11" cy="11" r="8" />

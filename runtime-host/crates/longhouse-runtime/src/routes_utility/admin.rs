@@ -940,9 +940,7 @@ pub(super) async fn read_speed_handler(
 
 /// `GET /api/system/capabilities`
 pub(super) async fn system_capabilities_handler(State(state): State<AppState>) -> Response {
-    let embed = state.host.embedder.status_snapshot();
-    let embeddings_available =
-        embed.ready || embed.configured || state.utility.config.embeddings_configured;
+    let embeddings_available = state.host.embedder.is_configured();
     (
         StatusCode::OK,
         Json(json!({

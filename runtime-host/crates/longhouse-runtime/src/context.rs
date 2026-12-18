@@ -126,7 +126,16 @@ impl HostContextConfig {
             frontend_dist_dir: resolve_frontend_dist_dir(),
             static_dir,
             normalizer: NormalizerPoolConfig::from_env(),
-            embedder: EmbedderConfig::from_env(),
+            // Hosted images include a local model and may advertise a shared socket.
+            // Neither is permission to warm the model or process tenant data.
+            embedder: if longhouse_searchd::dense::embeddings_enabled_from_env() {
+                EmbedderConfig::from_env()
+            } else {
+                EmbedderConfig {
+                    projector_disabled: true,
+                    ..EmbedderConfig::default()
+                }
+            },
         }
     }
 }
@@ -574,6 +583,7 @@ impl TenantContext {
                 database_path,
                 objects_root,
                 e2e_reset_enabled,
+                host.embedder.is_configured(),
             )?,
             SearchConfig::Uds { socket_path } => SearchBackend::connect_uds(&socket_path),
             SearchConfig::Disabled => SearchBackend::Disabled,
@@ -599,6 +609,10 @@ impl TenantContext {
             config.auth_runtime,
         ));
         let http = host.http.clone();
+        let frontend_config = FrontendConfig {
+            embeddings_available: host.embedder.is_configured(),
+            ..config.frontend
+        };
 
         let state = AppState {
             stored_bytes_ceiling: config.stored_bytes_ceiling,
@@ -637,7 +651,7 @@ impl TenantContext {
             internal_api_secret: config.internal_api_secret,
             public_origin_configured: config.public_origin_configured,
             default_list_days_back: config.default_list_days_back,
-            frontend_config: config.frontend,
+            frontend_config,
             storage: config.storage,
         };
 

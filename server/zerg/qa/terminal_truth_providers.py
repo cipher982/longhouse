@@ -68,7 +68,7 @@ class ScratchRuntimeHost:
         scrub_ambient_environment(environment)
         # Recall is not what a cell measures, and its embedding lane costs every host a 600 MB model, 0.9 GiB of memory
         # and four inference threads from its first session (measured 2026-11-13: host 184 MiB without, 1.1 GiB with).
-        # ``--host-env LONGHOUSE_EMBEDDING_PROJECTOR_DISABLED=0`` runs a host with it, as one shard of the gate does.
+        # The embedding shard opts in and lifts the projector pause in terminal_truth_parallel.
         environment.update(
             AUTH_DISABLED="1",
             DATA_DIR=str(data_dir),

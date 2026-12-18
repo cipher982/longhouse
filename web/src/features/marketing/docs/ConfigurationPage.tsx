@@ -88,7 +88,10 @@ DATABASE_URL=sqlite:////srv/longhouse/longhouse.db longhouse-server serve`}
         optional and needs the pinned ONNX embedding model and the ONNX Runtime
         shared library, which the installer archive does not bundle. Point the
         server at them with <code>LONGHOUSE_EMBED_MODEL_DIR</code> and{" "}
-        <code>ORT_DYLIB_PATH</code>.
+        <code>ORT_DYLIB_PATH</code>. Set{" "}
+        <code>LONGHOUSE_EMBEDDINGS_ENABLED=1</code> and restart the server.
+        If you run a separate search daemon, set the same variable there and
+        restart it too.
       </p>
 
       <h2>Environment variables</h2>
@@ -147,6 +150,11 @@ DATABASE_URL=sqlite:////srv/longhouse/longhouse.db longhouse-server serve`}
             <td><code>MODELS_CONFIG_PATH</code></td>
             <td><code>&lt;archive&gt;/config/models.json</code></td>
             <td>Model catalog read by the Runtime Host</td>
+          </tr>
+          <tr>
+            <td><code>LONGHOUSE_EMBEDDINGS_ENABLED</code></td>
+            <td><code>0</code></td>
+            <td>Set to <code>1</code> to index and search conversations by meaning</td>
           </tr>
           <tr>
             <td><code>LONGHOUSE_EMBED_MODEL_DIR</code></td>

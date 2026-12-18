@@ -11,7 +11,6 @@ use futures_util::future::join_all;
 use longhouse_core::catalog_rpc::{
     monotonic_ns_now, CatalogClient, CatalogRpcRequest, PROTOCOL_VERSION,
 };
-use longhouse_search_core::episodes::{ACTIVE_EMBEDDING_DIMS, ACTIVE_EMBEDDING_MODEL};
 use longhouse_search_core::fts_structure::fts_full_merge_due;
 use longhouse_search_core::visibility::SessionScopeFilter;
 use longhouse_searchd::db::{open_reader_database, open_writer_database};
@@ -145,7 +144,7 @@ impl SearchBackend {
     #[allow(dead_code)]
     pub fn open_inprocess(db_path: PathBuf, objects_root: PathBuf) -> Result<Self> {
         let e2e_reset = env_trimmed("ENVIRONMENT") == "test:e2e" && env_is_truthy("TESTING");
-        Self::open_inprocess_with_config(db_path, objects_root, e2e_reset)
+        Self::open_inprocess_with_config(db_path, objects_root, e2e_reset, false)
     }
 
     /// Open `longhouse-searchd` directly in-process from explicit typed configuration
@@ -154,6 +153,7 @@ impl SearchBackend {
         db_path: PathBuf,
         objects_root: PathBuf,
         e2e_reset: bool,
+        embeddings_enabled: bool,
     ) -> Result<Self> {
         let lock_path = PathBuf::from(format!("{}.searchd.lock", db_path.display()));
         let lock_file = acquire_search_flock(&lock_path)?;
@@ -164,15 +164,11 @@ impl SearchBackend {
         writer_store
             .startup_maintenance()
             .context("searchd startup_maintenance")?;
-        let _ = writer_store.prune_inactive_embedding_spaces(ACTIVE_EMBEDDING_MODEL);
+        let dense = Arc::new(ResidentDenseIndex::for_store(&mut writer_store, embeddings_enabled));
         let ping = writer_store.ping().context("searchd initial ping")?;
         let store_id = ping["store_id"].as_str().unwrap_or("").to_string();
         let schema_generation = ping["schema_generation"].as_str().unwrap_or("").to_string();
 
-        let dense = Arc::new(ResidentDenseIndex::new(
-            ACTIVE_EMBEDDING_MODEL,
-            ACTIVE_EMBEDDING_DIMS,
-        ));
         let (writer_tx, mut writer_rx) =
             mpsc::channel::<Box<dyn FnOnce(&mut SearchStore) + Send + 'static>>(256);
         let dense_boot = Arc::clone(&dense);

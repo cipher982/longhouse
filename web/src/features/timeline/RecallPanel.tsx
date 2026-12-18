@@ -1,5 +1,5 @@
 /**
- * RecallPanel — Turn-level semantic knowledge retrieval.
+ * Search individual conversation turns.
  *
  * Returns small result cards first and fetches transcript context only when a
  * person opens one. Results link directly to the full session in Timeline.
@@ -9,6 +9,7 @@ import { useState } from "react";
 import { copySearchText } from "./copySearchText";
 import "./recall-panel.css";
 import { Link } from "react-router";
+import { config } from "@/shared/lib/config";
 import { useRecall, useRecallContext } from "@/shared/api/useAgentSessions";
 import { useDebouncedValue } from "@/shared/hooks/useDebouncedValue";
 import { plural } from "@/shared/lib/plural";
@@ -137,6 +138,7 @@ function RecallCard({ result }: { result: RecallSearchResult }) {
 
 export function RecallPanel({ project, provider, initialQuery = "" }: RecallPanelProps) {
   const [query, setQuery] = useState(initialQuery);
+  const { embeddingsAvailable } = config;
   const [mode, setMode] = useState<"auto" | "lexical" | "semantic">("auto");
   const debouncedQuery = useDebouncedValue(query, 400);
 
@@ -144,7 +146,7 @@ export function RecallPanel({ project, provider, initialQuery = "" }: RecallPane
     query: debouncedQuery,
     project: project || undefined,
     provider: provider || undefined,
-    mode,
+    mode: embeddingsAvailable ? mode : "auto",
     // No explicit range: search all indexed history, matching the panel's
     // own "across all your sessions" copy below.
     max_results: 8,
@@ -178,26 +180,28 @@ export function RecallPanel({ project, provider, initialQuery = "" }: RecallPane
       <div className="recall-panel-search">
         <Input
           type="search"
-          placeholder="What did we discuss about authentication?"
+          placeholder="Search for a word or phrase"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           className="recall-search-input"
           data-testid="recall-search-input"
           aria-label="Recall search query"
         />
-        <div className="recall-mode" role="group" aria-label="Recall retrieval mode">
-          {(["auto", "semantic", "lexical"] as const).map((option) => (
-            <button
-              key={option}
-              type="button"
-              className={`recall-mode-option${mode === option ? " is-active" : ""}`}
-              aria-pressed={mode === option}
-              onClick={() => setMode(option)}
-            >
-              {option === "auto" ? "Best match" : option === "semantic" ? "By meaning" : "Exact words"}
-            </button>
-          ))}
-        </div>
+        {embeddingsAvailable && (
+          <div className="recall-mode" role="group" aria-label="Recall retrieval mode">
+            {(["auto", "semantic", "lexical"] as const).map((option) => (
+              <button
+                key={option}
+                type="button"
+                className={`recall-mode-option${mode === option ? " is-active" : ""}`}
+                aria-pressed={mode === option}
+                onClick={() => setMode(option)}
+              >
+                {option === "auto" ? "Best match" : option === "semantic" ? "By meaning" : "Exact words"}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="recall-panel-results">

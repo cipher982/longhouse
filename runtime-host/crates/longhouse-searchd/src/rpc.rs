@@ -361,6 +361,12 @@ impl SearchDaemonState {
         params: Value,
         deadline_ns: u64,
     ) -> Result<Value, RpcDispatchError> {
+        if method.starts_with("search.embedding.") && !self.dense.enabled() {
+            return Err(RpcDispatchError::code(
+                "semantic_search_disabled",
+                "Embeddings are disabled for this search index.",
+            ));
+        }
         match method {
             "search.ping.v2" => {
                 let mut ping = self.run_read(|s| s.ping()).await?;
@@ -1069,6 +1075,28 @@ fn validate_index_object(val: &Value) -> Result<(), RpcDispatchError> {
 mod tests {
     use super::*;
     use crate::db::{open_reader_database, open_writer_database};
+
+    #[tokio::test]
+    async fn disabled_index_rejects_embedding_requests_before_accessing_storage() {
+        let (tx, _rx) = mpsc::channel::<WriterJob>(1);
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let state = SearchDaemonState::new(
+            tx,
+            vec![],
+            SearchStore::new(db, Default::default()),
+            Arc::new(ResidentDenseIndex::disabled()),
+            "store".into(),
+            "gen".into(),
+            false,
+        );
+        for method in ["write", "hashes", "source", "query"] {
+            let err = state
+                .dispatch_inner(&format!("search.embedding.{method}.v2"), json!({}), u64::MAX)
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "semantic_search_disabled");
+        }
+    }
 
     #[tokio::test]
     async fn dense_search_direct_lazily_reloads_after_eviction_and_shrink_memory_succeeds() {

@@ -8,10 +8,13 @@ import { RecallPanel } from "../RecallPanel";
 vi.mock("@/shared/lib/clipboard", () => ({ copyToClipboard: vi.fn(async () => true) }));
 
 const hookMocks = vi.hoisted(() => ({
+  embeddingsAvailable: true,
   useRecall: vi.fn(),
   useRecallContext: vi.fn(),
   useDebouncedValue: vi.fn(),
 }));
+
+vi.mock("@/shared/lib/config", () => ({ config: hookMocks }));
 
 vi.mock("@/shared/api/useAgentSessions", () => ({
   useRecall: hookMocks.useRecall,
@@ -24,6 +27,7 @@ vi.mock("@/shared/hooks/useDebouncedValue", () => ({
 
 describe("RecallPanel", () => {
   beforeEach(() => {
+    hookMocks.embeddingsAvailable = true;
     hookMocks.useDebouncedValue.mockReturnValue("migration");
     hookMocks.useRecallContext.mockImplementation((ref: string | null) => ({
       data: ref ? {
@@ -244,6 +248,15 @@ describe("RecallPanel", () => {
 
     expect(hookMocks.useRecallContext).toHaveBeenLastCalledWith(`rr1_${"A".repeat(55)}`);
     expect(screen.getByText("The full migration context.")).toBeInTheDocument();
+  });
+
+  it("keeps search available without offering disabled modes", () => {
+    hookMocks.embeddingsAvailable = false;
+    hookMocks.useRecall.mockReturnValue({ data: undefined, isLoading: false });
+    render(<MemoryRouter><RecallPanel /></MemoryRouter>);
+    expect(screen.getByTestId("recall-search-input")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Recall retrieval mode" })).toBeNull();
+    expect(hookMocks.useRecall).toHaveBeenLastCalledWith(expect.objectContaining({ mode: "auto" }));
   });
 
   it("requests only the explicitly selected retrieval mode", async () => {

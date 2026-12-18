@@ -53,15 +53,44 @@ fn snapshot_resident_bytes(snap: &DenseSnapshot) -> usize {
 const DEAD_EPISODE_COMPACT_MIN: usize = 4_096;
 const DEAD_EPISODE_COMPACT_DIVISOR: usize = 8;
 
+/// Serving and standalone search processes must agree on the opt-in.
+pub fn embeddings_enabled_from_env() -> bool {
+    std::env::var("LONGHOUSE_EMBEDDINGS_ENABLED").as_deref() == Ok("1")
+}
+
 pub struct ResidentDenseIndex {
+    enabled: bool,
     pub model: String,
     pub dims: usize,
     inner: RwLock<DenseInner>,
 }
 
 impl ResidentDenseIndex {
+    pub fn for_store(store: &mut crate::store::SearchStore, enabled: bool) -> Self {
+        use longhouse_search_core::episodes::{ACTIVE_EMBEDDING_DIMS, ACTIVE_EMBEDDING_MODEL};
+        if !enabled {
+            return Self::disabled();
+        }
+        let _ = store.prune_inactive_embedding_spaces(ACTIVE_EMBEDDING_MODEL);
+        Self::new(ACTIVE_EMBEDDING_MODEL, ACTIVE_EMBEDDING_DIMS)
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Search publications also refresh dense metadata. A disabled index must stay
+    /// empty across startup, session changes and lazy reloads, even on a reused DB.
+    pub fn disabled() -> Self {
+        Self {
+            enabled: false,
+            ..Self::new("", 0)
+        }
+    }
+
     pub fn new(model: impl Into<String>, dims: usize) -> Self {
         Self {
+            enabled: true,
             model: model.into(),
             dims,
             inner: RwLock::new(DenseInner {
@@ -144,6 +173,9 @@ impl ResidentDenseIndex {
         conn: &Connection,
         session_id: &str,
     ) -> Result<EmbeddingCoverage> {
+        if !self.enabled {
+            return Ok(EmbeddingCoverage::empty());
+        }
         let already_loaded = self.inner.read().loaded;
         if !already_loaded {
             return self.refresh_from_db(conn);
@@ -379,6 +411,9 @@ impl ResidentDenseIndex {
     /// Rebuild the resident snapshot from SQLite, fenced strictly to
     /// `s.generation_id = e.generation_id AND s.indexed_through = e.revision`.
     pub fn refresh_from_db(&self, conn: &Connection) -> Result<EmbeddingCoverage> {
+        if !self.enabled {
+            return Ok(EmbeddingCoverage::empty());
+        }
         // 1. Expected published sessions (non-tombstoned, with events).
         let mut expected_sessions_map: HashMap<String, (String, i64)> = HashMap::new();
         {
@@ -629,6 +664,17 @@ impl ResidentDenseIndex {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn disabled_index_never_reads_even_when_refreshing_a_session() {
+        // No schema: any attempt to load or refresh from SQLite would fail.
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let index = super::ResidentDenseIndex::disabled();
+        index.refresh_from_db(&db).unwrap();
+        index.refresh_session_from_db(&db, "changed").unwrap();
+        assert!(!index.ready());
+        assert_eq!(index.resident_bytes(), 0);
+    }
+
     use super::*;
     use crate::db::open_writer_database;
     use longhouse_search_core::visibility::SessionScopeFilter;

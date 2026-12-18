@@ -3,7 +3,6 @@
 use anyhow::{anyhow, Context, Result};
 use clap::Parser;
 use longhouse_core::catalog_rpc::{read_request_frame, write_response_frame};
-use longhouse_search_core::episodes::{ACTIVE_EMBEDDING_DIMS, ACTIVE_EMBEDDING_MODEL};
 use longhouse_search_core::fts_structure::fts_full_merge_due;
 use longhouse_searchd::db::{open_reader_database, open_writer_database};
 use longhouse_searchd::dense::ResidentDenseIndex;
@@ -94,15 +93,13 @@ async fn main() -> Result<()> {
     let writer_conn = open_writer_database(&db_path)?;
     let mut writer_store = SearchStore::new(writer_conn, objects_root.clone());
     writer_store.startup_maintenance()?;
-    let _ = writer_store.prune_inactive_embedding_spaces(ACTIVE_EMBEDDING_MODEL);
+    let dense = Arc::new(ResidentDenseIndex::for_store(
+        &mut writer_store,
+        longhouse_searchd::dense::embeddings_enabled_from_env(),
+    ));
     let ping = writer_store.ping()?;
     let store_id = ping["store_id"].as_str().unwrap_or("").to_string();
     let schema_generation = ping["schema_generation"].as_str().unwrap_or("").to_string();
-
-    let dense = Arc::new(ResidentDenseIndex::new(
-        ACTIVE_EMBEDDING_MODEL,
-        ACTIVE_EMBEDDING_DIMS,
-    ));
 
     // Dedicated single FIFO writer OS thread
     let (writer_tx, mut writer_rx) =

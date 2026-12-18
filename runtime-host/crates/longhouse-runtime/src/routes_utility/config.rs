@@ -191,7 +191,6 @@ pub struct UtilityConfig {
     pub allowed_models_non_admin: Vec<String>,
     pub models: Vec<ModelApiEntry>,
     pub llm_available: bool,
-    pub embeddings_configured: bool,
     pub ai_titles_enabled: bool,
     pub canary_token: Option<String>,
     pub metrics_token: Option<String>,
@@ -203,8 +202,7 @@ pub struct UtilityConfig {
 
 impl Default for UtilityConfig {
     fn default() -> Self {
-        let (models, _, embeddings_configured) =
-            parse_models_catalog(DEFAULT_MODELS_JSON, |_| false);
+        let (models, _) = parse_models_catalog(DEFAULT_MODELS_JSON, |_| false);
         Self {
             environment: String::new(),
             testing: false,
@@ -222,7 +220,6 @@ impl Default for UtilityConfig {
             allowed_models_non_admin: Vec::new(),
             models,
             llm_available: false,
-            embeddings_configured,
             ai_titles_enabled: false,
             canary_token: None,
             metrics_token: None,
@@ -277,7 +274,7 @@ impl UtilityConfig {
             .collect();
 
         let raw_models_json = load_models_json_from_env();
-        let (models, llm_available, embeddings_configured) =
+        let (models, llm_available) =
             parse_models_catalog(&raw_models_json, |key_name| {
                 env_nonempty(key_name).is_some()
             });
@@ -303,7 +300,6 @@ impl UtilityConfig {
             allowed_models_non_admin,
             models,
             llm_available,
-            embeddings_configured,
             ai_titles_enabled: env_is_truthy("AI_TITLES_AND_SUMMARIES_ENABLED"),
             canary_token: env_nonempty("LONGHOUSE_CANARY_TOKEN")
                 .or_else(|| env_nonempty("CANARY_TOKEN")),
@@ -348,7 +344,7 @@ pub(super) fn default_api_key_env_for_provider(provider: &str) -> Option<&'stati
     }
 }
 
-pub(super) fn parse_models_catalog<F>(raw: &str, mut key_present: F) -> (Vec<ModelApiEntry>, bool, bool)
+pub(super) fn parse_models_catalog<F>(raw: &str, mut key_present: F) -> (Vec<ModelApiEntry>, bool)
 where
     F: FnMut(&str) -> bool,
 {
@@ -426,12 +422,7 @@ where
         }
     }
 
-    let embeddings_configured = parsed
-        .pointer("/embedding/default/provider")
-        .and_then(Value::as_str)
-        == Some("local-onnx");
-
-    (entries, llm_available, embeddings_configured)
+    (entries, llm_available)
 }
 
 // ---------------------------------------------------------------------------

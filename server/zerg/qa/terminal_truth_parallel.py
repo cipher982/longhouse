@@ -292,7 +292,7 @@ def make_shards(
         shard = Shard(f"{scenario}-{slot}", scenario, members, engine, cli, list(flags))
         if scenario == EMBEDDING_SHARD[0] and any(u.cell.startswith(EMBEDDING_SHARD[1] + "/") for u in members):
             shard.embedding = True
-            shard.flags += ["--host-env", EMBEDDING_ON]
+            shard.flags += ["--host-env", "LONGHOUSE_EMBEDDINGS_ENABLED=1", "--host-env", EMBEDDING_ON]
             if embed_model_dir is not None:  # a checksum-verified copy that outlives the checkout
                 shard.flags += ["--host-env", f"LONGHOUSE_EMBED_MODEL_DIR={embed_model_dir}"]
         shards.append(shard)

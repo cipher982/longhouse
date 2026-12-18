@@ -1628,10 +1628,20 @@ async fn execute_recall_for_owner(
     raw_pairs: &[(String, String)],
 ) -> Response {
     let handler_started = Instant::now();
-    let params = match parse_recall_query_params(raw_pairs) {
+    let mut params = match parse_recall_query_params(raw_pairs) {
         Ok(p) => p,
         Err((code, body)) => return (code, Json(body)).into_response(),
     };
+
+    if !state.host.embedder.is_configured() {
+        if params.mode == RecallMode::Semantic {
+            return (StatusCode::BAD_REQUEST, Json(json!({"detail": {
+                "code": "semantic_search_disabled",
+                "message": "Semantic search is disabled. Use auto or lexical search."
+            }}))).into_response();
+        }
+        params.mode = RecallMode::Lexical;
+    }
 
     let candidate_depth = (params.max_results * CANDIDATE_DEPTH_FACTOR)
         .max(params.max_results)
@@ -2451,7 +2461,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unconfigured_embedder_degrades_auto_gracefully_and_fails_semantic_loudly() {
+    async fn disabled_embeddings_use_lexical_only_and_reject_explicit_semantic() {
         let tmp_root = std::env::temp_dir().join(format!(
             "longhouse-recall-unconfigured-{}",
             Uuid::new_v4().simple()
@@ -2480,21 +2490,23 @@ mod tests {
 
         let app = router().with_state(tenant.app_state());
 
-        // Auto mode: lexical serves, dense is honestly reported in `degraded`.
+        // Keyword-only operation is healthy.
         let (st_auto, _, body_auto) =
             get_json_with_headers(&app, "/api/agents/recall?query=nginx+reverse+proxy&mode=auto")
                 .await;
         assert_eq!(st_auto, StatusCode::OK, "body_auto={body_auto}");
         assert_eq!(body_auto["lanes"], json!(["lexical"]));
         assert_eq!(body_auto["results"][0]["session_id"], sid);
-        assert_eq!(body_auto["degraded"][0]["lane"], "dense");
-        assert_eq!(body_auto["degraded"][0]["code"], "embedder_unavailable");
-
-        // Semantic-only mode: fails loudly with 503 embedder_unavailable.
+        assert_eq!(body_auto["degraded"], json!([]));
+        let (status, headers, body) =
+            get_json_with_headers(&app, "/api/timeline/recall?query=nginx").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["lanes"], json!(["lexical"]));
+        assert!(headers.get("x-recall-embedding-model").is_none());
         let (st_sem, _, body_sem) =
             get_json_with_headers(&app, "/api/agents/recall?query=nginx&mode=semantic").await;
-        assert_eq!(st_sem, StatusCode::SERVICE_UNAVAILABLE, "body_sem={body_sem}");
-        assert_eq!(body_sem["detail"]["code"], "embedder_unavailable");
+        assert_eq!(st_sem, StatusCode::BAD_REQUEST, "body_sem={body_sem}");
+        assert_eq!(body_sem["detail"]["code"], "semantic_search_disabled");
 
         drop(app);
         drop(tenant);

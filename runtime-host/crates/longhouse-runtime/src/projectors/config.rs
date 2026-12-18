@@ -167,8 +167,9 @@ impl ProjectorsConfig {
         let search_projector_enabled = env_bool("LONGHOUSE_SEARCH_PROJECTOR_ENABLED", prod_or_e2e);
         let semantic_projector_enabled =
             env_bool("LONGHOUSE_SEMANTIC_PROJECTOR_ENABLED", prod_or_e2e);
-        let embeddings_projector_disabled =
-            env_truthy("LONGHOUSE_EMBEDDING_PROJECTOR_DISABLED") || testing;
+        let embeddings_projector_disabled = !longhouse_searchd::dense::embeddings_enabled_from_env()
+            || env_truthy("LONGHOUSE_EMBEDDING_PROJECTOR_DISABLED")
+            || testing;
 
         let render_shadow_enabled = env_bool("LONGHOUSE_RENDER_SHADOW", !testing);
         let host_render_enabled = env_bool("LONGHOUSE_HOST_RENDER", !testing);

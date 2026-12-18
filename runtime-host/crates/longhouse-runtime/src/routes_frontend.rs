@@ -92,7 +92,7 @@ impl Default for FrontendConfig {
             control_plane_url: None,
             google_client_id: None,
             single_tenant: true,
-            embeddings_available: true,
+            embeddings_available: false,
             umami_website_id: None,
             umami_script_src: None,
             umami_domains: None,
@@ -187,7 +187,7 @@ impl FrontendConfig {
             control_plane_url,
             google_client_id,
             single_tenant,
-            embeddings_available: true,
+            embeddings_available: false,
             umami_website_id,
             umami_script_src,
             umami_domains,
@@ -1493,7 +1493,7 @@ mod tests {
         assert!(js.contains("window.WS_BASE_URL=\"wss://longhouse.ai\";\n"));
         assert!(js.contains("window.__APP_MODE__=\"production\";\n"));
         assert!(js.contains("window.__SINGLE_TENANT__=true;\n"));
-        assert!(js.contains("window.__EMBEDDINGS_AVAILABLE__=true;\n"));
+        assert!(js.contains("window.__EMBEDDINGS_AVAILABLE__=false;\n"));
         assert!(js.contains("window.__UMAMI_WEBSITE_ID__=\"site-123\";\n"));
         assert!(js.contains("window.__UMAMI_TAG__=\"prod\";\n"));
 
