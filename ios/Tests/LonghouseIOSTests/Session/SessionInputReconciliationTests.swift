@@ -848,6 +848,14 @@ struct SessionInputReconciliationTests {
     }
 
     @Test
+    func anOlderServerWithoutDeliveryReadsFromTheReceiptStatus() {
+        #expect(SessionViewModel.submittedPhase(for: state(nil, status: "delivered")) == .sent)
+        #expect(SessionViewModel.submittedPhase(for: state(nil, status: "queued")) == .queued)
+        #expect(SessionViewModel.submittedPhase(for: state(nil, status: "failed")) == .failed)
+        #expect(SessionViewModel.submittedPhase(for: state(nil, status: "delivering")) == .submitting)
+    }
+
+    @Test
     func queuedWaitsForTheRunningTurn() {
         #expect(SessionViewModel.submittedPhase(for: state("queued", status: "queued")) == .queued)
         #expect(SessionViewModel.submittedPhase(for: state("queued", turnState: "queued")) == .queued)
@@ -910,11 +918,6 @@ struct SessionInputReconciliationTests {
         // Delivered, then its run failed before the transcript recorded it.
         #expect(SessionViewModel.submittedPhase(for: state("failed", status: "delivered", turnState: "failed")) == .failed)
         #expect(SessionViewModel.submittedPhase(for: state("cancelled", status: "cancelled")) == .failed)
-    }
-
-    @Test
-    func aReceiptWithNoDeliveryFromAnOlderServerReadsAsSending() {
-        #expect(SessionViewModel.submittedPhase(for: state(nil, status: "delivered")) == .submitting)
     }
 
     @Test

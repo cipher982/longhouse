@@ -308,7 +308,9 @@ extension SessionViewModel {
     static func submittedPhase(for receipt: SessionInputReceiptState) -> SubmittedInputPhase {
         let turnState = receipt.turn?.state.lowercased() ?? ""
         let turnRuns = workingConsoleTurnStates.contains(turnState)
-        switch receipt.delivery ?? "sending" {
+        // A server older than the phone sends no `delivery`; its receipt
+        // status is close enough until the server catches up.
+        switch receipt.delivery ?? receipt.deliveryStatus?.lowercased() ?? "sending" {
         case "queued": return .queued
         case "starting": return .working
         case "delivered": return turnRuns && receipt.eventId == nil ? .working : .sent
