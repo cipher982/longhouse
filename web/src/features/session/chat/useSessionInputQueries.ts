@@ -10,31 +10,22 @@ import { HOST_LINK_COPY } from "@/shared/hostLink/copy";
 import type { TimelineItem } from "@/shared/session/model";
 import type { InputRow } from "@/shared/session/model/inputRows";
 import { rememberSendPreviews } from "./sendPreviews";
-import {
-  loadedSends,
-  transcriptShowsSend,
-  failedBeforeRecorded,
-  isSettledDelivery,
-} from "./unrecordedInputs";
+import { loadedSends, transcriptShowsSend } from "./unrecordedInputs";
 import {
   ACCEPTED_INPUT_PHASES,
   activeConsoleTurnPhase,
   ATTACHMENTS_LOST_DETAIL,
   clearInputOutbox,
   durableSubmittedInputRowId,
-  gaveUpWithoutAnswer,
-  hasUnknownDeliveryError,
   inTranscript,
   isEndedTurnSteer,
   loadInputOutboxes,
-  NONTERMINAL_CONSOLE_TURN_STATES,
+  pendingFromReceipt,
   NOT_SENT_DETAIL,
   NOT_SENT_STATUS,
   readDismissedInputIds,
-  receiptFailureText,
+  receiptDelivery,
   retainDeliveredInputOutbox,
-  STALE_CONSOLE_TURN_DETAIL,
-  stoppedAfterDelivery,
   summarizeInputAttachments,
   type PendingManagedLocalInput,
 } from "./inputOutboxStorage";
@@ -229,12 +220,10 @@ export function useSessionInputQueries({
         if (windowActivity === "hidden" || pending.phase === "delivered") return false;
         const pollMs = windowActivity === "ambient" ? 10_000 : 2_000;
         const row = query.state.data as QueuedInputSummary | null | undefined;
-        const turnState = row?.turn?.state;
         // A stale turn or an unanswered send can still settle (a late echo
         // links it as delivered), so it is read slowly, never abandoned.
-        const unsettled =
-          (turnState && NONTERMINAL_CONSOLE_TURN_STATES.has(turnState) && row?.turn?.is_fresh !== true) ||
-          gaveUpWithoutAnswer(row);
+        const delivery = receiptDelivery(row);
+        const unsettled = delivery === "stale" || delivery === "unconfirmed";
         return unsettled ? Math.max(pollMs, 10_000) : pollMs;
       },
     })),
@@ -256,6 +245,7 @@ export function useSessionInputQueries({
         row?.disposition ?? null,
         row?.delivery_status ?? null,
         row?.last_error ?? null,
+        row?.delivery ?? null,
         row?.turn?.turn_id ?? null,
         row?.turn?.run_id ?? null,
         row?.turn?.state ?? null,
@@ -305,8 +295,8 @@ export function useSessionInputQueries({
           transcriptShowsSend({ ...receipt, client_request_id: pending.clientRequestId }, loaded) ||
           (pending.phase === "delivered" &&
             servedReceipt != null &&
-            isSettledDelivery(servedReceipt) &&
-            !failedBeforeRecorded(servedReceipt))
+            receiptDelivery(servedReceipt) === "delivered" &&
+            !activeConsoleTurnPhase(servedReceipt.turn?.state))
         );
       })
       .map((pending) => pending.clientRequestId);
@@ -350,96 +340,25 @@ export function useSessionInputQueries({
             : pending;
         }
 
-        const turnState = receipt.turn?.state;
-        const completed =
-          turnState === "completed" ||
-          (!turnState && receipt.status === "delivered") ||
-          inTranscript(receipt);
-        if (completed) {
+        const verdict = pendingFromReceipt(receipt);
+        const ids = {
+          serverInputId: receipt.id ?? pending.serverInputId,
+          serverLiveInputId: receipt.live_input_id ?? pending.serverLiveInputId,
+        };
+        if (verdict.phase === "delivered") {
           retainDeliveredInputOutbox(sessionId, pending.clientRequestId);
           return {
             ...pending,
+            ...ids,
             phase: "delivered",
             attachments: [],
             attachmentSummaries:
               pending.attachmentSummaries ??
               summarizeInputAttachments(pending.attachments),
-            serverInputId: receipt.id ?? pending.serverInputId,
-            serverLiveInputId:
-              receipt.live_input_id ?? pending.serverLiveInputId,
-            deliveryStatus: receipt.status,
+            deliveryStatus: verdict.deliveryStatus,
           };
         }
-
-        const activePhase =
-          receipt.turn?.is_fresh === true
-            ? activeConsoleTurnPhase(turnState)
-            : null;
-        if (activePhase) {
-          return {
-            ...pending,
-            phase: activePhase,
-            serverInputId: receipt.id ?? pending.serverInputId,
-            serverLiveInputId:
-              receipt.live_input_id ?? pending.serverLiveInputId,
-          };
-        }
-        if (hasUnknownDeliveryError(receipt.last_error)) {
-          return {
-            ...pending,
-            serverInputId: receipt.id ?? pending.serverInputId,
-            serverLiveInputId:
-              receipt.live_input_id ?? pending.serverLiveInputId,
-            phase: "unknown",
-            deliveryStatus: receipt.status,
-            detail: receiptFailureText(receipt),
-          };
-        }
-        if (
-          turnState &&
-          NONTERMINAL_CONSOLE_TURN_STATES.has(turnState) &&
-          receipt.turn?.is_fresh !== true
-        ) {
-          return {
-            ...pending,
-            phase: "unknown",
-            serverInputId: receipt.id ?? pending.serverInputId,
-            serverLiveInputId:
-              receipt.live_input_id ?? pending.serverLiveInputId,
-            deliveryStatus: receipt.status,
-            detail: STALE_CONSOLE_TURN_DETAIL,
-          };
-        }
-        if (stoppedAfterDelivery(receipt)) {
-          return {
-            ...pending,
-            phase: "delivered",
-            serverInputId: receipt.id ?? pending.serverInputId,
-            serverLiveInputId:
-              receipt.live_input_id ?? pending.serverLiveInputId,
-          };
-        }
-        const failed =
-          receipt.status === "failed" ||
-          receipt.status === "cancelled" ||
-          turnState === "failed" ||
-          turnState === "cancelled";
-        if (failed) {
-          return {
-            ...pending,
-            phase: "failed",
-            serverInputId: receipt.id ?? pending.serverInputId,
-            serverLiveInputId:
-              receipt.live_input_id ?? pending.serverLiveInputId,
-            deliveryStatus: receipt.status ?? turnState,
-            retryable: receipt.last_error_retryable === true,
-            detail:
-              receiptFailureText(receipt) ||
-              (receipt.status === "cancelled" || turnState === "cancelled"
-                ? "Input was cancelled before completion."
-                : "Input delivery failed."),
-          };
-        }
+        if (verdict.phase) return { ...pending, ...ids, ...verdict, phase: verdict.phase };
         // "Sending…" only while this page has a request out for it (or a
         // same-ID re-send or update wait scheduled). Otherwise a receipt that
         // is still delivering is Not confirmed: a request that died after
@@ -448,18 +367,7 @@ export function useSessionInputQueries({
           postsInFlightRef.current.has(pending.clientRequestId) ||
           autoRetryTimersRef.current.has(pending.clientRequestId) ||
           hostResumeRetryWaitersRef.current.has(pending.clientRequestId);
-        return {
-          ...pending,
-          serverInputId: receipt.id ?? pending.serverInputId,
-          serverLiveInputId:
-            receipt.live_input_id ?? pending.serverLiveInputId,
-          phase:
-            receipt.status === "queued"
-              ? "queued"
-              : stillSending
-                ? pending.phase
-                : "unknown",
-        };
+        return { ...pending, ...ids, phase: stillSending ? pending.phase : "unknown" };
       },
     );
     if (

@@ -11,6 +11,10 @@ enum SubmittedInputPhase: String, Sendable, Hashable {
     /// The receipt failed with a delivery-unknown code: the server gave up
     /// waiting for an echo, but the message may still reach the agent.
     case noAnswer
+    /// A Console turn holds the message but its machine has sent no recent
+    /// signal, so its status is unknown. Nothing failed and nothing is
+    /// pressable; the row keeps reading its receipt.
+    case stale
     /// Every POST failed in transport and the server has no receipt.
     case notSent
     case failed

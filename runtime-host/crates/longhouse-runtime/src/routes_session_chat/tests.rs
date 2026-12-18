@@ -587,3 +587,127 @@ fn the_receipts_fingerprint_changes_when_a_turn_goes_stale() {
     assert_ne!(sig(&[row("active", true)]), sig(&[row("completed", true)]));
     assert_ne!(sig(&[row("active", true)]), sig(&[]));
 }
+
+fn delivery_of(receipt: serde_json::Value) -> String {
+    let mut receipt = receipt;
+    receipt["id"] = json!("r1");
+    receipt["session_id"] = json!("s1");
+    super::project_receipt_summary(&receipt, 1, None)["delivery"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn turn_receipt(status: &str, intent: &str, state: &str, fresh: bool) -> serde_json::Value {
+    json!({"status": status, "intent": intent,
+           "turn": {"turn_id": "t1", "state": state, "is_fresh": fresh}})
+}
+
+fn failed_with(code: &str) -> serde_json::Value {
+    json!({"status": "failed", "error_json": json!({"code": code, "message": "m"}).to_string()})
+}
+
+#[test]
+fn delivery_queued_waits_for_the_running_turn() {
+    assert_eq!(delivery_of(json!({"status": "queued", "intent": "follow_up"})), "queued");
+    assert_eq!(delivery_of(turn_receipt("queued", "auto", "queued", true)), "queued");
+    assert_eq!(delivery_of(turn_receipt("delivering", "auto", "queued", true)), "queued");
+}
+
+#[test]
+fn delivery_waiting_for_machine_is_the_saved_offline_rule() {
+    let offline = json!({"status": "delivering",
+        "error_json": json!({"code": "machine_unreachable"}).to_string()});
+    assert_eq!(delivery_of(offline), "waiting_for_machine");
+    let mut with_turn = turn_receipt("delivering", "auto", "starting", true);
+    with_turn["error_json"] = json!({"code": "machine_unreachable"}).to_string().into();
+    assert_eq!(delivery_of(with_turn), "waiting_for_machine");
+}
+
+#[test]
+fn delivery_sending_is_a_receipt_being_handed_over() {
+    assert_eq!(delivery_of(json!({"status": "delivering"})), "sending");
+    // A steer has no provider to start, so it is sending, not starting.
+    assert_eq!(delivery_of(turn_receipt("delivering", "steer", "active", true)), "sending");
+    assert_eq!(delivery_of(turn_receipt("delivering", "auto", "draining", true)), "sending");
+    // Runtime restarting: not settled, nothing to press.
+    let mut draining = json!({"status": "delivering"});
+    draining["error_json"] = json!({"code": "runtime_draining"}).to_string().into();
+    assert_eq!(delivery_of(draining), "sending");
+}
+
+#[test]
+fn delivery_starting_is_a_console_turn_that_does_not_hold_the_message_yet() {
+    assert_eq!(delivery_of(turn_receipt("delivering", "auto", "starting", true)), "starting");
+    assert_eq!(delivery_of(turn_receipt("delivering", "auto", "active", true)), "starting");
+}
+
+#[test]
+fn delivery_delivered_is_the_provider_having_it() {
+    assert_eq!(delivery_of(json!({"status": "delivered"})), "delivered");
+    assert_eq!(delivery_of(turn_receipt("delivered", "auto", "active", true)), "delivered");
+    assert_eq!(delivery_of(turn_receipt("delivered", "auto", "completed", true)), "delivered");
+    // Stopped after delivery: the provider still has it.
+    assert_eq!(delivery_of(turn_receipt("delivered", "auto", "cancelled", true)), "delivered");
+    // In the transcript, whatever else the receipt says.
+    let mut recorded = failed_with("delivery_unknown");
+    recorded["durable_event_id"] = json!("e1");
+    assert_eq!(delivery_of(recorded), "delivered");
+}
+
+#[test]
+fn delivery_stale_is_a_quiet_console_turn_delivered_or_not() {
+    assert_eq!(delivery_of(turn_receipt("delivering", "auto", "active", false)), "stale");
+    // The provider has it, but web keeps the no-recent-signal caveat on it.
+    assert_eq!(delivery_of(turn_receipt("delivered", "auto", "active", false)), "stale");
+    assert_eq!(delivery_of(turn_receipt("queued", "auto", "queued", false)), "stale");
+    // No is_fresh at all reads as not fresh.
+    let no_fresh = json!({"status": "delivering",
+        "turn": {"turn_id": "t1", "state": "draining"}});
+    assert_eq!(delivery_of(no_fresh), "stale");
+    // A turn that ended says nothing about staleness.
+    assert_eq!(delivery_of(turn_receipt("delivered", "auto", "completed", false)), "delivered");
+}
+
+#[test]
+fn delivery_unconfirmed_is_the_server_giving_up_on_the_machine() {
+    for code in ["delivery_unknown", "provider_unknown", "input_receipt_unknown"] {
+        assert_eq!(delivery_of(failed_with(code)), "unconfirmed", "{code}");
+    }
+}
+
+#[test]
+fn delivery_failed_includes_a_run_that_failed_before_the_transcript_recorded_it() {
+    assert_eq!(delivery_of(failed_with("send_failed")), "failed");
+    assert_eq!(delivery_of(turn_receipt("delivered", "auto", "failed", true)), "failed");
+    assert_eq!(delivery_of(turn_receipt("failed", "auto", "active", true)), "failed");
+    // Cancelled with an error is a failure the way web draws it today.
+    let cancelled_err = json!({"status": "cancelled",
+        "error_json": json!({"code": "cancelled"}).to_string()});
+    assert_eq!(delivery_of(cancelled_err), "failed");
+}
+
+#[test]
+fn delivery_cancelled_is_a_receipt_cancelled_with_no_error() {
+    assert_eq!(delivery_of(json!({"status": "cancelled"})), "cancelled");
+    assert_eq!(delivery_of(turn_receipt("cancelled", "auto", "completed", true)), "cancelled");
+    // A cancelled receipt on a turn that still runs is not settled.
+    assert_eq!(delivery_of(turn_receipt("cancelled", "auto", "active", true)), "unconfirmed");
+}
+
+#[test]
+fn the_receipts_fingerprint_changes_with_the_delivery_phase() {
+    let summary = |state: &str, fresh: bool| {
+        super::project_receipt_summary(
+            &json!({"id": "r1", "session_id": "s1", "client_request_id": "c1",
+                    "status": "delivered",
+                    "turn": {"turn_id": "t1", "state": state, "is_fresh": fresh}}),
+            1,
+            None,
+        )
+    };
+    assert_ne!(
+        super::receipts_signature(&[summary("active", true)]),
+        super::receipts_signature(&[summary("active", false)])
+    );
+}

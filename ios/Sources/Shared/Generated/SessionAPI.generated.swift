@@ -70,6 +70,7 @@ struct APIQueuedInputSummary: Codable, Hashable, Sendable {
     let clientRequestId: String?
     let command: APIInputCommandResponse?
     let createdAt: String?
+    let delivery: String?
     let deliveryStatus: String?
     let disposition: String?
     let durableEventId: String?

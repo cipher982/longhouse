@@ -7,6 +7,7 @@ import { TimelinePane } from "../TimelinePane";
 import { buildOutboxEntries, type OutboxActionHandlers } from "../chat/buildOutboxEntries";
 import { buildTimelineModel, formatTime, type TimelineItem } from "@/shared/session/model";
 import { servedShellText } from "@/shared/test/servedCallText";
+import { withDelivery } from "@/shared/test/serverDelivery";
 
 // Rows of work sit inside their stretch; these tests are about the rows.
 const render: typeof renderClosed = ((...args: Parameters<typeof renderClosed>) => {
@@ -2173,7 +2174,7 @@ describe("TimelinePane outbox", () => {
       isComposerDisabled: false,
       isSubmitting: false,
       echoed: new Set(),
-      inputRows: receipts.map((input) => ({ input, placement: "anchored" as const, after: -1 })),
+      inputRows: receipts.map((input) => ({ input: withDelivery(input), placement: "anchored" as const, after: -1 })),
       pendingManagedLocalInputs: [],
       turnEndedDraft: null,
       outboxActionsRef: { current: {} as OutboxActionHandlers },

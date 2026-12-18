@@ -20,17 +20,16 @@ import {
   dismissInputReceipt,
   hasUnknownDeliveryError,
   IDEMPOTENCY_CONFLICT_ERROR,
-  inTranscript,
   isTransientSendFailure,
   newClientRequestId,
-  NONTERMINAL_CONSOLE_TURN_STATES,
+  pendingFromReceipt,
   persistInputOutbox,
+  receiptDelivery,
   receiptFailureText,
   RECONNECTING_DETAIL,
   sendRequestSignal,
   setInputWaitingForHostUpdate,
   STALE_CONSOLE_TURN_DETAIL,
-  stoppedAfterDelivery,
   structuredInputErrorDetail,
   UNCONFIRMED_DELIVERY_ERROR,
   type ManagedSendOptions,
@@ -230,12 +229,8 @@ export async function sendManagedLocalInput(
   setIsSubmitting(true);
 
   const setPendingReceipt = (receipt: QueuedInputSummary): ManagedSendResult => {
-    const turnState = receipt.turn?.state;
-    const terminalSuccess =
-      turnState === "completed" ||
-      (!turnState && receipt.status === "delivered") ||
-      inTranscript(receipt);
-    if (terminalSuccess) {
+    const verdict = pendingFromReceipt(receipt);
+    if (verdict.phase === "delivered") {
       markInputDelivered(
         clientRequestId,
         receipt.id,
@@ -243,123 +238,30 @@ export async function sendManagedLocalInput(
       );
       return { kind: "accepted", clientRequestId };
     }
-    const activePhase =
-      receipt.turn?.is_fresh === true
-        ? activeConsoleTurnPhase(turnState)
-        : null;
-    if (activePhase) {
-      setPendingManagedLocalInputs((current) =>
-        current.map((pending) =>
-          pending.clientRequestId === clientRequestId
-            ? {
-                ...pending,
-                phase: activePhase,
-                serverInputId: receipt.id ?? pending.serverInputId,
-                serverLiveInputId:
-                  receipt.live_input_id ?? pending.serverLiveInputId,
-              }
-            : pending,
-        ),
-      );
-      return { kind: "accepted", clientRequestId };
-    }
-    if (hasUnknownDeliveryError(receipt.last_error)) {
-      setPendingManagedLocalInputs((current) =>
-        current.map((pending) =>
-          pending.clientRequestId === clientRequestId
-            ? {
-                ...pending,
-                phase: "unknown",
-                serverInputId: receipt.id ?? pending.serverInputId,
-                serverLiveInputId:
-                  receipt.live_input_id ?? pending.serverLiveInputId,
-                deliveryStatus: receipt.status,
-                detail: receiptFailureText(receipt),
-              }
-            : pending,
-        ),
-      );
-      return {
-        kind: "unknown",
-        clientRequestId,
-        error: UNCONFIRMED_DELIVERY_ERROR,
-      };
-    }
-    if (stoppedAfterDelivery(receipt)) {
-      markInputDelivered(clientRequestId, receipt.id, receipt.live_input_id);
-      return { kind: "accepted", clientRequestId };
-    }
-    const terminalFailure =
-      receipt.status === "failed" ||
-      receipt.status === "cancelled" ||
-      turnState === "failed" ||
-      turnState === "cancelled";
-    if (terminalFailure) {
-      const detail =
-        receiptFailureText(receipt) ||
-        (receipt.status === "cancelled" || turnState === "cancelled"
-          ? "Input was cancelled before completion."
-          : "Input delivery failed.");
-      setPendingManagedLocalInputs((current) =>
-        current.map((pending) =>
-          pending.clientRequestId === clientRequestId
-            ? {
-                ...pending,
-                phase: "failed",
-                serverInputId: receipt.id ?? pending.serverInputId,
-                serverLiveInputId:
-                  receipt.live_input_id ?? pending.serverLiveInputId,
-                deliveryStatus: receipt.status ?? turnState,
-                retryable: receipt.last_error_retryable === true,
-                detail,
-              }
-            : pending,
-        ),
-      );
-      setError(detail);
-      return { kind: "accepted", clientRequestId };
-    }
-    if (
-      turnState &&
-      NONTERMINAL_CONSOLE_TURN_STATES.has(turnState) &&
-      receipt.turn?.is_fresh !== true
-    ) {
-      setPendingManagedLocalInputs((current) =>
-        current.map((pending) =>
-          pending.clientRequestId === clientRequestId
-            ? {
-                ...pending,
-                phase: "unknown",
-                serverInputId: receipt.id ?? pending.serverInputId,
-                serverLiveInputId:
-                  receipt.live_input_id ?? pending.serverLiveInputId,
-                deliveryStatus: receipt.status,
-                detail: STALE_CONSOLE_TURN_DETAIL,
-              }
-            : pending,
-        ),
-      );
-      return { kind: "accepted", clientRequestId };
-    }
     // The request has answered, so this send is no longer "Sending…":
     // a receipt still delivering (or one the server could not settle)
     // is Not confirmed, with Retry, until its exact poll says more.
-    const phase: PendingManagedLocalInput["phase"] =
-      receipt.status === "queued" ? "queued" : "unknown";
+    const phase = verdict.phase ?? "unknown";
+    const detail = verdict.phase === null ? receiptFailureText(receipt) : verdict.detail;
     setPendingManagedLocalInputs((current) =>
       current.map((pending) =>
         pending.clientRequestId === clientRequestId
           ? {
               ...pending,
+              ...verdict,
               phase,
               serverInputId: receipt.id ?? pending.serverInputId,
               serverLiveInputId:
                 receipt.live_input_id ?? pending.serverLiveInputId,
-              detail: receiptFailureText(receipt),
+              ...(verdict.phase === null || verdict.detail !== undefined ? { detail } : {}),
             }
           : pending,
       ),
     );
+    if (phase === "failed") setError(detail ?? "Input delivery failed.");
+    if (receiptDelivery(receipt) === "unconfirmed") {
+      return { kind: "unknown", clientRequestId, error: UNCONFIRMED_DELIVERY_ERROR };
+    }
     return { kind: "accepted", clientRequestId };
   };
 
@@ -479,10 +381,9 @@ export async function sendManagedLocalInput(
         turn: receipt.turn ?? result.turn,
         // The answer says sent; a receipt list read a moment before the
         // server settled it can still say delivering.
-        status:
-          result.outcome === "sent" && receipt.status === "delivering"
-            ? "delivered"
-            : receipt.status,
+        ...(result.outcome === "sent" && receipt.status === "delivering"
+          ? { status: "delivered" as const, delivery: "delivered" as const }
+          : {}),
       });
       if (accepted.kind === "accepted") refreshAfterSend();
       return accepted;
@@ -508,11 +409,7 @@ export async function sendManagedLocalInput(
       refreshAfterSend();
       return { kind: "accepted", clientRequestId };
     }
-    if (
-      result.turn?.state &&
-      NONTERMINAL_CONSOLE_TURN_STATES.has(result.turn.state) &&
-      result.turn.is_fresh !== true
-    ) {
+    if (activeConsoleTurnPhase(result.turn?.state) && result.turn?.is_fresh !== true) {
       setPendingManagedLocalInputs((current) =>
         current.map((pending) =>
           pending.clientRequestId === clientRequestId

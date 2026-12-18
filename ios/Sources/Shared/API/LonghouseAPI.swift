@@ -452,7 +452,8 @@ struct LonghouseAPI: Sendable {
             errorCode: errorCode,
             retryable: retryable,
             errorMessage: errorMessage,
-            command: command
+            command: command,
+            delivery: record["delivery"] as? String
         )
     }
 

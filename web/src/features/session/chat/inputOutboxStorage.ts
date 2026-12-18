@@ -1,4 +1,10 @@
-import type { ConsoleTurnReceipt, InputCommandResponse, SessionInputIntent } from "@/shared/api/index";
+import type {
+  ConsoleTurnReceipt,
+  InputCommandResponse,
+  QueuedInputSummary,
+  ReceiptDelivery,
+  SessionInputIntent,
+} from "@/shared/api/index";
 import { isTransientCatalogCode } from "@/shared/api/catalogRetry";
 import type { TimelineItem } from "@/shared/session/model";
 
@@ -124,13 +130,6 @@ export const NOT_SENT_DETAIL = "couldn't reach Longhouse";
 // "Steering at next step" for a steer with no transcript echo yet) and clears
 // once its echo appears; what the agent is doing belongs to the activity headline.
 export const ACCEPTED_INPUT_PHASES = new Set(["starting", "active", "draining", "delivered"]);
-
-export const NONTERMINAL_CONSOLE_TURN_STATES = new Set([
-  "queued",
-  "starting",
-  "active",
-  "draining",
-]);
 
 export function sendRequestSignal(): AbortSignal | undefined {
   return typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
@@ -581,16 +580,6 @@ function hasProviderDeliveryUnknownError(error?: string | null): boolean {
   );
 }
 
-// A delivered input whose Console turn was then stopped: the message reached
-// the provider and is in the transcript. Only an input cancelled before
-// delivery (receipt status "cancelled") was never sent.
-export function stoppedAfterDelivery(row: {
-  status?: string | null;
-  turn?: { state?: string | null } | null;
-} | null | undefined): boolean {
-  return row?.status === "delivered" && row?.turn?.state === "cancelled";
-}
-
 // A receipt linked to its durable transcript event is in the transcript, so
 // it was delivered whatever its Console turn says: a turn left nonterminal
 // because its run-end never arrived says nothing about the message. The
@@ -606,13 +595,55 @@ export function hasUnknownDeliveryError(error?: string | null): boolean {
   );
 }
 
-// The server's verdict on a send whose machine never answered: the receipt is
-// failed with a delivery-unknown code and no transcript echo links it. A late
-// echo still settles it as delivered, so it is not shown as a failure.
-export function gaveUpWithoutAnswer(
-  row: { status?: string | null; last_error?: string | null } | null | undefined,
-): boolean {
-  return row?.status === "failed" && hasProviderDeliveryUnknownError(row.last_error);
+/** The server's `delivery` for a receipt. An older server sends none: sending. */
+export function receiptDelivery(
+  row: { delivery?: ReceiptDelivery | null } | null | undefined,
+): ReceiptDelivery {
+  return row?.delivery ?? "sending";
+}
+
+/**
+ * What a receipt says to this page's own pending send, read from the
+ * server's `delivery` alone. `phase` null: nothing settled yet, the caller
+ * keeps the send "sending" while a request of this page is out, else not
+ * confirmed. A delivered send whose Console turn still runs keeps that
+ * turn's phase, so it is read until the turn ends.
+ */
+export function pendingFromReceipt(receipt: QueuedInputSummary): {
+  phase: PendingManagedLocalInput["phase"] | null;
+  deliveryStatus?: string | null;
+  retryable?: boolean;
+  detail?: string | null;
+} {
+  const turnPhase = activeConsoleTurnPhase(receipt.turn?.state);
+  switch (receiptDelivery(receipt)) {
+    case "delivered":
+      return !turnPhase || inTranscript(receipt)
+        ? { phase: "delivered", deliveryStatus: receipt.status }
+        : { phase: turnPhase };
+    case "queued":
+      return { phase: "queued" };
+    case "starting":
+    case "sending":
+    case "waiting_for_machine":
+      return { phase: turnPhase };
+    case "stale":
+      return { phase: "unknown", deliveryStatus: receipt.status, detail: STALE_CONSOLE_TURN_DETAIL };
+    case "unconfirmed":
+      return { phase: "unknown", deliveryStatus: receipt.status, detail: receiptFailureText(receipt) };
+    case "failed":
+    case "cancelled": {
+      const cancelled = receiptDelivery(receipt) === "cancelled";
+      return {
+        phase: "failed",
+        deliveryStatus: receipt.status ?? receipt.turn?.state,
+        retryable: receipt.last_error_retryable === true,
+        detail:
+          receiptFailureText(receipt) ||
+          (cancelled ? "Input was cancelled before completion." : "Input delivery failed."),
+      };
+    }
+  }
 }
 
 interface StructuredInputErrorDetail {

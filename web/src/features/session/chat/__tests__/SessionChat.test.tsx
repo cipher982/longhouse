@@ -17,6 +17,7 @@ import type { QueuedInputSummary, SessionLockInfo } from "@/shared/api/index";
 import type { InputRow } from "@/shared/session/model/inputRows";
 import type { TimelineItem } from "@/shared/session/model";
 import { makeSessionStateFacts } from "@/shared/test/sessionState";
+import { serveDelivery, withDelivery } from "@/shared/test/serverDelivery";
 import type { OutboxEntry } from "../../OutboxRow";
 import { HOST_LINK_COPY } from "@/shared/hostLink/copy";
 import { hostLinkStore } from "@/shared/hostLink/store";
@@ -52,7 +53,11 @@ vi.mock("@/shared/api/base", () => {
   }
   return {
     buildUrl: (path: string) => path,
-    request: requestMock,
+    // The server fills each receipt's `delivery`; fixtures state the facts.
+    request: (...args: unknown[]) => {
+      const answer = requestMock(...args);
+      return answer instanceof Promise ? answer.then(serveDelivery) : serveDelivery(answer);
+    },
     ApiError,
   };
 });
@@ -148,7 +153,7 @@ function inputRowsOf(
   receipts: QueuedInputSummary[],
   placement: { placement: "anchored" | "tail"; after: number } = { placement: "tail", after: -1 },
 ): InputRow[] {
-  return receipts.map((input) => ({ input, ...placement }));
+  return receipts.map((input) => ({ input: withDelivery(input), ...placement }));
 }
 
 /** A saved user row as a loaded page holds it. */

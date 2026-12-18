@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { QueuedInputSummary } from "@/shared/api/index";
 import { buildOutboxEntries, type OutboxActionHandlers } from "../buildOutboxEntries";
 import type { PendingManagedLocalInput } from "../inputOutboxStorage";
+import { withDelivery } from "@/shared/test/serverDelivery";
 import type { InputRow } from "@/shared/session/model/inputRows";
 
 function tail(input: QueuedInputSummary): InputRow {
@@ -35,7 +36,8 @@ function build(
 }
 
 function receipt(overrides: Partial<QueuedInputSummary>): QueuedInputSummary {
-  return {
+  // The fixture states the facts; `withDelivery` fills what the server adds.
+  return withDelivery({
     id: 1,
     client_request_id: "crid-1",
     text: "fix the login test",
@@ -44,7 +46,7 @@ function receipt(overrides: Partial<QueuedInputSummary>): QueuedInputSummary {
     created_at: new Date().toISOString(),
     turn: { turn_id: "turn-1", state: "starting", is_fresh: true },
     ...overrides,
-  };
+  });
 }
 
 function pendingSend(overrides: Partial<PendingManagedLocalInput>): PendingManagedLocalInput {
@@ -178,5 +180,103 @@ describe("buildOutboxEntries receipt marks", () => {
     ]);
     expect(lost).toMatchObject({ state: "failed", detail: "the run ended before the agent read it", placement: "anchored" });
     expect(lost.actions?.map((action) => action.label)).toEqual(["Discard"]);
+  });
+});
+
+describe("buildOutboxEntries reads the server's delivery", () => {
+  // Facts that would point the old derivation elsewhere: only `delivery` decides.
+  const served = (delivery: NonNullable<QueuedInputSummary["delivery"]>, extra: Partial<QueuedInputSummary> = {}) =>
+    ({
+      id: 1,
+      client_request_id: "crid-1",
+      text: "fix the login test",
+      intent: "auto",
+      status: "delivering",
+      delivery,
+      created_at: new Date().toISOString(),
+      ...extra,
+    }) as QueuedInputSummary;
+
+  it("draws queued as waiting, or following up, with Cancel, after the in-flight rows", () => {
+    const [waiting] = build([served("queued")]);
+    expect(waiting).toMatchObject({ state: "waiting" });
+    expect(waiting.actions?.map((action) => action.label)).toEqual(["Cancel"]);
+    expect(build([served("queued", { intent: "follow_up" })])[0].state).toBe("follow-up");
+  });
+
+  it("draws waiting_for_machine as offline with the machine's name", () => {
+    expect(build([served("waiting_for_machine")])[0]).toMatchObject({
+      state: "offline",
+      label: "Waiting for cinder",
+      detail: null,
+    });
+  });
+
+  it("draws sending as saved, and a steer as steering", () => {
+    expect(build([served("sending")])[0]).toMatchObject({ state: "saved", detail: null });
+    expect(build([served("sending", { intent: "steer" })])[0].state).toBe("steering");
+  });
+
+  it("marks starting only for a message the provider does not hold yet", () => {
+    expect(build([served("starting")])[0]).toMatchObject({ state: "saved", starting: true });
+    expect(build([served("sending")])[0].starting).toBe(false);
+  });
+
+  it("draws delivered as Delivered", () => {
+    expect(build([served("delivered", { status: "delivered" })])[0]).toMatchObject({ state: "delivered", detail: null });
+  });
+
+  it("says a stale turn has no recent signal, delivered or not, with nothing to press", () => {
+    const noSignal = "no recent signal from its machine, so its status is unknown";
+    const [undelivered] = build([served("stale")]);
+    expect(undelivered).toMatchObject({ state: "saved", detail: noSignal });
+    expect(undelivered.actions).toBeUndefined();
+    expect(build([served("stale", { status: "delivered" })])[0]).toMatchObject({
+      state: "delivered",
+      detail: noSignal,
+    });
+  });
+
+  it("draws unconfirmed as No answer with Hide, never Retry", () => {
+    const [entry] = build([served("unconfirmed", { status: "failed" })]);
+    expect(entry).toMatchObject({ state: "unconfirmed", detail: "it may still reach the agent" });
+    expect(entry.actions?.map((action) => action.label)).toEqual(["Copy", "Hide"]);
+  });
+
+  it("draws failed with the server's sentence, and a failure after delivery with Discard only", () => {
+    const [failed] = build([
+      served("failed", { status: "failed", last_error_message: "Codex could not process this message." }),
+    ]);
+    expect(failed).toMatchObject({ state: "failed", detail: "Codex could not process this message." });
+    const [lost] = build([served("failed", { status: "delivered" })]);
+    expect(lost).toMatchObject({ state: "failed", detail: "the run ended before the agent read it" });
+    expect(lost.actions?.map((action) => action.label)).toEqual(["Discard"]);
+  });
+
+  it("draws a cancelled receipt with no error as nothing", () => {
+    expect(build([served("cancelled", { status: "cancelled" })])).toEqual([]);
+  });
+
+  it("reads a receipt with no delivery (an older server) as sending", () => {
+    const old = served("delivered", { status: "delivered" });
+    delete old.delivery;
+    expect(build([old])[0]).toMatchObject({ state: "saved" });
+  });
+
+  it("draws this page's own send from its receipt's delivery", () => {
+    const pendingUnconfirmed = build(
+      [served("unconfirmed", { status: "failed" })],
+      [pendingSend({ phase: "unknown" })],
+    );
+    expect(pendingUnconfirmed[0]).toMatchObject({ state: "unconfirmed" });
+    expect(
+      build([served("stale")], [pendingSend({ phase: "unknown" })])[0],
+    ).toMatchObject({ state: "saved", detail: expect.stringContaining("no recent signal") });
+    expect(
+      build([served("waiting_for_machine")], [pendingSend({ phase: "starting" })])[0],
+    ).toMatchObject({ state: "offline" });
+    expect(
+      build([served("queued")], [pendingSend({ phase: "queued" })])[0].state,
+    ).toBe("waiting");
   });
 });

@@ -1511,7 +1511,8 @@ struct SessionViewModelTests {
             disposition: .accepted,
             deliveryStatus: "failed",
             liveInputId: "receipt-1",
-            error: error
+            error: error,
+            delivery: "unconfirmed"
         )
         let api = FakeSessionWorkspaceClient(workspaces: [before])
         await api.setSessionInputReceiptResponse(receipt)
@@ -1596,7 +1597,8 @@ struct SessionViewModelTests {
             status: "failed",
             disposition: .accepted,
             deliveryStatus: "failed",
-            error: "provider_delivery_unknown: no echo after 60s"
+            error: "provider_delivery_unknown: no echo after 60s",
+            delivery: "unconfirmed"
         ))
         let model = SessionViewModel(
             apiFactory: { _ in api },
@@ -1986,7 +1988,8 @@ struct SessionViewModelTests {
                     state: "active",
                     transcriptStartedAt: nil,
                     turnId: "stale-turn"
-                )
+                ),
+                delivery: "stale"
             )
         )
         let model = SessionViewModel(
@@ -2002,14 +2005,17 @@ struct SessionViewModelTests {
             await Task.yield()
         }
 
-        #expect(model.submittedInputs.first?.phase == .submitting)
+        // The server says the turn's machine has gone quiet: the row says so
+        // (web shows the same) instead of reading "Sending" for good.
+        #expect(model.submittedInputs.first?.phase == .stale)
         #expect(model.submittedInputs.first?.lastError == nil)
-        // A stale turn slows nothing down: the exact receipt is polled by ID.
+        // A stale turn is never abandoned: its receipt is read slowly, since
+        // a late echo can still settle it.
         #expect(
             SessionViewModel.pendingInputPollDelay(
                 submittedInputs: model.submittedInputs,
                 now: Date()
-            ) == 2_000_000_000
+            ) == 15_000_000_000
         )
         let retained = store.load(
             serverURL: appState.serverURL,

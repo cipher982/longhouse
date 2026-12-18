@@ -125,8 +125,8 @@ extension SessionViewModel {
             return max(0, now.timeIntervalSince(input.createdAt))
         }
         guard let youngest = activeAges.min() else {
-            // A late echo can still settle a no-answer row as delivered.
-            return submittedInputs.contains { $0.phase == .noAnswer } ? 15_000_000_000 : nil
+            // A late echo can still settle a no-answer or stale row as delivered.
+            return submittedInputs.contains { $0.phase == .noAnswer || $0.phase == .stale } ? 15_000_000_000 : nil
         }
         if youngest <= 15 { return 750_000_000 }
         if youngest <= 45 { return 2_000_000_000 }

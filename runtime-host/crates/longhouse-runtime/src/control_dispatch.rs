@@ -4407,6 +4407,7 @@ mod tests {
         assert_eq!(receipt["status"], "delivering");
         assert_eq!(receipt["turn"]["state"], "starting");
         assert_eq!(receipt["waiting_for_machine"], true, "{receipt}");
+        assert_eq!(receipt["delivery"], "waiting_for_machine", "{receipt}");
         assert!(receipt["last_error"].is_null(), "{receipt}");
         assert!(receipt["last_error_code"].is_null(), "{receipt}");
         assert!(

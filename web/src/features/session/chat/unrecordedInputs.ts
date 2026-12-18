@@ -1,4 +1,3 @@
-import type { QueuedInputSummary } from "@/shared/api/sessionChat";
 import { parseUTC } from "@/shared/lib/dateUtils";
 import type { TimelineItem } from "@/shared/session/model/types";
 import { isLivePreviewTimelineItem } from "@/shared/session/model/timelineModel";
@@ -9,24 +8,6 @@ import { isLivePreviewTimelineItem } from "@/shared/session/model/timelineModel"
  * is decided from server facts alone (the request id the server stamps on a
  * row, the receipt's link), so every client that loads the session agrees.
  */
-
-const TERMINAL_TURN_STATES = new Set(["completed", "failed", "cancelled"]);
-
-/** Delivery is over: the receipt says delivered and no Console turn still runs on it. */
-export function isSettledDelivery(row: QueuedInputSummary): boolean {
-  if (row.status !== "delivered") return false;
-  const turnState = row.turn?.state;
-  return !turnState || TERMINAL_TURN_STATES.has(turnState);
-}
-
-/**
- * Handed to the provider, then its run failed before the input became a
- * transcript row: the agent never read it. Only meaningful for a receipt the
- * transcript does not show.
- */
-export function failedBeforeRecorded(row: QueuedInputSummary): boolean {
-  return row.status === "delivered" && row.turn?.state === "failed";
-}
 
 /** What the loaded transcript says about sends: which rows it holds, and up to when. */
 export interface LoadedSends {

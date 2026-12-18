@@ -1,5 +1,5 @@
 import type { RefObject } from "react";
-import type { QueuedInputSummary, SessionInputIntent } from "@/shared/api/index";
+import type { QueuedInputSummary, ReceiptDelivery, SessionInputIntent } from "@/shared/api/index";
 import { HOST_LINK_COPY } from "@/shared/hostLink/copy";
 import { copyToClipboard } from "@/shared/lib/clipboard";
 import {
@@ -10,18 +10,15 @@ import {
 } from "../OutboxRow";
 import { sendPreviewUrls } from "./sendPreviews";
 import type { InputRow } from "@/shared/session/model/inputRows";
-import { failedBeforeRecorded, isSettledDelivery } from "./unrecordedInputs";
 import {
   ACCEPTED_INPUT_PHASES,
-  gaveUpWithoutAnswer,
-  hasUnknownDeliveryError,
   inTranscript,
   isEndedTurnSteer,
   LEGACY_MODEL_WARNING,
   NO_ANSWER_DETAIL,
-  NONTERMINAL_CONSOLE_TURN_STATES,
   NOT_SENT_STATUS,
   readDismissedInputIds,
+  receiptDelivery,
   receiptFailureText,
   STALE_CONSOLE_TURN_DETAIL,
   summarizeInputAttachments,
@@ -64,27 +61,6 @@ interface BuildOutboxEntriesOptions {
   onDismissTurnEndedDraft: () => void;
   /** The machine this session runs on, for "Waiting for cinder". */
   machineName?: string | null;
-}
-
-// A saved send whose machine is not connected: it waits for that machine and
-// starts when it connects, so it reads as waiting, not stale or failed.
-function waitingForMachine(row: QueuedInputSummary | null | undefined): boolean {
-  return row?.waiting_for_machine === true;
-}
-
-// A Console turn has the send and is starting its provider, which does not
-// hold the message yet.
-function startingProvider(
-  intent: string | null | undefined,
-  turnState: string | null | undefined,
-  row: QueuedInputSummary | null | undefined,
-): boolean {
-  return (
-    intent !== "steer" &&
-    (turnState === "starting" || turnState === "active") &&
-    (row == null || row.status === "delivering") &&
-    !waitingForMachine(row)
-  );
 }
 
 export function buildOutboxEntries({
@@ -138,15 +114,34 @@ export function buildOutboxEntries({
   // come from the receipt's status and the intent the server applied.
   const waitingState = (intent: string | null | undefined): OutboxEntryState =>
     isFollowUpIntent(intent) ? "follow-up" : "waiting";
-  // A running Console turn's receipt says how far its input got.
-  const consoleTurnState = (
+  // How a send reads for each phase the server reports. The phase is the
+  // server's (`delivery`); only the wording depends on the intent.
+  const stateFor = (
+    delivery: ReceiptDelivery,
     intent: string | null | undefined,
-    row: QueuedInputSummary | null | undefined,
-  ): OutboxEntryState =>
-    waitingForMachine(row)
-      ? "offline"
-      : receiptOutboxState(intent, row?.status ?? "delivering", false) ??
-        (row?.status === "failed" ? "failed" : "unconfirmed");
+    status?: string | null,
+  ): OutboxEntryState => {
+    switch (delivery) {
+      case "waiting_for_machine":
+        return "offline";
+      case "queued":
+        return waitingState(intent);
+      case "delivered":
+        return "delivered";
+      case "sending":
+      case "starting":
+        return intent === "steer" ? "steering" : "saved";
+      case "stale":
+        // Its machine has gone quiet. A message the provider already holds
+        // still reads Delivered; the caveat rides in the detail.
+        return status === "delivered" ? "delivered" : "saved";
+      case "failed":
+        return "failed";
+      case "unconfirmed":
+      case "cancelled":
+        return "unconfirmed";
+    }
+  };
   const offlineLabel = machineName ? `Waiting for ${machineName}` : null;
   const labelFor = (state: OutboxEntryState) => (state === "offline" ? offlineLabel : null);
   const failed: OutboxEntry[] = [];
@@ -178,7 +173,6 @@ export function buildOutboxEntries({
     }
     const where = placedAs(inputRow);
     const key = `receipt:${clientRequestId ?? row.live_input_id ?? row.id ?? "unknown"}`;
-    const turnState = row.turn?.state;
     const previews = sendPreviewUrls(clientRequestId, (row.attachments ?? []).map((attachment) => attachment.url));
     const attachments = (row.attachments ?? []).map((attachment, index) => ({
       filename: attachment.filename,
@@ -205,15 +199,19 @@ export function buildOutboxEntries({
       );
       continue;
     }
-    if (gaveUpWithoutAnswer(row)) {
+    const delivery = receiptDelivery(row);
+    const entry = {
+      ...where,
+      key,
+      clientRequestId,
+      sentAt: row.created_at ?? null,
+      text: row.text,
+      attachments,
+    };
+    if (delivery === "unconfirmed") {
       // Another client's send (this browser's own are pending rows).
       push({
-        ...where,
-        key,
-        clientRequestId,
-        sentAt: row.created_at ?? null,
-        text: row.text,
-        attachments,
+        ...entry,
         state: "unconfirmed",
         detail: NO_ANSWER_DETAIL,
         actions: [
@@ -221,106 +219,13 @@ export function buildOutboxEntries({
           ...(clientRequestId ? [hideAction(clientRequestId)] : []),
         ],
       }, inFlight);
-    } else if (
-      hasUnknownDeliveryError(row.last_error) ||
-      (turnState &&
-        NONTERMINAL_CONSOLE_TURN_STATES.has(turnState) &&
-        row.turn?.is_fresh !== true)
-    ) {
-      // Not settled yet: it waits, with nothing to press.
-      const offline = waitingForMachine(row);
-      const stale = !offline && !hasUnknownDeliveryError(row.last_error);
-      const state: OutboxEntryState = offline
-        ? "offline"
-        : row.status === "delivered"
-          ? "delivered"
-          : "saved";
+    } else if (delivery === "queued") {
       push({
-        ...where,
-        key,
-        clientRequestId,
-        sentAt: row.created_at ?? null,
-        text: row.text,
-        attachments,
-        state,
-        label: labelFor(state),
-        detail: stale ? STALE_CONSOLE_TURN_DETAIL : null,
-      }, inFlight);
-    } else if (turnState === "queued") {
-      push({
-        ...where,
-        key,
-        clientRequestId,
-        sentAt: row.created_at ?? null,
-        text: row.text,
-        attachments,
-        state: waitingState(row.intent),
+        ...entry,
+        state: stateFor(delivery, row.intent),
         actions: [cancelAction(row)],
       }, queued);
-    } else if (
-      turnState &&
-      NONTERMINAL_CONSOLE_TURN_STATES.has(turnState)
-    ) {
-      const state = consoleTurnState(row.intent, row);
-      push({
-        ...where,
-        key,
-        clientRequestId,
-        sentAt: row.created_at ?? null,
-        text: row.text,
-        attachments,
-        state,
-        label: labelFor(state),
-        starting: startingProvider(row.intent, turnState, row),
-        commandReply: row.command ?? null,
-      }, inFlight);
-    } else if (row.status === "delivering") {
-      const state: OutboxEntryState = waitingForMachine(row)
-        ? "offline"
-        : receiptOutboxState(row.intent, row.status, false) ?? "saved";
-      push({
-        ...where,
-        key,
-        clientRequestId,
-        sentAt: row.created_at ?? null,
-        text: row.text,
-        attachments,
-        state,
-        label: labelFor(state),
-      }, inFlight);
-    } else if (row.status === "queued") {
-      push({
-        ...where,
-        key,
-        clientRequestId,
-        sentAt: row.created_at ?? null,
-        text: row.text,
-        attachments,
-        state: waitingState(row.intent),
-        actions: [cancelAction(row)],
-      }, queued);
-    } else if (isSettledDelivery(row)) {
-      // Delivered, and the transcript does not show it (yet): a steer the
-      // provider has not written down, a send from another client, or one
-      // its run lost. The receipt is its only record, so it stands where the
-      // server put it, for every client.
-      const lost = failedBeforeRecorded(row);
-      push({
-        ...where,
-        key,
-        clientRequestId,
-        sentAt: row.created_at ?? null,
-        text: row.text,
-        attachments,
-        state: lost ? "failed" : "delivered",
-        commandReply: row.command ?? null,
-        detail: lost ? "the run ended before the agent read it" : null,
-        actions: lost && clientRequestId ? [discardAction(clientRequestId)] : undefined,
-      }, inFlight);
-    } else if (
-      row.status === "failed" ||
-      (row.status === "cancelled" && row.last_error)
-    ) {
+    } else if (delivery === "failed" && row.status !== "delivered") {
       // The server says whether the failure happened before the provider read
       // the message (`last_error_retryable`). A delivery-unknown receipt may
       // have landed, and a turn that failed after it started may have taken
@@ -346,17 +251,36 @@ export function buildOutboxEntries({
         ...(clientRequestId ? [discardAction(clientRequestId)] : []),
       ];
       push({
-        ...where,
-        key,
-        clientRequestId,
-        sentAt: row.created_at ?? null,
-        text: row.text,
-        attachments,
+        ...entry,
         state: "failed",
         detail: receiptFailureText(row) || "Input was cancelled before completion.",
         actions:
           failedReceiptActions.length > 0 ? failedReceiptActions : undefined,
       }, failed);
+    } else if (delivery === "failed") {
+      // Delivered, then its run failed before the transcript recorded it: the
+      // agent never read it. The receipt is its only record.
+      push({
+        ...entry,
+        state: "failed",
+        commandReply: row.command ?? null,
+        detail: "the run ended before the agent read it",
+        actions: clientRequestId ? [discardAction(clientRequestId)] : undefined,
+      }, inFlight);
+    } else if (delivery !== "cancelled") {
+      // Not settled, or delivered and the transcript does not show it (yet):
+      // a steer the provider has not written down, a send from another
+      // client, or one its run lost. The receipt is its only record, so it
+      // stands where the server put it, for every client.
+      const state = stateFor(delivery, row.intent, row.status);
+      push({
+        ...entry,
+        state,
+        label: labelFor(state),
+        detail: delivery === "stale" ? STALE_CONSOLE_TURN_DETAIL : null,
+        starting: delivery === "starting",
+        commandReply: row.command ?? null,
+      }, inFlight);
     }
   }
 
@@ -394,13 +318,7 @@ export function buildOutboxEntries({
         receiptOutboxState(appliedIntent, "delivered", !inTranscript(receipt)) ??
         "delivered";
       push({ ...base, state }, inFlight);
-    } else if (
-      pending.phase === "unknown" &&
-      pending.deliveryStatus === "delivered" &&
-      pending.detail === STALE_CONSOLE_TURN_DETAIL
-    ) {
-      push({ ...base, state: "delivered", detail: pending.detail }, inFlight);
-    } else if (pending.phase === "unknown" && gaveUpWithoutAnswer(receipt)) {
+    } else if (pending.phase === "unknown" && receiptDelivery(receipt) === "unconfirmed") {
       // The server waited for the machine past every budget and the
       // transcript never showed the message. It may still arrive (a late
       // echo settles it as delivered), so nothing here claims it failed,
@@ -423,19 +341,20 @@ export function buildOutboxEntries({
       // The row waits, with nothing to press, until the receipt says
       // delivered or failed. Its tick needs Longhouse's own receipt: a send
       // whose answers were lost keeps the clock, since it may not have landed.
-      const state: OutboxEntryState = !receipt
-        ? "sending"
-        : waitingForMachine(receipt)
-          ? "offline"
-          : "saved";
+      const delivery = receipt ? receiptDelivery(receipt) : null;
+      const state: OutboxEntryState =
+        delivery === null
+          ? "sending"
+          : delivery === "waiting_for_machine"
+            ? "offline"
+            : delivery === "stale" && receipt?.status === "delivered"
+              ? "delivered"
+              : "saved";
       push({
         ...base,
         state,
         label: labelFor(state),
-        detail:
-          state === "saved" && pending.detail === STALE_CONSOLE_TURN_DETAIL
-            ? STALE_CONSOLE_TURN_DETAIL
-            : null,
+        detail: delivery === "stale" ? STALE_CONSOLE_TURN_DETAIL : null,
       }, inFlight);
     } else if (pending.phase === "failed") {
       if (turnEndedDraft?.clientRequestId === pending.clientRequestId) {
@@ -500,12 +419,19 @@ export function buildOutboxEntries({
         actions: receipt ? [cancelAction(receipt)] : undefined,
       }, queued);
     } else if (ACCEPTED_INPUT_PHASES.has(pending.phase)) {
-      const state = consoleTurnState(appliedIntent, receipt);
+      // The server has it and a Console turn runs on it. Before its receipt
+      // is here the turn's own phase says it is starting its provider.
+      const delivery: ReceiptDelivery = receipt
+        ? receiptDelivery(receipt)
+        : pending.phase === "starting" || pending.phase === "active"
+          ? "starting"
+          : "sending";
+      const state = stateFor(delivery, appliedIntent);
       push({
         ...base,
         state,
         label: labelFor(state),
-        starting: startingProvider(appliedIntent, receipt?.turn?.state ?? pending.phase, receipt),
+        starting: delivery === "starting" && appliedIntent !== "steer",
       }, inFlight);
     } else {
       push({

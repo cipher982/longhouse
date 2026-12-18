@@ -228,7 +228,7 @@ extension WebTranscriptView {
         case .failed, .notSent:
             tone = "bad"
             label = input.lastError.map { "✕ \($0)" } ?? "✕ \(token) was not sent"
-        case .noAnswer, .needsUserDecision:
+        case .noAnswer, .stale, .needsUserDecision:
             tone = "wait"
             label = submittedStatus(input)
             dot = true
@@ -284,6 +284,7 @@ extension WebTranscriptView {
             return input.deliveryStatus?.lowercased() == "delivered" ? "delivered" : "saved"
         case .sent: return "delivered"
         case .noAnswer: return "saved"
+        case .stale: return input.deliveryStatus?.lowercased() == "delivered" ? "delivered" : "saved"
         case .notSent, .failed, .needsUserDecision: return "failed"
         }
     }
@@ -324,6 +325,7 @@ extension WebTranscriptView {
                 settled: input.inputRowId != nil || input.linkedEventId != nil
             )
         case .noAnswer: return "No answer from your machine: it may still reach the agent"
+        case .stale: return "No recent signal from its machine, so its status is unknown"
         case .notSent: return "Not sent: couldn't reach Longhouse"
         case .failed: return lastError.map { "Not delivered: \($0)" } ?? "Not delivered"
         case .needsUserDecision:

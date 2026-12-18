@@ -274,6 +274,8 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
     /// Saved, and waiting for the session's machine to connect: Longhouse
     /// delivers it then, so it reads as waiting, not stale or failed.
     let waitingForMachine: Bool
+    /// Where the server says this send stands (`delivery`); nil from an older server.
+    let delivery: String?
     /// The server's ids for the input, which name a row with no request id.
     var liveInputId: String? = nil
     var inputId: Int? = nil
@@ -298,8 +300,10 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
         turnState: String? = nil,
         turnStartedAt: String? = nil,
         turnTranscriptStartedAt: String? = nil,
-        waitingForMachine: Bool = false
+        waitingForMachine: Bool = false,
+        delivery: String? = nil
     ) {
+        self.delivery = delivery
         self.clientRequestId = clientRequestId
         self.intent = intent
         self.status = status
@@ -320,7 +324,7 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case clientRequestId, intent, status, createdAt, text, origin
         case eventId = "durableEventId"
-        case eventAt, turn, waitingForMachine, liveInputId
+        case eventAt, turn, waitingForMachine, liveInputId, delivery
         case inputId = "id"
     }
 
@@ -347,6 +351,7 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
         waitingForMachine = try container.decodeIfPresent(Bool.self, forKey: .waitingForMachine) ?? false
         liveInputId = try container.decodeIfPresent(String.self, forKey: .liveInputId)
         inputId = try container.decodeIfPresent(Int.self, forKey: .inputId)
+        delivery = try container.decodeIfPresent(String.self, forKey: .delivery)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -372,6 +377,7 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
         try container.encode(waitingForMachine, forKey: .waitingForMachine)
         try container.encodeIfPresent(liveInputId, forKey: .liveInputId)
         try container.encodeIfPresent(inputId, forKey: .inputId)
+        try container.encodeIfPresent(delivery, forKey: .delivery)
     }
 
     /// A Console turn has this message and is starting its agent, which does
@@ -454,6 +460,10 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
     /// The provider's answer to a delivered slash command, kept on the receipt
     /// so a send the queue or a Console turn delivered settles like a direct one.
     let command: InputCommandReply?
+    /// Where the server says this send stands: `queued`, `waiting_for_machine`,
+    /// `sending`, `starting`, `delivered`, `stale`, `unconfirmed`, `failed` or
+    /// `cancelled`. Nil from an older server, which reads as `sending`.
+    let delivery: String?
 
     /// What the composer shows for this receipt's failure.
     var displayError: String? { errorMessage ?? error }
@@ -474,8 +484,10 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
         errorCode: String? = nil,
         retryable: Bool = false,
         errorMessage: String? = nil,
-        command: InputCommandReply? = nil
+        command: InputCommandReply? = nil,
+        delivery: String? = nil
     ) {
+        self.delivery = delivery
         self.clientRequestId = clientRequestId
         self.intent = intent
         self.status = status
@@ -510,6 +522,7 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
         case retryable
         case errorMessage
         case command
+        case delivery
     }
 
     init(from decoder: Decoder) throws {
@@ -537,7 +550,8 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
             errorCode: try container.decodeIfPresent(String.self, forKey: .errorCode),
             retryable: try container.decodeIfPresent(Bool.self, forKey: .retryable) ?? false,
             errorMessage: try container.decodeIfPresent(String.self, forKey: .errorMessage),
-            command: try container.decodeIfPresent(InputCommandReply.self, forKey: .command)
+            command: try container.decodeIfPresent(InputCommandReply.self, forKey: .command),
+            delivery: try container.decodeIfPresent(String.self, forKey: .delivery)
         )
     }
 }

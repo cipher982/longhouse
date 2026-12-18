@@ -43,6 +43,18 @@ export interface SessionInputAttachmentSummary {
   url?: string | null;
 }
 
+/** Where one send stands, computed by the server (`delivery` on a receipt). */
+export type ReceiptDelivery =
+  | "queued"
+  | "waiting_for_machine"
+  | "sending"
+  | "starting"
+  | "delivered"
+  | "stale"
+  | "unconfirmed"
+  | "failed"
+  | "cancelled";
+
 export interface QueuedInputSummary {
   id?: number | null;
   live_input_id?: string | null;
@@ -56,6 +68,9 @@ export interface QueuedInputSummary {
   status: SessionInputStatus;
   disposition?: InputDisposition;
   delivery_status?: SessionInputStatus | null;
+  /** Where this send stands. Clients draw from this, not from `status` and
+   * `turn`. Absent from an older server, which reads as `sending`. */
+  delivery?: ReceiptDelivery;
   /** The stored failure, `<code>: <detail>`: for logic and debugging. */
   last_error?: string | null;
   last_error_code?: string | null;

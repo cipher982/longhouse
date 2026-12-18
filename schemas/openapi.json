@@ -7082,6 +7082,22 @@
             ],
             "title": "Created At"
           },
+          "delivery": {
+            "description": "Where this send stands, computed by the server so every client draws the same thing. queued: waits for the session's running turn to end. waiting_for_machine: saved, and the session's machine is not connected. sending: Longhouse is handing it to the provider. starting: a Console turn is starting its provider for this message, which does not hold it yet. delivered: the provider has it. stale: a Console turn holds it but its machine has sent no recent signal, so its status is unknown (a receipt already delivered stays delivered). unconfirmed: the server gave up waiting for the machine's answer and it may still arrive. failed: it did not arrive, including delivered then its run failed before the transcript recorded it. cancelled. Absent from an older server.",
+            "enum": [
+              "queued",
+              "waiting_for_machine",
+              "sending",
+              "starting",
+              "delivered",
+              "stale",
+              "unconfirmed",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Delivery",
+            "type": "string"
+          },
           "delivery_status": {
             "anyOf": [
               {

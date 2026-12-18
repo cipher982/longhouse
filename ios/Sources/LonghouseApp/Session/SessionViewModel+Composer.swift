@@ -247,53 +247,20 @@ extension SessionViewModel {
                 }
                 switch receipt.disposition {
                 case .accepted:
-                    let terminalStatus = receipt.deliveryStatus?.lowercased()
-                    let turnState = receipt.turn?.state.lowercased()
-                    // A delivered input whose Console turn was then stopped
-                    // reached the provider: it is sent, not failed.
-                    let stoppedAfterDelivery = terminalStatus == "delivered"
-                        && (turnState == "cancelled" || turnState == "canceled")
-                    let terminalSuccess: Bool = {
-                        if stoppedAfterDelivery { return true }
-                        if receipt.turn != nil {
-                            return turnState == "completed"
-                        }
-                        return terminalStatus == "delivered" || terminalStatus == "sent"
-                    }()
-                    // The server's verdict after waiting for an echo; a later
-                    // echo still settles it as delivered.
-                    let noAnswer = terminalStatus == "failed" && Self.isNoAnswerError(receipt.errorCode ?? receipt.error)
-                    let cancelled = !stoppedAfterDelivery
-                        && (terminalStatus == "cancelled" || turnState == "cancelled")
-                    let terminalFailure = cancelled || (
-                        !noAnswer && (terminalStatus == "failed" || turnState == "failed")
-                    )
-                    let currentTurnIsFresh = receipt.turn?.isFresh == true
-                    let queued = (turnState == "queued" && currentTurnIsFresh)
-                        || (turnState == nil && terminalStatus == "queued")
-                    let workingConsole =
-                        currentTurnIsFresh && Self.workingConsoleTurnStates.contains(turnState ?? "")
-                    // Delivering, a stale Console turn, or anything else
-                    // unsettled stays pending and keeps polling.
-                    let phase: SubmittedInputPhase = {
-                        if terminalSuccess { return .sent }
-                        if workingConsole { return .working }
-                        if queued { return .queued }
-                        if noAnswer { return .noAnswer }
-                        if terminalFailure { return .failed }
-                        return .submitting
-                    }()
-                    if terminalSuccess, !intent.isDeliveryConfirmed {
+                    let phase = Self.submittedPhase(for: receipt)
+                    if phase == .sent, !intent.isDeliveryConfirmed {
                         _ = pendingInputStore.save(intent.confirmedReceiptSummary())
                     }
+                    let cancelled = receipt.delivery == "cancelled"
                     let lastError: String?
-                    if cancelled {
+                    switch phase {
+                    case .failed where cancelled:
                         lastError = "This input was cancelled before completion."
-                    } else if noAnswer {
+                    case .noAnswer:
                         lastError = receipt.displayError
-                    } else if terminalFailure {
+                    case .failed:
                         lastError = receipt.displayError ?? "The turn did not complete."
-                    } else {
+                    default:
                         lastError = nil
                     }
                     updateSubmittedInput(
@@ -331,6 +298,24 @@ extension SessionViewModel {
                 // A failed receipt fetch adds no evidence and cannot erase a
                 // newer accepted turn.
             }
+        }
+    }
+
+    /// What the server's `delivery` means for this phone's own send. The server
+    /// decides where the send stands; this only picks the row that draws it.
+    /// A stopped-after-delivery turn arrives as `delivered`, and a receipt with
+    /// no `delivery` (an older server) reads as `sending`.
+    static func submittedPhase(for receipt: SessionInputReceiptState) -> SubmittedInputPhase {
+        let turnState = receipt.turn?.state.lowercased() ?? ""
+        let turnRuns = workingConsoleTurnStates.contains(turnState)
+        switch receipt.delivery ?? "sending" {
+        case "queued": return .queued
+        case "starting": return .working
+        case "delivered": return turnRuns && receipt.eventId == nil ? .working : .sent
+        case "stale": return .stale
+        case "unconfirmed": return .noAnswer
+        case "failed", "cancelled": return .failed
+        default: return turnRuns ? .working : .submitting // sending, waiting_for_machine
         }
     }
 
@@ -1009,6 +994,7 @@ extension SessionViewModel {
                 || input.phase == .submitting
                 || input.phase == .working
                 || input.phase == .noAnswer
+                || input.phase == .stale
                 || input.phase == .notSent
             else { continue }
             // A queued Console turn has not started, so it keeps its row until

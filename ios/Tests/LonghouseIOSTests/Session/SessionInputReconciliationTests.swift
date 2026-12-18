@@ -730,4 +730,114 @@ struct SessionInputReconciliationTests {
         #expect(error.isRuntimeDraining)
         #expect(!error.isProviderDeliveryUnknown)
     }
+
+    // MARK: The server's delivery decides the pending row's phase
+
+    private func state(
+        _ delivery: String?,
+        status: String = "delivering",
+        turnState: String? = nil,
+        eventId: String? = nil,
+        error: String? = nil
+    ) -> SessionInputReceiptState {
+        SessionInputReceiptState(
+            clientRequestId: "req-1",
+            intent: "auto",
+            status: status,
+            disposition: .accepted,
+            deliveryStatus: status,
+            turn: turnState.map {
+                ConsoleTurnReceipt(
+                    isFresh: true, origin: "user", receiptId: nil, runId: "run-1",
+                    startedAt: nil, state: $0, transcriptStartedAt: nil, turnId: "turn-1"
+                )
+            },
+            eventId: eventId,
+            error: error,
+            delivery: delivery
+        )
+    }
+
+    @Test
+    func queuedWaitsForTheRunningTurn() {
+        #expect(SessionViewModel.submittedPhase(for: state("queued", status: "queued")) == .queued)
+        #expect(SessionViewModel.submittedPhase(for: state("queued", turnState: "queued")) == .queued)
+    }
+
+    @Test
+    func waitingForMachineAndSendingStaySubmittingUntilATurnRuns() {
+        #expect(SessionViewModel.submittedPhase(for: state("waiting_for_machine")) == .submitting)
+        #expect(SessionViewModel.submittedPhase(for: state("sending")) == .submitting)
+        #expect(SessionViewModel.submittedPhase(for: state("sending", turnState: "draining")) == .working)
+    }
+
+    @Test
+    func startingIsWorkingSoTheProviderLabelShows() {
+        #expect(SessionViewModel.submittedPhase(for: state("starting", turnState: "starting")) == .working)
+    }
+
+    @Test
+    func deliveredIsSentOnceNoTurnRunsOnIt() {
+        #expect(SessionViewModel.submittedPhase(for: state("delivered", status: "delivered")) == .sent)
+        #expect(SessionViewModel.submittedPhase(for: state("delivered", status: "delivered", turnState: "completed")) == .sent)
+        // Stopped after delivery: the provider has it, so it is sent, not failed.
+        #expect(SessionViewModel.submittedPhase(for: state("delivered", status: "delivered", turnState: "cancelled")) == .sent)
+        // The turn still runs on it: keep reading its receipt.
+        #expect(SessionViewModel.submittedPhase(for: state("delivered", status: "delivered", turnState: "active")) == .working)
+    }
+
+    @Test
+    func aStaleTurnSurfacesAsStaleAndIsStillPolled() {
+        let stale = SessionViewModel.submittedPhase(for: state("stale", turnState: "active"))
+        #expect(stale == .stale)
+        let row = SubmittedInput(
+            id: "req-1", clientRequestId: "req-1", text: "ship it", intent: "auto",
+            phase: stale, serverInputId: nil, lastError: nil, createdAt: Date(timeIntervalSince1970: 1_000)
+        )
+        #expect(SessionViewModel.pendingInputPollDelay(submittedInputs: [row], now: Date()) != nil)
+        #expect(WebTranscriptView.submittedStatus(row) == "No recent signal from its machine, so its status is unknown")
+        #expect(WebTranscriptView.submittedReceipt(row) == "saved")
+        var delivered = row
+        delivered.deliveryStatus = "delivered"
+        #expect(WebTranscriptView.submittedReceipt(delivered) == "delivered")
+        // A late echo settles it like a no-answer row.
+        let older = userEvent("older", text: "earlier", at: "2026-10-08T04:00:00Z")
+        let echo = served("req-1", text: "from yesterday", at: "2026-10-07T23:00:00Z", eventId: "echo-1")
+        #expect(SessionViewModel.resolvedSubmittedInputIds(
+            submittedInputs: [row], events: [older], receipts: [echo]
+        ) == ["req-1"])
+    }
+
+    @Test
+    func unconfirmedIsNoAnswer() {
+        #expect(SessionViewModel.submittedPhase(
+            for: state("unconfirmed", status: "failed", error: "delivery_unknown: no echo")
+        ) == .noAnswer)
+    }
+
+    @Test
+    func failedAndCancelledAreFailed() {
+        #expect(SessionViewModel.submittedPhase(for: state("failed", status: "failed")) == .failed)
+        // Delivered, then its run failed before the transcript recorded it.
+        #expect(SessionViewModel.submittedPhase(for: state("failed", status: "delivered", turnState: "failed")) == .failed)
+        #expect(SessionViewModel.submittedPhase(for: state("cancelled", status: "cancelled")) == .failed)
+    }
+
+    @Test
+    func aReceiptWithNoDeliveryFromAnOlderServerReadsAsSending() {
+        #expect(SessionViewModel.submittedPhase(for: state(nil, status: "delivered")) == .submitting)
+    }
+
+    @Test
+    func deliveryDecodesFromTheServedReceipt() throws {
+        let data = try #require("""
+        {"client_request_id": "req-1", "intent": "auto", "status": "delivered", "delivery": "stale"}
+        """.data(using: .utf8))
+        let decoded = try JSONDecoder.snakeCase.decode(SessionInputReceiptState.self, from: data)
+        #expect(decoded.delivery == "stale")
+        let served = try JSONDecoder.snakeCase.decode(SessionInputReceipt.self, from: data)
+        #expect(served.delivery == "stale")
+        let old = try #require(#"{"client_request_id": "req-1", "intent": "auto", "status": "queued"}"#.data(using: .utf8))
+        #expect(try JSONDecoder.snakeCase.decode(SessionInputReceiptState.self, from: old).delivery == nil)
+    }
 }

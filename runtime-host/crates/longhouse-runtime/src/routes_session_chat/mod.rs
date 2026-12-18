@@ -1079,6 +1079,98 @@ pub(super) fn input_failure_sentence(
     }
 }
 
+/// Where one send stands, for every client to draw. A pure function of the
+/// receipt's facts, so web and iOS cannot disagree about it. The ladder is
+/// the order the web outbox always read a receipt in:
+///
+/// - `durable_event_id` set: the transcript shows it, so `delivered`.
+/// - `failed` with a delivery-unknown code: `unconfirmed`.
+/// - A delivery-unknown or runtime-draining code on any other status, or a
+///   Console turn still running whose machine has been quiet (`is_fresh` is
+///   not true): `waiting_for_machine` if the machine is not connected; for
+///   the error code alone `delivered` if the receipt says so, else `sending`;
+///   for a quiet turn `stale`, whatever the receipt says. A quiet turn on an
+///   already delivered receipt stays `stale`, not `delivered`: web draws that
+///   row as "Delivered" with the no-recent-signal caveat, and only `stale`
+///   carries the caveat. A client reads the receipt's `status` to tell
+///   whether the provider already holds the message.
+/// - Console turn `queued`: `queued`.
+/// - A fresh Console turn starting, active or draining: `waiting_for_machine`,
+///   else by receipt status (`queued`; `starting` while a non-steer message
+///   is not held yet, else `sending`; `delivered`; `failed`; a cancelled
+///   receipt on a running turn is `unconfirmed`).
+/// - Receipt `delivering`: `waiting_for_machine`, else `sending`.
+/// - Receipt `queued`: `queued`.
+/// - Receipt `delivered`: `failed` if its turn failed before the transcript
+///   recorded it, else `delivered`.
+/// - Receipt `failed`, or `cancelled` with an error: `failed`.
+/// - Anything else (a `cancelled` receipt with no error): `cancelled`.
+pub(super) fn receipt_delivery(
+    status: &str,
+    intent: &str,
+    last_error: Option<&str>,
+    waiting_for_machine: bool,
+    has_durable_event: bool,
+    turn_state: Option<&str>,
+    turn_is_fresh: bool,
+) -> &'static str {
+    if has_durable_event {
+        return "delivered";
+    }
+    let error_code = last_error
+        .map(|e| e.split(':').next().unwrap_or("").trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let provider_unknown = matches!(
+        error_code.as_str(),
+        "delivery_unknown" | "provider_unknown" | "provider_delivery_unknown" | "input_receipt_unknown"
+    );
+    if status == INPUT_STATUS_FAILED && provider_unknown {
+        return "unconfirmed";
+    }
+    let unknown_error = provider_unknown || error_code == "runtime_draining";
+    let running_turn = matches!(turn_state, Some("queued" | "starting" | "active" | "draining"));
+    if unknown_error || (running_turn && !turn_is_fresh) {
+        return if waiting_for_machine {
+            "waiting_for_machine"
+        } else if unknown_error {
+            if status == INPUT_STATUS_DELIVERED { "delivered" } else { "sending" }
+        } else {
+            "stale"
+        };
+    }
+    if turn_state == Some("queued") {
+        return "queued";
+    }
+    if running_turn {
+        if waiting_for_machine {
+            return "waiting_for_machine";
+        }
+        return match status {
+            INPUT_STATUS_QUEUED => "queued",
+            INPUT_STATUS_DELIVERING => {
+                if intent != INPUT_INTENT_STEER && matches!(turn_state, Some("starting" | "active")) {
+                    "starting"
+                } else {
+                    "sending"
+                }
+            }
+            INPUT_STATUS_DELIVERED => "delivered",
+            INPUT_STATUS_FAILED => "failed",
+            _ => "unconfirmed",
+        };
+    }
+    match status {
+        INPUT_STATUS_DELIVERING if waiting_for_machine => "waiting_for_machine",
+        INPUT_STATUS_DELIVERING => "sending",
+        INPUT_STATUS_QUEUED => "queued",
+        INPUT_STATUS_DELIVERED if turn_state == Some("failed") => "failed",
+        INPUT_STATUS_DELIVERED => "delivered",
+        INPUT_STATUS_FAILED => "failed",
+        "cancelled" if last_error.is_some() => "failed",
+        _ => "cancelled",
+    }
+}
+
 pub(super) fn project_receipt_summary(receipt: &Value, owner_id: i64, jwt_secret: Option<&str>) -> Value {
     let receipt_id = str_field(receipt, "id");
     let session_id = str_field(receipt, "session_id").unwrap_or("");
@@ -1208,6 +1300,16 @@ pub(super) fn project_receipt_summary(receipt: &Value, owner_id: i64, jwt_secret
             }))
         });
 
+    let delivery = receipt_delivery(
+        status,
+        intent,
+        last_error.as_deref(),
+        waiting_for_machine,
+        durable_event_id.is_some(),
+        turn.as_ref().and_then(|t| t["state"].as_str()),
+        turn.as_ref().is_some_and(|t| t["is_fresh"] == json!(true)),
+    );
+
     json!({
         "id": receipt.get("archive_session_input_id").cloned().unwrap_or(Value::Null),
         "live_input_id": receipt_id,
@@ -1225,6 +1327,7 @@ pub(super) fn project_receipt_summary(receipt: &Value, owner_id: i64, jwt_secret
         "last_error_retryable": last_error_retryable,
         "last_error_message": last_error_message,
         "waiting_for_machine": waiting_for_machine,
+        "delivery": delivery,
         "created_at": receipt.get("created_at").cloned().unwrap_or(Value::Null),
         "attachments": attachments,
         "turn": turn,

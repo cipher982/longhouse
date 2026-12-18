@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { QueuedInputSummary } from "@/shared/api/sessionChat";
 import type { TimelineItem } from "@/shared/session/model";
-import { failedBeforeRecorded, isSettledDelivery, loadedSends, transcriptShowsSend } from "../unrecordedInputs";
+import { loadedSends, transcriptShowsSend } from "../unrecordedInputs";
 
 function receipt(overrides: Partial<QueuedInputSummary>): QueuedInputSummary {
   return {
@@ -32,14 +32,6 @@ function userRow(id: string, text: string, timestamp: string, extra: object = {}
 }
 
 describe("unrecorded inputs", () => {
-  it("settles a delivered receipt once no Console turn runs on it", () => {
-    expect(isSettledDelivery(receipt({}))).toBe(true);
-    expect(isSettledDelivery(receipt({ turn: { turn_id: "t", state: "active" } as never }))).toBe(false);
-    expect(isSettledDelivery(receipt({ turn: { turn_id: "t", state: "completed" } as never }))).toBe(true);
-    expect(isSettledDelivery(receipt({ status: "queued" }))).toBe(false);
-    expect(failedBeforeRecorded(receipt({ turn: { turn_id: "t", state: "failed" } as never }))).toBe(true);
-  });
-
   it("reads the request ids the server stamped on loaded head-branch user rows, never their words", () => {
     const stamped = { input_origin: { authored_via: "longhouse", client_request_id: "web-1" } };
     const echoed = loadedSends([
