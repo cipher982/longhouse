@@ -636,35 +636,8 @@ enum BrowserAuthResult {
     Http(Response),
 }
 
-async fn authorize_browser_caller(
-    headers: &HeaderMap,
-    query_token: Option<&str>,
-    state: &AppState,
-) -> BrowserAuthResult {
-    // Allow optional ?token=... ONLY when neither Authorization nor Cookie supplies credentials.
-    let effective_headers: HeaderMap;
-    let hdrs = if headers.contains_key("authorization")
-        || headers.contains_key("cookie")
-        || query_token
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .is_none()
-    {
-        headers
-    } else {
-        effective_headers = {
-            let mut cloned = headers.clone();
-            if let Some(tok) = query_token.map(str::trim).filter(|s| !s.is_empty()) {
-                if let Ok(hv) = HeaderValue::from_str(&format!("Bearer {tok}")) {
-                    cloned.insert(header::AUTHORIZATION, hv);
-                }
-            }
-            cloned
-        };
-        &effective_headers
-    };
-
-    match authenticate_user(hdrs, state).await {
+async fn authorize_browser_caller(headers: &HeaderMap, state: &AppState) -> BrowserAuthResult {
+    match authenticate_user(headers, state).await {
         Ok(caller) => {
             let is_admin = caller.auth_disabled
                 || caller
@@ -677,7 +650,7 @@ async fn authorize_browser_caller(
                 is_admin,
                 user: Some(caller.user),
                 credential: (!caller.auth_disabled)
-                    .then(|| presented_credential(hdrs))
+                    .then(|| presented_credential(headers))
                     .flatten(),
             }
         }
@@ -1632,7 +1605,7 @@ pub async fn timeline_sessions_stream_handler(
     Query(query): Query<TimelineStreamQuery>,
     req: Request,
 ) -> Response {
-    let (owner_id, credential) = match authorize_browser_caller(req.headers(), None, &state).await {
+    let (owner_id, credential) = match authorize_browser_caller(req.headers(), &state).await {
         BrowserAuthResult::Authenticated {
             owner_id,
             credential,
@@ -2234,7 +2207,7 @@ pub async fn timeline_machines_stream_handler(
     State(state): State<AppState>,
     req: Request,
 ) -> Response {
-    let (owner_id, credential) = match authorize_browser_caller(req.headers(), None, &state).await {
+    let (owner_id, credential) = match authorize_browser_caller(req.headers(), &state).await {
         BrowserAuthResult::Authenticated {
             owner_id,
             credential,
@@ -2554,7 +2527,7 @@ pub async fn timeline_session_workspace_stream_handler(
     Query(query): Query<WorkspaceStreamQuery>,
     req: Request,
 ) -> Response {
-    let (owner_id, credential) = match authorize_browser_caller(req.headers(), None, &state).await {
+    let (owner_id, credential) = match authorize_browser_caller(req.headers(), &state).await {
         BrowserAuthResult::Authenticated {
             owner_id,
             credential,
@@ -3443,7 +3416,6 @@ fn build_canary_sse_stream(
 #[derive(Debug, Deserialize, Default)]
 pub struct ClientWsQuery {
     pub initial_topics: Option<String>,
-    pub token: Option<String>,
     #[allow(dead_code)]
     pub worker: Option<String>,
 }
@@ -3485,7 +3457,7 @@ pub async fn client_ws_handler(
 
     // 2. Pre-upgrade browser/device authentication (fail closed with 401/503).
     let (owner_id, is_admin, user_snapshot, credential) =
-        match authorize_browser_caller(req.headers(), query.token.as_deref(), &state).await {
+        match authorize_browser_caller(req.headers(), &state).await {
             BrowserAuthResult::Authenticated {
                 owner_id,
                 is_admin,
