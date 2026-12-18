@@ -344,7 +344,9 @@ class CellResult:
     expectation: dict[str, Any] = field(default_factory=dict)
     annotations: dict[str, Any] = field(default_factory=dict)  # provider and engine versions: recorded, never judged
     timing: dict[str, Any] = field(default_factory=dict)
-    worst_marker: dict[str, Any] = field(default_factory=dict)  # recorded, never blocking
+    # Recorded, never blocking: single-marker stalls of 1.15 to 1.56 s were seen under load while the median stayed far inside
+    # its budget. The median budget does not hide a real stall, it only refuses to fail a cell on one late marker.
+    worst_marker: dict[str, Any] = field(default_factory=dict)
     pass_shape: str = "shared"  # shared | cold
     provider_version: str | None = None
     engine_version: str | None = None

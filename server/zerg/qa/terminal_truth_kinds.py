@@ -1585,7 +1585,7 @@ KIND_EXPECTATIONS: dict[tuple[str, str], tuple[str, str]] = {
 KNOWN_LATE_STATE: dict[str, str] = {
     "opencode/console": "OpenCode Console can take over 15 s to its first model output on a loaded machine; the host then changes "
     "'Thinking' to 'Last observed thinking' by expiry and sends no frame, so a woken-only client shows the old state for about "
-    "2 s (control-plane docs/specs/terminal-truth-ci-gate.md, 'Mutation tests on the Linux runner', observation 1). Not fixed.",
+    "2 s (a host wake on expiry would fix it; not built).",
 }
 
 

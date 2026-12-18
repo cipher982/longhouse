@@ -103,18 +103,21 @@ GOOD = {"pass", "known_bad", "not_measurable"}
 # holds both runs them as two passes one after the other (run_suite, run_kinds_suite) and takes twice as long.
 PROVIDER_ORDER = ("claude", "omp", "codex", "antigravity", "opencode", "pi", "cursor")
 #: More rows than this to run again is a broken product or a sick runner, not one slow cell.
+#: Reruns exist because one flaky row among about 130 turned 3 of 11 nightly runs red, a different cell each time. The
+#: first result stays in the record (``reruns`` in fleet.json), so the first-try rate is still readable.
 MAX_RERUNS = 8
 # The unmutated shard whose host runs the embedding lane: the reply cells of the provider used most.
 EMBEDDING_SHARD = ("long_reply", "claude")
 EMBEDDING_ON = "LONGHOUSE_EMBEDDING_PROJECTOR_DISABLED=0"
 EMBEDDING_LOADED = "Local embedder loaded"  # the host's log line once the model is in memory
 # What a shard is taken to need until the run has measured its own (``MemoryGate``): a one-cell shard with a host of
-# its own was 1.36 GiB on a Linux bench, 2026-11-13 (sum of resident memory of everything it starts).
+# its own was 1.36 GiB on a Linux bench, 2026-11-13 (sum of resident memory of everything it starts). A fixed 0.7 GiB
+# guess ran the 8 GiB CI runner pod out of memory and the kernel killed the runner.
 SHARD_MEMORY_GIB = 1.5
 # Left free of the limit at every start: what shards already running may still grow by between two readings.
 RESERVED_MEMORY_GIB = 1.5
 # Shards one shared host carries at a time (``HostPool``). Two is what passed every cell when a cell read its host five
-# times as often as it does now; the bench run of 2026-11-13 recorded in the gate's spec is what this number rests on.
+# times as often as it does now; the measurements are in this module's docstring (one per host 8/8, two 20/20, three 16/20).
 SHARDS_PER_HOST = 2
 # The longest socket path a provider binds under its home is Codex's bridge: this much after the home directory.
 SOCKET_PATH_MAX = 103 if sys.platform == "darwin" else 107
