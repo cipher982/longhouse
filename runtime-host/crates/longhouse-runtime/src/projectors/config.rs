@@ -243,6 +243,11 @@ impl ProjectorsConfig {
             semantic_lease_secs: 3_600,
             embeddings_projector_disabled,
             embedding_batch_size: env_usize("EMBEDDING_BATCH_SIZE", 32).clamp(1, 256),
+            // A request stops at this many characters as well as at the batch size:
+            // with 4 daemon threads one 2048-token episode takes 2.9 s, so a
+            // 32-episode request took 93 s against the 60 s document timeout and
+            // failed on every retry (the three largest sessions failed 34-41
+            // times in a row).
             embedding_batch_chars: env_usize("LONGHOUSE_EMBEDDING_BATCH_CHARS", 16_384)
                 .clamp(512, 512_000),
             embedding_max_chunks_per_pass: env_usize("EMBEDDING_MAX_CHUNKS_PER_PASS", 128)

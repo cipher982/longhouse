@@ -193,6 +193,10 @@ impl CatalogReadStore {
 
     /// Execute a read closure inside an explicit `BEGIN` ... `ROLLBACK` snapshot
     /// with a `CLOCK_MONOTONIC` progress handler enforcing `deadline_mono_ns`.
+    ///
+    /// Callers that retry send their whole budget as the deadline, not each short
+    /// attempt's: otherwise slow reads are cut on every retry. An interrupted or
+    /// expired read answers `deadline_exceeded` (retryable).
     pub fn with_snapshot<T, F>(&self, deadline_mono_ns: Option<u128>, f: F) -> Result<T, StoreError>
     where
         F: FnOnce(&Connection) -> Result<T, StoreError>,

@@ -2,6 +2,50 @@
 //!
 //! The provider source is mutable. Once an envelope is prepared, this row is
 //! the retry authority until the Runtime Host returns its exact receipt.
+//!
+//! Why the intent is frozen (an incident, July 2026). The agent used to keep
+//! only a cursor and rebuild each envelope from the current provider file on
+//! every attempt. The agent posted `[0, A)`, the host committed it, the
+//! response was lost and the cursor stayed 0; the provider then appended to
+//! `B > A`; the agent rebuilt `[0, B)`, a new identity overlapping the old one,
+//! and the host correctly answered `source_epoch_conflict` on every retry,
+//! forever. A Codex epoch accepted `[0, 264055)` while the cursor stayed 0 and
+//! every retry posted `[0, 1183514)`. No network retry heals that: a
+//! distributed write intent must be immutable before it crosses the network.
+//!
+//! Non-loss: every provider raw record inside the capture boundary is, at every
+//! instant, in at least one of the provider source at or beyond the cursor, this
+//! outbox (prepared, unacknowledged), or the Runtime Host proven by a validated
+//! receipt. Rules that keep it true:
+//!
+//! - Freeze before send: the exact zstd request body is committed before the
+//!   first attempt, and retries resend those bytes without rereading the
+//!   source. The whole body is frozen, not range metadata, because the source
+//!   may change or vanish; the body is the compatibility boundary.
+//! - One pending intent per source epoch: the table's primary key. That also
+//!   serializes a daemon and a manual `ship` sharing one state database, so no
+//!   shipping lease is needed. Provider growth after preparation goes in the
+//!   next intent only.
+//! - Acknowledge only on a validated receipt for that envelope identity and
+//!   only if the cursor still equals `range_start`; the cursor advance and the
+//!   row delete are one transaction (`acknowledge_and_delete`).
+//! - Never advance the cursor to the host's `accepted_through`. Reconcile only
+//!   across contiguous hosted ranges whose identities recompute from exact
+//!   local or persisted bytes (`reconcile_proven_prefix`, compare-and-swap on
+//!   the old cursor); anything unproven (a gap, missing local bytes, one
+//!   changed byte) quarantines the source with its evidence. For the incident
+//!   epoch that meant advancing to exactly 264055. Skipping unproven bytes to
+//!   turn health green is not allowed.
+//! - `source_epoch_conflict` is a coherence problem, not a transport error: one
+//!   bounded reconciliation, then `quarantine`, and a quarantined source holds
+//!   no live scheduler slot. A pending row is never evicted before
+//!   acknowledgement except by an explicit, evidence-preserving operator action.
+//! - Raw durability is independent of rendering: parser, title and media
+//!   changes cannot alter a frozen identity, and render success never gates
+//!   acknowledgement. The live preview path is separate and may be lossy.
+//!
+//! No external queue (Kafka, Redis) and no mirroring of the provider's own
+//! filesystem or SQLite layout: the provider log plus this table is the queue.
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -16,6 +60,10 @@ use uuid::Uuid;
 const MAX_INLINE_ENVELOPE_BYTES: u64 = 2048;
 const MAX_INLINE_OUTBOX_BYTES: u64 = 256 * 1024;
 
+// Media bytes ride this outbox on purpose and count against the same cap as
+// request bodies. Spooling only hashes would save transient space but lose
+// retry-from-retained-bytes once the transcript changed or went away. Revisit
+// only if this budget is the observed constraint.
 const MAX_PENDING_OUTBOX_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Identify a superseded request body without storing it.

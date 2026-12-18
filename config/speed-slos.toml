@@ -29,6 +29,16 @@
 # Server-sent event responses are not timed as requests: their latency is
 # stream_push_seconds.
 #
+# Targets are the p95 values below. The hard-failure boundaries behind them (the
+# point where a surface is broken, not slow) are not registry fields; code cites
+# them: hosted hot API 1 s (target 250 ms); /api/readyz 100 ms (target 25 ms);
+# provider append to durable host ack 10 s (target 2 s), the user-visible
+# live-ingest guardrail; durable ack to UI visibility 1 s; timeline first page
+# 1 s; session detail first byte 1 s and first page 2 s; recent lexical search
+# 2 s; all-history lexical search 5 s (target 1 s); one-day worklog export 5 s.
+# Cold-read 503s during maximum repair: none (0.1% fails). Acknowledged raw
+# loss after a restart: 0 bytes. Hosted off-host RPO: 5 min target, 15 min alert.
+#
 # The per-case probe budgets in session-propagation-sla.toml are a separate thing:
 # they bound scripted real-provider runs, not live traffic.
 

@@ -107,7 +107,10 @@ pub const MAX_RENDER_COMPRESSED_BYTES: usize = 8 * 1024 * 1024;
 pub const MIN_ORDER_TIME_US: i64 = -62_135_596_800_000_000;
 pub const MAX_ORDER_TIME_US: i64 = 253_402_300_799_999_999;
 
-/// Maximum immutable media blob size (`media_objects.py::MAX_MEDIA_BYTES`).
+/// Maximum immutable media blob size. The engine enforces the same 32 MiB
+/// (`MAX_BLOB_MEDIA_BYTES` in `media_redaction.rs`), separate from composer
+/// caps. The engine refuses an upload above the negotiated bound (it fails the
+/// upload with an error, it does not ship an `oversize` state).
 pub const MAX_MEDIA_BYTES: usize = 32 * 1024 * 1024;
 
 const ENVELOPE_DOMAIN: &[u8] = b"longhouse-envelope-v2\0";

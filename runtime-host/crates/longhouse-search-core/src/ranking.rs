@@ -4,10 +4,32 @@
 use crate::visibility::{session_matches_scope, SessionScopeFacts, SessionScopeFilter};
 use std::collections::{HashMap, HashSet};
 
+// The lexical walk is bounded and newest-first, with every filter inside the
+// walk. Never rank the whole eligible corpus and never filter after ranking.
+// Ranking everything is linear in term frequency (a term in 2.2M of 5M events
+// spent 3.4 s scoring rows nobody sees and surfaced as a 503); the rowid walk
+// took broad terms from 3.1 s to 435 ms and left rare terms near 1 ms. Ranking
+// first and filtering after lost valid results (a broad term matched 140,000+
+// rows of which few survived the filters), and dropping common user terms
+// changes the request, so neither is allowed. A walk that stops early says so:
+// `ranking_scope` is `exact` only when it saw every match, else
+// `recent_bounded`, and `walk_stop=deadline` becomes a `search_cut_short`
+// entry so a short page never reads as absence.
+
+/// Most FTS candidates one search examines. 50,000 looked cheap on a synthetic
+/// 5M-event corpus but took 4.8 s cold on a 19 GiB store; 10,000 returned the
+/// same page in 0.3 s warm.
 pub const CANDIDATE_CEILING: usize = 10_000;
+// The walk runs in chunks that double from the first to the last size. A chunk
+// starts only if the pace of the previous one says it ends inside
+// `WALK_SHARE_OF_DEADLINE` of the time left, so a slow cold disk stops the walk
+// on time instead of faulting past the route's fuse (cold walks faulted
+// 50-60 MiB per 10K candidates at 1-60 MB/s).
 pub const WALK_FIRST_CHUNK: usize = 256;
 pub const WALK_CHUNK: usize = 4_096;
 pub const WALK_SHARE_OF_DEADLINE: f64 = 0.5;
+/// A page holds one row per session (its best event). Without that, a few long
+/// sessions filled the whole page of events.
 pub const DEDUPE_OVERFETCH: usize = 4;
 
 /// Interned session metadata stored once per session rather than per episode vector.

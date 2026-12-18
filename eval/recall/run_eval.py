@@ -56,14 +56,16 @@ DEFAULT_MIN_CATEGORY_HITS_AT_10 = {
     "causal": 1,
     "supersession": 5,
 }
-# speed-of-light-recall.md: the route has a 5.0 s fuse and recall should answer
-# in hundreds of milliseconds. Measured 2026-12-08 end to end from cube-ws
-# against david010 (TLS, both lanes plus card hydration): warm-pass p95
-# 2.23-2.44 s, p50 1.2-1.4 s, dominated by the lexical walk faulting rows of a
-# 12 GB, sparsely filled `events` table on a loaded disk. After the second pass
-# (function words out of the lexical query) the same runs measured p95 0.99-1.34 s
-# and p50 0.59-0.64 s. 2.5 s stays: the host's IO load swings cold reads by an
-# order of magnitude, and it is not the spec's target.
+# The route has a 5.0 s fuse (a cancellation fuse, not a response time) and
+# recall should answer in hundreds of milliseconds. Measured 2026-12-08 end to
+# end over TLS against a dogfood tenant (both lanes plus card hydration):
+# warm-pass p95 2.23-2.44 s, p50 1.2-1.4 s, dominated by the lexical walk
+# faulting rows of a 12 GB, sparsely filled `events` table on a loaded disk
+# (latency is linear in MB faulted at about 13-18 MB/s, not memory pressure).
+# After function words left the lexical query and the FTS index was merged to
+# one large segment, the same runs measured p95 0.73-1.34 s and p50 0.46-0.64 s.
+# 2.5 s stays: the host's IO load swings cold reads by an order of magnitude,
+# and it is not the product target. Open: p95 is still not "hundreds of ms".
 DEFAULT_MAX_P95_SECONDS = 2.5
 _FULL_GIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 

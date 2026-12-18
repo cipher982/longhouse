@@ -8,8 +8,18 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+// Recall is browse, open, page: `recall` returns at most ten small cards (a
+// 320-byte raw snippet, an opaque `rr1_` ref, no context parameter) and
+// `recall_context(ref)` expands one card, trimming the farthest context first
+// and reporting `partial`. Bulk evidence in the search response is the
+// rejected shape: one 20-match query returned 110,090 JSON bytes and blew an
+// agent's context; ten cards plus one-card expansion brought it to 4,899. The
+// ref binds session, generation and locator, and owner scope is re-applied
+// when it resolves.
 pub const RECALL_SEARCH_SNIPPET_BYTES: usize = 320;
 pub const RECALL_CONTEXT_TOTAL_BYTES: usize = 8 * 1024;
+/// Largest `max_content_bytes` a caller may ask for per turn; the route's
+/// default is 1,200.
 pub const RECALL_CONTEXT_MAX_TURN_BYTES: usize = 4_000;
 pub const RECALL_SERIALIZED_RESPONSE_BYTES: usize = 12 * 1024;
 pub const RECALL_REF_PREFIX: &str = "rr1_";

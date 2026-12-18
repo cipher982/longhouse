@@ -118,7 +118,7 @@ no control path for life.
 Launch warnings separate "unreachable" (connect or DNS failed) from "did not answer
 within Ns". Only the first is an outage. The second is queueing, which is a defect:
 `POST /api/sessions/managed-local/this-device` goes through catalogd's single writer
-with a budget of 250 ms p95 and a 1 s alert (`control-plane/docs/specs/speed-of-light-database.md`;
+with a budget of 250 ms p95 and a 1 s alert (`config/speed-slos.toml`;
 catalogd allows 10 s only for cold schema costs). Seconds in steady state is a
 write-path regression; do not fix it by widening a client deadline, and note that an
 abandoned request still occupies the writer.

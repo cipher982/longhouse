@@ -74,7 +74,18 @@ pub fn decode_fts_structure(block: &[u8]) -> Result<FtsStructure, FtsStructureEr
     })
 }
 
-/// Whether a background FTS5 full merge should be started (matches `server.py::fts_full_merge_due`).
+/// Whether a background FTS5 full merge should be started.
+///
+/// Merged into one segment, the recall eval's cold lexical search read 25.7 MB
+/// to 16.1 MB at p50 and took 0.89 s to 0.46 s, so a fragmented index is worth
+/// merging. But a merge rewrites the whole index: when it started whenever
+/// segments passed a count, a 3.5 GB segment was rewritten to fold in about
+/// 1 MB of small ones, at every start. Hence a full merge only when the
+/// trailing segments hold a quarter of the largest. `automerge` and
+/// `crisismerge` stay at their defaults: they decide when small segments
+/// merge, not how many large ones a walk reads. An already-open merge must be
+/// resumed, never restarted: restarting threw the finished part back in as
+/// input and let small segments pile up from 9 to 45.
 pub fn fts_full_merge_due(s: &FtsStructure) -> bool {
     if s.merging || s.segments <= 1 {
         return false;

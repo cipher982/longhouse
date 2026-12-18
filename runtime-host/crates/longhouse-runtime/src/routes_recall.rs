@@ -41,19 +41,40 @@ use crate::embedder::EmbedderError;
 use crate::search_backend::DenseSearchParams;
 use crate::AppState;
 
+// One deadline for the whole route: 5.0 s is a cancellation fuse, not a response
+// time (recall should answer in hundreds of milliseconds). Discovery gets the
+// remainder minus `HYDRATION_RESERVED_SECONDS`; a queued search that expires
+// never runs SQL and an in-flight one is interrupted and returns a typed
+// retryable error.
 pub const RECALL_ROUTE_TIMEOUT_SECONDS: f64 = 5.0;
 pub const HYDRATION_RESERVED_SECONDS: f64 = 1.0;
 pub const RECALL_SEARCH_RESULT_LIMIT: usize = 10;
 pub const CANDIDATE_DEPTH_FACTOR: usize = 5;
 pub const SEARCH_QUERY_MAX_BYTES: usize = 1_000;
+// Fusion constants, tuned on the recall eval's 76 answerable queries. k=60 let
+// any session both lanes ranked tenth (2/70) beat an identifier lexical ranked
+// first (1/61), so exact recall@5 fell from 18 (lexical alone) to 13 fused.
+// k=10 with lexical counted double took fused recall@5 from 22 to 29; k 5-10
+// and weights 1.5-3 all give 28-29. Tried and not adopted (no gain or a loss):
+// OR-relaxed lexical scored by idf, summing a session's episode scores, a
+// term-overlap rerank of dense candidates, embedding the stripped query or
+// averaging both vectors, a session-digest lane (title plus LLM summary), an
+// opening-prompt lane, and cross-encoder rerankers (2.2-17 s CPU for 30 pairs,
+// and they scored below the fused order). Lexical cannot reach paraphrase or
+// causal queries by design; raising those needs a better session
+// representation, not fusion.
 pub const RECALL_RRF_K: usize = 10;
 pub const RECALL_RRF_LEXICAL_WEIGHT: f64 = 2.0;
 pub const SEARCH_CUT_SHORT_CODE: &str = "search_cut_short";
 pub const SEARCH_CUT_SHORT_MESSAGE: &str =
     "The search was cut short before it reached every match. Try again.";
 
-/// Exact function-word list dropped from natural-language recall queries before FTS
-/// (`server/zerg/routers/agents_search.py:_RECALL_FUNCTION_WORDS`).
+/// Function words dropped from natural-language recall queries before FTS.
+///
+/// Only recall does this: the search box still requires every term, because
+/// deleting common user terms changes the request. For recall the walk is
+/// bounded anyway, and dropping these cut lexical p50 from 0.93 s to 0.28 s
+/// offline and lifted recall@5 from 22 to 23. Must stay sorted (binary search).
 const RECALL_FUNCTION_WORDS: &[&str] = &[
     "a", "about", "above", "actually", "after", "again", "against", "all", "also", "am", "an",
     "and", "any", "anything", "are", "as", "at", "be", "because", "been", "before", "being",
@@ -490,6 +511,12 @@ pub fn bounded_recall_snippet(value: &str) -> Option<String> {
     Some(format!("{prefix}{RECALL_SNIPPET_TRUNCATION_MARKER}"))
 }
 
+/// Evidence status is asserted, never defaulted: a match starts `unavailable` and
+/// only a hydrator sets `complete` or `partial`, with a reason when incomplete.
+/// An empty result carries the scope it searched (sessions, providers, dates,
+/// lanes, degraded lanes) so a caller can say "not found in X, which covers Y"
+/// instead of "does not exist"; unavailability is never representable as zero
+/// hits.
 fn finalize_recall_evidence(matches: &mut [RecallMatch]) {
     for m in matches {
         let has_evidence = m.evidence.as_deref().is_some_and(|s| !s.is_empty());
@@ -932,6 +959,9 @@ async fn run_lexical_lane(
             cut_short: None,
         });
     }
+    // Unavailability is never an empty page: an empty result reads as "no match".
+    // searchd is down for about 12 s per deploy, so this is a retryable 503 with
+    // `Retry-After`, and the recall eval retries such a query once.
     if !state.search.is_enabled() {
         return Err(LaneError {
             status_code: StatusCode::SERVICE_UNAVAILABLE,
@@ -1921,6 +1951,11 @@ mod tests {
             evidence_reason: None,
             start_order_time_us: start_us,
         }
+    }
+
+    #[test]
+    fn recall_function_words_stay_sorted_for_binary_search() {
+        assert!(RECALL_FUNCTION_WORDS.windows(2).all(|w| w[0] < w[1]));
     }
 
     #[test]

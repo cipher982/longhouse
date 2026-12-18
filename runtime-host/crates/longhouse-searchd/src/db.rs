@@ -11,8 +11,28 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 pub const SCHEMA_VERSION: i64 = 1;
+// Bumping the generation discards `search.db` and the projector re-indexes from
+// render objects; embeddings are carried over by content hash so a bump does not
+// recompute vectors.
+//
+// v7 is one narrow, time-keyed index. Measured on a 7.7M-event store: the
+// previous layout spent 7.07 GB (about 914 bytes per event) on metadata and
+// indexes, mostly per-session strings repeated on every row, a 64-char hash
+// key and a second metadata+FTS copy of the last 91 days. That copy existed
+// only because insertion-order ids were not time order. With the rowid equal to
+// `order_time_us << 11 | tie`, one newest-first walk serves every window (a
+// window is a rowid range), and the same data is 1.1 GB of metadata. Text
+// stays only in render objects; this store holds references plus FTS postings.
+//
+// Rejected FTS5 options, each measured: `detail=none|column` (the query
+// compiler emits phrases, which then error), `columnsize=0` (incompatible with
+// `contentless_delete`), `prefix=` (+129% size), mmap (capped at 2 GB of a 14
+// GB file, device reads did not change). Tool output stays fully indexed at
+// the 8 KB cap in `budget.rs`.
 pub const SCHEMA_GENERATION: &str = "searchd-v7-narrow-time-keyed";
 pub const WAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
+/// Per-reader page cache. The old 2 MB default made a search read 15-52% more
+/// bytes than a 64 MB cache does (real `search` on SQLite 3.51).
 pub const READ_CACHE_KIB: i64 = 64 * 1024;
 
 const SCHEMA_SQL: &str = r#"

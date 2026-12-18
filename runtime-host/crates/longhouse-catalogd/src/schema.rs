@@ -24,6 +24,16 @@ pub const CONSOLE_DONE_GENERATION: &str = "console-done-v1";
 pub const CONSOLE_RUN_ORIGIN_GENERATION: &str = "console-run-origin-v1";
 pub const RECEIPT_ORIGIN_GENERATION: &str = "receipt-origin-v1";
 
+/// Single-column `retired_at` indexes that stay dropped: a planner trap.
+///
+/// 80% of raw and render object rows are retired and the planner statistics put
+/// about 32 rows behind each value, so SQLite used these indexes for
+/// `retired_at IS NULL` and walked every live row in the catalog instead of the
+/// session's: 125 ms on raw objects and 250 ms on render objects per
+/// session-scoped query (0.7 ms and 1.8 ms once dropped). Nothing selects
+/// retired rows by time. A session-scoped catalog query must cost what the
+/// session costs. Dropping them is not a schema version bump: an older binary
+/// that rolls back recreates them itself.
 pub const RETIRED_AT_TRAP_INDEXES: &[&str] = &[
     "ix_raw_objects_retired_at",
     "ix_render_objects_retired_at",
@@ -3988,6 +3998,17 @@ fn initialize_storage_telemetry_accounting(conn: &Connection) -> Result<(), Stor
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn declared_indexes_never_recreate_the_retired_at_planner_trap() {
+        for spec in SCHEMA_INDEXES {
+            assert!(
+                !RETIRED_AT_TRAP_INDEXES.contains(&spec.name),
+                "{} is a dropped planner trap",
+                spec.name
+            );
+        }
+    }
 
     struct TempDirGuard {
         path: PathBuf,

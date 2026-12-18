@@ -96,7 +96,7 @@ type AgentSessionWorkspaceParams = {
  * With `headerRefreshFrom`, a refresh of a workspace whose transcript pages
  * are already held reads only the header (`include_projection=false`) and
  * keeps the held tail page as its projection: the transcript itself moves
- * only through the revision-driven page reads (catalog-read-path.md). The
+ * only through the revision-driven page reads. The
  * first read, and any read with no pages held, is a full one.
  */
 export function agentSessionWorkspaceQueryOptions(

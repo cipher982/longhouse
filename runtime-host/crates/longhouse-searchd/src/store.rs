@@ -95,6 +95,14 @@ pub struct SearchStore {
     worklog_snapshots: HashMap<String, WorklogSnapshot>,
 }
 
+// Every join that touches `events` is a CROSS JOIN with `events` ahead of
+// `objects`. SQLite's statistics say a session has about 3 membership rows, so a
+// plain JOIN drove publish and worklog queries from the objects and
+// rescanned the session's events once per object: the three largest sessions
+// (23,688, 10,508 and 9,086 objects) took more than 60 s each that way and
+// 0.01-0.07 s with events first, and one publication held the writer for 17
+// minutes while every other publication and the FTS merge waited. For the same
+// reason `search` pins `events_fts` first so the plan is the reverse-rowid walk.
 const EVENT_IS_PUBLISHED: &str = "o.oid = e.oid AND o.generation_id = s.generation_id AND o.added_revision <= s.indexed_through AND (o.removed_revision IS NULL OR o.removed_revision > s.indexed_through)";
 
 const COVERAGE_RANGE: &str = "SELECT COUNT(*), MIN(started_at), MAX(started_at)
@@ -111,6 +119,12 @@ impl SearchStore {
         }
     }
 
+    /// Maintenance runs here and in the background merge task, never inside a
+    /// request: no `VACUUM`, no forced checkpoint and no FTS `optimize` (one
+    /// transaction rewrote the whole index in 126 s). Plain `PRAGMA optimize`
+    /// only: a full `ANALYZE` of the FTS data tables ignores `analysis_limit`
+    /// (they have no index), and doing it on the first publication after every
+    /// start read 3.5 + 1.9 GB (18 s) and was the "8 GB publish read".
     pub fn startup_maintenance(&mut self) -> Result<(), StoreError> {
         let _ = self.conn.execute_batch("PRAGMA optimize;");
         Ok(())

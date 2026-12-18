@@ -163,7 +163,10 @@ async fn main() -> Result<()> {
     fs::set_permissions(&tmp_sock, fs::Permissions::from_mode(0o600))?;
     fs::rename(&tmp_sock, &sock_path)?;
 
-    // Periodic background FTS5 merge task
+    // Periodic background FTS5 merge task. Merges run on the writer lane in
+    // 64-page slices (never one `optimize` transaction, which held the writer
+    // for 126 s) so publications interleave, and an open merge is resumed
+    // rather than restarted (see `fts_full_merge_due`).
     let merge_tx = writer_tx.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));

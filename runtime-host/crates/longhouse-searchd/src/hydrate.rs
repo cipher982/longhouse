@@ -1,4 +1,14 @@
 //! Bounded zstd content-addressed render-object hydrator with SHA-256 verification and FIFO cache.
+//!
+//! Text lives once, in render objects; the search store holds only references
+//! `(render object, record ordinal)` and hydrates snippets and jump targets from
+//! here. Render objects are the source, not raw provider records: they carry the
+//! parser-composed, redacted text, and a prototype that rebuilt text from raw
+//! records could not recover composed classes (placeholders, Cursor transforms,
+//! streaming composition, synthetic engine rows, late Claude caveats). Redaction
+//! therefore applies before matching and before any snippet leaves. Moving the
+//! text out of the old `events` table took the store from 24.6 GB to 11.5 GB, and
+//! the v7 layout (see `db.rs`) to 7.3 GB.
 
 use longhouse_search_core::budget::{clip_utf8, format_tool_input_text};
 use longhouse_search_core::publish::hex_lower;

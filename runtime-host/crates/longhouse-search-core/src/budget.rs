@@ -3,6 +3,12 @@
 use serde_json::Value;
 
 pub const TOOL_INPUT_TEXT_MAX_BYTES: usize = 16_384;
+/// Tool output indexed per event. About 92% of indexed tokens are
+/// tool output, and tool output stays fully indexed up to this cap because
+/// lower caps change what can be found. Raising it to 64 KB bought one more
+/// recall@10 hit (24 to 25) but grew the index 22% and put cold p95 at the
+/// eval gate's 2.5 s. Search stores references into render objects, never the
+/// text, so this only bounds postings.
 pub const FTS_TOOL_OUTPUT_MAX_BYTES: usize = 8 * 1024;
 pub const WORKLOG_PAGE_BYTES: usize = 700_000;
 pub const WORKLOG_EVENT_CONTENT_BYTES: usize = 128 * 1024;
@@ -59,6 +65,12 @@ pub fn bounded_worklog_content(value: &str) -> String {
 }
 
 /// Build the FTS `tool_output_text` column value from optional `tool_input_text` and `tool_output_text`.
+///
+/// Indexing fails open: no tool name is skipped, whatever the provider calls it
+/// (Codex reads files through `exec_command` with `cat`/`sed`), so a
+/// misclassification could cost bytes but never a silent miss. Dropping long
+/// tokens was rejected too: it removes long paths and URLs and does not reliably
+/// stop base64.
 pub fn fts_tool_text(
     tool_input_text: Option<&str>,
     tool_output_text: Option<&str>,

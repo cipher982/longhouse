@@ -46,6 +46,12 @@ pub const DEFAULT_ARTIFACT_REVISION: &str = "5090578d9565bb06545b4552f76e6bc2c93
 pub const DEFAULT_EMBEDDING_PROJECTOR_ID: &str = "embeddings-5090578d9565-256d-p3";
 
 pub const DEFAULT_EMBED_THREADS: usize = 4;
+/// Query embeddings get their own ONNX session and daemon slots. Sharing one
+/// session with three concurrent document streams put query embedding at p50
+/// 3,975 ms / p95 4,221 ms; on its own session it is 110 ms / 299 ms. A document
+/// read timeout must not mark the embedder not ready (it once failed every
+/// later query with "not initialized"), and the embedder connects at startup so
+/// the first dense query after a restart does not fail.
 pub const DEFAULT_EMBED_QUERY_THREADS: usize = 2;
 pub const DEFAULT_EMBED_MAX_TOKENS: usize = 2048;
 pub const DEFAULT_EMBED_DOCUMENT_MICROBATCH: usize = 1;

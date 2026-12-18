@@ -15,7 +15,10 @@ Two phases:
   subagents, session list), two tabs' worth at once, every second, against the
   first session (pick one with an active turn).
 
-Spec: control-plane/docs/specs/catalog-read-path.md.
+Each run opens a new TLS connection per request, so its p95 overstates server
+time. Reference numbers from an active turn before the header-only read and the
+dropped `retired_at` indexes: workspace (200 rows) p50 0.5-0.75 s and p95 up to
+2.2 s, rail list p50 0.8-0.9 s, two tabs waking together p95 6 s.
 """
 
 from __future__ import annotations

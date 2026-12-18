@@ -101,7 +101,7 @@ impl std::error::Error for ManagedRegistrationHttpError {}
 ///
 /// It is emphatically not the expected latency either. The product budget for
 /// this database is 250ms p95 with a 1s alert threshold
-/// (`control-plane/docs/specs/speed-of-light-database.md`), and the 10s here
+/// (`config/speed-slos.toml`), and the 10s here
 /// exists to cover cold schema and first-write costs after a Runtime Host
 /// restart. Steady-state seconds on this route are a defect to investigate, not
 /// a number to design deadlines around.

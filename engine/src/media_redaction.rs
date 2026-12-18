@@ -20,6 +20,21 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 
+/// Inline image data URLs longer than this become a deterministic,
+/// content-addressed placeholder before provider-specific logic runs.
+///
+/// Pixels are durable media objects and transcript events carry small
+/// references: images are synced and backed up, never hidden or dropped. The
+/// placeholder keeps the original line reconstructable (redacted line, original
+/// line hash, media sha256, exact bytes, source path, offset, provider) without
+/// megabytes in the hot row. The reason it exists: two Codex rows of about 1 MB
+/// of pasted screenshot (1.3-1.8 million data-URL chars) spent 20-35 s per
+/// attempt in archive repair over a link that should move them in under 100 ms,
+/// and one row committed on the host while the client timed out before the ack
+/// and kept retrying the megabytes. A 1.5 MB pasted screenshot must never
+/// produce a transcript or source-line ingest body over 100 KB. Browser harness
+/// and Computer Use screenshots are tool output inside a Codex or Claude
+/// session and go through that provider's extractor, not a provider of their own.
 pub const INLINE_IMAGE_DATA_URL_REDACT_THRESHOLD_CHARS: usize = 512;
 
 const DATA_IMAGE_PREFIX: &str = "data:image/";

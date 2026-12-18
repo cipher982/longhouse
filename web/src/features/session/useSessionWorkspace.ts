@@ -386,8 +386,12 @@ export function useSessionWorkspace(
 
     // Only the header: once the transcript pages are held this is a
     // header-only read (useAgentSessionWorkspace headerRefresh). The rail's
-    // session list keeps its own refresh; reading it on every wake was an
-    // 800 ms catalog scan per update (catalog-read-path.md).
+    // session list keeps its own refresh (30 s poll); reading it on every wake
+    // was an 800 ms catalog scan per update. Before this, every stream wake
+    // re-read a 200-row transcript page (~230 KB) the page then discarded: an
+    // open tab on an active turn made 25 full reads at 2.2 s median in a minute,
+    // against 126 header reads at 0.23 s now. The stream stays a carrier of
+    // coordinates; pushing state or header fields over it was rejected.
     const baseRefreshQueryKeys = [["agent-session-workspace", sessionId]] as const;
     // Read beside the transcript whenever it is read. The paged transcript
     // itself is refreshed by refreshAgentSessionProjectionTail, never

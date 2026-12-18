@@ -13,6 +13,27 @@
 //! - `PUT  /api/agents/storage/v2/sessions/{session_id}/native-state`
 //! - `GET  /api/agents/ingest-health`
 //!
+//! Media rules these routes hold:
+//! - `sha256` is the only integrity authority. MIME type, width, height and
+//!   filename are advisory: a sha256 match is success even when providers
+//!   disagree on MIME, and 409 is reserved for bytes that hash differently from
+//!   the claimed hash.
+//! - Upload is idempotent and claim-first: `media/claims` answers needed vs
+//!   present without parsing transcript JSON or opening raw objects, and after a
+//!   `PUT` timeout the retry claims again before resending bytes.
+//! - `pending`, `missing`, `failed` and `oversize` belong to a reference or
+//!   repair item, never to the deduped object row: one blob can be present for
+//!   one session and failed for another.
+//! - A sha256 is not a bearer capability. Reads require the caller to see at
+//!   least one session that references the blob (owner-scoped manifest read),
+//!   and dedupe is tenant-scoped.
+//! - Media is not a third data plane: it rides the existing storage and shipper
+//!   lanes and their backoff, with no independent retry loop that could fight
+//!   transcript repair, and no object-store requirement for self-host. Thumbnails
+//!   are derived cache; OCR and captions are downstream enrichment.
+//! - The live transcript does not wait for media upload once a valid hash and
+//!   ref exist, and a media upload timeout never forces transcript replay.
+//!
 //! Architectural invariants:
 //! - Zero process-global mutable tenant state and zero `std::env::var` inside handlers.
 //! - Per-tenant bounded concurrency semaphores and bounded known-epoch cache live on
@@ -645,8 +666,14 @@ fn decompress_zstd_bounded_wire(input: &[u8], max_bytes: usize) -> Result<Vec<u8
     Ok(out)
 }
 
-/// Verify an owner-scoped signed media URL token (`?mt=...`), matching
-/// `server/zerg/auth/media_url_tokens.py:parse_media_url_token`.
+/// Verify an owner-scoped signed media URL token (`?mt=...`).
+///
+/// For header-less fetches (an image inside a document, or a client that has a
+/// bearer token but no cookie). The token is an HMAC over owner id, one subject
+/// (the media sha256 here) and a 24 h expiry bucket, so a re-render is a cache
+/// hit. It authorizes that one blob for that one owner; a bad or expired token
+/// falls back to ambient credentials in `authorize_media_caller` and never
+/// grants anything.
 pub fn parse_media_url_token(
     token: &str,
     sha256: &str,

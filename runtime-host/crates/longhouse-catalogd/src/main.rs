@@ -60,7 +60,15 @@ struct Args {
     #[arg(long, default_value_t = 2)]
     projector_workers: usize,
 
-    /// Bounded concurrent control/interactive read workers
+    /// Bounded concurrent control/interactive read workers.
+    ///
+    /// Every read carries a deadline that SQLite's progress handler enforces, so
+    /// an abandoned read stops and frees its slot (see `with_snapshot`); a read
+    /// that reaches a worker after its deadline never runs, and writer threads
+    /// never carry a deadline, so a write is not interrupted. That cancellation
+    /// is what makes a wide lane safe: when a timed-out caller could not cancel
+    /// SQLite work, the lane had to stay at 2 slots, since more slots meant more
+    /// abandoned reads piling up and small reads (the subagents list) got 503s.
     #[arg(long, default_value_t = 16)]
     interactive_workers: usize,
 
