@@ -158,7 +158,18 @@ def sanitize_timeline_title(text: str | None, *, max_words: int = _MAX_TITLE_WOR
 
 
 def empty_session_title(project: str | None, provider: str | None) -> str:
-    """Explicit headline when no titleable transcript or Console prompt exists."""
+    """Explicit headline when no titleable transcript or Console prompt exists.
+
+    A session shell is created before the first turn is sent (Console) or before
+    the provider writes a transcript (Helm). Those zero-content rows used to
+    fall through to the bare project name and looked like failed AI titles.
+    Emptiness is a projection of facts, not a stored type: all content counts
+    are zero AND there is no usable prompt or anchor title; a missing preview
+    alone is not enough, because projection can lag and some inputs are not
+    text-titleable. An empty shell is not title debt and never calls the title
+    model (title_state stays awaiting_input). Whether it shows in lists is
+    decided server-side by the visibility policy, never by clients.
+    """
     context = str(project or "").strip() or str(provider or "Session").strip().title()
     return f"{context} · Empty session"
 
