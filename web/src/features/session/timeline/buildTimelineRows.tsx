@@ -17,6 +17,8 @@ import { ReasoningRow } from "../ReasoningRow";
 import type { TimelineLiveness } from "../RunningCallRow";
 import { WorkRow } from "../WorkRow";
 import {
+  computeLastAssistantReplyIndex,
+  isTerminalApiError,
   isTier3MechanicalItem,
   outboxEntryIdentity,
   resolveTaskNotificationSubagentId,
@@ -164,13 +166,18 @@ export function buildTimelineRows({
     );
   }
 
+  const lastAssistantReplyIndex = computeLastAssistantReplyIndex(filteredItems);
+
   function renderTimelineItem(
     item: TimelineItem,
     itemIndex: number,
     /** The call whose turn footer its work row already draws. */
     footed: ToolInteraction | null = null,
   ): ReactNode {
-    const apiErrorRecovered = itemIndex < lastProgressIndex;
+    const itemApiError = "event" in item ? item.event.api_error : null;
+    const apiErrorRecovered = itemApiError && isTerminalApiError(itemApiError)
+      ? itemIndex < lastAssistantReplyIndex
+      : itemIndex < lastProgressIndex;
     if (item.kind === "seam") {
       return <SeamRow key={item.seam.key} seam={item.seam} />;
     }

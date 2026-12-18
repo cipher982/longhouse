@@ -5174,10 +5174,41 @@ async fn process_notification(
             }
             context.state.last_turn_status = extract_string(&params, &["turn", "status"]);
             if context.state.last_turn_status.as_deref() == Some("failed") {
-                if let Some(error_message) = extract_string(&params, &["turn", "error", "message"])
-                {
-                    eprintln!("[codex-bridge] turn completed with status failed: {error_message}");
-                    context.state.last_error = Some(error_message);
+                let error_message = extract_string(&params, &["turn", "error", "message"])
+                    .or_else(|| extract_string(&params, &["turn", "error", "codexErrorInfo"]))
+                    .unwrap_or_else(|| "Codex turn failed".to_string());
+                eprintln!("[codex-bridge] turn completed with status failed: {error_message}");
+                context.state.last_error = Some(error_message.clone());
+                let home = config
+                    .longhouse_home
+                    .clone()
+                    .or_else(|| crate::config::get_longhouse_home().ok());
+                if let Some(home) = home {
+                    let mut presence = json!({
+                        "session_id": config.session_id,
+                        "provider": "codex",
+                        "state": "idle",
+                        "occurred_at": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+                        "control_path": "managed",
+                        "provider_failure": {
+                            "error": crate::pipeline::parser::bounded_text(&error_message, 500),
+                            "error_type": "provider_error",
+                            "provider": "codex",
+                            "terminal": true,
+                            "source": "hook",
+                        },
+                    });
+                    if let Some(run_id) = context.state.run_id.as_deref() {
+                        presence["run_id"] = json!(run_id);
+                    }
+                    if let Some(thread_id) = context.state.thread_id.as_deref() {
+                        presence["provider_session_id"] = json!(thread_id);
+                    }
+                    if let Err(err) = crate::hook_outbox::enqueue_presence(&home, &presence) {
+                        eprintln!(
+                            "[codex-bridge] failed to enqueue provider_failure presence: {err}"
+                        );
+                    }
                 }
             }
             context.state.active_turn_id = None;

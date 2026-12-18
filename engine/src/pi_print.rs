@@ -110,7 +110,28 @@ impl std::ops::DerefMut for PiPrintSink {
     }
 }
 
+fn without_unwritten_resume(mut config: PiPrintRunConfig) -> PiPrintRunConfig {
+    let Some(path) = config.resume_session_file.as_deref() else {
+        return config;
+    };
+    let unwritten = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata.file_type().is_file() && metadata.len() == 0,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    };
+    if unwritten {
+        tracing::warn!(
+            session_id = %config.session_id,
+            session_file = %path.display(),
+            "Pi never wrote this session's file; starting a fresh Pi session"
+        );
+        config.resume_session_file = None;
+        config.resume_thread_id = None;
+    }
+    config
+}
+
 pub async fn start_pi_print_turn(config: PiPrintRunConfig) -> Result<PiPrintRunSummary> {
+    let config = without_unwritten_resume(config);
     validate_uuid(&config.session_id, "session_id")?;
     validate_uuid(&config.thread_id, "thread_id")?;
     validate_uuid(&config.run_id, "run_id")?;
@@ -1093,6 +1114,16 @@ impl PiStreamProjection {
                         .get("stopReason")
                         .and_then(Value::as_str)
                         .map(str::to_string);
+                    if self.final_stop_reason.as_deref() == Some("error") {
+                        if let Some(error) = message
+                            .get("errorMessage")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|text| !text.is_empty())
+                        {
+                            self.native_error = Some(error.to_string());
+                        }
+                    }
                 }
             }
             Some("agent_settled") => self.agent_settled = true,

@@ -194,259 +194,7 @@ pub fn console_turn_outcome_for_run_terminal(terminal_state: &str) -> Option<&'s
 // Provider failure classification & Console terminal failure
 // ---------------------------------------------------------------------------
 
-pub fn failure_code(cls: &str) -> &'static str {
-    match cls {
-        "machine_slept" => "machine_slept",
-        "auth" => "provider_auth_invalid",
-        "quota" => "provider_quota_exceeded",
-        "rate_limit" => "provider_rate_limited",
-        "model" => "provider_model_unavailable",
-        "server" => "provider_unavailable",
-        "network" => "provider_unreachable",
-        "crash" => "provider_crashed",
-        _ => "provider_error",
-    }
-}
-
-pub fn failure_class_of_code(code: Option<&str>) -> Option<&'static str> {
-    match code.unwrap_or("") {
-        "machine_slept" => Some("machine_slept"),
-        "provider_auth_invalid"
-        | "provider_auth_required"
-        | "provider_auth_missing"
-        | "provider_auth_helper_failed" => Some("auth"),
-        "provider_quota_exceeded" => Some("quota"),
-        "provider_rate_limited" => Some("rate_limit"),
-        "provider_model_unavailable" => Some("model"),
-        "provider_unavailable" => Some("server"),
-        "provider_unreachable" => Some("network"),
-        "provider_crashed" => Some("crash"),
-        "provider_error" => Some("other"),
-        _ => None,
-    }
-}
-
-fn contains_word(haystack: &str, word: &str) -> bool {
-    let bytes = haystack.as_bytes();
-    let wbytes = word.as_bytes();
-    if wbytes.is_empty() || wbytes.len() > bytes.len() {
-        return false;
-    }
-    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-    let mut i = 0;
-    while i + wbytes.len() <= bytes.len() {
-        if &bytes[i..i + wbytes.len()] == wbytes {
-            let left_ok = i == 0 || !is_word(bytes[i - 1]);
-            let right_ok = i + wbytes.len() == bytes.len() || !is_word(bytes[i + wbytes.len()]);
-            if left_ok && right_ok {
-                return true;
-            }
-        }
-        i += 1;
-    }
-    false
-}
-
-fn contains_5xx_word(haystack: &str) -> bool {
-    let bytes = haystack.as_bytes();
-    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-    if bytes.len() < 3 {
-        return false;
-    }
-    for i in 0..=bytes.len() - 3 {
-        if bytes[i] == b'5' && bytes[i + 1].is_ascii_digit() && bytes[i + 2].is_ascii_digit() {
-            let left_ok = i == 0 || !is_word(bytes[i - 1]);
-            let right_ok = i + 3 == bytes.len() || !is_word(bytes[i + 3]);
-            if left_ok && right_ok {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// Mirrors `zerg.services.provider_failure.classify_provider_failure`.
-pub fn classify_provider_failure(text: Option<&str>) -> &'static str {
-    let raw = text.unwrap_or("");
-    let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let h = collapsed.to_ascii_lowercase();
-
-    // 1. machine_slept
-    if h.contains("went to sleep")
-        || h.contains("sleep mid-response")
-        || ["computer", "machine", "laptop", "system"]
-            .iter()
-            .any(|noun| {
-                ["asleep", "sleeping", "suspended"].iter().any(|st| {
-                    h.contains(&format!("{noun} {st}"))
-                        || h.contains(&format!("{noun} was {st}"))
-                        || h.contains(&format!("{noun} is {st}"))
-                })
-            })
-        || ["system", "machine", "laptop"].iter().any(|noun| {
-            contains_word(&h, &format!("{noun} sleep"))
-                || contains_word(&h, &format!("{noun} went to sleep"))
-        })
-    {
-        return "machine_slept";
-    }
-
-    // 2. quota
-    if h.contains("insufficient_quota")
-        || h.contains("insufficient quota")
-        || h.contains("exceeded your current quota")
-        || h.contains("credit balance")
-        || h.contains("out of credits")
-        || h.contains("billing")
-        || h.contains("usage_limit")
-        || h.contains("usage limit")
-        || h.contains("quota_exceeded")
-        || h.contains("quota exceeded")
-        || (h.contains("resource_exhausted") && h.contains("quota"))
-        || (h.contains("resource exhausted") && h.contains("quota"))
-        || h.contains("payment required")
-        || contains_word(&h, "402")
-        || h.contains("hit your limit")
-        || h.contains("hit your usage limit")
-        || h.contains("session limit")
-        || h.contains("weekly limit")
-        || h.contains("daily limit")
-        || h.contains("monthly limit")
-        || h.contains("-hour limit")
-        || h.contains("upgrade to plus")
-        || h.contains("upgrade to pro")
-        || h.contains("upgrade to max")
-        || h.contains("upgrade to team")
-        || h.contains("billing_error")
-        || h.contains("account_on_hold")
-        || h.contains("account is on hold")
-    {
-        return "quota";
-    }
-
-    // 3. auth
-    if h.contains("invalid_api_key")
-        || h.contains("invalid api key")
-        || h.contains("incorrect api key")
-        || h.contains("api key not valid")
-        || h.contains("api_key_invalid")
-        || h.contains("authentication")
-        || h.contains("unauthorized")
-        || h.contains("unauthorised")
-        || h.contains("not logged in")
-        || h.contains("please run /login")
-        || h.contains("login again")
-        || h.contains("log in again")
-        || h.contains("permission_denied")
-        || h.contains("permission denied")
-        || contains_word(&h, "401")
-        || contains_word(&h, "403")
-        || h.contains("token expired")
-        || h.contains("token has expired")
-        || h.contains("refresh_token")
-        || h.contains("refresh token")
-        || h.contains("invalid_grant")
-        || h.contains("invalid grant")
-        || h.contains("sign in again")
-        || h.contains("signin again")
-        || h.contains("signed in again")
-        || h.contains("signed out")
-        || h.contains("logged out")
-        || h.contains("re-authenticate")
-        || h.contains("reauthenticate")
-        || h.contains("session expired")
-        || h.contains("authentication_failed")
-        || h.contains("oauth_org_not_allowed")
-        || h.contains("cloud_credential_error")
-    {
-        return "auth";
-    }
-
-    // 4. rate_limit
-    if h.contains("rate_limit")
-        || h.contains("rate limit")
-        || h.contains("too many requests")
-        || contains_word(&h, "429")
-        || h.contains("resource_exhausted")
-        || h.contains("resource exhausted")
-    {
-        return "rate_limit";
-    }
-
-    // 5. model
-    if h.contains("model_not_found")
-        || h.contains("model not found")
-        || h.contains("unknown model")
-        || h.contains("no such model")
-        || h.contains("invalid model")
-        || h.contains("not_found_error")
-        || contains_word(&h, "404")
-        || h.find("model ").is_some_and(|idx| {
-            let window = &h[idx + 6..(idx + 120).min(h.len())];
-            window.contains("does not exist")
-                || window.contains("not found")
-                || window.contains("not available")
-                || window.contains("unavailable")
-        })
-    {
-        return "model";
-    }
-
-    // 6. server
-    if h.contains("overloaded")
-        || h.contains("server_error")
-        || h.contains("server error")
-        || h.contains("internal error")
-        || h.contains("internal server error")
-        || h.contains("service unavailable")
-        || h.contains("bad gateway")
-        || h.contains("gateway timeout")
-        || contains_5xx_word(&h)
-        || h.contains("unavailable")
-    {
-        return "server";
-    }
-
-    // 7. network
-    if h.contains("connection refused")
-        || h.contains("connection reset")
-        || h.contains("connection closed")
-        || h.contains("connection dropped")
-        || h.contains("connection error")
-        || h.contains("connection failed")
-        || h.contains("network")
-        || h.contains("timeout")
-        || h.contains("timed out")
-        || h.contains("time out")
-        || h.contains("dns")
-        || h.contains("could not resolve")
-        || h.contains("stream disconnected")
-        || h.contains("socket")
-        || h.contains("econn")
-        || h.contains("unreachable")
-        || h.contains("eof")
-    {
-        return "network";
-    }
-
-    // 8. crash
-    if h.contains("panic")
-        || h.contains("segmentation fault")
-        || h.contains("sigsegv")
-        || h.contains("sigkill")
-        || h.contains("killed")
-        || h.contains("core dumped")
-        || h.contains("exited unexpectedly")
-        || h.contains("crash")
-        || h.contains("exited unsuccessfully")
-        || h.contains("exited before the turn ended")
-        || h.contains("exited during the turn")
-    {
-        return "crash";
-    }
-
-    "other"
-}
+pub use crate::provider_failure::{classify_provider_failure, failure_class_of_code, failure_code};
 
 fn is_failed_run_end_reason(reason: &str) -> bool {
     matches!(
@@ -1287,7 +1035,15 @@ fn pi_tool_phase(raw_type: &str) -> Option<&'static str> {
 
 fn tool_call_text(args: Option<&Value>) -> Option<String> {
     let map = args?.as_object()?;
-    for key in ["command", "cmd", "file_path", "path", "pattern", "url", "query"] {
+    for key in [
+        "command",
+        "cmd",
+        "file_path",
+        "path",
+        "pattern",
+        "url",
+        "query",
+    ] {
         if let Some(value) = map.get(key).and_then(|v| clean_opt_str(Some(v))) {
             if !value.is_empty() {
                 return Some(take_chars_head(&value, 400));
@@ -1380,10 +1136,7 @@ fn reasoning_step(event: &RuntimeEventInput) -> Option<ReasoningStep> {
         && progress_kind == Some("claude_print_stream")
         && raw.get("type").and_then(Value::as_str) == Some("stream_event")
     {
-        if raw
-            .get("parent_tool_use_id")
-            .is_some_and(|v| !v.is_null())
-        {
+        if raw.get("parent_tool_use_id").is_some_and(|v| !v.is_null()) {
             return None;
         }
         let inner = raw.get("event").and_then(Value::as_object)?;
@@ -1413,11 +1166,7 @@ fn reasoning_step(event: &RuntimeEventInput) -> Option<ReasoningStep> {
         }
         if kind == Some("content_block_delta") {
             let delta = inner.get("delta").and_then(Value::as_object);
-            if delta
-                .and_then(|d| d.get("type"))
-                .and_then(Value::as_str)
-                == Some("thinking_delta")
-            {
+            if delta.and_then(|d| d.get("type")).and_then(Value::as_str) == Some("thinking_delta") {
                 return Some(ReasoningStep {
                     delta: delta
                         .and_then(|d| d.get("thinking"))
@@ -1437,7 +1186,9 @@ fn reasoning_step(event: &RuntimeEventInput) -> Option<ReasoningStep> {
     {
         let method = raw.get("method").and_then(Value::as_str).unwrap_or("");
         let params = raw.get("params").and_then(Value::as_object);
-        let item = params.and_then(|p| p.get("itemId")).and_then(|v| clean_opt_str(Some(v)));
+        let item = params
+            .and_then(|p| p.get("itemId"))
+            .and_then(|v| clean_opt_str(Some(v)));
         if method == "item/reasoning/summaryTextDelta" || method == "item/reasoning/textDelta" {
             return Some(ReasoningStep {
                 delta: params
@@ -1485,8 +1236,10 @@ struct LiveItemMemory {
 
 impl LiveItemMemory {
     fn remember_tool(&mut self, session_id: &str, tool_id: &str, name: &str, args: Option<Value>) {
-        self.tools
-            .insert((session_id.to_string(), tool_id.to_string()), (name.to_string(), args));
+        self.tools.insert(
+            (session_id.to_string(), tool_id.to_string()),
+            (name.to_string(), args),
+        );
         if self.tools.len() > 512 {
             if let Some(key) = self.tools.keys().next().cloned() {
                 self.tools.remove(&key);
@@ -1546,10 +1299,7 @@ fn claude_print_item_candidate(
 ) -> Option<LivePreviewCandidate> {
     let raw = payload.get("event").and_then(Value::as_object)?;
     let session_id = event.session_id.as_deref()?;
-    if raw
-        .get("parent_tool_use_id")
-        .is_some_and(|v| !v.is_null())
-    {
+    if raw.get("parent_tool_use_id").is_some_and(|v| !v.is_null()) {
         return None;
     }
     let raw_type = raw.get("type").and_then(Value::as_str).unwrap_or("");
@@ -1631,7 +1381,10 @@ fn claude_print_item_candidate(
             .filter(|b| b.get("tool_use_id").and_then(Value::as_str).is_some())
             .collect();
         let result = results.last()?;
-        let tool_id = result.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
+        let tool_id = result
+            .get("tool_use_id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let remembered = {
             let memory = live_item_memory().lock().unwrap_or_else(|e| e.into_inner());
             memory.tool(session_id, tool_id)
@@ -1690,8 +1443,11 @@ fn codex_reasoning_candidate(
         "codex_app_server",
         session_id,
         thread_id.as_deref(),
-        item_scoped_turn_id(opt_payload_str(payload, "turn_id").as_deref(), Some("thinking"))
-            .as_deref(),
+        item_scoped_turn_id(
+            opt_payload_str(payload, "turn_id").as_deref(),
+            Some("thinking"),
+        )
+        .as_deref(),
     );
     let mut cand = LivePreviewCandidate::base(
         session_id,
@@ -1720,13 +1476,10 @@ fn helm_preview_candidate(
         .filter(|s| !s.is_empty())?
         .to_string();
     let thread_id = payload_thread_id(payload, event);
-    let turn_id = opt_payload_str(payload, "turn_id").or_else(|| opt_payload_str(payload, "run_id"));
-    let mut turn_key = build_provisional_key(
-        source,
-        session_id,
-        thread_id.as_deref(),
-        turn_id.as_deref(),
-    );
+    let turn_id =
+        opt_payload_str(payload, "turn_id").or_else(|| opt_payload_str(payload, "run_id"));
+    let mut turn_key =
+        build_provisional_key(source, session_id, thread_id.as_deref(), turn_id.as_deref());
     let labelled = opt_payload_str(payload, "preview_kind");
     let kind = match labelled.as_deref() {
         Some(PREVIEW_KIND_THINKING) | Some(PREVIEW_KIND_TOOL) | Some(PREVIEW_KIND_SUBAGENT) => {
@@ -1748,10 +1501,7 @@ fn helm_preview_candidate(
             item_scoped_turn_id(turn_id.as_deref(), Some(&tool_call_id)).as_deref(),
         );
     }
-    let tool_input = payload
-        .get("tool_input")
-        .filter(|v| v.is_object())
-        .cloned();
+    let tool_input = payload.get("tool_input").filter(|v| v.is_object()).cloned();
     let state = opt_payload_str(payload, "tool_state");
     let seq = coerce_seq(payload.get("seq"));
     let mut cand = LivePreviewCandidate::base(
@@ -1781,8 +1531,8 @@ fn helm_preview_candidate(
             .filter(|s| matches!(s.as_str(), "running" | "completed" | "failed"))
             .unwrap_or_else(|| "running".to_string())
     });
-    cand.provisional_complete =
-        parse_bool_loose(payload.get("turn_completed")) || parse_bool_loose(payload.get("completed"));
+    cand.provisional_complete = parse_bool_loose(payload.get("turn_completed"))
+        || parse_bool_loose(payload.get("completed"));
     Some(cand)
 }
 
@@ -1815,12 +1565,13 @@ fn native_tool_candidate(
 ) -> Option<LivePreviewCandidate> {
     let tool_phase = pi_tool_phase(raw_type)?;
     let session_id = event.session_id.as_deref()?;
-    let tool_call_id = native_value(raw, &["toolCallId", "tool_call_id"])
-        .and_then(|v| clean_opt_str(Some(v)))?;
-    let tool_name = native_value(raw, &["toolName", "tool_name"])
-        .and_then(|v| clean_opt_str(Some(v)));
+    let tool_call_id =
+        native_value(raw, &["toolCallId", "tool_call_id"]).and_then(|v| clean_opt_str(Some(v)))?;
+    let tool_name =
+        native_value(raw, &["toolName", "tool_name"]).and_then(|v| clean_opt_str(Some(v)));
     let args = native_value(raw, &["args", "arguments"]).cloned();
-    let is_error = native_value(raw, &["isError", "is_error"]).is_some_and(|v| parse_bool_loose(Some(v)));
+    let is_error =
+        native_value(raw, &["isError", "is_error"]).is_some_and(|v| parse_bool_loose(Some(v)));
     let result = native_value(raw, &["result", "partialResult", "partial_result"]);
     let mut output = native_tool_text(result);
     if output.is_empty() && is_error {
@@ -1880,7 +1631,12 @@ fn omp_print_preview_candidate(
         return Some(labelled);
     }
     let raw = payload.get("event").and_then(Value::as_object)?;
-    let raw_type = raw.get("type").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let raw_type = raw
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
     let message = raw.get("message").and_then(Value::as_object);
     let role = message.and_then(|m| m.get("role")).and_then(Value::as_str);
     let mut text = payload
@@ -1936,13 +1692,8 @@ fn omp_print_preview_candidate(
         .and_then(|m| m.get("stopReason"))
         .and_then(Value::as_str);
     let terminal = matches!(stop_reason, Some("stop" | "length")) || raw_type == "agent_end";
-    let mut cand = LivePreviewCandidate::base(
-        session_id,
-        text,
-        observed_at,
-        "omp_print",
-        observation_id,
-    );
+    let mut cand =
+        LivePreviewCandidate::base(session_id, text, observed_at, "omp_print", observation_id);
     set_turn(&mut cand, thread_id, turn_key, seq);
     cand.provisional_complete = terminal;
     Some(cand)
@@ -1992,17 +1743,19 @@ fn cursor_print_preview_candidate(
 ) -> Option<LivePreviewCandidate> {
     let raw = payload.get("event").and_then(Value::as_object)?;
     let session_id = event.session_id.as_deref()?;
-    let raw_type = raw.get("type").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let raw_type = raw
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
     let seq = coerce_seq(payload.get("seq"));
     let thread_id = payload_thread_id(payload, event);
     let turn_id = opt_payload_str(payload, "turn_id");
     let observed_at = payload_observed_at(event);
     if raw_type == "assistant" {
         let (text, item_id) = if let Some(live) = payload.get("live_text").and_then(Value::as_str) {
-            (
-                live.trim().to_string(),
-                opt_payload_str(payload, "item_id"),
-            )
+            (live.trim().to_string(), opt_payload_str(payload, "item_id"))
         } else {
             let message = raw.get("message").and_then(Value::as_object);
             let text = message
@@ -2048,8 +1801,12 @@ fn cursor_print_preview_candidate(
     let detail = detail?;
     let args = detail.get("args").and_then(Value::as_object);
     let result = detail.get("result").and_then(Value::as_object);
-    let success = result.and_then(|r| r.get("success")).and_then(Value::as_object);
-    let rejected = result.and_then(|r| r.get("rejected")).and_then(Value::as_object);
+    let success = result
+        .and_then(|r| r.get("success"))
+        .and_then(Value::as_object);
+    let rejected = result
+        .and_then(|r| r.get("rejected"))
+        .and_then(Value::as_object);
     let command = args
         .and_then(|a| a.get("command"))
         .and_then(Value::as_str)
@@ -2057,14 +1814,21 @@ fn cursor_print_preview_candidate(
         .trim()
         .to_string();
     let output = cursor_tool_output(success, rejected);
-    let subtype = raw.get("subtype").and_then(Value::as_str).unwrap_or("").trim();
+    let subtype = raw
+        .get("subtype")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
     let turn_key = build_provisional_key(
         "cursor_print",
         session_id,
         thread_id.as_deref(),
         item_scoped_turn_id(turn_id.as_deref(), call_id.as_deref()).as_deref(),
     );
-    let description = detail.get("description").and_then(Value::as_str).unwrap_or("");
+    let description = detail
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let preview_text = if !output.trim().is_empty() {
         output.trim().to_string()
     } else if !command.is_empty() {
@@ -2178,9 +1942,7 @@ fn opencode_run_preview_candidate(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("Tool")
         .to_string();
-    let call_id = part
-        .get("callID")
-        .and_then(|v| clean_opt_str(Some(v)));
+    let call_id = part.get("callID").and_then(|v| clean_opt_str(Some(v)));
     let status = state
         .and_then(|s| s.get("status"))
         .and_then(Value::as_str)
@@ -2251,7 +2013,12 @@ fn pi_print_preview_candidate(
     }
     let raw = payload.get("event").and_then(Value::as_object)?;
     let session_id = event.session_id.as_deref()?;
-    let raw_type = raw.get("type").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let raw_type = raw
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
     let seq = coerce_seq(payload.get("seq"));
     let thread_id = payload_thread_id(payload, event);
     let turn_id = opt_payload_str(payload, "turn_id");
@@ -2297,13 +2064,8 @@ fn pi_print_preview_candidate(
             thread_id.as_deref(),
             item_scoped_turn_id(turn_id.as_deref(), item_id.as_deref()).as_deref(),
         );
-        let mut cand = LivePreviewCandidate::base(
-            session_id,
-            text,
-            observed_at,
-            "pi_print",
-            observation_id,
-        );
+        let mut cand =
+            LivePreviewCandidate::base(session_id, text, observed_at, "pi_print", observation_id);
         set_turn(&mut cand, thread_id, turn_key, seq);
         cand.provisional_complete =
             raw_type == "message_end" || parse_bool_loose(payload.get("completed"));
@@ -2428,9 +2190,7 @@ pub fn live_preview_candidate_from_runtime_event(
     {
         return helm_preview_candidate(event, payload, observation_id, "claude_helm_channel");
     }
-    if provider == "pi"
-        && source_lc == "pi_helm_channel"
-        && progress_kind == Some("pi_helm_stream")
+    if provider == "pi" && source_lc == "pi_helm_channel" && progress_kind == Some("pi_helm_stream")
     {
         return helm_preview_candidate(event, payload, observation_id, "pi_helm_channel");
     }
@@ -2493,10 +2253,7 @@ pub fn live_preview_candidate_from_runtime_event(
     );
     let seq = coerce_seq(payload.get("seq"));
     let tool_name = if is_tool {
-        Some(
-            opt_payload_str(payload, "tool_name")
-                .unwrap_or_else(|| "exec".to_string()),
-        )
+        Some(opt_payload_str(payload, "tool_name").unwrap_or_else(|| "exec".to_string()))
     } else {
         None
     };
@@ -2766,7 +2523,13 @@ pub fn sanitize_runtime_failure(
     let mut m = Map::new();
     m.insert("at".to_string(), json!(format_iso_utc(occurred_at)));
     m.insert("error".to_string(), json!(error));
-    for (key, limit) in [("details", 2000usize), ("error_type", 64usize)] {
+    for (key, limit) in [
+        ("details", 2000usize),
+        ("error_type", 64usize),
+        ("failure_class", 32usize),
+        ("source", 32usize),
+        ("provider", 32usize),
+    ] {
         if let Some(val) = raw
             .get(key)
             .and_then(|v| v.as_str())
@@ -2776,6 +2539,24 @@ pub fn sanitize_runtime_failure(
             let s: String = val.chars().take(limit).collect();
             m.insert(key.to_string(), json!(s));
         }
+    }
+    for key in [
+        "status_code",
+        "error_id",
+        "retry_attempt",
+        "max_retries",
+        "retry_in_ms",
+    ] {
+        if let Some(val) = raw
+            .get(key)
+            .filter(|v| !v.is_boolean())
+            .and_then(Value::as_i64)
+        {
+            m.insert(key.to_string(), json!(val));
+        }
+    }
+    if let Some(terminal) = raw.get("terminal").and_then(Value::as_bool) {
+        m.insert("terminal".to_string(), json!(terminal));
     }
     Some(m)
 }
@@ -3175,15 +2956,18 @@ mod tests {
             assert_eq!(wake_trigger_summary(&trigger(input)), expected);
         }
         let long = "x".repeat(600);
-        let text = wake_trigger_summary(&trigger(
-            json!({"kind": "task_completed", "summary": long}),
-        ));
-        assert_eq!(text.chars().count(), "Background task finished: ".len() + 512);
+        let text =
+            wake_trigger_summary(&trigger(json!({"kind": "task_completed", "summary": long})));
+        assert_eq!(
+            text.chars().count(),
+            "Background task finished: ".len() + 512
+        );
     }
 
     #[test]
     fn a_launch_failure_keeps_its_code_and_the_providers_words() {
-        let detail = "OMP exited (exit status: 3) before it was ready: error: model x is not configured";
+        let detail =
+            "OMP exited (exit status: 3) before it was ready: error: model x is not configured";
         assert_eq!(
             console_terminal_failure(
                 Some("run_failed"),
@@ -3191,7 +2975,10 @@ mod tests {
                 Some(detail),
                 Some("omp"),
             ),
-            (Some("provider_launch_failed".to_string()), Some(detail.to_string()))
+            (
+                Some("provider_launch_failed".to_string()),
+                Some(detail.to_string())
+            )
         );
         let (code, message) = console_terminal_failure(
             Some("run_failed"),
@@ -3200,7 +2987,10 @@ mod tests {
             Some("omp"),
         );
         assert_eq!(code.as_deref(), Some("provider_launch_failed"));
-        assert_eq!(message.as_deref(), Some("OMP could not start on the selected machine."));
+        assert_eq!(
+            message.as_deref(),
+            Some("OMP could not start on the selected machine.")
+        );
     }
 
     #[test]

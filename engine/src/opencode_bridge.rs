@@ -630,6 +630,16 @@ async fn monitor_opencode_events_once(
                         tracing::warn!(error = %error, phase, "OpenCode phase signal was not enqueued");
                     }
                 }
+                if let Some((provider_session_id, failure)) = extract_provider_failure(&event) {
+                    if let Err(error) = publish_provider_failure(
+                        state_path,
+                        longhouse_session_id,
+                        provider_session_id,
+                        &failure,
+                    ) {
+                        tracing::warn!(error = %error, "OpenCode provider_failure presence was not enqueued");
+                    }
+                }
                 if let Some(provider_session_id) = idle_session_id(&event) {
                     let longhouse_session_id = longhouse_session_id.to_string();
                     let provider_session_id = provider_session_id.to_string();
@@ -753,12 +763,17 @@ impl CompactionTracker {
                 .remove(session_id)
                 .then_some((session_id, crate::managed_phase_contract::PHASE_RUNNING));
         }
-        if matches!(kind, "session.compacted" | "session.error") {
+        if kind == "session.compacted" {
             let session_id = properties.get("sessionID").and_then(Value::as_str)?;
             return self
                 .compacting
                 .remove(session_id)
                 .then_some((session_id, crate::managed_phase_contract::PHASE_RUNNING));
+        }
+        if kind == "session.error" {
+            let session_id = properties.get("sessionID").and_then(Value::as_str)?;
+            self.compacting.remove(session_id);
+            return Some((session_id, crate::managed_phase_contract::PHASE_IDLE));
         }
         let (session_id, phase) = status_phase(event)?;
         if phase == crate::managed_phase_contract::PHASE_IDLE {
@@ -875,7 +890,93 @@ fn publish_phase_signal(
     Ok(())
 }
 
-/// Reply text of one assistant message, as read from the event stream.
+fn extract_provider_failure(event: &Value) -> Option<(&str, Value)> {
+    let payload = event.get("payload")?;
+    let kind = payload.get("type").and_then(Value::as_str)?;
+    let properties = payload.get("properties")?;
+    let (session_id, error) = match kind {
+        "session.error" => (
+            properties
+                .get("sessionID")
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())?,
+            properties.get("error").filter(|v| !v.is_null())?,
+        ),
+        "message.updated" => {
+            let info = properties.get("info")?;
+            if info.get("role").and_then(Value::as_str) != Some("assistant") {
+                return None;
+            }
+            (
+                info.get("sessionID")
+                    .and_then(Value::as_str)
+                    .filter(|v| !v.trim().is_empty())?,
+                info.get("error").filter(|v| !v.is_null())?,
+            )
+        }
+        _ => return None,
+    };
+    let name = error.get("name").and_then(Value::as_str);
+    if name == Some("MessageAbortedError") {
+        return None;
+    }
+    let detail = error.get("data");
+    let text = detail
+        .and_then(|d| d.get("message"))
+        .and_then(Value::as_str)
+        .or_else(|| error.get("message").and_then(Value::as_str))
+        .or(name)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let mut failure = json!({
+        "error": crate::pipeline::parser::bounded_text(text, 500),
+        "provider": "opencode",
+        "terminal": true,
+        "source": "hook",
+    });
+    if let Some(name) = name {
+        failure["error_type"] = json!(name);
+    }
+    if let Some(status) = detail
+        .and_then(|d| d.get("statusCode"))
+        .and_then(Value::as_u64)
+    {
+        failure["status_code"] = json!(status);
+    }
+    Some((session_id, failure))
+}
+
+fn publish_provider_failure(
+    state_path: &Path,
+    longhouse_session_id: &str,
+    provider_session_id: &str,
+    failure: &Value,
+) -> Result<()> {
+    let state: Value = serde_json::from_slice(&fs::read(state_path)?)?;
+    if state.get("provider_session_id").and_then(Value::as_str) != Some(provider_session_id) {
+        return Ok(());
+    }
+    let Some(run_id) = state
+        .get("run_id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+    else {
+        return Ok(());
+    };
+    let home = crate::config::get_longhouse_home()?;
+    let presence = json!({
+        "session_id": longhouse_session_id,
+        "run_id": run_id,
+        "provider": "opencode",
+        "provider_session_id": provider_session_id,
+        "state": "idle",
+        "occurred_at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+        "control_path": "managed",
+        "provider_failure": failure,
+    });
+    crate::hook_outbox::enqueue_presence(&home, &presence)?;
+    Ok(())
+}
 #[derive(Debug, PartialEq)]
 struct LivePreview {
     provider_session_id: String,

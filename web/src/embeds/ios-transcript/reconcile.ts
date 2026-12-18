@@ -96,8 +96,24 @@ function build(html: string, attach: Handlers): Element[] {
 function isRecoveredApiError(items: TranscriptItem[], index: number): boolean {
   const item = items[index];
   if (!item?.apiError) return false;
+  const err = item.apiError as Record<string, unknown>;
+  const isTerminal =
+    typeof err.terminal === "boolean"
+      ? err.terminal
+      : err.stop_reason === "error" || err.retry_attempt == null;
   for (let j = items.length - 1; j > index; j--) {
     const later = items[j];
+    if (isTerminal) {
+      if (
+        later.kind === "message" &&
+        later.role === "assistant" &&
+        !later.apiError &&
+        (Boolean(later.body?.trim()) || (later.media?.length ?? 0) > 0)
+      ) {
+        return true;
+      }
+      continue;
+    }
     if (later.kind === "tool" || later.kind === "activityGroup" || later.kind === "steps" || later.kind === "compaction") return true;
     if (later.kind === "message" && (!later.apiError || Boolean(later.body?.trim()))) return true;
   }

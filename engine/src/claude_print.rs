@@ -192,6 +192,7 @@ struct StreamProgress {
     terminal_from_stream: Option<ProviderTerminalResult>,
     identity_confirmed: bool,
     auth_failure: Option<String>,
+    provider_error: Option<String>,
 }
 
 impl StreamProgress {
@@ -201,10 +202,18 @@ impl StreamProgress {
         }
         if let Some(terminal) = terminal_result_from_event(event) {
             self.terminal_from_stream = Some(terminal);
+            if terminal == ProviderTerminalResult::Error {
+                if let Some(msg) = provider_error_from_result(event) {
+                    self.provider_error = Some(msg);
+                }
+            }
         }
         if let Some(message) = auth_failure_message(event) {
             self.auth_failure = Some(message.to_string());
             return true;
+        }
+        if let Some(message) = api_error_assistant_message(event) {
+            self.provider_error = Some(message);
         }
         false
     }
@@ -212,6 +221,14 @@ impl StreamProgress {
     fn begin_turn(&mut self) {
         self.terminal_from_stream = None;
         self.auth_failure = None;
+        self.provider_error = None;
+    }
+
+    fn failure_detail(&self, stderr_path: &Path) -> Option<String> {
+        self.auth_failure
+            .clone()
+            .or_else(|| self.provider_error.clone())
+            .or_else(|| stderr_tail(stderr_path))
     }
 }
 
@@ -1403,10 +1420,7 @@ async fn monitor_recovered_claude_claim(
                 if let Some(outcome) = invocation.idle(IdleSignal {
                     terminal_state: terminal,
                     exit_code: None,
-                    stderr: stream
-                        .auth_failure
-                        .clone()
-                        .or_else(|| stderr_tail(&stderr_path)),
+                    stderr: stream.failure_detail(&stderr_path),
                     terminal_reason: None,
                 }) {
                     let closed = complete_idle(&invocation, &sink, outcome).await;
@@ -1793,10 +1807,7 @@ async fn monitor_claude_print(
                     stream.identity_confirmed,
                     stream.terminal_from_stream,
                 );
-                let stderr = stream
-                    .auth_failure
-                    .clone()
-                    .or_else(|| stderr_tail(&stderr_path));
+                let stderr = stream.failure_detail(&stderr_path);
                 if let Some(outcome) = invocation.idle(IdleSignal {
                     terminal_state: terminal,
                     exit_code: None,
@@ -2043,6 +2054,40 @@ fn auth_failure_message(event: &Value) -> Option<&str> {
             .and_then(Value::as_str)
             .unwrap_or("Claude authentication failed"),
     )
+}
+
+/// Non-auth API error sentence from a synthetic assistant error event
+/// (`is_api_error_message: true`, e.g. `billing_error`, `rate_limit`).
+fn api_error_assistant_message(event: &Value) -> Option<String> {
+    if event.get("type").and_then(Value::as_str) != Some("assistant")
+        || event.get("is_api_error_message").and_then(Value::as_bool) != Some(true)
+    {
+        return None;
+    }
+    event
+        .pointer("/message/content/0/text")
+        .and_then(Value::as_str)
+        .or_else(|| event.get("error").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn provider_error_from_result(event: &Value) -> Option<String> {
+    event
+        .get("result")
+        .and_then(Value::as_str)
+        .or_else(|| event.get("error").and_then(Value::as_str))
+        .or_else(|| {
+            event
+                .get("errors")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 fn persist_projection_checkpoint(run_id: &str, read_offset: u64, pending_len: usize, seq: u64) {

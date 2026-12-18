@@ -1449,8 +1449,39 @@ pub(super) fn extract_claude_provider_facts(
         }
         ("system", Some("api_error")) => {
             let mut payload = serde_json::Map::new();
-            if let Some(error) = value.get("error").and_then(|v| v.as_str()) {
-                payload.insert("error".to_string(), Value::from(bounded_text(error, 500)));
+            if let Some(raw_err) = value.get("error") {
+                let err_text = raw_err
+                    .as_str()
+                    .map(str::to_string)
+                    .or_else(|| {
+                        raw_err
+                            .get("error")
+                            .and_then(|inner| inner.get("message"))
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    })
+                    .or_else(|| {
+                        raw_err
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    })
+                    .or_else(|| {
+                        raw_err
+                            .is_object()
+                            .then(|| serde_json::to_string(raw_err).ok())
+                            .flatten()
+                    });
+                if let Some(error) = err_text.filter(|s| !s.trim().is_empty()) {
+                    payload.insert("error".to_string(), Value::from(bounded_text(&error, 500)));
+                }
+                if let Some(status) = raw_err
+                    .get("status")
+                    .or_else(|| raw_err.get("statusCode"))
+                    .and_then(Value::as_u64)
+                {
+                    payload.insert("status_code".to_string(), Value::from(status));
+                }
             }
             for (wire, ours) in [
                 ("retryAttempt", "retry_attempt"),

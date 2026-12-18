@@ -18,21 +18,176 @@ const MAX_OBSERVATION_DELAY_SECONDS: i64 = 60;
 const PHASE_SUPERSEDED_SKEW_SECONDS: i64 = 30;
 const CONTINUATION_RETENTION_HOURS: i64 = 12;
 
+use longhouse_catalog_core::heads::SLEEP_ERROR_AFTER_WAKE_SECS;
+use longhouse_catalog_core::provider_failure::{
+    describe_failure, failure_badge_key, failure_headline,
+};
 use longhouse_catalog_core::state_reducer::GRANTED_OPERATIONS;
 use longhouse_catalog_core::timeline::FAILED_RUN_END_REASONS;
 
-fn provider_failure_headline(end_reason: Option<&str>) -> Option<&'static str> {
-    Some(match end_reason? {
-        "machine_slept" => "Cut off: the machine went to sleep",
-        "provider_quota_exceeded" => "Usage limit reached",
-        "provider_rate_limited" => "Rate limited",
-        "provider_model_unavailable" => "Model unavailable",
-        "provider_unavailable" => "Provider unavailable",
-        "provider_unreachable" => "Provider unreachable",
-        "provider_crashed" => "Provider crashed",
-        "provider_error" => "Provider error",
-        _ => return None,
+const SEND_CLOCK_SKEW_SECONDS: i64 = 5;
+
+#[derive(Debug, Clone)]
+struct ProjectedProviderFailure {
+    failure_class: &'static str,
+    headline: String,
+    observed_at: DateTime<Utc>,
+}
+
+fn api_error_is_terminal(payload: &Map<String, Value>) -> bool {
+    if let Some(t) = payload.get("terminal").and_then(Value::as_bool) {
+        return t;
+    }
+    if payload.get("stop_reason").and_then(Value::as_str) == Some("error") {
+        return true;
+    }
+    payload.get("retry_attempt").is_none()
+}
+
+fn project_provider_failure(
+    facts: Option<&Map<String, Value>>,
+    provider: Option<&str>,
+    machine: Option<&str>,
+    turn_started_at: Option<DateTime<Utc>>,
+    last_user_input_at: Option<DateTime<Utc>>,
+) -> Option<ProjectedProviderFailure> {
+    let facts_map = facts?;
+    let provider_facts = facts_map.get("provider_facts").and_then(Value::as_array)?;
+
+    // Find newest terminal step.api_error
+    let mut best_err: Option<(DateTime<Utc>, i64, Map<String, Value>)> = None;
+    let mut best_usage: Option<(DateTime<Utc>, i64)> = None;
+
+    for fact in provider_facts {
+        let Some(kind) = fact.get("kind").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(at) = opt_wire_dt(fact.get("at")) else {
+            continue;
+        };
+        let pos = fact
+            .get("source_position")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let payload = fact
+            .get("payload")
+            .and_then(|raw| {
+                if let Some(o) = raw.as_object() {
+                    Some(o.clone())
+                } else {
+                    raw.as_str()
+                        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                        .and_then(|v| v.as_object().cloned())
+                }
+            })
+            .unwrap_or_default();
+
+        if kind == "step.api_error" {
+            if !api_error_is_terminal(&payload) {
+                continue;
+            }
+            if best_err
+                .as_ref()
+                .is_none_or(|(ea, ep, _)| (at, pos) > (*ea, *ep))
+            {
+                best_err = Some((at, pos, payload));
+            }
+        } else if kind == "step.usage" {
+            if payload.get("is_error").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            if best_usage
+                .as_ref()
+                .is_none_or(|(ua, up)| (at, pos) > (*ua, *up))
+            {
+                best_usage = Some((at, pos));
+            }
+        }
+    }
+
+    let (err_at, err_pos, payload) = best_err?;
+
+    // Cleared by a strictly newer non-error step.usage
+    if best_usage.is_some_and(|(ua, up)| (ua, up) > (err_at, err_pos)) {
+        return None;
+    }
+    // Cleared by a newer turn start or user input (with skew margin on send time)
+    if turn_started_at.is_some_and(|ts| ts > err_at) {
+        return None;
+    }
+    if last_user_input_at.is_some_and(|ui| ui - Duration::seconds(SEND_CLOCK_SKEW_SECONDS) > err_at)
+    {
+        return None;
+    }
+
+    // Check if the error fell inside or just after a recorded machine sleep
+    let slept = facts_map
+        .get("machine_sleeps")
+        .and_then(Value::as_array)
+        .is_some_and(|sleeps| {
+            sleeps.iter().any(|s| {
+                let slept_at = opt_wire_dt(s.get("slept_at"));
+                let woke_at = opt_wire_dt(s.get("woke_at"));
+                match (slept_at, woke_at) {
+                    (Some(sa), Some(wa)) => {
+                        sa <= err_at
+                            && err_at <= wa + Duration::seconds(SLEEP_ERROR_AFTER_WAKE_SECS)
+                    }
+                    _ => false,
+                }
+            })
+        });
+
+    let words: String = ["error", "details", "error_type", "code"]
+        .iter()
+        .filter_map(|k| payload.get(*k).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let status_code = payload
+        .get("status_code")
+        .filter(|v| !v.is_boolean())
+        .and_then(Value::as_i64);
+    let code = payload
+        .get("code")
+        .or_else(|| payload.get("error_type"))
+        .and_then(Value::as_str);
+    let explicit_class = payload.get("failure_class").and_then(Value::as_str);
+    let described = describe_failure(
+        Some(&words),
+        status_code,
+        code,
+        explicit_class,
+        slept,
+        provider,
+        machine,
+    );
+    Some(ProjectedProviderFailure {
+        failure_class: described.failure_class,
+        headline: described.headline,
+        observed_at: err_at,
     })
+}
+
+fn provider_failure_headline(end_reason: Option<&str>, machine: Option<&str>) -> Option<String> {
+    let reason = end_reason?;
+    if reason == "machine_slept" {
+        return Some(failure_headline("machine_slept", machine));
+    }
+    Some(
+        match reason {
+            "provider_quota_exceeded" => "Usage limit reached",
+            "provider_rate_limited" => "Rate limited",
+            "provider_model_unavailable" => "Model unavailable",
+            "provider_unavailable" => "Provider unavailable",
+            "provider_unreachable" => "Provider unreachable",
+            "provider_crashed" => "Provider crashed",
+            "provider_error" => "Provider error",
+            _ => return None,
+        }
+        .to_string(),
+    )
 }
 
 const RUN_END_TERMINAL_STATES: &[&str] = &["process_gone", "session_ended"];
@@ -1966,6 +2121,20 @@ pub fn project_catalog_session_facts(
         }
     };
 
+    let machine_name = str_field(catalog, "device_id");
+    let turn_started_dt = turn
+        .as_ref()
+        .and_then(|t| t.started_at.as_deref())
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|d| d.with_timezone(&Utc));
+    let provider_failure = project_provider_failure(
+        facts,
+        provider.as_deref(),
+        machine_name.as_deref(),
+        turn_started_dt,
+        last_user_input_dt,
+    );
+
     // 18. Presentation (Policy v10)
     let presentation = assemble_presentation(
         &mode,
@@ -1979,6 +2148,8 @@ pub fn project_catalog_session_facts(
         pending_interaction.as_ref(),
         &transcript,
         turn.as_ref(),
+        provider_failure.as_ref(),
+        machine_name.as_deref(),
     );
 
     let timeline_anchor_at = activity
@@ -2283,6 +2454,8 @@ fn assemble_presentation(
     interaction: Option<&SessionPendingInteractionFacts>,
     transcript: &SessionTranscriptFacts,
     turn: Option<&SessionTurnFacts>,
+    provider_failure: Option<&ProjectedProviderFailure>,
+    machine_name: Option<&str>,
 ) -> SessionPresentation {
     let badge = |key: &str, label: String, tone: &str, observed_at: Option<String>| {
         SessionPresentationBadge {
@@ -2418,9 +2591,9 @@ fn assemble_presentation(
         ))
     } else if let Some(label) = run
         .filter(|r| r.lifecycle == "ended")
-        .and_then(|r| provider_failure_headline(r.end_reason.as_deref()))
+        .and_then(|r| provider_failure_headline(r.end_reason.as_deref(), machine_name))
     {
-        // Mirrors `failure_headline` in server/zerg/services/provider_failure.py
+        // Mirrors `failure_headline` in longhouse_catalog_core::provider_failure
         // and `_provider_failure_label`'s own key for an unavailable model.
         Some(badge(
             if run.and_then(|r| r.end_reason.as_deref()) == Some("provider_model_unavailable") {
@@ -2428,7 +2601,7 @@ fn assemble_presentation(
             } else {
                 "provider_error"
             },
-            label.to_string(),
+            label,
             "blocked",
             run.and_then(|r| r.ended_at.clone()),
         ))
@@ -2443,6 +2616,13 @@ fn assemble_presentation(
             "Run failed".to_string(),
             "blocked",
             run.and_then(|r| r.ended_at.clone()),
+        ))
+    } else if let Some(pf) = provider_failure {
+        Some(badge(
+            failure_badge_key(pf.failure_class),
+            pf.headline.clone(),
+            "blocked",
+            Some(format_utc(pf.observed_at)),
         ))
     } else if activity.state == "quiescent" {
         Some(badge(
@@ -2995,5 +3175,179 @@ mod tests {
         assert_eq!(primary.key, "compacting");
         assert_eq!(primary.label, "Compacting context");
         assert_eq!(primary.tone, "thinking");
+    }
+
+    #[test]
+    fn open_helm_session_with_terminal_provider_fact_error_surfaces_blocked_attention_and_clears_on_recovery(
+    ) {
+        let base_row = |extra_facts: Value, last_user_input_at: Option<&str>| {
+            let mut runtime = json!({
+                "last_asserted_at": "2026-12-17T22:18:35Z"
+            });
+            if let Some(ts) = last_user_input_at {
+                runtime["last_user_input_at"] = json!(ts);
+            }
+            let control_val = json!({
+                "authority_class": "provider_control",
+                "session_id": "00000000-0000-4000-8000-000000000429",
+                "source": "omp_helm",
+                "state": "attached",
+                "run_id": "run-omp-1",
+                "connection_id": "conn-1",
+                "lease_generation": "gen-1",
+                "terminal_attached": true,
+                "granted_operations": ["interrupt", "send_input", "terminate"],
+                "lease_ttl_ms": 600_000,
+                "observed_at": "2026-12-17T22:18:34Z",
+                "valid_until": "2026-12-17T22:25:00Z"
+            });
+            let control_hash = canonical_evidence_hash(&control_val).unwrap();
+            json!({
+                "facts": {
+                    "catalog": {
+                        "session_id": "00000000-0000-4000-8000-000000000429",
+                        "provider": "omp",
+                        "origin_kind": "cli",
+                        "started_at": "2026-12-17T18:53:38Z",
+                        "last_activity_at": "2026-12-17T22:18:34Z"
+                    },
+                    "latest_run": {
+                        "id": "run-omp-1",
+                        "launch_origin": "longhouse_spawned",
+                        "started_at": "2026-12-17T18:53:38Z",
+                        "ended_at": null
+                    },
+                    "connections": [
+                        {
+                            "run_id": "run-omp-1",
+                            "adapter_connection_id": "conn-1",
+                            "lease_generation": "gen-1",
+                            "control_plane": "omp_helm",
+                            "state": "attached",
+                            "released_at": null
+                        }
+                    ],
+                    "runtime": runtime,
+                    "provider_facts": extra_facts,
+                    "machine_sleeps": []
+                },
+                "heads": [
+                    {
+                        "family": "control",
+                        "session_id": "00000000-0000-4000-8000-000000000429",
+                        "subject_key": "connection:conn-1:gen-1",
+                        "source": "omp_helm",
+                        "source_epoch": "run-omp-1",
+                        "evidence_hash": control_hash,
+                        "received_at": "2026-12-17T22:18:34Z",
+                        "valid_until": "2026-12-17T22:25:00Z",
+                        "value": control_val
+                    },
+                    {
+                        "family": "activity",
+                        "session_id": "00000000-0000-4000-8000-000000000429",
+                        "subject_key": "run:run-omp-1",
+                        "source": "omp_helm",
+                        "source_epoch": "run-omp-1",
+                        "evidence_hash": "h1",
+                        "received_at": "2026-12-17T22:18:34Z",
+                        "valid_until": "2026-12-17T22:25:00Z",
+                        "value": {
+                            "authority_class": "provider_runtime",
+                            "kind": "idle",
+                            "observed_at": "2026-12-17T22:18:34Z",
+                            "provider": "omp",
+                            "raw_kind": "idle",
+                            "run_id": "run-omp-1",
+                            "session_id": "00000000-0000-4000-8000-000000000429",
+                            "source": "omp_helm",
+                            "valid_until": "2026-12-17T22:25:00Z"
+                        }
+                    }
+                ],
+                "heads_truncated": false
+            })
+        };
+
+        // 1. Quota error with no newer successful step.usage -> blocked + attention
+        let err_fact = json!({
+            "kind": "step.api_error",
+            "at": "2026-12-17T22:18:34Z",
+            "payload": {
+                "error": "Cursor RESOURCE_EXHAUSTED: Unable to reach the model provider",
+                "status_code": 429,
+                "error_id": 659456,
+                "failure_class": "quota",
+                "terminal": true
+            }
+        });
+        let errored = project_catalog_session_facts(
+            &base_row(json!([err_fact]), None),
+            1,
+            "2026-12-17T22:19:00Z",
+        );
+        assert_eq!(errored.session_state.working_set, "open");
+        let primary = errored
+            .session_state
+            .presentation
+            .primary
+            .expect("error primary");
+        assert_eq!(primary.key, "provider_error");
+        assert_eq!(primary.label, "Usage limit reached");
+        assert_eq!(primary.tone, "blocked");
+        assert_eq!(errored.session_state.presentation.signal.state, "attention");
+
+        // 2. An errored step.usage at the exact same timestamp (is_error: true) must NOT clear it
+        let errored_with_error_usage = project_catalog_session_facts(
+            &base_row(
+                json!([
+                    err_fact,
+                    {
+                        "kind": "step.usage",
+                        "at": "2026-12-17T22:18:34Z",
+                        "payload": {"context_tokens": 105538, "is_error": true}
+                    }
+                ]),
+                None,
+            ),
+            2,
+            "2026-12-17T22:19:00Z",
+        );
+        assert_eq!(
+            errored_with_error_usage
+                .session_state
+                .presentation
+                .primary
+                .as_ref()
+                .map(|p| p.label.as_str()),
+            Some("Usage limit reached")
+        );
+
+        // 3. A strictly newer non-error step.usage clears the failure back to Idle
+        let recovered = project_catalog_session_facts(
+            &base_row(
+                json!([
+                    err_fact,
+                    {
+                        "kind": "step.usage",
+                        "at": "2026-12-17T22:20:00Z",
+                        "payload": {"context_tokens": 106000}
+                    }
+                ]),
+                None,
+            ),
+            3,
+            "2026-12-17T22:20:10Z",
+        );
+        assert_eq!(
+            recovered
+                .session_state
+                .presentation
+                .primary
+                .as_ref()
+                .map(|p| p.key.as_str()),
+            Some("idle")
+        );
+        assert_eq!(recovered.session_state.presentation.signal.state, "quiet");
     }
 }

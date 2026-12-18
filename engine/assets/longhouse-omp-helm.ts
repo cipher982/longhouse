@@ -1434,9 +1434,55 @@ export default function (pi: any) {
       "title",
       "toolName",
       "toolCallId",
+      "errorMessage",
+      "finalError",
+      "from",
+      "to",
     ]) {
       if (typeof event[key] === "string") {
         compact[key] = event[key].slice(0, MAX_METADATA_STRING_LENGTH);
+      }
+    }
+    for (const key of ["attempt", "maxAttempts", "delayMs", "errorId", "errorStatus"]) {
+      if (typeof event[key] === "number" && Number.isFinite(event[key])) {
+        compact[key] = event[key];
+      }
+    }
+    if (typeof event.success === "boolean") {
+      compact.success = event.success;
+    }
+    // Preserve provider error metadata on message_end and agent_end so the
+    // launcher can surface terminal turn failures immediately via presence
+    // even when OMP's TUI banner is never written to JSONL (e.g. exhausted
+    // retries or Cursor UsageLimit errorId 659456).
+    const inspectAssistantError = (msg: unknown) => {
+      if (!isRecord(msg) || msg.role !== "assistant") return;
+      if (typeof msg.stopReason === "string") {
+        compact.stopReason = msg.stopReason.slice(0, 64);
+      }
+      if (typeof msg.errorMessage === "string" && msg.errorMessage.trim()) {
+        compact.errorMessage = msg.errorMessage.trim().slice(0, MAX_METADATA_STRING_LENGTH);
+      }
+      if (typeof msg.provider === "string" && msg.provider.trim()) {
+        compact.native_provider = msg.provider.trim().slice(0, 64);
+      }
+      if (typeof msg.errorStatus === "number" && Number.isFinite(msg.errorStatus)) {
+        compact.errorStatus = msg.errorStatus;
+      }
+      if (typeof msg.errorId === "number" && Number.isFinite(msg.errorId)) {
+        compact.errorId = msg.errorId;
+      }
+    };
+    if (kind === "message_end") {
+      inspectAssistantError(event.message);
+    }
+    if (kind === "agent_end" && Array.isArray(event.messages)) {
+      for (let i = event.messages.length - 1; i >= 0; i -= 1) {
+        const msg = event.messages[i];
+        if (isRecord(msg) && msg.role === "assistant") {
+          inspectAssistantError(msg);
+          break;
+        }
       }
     }
     for (const key of ["isTerminal", "willContinue"]) {
@@ -1954,6 +2000,23 @@ export default function (pi: any) {
     if (subagentSessionContext(ctx)) return;
     lastAgentEndTerminal = agentEndIsTerminal(event);
     lifecycle("agent_end", event, ctx);
+  });
+  pi.on("auto_retry_start", async (event: Frame, ctx: any) => {
+    if (subagentSessionContext(ctx)) return;
+    lifecycle("auto_retry_start", event, ctx);
+  });
+  pi.on("auto_retry_end", async (event: Frame, ctx: any) => {
+    if (subagentSessionContext(ctx)) return;
+    // If retries exhausted without emitting a terminal agent_end, clear any
+    // non-terminal latch so ctx.isIdle() can unblock follow-up sends.
+    if (event.success === false && lastAgentEndTerminal === false) {
+      lastAgentEndTerminal = undefined;
+    }
+    lifecycle("auto_retry_end", event, ctx);
+  });
+  pi.on("retry_fallback_applied", async (event: Frame, ctx: any) => {
+    if (subagentSessionContext(ctx)) return;
+    lifecycle("retry_fallback_applied", event, ctx);
   });
   pi.on("session_stop", async (event: Frame, ctx: any) =>
     lifecycle("session_stop", event, ctx),

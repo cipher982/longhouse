@@ -164,6 +164,10 @@ pub(super) struct RawMessage {
     pub(super) stop_reason: Option<String>,
     #[serde(rename = "errorMessage")]
     pub(super) error_message: Option<String>,
+    #[serde(rename = "errorStatus")]
+    pub(super) error_status: Option<i64>,
+    #[serde(rename = "errorId")]
+    pub(super) error_id: Option<i64>,
     pub(super) timestamp: Option<Value>,
     pub(super) summary: Option<String>,
     pub(super) command: Option<String>,

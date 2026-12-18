@@ -899,4 +899,43 @@ describe("Claude fidelity signals", () => {
     root().querySelector<HTMLButtonElement>('[data-subagent-session="sub-2"]')?.click();
     expect(postMessage).toHaveBeenCalledWith({ type: "openSubagent", sessionId: "sub-2" });
   });
+
+  it("persists api_error open key, auto-expands unknown failures, does not dim terminal errors on user retry, and styles error turn_end", () => {
+    render({
+      items: [
+        {
+          id: "err:other",
+          kind: "providerNotification",
+          apiError: {
+            error: "Unexpected backend response",
+            failure_class: "other",
+            headline: "Request failed",
+            sentence: "The provider rejected the request.",
+            terminal: true,
+          },
+        } as TranscriptItem,
+        {
+          id: "u:retry",
+          kind: "message",
+          role: "user",
+          body: "try again",
+          calls: [],
+          collapsed: false,
+          turnEnd: {
+            label: "Ended without a final message",
+            tone: "stopped",
+          },
+        } as TranscriptItem,
+      ],
+    });
+
+    const notice = root().querySelector('[data-testid="session-api-error-notice"]') as HTMLDetailsElement | null;
+    expect(notice).not.toBeNull();
+    expect(notice?.classList.contains("recovered")).toBe(false);
+    expect(notice?.getAttribute("data-open-key")).toBe("api-error:err:other");
+    expect(notice?.open).toBe(true);
+
+    const turnEnd = root().querySelector(".turn-end.turn-end--stopped");
+    expect(turnEnd?.textContent).toContain("Ended without a final message");
+  });
 });

@@ -11,10 +11,10 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use crate::launch::canonical_json_compact;
 use crate::time::{format_python_utc_iso, parse_sqlite_utc};
 use crate::title::sanitize_timeline_title;
+use chrono::{DateTime, SecondsFormat, Utc};
 
 pub const MAX_HEADS_PER_FAMILY: i64 = 2_048;
 pub const SHADOW_STATE_HEALTH_SAMPLE_LIMIT: usize = 100;
@@ -82,9 +82,7 @@ fn canonicalize_evidence_value(value: &Value, field: Option<&str>) -> Value {
                 .map(|v| canonicalize_evidence_value(v, field))
                 .collect(),
         ),
-        Value::String(s)
-            if field.map_or(false, |f| CANONICAL_TIMESTAMP_FIELDS.contains(&f)) =>
-        {
+        Value::String(s) if field.map_or(false, |f| CANONICAL_TIMESTAMP_FIELDS.contains(&f)) => {
             if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
                 Value::String(
                     dt.with_timezone(&Utc)
@@ -294,8 +292,10 @@ pub fn heads_from_typed_state(
                         if let Some(arr) = clip.get(key).and_then(|v| v.as_array()) {
                             for item in arr {
                                 if let Some(obj) = item.as_object() {
-                                    if let Some(id) =
-                                        obj.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+                                    if let Some(id) = obj
+                                        .get("id")
+                                        .and_then(|v| v.as_str())
+                                        .filter(|s| !s.is_empty())
                                     {
                                         registry_ids.insert(id.to_string());
                                     }
@@ -317,9 +317,7 @@ pub fn heads_from_typed_state(
                     };
                     if !del_clips.is_empty() {
                         let edge_item = edge.get("item").and_then(|v| v.as_object());
-                        let item_id = edge_item
-                            .and_then(|m| m.get("id"))
-                            .and_then(|v| v.as_str());
+                        let item_id = edge_item.and_then(|m| m.get("id")).and_then(|v| v.as_str());
                         let tool_id = edge_item
                             .and_then(|m| m.get("parent_tool_call_id"))
                             .and_then(|v| v.as_str())
@@ -495,29 +493,47 @@ pub fn runtime_failure_facts(runtime_meta: Option<&Value>) -> Vec<Value> {
     let mut facts = Vec::new();
     for item in failures {
         let Some(f) = item.as_object() else { continue };
-        let at_val = f.get("at").filter(|v| !v.is_null() && v.as_str().map(|s| !s.is_empty()).unwrap_or(true));
-        let err_val = f.get("error").filter(|v| !v.is_null() && v.as_str().map(|s| !s.is_empty()).unwrap_or(true));
+        let at_val = f
+            .get("at")
+            .filter(|v| !v.is_null() && v.as_str().map(|s| !s.is_empty()).unwrap_or(true));
+        let err_val = f
+            .get("error")
+            .filter(|v| !v.is_null() && v.as_str().map(|s| !s.is_empty()).unwrap_or(true));
         let (Some(at_v), Some(_)) = (at_val, err_val) else {
             continue;
         };
         let mut payload = Map::new();
-        for key in ["error", "details", "error_type"] {
+        for key in [
+            "error",
+            "details",
+            "error_type",
+            "failure_class",
+            "status_code",
+            "error_id",
+            "retry_attempt",
+            "max_retries",
+            "retry_in_ms",
+            "provider",
+        ] {
             if let Some(v) = f.get(key) {
                 if !v.is_null() && v.as_str().map(|s| !s.is_empty()).unwrap_or(true) {
                     payload.insert(key.to_string(), v.clone());
                 }
             }
         }
-        payload.insert("terminal".to_string(), Value::Bool(true));
+        let terminal = f.get("terminal").and_then(Value::as_bool).unwrap_or(true);
+        payload.insert("terminal".to_string(), Value::Bool(terminal));
         let source = if f.get("source").and_then(Value::as_str) == Some("runtime") {
-            let code = f.get("error_type").and_then(Value::as_str);
-            if let Some(class) = crate::runtime_events::failure_class_of_code(code) {
-                payload.insert("failure_class".to_string(), json!(class));
-            }
             "runtime"
         } else {
             "hook"
         };
+        if !payload.contains_key("failure_class") {
+            let code = f.get("error_type").and_then(Value::as_str);
+            if let Some(class) = crate::runtime_events::failure_class_of_code(code) {
+                payload.insert("failure_class".to_string(), json!(class));
+            }
+        }
         payload.insert("source".to_string(), json!(source));
         let at_str = at_v
             .as_str()

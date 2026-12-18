@@ -4,6 +4,7 @@ import {
   describeCompaction,
   formatToolInput,
   isBareWithheldReasoning,
+  isToolInteractionFailed,
   isToolInteractionRunning,
   narrationTrail,
   timelineItemIdentity,
@@ -58,6 +59,13 @@ export function tier3ItemLabel(item: TimelineItem): string | null {
   return null;
 }
 
+export function isTerminalApiError(apiError: Record<string, unknown> | null | undefined): boolean {
+  if (!apiError) return false;
+  if (typeof apiError.terminal === "boolean") return apiError.terminal;
+  if (apiError.stop_reason === "error") return true;
+  return apiError.retry_attempt == null;
+}
+
 export function isTier3MechanicalItem(item: TimelineItem, index: number, lastProgressIndex: number): boolean {
   if (item.kind === "compaction") {
     return describeCompaction(item.event, item.parts).micro;
@@ -67,7 +75,7 @@ export function isTier3MechanicalItem(item: TimelineItem, index: number, lastPro
     if (item.event.waiting_background_agents != null && item.event.waiting_background_agents > 0) {
       return true;
     }
-    if (item.event.api_error && index < lastProgressIndex) {
+    if (item.event.api_error && !isTerminalApiError(item.event.api_error) && index < lastProgressIndex) {
       return true;
     }
   }
@@ -303,11 +311,31 @@ export function computeNarration(filteredItems: TimelineItem[]) {
 export function computeLastProgressIndex(filteredItems: TimelineItem[]): number {
   for (let idx = filteredItems.length - 1; idx >= 0; idx -= 1) {
     const candidate = filteredItems[idx];
-    if (candidate.kind === "tool" || candidate.kind === "activity_group" || candidate.kind === "compaction") {
+    if (candidate.kind === "tool" && !isToolInteractionFailed(candidate.interaction)) {
       return idx;
     }
-    if (candidate.kind === "message" && !candidate.event.api_error) return idx;
-    if (candidate.kind === "message" && candidate.event.api_error && (candidate.event.content_text ?? "").trim()) {
+    if (candidate.kind === "activity_group" || candidate.kind === "compaction") {
+      return idx;
+    }
+    if (candidate.kind === "message" && candidate.event.role === "assistant" && !candidate.event.api_error) {
+      return idx;
+    }
+    if (candidate.kind === "message" && candidate.event.role === "user") {
+      return idx;
+    }
+  }
+  return -1;
+}
+
+export function computeLastAssistantReplyIndex(filteredItems: TimelineItem[]): number {
+  for (let idx = filteredItems.length - 1; idx >= 0; idx -= 1) {
+    const candidate = filteredItems[idx];
+    if (
+      candidate.kind === "message" &&
+      candidate.event.role === "assistant" &&
+      !candidate.event.api_error &&
+      ((candidate.event.content_text ?? "").trim().length > 0 || (candidate.event.media_refs?.length ?? 0) > 0)
+    ) {
       return idx;
     }
   }

@@ -3379,4 +3379,82 @@ describe("TimelinePane cut-off notice", () => {
     renderWith([cutOff(42), laterSleep], "sess-1");
     expect(screen.getByTestId("session-api-error-continue")).toBeInTheDocument();
   });
+
+  it("keeps terminal api_error visible after tools and un-dimmed across user retries until an assistant reply arrives", () => {
+    const quotaError = (id: string, ts: string) => ({
+      kind: "event" as const,
+      session_id: "sess-1",
+      timestamp: ts,
+      event: {
+        ...messageItem.event,
+        id,
+        role: "system",
+        content_text: null,
+        interaction_kind: "provider_notification",
+        timestamp: ts,
+        api_error: {
+          error: "Cursor RESOURCE_EXHAUSTED: Unable to reach the model provider",
+          failure_class: "quota",
+          headline: "Usage limit reached",
+          sentence: "The provider rejected the request because the account hit its usage limit.",
+          status_code: 429,
+          terminal: true,
+        },
+      },
+    });
+    const retryUser = {
+      kind: "event" as const,
+      session_id: "sess-1",
+      timestamp: "2026-12-17T22:19:00Z",
+      event: {
+        ...messageItem.event,
+        id: "user-retry",
+        role: "user",
+        content_text: "hello? are you there?",
+        timestamp: "2026-12-17T22:19:00Z",
+      },
+    };
+    const { unmount } = renderWith(
+      [
+        quotaError("api_error:1810924", "2026-12-17T22:18:34Z"),
+        retryUser,
+        quotaError("api_error:1815000", "2026-12-17T22:19:02Z"),
+      ],
+      "sess-1",
+    );
+    const notices = screen.getAllByTestId("session-api-error-notice");
+    expect(notices).toHaveLength(2);
+    // Neither terminal error should be dimmed as recovered just because the user retried.
+    for (const notice of notices) {
+      expect(notice.className).not.toContain("tl-api-error--recovered");
+      expect(notice).toHaveTextContent("Usage limit reached");
+    }
+    unmount();
+
+    // Once a real assistant reply lands after the error, the prior error becomes recovered.
+    renderWith([quotaError("api_error:1810924", "2026-12-17T22:18:34Z"), reply(99)], "sess-1");
+    expect(screen.getByTestId("session-api-error-notice").className).toContain("tl-api-error--recovered");
+  });
+
+  it("renders a neutral footer when a turn ends with outcome no_reply", () => {
+    const noReplyTool = {
+      kind: "event" as const,
+      session_id: "sess-1",
+      timestamp: "2026-12-17T22:20:00Z",
+      event: {
+        ...messageItem.event,
+        id: "u-no-reply",
+        role: "user",
+        content_text: "run it",
+        timestamp: "2026-12-17T22:20:00Z",
+        turn_end: {
+          outcome: "no_reply",
+          ended_at: "2026-12-17T22:20:05Z",
+          duration_ms: 5000,
+        },
+      },
+    };
+    renderWith([noReplyTool], "sess-1");
+    expect(screen.getByText(/Ended without a final message/)).toBeInTheDocument();
+  });
 });

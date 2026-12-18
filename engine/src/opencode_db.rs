@@ -887,6 +887,24 @@ fn parse_rows_with_context(
             source_offset,
             payload,
         );
+        if !last_part_of_message.contains_key(message.id.as_str()) {
+            events.push(ParsedEvent {
+                item: ItemFacts::turn_end(EndReason::Error),
+                uuid: stable_event_uuid(provider_session_id, &message.id, "turn_end"),
+                parent_uuid: None,
+                session_id: longhouse_session_id.to_string(),
+                timestamp: at,
+                role: Role::System,
+                content_text: None,
+                tool_name: None,
+                tool_input_json: None,
+                tool_output_text: None,
+                tool_call_id: None,
+                source_offset,
+                raw_type: "opencode_turn_end".to_string(),
+                raw_line: None,
+            });
+        }
         fact_ordinals.extend(ordinal.map(|ordinal| (source_offset, ordinal)));
     }
 

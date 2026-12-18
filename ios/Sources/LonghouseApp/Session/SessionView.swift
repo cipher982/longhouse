@@ -978,6 +978,8 @@ struct SessionView: View {
             }
             let composerUnavailable = !SessionComposerControlState.isVisible(for: detail) && !viewModel.isRelocationSelected
             if handoffTarget != nil && (detail.stateFacts.primary?.key == "provider_error"
+                || detail.stateFacts.primary?.key == "provider_auth_required"
+                || detail.stateFacts.primary?.key == "provider_model_unavailable"
                 || detail.stateFacts.runEndReason == "provider_quota_exceeded"
                 || detail.stateFacts.runEndReason == "provider_rate_limited"
                 || composerUnavailable) {

@@ -543,3 +543,428 @@ fn project_page_items_stamps_linked_send_request_id_on_its_user_row() {
         .unwrap();
     assert!(typed["event"]["input_origin"].is_null());
 }
+
+#[test]
+fn omp_multi_block_cursor_usage_limit_splices_after_tool_results_never_on_thinking() {
+    // Reproduces a multi-block OMP Cursor usage limit: OMP wrote a single assistant JSONL line at
+    // source_position=1810924 containing [thinking, toolCall, toolCall, toolCall]
+    // with stopReason="error", errorStatus=429, errorId=659456, followed by 3 toolResults.
+    let sid = Uuid::new_v4();
+    let page = RenderPageResult {
+        session_id: sid.to_string(),
+        generation_id: Uuid::new_v4().to_string(),
+        branch_mode: "head".to_string(),
+        events: vec![
+            json!({
+                "event_id": "e-user",
+                "served_id": "e-user",
+                "cursor": "c1",
+                "timestamp": "2026-12-17T22:14:00Z",
+                "role": "user",
+                "content_text": "implement the v1 for us",
+                "raw_locator": {"source_position": 1800000, "event_subordinal": 0}
+            }),
+            json!({
+                "event_id": "e-think",
+                "served_id": "e-think",
+                "cursor": "c2",
+                "timestamp": "2026-12-17T22:18:34.233Z",
+                "role": "assistant",
+                "content_text": "INVESTIGATING HATCH OUTPUT",
+                "interaction_kind": "provider_reasoning",
+                "raw_locator": {"source_position": 1810924, "event_subordinal": 0}
+            }),
+            json!({
+                "event_id": "e-call-1",
+                "served_id": "e-call-1",
+                "cursor": "c3",
+                "timestamp": "2026-12-17T22:18:34.233Z",
+                "role": "assistant",
+                "tool_name": "read",
+                "tool_call_id": "call_1",
+                "tool_input_json": {"path": "result.txt"},
+                "raw_locator": {"source_position": 1810924, "event_subordinal": 1}
+            }),
+            json!({
+                "event_id": "e-res-1",
+                "served_id": "e-res-1",
+                "cursor": "c4",
+                "timestamp": "2026-12-17T22:18:34.254Z",
+                "role": "tool",
+                "tool_name": "read",
+                "tool_call_id": "call_1",
+                "tool_output_text": "file contents",
+                "raw_locator": {"source_position": 1820000, "event_subordinal": 0}
+            }),
+        ],
+        total: 4,
+        has_more: false,
+        next_cursor: None,
+        abandoned_events: 0,
+    };
+    let facts = vec![json!({
+        "kind": "step.api_error",
+        "source_position": 1810924,
+        "at": "2026-12-17T22:18:34.233Z",
+        "payload": {
+            "error": "Cursor RESOURCE_EXHAUSTED: Unable to reach the model provider",
+            "status_code": 429,
+            "error_id": 659456,
+            "failure_class": "quota",
+            "terminal": true,
+            "provider": "omp"
+        }
+    })];
+
+    let (items, _) = project_page_items(
+        sid,
+        Some("omp"),
+        false,
+        false,
+        Some(&page),
+        "tail",
+        None,
+        &facts,
+        &[],
+        &[],
+        None,
+        &HashMap::new(),
+    );
+
+    // Thinking row must NOT carry api_error.
+    let think = items
+        .iter()
+        .find(|i| i["event"]["id"] == "e-think")
+        .expect("thinking item");
+    assert!(think["event"]["api_error"].is_null());
+
+    // Error must be spliced as standalone provider_notification AFTER the tool result.
+    let last = items.last().expect("last item");
+    assert_eq!(last["event"]["id"], json!("api_error:1810924"));
+    assert_eq!(
+        last["event"]["interaction_kind"],
+        json!("provider_notification")
+    );
+    assert_eq!(last["event"]["api_error"]["failure_class"], json!("quota"));
+    assert_eq!(
+        last["event"]["api_error"]["headline"],
+        json!("Usage limit reached")
+    );
+    assert_eq!(last["event"]["api_error"]["terminal"], json!(true));
+    assert!(last["event"]["api_error"]["sentence"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+}
+
+#[test]
+fn turn_1_failure_with_zero_events_still_renders_spliced_notice() {
+    let sid = Uuid::new_v4();
+    let page = RenderPageResult {
+        session_id: sid.to_string(),
+        generation_id: Uuid::new_v4().to_string(),
+        branch_mode: "head".to_string(),
+        events: vec![],
+        total: 0,
+        has_more: false,
+        next_cursor: None,
+        abandoned_events: 0,
+    };
+    let facts = vec![json!({
+        "kind": "step.api_error",
+        "source_position": null,
+        "at": "2026-12-17T22:20:00Z",
+        "payload": {
+            "error": "401 Unauthorized: invalid API key",
+            "status_code": 401,
+            "terminal": true,
+            "source": "runtime"
+        }
+    })];
+    let (items, _) = project_page_items(
+        sid,
+        Some("claude"),
+        false,
+        false,
+        Some(&page),
+        "tail",
+        None,
+        &facts,
+        &[],
+        &[],
+        None,
+        &HashMap::new(),
+    );
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        items[0]["event"]["interaction_kind"],
+        json!("provider_notification")
+    );
+    assert_eq!(
+        items[0]["event"]["api_error"]["failure_class"],
+        json!("auth")
+    );
+    assert!(items[0]["event"]["id"]
+        .as_str()
+        .unwrap()
+        .starts_with("api_error:runtime:"));
+}
+
+#[test]
+fn hook_runtime_failure_dedups_against_transcript_error_within_window_but_keeps_distinct_errors() {
+    let sid = Uuid::new_v4();
+    let page = RenderPageResult {
+        session_id: sid.to_string(),
+        generation_id: Uuid::new_v4().to_string(),
+        branch_mode: "head".to_string(),
+        events: vec![json!({
+            "event_id": "e-user",
+            "served_id": "e-user",
+            "cursor": "c1",
+            "timestamp": "2026-12-17T22:18:00Z",
+            "role": "user",
+            "content_text": "hi",
+            "raw_locator": {"source_position": 100, "event_subordinal": 0}
+        })],
+        total: 1,
+        has_more: false,
+        next_cursor: None,
+        abandoned_events: 0,
+    };
+    let facts = vec![
+        // Transcript error at pos 200
+        json!({
+            "kind": "step.api_error",
+            "source_position": 200,
+            "at": "2026-12-17T22:18:34Z",
+            "payload": {
+                "error": "Cursor RESOURCE_EXHAUSTED: usage limit reached",
+                "failure_class": "quota",
+                "terminal": true
+            }
+        }),
+        // Same failure from hook 2s later -> MUST dedup
+        json!({
+            "kind": "step.api_error",
+            "source_position": null,
+            "at": "2026-12-17T22:18:36Z",
+            "payload": {
+                "error": "Cursor account usage limit reached",
+                "failure_class": "quota",
+                "source": "hook",
+                "terminal": true
+            }
+        }),
+        // Distinct failure class 5s later -> MUST NOT dedup
+        json!({
+            "kind": "step.api_error",
+            "source_position": null,
+            "at": "2026-12-17T22:18:39Z",
+            "payload": {
+                "error": "401 Unauthorized: invalid API key",
+                "source": "hook",
+                "terminal": true
+            }
+        }),
+    ];
+    let (items, _) = project_page_items(
+        sid,
+        Some("omp"),
+        false,
+        false,
+        Some(&page),
+        "tail",
+        None,
+        &facts,
+        &[],
+        &[],
+        None,
+        &HashMap::new(),
+    );
+    let notices: Vec<&Value> = items
+        .iter()
+        .filter(|i| i["event"]["interaction_kind"] == "provider_notification")
+        .collect();
+    assert_eq!(notices.len(), 2);
+    assert_eq!(
+        notices[0]["event"]["api_error"]["failure_class"],
+        json!("quota")
+    );
+    assert_eq!(
+        notices[1]["event"]["api_error"]["failure_class"],
+        json!("auth")
+    );
+}
+
+#[test]
+fn claude_is_api_error_message_promotes_in_place_to_provider_notification_with_sleep_cutoff() {
+    let sid = Uuid::new_v4();
+    let page = RenderPageResult {
+        session_id: sid.to_string(),
+        generation_id: Uuid::new_v4().to_string(),
+        branch_mode: "head".to_string(),
+        events: vec![
+            json!({
+                "event_id": "e-user",
+                "served_id": "e-user",
+                "cursor": "c1",
+                "timestamp": "2026-12-17T22:00:00Z",
+                "role": "user",
+                "content_text": "hello",
+                "raw_locator": {"source_position": 10, "event_subordinal": 0}
+            }),
+            json!({
+                "event_id": "e-err",
+                "served_id": "e-err",
+                "cursor": "c2",
+                "timestamp": "2026-12-17T22:05:10Z",
+                "role": "assistant",
+                "content_text": "API Error: Connection error.",
+                "raw_locator": {"source_position": 20, "event_subordinal": 0},
+                "raw_json": {"isApiErrorMessage": true}
+            }),
+        ],
+        total: 2,
+        has_more: false,
+        next_cursor: None,
+        abandoned_events: 0,
+    };
+    let facts = vec![json!({
+        "kind": "step.api_error",
+        "source_position": 20,
+        "at": "2026-12-17T22:05:10Z",
+        "payload": {
+            "error": "Connection error.",
+            "terminal": true
+        }
+    })];
+    let sleeps = vec![(
+        chrono::DateTime::parse_from_rfc3339("2026-12-17T22:01:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc),
+        chrono::DateTime::parse_from_rfc3339("2026-12-17T22:05:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc),
+    )];
+    let (items, _) = project_page_items(
+        sid,
+        Some("claude"),
+        false,
+        false,
+        Some(&page),
+        "tail",
+        None,
+        &facts,
+        &[],
+        &sleeps,
+        Some("cinder"),
+        &HashMap::new(),
+    );
+    let api_error_rows: Vec<&Value> = items
+        .iter()
+        .filter(|i| !i["event"]["api_error"].is_null())
+        .collect();
+    assert_eq!(api_error_rows.len(), 1);
+    let err_row = &api_error_rows[0]["event"];
+    assert_eq!(err_row["id"], json!("e-err"));
+    assert_eq!(err_row["role"], json!("system"));
+    assert_eq!(err_row["interaction_kind"], json!("provider_notification"));
+    assert_eq!(
+        err_row["api_error"]["failure_class"],
+        json!("machine_slept")
+    );
+    assert_eq!(
+        err_row["api_error"]["cut_off_at"],
+        json!("2026-12-17T22:01:00+00:00")
+    );
+}
+
+#[test]
+fn deterministic_no_reply_turn_end_flags_only_unexplained_real_turns() {
+    let sid = Uuid::new_v4();
+    let page = RenderPageResult {
+        session_id: sid.to_string(),
+        generation_id: Uuid::new_v4().to_string(),
+        branch_mode: "head".to_string(),
+        events: vec![
+            // Turn 1: real user prompt + tool call + positive turn.end -> NO assistant reply -> no_reply
+            json!({
+                "event_id": "u1",
+                "served_id": "u1",
+                "cursor": "c1",
+                "timestamp": "2026-12-17T22:00:00Z",
+                "role": "user",
+                "content_text": "fix the bug",
+                "raw_locator": {"source_position": 10, "event_subordinal": 0}
+            }),
+            json!({
+                "event_id": "t1",
+                "served_id": "t1",
+                "cursor": "c2",
+                "timestamp": "2026-12-17T22:00:05Z",
+                "role": "tool",
+                "tool_name": "read",
+                "tool_call_id": "call_1",
+                "tool_output_text": "ok",
+                "raw_locator": {"source_position": 20, "event_subordinal": 0}
+            }),
+            // Turn 2: slash command /compact -> MUST NOT be no_reply
+            json!({
+                "event_id": "u2",
+                "served_id": "u2",
+                "cursor": "c3",
+                "timestamp": "2026-12-17T22:01:00Z",
+                "role": "user",
+                "content_text": "/compact",
+                "raw_locator": {"source_position": 30, "event_subordinal": 0}
+            }),
+            // Turn 3: interrupted by user -> MUST NOT be no_reply
+            json!({
+                "event_id": "u3",
+                "served_id": "u3",
+                "cursor": "c4",
+                "timestamp": "2026-12-17T22:02:00Z",
+                "role": "user",
+                "content_text": "do another thing",
+                "raw_locator": {"source_position": 40, "event_subordinal": 0}
+            }),
+            json!({
+                "event_id": "u3-int",
+                "served_id": "u3-int",
+                "cursor": "c5",
+                "timestamp": "2026-12-17T22:02:05Z",
+                "role": "user",
+                "content_text": "[Request interrupted by user]",
+                "raw_locator": {"source_position": 45, "event_subordinal": 0}
+            }),
+        ],
+        total: 5,
+        has_more: false,
+        next_cursor: None,
+        abandoned_events: 0,
+    };
+    let facts = vec![
+        json!({"kind": "turn.end", "source_position": 25, "at": "2026-12-17T22:00:06Z", "payload": {"reason": "completed"}}),
+        json!({"kind": "turn.end", "source_position": 35, "at": "2026-12-17T22:01:02Z", "payload": {"reason": "completed"}}),
+        json!({"kind": "turn.end", "source_position": 48, "at": "2026-12-17T22:02:06Z", "payload": {"reason": "completed"}}),
+    ];
+    let (items, _) = project_page_items(
+        sid,
+        Some("omp"),
+        false,
+        false,
+        Some(&page),
+        "tail",
+        None,
+        &facts,
+        &[],
+        &[],
+        None,
+        &HashMap::new(),
+    );
+    let t1 = items.iter().find(|i| i["event"]["id"] == "t1").unwrap();
+    assert_eq!(t1["event"]["turn_end"]["outcome"], json!("no_reply"));
+    let u2 = items.iter().find(|i| i["event"]["id"] == "u2").unwrap();
+    assert_ne!(u2["event"]["turn_end"]["outcome"], json!("no_reply"));
+    let u3_int = items.iter().find(|i| i["event"]["id"] == "u3-int").unwrap();
+    assert_ne!(u3_int["event"]["turn_end"]["outcome"], json!("no_reply"));
+}

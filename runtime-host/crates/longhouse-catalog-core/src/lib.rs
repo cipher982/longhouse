@@ -15,6 +15,7 @@ pub mod launch;
 pub mod models;
 pub mod paging;
 pub mod provider_facts;
+pub mod provider_failure;
 pub mod render_projection;
 pub mod runtime_events;
 pub mod schema_fence;

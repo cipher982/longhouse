@@ -241,10 +241,34 @@ pub fn lifecycle(event: &str) {
         } else {
             "idle"
         };
-        let _ = crate::hook_outbox::enqueue_presence(
-            &home(),
-            &json!({"session_id":session_id,"state":state,"tool_name":payload.get("tool_name"),"cwd":payload.get("cwd"),"provider":"cursor","control_path":"managed"}),
-        );
+        let mut presence = json!({
+            "session_id": session_id,
+            "state": state,
+            "tool_name": payload.get("tool_name"),
+            "cwd": payload.get("cwd"),
+            "provider": "cursor",
+            "control_path": "managed",
+        });
+        if event == "stop" && payload.get("status").and_then(Value::as_str) == Some("error") {
+            let err_msg = payload
+                .get("error")
+                .and_then(|e| {
+                    e.as_str()
+                        .or_else(|| e.get("message").and_then(Value::as_str))
+                })
+                .or_else(|| payload.get("message").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Cursor turn stopped with an error");
+            presence["provider_failure"] = json!({
+                "error": err_msg,
+                "error_type": "provider_error",
+                "provider": "cursor",
+                "terminal": true,
+                "source": "hook",
+            });
+        }
+        let _ = crate::hook_outbox::enqueue_presence(&home(), &presence);
     }
     if matches!(event, "afterAgentResponse" | "stop" | "sessionEnd") {
         wake_transcript(

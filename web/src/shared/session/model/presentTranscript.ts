@@ -261,7 +261,8 @@ export function formatTurnEndPresentation(
 ): FormattedTurnEnd {
   const outcome = turnEnd.outcome?.trim().toLowerCase();
   const failed = outcome === "error" || outcome === "failed";
-  const stopped = failed || outcome === "aborted" || outcome === "interrupted";
+  const noReply = outcome === "no_reply";
+  const stopped = failed || noReply || outcome === "aborted" || outcome === "interrupted";
   const pendingAgents =
     !stopped &&
     typeof turnEnd.pending_background_agents === "number" &&
@@ -280,7 +281,13 @@ export function formatTurnEndPresentation(
         ? `${pendingAgents} ${pendingAgents === 1 ? "agent" : "agents"}`
         : null;
 
-  const verb = failed ? "Failed after" : stopped ? "Interrupted after" : "Worked for";
+  const verb = failed
+    ? "Failed after"
+    : noReply
+      ? "Ended without a final message after"
+      : stopped
+        ? "Interrupted after"
+        : "Worked for";
   const hook = turnEnd.stop_hook_summary?.trim();
   // A turn never takes no time: a zero duration means the producer could not
   // measure it, so the line says nothing rather than "Worked for 0s".
@@ -305,9 +312,11 @@ export function formatTurnEndPresentation(
 
   const timeVerb = failed
     ? "error"
-    : stopped
-      ? "stopped"
-      : (clock.completedVerb ?? (omitZeroDuration ? "Turn finished" : "done"));
+    : noReply
+      ? (omitZeroDuration ? "Ended without a final message" : "stopped")
+      : stopped
+        ? "stopped"
+        : (clock.completedVerb ?? (omitZeroDuration ? "Turn finished" : "done"));
   const base = doneAt(turnEnd.ended_at, timeVerb, clock);
   return {
     tone: failed ? "error" : stopped ? "stopped" : "completed",
@@ -347,6 +356,8 @@ function turnEndFor(item: TimelineItem, clock: ClockOptions): TurnEnd | undefine
     if (formatted.pendingAgents !== null) {
       result.pendingAgents = formatted.pendingAgents;
     }
+  } else if (formatted.tone === "error" || formatted.tone === "stopped") {
+    result.tone = formatted.tone;
   }
   return result;
 }

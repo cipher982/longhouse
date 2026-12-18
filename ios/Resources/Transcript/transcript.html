@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-hFI4dRTiVZ7xjE32FI0vk4rUGWxULURkYrnAHCz8Yrg='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-XtM8zqxJmh8EU6b4R8zb21h7x05dejC9jRetSR+CAj0='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -250,6 +250,12 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+.turn-end--error {
+  color: var(--attention);
+}
+.turn-end--stopped {
+  color: var(--secondary);
 }
 .turn-end details {
   min-width: 0;
@@ -5944,13 +5950,13 @@ summary:has(> .run-dot) {
 	}
 	//#endregion
 	//#region src/embeds/ios-transcript/rows.ts
-	function renderApiErrorBlock(apiError, body, recovered = false) {
+	function renderApiErrorBlock(apiError, body, recovered = false, openKey) {
 		const summary = summarizeApiError(apiError, body);
 		const badgeHtml = summary.badge ? `<span class="api-error-badge">${escapeHtml$1(summary.badge)}</span>` : "";
 		const recoveredClass = recovered ? " recovered" : "";
 		const sentenceHtml = summary.sentence ? `<div class="api-error-sentence" data-testid="session-api-error-advice">${escapeHtml$1(summary.sentence)}</div>` : "";
 		if (summary.detail) return `
-        <details class="tool row notice api-error-notice${recoveredClass}" data-testid="session-api-error-notice">
+        <details class="tool row notice api-error-notice${recoveredClass}" data-testid="session-api-error-notice"${openKey ? ` data-open-key="${escapeHtml$1(openKey)}"` : ""}${!recovered && summary.failureClass === "other" ? " open" : ""}>
           <summary>
             ${badgeHtml}
             <span class="tool-title">${escapeHtml$1(summary.title)}</span>
@@ -6008,7 +6014,7 @@ summary:has(> .run-dot) {
           <div class="message-content">${body}</div>
           ${media}
           ${expand}
-          ${item.apiError ? renderApiErrorBlock(item.apiError, item.body, recovered) : ""}
+          ${item.apiError ? renderApiErrorBlock(item.apiError, item.body, recovered, `api-error:${item.id}`) : ""}
           ${item.goalEnd ? `<div class="goal-end ${escapeHtml$1(item.goalEnd.outcome)}" data-testid="session-goal-end"><span class="goal-end-rule"></span><span class="goal-end-glyph">${item.goalEnd.outcome === "complete" ? "◉" : "◌"}</span><span class="goal-end-text">${escapeHtml$1(item.goalEnd.text)}</span><span class="goal-end-rule"></span></div>` : ""}
         </article>
       `;
@@ -6150,7 +6156,7 @@ summary:has(> .run-dot) {
         </div>
       `;
 		}
-		if (item.apiError) return renderApiErrorBlock(item.apiError, item.body, recovered);
+		if (item.apiError) return renderApiErrorBlock(item.apiError, item.body, recovered, `api-error:${item.id}`);
 		const wakeAttribute = item.wake ? " data-wake=\"true\"" : "";
 		if (item.origin === "longhouse") return `
         <div class="tool row notice static" data-testid="session-provider-notification" data-origin="longhouse"${wakeAttribute}>
@@ -6210,11 +6216,13 @@ summary:has(> .run-dot) {
 		const root = template.content.firstElementChild;
 		if (!root) return html;
 		const isPending = item.turnEnd.tone === "pending";
-		const prefix = isPending ? "<span class=\"turn-end-dot\" aria-hidden=\"true\"></span>" : "✻ ";
+		const isError = item.turnEnd.tone === "error";
+		const isStopped = item.turnEnd.tone === "stopped";
+		const prefix = isPending ? "<span class=\"turn-end-dot\" aria-hidden=\"true\"></span>" : isError || isStopped ? "× " : "✻ ";
 		const parts = [item.turnEnd.label, item.turnEnd.doneAt].filter((part) => Boolean(part && part.trim())).map((part) => escapeHtml$1(part));
-		const pendingClass = isPending ? " turn-end--pending" : "";
+		const toneClass = isPending ? " turn-end--pending" : isError ? " turn-end--error" : isStopped ? " turn-end--stopped" : "";
 		const details = item.turnEnd.details;
-		const turnEndHtml = `<div class="turn-end${pendingClass}" data-testid="session-turn-end">${details?.length ? `<details><summary>${parts.join(" · ")}</summary>${details.map((line) => `<div>${escapeHtml$1(line)}</div>`).join("")}</details>` : prefix + parts.join(" · ")}</div>`;
+		const turnEndHtml = `<div class="turn-end${toneClass}" data-testid="session-turn-end">${details?.length ? `<details><summary>${parts.join(" · ")}</summary>${details.map((line) => `<div>${escapeHtml$1(line)}</div>`).join("")}</details>` : prefix + parts.join(" · ")}</div>`;
 		if (root.tagName === "DETAILS" || template.content.children.length > 1) {
 			const footerTemplate = document.createElement("template");
 			footerTemplate.innerHTML = turnEndHtml;
@@ -6277,9 +6285,16 @@ summary:has(> .run-dot) {
 		return Array.from(template.content.children);
 	}
 	function isRecoveredApiError(items, index) {
-		if (!items[index]?.apiError) return false;
+		const item = items[index];
+		if (!item?.apiError) return false;
+		const err = item.apiError;
+		const isTerminal = typeof err.terminal === "boolean" ? err.terminal : err.stop_reason === "error" || err.retry_attempt == null;
 		for (let j = items.length - 1; j > index; j--) {
 			const later = items[j];
+			if (isTerminal) {
+				if (later.kind === "message" && later.role === "assistant" && !later.apiError && (Boolean(later.body?.trim()) || (later.media?.length ?? 0) > 0)) return true;
+				continue;
+			}
 			if (later.kind === "tool" || later.kind === "activityGroup" || later.kind === "steps" || later.kind === "compaction") return true;
 			if (later.kind === "message" && (!later.apiError || Boolean(later.body?.trim()))) return true;
 		}
@@ -9532,7 +9547,7 @@ summary:has(> .run-dot) {
 	}
 	function hasVisibleMessageContent(event) {
 		if (event.role === "user") return true;
-		return (event.content_text ?? "").trim().length > 0 || (event.media_refs?.length ?? 0) > 0 || Boolean(event.turn_end);
+		return (event.content_text ?? "").trim().length > 0 || (event.media_refs?.length ?? 0) > 0 || Boolean(event.turn_end) || Boolean(event.api_error);
 	}
 	/**
 	* Drop provisional tool-start rows (`item.kind === "tool_start"`) whose
@@ -10918,10 +10933,11 @@ summary:has(> .run-dot) {
 	function formatTurnEndPresentation(turnEnd, clock = {}) {
 		const outcome = turnEnd.outcome?.trim().toLowerCase();
 		const failed = outcome === "error" || outcome === "failed";
-		const stopped = failed || outcome === "aborted" || outcome === "interrupted";
+		const noReply = outcome === "no_reply";
+		const stopped = failed || noReply || outcome === "aborted" || outcome === "interrupted";
 		const pendingAgents = !stopped && typeof turnEnd.pending_background_agents === "number" && Number.isFinite(turnEnd.pending_background_agents) && turnEnd.pending_background_agents > 0 ? Math.round(turnEnd.pending_background_agents) : null;
 		const pendingWork = stopped ? null : (turnEnd.pending_background?.count ?? 0) > 0 ? turnEnd.pending_background?.summary?.trim() || null : pendingAgents !== null ? `${pendingAgents} ${pendingAgents === 1 ? "agent" : "agents"}` : null;
-		const verb = failed ? "Failed after" : stopped ? "Interrupted after" : "Worked for";
+		const verb = failed ? "Failed after" : noReply ? "Ended without a final message after" : stopped ? "Interrupted after" : "Worked for";
 		const hook = turnEnd.stop_hook_summary?.trim();
 		const omitZeroDuration = turnEnd.duration_ms <= 0;
 		const durationLabel = omitZeroDuration ? "" : `${verb} ${formatTurnDuration(turnEnd.duration_ms)}`;
@@ -10935,7 +10951,7 @@ summary:has(> .run-dot) {
 				pendingAgents
 			};
 		}
-		const timeVerb = failed ? "error" : stopped ? "stopped" : clock.completedVerb ?? (omitZeroDuration ? "Turn finished" : "done");
+		const timeVerb = failed ? "error" : noReply ? omitZeroDuration ? "Ended without a final message" : "stopped" : stopped ? "stopped" : clock.completedVerb ?? (omitZeroDuration ? "Turn finished" : "done");
 		const base = doneAt(turnEnd.ended_at, timeVerb, clock);
 		return {
 			tone: failed ? "error" : stopped ? "stopped" : "completed",
@@ -10974,7 +10990,7 @@ summary:has(> .run-dot) {
 			result.tone = formatted.tone;
 			if (turnEnd.pending_background?.details?.length) result.details = turnEnd.pending_background.details;
 			if (formatted.pendingAgents !== null) result.pendingAgents = formatted.pendingAgents;
-		}
+		} else if (formatted.tone === "error" || formatted.tone === "stopped") result.tone = formatted.tone;
 		return result;
 	}
 	function liteCursor(event) {

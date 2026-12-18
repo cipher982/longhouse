@@ -649,6 +649,38 @@ impl PiHelmServer {
                     self.publish_live_text(false);
                 }
             }
+            "provider_failure" => {
+                let error_text = frame
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Pi request failed");
+                let state = self.current_state();
+                if let Ok(home) = crate::config::get_longhouse_home() {
+                    let mut presence = json!({
+                        "session_id": state.session_id,
+                        "run_id": state.run_id,
+                        "provider": "pi",
+                        "state": "idle",
+                        "occurred_at": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+                        "control_path": "managed",
+                        "provider_failure": {
+                            "error": crate::pipeline::parser::bounded_text(error_text, 500),
+                            "error_type": "provider_error",
+                            "provider": "pi",
+                            "terminal": true,
+                            "source": "hook",
+                        },
+                    });
+                    if !state.provider_session_id.is_empty() {
+                        presence["provider_session_id"] = json!(state.provider_session_id);
+                    }
+                    if let Err(err) = crate::hook_outbox::enqueue_presence(&home, &presence) {
+                        tracing::warn!(%err, "failed to enqueue Pi provider_failure presence");
+                    }
+                }
+            }
             "session_shutdown" => self.disconnect_extension(connection_id),
             _ => {}
         }

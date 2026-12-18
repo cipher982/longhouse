@@ -1495,8 +1495,40 @@ export default function (pi: ExtensionAPI) {
   });
   pi.on("ui_prompt_start", async (_event, ctx) => emitActivity("authority", undefined, ctx));
   pi.on("ui_prompt_end", async (_event, ctx) => emitActivity(ctx.isIdle() ? "idle" : "running", undefined, ctx));
+  let lastTurnError: { error: string; stopReason?: string } | undefined;
+  pi.on("message_end", async (event, ctx) => {
+    if (isChildSession(ctx)) return;
+    const msg = (event as { message?: Record<string, unknown> })?.message;
+    if (!msg || msg.role !== "assistant") return;
+    const stopReason = typeof msg.stopReason === "string" ? msg.stopReason : undefined;
+    const errorMessage = typeof msg.errorMessage === "string" ? msg.errorMessage.trim() : "";
+    if (stopReason === "error" || (stopReason !== "aborted" && errorMessage)) {
+      lastTurnError = {
+        error: errorMessage || "Pi request failed",
+        ...(stopReason ? { stopReason } : {}),
+      };
+    } else if (stopReason === "stop" || stopReason === "toolUse" || stopReason === "length") {
+      lastTurnError = undefined;
+    }
+  });
+  pi.on("auto_retry_end", async (event, ctx) => {
+    if (isChildSession(ctx)) return;
+    const e = (event ?? {}) as { success?: unknown; finalError?: unknown };
+    if (e.success === false) {
+      const msg = typeof e.finalError === "string" && e.finalError.trim()
+        ? e.finalError.trim()
+        : lastTurnError?.error || "Pi retry failed";
+      lastTurnError = undefined;
+      write(sessionFrame({ kind: "provider_failure", error: msg }, ctx));
+    }
+  });
   // agent_end may precede retries, compaction or queued follow-ups.
   pi.on("agent_settled", async (_event, ctx) => {
+    if (!isChildSession(ctx) && lastTurnError) {
+      const failure = lastTurnError;
+      lastTurnError = undefined;
+      write(sessionFrame({ kind: "provider_failure", error: failure.error, stop_reason: failure.stopReason }, ctx));
+    }
     emitActivity(ctx.isIdle() ? "idle" : "running", undefined, ctx);
   });
 }

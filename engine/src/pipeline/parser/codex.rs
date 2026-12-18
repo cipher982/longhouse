@@ -912,26 +912,28 @@ fn codex_task_complete_error(
     payload: &serde_json::Map<String, serde_json::Value>,
 ) -> Option<serde_json::Value> {
     let error = payload.get("error").filter(|error| !error.is_null())?;
+    let info_code = error.get("codex_error_info").and_then(|info| {
+        info.as_str()
+            .map(str::to_string)
+            .or_else(|| info.as_object().and_then(|obj| obj.keys().next().cloned()))
+    });
     let message = error
         .get("message")
         .and_then(|v| v.as_str())
         .or_else(|| error.as_str())
         .map(str::trim)
-        .filter(|message| !message.is_empty())?;
+        .filter(|message| !message.is_empty())
+        .map(str::to_string)
+        .or_else(|| info_code.clone().filter(|c| !c.is_empty()))
+        .unwrap_or_else(|| "Codex turn failed".to_string());
     let mut fact = serde_json::Map::new();
     fact.insert(
         "error".to_string(),
-        serde_json::Value::from(bounded_text(message, 500)),
+        serde_json::Value::from(bounded_text(&message, 500)),
     );
     fact.insert("kind".to_string(), serde_json::Value::from("task_complete"));
-    if let Some(info) = error.get("codex_error_info") {
-        let code = info
-            .as_str()
-            .map(str::to_string)
-            .or_else(|| info.as_object().and_then(|obj| obj.keys().next().cloned()));
-        if let Some(code) = code.filter(|code| !code.is_empty()) {
-            fact.insert("code".to_string(), serde_json::Value::from(code));
-        }
+    if let Some(code) = info_code.filter(|code| !code.is_empty()) {
+        fact.insert("code".to_string(), serde_json::Value::from(code));
     }
     fact.insert("terminal".to_string(), serde_json::Value::from(true));
     Some(serde_json::Value::Object(fact))

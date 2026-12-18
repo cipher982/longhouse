@@ -1588,7 +1588,20 @@ impl OmpHelmServer {
                 // an intermediate agent loop and a terminal settle. `session_stop`
                 // can occur while the session is being torn down or replaced; it
                 // must never manufacture an idle observation.
+                if is_terminal_agent_end(frame.get("event")) {
+                    self.maybe_report_provider_failure(frame.get("event"));
+                }
                 self.record_activity(kind, &frame)
+            }
+            "auto_retry_end" => {
+                if frame
+                    .get("event")
+                    .and_then(|e| e.get("success"))
+                    .and_then(Value::as_bool)
+                    == Some(false)
+                {
+                    self.maybe_report_provider_failure(frame.get("event"));
+                }
             }
             "session_shutdown" => self.disconnect_extension(connection_id),
             "initial_prompt_failed" => {
@@ -1602,6 +1615,94 @@ impl OmpHelmServer {
                 tracing::warn!("OMP initial prompt was not delivered: {message}");
             }
             _ => {}
+        }
+    }
+
+    fn maybe_report_provider_failure(&self, event: Option<&Value>) {
+        let Some(event) = event else {
+            return;
+        };
+        let stop_reason = event
+            .get("stopReason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let final_error = event
+            .get("finalError")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let error_message = event
+            .get("errorMessage")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if stop_reason == Some("aborted") && final_error.is_none() {
+            return;
+        }
+        let is_error = stop_reason == Some("error")
+            || final_error.is_some()
+            || (stop_reason != Some("aborted") && error_message.is_some());
+        if !is_error {
+            return;
+        }
+        let error_text = final_error
+            .or(error_message)
+            .unwrap_or("OMP request failed");
+        let status_code = event.get("errorStatus").and_then(Value::as_u64);
+        let error_id = event.get("errorId").and_then(Value::as_u64);
+        let native_provider = event
+            .get("native_provider")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let mut failure = json!({
+            "error": crate::pipeline::parser::bounded_text(error_text, 500),
+            "error_type": "provider_error",
+            "provider": "omp",
+            "terminal": true,
+            "source": "hook",
+        });
+        if let Some(code) = status_code {
+            failure["status_code"] = json!(code);
+        }
+        if let Some(id) = error_id {
+            failure["error_id"] = json!(id);
+            // OMP Cursor UsageLimit errorId = 659456
+            if id == 659_456 {
+                failure["failure_class"] = json!("quota");
+            }
+        }
+        if let Some(native) = native_provider {
+            failure["native_provider"] = json!(native);
+        }
+
+        let (session_id, run_id, native_session_id) = {
+            let state = self.shared.lock();
+            (
+                state.state.session_id.clone(),
+                state.state.run_id.clone(),
+                state.state.native_session_id.clone(),
+            )
+        };
+        let Ok(home) = crate::config::get_longhouse_home() else {
+            return;
+        };
+        let mut presence = json!({
+            "session_id": session_id,
+            "run_id": run_id,
+            "provider": "omp",
+            "state": "idle",
+            "occurred_at": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+            "control_path": "managed",
+            "provider_failure": failure,
+        });
+        if !native_session_id.is_empty() {
+            presence["provider_session_id"] = json!(native_session_id);
+        }
+        if let Err(err) = crate::hook_outbox::enqueue_presence(&home, &presence) {
+            tracing::warn!(%err, "failed to enqueue OMP provider_failure presence");
         }
     }
 

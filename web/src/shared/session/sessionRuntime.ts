@@ -65,6 +65,7 @@ export function sessionHasFailedRun(
   const primary = session.session_state.presentation.primary;
   return primary?.key === "launch_failed"
     || primary?.key === "provider_error"
+    || primary?.key === "provider_auth_required"
     || primary?.key === "provider_model_unavailable"
     || (primary?.key === "ended" && primary.tone === "blocked");
 }

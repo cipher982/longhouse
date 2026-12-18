@@ -811,7 +811,8 @@ function hasVisibleMessageContent(event: AgentEvent): boolean {
   return (
     (event.content_text ?? "").trim().length > 0 ||
     (event.media_refs?.length ?? 0) > 0 ||
-    Boolean(event.turn_end)
+    Boolean(event.turn_end) ||
+    Boolean(event.api_error)
   );
 }
 

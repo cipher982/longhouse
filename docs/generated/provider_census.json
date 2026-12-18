@@ -528,6 +528,13 @@
       ]
     },
     {
+      "path": "engine/src/pipeline/parser/pi_omp.rs",
+      "providers": [
+        "cursor",
+        "omp"
+      ]
+    },
+    {
       "path": "engine/src/pipeline/parser/tests.rs",
       "providers": [
         "antigravity",
@@ -1042,6 +1049,18 @@
       ]
     },
     {
+      "path": "runtime-host/crates/longhouse-catalog-core/src/provider_failure.rs",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
+      ]
+    },
+    {
       "path": "runtime-host/crates/longhouse-catalog-core/src/runtime_events.rs",
       "providers": [
         "antigravity",
@@ -1101,7 +1120,8 @@
       "providers": [
         "claude",
         "codex",
-        "cursor"
+        "cursor",
+        "omp"
       ]
     },
     {

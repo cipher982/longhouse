@@ -1464,7 +1464,11 @@ pub(crate) fn settle_console_turns_from_runtime(
         // receipt is right however this event and `prompt_delivered` are
         // ordered: a Stop after delivery leaves the message delivered.
         if rec_status == Some("delivering")
-            && event.payload.get("prompt_delivered").and_then(Value::as_bool) == Some(true)
+            && event
+                .payload
+                .get("prompt_delivered")
+                .and_then(Value::as_bool)
+                == Some(true)
             && mark_console_prompt_delivered(
                 conn,
                 rid,
@@ -2935,9 +2939,10 @@ fn build_runtime_delegation_facts(
     Ok(facts)
 }
 
-// A dead provider cannot append a final transcript record. Preserve the
-// observed failure on the same bounded timeline path as hook errors. A
-// disconnect, an interrupted turn or a missing heartbeat is never a crash.
+// A failed run or dead provider may not have appended a transcript error line.
+// Preserve every observed terminal failure on the same bounded timeline path
+// as hook errors. A disconnect, an interrupted turn or a missing heartbeat is
+// never a failure.
 fn runtime_timeline_failure(ev: &RuntimeEventInput) -> Option<Map<String, Value>> {
     if let Some(raw) = ev
         .payload
@@ -2946,21 +2951,45 @@ fn runtime_timeline_failure(ev: &RuntimeEventInput) -> Option<Map<String, Value>
     {
         return sanitize_runtime_failure(raw, ev.occurred_at);
     }
-    if ev.kind != "terminal_signal"
-        || ev.payload.get("terminal_state")?.as_str()? != "run_failed"
-        || exit_status_for_terminal("run_failed", &ev.payload) != "provider_crashed"
-    {
+    if ev.kind != "terminal_signal" || ev.payload.get("terminal_state")?.as_str()? != "run_failed" {
         return None;
     }
-    Some(Map::from_iter([
-        ("at".into(), json!(format_iso_utc(ev.occurred_at))),
-        ("source".into(), json!("runtime")),
-        ("error_type".into(), json!("provider_crashed")),
-        (
-            "error".into(),
-            json!("The agent stopped unexpectedly before the turn finished."),
-        ),
-    ]))
+    let exit_status = exit_status_for_terminal("run_failed", &ev.payload);
+    let detail = ev
+        .payload
+        .get("stderr_tail")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let reason = ev
+        .payload
+        .get("terminal_reason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let error_text: String = if exit_status == "provider_crashed" && detail.is_none() {
+        "The agent stopped unexpectedly before the turn finished.".to_string()
+    } else if let Some(d) = detail {
+        d.chars().take(2000).collect()
+    } else if let Some(r) = reason.filter(|r| *r != "run_failed") {
+        r.chars().take(2000).collect()
+    } else if exit_status != "run_failed" {
+        exit_status.clone()
+    } else {
+        "The agent stopped with an error before the turn finished.".to_string()
+    };
+    let mut m = Map::new();
+    m.insert("at".into(), json!(format_iso_utc(ev.occurred_at)));
+    m.insert("source".into(), json!("runtime"));
+    m.insert("error_type".into(), json!(exit_status));
+    m.insert("error".into(), json!(error_text));
+    m.insert("terminal".into(), json!(true));
+    if let Some(cls) = longhouse_catalog_core::provider_failure::failure_class_of_code(
+        m.get("error_type").and_then(Value::as_str),
+    ) {
+        m.insert("failure_class".into(), json!(cls));
+    }
+    Some(m)
 }
 
 fn build_runtime_meta_facts(
@@ -3085,16 +3114,36 @@ fn build_runtime_meta_facts(
                 .and_then(|v| v.as_array())
                 .map(|a| a.iter().filter_map(|v| v.as_object().cloned()).collect())
                 .unwrap_or_default();
+            let at_dt = fail
+                .get("at")
+                .and_then(|v| v.as_str())
+                .and_then(parse_iso_utc);
             let at_s = fail.get("at").and_then(|v| v.as_str()).unwrap_or("");
-            if known
-                .iter()
-                .all(|it| it.get("at").and_then(|v| v.as_str()) != Some(at_s))
-            {
+            let err_s = fail.get("error").and_then(|v| v.as_str()).unwrap_or("");
+            let already_known = known.iter().any(|it| {
+                let it_dt = it
+                    .get("at")
+                    .and_then(|v| v.as_str())
+                    .and_then(parse_iso_utc);
+                let same_time = match (it_dt, at_dt) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => it.get("at").and_then(|v| v.as_str()) == Some(at_s),
+                };
+                same_time && it.get("error").and_then(|v| v.as_str()).unwrap_or("") == err_s
+            });
+            if !already_known {
                 known.push(fail);
                 known.sort_by(|a, b| {
-                    let sa = a.get("at").and_then(|v| v.as_str()).unwrap_or("");
-                    let sb = b.get("at").and_then(|v| v.as_str()).unwrap_or("");
-                    sa.cmp(sb)
+                    let da = a.get("at").and_then(|v| v.as_str()).and_then(parse_iso_utc);
+                    let db = b.get("at").and_then(|v| v.as_str()).and_then(parse_iso_utc);
+                    match (da, db) {
+                        (Some(ta), Some(tb)) => ta.cmp(&tb),
+                        _ => {
+                            let sa = a.get("at").and_then(|v| v.as_str()).unwrap_or("");
+                            let sb = b.get("at").and_then(|v| v.as_str()).unwrap_or("");
+                            sa.cmp(sb)
+                        }
+                    }
                 });
                 if known.len() > RUNTIME_FAILURES_KEPT {
                     known = known.split_off(known.len() - RUNTIME_FAILURES_KEPT);

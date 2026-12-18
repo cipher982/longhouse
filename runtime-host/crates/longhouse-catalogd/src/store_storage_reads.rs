@@ -38,11 +38,12 @@ const HEADER_EXTRA_LATEST_KINDS: &[&str] = &[
     "turn.duration",
     "turn.end",
     "turn.pending_background",
+    "step.api_error",
 ];
 
 const TURN_FACT_KINDS_SQL: &str = "\
     'turn.duration', 'turn.end', 'turn.pending_background', 'step.thinking', \
-    'message.phase', 'tool.intent', 'step.api_error', 'context.compaction', \
+    'message.phase', 'tool.intent', 'context.compaction', \
     'delegation.task_notification', 'delegation.background'";
 
 const DELEGATION_FACT_KINDS_SQL: &str = "\
@@ -254,6 +255,23 @@ fn read_session_provider_facts_tx(
         for r in rows {
             facts.push(r.map_err(StoreError::from)?);
         }
+
+        // Load step.api_error on its own budget so high-volume step.thinking
+        // and tool.intent facts can never evict provider failures on older pages.
+        let mut err_stmt = conn
+            .prepare(
+                "SELECT kind, at, source_epoch, source_position, payload_json, commit_seq \
+                 FROM session_provider_facts \
+                 WHERE session_id = ?1 AND kind = 'step.api_error' \
+                 ORDER BY at DESC, source_position DESC, id DESC LIMIT 256",
+            )
+            .map_err(StoreError::from)?;
+        let err_rows = err_stmt
+            .query_map([session_id], provider_fact_row_dto)
+            .map_err(StoreError::from)?;
+        for r in err_rows {
+            facts.push(r.map_err(StoreError::from)?);
+        }
     }
 
     // delegation facts (limit 256, asc)
@@ -305,7 +323,10 @@ fn read_session_provider_facts_tx(
     Ok(facts)
 }
 
-fn read_session_media_refs_tx(conn: &Connection, session_id: &str) -> Result<Vec<Value>, StoreError> {
+fn read_session_media_refs_tx(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<Vec<Value>, StoreError> {
     let mut stmt = conn
         .prepare(
             "SELECT refs.media_hash, refs.envelope_id, refs.ref_key, \

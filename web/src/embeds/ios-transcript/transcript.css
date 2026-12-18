@@ -244,6 +244,12 @@ body {
   align-items: center;
   gap: 6px;
 }
+.turn-end--error {
+  color: var(--attention);
+}
+.turn-end--stopped {
+  color: var(--secondary);
+}
 .turn-end details {
   min-width: 0;
   overflow-wrap: anywhere;

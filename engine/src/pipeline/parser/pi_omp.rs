@@ -1179,10 +1179,18 @@ pub(super) fn extract_pi_provider_facts(
                 {
                     payload.insert("thinking_tokens".to_string(), json!(thinking));
                 }
-                let context_tokens: u64 = ["input", "cacheRead", "cacheWrite"]
+                let summed_context: u64 = ["input", "cacheRead", "cacheWrite"]
                     .iter()
                     .filter_map(|key| usage.get(*key).and_then(Value::as_u64))
                     .sum();
+                let context_tokens = if summed_context > 0 {
+                    summed_context
+                } else {
+                    usage
+                        .get("contextTokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                };
                 payload.insert("context_tokens".to_string(), json!(context_tokens));
                 if let Some(model) = message.model_id.as_deref() {
                     payload.insert("model".to_string(), json!(model));
@@ -1204,6 +1212,9 @@ pub(super) fn extract_pi_provider_facts(
                 {
                     payload.insert("effort".to_string(), json!(effort));
                 }
+                if message.stop_reason.as_deref() == Some("error") {
+                    payload.insert("is_error".to_string(), json!(true));
+                }
                 push("step.usage", Value::Object(payload));
             }
             // `aborted` is an interruption, not a provider failure: a person
@@ -1219,13 +1230,32 @@ pub(super) fn extract_pi_provider_facts(
                         .as_deref()
                         .is_some_and(|value| !value.trim().is_empty()))
             {
-                push(
-                    "step.api_error",
-                    json!({
-                        "error": bounded_text(message.error_message.as_deref().unwrap_or("Provider request failed"), 500),
-                        "stop_reason": message.stop_reason,
-                    }),
+                let mut err_payload = serde_json::Map::new();
+                err_payload.insert(
+                    "error".to_string(),
+                    json!(bounded_text(
+                        message
+                            .error_message
+                            .as_deref()
+                            .unwrap_or("Provider request failed"),
+                        500
+                    )),
                 );
+                err_payload.insert("stop_reason".to_string(), json!(message.stop_reason));
+                err_payload.insert("terminal".to_string(), json!(true));
+                if let Some(status) = message.error_status {
+                    err_payload.insert("status_code".to_string(), json!(status));
+                }
+                if let Some(err_id) = message.error_id {
+                    err_payload.insert("error_id".to_string(), json!(err_id));
+                    // OMP's Cursor adapter tags account usage-limit refusals
+                    // with errorId 659456 (`O.UsageLimit`) even when the raw
+                    // gRPC message only says `Cursor RESOURCE_EXHAUSTED`.
+                    if err_id == 659_456 {
+                        err_payload.insert("failure_class".to_string(), json!("quota"));
+                    }
+                }
+                push("step.api_error", Value::Object(err_payload));
             }
         }
         Some("compaction") => {
@@ -1483,5 +1513,45 @@ pub(super) fn extract_omp_provider_facts(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod failure_truth_tests {
+    use super::super::parse_session_file_with_provider;
+    use std::io::Write;
+
+    #[test]
+    fn omp_cursor_usage_limit_extracts_context_tokens_error_status_and_quota_class() {
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        writeln!(
+            f,
+            r#"{{"type":"session","id":"omp-sess-1","cwd":"/tmp/project","timestamp":"2026-12-17T18:53:38.491Z"}}"#
+        )
+        .unwrap();
+        writeln!(
+            f,
+            r#"{{"type":"message","id":"m1","timestamp":"2026-12-17T22:18:34.233Z","message":{{"role":"assistant","provider":"cursor","model":"gemini-4-neon","stopReason":"error","errorStatus":429,"errorId":659456,"errorMessage":"Cursor RESOURCE_EXHAUSTED: Unable to reach the model provider","usage":{{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"contextTokens":105538}},"content":[{{"type":"thinking","thinking":"Investigating"}},{{"type":"toolCall","id":"c1","name":"read","arguments":{{"path":"a.txt"}}}}]}}}}"#
+        )
+        .unwrap();
+        let parsed = parse_session_file_with_provider(f.path(), 0, Some("omp")).unwrap();
+        let api_err = parsed
+            .provider_facts
+            .iter()
+            .find(|fact| fact.kind == "step.api_error")
+            .expect("step.api_error fact");
+        assert_eq!(api_err.payload["status_code"], 429);
+        assert_eq!(api_err.payload["error_id"], 659456);
+        assert_eq!(api_err.payload["failure_class"], "quota");
+        assert_eq!(api_err.payload["terminal"], true);
+        assert_eq!(api_err.payload["provider"], "omp");
+
+        let usage = parsed
+            .provider_facts
+            .iter()
+            .find(|fact| fact.kind == "step.usage")
+            .expect("step.usage fact");
+        assert_eq!(usage.payload["context_tokens"], 105538);
+        assert_eq!(usage.payload["is_error"], true);
     }
 }

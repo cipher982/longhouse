@@ -1625,9 +1625,11 @@ pub(crate) fn assemble_session_facts(
         load_latest_provider_facts(conn, &open_compact, COMPACT_DELEGATION_PROVIDER_FACT_LIMITS)?
     };
 
-    // 14. Machine sleeps covering newest step.api_error
+    // 14. Machine sleeps covering newest step.api_error (from transcript facts OR runtime_meta)
     let mut sleeps_by_sid: HashMap<String, Vec<Value>> = HashMap::new();
-    for (sid, facts) in &provider_facts_by_sid {
+    let mut error_sids: HashSet<&String> = provider_facts_by_sid.keys().collect();
+    error_sids.extend(runtime_meta_by_sid.keys());
+    for sid in error_sids {
         let dev = catalogs
             .get(sid)
             .and_then(|c| c.get("device_id"))
@@ -1635,19 +1637,19 @@ pub(crate) fn assemble_session_facts(
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let Some(device_id) = dev else { continue };
-        let newest_err = facts
-            .iter()
+        let runtime_errs = runtime_failure_facts(runtime_meta_by_sid.get(sid));
+        let newest_err = provider_facts_by_sid
+            .get(sid)
+            .into_iter()
+            .flatten()
+            .chain(runtime_errs.iter())
             .filter(|f| f["kind"].as_str() == Some("step.api_error"))
             .max_by(|a, b| {
-                let ka = (
-                    a["at"].as_str().unwrap_or(""),
-                    a["source_position"].as_i64().unwrap_or(0),
-                );
-                let kb = (
-                    b["at"].as_str().unwrap_or(""),
-                    b["source_position"].as_i64().unwrap_or(0),
-                );
-                ka.cmp(&kb)
+                let ta = a["at"].as_str().and_then(parse_sqlite_utc);
+                let tb = b["at"].as_str().and_then(parse_sqlite_utc);
+                let pa = a["source_position"].as_i64().unwrap_or(0);
+                let pb = b["source_position"].as_i64().unwrap_or(0);
+                (ta, pa).cmp(&(tb, pb))
             });
         let Some(err_at) = newest_err
             .and_then(|f| f["at"].as_str())

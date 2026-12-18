@@ -19,7 +19,12 @@ import { stepsRow } from "./steps";
 import { activityGroup, question, toolDetails } from "./toolCards";
 import type { TranscriptItem } from "./types";
 
-function renderApiErrorBlock(apiError: Record<string, unknown>, body?: string | null, recovered = false): string {
+function renderApiErrorBlock(
+  apiError: Record<string, unknown>,
+  body?: string | null,
+  recovered = false,
+  openKey?: string,
+): string {
   const summary = summarizeApiError(apiError, body);
   const badgeHtml = summary.badge ? `<span class="api-error-badge">${escapeHtml(summary.badge)}</span>` : "";
   const recoveredClass = recovered ? " recovered" : "";
@@ -27,8 +32,10 @@ function renderApiErrorBlock(apiError: Record<string, unknown>, body?: string | 
     ? `<div class="api-error-sentence" data-testid="session-api-error-advice">${escapeHtml(summary.sentence)}</div>`
     : "";
   if (summary.detail) {
+    const openKeyAttr = openKey ? ` data-open-key="${escapeHtml(openKey)}"` : "";
+    const defaultOpen = !recovered && summary.failureClass === "other" ? " open" : "";
     return `
-        <details class="tool row notice api-error-notice${recoveredClass}" data-testid="session-api-error-notice">
+        <details class="tool row notice api-error-notice${recoveredClass}" data-testid="session-api-error-notice"${openKeyAttr}${defaultOpen}>
           <summary>
             ${badgeHtml}
             <span class="tool-title">${escapeHtml(summary.title)}</span>
@@ -106,7 +113,7 @@ export function message(item: TranscriptItem, index: number, recovered = false):
         `;
   }
   const commentaryClass = item.phase === "commentary" ? " commentary" : "";
-  const errorNotice = item.apiError ? renderApiErrorBlock(item.apiError, item.body, recovered) : "";
+  const errorNotice = item.apiError ? renderApiErrorBlock(item.apiError, item.body, recovered, `api-error:${item.id}`) : "";
   const goalEndHtml = item.goalEnd
     ? `<div class="goal-end ${escapeHtml(item.goalEnd.outcome)}" data-testid="session-goal-end"><span class="goal-end-rule"></span><span class="goal-end-glyph">${item.goalEnd.outcome === "complete" ? "◉" : "◌"}</span><span class="goal-end-text">${escapeHtml(item.goalEnd.text)}</span><span class="goal-end-rule"></span></div>`
     : "";
@@ -316,7 +323,7 @@ export function providerNotification(item: TranscriptItem, recovered = false): s
       `;
   }
   if (item.apiError) {
-    return renderApiErrorBlock(item.apiError, item.body, recovered);
+    return renderApiErrorBlock(item.apiError, item.body, recovered, `api-error:${item.id}`);
   }
   const wakeAttribute = item.wake ? ' data-wake="true"' : "";
   if (item.origin === "longhouse") {
@@ -389,18 +396,28 @@ export function renderItem(item: TranscriptItem, index: number, recovered = fals
   const root = template.content.firstElementChild;
   if (!root) return html;
   const isPending = item.turnEnd.tone === "pending";
+  const isError = item.turnEnd.tone === "error";
+  const isStopped = item.turnEnd.tone === "stopped";
   const prefix = isPending
     ? '<span class="turn-end-dot" aria-hidden="true"></span>'
-    : "✻ ";
+    : isError || isStopped
+      ? "× "
+      : "✻ ";
   const parts = [item.turnEnd.label, item.turnEnd.doneAt]
     .filter((part): part is string => Boolean(part && part.trim()))
     .map((part) => escapeHtml(part));
-  const pendingClass = isPending ? " turn-end--pending" : "";
+  const toneClass = isPending
+    ? " turn-end--pending"
+    : isError
+      ? " turn-end--error"
+      : isStopped
+        ? " turn-end--stopped"
+        : "";
   const details = item.turnEnd.details;
   const body = details?.length
     ? `<details><summary>${parts.join(" · ")}</summary>${details.map(line => `<div>${escapeHtml(line)}</div>`).join("")}</details>`
     : prefix + parts.join(" · ");
-  const turnEndHtml = `<div class="turn-end${pendingClass}" data-testid="session-turn-end">${body}</div>`;
+  const turnEndHtml = `<div class="turn-end${toneClass}" data-testid="session-turn-end">${body}</div>`;
   // Never bury .turn-end inside <details>, otherwise a collapsed tool or
   // reasoning row hides the turn duration footer. Multi-root items also emit
   // .turn-end as a trailing sibling node (supported by reconcile.ts).

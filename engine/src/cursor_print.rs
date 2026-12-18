@@ -532,6 +532,7 @@ async fn monitor_cursor_print(
     let mut pending = Vec::new();
     let mut seq = 0_u64;
     let mut terminal_from_stream: Option<String> = None;
+    let mut stream_error_detail: Option<String> = None;
     loop {
         match read_growth(stdout_path, &mut offset, &mut pending) {
             Ok(lines) => {
@@ -541,6 +542,11 @@ async fn monitor_cursor_print(
                     match serde_json::from_slice::<Value>(&bytes) {
                         Ok(event) => {
                             if let Some(terminal) = terminal_state_from_event(&event) {
+                                if terminal == "run_failed" {
+                                    if let Some(msg) = cursor_result_error_detail(&event) {
+                                        stream_error_detail = Some(msg);
+                                    }
+                                }
                                 terminal_from_stream = Some(terminal);
                             }
                             sink.post_stream_event(seq, event).await;
@@ -572,6 +578,11 @@ async fn monitor_cursor_print(
                         seq += 1;
                         if let Ok(event) = serde_json::from_slice::<Value>(&bytes) {
                             if let Some(terminal) = terminal_state_from_event(&event) {
+                                if terminal == "run_failed" {
+                                    if let Some(msg) = cursor_result_error_detail(&event) {
+                                        stream_error_detail = Some(msg);
+                                    }
+                                }
                                 terminal_from_stream = Some(terminal);
                             }
                             sink.post_stream_event(seq, event).await;
@@ -584,6 +595,7 @@ async fn monitor_cursor_print(
                 let claim = crate::turn_claims::default_registry()
                     .and_then(|registry| registry.read(&sink.run_id))
                     .ok();
+                let mut no_result_detail: Option<String> = None;
                 let terminal = terminal_from_stream.unwrap_or_else(|| {
                     if claim
                         .as_ref()
@@ -592,7 +604,12 @@ async fn monitor_cursor_print(
                     {
                         "run_cancelled".to_string()
                     } else if status.success() {
-                        "run_completed".to_string()
+                        // Cursor print mode always emits a terminal `result`
+                        // event on a normal turn; exiting 0 with no `result`
+                        // event means the stream died before finishing.
+                        no_result_detail =
+                            Some("Cursor exited without a terminal result event".to_string());
+                        "run_failed".to_string()
                     } else {
                         "run_failed".to_string()
                     }
@@ -603,8 +620,10 @@ async fn monitor_cursor_print(
                 // turn released all of its resources, so reap the group for
                 // every terminal outcome before publishing the claim.
                 cleanup_process_group(sink.process_group_id).await;
-                sink.post_terminal(&terminal, status.code(), stderr_tail(stderr_path))
-                    .await;
+                let detail = stream_error_detail
+                    .or_else(|| stderr_tail(stderr_path))
+                    .or(no_result_detail);
+                sink.post_terminal(&terminal, status.code(), detail).await;
                 return;
             }
             Ok(None) => tokio::time::sleep(Duration::from_millis(100)).await,
@@ -733,6 +752,22 @@ fn terminal_state_from_event(event: &Value) -> Option<String> {
             "run_failed".to_string()
         }
     })
+}
+
+fn cursor_result_error_detail(event: &Value) -> Option<String> {
+    event
+        .get("result")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            event.get("error").and_then(|e| {
+                e.as_str()
+                    .or_else(|| e.get("message").and_then(Value::as_str))
+            })
+        })
+        .or_else(|| event.get("message").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 impl CursorPrintSink {

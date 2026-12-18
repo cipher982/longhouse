@@ -609,108 +609,11 @@ async fn persist_native_binding_result(state: &AppState, turn: &Value, response_
 }
 
 fn classify_provider_failure_class(text: &str) -> &'static str {
-    let lower = text.to_ascii_lowercase();
-    if lower.contains("went to sleep")
-        || lower.contains("sleep mid-response")
-        || lower.contains("computer was asleep")
-        || lower.contains("machine went to sleep")
-        || lower.contains("system went to sleep")
-    {
-        return "machine_slept";
-    }
-    if lower.contains("insufficient_quota")
-        || lower.contains("insufficient quota")
-        || lower.contains("exceeded your current quota")
-        || lower.contains("credit balance")
-        || lower.contains("out of credits")
-        || lower.contains("usage_limit")
-        || lower.contains("usage limit")
-        || lower.contains("quota_exceeded")
-        || lower.contains("payment required")
-        || lower.contains("billing_error")
-        || lower.contains("account_on_hold")
-    {
-        return "quota";
-    }
-    if lower.contains("invalid_api_key")
-        || lower.contains("invalid api key")
-        || lower.contains("incorrect api key")
-        || lower.contains("api_key_invalid")
-        || lower.contains("authentication")
-        || lower.contains("unauthorized")
-        || lower.contains("unauthorised")
-        || lower.contains("not logged in")
-        || lower.contains("please run /login")
-        || lower.contains("permission_denied")
-        || lower.contains("token expired")
-        || lower.contains("token has expired")
-        || lower.contains("invalid_grant")
-        || lower.contains("re-authenticate")
-    {
-        return "auth";
-    }
-    if lower.contains("rate_limit")
-        || lower.contains("rate limit")
-        || lower.contains("too many requests")
-        || lower.contains(" 429")
-        || lower.contains("resource_exhausted")
-    {
-        return "rate_limit";
-    }
-    if lower.contains("model_not_found")
-        || lower.contains("unknown model")
-        || lower.contains("no such model")
-        || lower.contains("invalid model")
-        || lower.contains("not_found_error")
-    {
-        return "model";
-    }
-    if lower.contains("overloaded")
-        || lower.contains("server_error")
-        || lower.contains("internal server error")
-        || lower.contains("service unavailable")
-        || lower.contains("bad gateway")
-        || lower.contains("gateway timeout")
-    {
-        return "server";
-    }
-    if lower.contains("connection refused")
-        || lower.contains("connection reset")
-        || lower.contains("connection closed")
-        || lower.contains("timed out")
-        || lower.contains("timeout")
-        || lower.contains("could not resolve")
-        || lower.contains("unreachable")
-        || lower.contains("stream disconnected")
-    {
-        return "network";
-    }
-    if lower.contains("panic")
-        || lower.contains("segmentation fault")
-        || lower.contains("sigsegv")
-        || lower.contains("sigkill")
-        || lower.contains("exited unexpectedly")
-        || lower.contains("exited unsuccessfully")
-        || lower.contains("exited before the turn ended")
-        || lower.contains("exited during the turn")
-    {
-        return "crash";
-    }
-    "other"
+    longhouse_catalog_core::provider_failure::classify_provider_failure(Some(text))
 }
 
 fn failure_code_for_class(cls: &str) -> &'static str {
-    match cls {
-        "machine_slept" => "machine_slept",
-        "auth" => "provider_auth_invalid",
-        "quota" => "provider_quota_exceeded",
-        "rate_limit" => "provider_rate_limited",
-        "model" => "provider_model_unavailable",
-        "server" => "provider_unavailable",
-        "network" => "provider_unreachable",
-        "crash" => "provider_crashed",
-        _ => "provider_error",
-    }
+    longhouse_catalog_core::provider_failure::failure_code(cls)
 }
 
 fn classify_launch_failure(detail: &str) -> Option<&'static str> {

@@ -350,7 +350,7 @@ fn parse_iso_utc(val: Option<&Value>) -> Option<DateTime<Utc>> {
 }
 
 fn index_facts_by_pos(facts: &[Value]) -> HashMap<i64, HashMap<String, Value>> {
-    let mut out: HashMap<i64, HashMap<String, Value>> = HashMap::new();
+    let mut best: HashMap<(i64, String), (Option<DateTime<Utc>>, i64, Value)> = HashMap::new();
     for fact in facts {
         let Some(pos) = fact.get("source_position").and_then(Value::as_i64) else {
             continue;
@@ -371,12 +371,163 @@ fn index_facts_by_pos(facts: &[Value]) -> HashMap<i64, HashMap<String, Value>> {
             None
         };
         if let Some(payload) = parsed_payload {
-            out.entry(pos)
-                .or_default()
-                .insert(kind.to_string(), payload);
+            let at = parse_iso_utc(fact.get("at"));
+            let seq = fact
+                .get("commit_seq")
+                .and_then(|v| {
+                    v.as_i64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                })
+                .unwrap_or(0);
+            let key = (pos, kind.to_string());
+            let replace = best
+                .get(&key)
+                .is_none_or(|(prev_at, prev_seq, _)| (at, seq) >= (*prev_at, *prev_seq));
+            if replace {
+                best.insert(key, (at, seq, payload));
+            }
         }
     }
+    let mut out: HashMap<i64, HashMap<String, Value>> = HashMap::new();
+    for ((pos, kind), (_, _, payload)) in best {
+        out.entry(pos).or_default().insert(kind, payload);
+    }
     out
+}
+
+fn api_error_is_terminal(payload: &Map<String, Value>) -> bool {
+    if let Some(t) = payload.get("terminal").and_then(Value::as_bool) {
+        return t;
+    }
+    if payload.get("stop_reason").and_then(Value::as_str) == Some("error") {
+        return true;
+    }
+    payload.get("retry_attempt").is_none()
+}
+
+fn sleep_covering(
+    at: DateTime<Utc>,
+    sleeps: &[(DateTime<Utc>, DateTime<Utc>)],
+) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+    let err_after_wake = ChronoDuration::seconds(crate::heads::SLEEP_ERROR_AFTER_WAKE_SECS);
+    sleeps
+        .iter()
+        .copied()
+        .find(|(slept_at, woke_at)| *slept_at <= at && at <= *woke_at + err_after_wake)
+}
+
+fn served_api_error(
+    payload: &Map<String, Value>,
+    provider: Option<&str>,
+    machine: Option<&str>,
+    slept: Option<(DateTime<Utc>, DateTime<Utc>)>,
+) -> Map<String, Value> {
+    let mut served = payload.clone();
+    let terminal = api_error_is_terminal(&served);
+    if terminal && !served.contains_key("terminal") {
+        served.insert("terminal".into(), json!(true));
+    }
+    if terminal {
+        let words: String = ["error", "details", "error_type", "code"]
+            .iter()
+            .filter_map(|k| served.get(*k).and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let status_code = served
+            .get("status_code")
+            .filter(|v| !v.is_boolean())
+            .and_then(Value::as_i64);
+        let code = served
+            .get("code")
+            .or_else(|| served.get("error_type"))
+            .and_then(Value::as_str);
+        let explicit_class = served.get("failure_class").and_then(Value::as_str);
+        let desc = crate::provider_failure::describe_failure(
+            Some(&words),
+            status_code,
+            code,
+            explicit_class,
+            slept.is_some(),
+            provider,
+            machine,
+        );
+        served.insert("failure_class".into(), json!(desc.failure_class));
+        served.insert("code".into(), json!(desc.code));
+        served.insert("headline".into(), json!(desc.headline));
+        served.insert("sentence".into(), json!(desc.sentence));
+        if desc.failure_class == "machine_slept" {
+            if let Some((slept_at, _)) = slept {
+                served.insert("cut_off_at".into(), json!(slept_at.to_rfc3339()));
+            }
+        }
+    }
+    served
+}
+
+/// Whether an assistant row is the provider CLI's own synthetic error line
+/// written in place of a reply (e.g., Claude `isApiErrorMessage`). The model
+/// never said it, so it is promoted to a single `provider_notification` row
+/// instead of rendering as both an assistant reply and a duplicate error box.
+fn is_provider_written_error(
+    event: &Value,
+    role: &str,
+    tool_name: Option<&str>,
+    ik: Option<&str>,
+    raw_content: Option<&str>,
+    api_error: &Map<String, Value>,
+) -> bool {
+    if role != "assistant"
+        || tool_name.is_some()
+        || matches!(ik, Some("provider_reasoning" | "compaction_boundary"))
+        || !api_error_is_terminal(api_error)
+    {
+        return false;
+    }
+    if event
+        .get("raw_json")
+        .and_then(|r| r.get("isApiErrorMessage"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return true;
+    }
+    let text: String = raw_content
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let error: String = api_error
+        .get("error")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.is_empty() || error.is_empty() {
+        return false;
+    }
+    text == error
+        || text
+            .strip_prefix("API Error:")
+            .map(str::trim)
+            .is_some_and(|stripped| stripped == error)
+}
+
+fn runtime_api_error_id(fact_at: DateTime<Utc>, payload: &Map<String, Value>) -> String {
+    let source = payload
+        .get("source")
+        .and_then(Value::as_str)
+        .unwrap_or("runtime");
+    let err_type = payload
+        .get("error_type")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let error = payload.get("error").and_then(Value::as_str).unwrap_or("");
+    let key = format!("{}|{source}|{err_type}|{error}", fact_at.to_rfc3339());
+    let hex = sha256_hex_bytes(key.as_bytes());
+    format!("api_error:runtime:{}", &hex[..12])
 }
 
 fn fact_payload_obj(fact: &Value) -> Option<Map<String, Value>> {
@@ -898,7 +1049,16 @@ pub fn project_turn_ends_by_event(
     provider: Option<&str>,
 ) -> HashMap<String, Value> {
     let sealed = sealed_pending_by_position(facts);
-    let mut ordered_events: Vec<(DateTime<Utc>, String, String)> = events
+    struct OrderedEv<'a> {
+        ts: DateTime<Utc>,
+        eid: String,
+        role: String,
+        ik: Option<&'a str>,
+        tool_name: Option<&'a str>,
+        has_prose: bool,
+        is_real_user_prompt: bool,
+    }
+    let mut ordered_events: Vec<OrderedEv<'_>> = events
         .iter()
         .filter_map(|ev| {
             let ts = parse_iso_utc(ev.get("timestamp"))?;
@@ -911,10 +1071,53 @@ pub fn project_turn_ends_by_event(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            Some((ts, eid, role))
+            let ik = ev.get("interaction_kind").and_then(Value::as_str);
+            let tool_name = ev.get("tool_name").and_then(Value::as_str);
+            let text = ev
+                .get("content_text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let has_media = ev
+                .get("media_refs")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty());
+            let has_prose = role == "assistant"
+                && tool_name.is_none()
+                && !matches!(ik, Some("provider_reasoning" | "compaction_boundary"))
+                && (!text.is_empty() || has_media);
+            let is_real_user_prompt = role == "user"
+                && !matches!(
+                    ik,
+                    Some(
+                        "local_control"
+                            | "local_control_output"
+                            | "provider_notification"
+                            | "provider_system"
+                            | "compaction_boundary"
+                    )
+                )
+                && !text.is_empty()
+                && !text.starts_with('/')
+                && !text.starts_with("[Request interrupted by user");
+            Some(OrderedEv {
+                ts,
+                eid,
+                role,
+                ik,
+                tool_name,
+                has_prose,
+                is_real_user_prompt,
+            })
         })
         .collect();
-    ordered_events.sort_by_key(|e| e.0);
+    ordered_events.sort_by_key(|e| e.ts);
+
+    let api_error_times: Vec<DateTime<Utc>> = facts
+        .iter()
+        .filter(|f| f.get("kind").and_then(Value::as_str) == Some("step.api_error"))
+        .filter_map(|f| parse_iso_utc(f.get("at")))
+        .collect();
 
     let mut relevant: Vec<(DateTime<Utc>, u8, i64, &Value)> = facts
         .iter()
@@ -938,18 +1141,26 @@ pub fn project_turn_ends_by_event(
     let mut out: HashMap<String, Value> = HashMap::new();
     let mut turn_end_positions: HashMap<String, i64> = HashMap::new();
     for (fact_at, order, fact_pos, fact) in relevant {
-        let before: Vec<_> = ordered_events.iter().filter(|e| e.0 <= fact_at).collect();
+        let before: Vec<_> = ordered_events.iter().filter(|e| e.ts <= fact_at).collect();
         if before.is_empty() || (before.len() == ordered_events.len() && !page_is_tail) {
             continue;
         }
         let mut anchor_id: Option<&str> = None;
-        for (_, eid, role) in before.iter().rev() {
-            if role == "user" {
+        let mut turn_start_user: Option<&OrderedEv<'_>> = None;
+        let mut turn_has_reply_or_exempt = false;
+        for ev in before.iter().rev() {
+            if ev.role == "user" {
+                turn_start_user = Some(ev);
                 break;
             }
-            if role != "system" {
-                anchor_id = Some(eid.as_str());
-                break;
+            if ev.has_prose
+                || ev.ik == Some("compaction_boundary")
+                || ev.tool_name.is_some_and(is_final_answer_tool)
+            {
+                turn_has_reply_or_exempt = true;
+            }
+            if anchor_id.is_none() && ev.role != "system" && ev.ik != Some("provider_reasoning") {
+                anchor_id = Some(ev.eid.as_str());
             }
         }
         let Some(anchor) = anchor_id else {
@@ -964,15 +1175,36 @@ pub fn project_turn_ends_by_event(
                 .map(String::from),
             fact.get("source_position").and_then(Value::as_i64),
         );
-        let outcome = match payload
+        let mut outcome = match payload
             .get("outcome")
             .and_then(Value::as_str)
             .map(|s| s.trim().to_ascii_lowercase())
             .as_deref()
         {
-            Some(o @ ("aborted" | "interrupted" | "error")) => o.to_string(),
+            Some(o @ ("aborted" | "interrupted" | "error" | "no_reply")) => o.to_string(),
             _ => "completed".to_string(),
         };
+        // Deterministic silent-stop detection: a positive turn-end after a real
+        // user prompt that produced neither assistant prose/media/final-answer
+        // tool, nor compaction, nor pending background work, nor an API error.
+        if outcome == "completed"
+            && !turn_has_reply_or_exempt
+            && turn_start_user.is_some_and(|u| u.is_real_user_prompt)
+            && payload
+                .get("pending_background_agents")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                == 0
+            && !sealed.contains_key(&fact_pos_key)
+        {
+            let user_ts = turn_start_user.unwrap().ts;
+            let has_turn_api_error = api_error_times.iter().any(|err_ts| {
+                *err_ts >= user_ts && *err_ts <= fact_at + ChronoDuration::seconds(2)
+            });
+            if !has_turn_api_error {
+                outcome = "no_reply".to_string();
+            }
+        }
         let existing = out
             .get(anchor)
             .and_then(Value::as_object)
@@ -1403,6 +1635,43 @@ pub fn project_page_items(
     let mut projected_with_ts: Vec<(DateTime<Utc>, usize, Value)> =
         Vec::with_capacity(events.len());
     let mut attached_api_error_positions: HashSet<i64> = HashSet::new();
+    // Track which assistant source_position spawned each tool_call_id, and the
+    // latest tool-result timestamp for that assistant line, so a multi-block
+    // errored assistant message (e.g. OMP Cursor `[thinking, toolCall...]` with
+    // `stopReason: "error"` followed by `toolResult`s) places its spliced error
+    // notice AFTER its tool results at the end of the turn.
+    let mut tool_call_pos_by_id: HashMap<String, i64> = HashMap::new();
+    let mut latest_tool_result_ts_by_pos: HashMap<i64, DateTime<Utc>> = HashMap::new();
+    for event in events {
+        let role = event.get("role").and_then(Value::as_str).unwrap_or("");
+        let tcid = event
+            .get("tool_call_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        if role == "assistant" && event.get("tool_name").and_then(Value::as_str).is_some() {
+            if let (Some(id), Some(p)) = (
+                tcid,
+                event
+                    .pointer("/raw_locator/source_position")
+                    .and_then(Value::as_i64),
+            ) {
+                tool_call_pos_by_id.insert(id.to_string(), p);
+            }
+        } else if role == "tool" {
+            if let (Some(id), Some(ts)) = (tcid, parse_iso_utc(event.get("timestamp"))) {
+                if let Some(&src_pos) = tool_call_pos_by_id.get(id) {
+                    latest_tool_result_ts_by_pos
+                        .entry(src_pos)
+                        .and_modify(|cur| {
+                            if ts > *cur {
+                                *cur = ts;
+                            }
+                        })
+                        .or_insert(ts);
+                }
+            }
+        }
+    }
     for (idx, event) in events.iter().enumerate() {
         let ev_id = served_event_id(event);
         let role = event.get("role").and_then(Value::as_str).unwrap_or("user");
@@ -1578,13 +1847,32 @@ pub fn project_page_items(
             effective_ik = json!("provider_system");
         }
 
-        let api_error = if matches!(subordinal, Some(0) | None) {
-            if let Some(err_val) = pos_facts.and_then(|pf| pf.get("step.api_error")).cloned() {
+        let ev_ts = parse_iso_utc(event.get("timestamp")).unwrap_or(DateTime::UNIX_EPOCH);
+        let mut effective_role = role;
+        let api_error = if let Some(err_map) = pos_facts
+            .and_then(|pf| pf.get("step.api_error"))
+            .and_then(Value::as_object)
+        {
+            if is_provider_written_error(event, role, tool_name, ik, raw_content, err_map) {
+                // Claude's `isApiErrorMessage` writes the error sentence as an
+                // assistant text row. Promote it to a single provider_notification
+                // row so it renders once (not as both a reply and an error box).
                 if let Some(p) = pos {
                     attached_api_error_positions.insert(p);
                 }
-                Some(err_val)
+                effective_role = "system";
+                effective_ik = json!("provider_notification");
+                let slept = sleep_covering(ev_ts, machine_sleeps);
+                Some(Value::Object(served_api_error(
+                    err_map,
+                    provider,
+                    machine_name,
+                    slept,
+                )))
             } else {
+                // Never glue `step.api_error` onto thinking, tool calls,
+                // compaction, empty assistant, or partial-prose rows: splice it
+                // as a standalone `provider_notification` row below.
                 None
             }
         } else {
@@ -1622,7 +1910,7 @@ pub fn project_page_items(
             "event": {
                 "id": ev_id,
                 "cursor": event.get("cursor").cloned().unwrap_or(Value::Null),
-                "role": role,
+                "role": effective_role,
                 "content_text": content_text.unwrap_or(Value::Null),
                 "interaction_kind": effective_ik,
                 "item": item_clean,
@@ -1667,100 +1955,207 @@ pub fn project_page_items(
             "branched_from_event_id": Value::Null,
         });
 
-        let ev_ts = parse_iso_utc(event.get("timestamp")).unwrap_or(DateTime::UNIX_EPOCH);
         projected_with_ts.push((ev_ts, idx, projected));
     }
 
-    // Splice unattached step.api_error facts that fall inside this page's time window
-    if !projected_with_ts.is_empty() {
-        let min_ts = projected_with_ts.iter().map(|e| e.0).min().unwrap();
-        let max_ts = projected_with_ts.iter().map(|e| e.0).max().unwrap();
-        for (fact_idx, fact) in facts.iter().enumerate() {
-            if fact.get("kind").and_then(Value::as_str) != Some("step.api_error") {
+    // Splice unattached step.api_error facts (transcript errors + runtime/hook
+    // failures). Remove the non-empty guard so turn-1 failures with 0 render
+    // events still surface, deduplicate hook/runtime failures semantically
+    // against transcript facts within ±30s, and place multi-block errored
+    // assistant notices after their own tool results.
+    let page_is_first =
+        anchor == "start" || (anchor == "tail" && page.is_some_and(|p| !p.has_more));
+    let min_ts = projected_with_ts.iter().map(|e| e.0).min();
+    let max_ts = projected_with_ts.iter().map(|e| e.0).max();
+
+    // Pre-collect transcript step.api_error signatures for semantic hook dedup
+    // and check for cross-epoch collisions at the same source_position.
+    let mut epochs_by_pos: HashMap<i64, HashSet<String>> = HashMap::new();
+    let mut transcript_error_sigs: Vec<(DateTime<Utc>, String, String)> = Vec::new();
+    for fact in facts {
+        if fact.get("kind").and_then(Value::as_str) != Some("step.api_error") {
+            continue;
+        }
+        let Some(p) = fact.get("source_position").and_then(Value::as_i64) else {
+            continue;
+        };
+        if let Some(ep) = fact
+            .get("source_epoch")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            epochs_by_pos.entry(p).or_default().insert(ep.to_string());
+        }
+        if let (Some(at), Some(payload)) = (parse_iso_utc(fact.get("at")), fact_payload_obj(fact)) {
+            let slept = sleep_covering(at, machine_sleeps);
+            let enriched = served_api_error(&payload, provider, machine_name, slept);
+            let cls = enriched
+                .get("failure_class")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let err_norm = enriched
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_lowercase();
+            transcript_error_sigs.push((at, cls, err_norm));
+        }
+    }
+
+    let hook_dedup_window = ChronoDuration::seconds(30);
+    let mut seen_spliced_ids: HashSet<String> = HashSet::new();
+    for (fact_idx, fact) in facts.iter().enumerate() {
+        if fact.get("kind").and_then(Value::as_str) != Some("step.api_error") {
+            continue;
+        }
+        let Some(fact_at) = parse_iso_utc(fact.get("at")) else {
+            continue;
+        };
+        let pos = fact.get("source_position").and_then(Value::as_i64);
+        if let Some(p) = pos {
+            if attached_api_error_positions.contains(&p) {
                 continue;
             }
-            let Some(fact_at) = parse_iso_utc(fact.get("at")) else {
-                continue;
-            };
-            let pos = fact.get("source_position").and_then(Value::as_i64);
-            if let Some(p) = pos {
-                if attached_api_error_positions.contains(&p) {
-                    continue;
+        }
+        let in_window = match (min_ts, max_ts) {
+            (None, None) => page_is_tail || page_is_first,
+            (Some(lo), Some(hi)) => {
+                if page_is_first && page_is_tail {
+                    true
+                } else if page_is_tail {
+                    fact_at >= lo
+                } else if page_is_first {
+                    fact_at <= hi
+                } else {
+                    fact_at >= lo && fact_at <= hi
                 }
             }
-            let in_window = if page_is_tail {
-                fact_at >= min_ts
-            } else {
-                fact_at >= min_ts && fact_at <= max_ts
-            };
-            if !in_window {
+            _ => false,
+        };
+        if !in_window {
+            continue;
+        }
+        let Some(raw_payload) = fact_payload_obj(fact) else {
+            continue;
+        };
+        let slept = sleep_covering(fact_at, machine_sleeps);
+        let payload = served_api_error(&raw_payload, provider, machine_name, slept);
+
+        // Semantic dedup: skip a hook/runtime failure (no source_position) only
+        // when a transcript step.api_error exists within ±30s with the same
+        // failure_class or overlapping error words.
+        if pos.is_none() {
+            let cls = payload
+                .get("failure_class")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let err_norm = payload
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_lowercase();
+            let duplicated_in_transcript =
+                transcript_error_sigs.iter().any(|(t_at, t_cls, t_err)| {
+                    (*t_at - fact_at).num_seconds().abs() <= hook_dedup_window.num_seconds()
+                        && ((!cls.is_empty() && cls == t_cls)
+                            || (!err_norm.is_empty()
+                                && !t_err.is_empty()
+                                && (t_err.contains(&err_norm) || err_norm.contains(t_err))))
+                });
+            if duplicated_in_transcript {
                 continue;
             }
-            let Some(payload) = fact_payload_obj(fact) else {
-                continue;
-            };
-            let event_id = match pos {
-                Some(p) => format!("api_error:{p}"),
-                None => format!("api_error:idx:{fact_idx}"),
-            };
-            let iso_at = fact_at.to_rfc3339();
-            let content = format_api_error_text(&payload);
-            projected_with_ts.push((
-                fact_at,
-                events.len() + fact_idx,
-                json!({
-                    "kind": "event",
-                    "session_id": session_id.to_string(),
-                    "timestamp": iso_at,
-                    "event": {
-                        "id": event_id,
-                        "cursor": Value::Null,
-                        "role": "system",
-                        "content_text": content,
-                        "interaction_kind": "provider_notification",
-                        "item": Value::Null,
-                        "raw_content_text": Value::Null,
-                        "input_origin": Value::Null,
-                        "turn_end": Value::Null,
-                        "tool_name": Value::Null,
-                        "tool_input_json": Value::Null,
-                        "tool_output_text": Value::Null,
-                        "tool_output_truncated": false,
-                        "tool_output_original_chars": Value::Null,
-                        "tool_call_id": Value::Null,
-                        "tool_presentation": Value::Null,
-                        "tool_intent": Value::Null,
-                        "tool_intent_source": Value::Null,
-                        "tool_target": Value::Null,
-                        "message_phase": Value::Null,
-                        "reasoning_withheld": false,
-                        "task_notification": Value::Null,
-                        "waiting_background_agents": Value::Null,
-                        "api_error": Value::Object(payload),
-                        "compaction": Value::Null,
-                        "machine_sleep": Value::Null,
-                        "timestamp": iso_at,
-                        "in_active_context": true,
-                        "branch_id": Value::Null,
-                        "is_head_branch": true,
-                        "event_origin": "durable",
-                        "provisional_state": Value::Null,
-                        "provisional_cursor": Value::Null,
-                        "provisional_complete": false,
-                        "reconciled_event_id": Value::Null,
-                        "tool_call_state": Value::Null,
-                        "media_refs": [],
-                    },
-                    "action": Value::Null,
-                    "continued_from_session_id": Value::Null,
-                    "continuation_kind": Value::Null,
-                    "origin_label": Value::Null,
-                    "parent_origin_label": Value::Null,
-                    "parent_continuation_kind": Value::Null,
-                    "branched_from_event_id": Value::Null,
-                }),
-            ));
         }
+
+        let event_id = match pos {
+            Some(p) => {
+                let multi_epoch = epochs_by_pos.get(&p).is_some_and(|eps| eps.len() > 1);
+                if multi_epoch {
+                    let ep = fact
+                        .get("source_epoch")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    format!("api_error:{ep}:{p}")
+                } else {
+                    format!("api_error:{p}")
+                }
+            }
+            None => runtime_api_error_id(fact_at, &payload),
+        };
+        if !seen_spliced_ids.insert(event_id.clone()) {
+            continue;
+        }
+
+        // For multi-block errored assistant lines (e.g. OMP Cursor `[thinking,
+        // toolCall...]` followed by `toolResult`s), place the spliced error
+        // notice after those tool results at the bottom of the turn.
+        let sort_ts = pos
+            .and_then(|p| latest_tool_result_ts_by_pos.get(&p).copied())
+            .map_or(fact_at, |tool_ts| fact_at.max(tool_ts));
+        let iso_at = fact_at.to_rfc3339();
+        let content = format_api_error_text(&payload);
+        projected_with_ts.push((
+            sort_ts,
+            events.len() + fact_idx,
+            json!({
+                "kind": "event",
+                "session_id": session_id.to_string(),
+                "timestamp": iso_at,
+                "event": {
+                    "id": event_id,
+                    "cursor": Value::Null,
+                    "role": "system",
+                    "content_text": content,
+                    "interaction_kind": "provider_notification",
+                    "item": Value::Null,
+                    "raw_content_text": Value::Null,
+                    "input_origin": Value::Null,
+                    "turn_end": Value::Null,
+                    "tool_name": Value::Null,
+                    "tool_input_json": Value::Null,
+                    "tool_output_text": Value::Null,
+                    "tool_output_truncated": false,
+                    "tool_output_original_chars": Value::Null,
+                    "tool_call_id": Value::Null,
+                    "tool_presentation": Value::Null,
+                    "tool_intent": Value::Null,
+                    "tool_intent_source": Value::Null,
+                    "tool_target": Value::Null,
+                    "message_phase": Value::Null,
+                    "reasoning_withheld": false,
+                    "task_notification": Value::Null,
+                    "waiting_background_agents": Value::Null,
+                    "api_error": Value::Object(payload),
+                    "compaction": Value::Null,
+                    "machine_sleep": Value::Null,
+                    "timestamp": iso_at,
+                    "in_active_context": true,
+                    "branch_id": Value::Null,
+                    "is_head_branch": true,
+                    "event_origin": "durable",
+                    "provisional_state": Value::Null,
+                    "provisional_cursor": Value::Null,
+                    "provisional_complete": false,
+                    "reconciled_event_id": Value::Null,
+                    "tool_call_state": Value::Null,
+                    "media_refs": [],
+                },
+                "action": Value::Null,
+                "continued_from_session_id": Value::Null,
+                "continuation_kind": Value::Null,
+                "origin_label": Value::Null,
+                "parent_origin_label": Value::Null,
+                "parent_continuation_kind": Value::Null,
+                "branched_from_event_id": Value::Null,
+            }),
+        ));
     }
 
     // Splice machine sleep rows covering this page's window

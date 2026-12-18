@@ -229,6 +229,54 @@ pub(crate) fn failure_presence(
     Some(presence)
 }
 
+fn mark_hooked_state_idle(
+    state_dir: &Path,
+    session_id: &str,
+    run_id: Option<&str>,
+    conversation: &str,
+) {
+    let state_path = state_dir.join(format!("{session_id}.json"));
+    let Ok(bytes) = std::fs::read(&state_path) else {
+        return;
+    };
+    let Ok(mut state) = serde_json::from_slice::<Value>(&bytes) else {
+        return;
+    };
+    let Some(obj) = state.as_object_mut() else {
+        return;
+    };
+    if obj.get("provider_session_id").and_then(Value::as_str) != Some(conversation) {
+        return;
+    }
+    if let Some(expected_run) = run_id {
+        if obj.get("run_id").and_then(Value::as_str) != Some(expected_run) {
+            return;
+        }
+    }
+    if obj.get("state").and_then(Value::as_str) == Some("idle") {
+        return;
+    }
+    obj.insert("state".into(), json!("idle"));
+    obj.insert(
+        "updated_at".into(),
+        json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true)),
+    );
+    let tmp_path = state_dir.join(format!(".{session_id}.idle.tmp"));
+    let Ok(encoded) = serde_json::to_vec_pretty(&state) else {
+        return;
+    };
+    if std::fs::write(&tmp_path, encoded).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+        }
+        if std::fs::rename(&tmp_path, &state_path).is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+    }
+}
+
 fn report(config: &FailureWatchConfig, found: Vec<(String, StepError)>) {
     if found.is_empty() {
         return;
@@ -239,6 +287,19 @@ fn report(config: &FailureWatchConfig, found: Vec<(String, StepError)>) {
         let Some(presence) = failure_presence(&owner, &conversation, &error) else {
             continue;
         };
+        if let Owner::Hooked {
+            ref session_id,
+            ref run_id,
+            ..
+        } = owner
+        {
+            mark_hooked_state_idle(
+                &config.state_dir,
+                session_id,
+                run_id.as_deref(),
+                &conversation,
+            );
+        }
         if let Err(error) = crate::hook_outbox::enqueue_presence(&config.longhouse_home, &presence)
         {
             tracing::warn!(%conversation, %error, "could not queue an Antigravity failure");
@@ -404,5 +465,43 @@ mod tests {
             failure_presence(&console, "console-conversation", &error),
             None
         );
+    }
+
+    #[test]
+    fn mark_hooked_state_idle_updates_only_matching_conversation_and_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("sessions");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let path = state_dir.join("helm-sess.json");
+        std::fs::write(
+            &path,
+            json!({
+                "schema_version": 2,
+                "session_id": "helm-sess",
+                "provider_session_id": "conv-1",
+                "run_id": "run-1",
+                "state": "thinking",
+                "updated_at": "2026-12-17T22:00:00Z"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // Wrong conversation -> untouched
+        mark_hooked_state_idle(&state_dir, "helm-sess", Some("run-1"), "conv-other");
+        let after_wrong_conv: Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(after_wrong_conv["state"], "thinking");
+
+        // Wrong run -> untouched
+        mark_hooked_state_idle(&state_dir, "helm-sess", Some("run-2"), "conv-1");
+        let after_wrong_run: Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(after_wrong_run["state"], "thinking");
+
+        // Matching conversation + run -> transitions to idle
+        mark_hooked_state_idle(&state_dir, "helm-sess", Some("run-1"), "conv-1");
+        let after_match: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(after_match["state"], "idle");
     }
 }
