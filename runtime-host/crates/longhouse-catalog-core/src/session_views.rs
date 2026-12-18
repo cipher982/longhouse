@@ -88,6 +88,56 @@ pub fn is_turn_start_dispatchable_activity_state(state: Option<&str>) -> bool {
         .unwrap_or(false)
 }
 
+/// Reasoning effort is chosen by Longhouse at launch, like the model, and is
+/// stored in the thread's `provider_config` as `effort`. A provider with no
+/// levels refuses one. A level is explicit: nothing is inferred from provider
+/// memory (Codex, OMP and Pi keep an effort once one is sent, so "send
+/// nothing" cannot mean default). The provider may still clamp it downward;
+/// what ran is read from the transcript, not from this value.
+pub fn resolve_console_effort(
+    provider: &str,
+    raw: Option<&str>,
+) -> Result<Option<String>, String> {
+    let harness = provider.trim().to_ascii_lowercase();
+    let allowed: Option<&[&str]> = match harness.as_str() {
+        "claude" => Some(&["low", "medium", "high", "xhigh", "max"]),
+        "codex" => Some(&[
+            "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+        ]),
+        "omp" => Some(&[
+            "off", "minimal", "low", "medium", "high", "xhigh", "max", "auto",
+        ]),
+        "pi" => Some(&["off", "minimal", "low", "medium", "high", "xhigh", "max"]),
+        "opencode" => Some(&[
+            "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+        ]),
+        _ => None,
+    };
+    let effort = raw
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let Some(levels) = allowed else {
+        if effort.is_some() {
+            let label = if harness.is_empty() {
+                provider
+            } else {
+                harness.as_str()
+            };
+            return Err(format!(
+                "{label} Console sessions do not take a reasoning effort"
+            ));
+        }
+        return Ok(None);
+    };
+    let Some(level) = effort else {
+        return Ok(None);
+    };
+    if !levels.contains(&level.as_str()) {
+        return Err(format!("effort must be one of: {}", levels.join(", ")));
+    }
+    Ok(Some(level))
+}
+
 /// Mirrors `zerg.catalogd.store_mixins._runtime_delegation._subagent_native_variants`.
 pub fn subagent_native_variants(value: Option<&str>) -> Vec<String> {
     let text = value.unwrap_or("").trim();

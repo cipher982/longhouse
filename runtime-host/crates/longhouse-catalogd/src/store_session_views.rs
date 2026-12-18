@@ -967,6 +967,7 @@ impl CatalogReadStore {
         &self,
         session_id: &str,
         owner_id: i64,
+        include_parked: bool,
         deadline_mono_ns: Option<u128>,
     ) -> Result<Value, StoreError> {
         self.with_snapshot(deadline_mono_ns, |conn| {
@@ -977,6 +978,9 @@ impl CatalogReadStore {
 
             let observed_at = Utc::now();
             let Some(turn) = active_turn else {
+                if !include_parked {
+                    return Ok(json!({"found": true, "turn": Value::Null}));
+                }
                 if let Some((snapshot, _heads, projected)) =
                     project_session_state_from_conn(conn, session_id, observed_at, true)?
                 {

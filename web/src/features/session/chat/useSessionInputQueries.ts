@@ -16,7 +16,6 @@ import {
   activeConsoleTurnPhase,
   ATTACHMENTS_LOST_DETAIL,
   clearInputOutbox,
-  durableSubmittedInputRowId,
   inTranscript,
   isEndedTurnSteer,
   loadInputOutboxes,
@@ -32,6 +31,7 @@ import {
 
 interface UseSessionInputQueriesOptions {
   sessionId: string;
+  isHelmSession?: boolean;
   ownsManagedInputs: boolean;
   isSessionExecuting: boolean;
   windowActivity: "focused" | "ambient" | "hidden";
@@ -48,6 +48,7 @@ interface UseSessionInputQueriesOptions {
 
 export function useSessionInputQueries({
   sessionId,
+  isHelmSession = false,
   ownsManagedInputs,
   isSessionExecuting,
   windowActivity,
@@ -88,14 +89,14 @@ export function useSessionInputQueries({
               sentAt: new Date(
                 Number.isFinite(metadata.createdAt) ? metadata.createdAt : Date.now(),
               ).toISOString(),
-              serverInputId: null,
               serverLiveInputId: null,
               intent: metadata.intent,
-              model: metadata.model,
+              ...(Object.prototype.hasOwnProperty.call(metadata, "model")
+                ? { model: metadata.model }
+                : {}),
               ...(Object.prototype.hasOwnProperty.call(metadata, "effort")
                 ? { effort: metadata.effort }
                 : {}),
-              legacyModelMissing: !Object.prototype.hasOwnProperty.call(metadata, "model"),
               attachments,
               attachmentSummaries: metadata.attachments.map((attachment) => ({
                 filename: attachment.filename,
@@ -156,21 +157,8 @@ export function useSessionInputQueries({
     [inputRows],
   );
 
-  useEffect(() => {
-    if (pendingManagedLocalInputs.length === 0 || !timelineItems) return;
-    const resolvedIds = pendingManagedLocalInputs
-      .filter((pending) => ACCEPTED_INPUT_PHASES.has(pending.phase))
-      .filter((pending) => durableSubmittedInputRowId(timelineItems, pending) != null)
-      .map((pending) => pending.clientRequestId);
-    if (resolvedIds.length === 0) return;
-    for (const clientRequestId of resolvedIds) {
-      clearInputOutbox(sessionId, clientRequestId);
-    }
-    setPendingManagedLocalInputs((current) =>
-      current.filter((pending) => !resolvedIds.includes(pending.clientRequestId)),
-    );
-  }, [pendingManagedLocalInputs, sessionId, setPendingManagedLocalInputs, timelineItems]);
-
+  // Only Helm sessions acquire the server's in-memory SessionLockManager; Console
+  // and Shadow sessions never lock it, so skip the extra poll on them.
   const lockStatusQuery = useQuery<SessionLockInfo | null>({
     queryKey: ["session-lock", sessionId],
     queryFn: async () => {
@@ -180,7 +168,7 @@ export function useSessionInputQueries({
         return null;
       }
     },
-    enabled: Boolean(sessionId),
+    enabled: Boolean(sessionId) && isHelmSession,
     retry: false,
     refetchOnWindowFocus: false,
     refetchInterval: (query) => {
@@ -311,15 +299,16 @@ export function useSessionInputQueries({
 
   useEffect(() => {
     if (pendingManagedLocalInputs.length === 0) return;
+    const missingByRequestId = new Map<string, number>(
+      JSON.parse(exactMissingAtKey) as [string, number][],
+    );
     const nextInputs = pendingManagedLocalInputs.map<PendingManagedLocalInput>(
       (pending) => {
         const receipt = receiptFor(pending.clientRequestId);
         if (!receipt) {
           // This page stopped trying and a read made after that finds no
           // record: Longhouse never got it, so a same-ID Retry is safe.
-          const missingAt = new Map<string, number>(
-            JSON.parse(exactMissingAtKey) as [string, number][],
-          ).get(pending.clientRequestId);
+          const missingAt = missingByRequestId.get(pending.clientRequestId);
           const unanswered =
             pending.phase === "unknown" &&
             pending.attemptEndedAt != null &&
@@ -342,7 +331,6 @@ export function useSessionInputQueries({
 
         const verdict = pendingFromReceipt(receipt);
         const ids = {
-          serverInputId: receipt.id ?? pending.serverInputId,
           serverLiveInputId: receipt.live_input_id ?? pending.serverLiveInputId,
         };
         if (verdict.phase === "delivered") {
@@ -374,8 +362,6 @@ export function useSessionInputQueries({
       nextInputs.some(
         (pending, index) =>
           pending.phase !== pendingManagedLocalInputs[index]?.phase ||
-          pending.serverInputId !==
-            pendingManagedLocalInputs[index]?.serverInputId ||
           pending.serverLiveInputId !==
             pendingManagedLocalInputs[index]?.serverLiveInputId ||
           pending.detail !== pendingManagedLocalInputs[index]?.detail ||

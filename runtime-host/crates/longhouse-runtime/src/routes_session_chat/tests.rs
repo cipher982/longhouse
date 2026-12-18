@@ -448,20 +448,18 @@ fn slash_command_and_directed_input_delivery_helpers() {
 
 #[test]
 fn command_ack_reports_whether_the_provider_answered() {
-    let ran = super::inputs::command_ack_json(
-        "rename",
-        &json!({"command": "rename", "turn_started": false}),
-    );
+    let ran = super::inputs::command_reply(&json!({"command": "rename", "turn_started": false}))
+        .unwrap();
     assert_eq!(ran["name"], "rename");
     assert_eq!(ran["ran"], true);
     assert_eq!(ran["turn_started"], false);
 
     let started =
-        super::inputs::command_ack_json("goal", &json!({"command": "goal", "turn_started": true}));
+        super::inputs::command_reply(&json!({"command": "goal", "turn_started": true})).unwrap();
     assert_eq!(started["ran"], true);
     assert_eq!(started["turn_started"], true);
 
-    let typed = super::inputs::command_ack_json("goal", &json!({"command": "goal"}));
+    let typed = super::inputs::command_reply(&json!({"command": "goal"})).unwrap();
     assert_eq!(typed["name"], "goal");
     assert_eq!(typed["ran"], false);
     assert!(typed.get("turn_started").is_none());
@@ -745,9 +743,7 @@ fn loaded_console_session(closed_at: Option<&str>, done_at: Option<&str>) -> Loa
         anchor_title: None,
         provider_session_id: None,
         primary_thread_id: None,
-        last_activity_at: proj.last_activity_at,
         command_family: Some("console_turn".to_string()),
-        legacy_facts: json!({}),
         session_state: proj.session_state,
         ancestor_session_ids: vec![],
     }
@@ -827,4 +823,103 @@ fn automated_input_source_resolution_and_wrapping() {
         wrap_automated_input_text("//ttlit hello", "sauron:longhouse-ship-watch"),
         "<automated source=\"sauron:longhouse-ship-watch\">\n/ttlit hello\n</automated>"
     );
+}
+
+#[test]
+fn session_input_request_distinguishes_absent_null_and_present_model_and_effort() {
+    let absent: SessionInputRequest = serde_json::from_value(json!({
+        "text": "hello",
+        "client_request_id": "req-1",
+    }))
+    .unwrap();
+    let (norm, _) = inputs::normalize_input_request_for_test(absent).unwrap();
+    assert!(!norm.model_specified);
+    assert_eq!(norm.model, None);
+    assert!(!norm.effort_specified);
+    assert_eq!(norm.effort, None);
+
+    let explicit_null: SessionInputRequest = serde_json::from_value(json!({
+        "text": "hello",
+        "client_request_id": "req-2",
+        "model": null,
+        "effort": null,
+    }))
+    .unwrap();
+    let (norm, _) = inputs::normalize_input_request_for_test(explicit_null).unwrap();
+    assert!(norm.model_specified);
+    assert_eq!(norm.model, None);
+    assert!(norm.effort_specified);
+    assert_eq!(norm.effort, None);
+
+    let explicit_val: SessionInputRequest = serde_json::from_value(json!({
+        "text": "hello",
+        "client_request_id": "req-3",
+        "model": "gpt-6.3-astra",
+        "effort": "high",
+    }))
+    .unwrap();
+    let (norm, _) = inputs::normalize_input_request_for_test(explicit_val).unwrap();
+    assert!(norm.model_specified);
+    assert_eq!(norm.model.as_deref(), Some("gpt-6.3-astra"));
+    assert!(norm.effort_specified);
+    assert_eq!(norm.effort.as_deref(), Some("high"));
+}
+
+#[test]
+fn console_steer_config_change_detects_only_actual_model_or_effort_deltas() {
+    let turn = json!({
+        "turn_id": "t-1",
+        "provider_config": {
+            "model": "gpt-6.3-astra",
+            "effort": "high",
+        }
+    });
+    // Echoing the running turn's own model and effort does not block steer.
+    assert!(!inputs::console_request_changes_active_turn_config(
+        &turn,
+        true,
+        Some("gpt-6.3-astra"),
+        true,
+        Some("high"),
+    ));
+    // Whitespace / case-normalized identical effort does not block steer.
+    assert!(!inputs::console_request_changes_active_turn_config(
+        &turn,
+        true,
+        Some("  gpt-6.3-astra "),
+        true,
+        Some("high"),
+    ));
+    // Changing model blocks steer so a new turn starts with the new model.
+    assert!(inputs::console_request_changes_active_turn_config(
+        &turn,
+        true,
+        Some("gpt-6.3-sol"),
+        false,
+        None,
+    ));
+    // Explicitly clearing model when one is running blocks steer.
+    assert!(inputs::console_request_changes_active_turn_config(
+        &turn,
+        true,
+        None,
+        false,
+        None,
+    ));
+    // Changing effort blocks steer.
+    assert!(inputs::console_request_changes_active_turn_config(
+        &turn,
+        false,
+        None,
+        true,
+        Some("low"),
+    ));
+    // Absent model and effort never block steer.
+    assert!(!inputs::console_request_changes_active_turn_config(
+        &turn,
+        false,
+        None,
+        false,
+        None,
+    ));
 }

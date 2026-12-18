@@ -44,9 +44,6 @@ pub async fn try_dispatch_inputs_request(
         "session.input.attachment.read.v2" => {
             handle_read_input_attachment(ctx, request, deadline_mono_ns).await
         }
-        "session.input.receipts.list.v2" => {
-            handle_list_session_input_receipts(ctx, request, deadline_mono_ns).await
-        }
         "session.input.export.list.v2" => {
             handle_export_session_inputs(ctx, request, deadline_mono_ns).await
         }
@@ -64,15 +61,6 @@ pub async fn try_dispatch_inputs_request(
         }
         "session.input.receipt.upsert.v2" => {
             handle_upsert_input_receipt(ctx, request, deadline_mono_ns).await
-        }
-        "session.input.receipt.read.v2" => {
-            handle_read_input_receipt(ctx, request, deadline_mono_ns).await
-        }
-        "session.input.recent.list.v2" => {
-            handle_list_recent_input_receipts(ctx, request, deadline_mono_ns).await
-        }
-        "session.input.origins.list.v2" => {
-            handle_list_input_receipts_for_events(ctx, request, deadline_mono_ns).await
         }
         "session.input.link_events.v2" => {
             handle_link_input_receipts(ctx, request, deadline_mono_ns).await
@@ -370,45 +358,6 @@ async fn handle_read_input_attachment(
             &attachment_id,
             deadline_mono_ns,
         )
-    })
-    .await;
-    match res {
-        Ok(Ok(val)) => ok_response(id, val),
-        Ok(Err(err)) => map_read_err(id, err),
-        Err(err) => error_response(id, "internal", err.to_string(), false, None),
-    }
-}
-
-async fn handle_list_session_input_receipts(
-    ctx: Arc<WriterContext>,
-    request: &CatalogRpcRequest,
-    deadline_mono_ns: Option<u128>,
-) -> CatalogRpcResponse {
-    let id = request.id.clone();
-    let params = match require_exact_keys(
-        &request.params,
-        &["session_id"],
-        "session.input.receipts.list.v2 requires a canonical session_id",
-    ) {
-        Ok(p) => p,
-        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
-    };
-    let session_id = match require_uuid(&params["session_id"], "session_id") {
-        Ok(v) => v,
-        Err(_) => {
-            return error_response(
-                id,
-                "invalid_request",
-                "session.input.receipts.list.v2 requires a canonical session_id",
-                false,
-                None,
-            );
-        }
-    };
-
-    let res = tokio::task::spawn_blocking(move || {
-        ctx.read_store
-            .list_session_input_receipts(&session_id, 50, deadline_mono_ns)
     })
     .await;
     match res {
@@ -797,9 +746,15 @@ async fn handle_upsert_input_receipt(
     let Some(raw_obj) = params["receipt"].as_object() else {
         return error_response(id, "invalid_request", "receipt has invalid fields", false, None);
     };
-    // Allow payload_digest to be omitted (defaults to null), mirroring _validate_input_receipt.
+    // Allow optional/legacy fields to be omitted cleanly.
     let mut rec_map = raw_obj.clone();
     rec_map.entry("payload_digest".to_string()).or_insert(Value::Null);
+    rec_map
+        .entry("archive_session_input_id".to_string())
+        .or_insert(Value::Null);
+    rec_map
+        .entry("enqueue_archive_projection".to_string())
+        .or_insert(Value::Bool(false));
     let rec_val = Value::Object(rec_map);
     let rec = match require_exact_keys(
         &rec_val,
@@ -1037,53 +992,6 @@ async fn handle_upsert_input_receipt(
     }
 }
 
-async fn handle_read_input_receipt(
-    ctx: Arc<WriterContext>,
-    request: &CatalogRpcRequest,
-    deadline_mono_ns: Option<u128>,
-) -> CatalogRpcResponse {
-    let id = request.id.clone();
-    let params = match require_exact_keys(
-        &request.params,
-        &["client_request_id", "owner_id", "session_id"],
-        "session.input.receipt.read.v2 has invalid parameters",
-    ) {
-        Ok(p) => p,
-        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
-    };
-    let owner_id = match require_pos_i64(&params["owner_id"], "owner_id") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let session_id = match require_uuid(&params["session_id"], "session_id") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let Some(crid_s) = is_bounded_nonempty_str(&params["client_request_id"], 255) else {
-        return error_response(
-            id,
-            "invalid_request",
-            "client_request_id must contain 1 to 255 characters",
-            false,
-            None,
-        );
-    };
-    let client_request_id = crid_s.to_string();
-
-    let ctx_c = Arc::clone(&ctx);
-    match tokio::task::spawn_blocking(move || {
-        ctx_c
-            .read_store
-            .read_input_receipt(owner_id, &session_id, &client_request_id, deadline_mono_ns)
-    })
-    .await
-    {
-        Ok(Ok(val)) => ok_response(id, val),
-        Ok(Err(err)) => map_read_err(id, err),
-        Err(join_err) => error_response(id, "internal", join_err.to_string(), false, None),
-    }
-}
-
 /// One transcript page names each of its user rows by up to two event ids.
 const MAX_INPUT_ORIGIN_EVENT_IDS: usize = 1000;
 
@@ -1106,71 +1014,6 @@ pub(crate) fn input_origin_params(
         })
         .map(|event_ids| (session_id, event_ids))
         .ok_or_else(|| ValidationError::invalid_request(MESSAGE))
-}
-
-async fn handle_list_input_receipts_for_events(
-    ctx: Arc<WriterContext>,
-    request: &CatalogRpcRequest,
-    deadline_mono_ns: Option<u128>,
-) -> CatalogRpcResponse {
-    let id = request.id.clone();
-    let (session_id, event_ids) = match input_origin_params(&request.params) {
-        Ok(params) => params,
-        Err(e) => return error_response(id, e.code, e.message, false, None),
-    };
-    let ctx_c = Arc::clone(&ctx);
-    match tokio::task::spawn_blocking(move || {
-        ctx_c
-            .read_store
-            .list_input_receipts_for_events(&session_id, &event_ids, deadline_mono_ns)
-    })
-    .await
-    {
-        Ok(Ok(val)) => ok_response(id, val),
-        Ok(Err(err)) => map_read_err(id, err),
-        Err(join_err) => error_response(id, "internal", join_err.to_string(), false, None),
-    }
-}
-
-async fn handle_list_recent_input_receipts(
-    ctx: Arc<WriterContext>,
-    request: &CatalogRpcRequest,
-    deadline_mono_ns: Option<u128>,
-) -> CatalogRpcResponse {
-    let id = request.id.clone();
-    let params = match require_exact_keys(
-        &request.params,
-        &["session_id"],
-        "session.input.recent.list.v2 requires a canonical session_id",
-    ) {
-        Ok(p) => p,
-        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
-    };
-    let session_id = match require_uuid(&params["session_id"], "session_id") {
-        Ok(v) => v,
-        Err(_) => {
-            return error_response(
-                id,
-                "invalid_request",
-                "session.input.recent.list.v2 requires a canonical session_id",
-                false,
-                None,
-            );
-        }
-    };
-
-    let ctx_c = Arc::clone(&ctx);
-    match tokio::task::spawn_blocking(move || {
-        ctx_c
-            .read_store
-            .list_recent_input_receipts(&session_id, deadline_mono_ns)
-    })
-    .await
-    {
-        Ok(Ok(val)) => ok_response(id, val),
-        Ok(Err(err)) => map_read_err(id, err),
-        Err(join_err) => error_response(id, "internal", join_err.to_string(), false, None),
-    }
 }
 
 async fn handle_link_input_receipts(

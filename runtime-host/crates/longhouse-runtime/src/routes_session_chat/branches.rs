@@ -1504,7 +1504,7 @@ pub async fn create_session_continuation_handler(
 
     let effort_specified = raw.as_object().is_some_and(|o| o.contains_key("effort"));
     let resolved_effort = if effort_specified {
-        match resolve_console_effort(&target_provider, body.effort.as_deref(), true) {
+        match resolve_console_effort(&target_provider, body.effort.as_deref()) {
             Ok(e) => e,
             Err(msg) => return json_err(StatusCode::BAD_REQUEST, msg),
         }

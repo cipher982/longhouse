@@ -1086,26 +1086,44 @@ struct LonghouseAPI: Sendable {
     }
 
 
+    private struct DecodedSessionInputResponse: Decodable {
+        let api: APISessionInputResponse
+        let deliveryStatus: String?
+        let status: String?
+
+        private enum ExtraCodingKeys: String, CodingKey {
+            case deliveryStatus
+            case status
+        }
+
+        init(from decoder: Decoder) throws {
+            self.api = try APISessionInputResponse(from: decoder)
+            let extra = try decoder.container(keyedBy: ExtraCodingKeys.self)
+            self.deliveryStatus = try extra.decodeIfPresent(String.self, forKey: .deliveryStatus)
+            self.status = try extra.decodeIfPresent(String.self, forKey: .status)
+        }
+    }
+
     static func decodeSessionInputResponse(_ data: Data) throws -> SessionInputResponse {
         do {
-            let decoded = try JSONDecoder.snakeCase.decode(APISessionInputResponse.self, from: data)
-            let base = decoded.sessionInputResponse
-            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            let disposition = (object?["disposition"] as? String)
-                .flatMap { SessionInputDisposition(rawValue: $0.lowercased()) }
-                ?? (decoded.outcome == "unknown" ? .unknown : .accepted)
-            let deliveryStatus = (object?["delivery_status"] as? String)
-                ?? (object?["status"] as? String)
+            let decoded = try JSONDecoder.snakeCase.decode(DecodedSessionInputResponse.self, from: data)
+            let base = decoded.api.sessionInputResponse
+            let deliveryStatus = base.deliveryStatus ?? decoded.deliveryStatus ?? decoded.status
+            guard deliveryStatus != base.deliveryStatus else {
+                return base
+            }
             return SessionInputResponse(
                 outcome: base.outcome,
-                disposition: disposition,
+                disposition: base.disposition,
                 deliveryStatus: deliveryStatus,
                 inputId: base.inputId,
                 liveInputId: base.liveInputId,
                 clientRequestId: base.clientRequestId,
                 turn: base.turn,
                 intent: base.intent,
-                queued: base.queued
+                queued: base.queued,
+                command: base.command,
+                receipt: base.receipt
             )
         } catch {
             throw LonghouseAPIError.unexpectedResponse(

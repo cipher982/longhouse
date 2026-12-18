@@ -191,7 +191,10 @@ pub async fn dispatch_writer_request(
     request: CatalogRpcRequest,
     deadline_mono_ns: Option<u128>,
 ) -> CatalogRpcResponse {
-    if !ctx.events.has_subscribers() {
+    if !ctx.events.has_subscribers()
+        || is_reader_method(&request.method)
+        || matches!(request.method.as_str(), "ping.v2" | "schema.v2" | "writer.stats.v2")
+    {
         return dispatch_writer_request_inner(ctx, request, deadline_mono_ns).await;
     }
     let method = request.method.clone();

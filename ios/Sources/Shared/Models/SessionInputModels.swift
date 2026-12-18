@@ -123,6 +123,7 @@ struct SessionInputResponse: Codable, Sendable {
     let intent: SessionInputIntent
     let queued: [QueuedInputSummary]
     let command: InputCommandReply?
+    let receipt: SessionInputReceiptState?
 
     init(
         outcome: SessionInputOutcome,
@@ -134,7 +135,8 @@ struct SessionInputResponse: Codable, Sendable {
         turn: ConsoleTurnReceipt? = nil,
         intent: SessionInputIntent,
         queued: [QueuedInputSummary],
-        command: InputCommandReply? = nil
+        command: InputCommandReply? = nil,
+        receipt: SessionInputReceiptState? = nil
     ) {
         self.outcome = outcome
         self.disposition = disposition ?? (outcome == .unknown ? .unknown : .accepted)
@@ -146,6 +148,7 @@ struct SessionInputResponse: Codable, Sendable {
         self.intent = intent
         self.queued = queued
         self.command = command
+        self.receipt = receipt
     }
     private enum CodingKeys: String, CodingKey {
         case outcome
@@ -158,6 +161,7 @@ struct SessionInputResponse: Codable, Sendable {
         case intent
         case queued
         case command
+        case receipt
     }
 
     init(from decoder: Decoder) throws {
@@ -173,7 +177,8 @@ struct SessionInputResponse: Codable, Sendable {
             turn: try container.decodeIfPresent(ConsoleTurnReceipt.self, forKey: .turn),
             intent: try container.decode(SessionInputIntent.self, forKey: .intent),
             queued: try container.decodeIfPresent([QueuedInputSummary].self, forKey: .queued) ?? [],
-            command: try container.decodeIfPresent(InputCommandReply.self, forKey: .command)
+            command: try container.decodeIfPresent(InputCommandReply.self, forKey: .command),
+            receipt: try container.decodeIfPresent(SessionInputReceiptState.self, forKey: .receipt)
         )
     }
 
@@ -383,7 +388,10 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
     /// A Console turn has this message and is starting its agent, which does
     /// not hold it yet. Whoever sent it, every device says so the same way.
     var startsProvider: Bool {
-        (origin ?? "user") == "user"
+        if let delivery {
+            return (origin ?? "user") == "user" && delivery == "starting"
+        }
+        return (origin ?? "user") == "user"
             && intent != "steer"
             && status.lowercased() == "delivering"
             && !waitingForMachine

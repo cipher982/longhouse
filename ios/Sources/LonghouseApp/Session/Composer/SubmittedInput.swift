@@ -73,6 +73,7 @@ struct SubmittedInput: Identifiable, Sendable {
     var liveInputId: String?
     var turnId: String?
     var runId: String?
+    var delivery: String?
     var deliveryStatus: String?
     var linkedEventId: String?
     /// When the linked event happened (its receipt's `event_at`, else the send time).
@@ -103,7 +104,10 @@ struct SubmittedInput: Identifiable, Sendable {
     /// A Console turn is starting its provider for this send, which the
     /// provider does not hold yet: the agent's side says "Starting OMP on cube".
     var startsProvider: Bool {
-        phase == .working
+        if let delivery {
+            return origin == "user" && delivery == "starting"
+        }
+        return phase == .working
             && waitingForMachine == nil
             && (appliedIntent ?? intent).lowercased() != SessionInputIntent.steer.rawValue
             && (deliveryStatus ?? "delivering").lowercased() == "delivering"
@@ -128,6 +132,7 @@ struct SubmittedInput: Identifiable, Sendable {
         liveInputId: String? = nil,
         turnId: String? = nil,
         runId: String? = nil,
+        delivery: String? = nil,
         deliveryStatus: String? = nil,
         linkedEventId: String? = nil,
         linkedEventAt: Date? = nil,
@@ -146,6 +151,7 @@ struct SubmittedInput: Identifiable, Sendable {
         self.liveInputId = liveInputId
         self.turnId = turnId
         self.runId = runId
+        self.delivery = delivery
         self.deliveryStatus = deliveryStatus
         self.linkedEventId = linkedEventId
         self.linkedEventAt = linkedEventAt
@@ -353,6 +359,7 @@ enum UnrecordedInputs {
                 phase: lost ? .failed : turnRunning ? .working : .sent,
                 serverInputId: receipt.inputId,
                 liveInputId: receipt.liveInputId,
+                delivery: receipt.delivery,
                 deliveryStatus: receipt.status,
                 lastError: lost ? lostDetail : nil,
                 createdAt: receipt.createdAt.flatMap(LonghouseDateParser.parse) ?? .distantPast

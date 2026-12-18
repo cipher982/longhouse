@@ -2214,9 +2214,7 @@ describe("TimelinePane outbox", () => {
       echoed: new Set(),
       inputRows: receipts.map((input) => ({ input: withDelivery(input), placement: "anchored" as const, after: -1 })),
       pendingManagedLocalInputs: [],
-      turnEndedDraft: null,
       outboxActionsRef: { current: {} as OutboxActionHandlers },
-      onDismissTurnEndedDraft: () => {},
       machineName: "cube-ws",
     });
     render(

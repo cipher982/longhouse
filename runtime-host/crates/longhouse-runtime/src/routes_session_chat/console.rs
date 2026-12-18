@@ -108,7 +108,7 @@ pub async fn create_console_session_handler(
         );
     }
 
-    let effort = match resolve_console_effort(&provider, body.effort.as_deref(), false) {
+    let effort = match resolve_console_effort(&provider, body.effort.as_deref()) {
         Ok(e) => e,
         Err(msg) => return json_err(StatusCode::BAD_REQUEST, msg),
     };

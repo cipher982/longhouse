@@ -476,6 +476,45 @@ struct LonghouseAPITests {
     }
 
     @Test
+    func sendInputDecodesCanonicalReceiptAndCommandReply() throws {
+        let data = try #require("""
+        {
+          "outcome": "sent",
+          "disposition": "accepted",
+          "input_id": null,
+          "live_input_id": "live-cmd-1",
+          "client_request_id": "req-cmd-1",
+          "intent": "steer",
+          "queued": [],
+          "command": {"name": "compact", "ran": true, "turn_started": false},
+          "receipt": {
+            "live_input_id": "live-cmd-1",
+            "client_request_id": "req-cmd-1",
+            "text": "/compact",
+            "intent": "steer",
+            "status": "delivered",
+            "delivery_status": "delivered",
+            "disposition": "accepted",
+            "delivery": "delivered",
+            "command": {"name": "compact", "ran": true, "turn_started": false}
+          }
+        }
+        """.data(using: .utf8))
+
+        let response = try LonghouseAPI.decodeSessionInputResponse(data)
+        #expect(response.outcome == .sent)
+        #expect(response.disposition == .accepted)
+        #expect(response.deliveryStatus == "delivered")
+        #expect(response.command == InputCommandReply(name: "compact", ran: true, turnStarted: false))
+        let receipt = try #require(response.receipt)
+        #expect(receipt.clientRequestId == "req-cmd-1")
+        #expect(receipt.delivery == "delivered")
+        #expect(receipt.deliveryStatus == "delivered")
+        #expect(receipt.intent == "steer")
+        #expect(receipt.command == InputCommandReply(name: "compact", ran: true, turnStarted: false))
+    }
+
+    @Test
     func sendInputPreservesStructuredTurnEndedOperationError() async throws {
         APIRequestMockURLProtocol.handler = { request in
             let body = """

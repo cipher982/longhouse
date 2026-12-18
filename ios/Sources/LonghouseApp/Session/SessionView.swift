@@ -449,6 +449,12 @@ struct SessionView: View {
         )
     }
 
+    private var composerEffectiveSendModel: String? {
+        guard composerModelWasChosen else { return nil }
+        let cleaned = composerModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
     private var composerEffectiveSendEffort: String? {
         let activeRow = composerModelChoices.matchingRow(for: composerModel)
             ?? (composerModel == nil ? ModelEffortStyle.defaultMatchingRow(in: composerModelChoices) : nil)
@@ -744,7 +750,7 @@ struct SessionView: View {
                         sessionId: sessionId,
                         appState: appState,
                         intent: SessionComposerControlState.primaryIntent,
-                        model: composerModel,
+                        model: composerEffectiveSendModel,
                         effort: composerEffectiveSendEffort,
                         attachments: []
                     )
@@ -895,7 +901,7 @@ struct SessionView: View {
                         composerText = pending.text
                         composerModel = pending.model
                         composerModelSessionId = sessionId
-                        composerModelWasChosen = true
+                        composerModelWasChosen = (pending.model != nil)
                         composerEffort = pending.effort
                         composerEffortWasChosen = (pending.effort != nil)
                         attachmentStore.restore(pending.attachments)
@@ -1428,7 +1434,7 @@ struct SessionView: View {
             sessionId: sessionId,
             appState: appState,
             intent: requestedIntent,
-            model: composerModel,
+            model: composerEffectiveSendModel,
             effort: composerEffectiveSendEffort,
             attachments: pendingAttachments,
             replacingClientRequestId: replacedClientRequestId

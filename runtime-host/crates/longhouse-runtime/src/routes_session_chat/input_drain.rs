@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use longhouse_catalog_core::control::drain_attempt_request_id;
+use longhouse_catalogd::events::{CatalogEventKind, CatalogStreamItem};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -28,6 +29,7 @@ use super::{
 };
 
 const RELEASE_POLL_INTERVAL: Duration = Duration::from_secs(1);
+const RELEASE_EVENT_FALLBACK_INTERVAL: Duration = Duration::from_secs(5);
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(SESSION_LOCK_TTL_SECS);
 /// A slash command that could not say whether it opened a turn frees the lock
 /// once the session has shown no active phase for this long.
@@ -155,16 +157,20 @@ async fn release_after_turn_end(
 ) {
     let started = Instant::now();
     let mut went_active = false;
+    // Subscribe BEFORE the first read so no runtime commit is missed between
+    // check and wait; fall back to 1s polling only when no event bus exists.
+    let mut catalog_events = state.catalog.subscribe_events();
+    let cancel = state.lifecycle.cancel.clone();
     while started.elapsed() < RELEASE_TIMEOUT {
         let still_held = state
             .session_chat
             .locks
             .get_lock_info(session_id)
             .is_some_and(|lock| lock.holder == holder);
-        if !still_held || state.lifecycle.cancel.is_cancelled() {
+        if !still_held || cancel.is_cancelled() {
             return;
         }
-        // A failed poll (a busy catalog lane) is retried until the deadline;
+        // A failed read (a busy catalog lane) is retried until the deadline;
         // giving up would hold the lock for its whole TTL.
         if let Ok(snapshot) = state
             .catalog
@@ -185,20 +191,69 @@ async fn release_after_turn_end(
                 }
             }
         }
-        tokio::time::sleep(RELEASE_POLL_INTERVAL).await;
+        let mut wait_budget = if catalog_events.is_some() {
+            RELEASE_EVENT_FALLBACK_INTERVAL
+        } else {
+            RELEASE_POLL_INTERVAL
+        };
+        if let Some(grace) = idle_grace {
+            if let Some(rem) = grace.checked_sub(started.elapsed()) {
+                wait_budget = wait_budget.min(rem.max(Duration::from_millis(50)));
+            }
+        }
+        if let Some(rem) = RELEASE_TIMEOUT.checked_sub(started.elapsed()) {
+            wait_budget = wait_budget.min(rem);
+        } else {
+            break;
+        }
+        let sleep = tokio::time::sleep(wait_budget);
+        tokio::pin!(sleep);
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return,
+                _ = &mut sleep => break,
+                item = async {
+                    match catalog_events.as_mut() {
+                        Some(stream) => stream.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    match item {
+                        Some(CatalogStreamItem::Event(ev)) => {
+                            let same_session = ev.session_id.is_none()
+                                || ev.session_id.as_deref() == Some(session_id);
+                            let relevant = matches!(
+                                ev.kind,
+                                CatalogEventKind::RuntimeStateUpdated
+                                    | CatalogEventKind::SessionUpdated
+                            );
+                            if same_session && relevant {
+                                break;
+                            }
+                        }
+                        Some(CatalogStreamItem::Lagged { .. }) => break,
+                        None => {
+                            catalog_events = None;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
     }
     release_and_wake(state, session_id, holder).await;
 }
 
-/// Requeue or fail a receipt this delivery owns.
+/// Requeue or fail a receipt this delivery owns. Returns the updated receipt DTO if present.
 pub(super) async fn finish_receipt(
     state: &AppState,
     receipt_id: &str,
     delivery_request_id: &str,
     status: &str,
     error: Option<String>,
-) {
-    let _ = state
+) -> Option<Value> {
+    state
         .catalog
         .call(
             "session.input.finish.v2",
@@ -211,21 +266,24 @@ pub(super) async fn finish_receipt(
                 "command": Value::Null,
             }),
         )
-        .await;
+        .await
+        .ok()
+        .and_then(|v| v.get("receipt").filter(|r| r.is_object()).cloned())
 }
 
 /// Mark a receipt delivered from the Machine Agent's reply `data`: the
 /// transcript event it became, and a slash command's answer, which the
 /// receipt keeps so every reader (a queued row, a reload) shows it.
+/// Returns the updated receipt DTO when catalogd confirms it.
 pub(super) async fn finish_delivered(
     state: &AppState,
     receipt_id: &str,
     delivery_request_id: &str,
     data: &Value,
-) {
+) -> Option<Value> {
     let event_id =
         str_field(data, "transcript_event_id").filter(|s| !s.is_empty() && s.len() <= 128);
-    let _ = state
+    state
         .catalog
         .call(
             "session.input.finish.v2",
@@ -238,7 +296,9 @@ pub(super) async fn finish_delivered(
                 "command": command_reply(data),
             }),
         )
-        .await;
+        .await
+        .ok()
+        .and_then(|v| v.get("receipt").filter(|r| r.is_object()).cloned())
 }
 
 /// Claim and deliver one queued receipt of `session_id`. True when one was delivered.

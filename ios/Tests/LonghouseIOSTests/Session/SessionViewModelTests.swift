@@ -1341,7 +1341,9 @@ struct SessionViewModelTests {
         let first = await model.sendResult(
             text: "dive into the app",
             sessionId: "session-1",
-            appState: appState
+            appState: appState,
+            model: "gpt-6.3-astra",
+            effort: "high"
         )
         #expect(first == .rejected)
         let failed = try #require(model.submittedInputs.first)
@@ -1360,6 +1362,10 @@ struct SessionViewModelTests {
         let freshId = try #require(ids.last)
         #expect(freshId != failed.clientRequestId)
         #expect(await api.sendRequests().last == "dive into the app:auto")
+        let configs = await api.sentModelEfforts()
+        #expect(configs.count == 2)
+        #expect(configs.last?.model == "gpt-6.3-astra")
+        #expect(configs.last?.effort == "high")
         #expect(model.submittedInputs.map(\.clientRequestId) == [freshId])
         #expect(model.submittedInputs.first?.phase != .failed)
         let authGeneration = SharedAuthStore.authGeneration(for: appState.serverURL)
@@ -1368,6 +1374,69 @@ struct SessionViewModelTests {
             sessionId: "session-1",
             authGeneration: authGeneration
         ).contains { $0.clientRequestId == failed.clientRequestId })
+    }
+
+    @Test
+    func dispatchPendingInputAppliesCanonicalReceiptDeliveryPhase() async throws {
+        let before = try makeWorkspace(eventId: 10, content: "Before send")
+        let api = FakeSessionWorkspaceClient(workspaces: [before])
+        let startingReceipt = SessionInputReceiptState(
+            clientRequestId: "will-match-by-nil-response-id",
+            intent: "auto",
+            status: "delivering",
+            disposition: .accepted,
+            deliveryStatus: "delivering",
+            liveInputId: "turn-1",
+            turn: ConsoleTurnReceipt(
+                isFresh: true,
+                origin: "user",
+                receiptId: "turn-1",
+                runId: "run-1",
+                startedAt: nil,
+                state: "starting",
+                transcriptStartedAt: nil,
+                turnId: "turn-1"
+            ),
+            delivery: "starting"
+        )
+        await api.setSendSteps([
+            .response(
+                SessionInputResponse(
+                    outcome: .sent,
+                    disposition: .accepted,
+                    deliveryStatus: "delivering",
+                    inputId: nil,
+                    liveInputId: "turn-1",
+                    clientRequestId: nil,
+                    turn: startingReceipt.turn,
+                    intent: .auto,
+                    queued: [],
+                    receipt: startingReceipt
+                )
+            ),
+        ])
+        let appState = AppState()
+        appState.serverURL = "https://example.longhouse.ai"
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lh-canonical-receipt-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = SessionViewModel(
+            apiFactory: { _ in api },
+            enableRealtime: false,
+            pendingInputStore: PendingInputStore(directory: directory)
+        )
+        await model.start(sessionId: "session-1", appState: appState)
+
+        let outcome = await model.sendResult(
+            text: "start a console turn",
+            sessionId: "session-1",
+            appState: appState
+        )
+        #expect(outcome == .accepted)
+        let row = try #require(model.submittedInputs.first)
+        #expect(row.phase == .working)
+        #expect(row.delivery == "starting")
+        #expect(row.startsProvider)
     }
 
     @Test
@@ -3825,6 +3894,24 @@ private actor FakeSessionWorkspaceClient: SessionWorkspaceClient {
             return workspaces.removeFirst()
         }
         return workspaces[0]
+    }
+
+    private var sentModelEffortHistory: [(model: String?, effort: String?)] = []
+
+    func sentModelEfforts() -> [(model: String?, effort: String?)] {
+        sentModelEffortHistory
+    }
+
+    func sendInput(
+        id: String,
+        text: String,
+        intent: String,
+        clientRequestId: String,
+        model: String?,
+        effort: String?
+    ) async throws -> SessionInputResponse {
+        sentModelEffortHistory.append((model: model, effort: effort))
+        return try await sendInput(id: id, text: text, intent: intent, clientRequestId: clientRequestId)
     }
 
     func sendInput(id: String, text: String, intent: String, clientRequestId: String) async throws -> SessionInputResponse {

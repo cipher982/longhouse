@@ -245,10 +245,15 @@ pub fn try_dispatch_session_views_read(
                     None,
                 ));
             }
+            let include_parked = params
+                .get("include_parked")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
             Some(
                 match store.read_current_console_turn(
                     &parsed_uuid.to_string(),
                     oid,
+                    include_parked,
                     deadline_mono_ns,
                 ) {
                     Ok(res) => ok_response(id, res),

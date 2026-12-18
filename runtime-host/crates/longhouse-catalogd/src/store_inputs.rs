@@ -438,6 +438,86 @@ pub(crate) fn link_by_identity(
     Ok(Some(commit_seq))
 }
 
+pub(crate) fn load_full_receipt_dto(
+    conn: &Connection,
+    session_id: &str,
+    receipt_id: &str,
+    observed_at: DateTime<Utc>,
+) -> Result<Option<Value>, StoreError> {
+    let q = format!(
+        "SELECT {RECEIPT_COLS} FROM live_session_input_receipts r \
+         WHERE r.id = ?1 LIMIT 1"
+    );
+    let found: Option<(String, i64, String, Value)> = conn
+        .query_row(&q, [receipt_id], |r| {
+            let rid: String = r.get("id")?;
+            let oid: i64 = r.get("owner_id")?;
+            let origin = r
+                .get::<_, Option<String>>("origin")?
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "user".to_string());
+            let dto = receipt_dto(r, Value::Null, json!([]))?;
+            Ok((rid, oid, origin, dto))
+        })
+        .optional()
+        .map_err(StoreError::from)?;
+
+    let Some((rid, oid, origin, mut dto)) = found else {
+        return Ok(None);
+    };
+
+    let turn: Option<TurnBrief> = conn
+        .query_row(
+            "SELECT t.id, t.thread_id, t.run_id, t.state, t.updated_at, t.terminal_at, \
+                    r.started_at, t.transcript_started_at \
+             FROM live_console_turns t \
+             LEFT JOIN live_session_runs r ON r.id = t.run_id \
+             WHERE t.receipt_id = ?1 LIMIT 1",
+            [&rid],
+            |r| {
+                let upd: Option<String> = r.get(4)?;
+                let term: Option<String> = r.get(5)?;
+                let started: Option<String> = r.get(6)?;
+                let transcript_started: Option<String> = r.get(7)?;
+                Ok(TurnBrief {
+                    id: r.get(0)?,
+                    thread_id: r.get(1)?,
+                    run_id: r.get(2)?,
+                    state: r.get(3)?,
+                    updated_at: upd.as_deref().and_then(parse_sqlite_utc),
+                    terminal_at: term.as_deref().and_then(parse_sqlite_utc),
+                    started_at: started.as_deref().and_then(parse_sqlite_utc),
+                    transcript_started_at: transcript_started
+                        .as_deref()
+                        .and_then(parse_sqlite_utc),
+                })
+            },
+        )
+        .optional()
+        .map_err(StoreError::from)?;
+
+    let reporting = match &turn {
+        Some(t) => console_turns_with_reporting_run(conn, std::slice::from_ref(t), observed_at)?,
+        None => HashSet::new(),
+    };
+    let mut att_map =
+        load_attachment_summaries_by_receipt(conn, session_id, &[(rid.clone(), oid)])?;
+
+    if let Some(obj) = dto.as_object_mut() {
+        if let Some(ref t) = turn {
+            obj.insert(
+                "turn".into(),
+                turn_identity_json(t, &origin, observed_at, &reporting),
+            );
+        }
+        obj.insert(
+            "attachments".into(),
+            Value::Array(att_map.remove(&rid).unwrap_or_default()),
+        );
+    }
+    Ok(Some(dto))
+}
+
 fn load_receipt_dto_by_id(conn: &Connection, receipt_id: &str) -> Result<Option<Value>, StoreError> {
     let q = format!("SELECT {RECEIPT_COLS} FROM live_session_input_receipts r WHERE r.id = ?1 LIMIT 1");
     conn.query_row(&q, [receipt_id], |r| receipt_dto(r, Value::Null, json!([])))
@@ -1629,99 +1709,6 @@ impl CatalogReadStore {
         })
     }
 
-    pub fn list_session_input_receipts(
-        &self,
-        session_id: &str,
-        limit: i64,
-        deadline_mono_ns: Option<u128>,
-    ) -> Result<Value, StoreError> {
-        let obs_ts = format_sqlite_naive_utc(Utc::now());
-        self.with_snapshot(deadline_mono_ns, |conn| {
-            let q = format!(
-                "SELECT {RECEIPT_COLS}, t.state AS turn_state \
-                 FROM live_session_input_receipts r \
-                 LEFT JOIN live_console_turns t ON t.receipt_id = r.id \
-                 WHERE r.session_id = ?1 \
-                 ORDER BY r.created_at DESC, r.id DESC \
-                 LIMIT ?2"
-            );
-            let mut rows_out: Vec<(String, Value, Option<String>)> = Vec::new();
-            {
-                let mut stmt = conn.prepare(&q).map_err(StoreError::from)?;
-                let rows = stmt
-                    .query_map(params![session_id, limit], |r| {
-                        let rid: String = r.get("id")?;
-                        let turn_state: Option<String> = r.get("turn_state")?;
-                        let dto = receipt_dto(r, Value::Null, json!([]))?;
-                        Ok((rid, dto, turn_state))
-                    })
-                    .map_err(StoreError::from)?;
-                for r in rows {
-                    rows_out.push(r.map_err(StoreError::from)?);
-                }
-            }
-
-            let mut att_map: HashMap<String, Vec<Value>> = HashMap::new();
-            if !rows_out.is_empty() {
-                let ph: String = (0..rows_out.len())
-                    .map(|i| format!("?{}", i + 3))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let aq = format!(
-                    "SELECT input_receipt_id, original_filename, mime_type, byte_size \
-                     FROM live_session_input_attachments \
-                     WHERE session_id = ?1 AND expires_at > ?2 AND input_receipt_id IN ({ph}) \
-                     ORDER BY created_at ASC, id ASC"
-                );
-                let mut binds: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(rows_out.len() + 2);
-                binds.push(&session_id);
-                binds.push(&obs_ts);
-                for (rid, _, _) in &rows_out {
-                    binds.push(rid);
-                }
-                let mut astmt = conn.prepare(&aq).map_err(StoreError::from)?;
-                let arows = astmt
-                    .query_map(rusqlite::params_from_iter(binds), |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, Option<String>>(1)?,
-                            r.get::<_, String>(2)?,
-                            r.get::<_, i64>(3)?,
-                        ))
-                    })
-                    .map_err(StoreError::from)?;
-                for ar in arows {
-                    let (rid, fname, mime, sz) = ar.map_err(StoreError::from)?;
-                    att_map.entry(rid).or_default().push(json!({
-                        "filename": fname.filter(|s| !s.is_empty()).unwrap_or_else(|| "image".to_string()),
-                        "mime_type": mime,
-                        "byte_size": sz,
-                    }));
-                }
-            }
-
-            let receipts: Vec<Value> = rows_out
-                .into_iter()
-                .map(|(rid, mut dto, turn_state)| {
-                    if let Some(obj) = dto.as_object_mut() {
-                        obj.insert("turn_state".into(), turn_state.map(Value::String).unwrap_or(Value::Null));
-                        obj.insert(
-                            "attachments".into(),
-                            Value::Array(att_map.remove(&rid).unwrap_or_default()),
-                        );
-                    }
-                    dto
-                })
-                .collect();
-
-            let cseq = Self::current_commit_seq(conn)?;
-            Ok(json!({
-                "receipts": receipts,
-                "commit_seq": cseq.to_string(),
-            }))
-        })
-    }
-
     pub fn export_session_inputs(
         &self,
         owner_id: i64,
@@ -1840,26 +1827,18 @@ impl CatalogReadStore {
                     "commit_seq": cseq.to_string(),
                 }));
             }
-            let q = format!(
-                "SELECT {RECEIPT_COLS} FROM live_session_input_receipts r \
-                 WHERE r.owner_id = ?1 AND r.session_id = ?2 AND r.client_request_id = ?3 \
-                 LIMIT 1"
-            );
-            let found: Option<(String, i64, String, Value)> = conn
-                .query_row(&q, params![owner_id, session_id, client_key], |r| {
-                    let rid: String = r.get("id")?;
-                    let oid: i64 = r.get("owner_id")?;
-                    let origin = r
-                        .get::<_, Option<String>>("origin")?
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| "user".to_string());
-                    let dto = receipt_dto(r, Value::Null, json!([]))?;
-                    Ok((rid, oid, origin, dto))
-                })
+            let rid: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM live_session_input_receipts \
+                     WHERE owner_id = ?1 AND session_id = ?2 AND client_request_id = ?3 \
+                     LIMIT 1",
+                    params![owner_id, session_id, client_key],
+                    |r| r.get(0),
+                )
                 .optional()
                 .map_err(StoreError::from)?;
 
-            let Some((rid, oid, origin, mut dto)) = found else {
+            let Some(rid) = rid else {
                 return Ok(json!({
                     "found": false,
                     "receipt": Value::Null,
@@ -1867,57 +1846,13 @@ impl CatalogReadStore {
                 }));
             };
 
-            let turn: Option<TurnBrief> = conn
-                .query_row(
-                    "SELECT t.id, t.thread_id, t.run_id, t.state, t.updated_at, t.terminal_at, \
-                            r.started_at, t.transcript_started_at \
-                     FROM live_console_turns t \
-                     LEFT JOIN live_session_runs r ON r.id = t.run_id \
-                     WHERE t.receipt_id = ?1 LIMIT 1",
-                    [&rid],
-                    |r| {
-                        let upd: Option<String> = r.get(4)?;
-                        let term: Option<String> = r.get(5)?;
-                        let started: Option<String> = r.get(6)?;
-                        let transcript_started: Option<String> = r.get(7)?;
-                        Ok(TurnBrief {
-                            id: r.get(0)?,
-                            thread_id: r.get(1)?,
-                            run_id: r.get(2)?,
-                            state: r.get(3)?,
-                            updated_at: upd.as_deref().and_then(parse_sqlite_utc),
-                            terminal_at: term.as_deref().and_then(parse_sqlite_utc),
-                            started_at: started.as_deref().and_then(parse_sqlite_utc),
-                            transcript_started_at: transcript_started
-                                .as_deref()
-                                .and_then(parse_sqlite_utc),
-                        })
-                    },
-                )
-                .optional()
-                .map_err(StoreError::from)?;
-
-            let reporting = match &turn {
-                Some(t) => {
-                    console_turns_with_reporting_run(conn, std::slice::from_ref(t), observed_at)?
-                }
-                None => HashSet::new(),
+            let Some(dto) = load_full_receipt_dto(conn, session_id, &rid, observed_at)? else {
+                return Ok(json!({
+                    "found": false,
+                    "receipt": Value::Null,
+                    "commit_seq": cseq.to_string(),
+                }));
             };
-            let mut att_map =
-                load_attachment_summaries_by_receipt(conn, session_id, &[(rid.clone(), oid)])?;
-
-            if let Some(obj) = dto.as_object_mut() {
-                if let Some(ref t) = turn {
-                    obj.insert(
-                        "turn".into(),
-                        turn_identity_json(t, &origin, observed_at, &reporting),
-                    );
-                }
-                obj.insert(
-                    "attachments".into(),
-                    Value::Array(att_map.remove(&rid).unwrap_or_default()),
-                );
-            }
 
             Ok(json!({
                 "found": true,

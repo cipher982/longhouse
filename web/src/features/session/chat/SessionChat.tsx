@@ -451,7 +451,6 @@ export function SessionChat({
     isSendLocked,
     followUpsFull,
     isInterrupting,
-    hasTurnEndedDraft,
     hostUpdateQueued,
     handleManagedLocalSend,
     handleInterrupt,
@@ -779,10 +778,6 @@ export function SessionChat({
     }
   };
 
-  // The transcript row already says "Not delivered" with its own
-  // Follow-up-instead action; repeating it above the composer is noise.
-  const errorShownInTranscript = Boolean(error) && hasTurnEndedDraft;
-
   const submitButtonLabel = isRelocatedTarget
     ? "Continue"
     : !isSendLocked
@@ -981,7 +976,7 @@ export function SessionChat({
     >
       <ComposerTopAlerts
         error={error}
-        errorShownInTranscript={errorShownInTranscript}
+        errorShownInTranscript={false}
         onDismissError={() => setError(null)}
         isManagedLocal={isManagedLocal}
         isStalled={isStalled}

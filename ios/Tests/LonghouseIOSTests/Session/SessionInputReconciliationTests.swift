@@ -304,6 +304,25 @@ struct SessionInputReconciliationTests {
             origin: "user", turnState: "active"
         )
         #expect(!steer.startsProvider)
+
+        let serverStarting = SessionInputReceipt(
+            clientRequestId: "web-4", intent: "auto", status: "delivering",
+            createdAt: "2026-12-16T02:36:46Z", eventId: nil, text: "boot up",
+            origin: "user", turnState: "starting", delivery: "starting"
+        )
+        #expect(serverStarting.startsProvider)
+        let serverStartingInputs = UnrecordedInputs.servedInputs(
+            rows: [inputRow(serverStarting)], excluding: [], machineName: "cube"
+        )
+        #expect(serverStartingInputs.first?.delivery == "starting")
+        #expect(serverStartingInputs.first?.startsProvider == true)
+
+        let serverDelivered = SessionInputReceipt(
+            clientRequestId: "web-5", intent: "auto", status: "delivering",
+            createdAt: "2026-12-16T02:36:46Z", eventId: nil, text: "already handed over",
+            origin: "user", turnState: "active", delivery: "delivered"
+        )
+        #expect(!serverDelivered.startsProvider)
     }
 
     private func served(

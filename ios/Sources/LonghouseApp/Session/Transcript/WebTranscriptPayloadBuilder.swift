@@ -236,7 +236,8 @@ extension WebTranscriptView {
             if input.commandReply?.ran == true {
                 tone = "ok"
                 label = "✓ \(providerLabel) ran \(token)"
-            } else if input.phase == .working, input.deliveryStatus?.lowercased() != "delivered" {
+            } else if input.delivery == "starting"
+                || (input.delivery == nil && input.phase == .working && input.deliveryStatus?.lowercased() != "delivered") {
                 // A Console turn is starting its provider, which does not
                 // hold the command yet (web's `startingProvider`).
                 tone = "wait"

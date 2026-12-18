@@ -934,11 +934,13 @@ struct APISessionMobileTailResponse: Codable, Hashable, Sendable {
 
 struct APISessionInputResponse: Codable, Hashable, Sendable {
     let clientRequestId: String?
+    let command: APIInputCommandResponse?
     let disposition: String?
     let inputId: Int?
     let intent: String
     let liveInputId: String?
     let outcome: String
     let queued: [APIQueuedInputSummary]?
+    let receipt: APIQueuedInputSummary?
     let turn: APIConsoleTurnReceiptResponse?
 }

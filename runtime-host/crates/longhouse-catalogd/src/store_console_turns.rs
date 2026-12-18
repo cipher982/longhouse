@@ -4,6 +4,7 @@
 
 use chrono::{DateTime, Duration, Utc};
 use longhouse_catalog_core::inputs::CONTROL_LEASE_TTL_SECS;
+use longhouse_catalog_core::session_views::resolve_console_effort;
 use longhouse_catalog_core::time::{format_sqlite_naive_utc, parse_sqlite_utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
@@ -12,7 +13,9 @@ use uuid::Uuid;
 
 use crate::store::StoreError;
 use crate::store_console::live_thread_source_path;
-use crate::store_inputs::{console_turns_with_reporting_run, TurnBrief};
+use crate::store_inputs::{
+    console_turns_with_reporting_run, load_full_receipt_dto, TurnBrief,
+};
 use crate::store_visibility_ws::{
     console_turn_from_row, live_console_turn_dto, ConsoleTurnRow, CONSOLE_TURN_COLS,
     CONSOLE_TURN_COL_COUNT, CONSOLE_TURN_T_COLS,
@@ -21,47 +24,6 @@ use crate::writer_runtime::CatalogWriteStore;
 
 fn is_terminal_turn_state(state: &str) -> bool {
     matches!(state, "completed" | "failed" | "cancelled")
-}
-
-fn validate_console_effort(provider: &str, raw: Option<&str>) -> Result<Option<String>, String> {
-    let harness = provider.trim().to_ascii_lowercase();
-    let allowed: Option<&[&str]> = match harness.as_str() {
-        "claude" => Some(&["low", "medium", "high", "xhigh", "max"]),
-        "codex" => Some(&[
-            "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
-        ]),
-        "omp" => Some(&[
-            "off", "minimal", "low", "medium", "high", "xhigh", "max", "auto",
-        ]),
-        "pi" => Some(&["off", "minimal", "low", "medium", "high", "xhigh", "max"]),
-        "opencode" => Some(&[
-            "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
-        ]),
-        _ => None,
-    };
-    let effort = raw
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty());
-    let Some(levels) = allowed else {
-        if effort.is_some() {
-            let label = if harness.is_empty() {
-                provider
-            } else {
-                harness.as_str()
-            };
-            return Err(format!(
-                "{label} Console sessions do not take a reasoning effort"
-            ));
-        }
-        return Ok(None);
-    };
-    let Some(level) = effort else {
-        return Ok(None);
-    };
-    if !levels.contains(&level.as_str()) {
-        return Err(format!("effort must be one of: {}", levels.join(", ")));
-    }
-    Ok(Some(level))
 }
 
 fn receipt_error_code(error_json: Option<&str>) -> Option<String> {
@@ -694,7 +656,7 @@ impl CatalogWriteStore {
             };
             let requested_effort = if has_effort_key {
                 let raw = data.get("effort").and_then(|v| v.as_str());
-                match validate_console_effort(&provider, raw) {
+                match resolve_console_effort(&provider, raw) {
                     Ok(v) => v,
                     Err(msg) => {
                         return Ok(Ok(json!({ "found": true, "invalid_effort": msg })));
@@ -770,11 +732,18 @@ impl CatalogWriteStore {
                 } else {
                     Value::Null
                 };
+                let replay_receipt = if exact {
+                    load_full_receipt_dto(conn, session_id, &rec_id, observed_now)?
+                        .unwrap_or(Value::Null)
+                } else {
+                    Value::Null
+                };
                 return Ok(Ok(json!({
                     "found": true,
                     "created": false,
                     "idempotency_conflict": !exact,
                     "turn": replay_turn,
+                    "receipt": replay_receipt,
                 })));
             }
 
@@ -1005,7 +974,7 @@ impl CatalogWriteStore {
                 Some(serde_json::to_string(&Value::Object(effective_pconf)).unwrap_or_default())
             };
             let enqueue_is_newest = config_updated_at.map(|dt| created_at >= dt).unwrap_or(true);
-            if enqueue_is_newest && (config_changed || has_model_key || has_effort_key) {
+            if enqueue_is_newest && config_changed {
                 conn.execute(
                     "UPDATE live_session_threads \
                      SET provider_config_json = ?1, config_updated_at = ?2, updated_at = ?2 \
@@ -1115,6 +1084,9 @@ impl CatalogWriteStore {
                 .map_err(StoreError::from)?;
             let commit_seq = Self::advance_commit_seq(conn, created_at)?;
             let empty_reporting = HashSet::new();
+            let created_receipt =
+                load_full_receipt_dto(conn, session_id, &receipt_id, observed_now)?
+                    .unwrap_or(Value::Null);
             Ok(Ok(json!({
                 "found": true,
                 "created": true,
@@ -1129,6 +1101,7 @@ impl CatalogWriteStore {
                     observed_now,
                     &empty_reporting,
                 ),
+                "receipt": created_receipt,
                 "commit_seq": commit_seq.to_string(),
             })))
         })
@@ -1353,7 +1326,7 @@ impl CatalogWriteStore {
             };
             let requested_effort = if has_effort_key {
                 let raw = data.get("effort").and_then(|v| v.as_str());
-                match validate_console_effort(&provider, raw) {
+                match resolve_console_effort(&provider, raw) {
                     Ok(v) => v,
                     Err(msg) => {
                         return Ok(json!({ "found": true, "invalid_effort": msg }));

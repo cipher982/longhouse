@@ -307,7 +307,6 @@ pub fn native_rust_routes() -> RouteInventory {
         .with_route("POST", "/api/agents/sessions/{session_id}/input")
         .with_route("POST", "/api/sessions/{session_id}/inputs-multipart")
         .with_route("GET", "/api/sessions/{session_id}/inputs")
-        .with_route("DELETE", "/api/sessions/{session_id}/inputs/{input_id}")
         .with_route("DELETE", "/api/sessions/{session_id}/inputs/live/{live_input_id}")
         .with_route("GET", "/api/sessions/{session_id}/input-attachments/{client_request_id}/{index}")
         .with_route("GET", "/api/agents/sessions/{session_id}/inputs/{input_id}/attachments/{attachment_id}/blob")

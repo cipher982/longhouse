@@ -34,7 +34,6 @@ import {
   type ManagedSendOptions,
   type ManagedSendResult,
   type PendingManagedLocalInput,
-  type TurnEndedDraft,
 } from "./inputOutboxStorage";
 import { sendManagedLocalInput } from "./sendManagedInput";
 import { useSessionInputQueries } from "./useSessionInputQueries";
@@ -96,10 +95,9 @@ export function useManagedLocalOutbox({
   const [pendingManagedLocalInputs, setPendingManagedLocalInputs] = useState<
     PendingManagedLocalInput[]
   >([]);
-  // Offer an explicit "Follow up instead" fallback instead of silently remapping
-  // the user's original steer intent.
-  const [turnEndedDraft, setTurnEndedDraft] =
-    useState<TurnEndedDraft | null>(null);
+
+  const isHelmSession =
+    isManagedLocal && session.session_state?.mode !== "console";
 
   const ownsManagedInputs =
     isManagedLocal ||
@@ -136,6 +134,7 @@ export function useManagedLocalOutbox({
 
   const { echoed, isSendLocked, followUpsFull, exactReceipts } = useSessionInputQueries({
     sessionId: session.id,
+    isHelmSession,
     ownsManagedInputs,
     isSessionExecuting,
     windowActivity,
@@ -189,7 +188,6 @@ export function useManagedLocalOutbox({
   const markInputDelivered = useCallback(
     (
       clientRequestId: string,
-      serverInputId: number | null | undefined,
       serverLiveInputId?: string | null,
     ) => {
       retainDeliveredInputOutbox(session.id, clientRequestId);
@@ -204,7 +202,6 @@ export function useManagedLocalOutbox({
                 attachmentSummaries:
                   pending.attachmentSummaries ??
                   summarizeInputAttachments(pending.attachments),
-                serverInputId: serverInputId ?? pending.serverInputId,
                 serverLiveInputId:
                   serverLiveInputId ?? pending.serverLiveInputId,
               }
@@ -218,7 +215,6 @@ export function useManagedLocalOutbox({
   const outboxActionsRef = useRef<OutboxActionHandlers>({
     retry: async () => ({ kind: "unknown", clientRequestId: "", error: "" }),
     cancel: async () => undefined,
-    followUpInstead: async () => undefined,
     edit: () => undefined,
     discard: () => undefined,
     retryReceipt: async () => undefined,
@@ -231,9 +227,9 @@ export function useManagedLocalOutbox({
       message: string,
       intent: SessionInputIntent,
       attachments: { blob: Blob; filename: string }[],
-      options: ManagedSendOptions,
+      _options: ManagedSendOptions,
       clientRequestId: string,
-      model: string | null | undefined,
+      model?: string | null,
       effort?: string | null,
     ): ManagedSendResult => {
       setInputWaitingForHostUpdate(session.id, clientRequestId, true);
@@ -255,9 +251,8 @@ export function useManagedLocalOutbox({
           hostResumeRetryWaitersRef.current.set(clientRequestId, null);
           void outboxActionsRef.current.retry(message, intent, attachments, {
             existingClientRequestId: clientRequestId,
-            model,
+            ...(model !== undefined ? { model } : {}),
             ...(effort !== undefined ? { effort } : {}),
-            legacyModelMissing: options.legacyModelMissing,
           });
         });
         hostResumeRetryWaitersRef.current.set(clientRequestId, cancel);
@@ -278,6 +273,7 @@ export function useManagedLocalOutbox({
       sendManagedLocalInput(
         {
           sessionId: session.id,
+          isHelmSession,
           selectedModel,
           selectedModelExplicit,
           selectedEffort,
@@ -290,7 +286,6 @@ export function useManagedLocalOutbox({
           setPendingManagedLocalInputs,
           setIsSubmitting,
           setError,
-          setTurnEndedDraft,
           markInputDelivered,
           refreshAfterSend,
           queueSendUntilHostServes,
@@ -301,6 +296,7 @@ export function useManagedLocalOutbox({
         options,
       ),
     [
+      isHelmSession,
       markInputDelivered,
       queryClient,
       queueSendUntilHostServes,
@@ -387,20 +383,6 @@ export function useManagedLocalOutbox({
     setError,
   ]);
 
-  const handleFollowUpInsteadAfterTurnEnded = useCallback(async () => {
-    const draft = turnEndedDraft;
-    if (!draft) return;
-    setError(null);
-    await handleManagedLocalSend(draft.text, "follow_up", [], {
-      model: draft.model,
-      replacementClientRequestId: draft.clientRequestId,
-      onPersisted: () =>
-        setTurnEndedDraft((current) =>
-          current?.clientRequestId === draft.clientRequestId ? null : current,
-        ),
-    });
-  }, [turnEndedDraft, handleManagedLocalSend, setError]);
-
   // A failed receipt has no local pending row to read its bytes from (a
   // reload, another tab or the new-session composer dropped them), so its
   // images come back from the owner-authenticated URLs the receipt serves.
@@ -484,11 +466,8 @@ export function useManagedLocalOutbox({
           pending.attachments,
           {
             replacementClientRequestId: pending.clientRequestId,
-            model: pending.model,
-            ...(Object.prototype.hasOwnProperty.call(pending, "effort")
-              ? { effort: pending.effort ?? null }
-              : {}),
-            legacyModelMissing: pending.legacyModelMissing,
+            ...(pending.model !== undefined ? { model: pending.model } : {}),
+            ...(pending.effort !== undefined ? { effort: pending.effort } : {}),
           },
         );
       } finally {
@@ -532,7 +511,7 @@ export function useManagedLocalOutbox({
       setInputWaitingForHostUpdate(session.id, pending.clientRequestId, false);
       setEditingPendingId(pending.clientRequestId);
       setDraft(pending.text);
-      if (!pending.legacyModelMissing) {
+      if (pending.model !== undefined) {
         onSelectedModelChange(pending.model ?? "");
       }
       if (pending.effort !== undefined) {
@@ -557,7 +536,6 @@ export function useManagedLocalOutbox({
   outboxActionsRef.current = {
     retry: handleManagedLocalSend,
     cancel: handleCancelQueuedInput,
-    followUpInstead: handleFollowUpInsteadAfterTurnEnded,
     edit: handleEditPending,
     discard: handleDiscardPending,
     retryReceipt: handleRetryFailedReceipt,
@@ -581,17 +559,14 @@ export function useManagedLocalOutbox({
           pending.attachments,
           {
             existingClientRequestId: pending.clientRequestId,
-            model: pending.model,
+            ...(pending.model !== undefined ? { model: pending.model } : {}),
             ...(pending.effort !== undefined ? { effort: pending.effort } : {}),
-            legacyModelMissing: pending.legacyModelMissing,
           },
         );
       });
       hostResumeRetryWaitersRef.current.set(pending.clientRequestId, cancel);
     }
   }, [pendingManagedLocalInputs]);
-
-  const dismissTurnEndedDraft = useCallback(() => setTurnEndedDraft(null), []);
 
   const outboxEntries = useMemo<OutboxEntry[]>(
     () =>
@@ -605,13 +580,10 @@ export function useManagedLocalOutbox({
         inputRows,
         exactReceipts,
         pendingManagedLocalInputs,
-        turnEndedDraft,
         outboxActionsRef,
-        onDismissTurnEndedDraft: dismissTurnEndedDraft,
         machineName,
       }),
     [
-      dismissTurnEndedDraft,
       echoed,
       exactReceipts,
       inputRows,
@@ -622,7 +594,6 @@ export function useManagedLocalOutbox({
       pendingManagedLocalInputs,
       machineName,
       session.id,
-      turnEndedDraft,
     ],
   );
   // A Console turn is starting its provider for one of these sends: the
@@ -647,7 +618,6 @@ export function useManagedLocalOutbox({
     isSendLocked,
     followUpsFull,
     isInterrupting,
-    hasTurnEndedDraft: Boolean(turnEndedDraft),
     hostUpdateQueued,
     handleManagedLocalSend,
     handleInterrupt,

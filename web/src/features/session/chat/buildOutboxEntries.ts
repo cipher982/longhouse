@@ -14,7 +14,6 @@ import {
   ACCEPTED_INPUT_PHASES,
   inTranscript,
   isEndedTurnSteer,
-  LEGACY_MODEL_WARNING,
   NO_ANSWER_DETAIL,
   NOT_SENT_STATUS,
   readDismissedInputIds,
@@ -25,7 +24,6 @@ import {
   type ManagedSendOptions,
   type ManagedSendResult,
   type PendingManagedLocalInput,
-  type TurnEndedDraft,
 } from "./inputOutboxStorage";
 
 export interface OutboxActionHandlers {
@@ -36,7 +34,6 @@ export interface OutboxActionHandlers {
     options?: ManagedSendOptions,
   ) => Promise<ManagedSendResult>;
   cancel: (input: QueuedInputSummary) => Promise<void>;
-  followUpInstead: () => Promise<void>;
   edit: (pending: PendingManagedLocalInput) => void;
   discard: (clientRequestId: string) => void;
   retryReceipt: (row: QueuedInputSummary) => Promise<void>;
@@ -56,9 +53,7 @@ interface BuildOutboxEntriesOptions {
   /** This page's own sends' receipts, read by request id while the rows lack them. */
   exactReceipts?: ReadonlyMap<string, QueuedInputSummary>;
   pendingManagedLocalInputs: PendingManagedLocalInput[];
-  turnEndedDraft: TurnEndedDraft | null;
   outboxActionsRef: RefObject<OutboxActionHandlers>;
-  onDismissTurnEndedDraft: () => void;
   /** The machine this session runs on, for "Waiting for cinder". */
   machineName?: string | null;
 }
@@ -73,9 +68,7 @@ export function buildOutboxEntries({
   inputRows,
   exactReceipts,
   pendingManagedLocalInputs,
-  turnEndedDraft,
   outboxActionsRef,
-  onDismissTurnEndedDraft,
   machineName = null,
 }: BuildOutboxEntriesOptions): OutboxEntry[] {
   if (!ownsManagedInputs) return [];
@@ -304,7 +297,6 @@ export function buildOutboxEntries({
         ...summary,
         previewUrl: previews[index],
       })),
-      warning: pending.legacyModelMissing ? LEGACY_MODEL_WARNING : null,
       commandReply: pending.commandReply ?? receipt?.command ?? null,
     };
     // The intent the server applied (`steer` when an `auto` entered a
@@ -357,9 +349,6 @@ export function buildOutboxEntries({
         detail: delivery === "stale" ? STALE_CONSOLE_TURN_DETAIL : null,
       }, inFlight);
     } else if (pending.phase === "failed") {
-      if (turnEndedDraft?.clientRequestId === pending.clientRequestId) {
-        continue;
-      }
       push({
         ...base,
         state: "failed",
@@ -377,9 +366,8 @@ export function buildOutboxEntries({
                       pending.attachments,
                       {
                         existingClientRequestId: pending.clientRequestId,
-                        model: pending.model,
+                        ...(pending.model !== undefined ? { model: pending.model } : {}),
                         ...(pending.effort !== undefined ? { effort: pending.effort } : {}),
-                        legacyModelMissing: pending.legacyModelMissing,
                       },
                     ),
                 },
@@ -445,21 +433,6 @@ export function buildOutboxEntries({
     }
   }
 
-  if (turnEndedDraft) {
-    failed.push({
-      key: `turn-ended:${turnEndedDraft.clientRequestId}`,
-      text: turnEndedDraft.text,
-      state: "failed",
-      detail: "the turn ended before it arrived",
-      actions: [
-        {
-          label: "Follow up instead",
-          onClick: () => void outboxActionsRef.current.followUpInstead(),
-        },
-        { label: "Dismiss", onClick: onDismissTurnEndedDraft },
-      ],
-    });
-  }
   // Anchored entries keep the server's order; the timeline stands each one
   // after the row it names.
   return [...placed, ...failed, ...inFlight, ...queued];

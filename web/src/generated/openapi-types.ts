@@ -2328,23 +2328,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/sessions/{session_id}/inputs/{input_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        /** Cancel Session Input Endpoint */
-        delete: operations["cancel_session_input_endpoint_sessions__session_id__inputs__input_id__delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/sessions/{session_id}/interrupt-live": {
         parameters: {
             query?: never;
@@ -7645,6 +7628,7 @@ export interface components {
         SessionInputResponse: {
             /** Client Request Id */
             client_request_id?: string | null;
+            command?: components["schemas"]["InputCommandResponse"] | null;
             /**
              * Disposition
              * @description Operation ownership, separate from delivery outcome and Console turn state.
@@ -7669,6 +7653,7 @@ export interface components {
             outcome: "sent" | "queued" | "unknown";
             /** Queued */
             queued?: components["schemas"]["QueuedInputSummary"][];
+            receipt?: components["schemas"]["QueuedInputSummary"] | null;
             turn?: components["schemas"]["ConsoleTurnReceiptResponse"] | null;
         };
         /** SessionInterruptResponse */
@@ -15223,40 +15208,6 @@ export interface operations {
             path: {
                 session_id: string;
                 live_input_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    cancel_session_input_endpoint_sessions__session_id__inputs__input_id__delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-                input_id: number;
             };
             cookie?: never;
         };

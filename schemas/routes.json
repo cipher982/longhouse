@@ -1350,17 +1350,6 @@
       "include_in_schema": true,
       "kind": "http",
       "methods": [
-        "DELETE"
-      ],
-      "names": [
-        "cancel_session_input_endpoint"
-      ],
-      "path": "/api/sessions/{session_id}/inputs/{input_id}"
-    },
-    {
-      "include_in_schema": true,
-      "kind": "http",
-      "methods": [
         "POST"
       ],
       "names": [

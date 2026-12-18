@@ -1076,7 +1076,10 @@
       "path": "runtime-host/crates/longhouse-catalog-core/src/session_views.rs",
       "providers": [
         "claude",
-        "codex"
+        "codex",
+        "omp",
+        "opencode",
+        "pi"
       ]
     },
     {
@@ -1159,10 +1162,8 @@
     {
       "path": "runtime-host/crates/longhouse-catalogd/src/store_console_turns.rs",
       "providers": [
-        "claude",
         "codex",
         "omp",
-        "opencode",
         "pi"
       ]
     },

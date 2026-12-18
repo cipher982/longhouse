@@ -752,16 +752,65 @@ extension APIQueuedInputSummary {
     }
 }
 
+extension APIInputCommandResponse {
+    var inputCommandReply: InputCommandReply {
+        InputCommandReply(name: name, ran: ran, turnStarted: turnStarted)
+    }
+}
+
+extension APIQueuedInputSummary {
+    func receiptState(fallbackClientRequestId: String? = nil) -> SessionInputReceiptState? {
+        guard let requestId = clientRequestId ?? fallbackClientRequestId, !requestId.isEmpty else {
+            return nil
+        }
+        let resolvedDisposition: SessionInputReceiptDisposition = {
+            switch disposition?.lowercased() {
+            case "rejected": return .rejected
+            case "unknown": return .unknown
+            default: return .accepted
+            }
+        }()
+        return SessionInputReceiptState(
+            clientRequestId: requestId,
+            intent: intent,
+            status: status,
+            disposition: resolvedDisposition,
+            deliveryStatus: deliveryStatus ?? status,
+            inputId: id,
+            liveInputId: liveInputId,
+            turn: turn,
+            eventId: durableEventId,
+            eventAt: eventAt,
+            createdAt: createdAt,
+            error: lastError,
+            errorCode: lastErrorCode,
+            retryable: lastErrorRetryable ?? false,
+            errorMessage: lastErrorMessage,
+            command: command?.inputCommandReply,
+            delivery: delivery
+        )
+    }
+}
+
 extension APISessionInputResponse {
     var sessionInputResponse: SessionInputResponse {
-        SessionInputResponse(
-            outcome: SessionInputOutcome(rawValue: outcome) ?? .unknown,
+        let resolvedOutcome = SessionInputOutcome(rawValue: outcome) ?? .unknown
+        let resolvedDisposition = disposition
+            .flatMap { SessionInputDisposition(rawValue: $0.lowercased()) }
+            ?? (resolvedOutcome == .unknown ? .unknown : .accepted)
+        let resolvedReceipt = receipt?.receiptState(fallbackClientRequestId: clientRequestId)
+        return SessionInputResponse(
+            outcome: resolvedOutcome,
+            disposition: resolvedDisposition,
+            deliveryStatus: resolvedReceipt?.deliveryStatus,
             inputId: inputId,
             liveInputId: liveInputId,
             clientRequestId: clientRequestId,
             turn: turn,
             intent: SessionInputIntent(rawValue: intent) ?? .auto,
-            queued: (queued ?? []).map(\.queuedInputSummary)
+            queued: (queued ?? []).map(\.queuedInputSummary),
+            command: command?.inputCommandReply ?? resolvedReceipt?.command,
+            receipt: resolvedReceipt
         )
     }
 }

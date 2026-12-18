@@ -320,6 +320,7 @@ impl ConsoleTurnDispatcher {
                     json!({
                         "session_id": session_id,
                         "owner_id": owner_id,
+                        "include_parked": false,
                     }),
                 )
                 .await
@@ -3635,49 +3636,7 @@ struct ConsoleSessionCreateRequest {
     launch_surface: Option<String>,
 }
 
-fn resolve_console_effort(
-    provider: &str,
-    requested: Option<&str>,
-) -> Result<Option<String>, String> {
-    let harness = provider.trim().to_ascii_lowercase();
-    let levels: Option<&[&str]> = match harness.as_str() {
-        "claude" => Some(&["low", "medium", "high", "xhigh", "max"]),
-        "codex" => Some(&[
-            "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
-        ]),
-        "omp" => Some(&[
-            "off", "minimal", "low", "medium", "high", "xhigh", "max", "auto",
-        ]),
-        "pi" => Some(&["off", "minimal", "low", "medium", "high", "xhigh", "max"]),
-        "opencode" => Some(&[
-            "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
-        ]),
-        _ => None,
-    };
-    let effort = requested
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty());
-    let Some(allowed) = levels else {
-        if effort.is_some() {
-            return Err(format!(
-                "{} Console sessions do not take a reasoning effort",
-                if harness.is_empty() {
-                    provider
-                } else {
-                    &harness
-                }
-            ));
-        }
-        return Ok(None);
-    };
-    let Some(eff) = effort else {
-        return Ok(None);
-    };
-    if !allowed.contains(&eff.as_str()) {
-        return Err(format!("effort must be one of: {}", allowed.join(", ")));
-    }
-    Ok(Some(eff))
-}
+use longhouse_catalog_core::session_views::resolve_console_effort;
 
 pub async fn create_agent_console_session_handler(
     State(state): State<AppState>,

@@ -14,9 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::control_channel::ConnectedMachine;
 use crate::http_util::{bool_field, i64_field, json_err, str_field};
-use crate::routes_session_chat::{
-    attachments_supported, console_provider_supports_steer, provider_supports_helm_steer,
-};
+use crate::routes_session_chat::{attachments_supported, provider_supports_steer};
 use crate::transcript_render::{project_usage_latest, strip_noise};
 use crate::AppState;
 
@@ -1034,13 +1032,7 @@ pub(crate) fn build_session_capabilities_json(
         display_detail = "Messages start or queue a turn on the selected machine.".to_string();
     }
 
-    let can_steer = send_available
-        && is_executing
-        && if console_send {
-            console_provider_supports_steer(provider)
-        } else {
-            provider_supports_helm_steer(provider)
-        };
+    let can_steer = send_available && is_executing && provider_supports_steer(provider);
     let composer_placeholder = if send_available {
         if console_send {
             if console {

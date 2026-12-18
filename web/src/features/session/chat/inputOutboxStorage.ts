@@ -13,12 +13,12 @@ export interface PendingManagedLocalInput {
   clientRequestId: string;
   /** When the user sent it (ISO, client clock): the row's "You asked at". */
   sentAt: string;
-  serverInputId: number | null;
   serverLiveInputId?: string | null;
   intent: SessionInputIntent;
+  /** Present only when the user explicitly chose a model override for this send. */
   model?: string | null;
+  /** Present only when the user explicitly chose an effort override for this send. */
   effort?: string | null;
-  legacyModelMissing?: boolean;
   attachments: { blob: Blob; filename: string }[];
   attachmentSummaries?: { filename: string; mimeType: string | null; byteSize: number }[];
   /** The stored images were lost from this browser, so a same-ID retry would
@@ -58,14 +58,7 @@ export interface ManagedSendOptions {
   replacementClientRequestId?: string;
   model?: string | null;
   effort?: string | null;
-  legacyModelMissing?: boolean;
   onPersisted?: () => void;
-}
-
-export interface TurnEndedDraft {
-  clientRequestId: string;
-  text: string;
-  model: string | null;
 }
 
 // A send that never reached the server (network drop, a deploy restart's
@@ -116,8 +109,6 @@ export const UNCONFIRMED_DELIVERY_ERROR = "Delivery is not settled yet.";
 // When the receipt says the agent took the message, the row still says "Delivered".
 export const STALE_CONSOLE_TURN_DETAIL =
   "no recent signal from its machine, so its status is unknown";
-export const LEGACY_MODEL_WARNING =
-  "Original model was not recorded; retry uses the server default and may not reproduce the original run.";
 
 export const NO_ANSWER_DETAIL = "it may still reach the agent";
 // A send no Longhouse server has a record of after this page stopped trying:
@@ -307,7 +298,7 @@ export async function persistInputOutbox(
     text: pending.text,
     intent: pending.intent,
     clientRequestId: pending.clientRequestId,
-    model: pending.model,
+    ...(pending.model !== undefined ? { model: pending.model } : {}),
     ...(pending.effort !== undefined ? { effort: pending.effort } : {}),
     attachments: pending.attachments.map(({ blob, filename }) => ({
       filename,
@@ -510,30 +501,6 @@ export function lastUserMessageText(timelineItems: TimelineItem[] | undefined): 
     if (text) return text;
   }
   return null;
-}
-
-export function durableSubmittedInputRowId(
-  timelineItems: TimelineItem[],
-  pendingInput: PendingManagedLocalInput,
-): string | null {
-  const match = timelineItems.find((item) => {
-    if (item.kind !== "message") return false;
-    const { event } = item;
-    if (event.role !== "user" || event.is_head_branch === false) return false;
-    const origin = event.input_origin;
-    if (!origin || origin.authored_via !== "longhouse") return false;
-    if (
-      pendingInput.serverInputId != null &&
-      origin.session_input_id === pendingInput.serverInputId
-    ) {
-      return true;
-    }
-    return Boolean(
-      origin.client_request_id &&
-      origin.client_request_id === pendingInput.clientRequestId,
-    );
-  });
-  return match?.kind === "message" ? String(match.event.id) : null;
 }
 
 function inputErrorCode(error?: string | null): string | null {

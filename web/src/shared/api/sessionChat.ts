@@ -104,6 +104,7 @@ export interface SessionInputResponse {
   intent: SessionInputIntent;
   turn?: ConsoleTurnReceipt | null;
   queued: QueuedInputSummary[];
+  receipt?: QueuedInputSummary | null;
   command?: InputCommandResponse | null;
 }
 
@@ -221,13 +222,13 @@ export async function fetchSessionInput(
 
 export async function cancelSessionInput(
   sessionId: string,
-  input: { id?: number | null; live_input_id?: string | null },
+  input: { live_input_id?: string | null },
 ): Promise<{ cancelled: boolean; input_id?: number | null; live_input_id?: string | null }> {
-  const liveInputId = input.live_input_id;
-  const path = liveInputId
-    ? `/sessions/${sessionId}/inputs/live/${liveInputId}`
-    : `/sessions/${sessionId}/inputs/${input.id}`;
-  return request(path, {
+  const liveInputId = input.live_input_id?.trim();
+  if (!liveInputId) {
+    throw new Error("Queued input is missing a live_input_id");
+  }
+  return request(`/sessions/${sessionId}/inputs/live/${liveInputId}`, {
     method: "DELETE",
   });
 }

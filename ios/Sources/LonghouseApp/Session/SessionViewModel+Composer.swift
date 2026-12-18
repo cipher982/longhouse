@@ -143,6 +143,7 @@ extension SessionViewModel {
             appState: appState,
             intent: pending.intent == "steer" ? "auto" : pending.intent,
             model: pending.model,
+            effort: pending.effort,
             attachments: pending.composerAttachments(),
             replacingClientRequestId: clientRequestId
         )
@@ -239,6 +240,7 @@ extension SessionViewModel {
                         liveInputId: receipt.liveInputId,
                         turnId: receipt.turn?.turnId,
                         runId: receipt.turn?.runId,
+                        delivery: receipt.delivery,
                         deliveryStatus: receipt.deliveryStatus,
                         commandReply: receipt.command,
                         lastError: nil
@@ -247,35 +249,7 @@ extension SessionViewModel {
                 }
                 switch receipt.disposition {
                 case .accepted:
-                    let phase = Self.submittedPhase(for: receipt)
-                    if phase == .sent, !intent.isDeliveryConfirmed {
-                        _ = pendingInputStore.save(intent.confirmedReceiptSummary())
-                    }
-                    let cancelled = receipt.delivery == "cancelled"
-                    let lastError: String?
-                    switch phase {
-                    case .failed where cancelled:
-                        lastError = "This input was cancelled before completion."
-                    case .noAnswer:
-                        lastError = receipt.displayError
-                    case .failed:
-                        lastError = receipt.displayError ?? "The turn did not complete."
-                    default:
-                        lastError = nil
-                    }
-                    updateSubmittedInput(
-                        intent.clientRequestId,
-                        phase: phase,
-                        serverInputId: receipt.inputId,
-                        liveInputId: receipt.liveInputId,
-                        turnId: receipt.turn?.turnId,
-                        runId: receipt.turn?.runId,
-                        deliveryStatus: receipt.deliveryStatus,
-                        appliedIntent: receipt.intent,
-                        commandReply: receipt.command,
-                        lastError: lastError,
-                        retryable: !cancelled && receipt.retryable
-                    )
+                    applyAcceptedReceipt(receipt, for: intent)
                 case .rejected:
                     // Failed/cancelled payloads remain editable until the user
                     // replaces them with a newly persisted operation or discards.
@@ -286,6 +260,7 @@ extension SessionViewModel {
                         liveInputId: receipt.liveInputId,
                         turnId: receipt.turn?.turnId,
                         runId: receipt.turn?.runId,
+                        delivery: receipt.delivery,
                         deliveryStatus: receipt.deliveryStatus,
                         lastError: receipt.displayError ?? "The server rejected this input.",
                         retryable: receipt.retryable
@@ -545,51 +520,55 @@ extension SessionViewModel {
                 )
                 return .rejected
             case .accepted:
-                let acceptedTurnState = response.turn?.state.lowercased()
-                let terminalFailure = acceptedTurnState.map {
-                    ["failed", "cancelled", "canceled"].contains($0)
-                } == true || (response.turn == nil && response.deliveryStatus.map {
-                    ["failed", "cancelled", "canceled"].contains($0)
-                } == true)
-                let helmDelivered = response.turn == nil
-                    && (
-                        response.outcome == .sent
-                        || response.deliveryStatus?.lowercased() == "delivered"
-                        || response.deliveryStatus?.lowercased() == "sent"
+                if let receipt = response.receipt {
+                    applyAcceptedReceipt(receipt, for: pending, fallbackResponse: response)
+                } else {
+                    let acceptedTurnState = response.turn?.state.lowercased()
+                    let terminalFailure = acceptedTurnState.map {
+                        ["failed", "cancelled", "canceled"].contains($0)
+                    } == true || (response.turn == nil && response.deliveryStatus.map {
+                        ["failed", "cancelled", "canceled"].contains($0)
+                    } == true)
+                    let helmDelivered = response.turn == nil
+                        && (
+                            response.outcome == .sent
+                            || response.deliveryStatus?.lowercased() == "delivered"
+                            || response.deliveryStatus?.lowercased() == "sent"
+                        )
+                    let terminalSuccess = helmDelivered || acceptedTurnState == "completed"
+                    let currentTurnIsFresh = response.turn?.isFresh == true
+                    let workingConsole =
+                        currentTurnIsFresh && Self.workingConsoleTurnStates.contains(acceptedTurnState ?? "")
+                    let queued = (acceptedTurnState == "queued" && currentTurnIsFresh)
+                        || (
+                            acceptedTurnState == nil
+                                && (
+                                    response.outcome == .queued
+                                    || response.deliveryStatus?.lowercased() == "queued"
+                                )
+                        )
+                    let phase: SubmittedInputPhase = {
+                        if terminalFailure { return .failed }
+                        if terminalSuccess { return .sent }
+                        if workingConsole { return .working }
+                        if queued { return .queued }
+                        return .submitting
+                    }()
+                    if terminalSuccess {
+                        _ = pendingInputStore.save(pending.confirmedReceiptSummary())
+                    }
+                    updateSubmittedInput(
+                        pending.clientRequestId,
+                        phase: phase,
+                        serverInputId: response.inputId,
+                        liveInputId: response.liveInputId,
+                        turnId: response.turn?.turnId,
+                        runId: response.turn?.runId,
+                        deliveryStatus: response.deliveryStatus,
+                        appliedIntent: response.intent.rawValue,
+                        lastError: terminalFailure ? "The turn did not complete." : nil
                     )
-                let terminalSuccess = helmDelivered || acceptedTurnState == "completed"
-                let currentTurnIsFresh = response.turn?.isFresh == true
-                let workingConsole =
-                    currentTurnIsFresh && Self.workingConsoleTurnStates.contains(acceptedTurnState ?? "")
-                let queued = (acceptedTurnState == "queued" && currentTurnIsFresh)
-                    || (
-                        acceptedTurnState == nil
-                            && (
-                                response.outcome == .queued
-                                || response.deliveryStatus?.lowercased() == "queued"
-                            )
-                    )
-                let phase: SubmittedInputPhase = {
-                    if terminalFailure { return .failed }
-                    if terminalSuccess { return .sent }
-                    if workingConsole { return .working }
-                    if queued { return .queued }
-                    return .submitting
-                }()
-                if terminalSuccess {
-                    _ = pendingInputStore.save(pending.confirmedReceiptSummary())
                 }
-                updateSubmittedInput(
-                    pending.clientRequestId,
-                    phase: phase,
-                    serverInputId: response.inputId,
-                    liveInputId: response.liveInputId,
-                    turnId: response.turn?.turnId,
-                    runId: response.turn?.runId,
-                    deliveryStatus: response.deliveryStatus,
-                    appliedIntent: response.intent.rawValue,
-                    lastError: terminalFailure ? "The turn did not complete." : nil
-                )
             }
             Task { [weak self] in
                 guard let self else { return }
@@ -825,6 +804,10 @@ extension SessionViewModel {
                 next[index].deliveryStatus = receipt.status
                 changed = true
             }
+            if let delivery = receipt.delivery, input.delivery != delivery {
+                next[index].delivery = delivery
+                changed = true
+            }
             if input.appliedIntent != receipt.intent {
                 next[index].appliedIntent = receipt.intent
                 changed = true
@@ -863,6 +846,47 @@ extension SessionViewModel {
         isConsole ? counts.elsewhere : counts.total
     }
 
+    private func applyAcceptedReceipt(
+        _ receipt: SessionInputReceiptState,
+        for intent: PendingInputIntent,
+        fallbackResponse: SessionInputResponse? = nil
+    ) {
+        let phase = Self.submittedPhase(for: receipt)
+        if phase == .sent, !intent.isDeliveryConfirmed {
+            _ = pendingInputStore.save(intent.confirmedReceiptSummary())
+        }
+        let cancelled = receipt.delivery == "cancelled"
+        let lastError: String?
+        switch phase {
+        case .failed where cancelled:
+            lastError = "This input was cancelled before completion."
+        case .noAnswer:
+            lastError = receipt.displayError
+        case .failed:
+            lastError = receipt.displayError ?? "The turn did not complete."
+        default:
+            lastError = nil
+        }
+        updateSubmittedInput(
+            intent.clientRequestId,
+            phase: phase,
+            serverInputId: receipt.inputId ?? fallbackResponse?.inputId,
+            liveInputId: receipt.liveInputId ?? fallbackResponse?.liveInputId,
+            turnId: receipt.turn?.turnId ?? fallbackResponse?.turn?.turnId,
+            runId: receipt.turn?.runId ?? fallbackResponse?.turn?.runId,
+            delivery: receipt.delivery,
+            deliveryStatus: receipt.deliveryStatus ?? fallbackResponse?.deliveryStatus,
+            appliedIntent: receipt.intent ?? fallbackResponse?.intent.rawValue,
+            linkedEventId: receipt.eventId,
+            linkedEventAt: receipt.eventId == nil
+                ? nil
+                : (receipt.eventAt ?? receipt.createdAt).flatMap(LonghouseDateParser.parse),
+            commandReply: fallbackResponse?.command ?? receipt.command,
+            lastError: lastError,
+            retryable: !cancelled && receipt.retryable
+        )
+    }
+
     private func updateSubmittedInput(
         _ id: String,
         phase: SubmittedInputPhase,
@@ -870,6 +894,7 @@ extension SessionViewModel {
         liveInputId: String? = nil,
         turnId: String? = nil,
         runId: String? = nil,
+        delivery: String? = nil,
         deliveryStatus: String? = nil,
         appliedIntent: String? = nil,
         linkedEventId: String? = nil,
@@ -885,6 +910,12 @@ extension SessionViewModel {
         if let liveInputId { submittedInputs[index].liveInputId = liveInputId }
         if let turnId { submittedInputs[index].turnId = turnId }
         if let runId { submittedInputs[index].runId = runId }
+        if let delivery {
+            submittedInputs[index].delivery = delivery
+            submittedInputs[index].waitingForMachine = delivery == "waiting_for_machine"
+                ? (detail?.targetMachineName ?? "your machine")
+                : nil
+        }
         if let deliveryStatus { submittedInputs[index].deliveryStatus = deliveryStatus }
         if let appliedIntent { submittedInputs[index].appliedIntent = appliedIntent }
         if let linkedEventId { submittedInputs[index].linkedEventId = linkedEventId }
@@ -918,6 +949,7 @@ extension SessionViewModel {
             liveInputId: receipt.liveInputId,
             turnId: receipt.turn?.turnId,
             runId: receipt.turn?.runId,
+            delivery: receipt.delivery,
             deliveryStatus: receipt.deliveryStatus,
             linkedEventId: eventId,
             linkedEventAt: linkedAt,
@@ -1065,15 +1097,6 @@ extension SessionViewModel {
         default:
             return false
         }
-    }
-
-    /// A failed receipt with one of these codes is the server's "no answer"
-    /// verdict (session_chat.py `_UNKNOWN_DELIVERY_CODES`), not a failure.
-    nonisolated static func isNoAnswerError(_ value: String?) -> Bool {
-        guard let value else { return false }
-        let code = value.split(separator: ":", maxSplits: 1).first
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-        return ["delivery_unknown", "provider_unknown", "provider_delivery_unknown"].contains(code ?? "")
     }
 
     private func sendConfirmationMayHaveLanded(_ error: Error) -> Bool {

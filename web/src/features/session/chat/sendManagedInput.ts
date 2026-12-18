@@ -35,11 +35,11 @@ import {
   type ManagedSendOptions,
   type ManagedSendResult,
   type PendingManagedLocalInput,
-  type TurnEndedDraft,
 } from "./inputOutboxStorage";
 
 interface SendManagedLocalInputContext {
   sessionId: string;
+  isHelmSession: boolean;
   selectedModel: string;
   selectedModelExplicit: boolean;
   selectedEffort: string | null;
@@ -52,10 +52,8 @@ interface SendManagedLocalInputContext {
   setPendingManagedLocalInputs: Dispatch<SetStateAction<PendingManagedLocalInput[]>>;
   setIsSubmitting: Dispatch<SetStateAction<boolean>>;
   setError: Dispatch<SetStateAction<string | null>>;
-  setTurnEndedDraft: Dispatch<SetStateAction<TurnEndedDraft | null>>;
   markInputDelivered: (
     clientRequestId: string,
-    serverInputId: number | null | undefined,
     serverLiveInputId?: string | null,
   ) => void;
   refreshAfterSend: () => void;
@@ -65,7 +63,7 @@ interface SendManagedLocalInputContext {
     attachments: { blob: Blob; filename: string }[],
     options: ManagedSendOptions,
     clientRequestId: string,
-    model: string | null | undefined,
+    model?: string | null,
     effort?: string | null,
   ) => ManagedSendResult;
 }
@@ -79,6 +77,7 @@ export async function sendManagedLocalInput(
 ): Promise<ManagedSendResult> {
   const {
     sessionId,
+    isHelmSession,
     selectedModel,
     selectedModelExplicit,
     selectedEffort,
@@ -91,7 +90,6 @@ export async function sendManagedLocalInput(
     setPendingManagedLocalInputs,
     setIsSubmitting,
     setError,
-    setTurnEndedDraft,
     markInputDelivered,
     refreshAfterSend,
     queueSendUntilHostServes,
@@ -123,16 +121,14 @@ export async function sendManagedLocalInput(
     clientRequestId,
     attachments.map((attachment) => attachment.blob),
   );
-  const pendingFields = {
+  const pendingFields: PendingManagedLocalInput = {
     text: message,
     clientRequestId,
     sentAt,
-    serverInputId: null,
     serverLiveInputId: null,
     intent,
-    model,
+    ...(includeModel ? { model } : {}),
     ...(includeEffort ? { effort } : {}),
-    legacyModelMissing: options.legacyModelMissing,
     attachments,
     phase: "submitting" as const,
     detail: options.autoRetryAttempt ? RECONNECTING_DETAIL : null,
@@ -148,7 +144,7 @@ export async function sendManagedLocalInput(
       text: message,
       intent,
       clientRequestId,
-      model,
+      ...(includeModel ? { model } : {}),
       ...(includeEffort ? { effort } : {}),
       attachments,
     });
@@ -231,11 +227,7 @@ export async function sendManagedLocalInput(
   const setPendingReceipt = (receipt: QueuedInputSummary): ManagedSendResult => {
     const verdict = pendingFromReceipt(receipt);
     if (verdict.phase === "delivered") {
-      markInputDelivered(
-        clientRequestId,
-        receipt.id,
-        receipt.live_input_id,
-      );
+      markInputDelivered(clientRequestId, receipt.live_input_id);
       return { kind: "accepted", clientRequestId };
     }
     // The request has answered, so this send is no longer "Sending…":
@@ -250,7 +242,6 @@ export async function sendManagedLocalInput(
               ...pending,
               ...verdict,
               phase,
-              serverInputId: receipt.id ?? pending.serverInputId,
               serverLiveInputId:
                 receipt.live_input_id ?? pending.serverLiveInputId,
               ...(verdict.phase === null || verdict.detail !== undefined ? { detail } : {}),
@@ -268,7 +259,6 @@ export async function sendManagedLocalInput(
   const setRejected = (
     errorMessage: string,
     deliveryStatus?: string | null,
-    serverInputId?: number | null,
     serverLiveInputId?: string | null,
   ): ManagedSendResult => {
     setPendingManagedLocalInputs((current) =>
@@ -277,7 +267,6 @@ export async function sendManagedLocalInput(
           ? {
               ...pending,
               phase: "failed",
-              serverInputId: serverInputId ?? pending.serverInputId,
               serverLiveInputId:
                 serverLiveInputId ?? pending.serverLiveInputId,
               deliveryStatus: deliveryStatus ?? null,
@@ -301,7 +290,7 @@ export async function sendManagedLocalInput(
         attachments,
         options,
         clientRequestId,
-        model,
+        includeModel ? model : undefined,
         includeEffort ? effort : undefined,
       );
     }
@@ -339,9 +328,9 @@ export async function sendManagedLocalInput(
         ),
       );
     }
-    const receipt = (result.queued ?? []).find(
-      (row) => row.client_request_id === clientRequestId,
-    );
+    const receipt =
+      result.receipt ??
+      (result.queued ?? []).find((row) => row.client_request_id === clientRequestId);
     // The send's own receipt until the projection carries its input row.
     if (receipt) {
       queryClient.setQueryData(["session-input", sessionId, clientRequestId], receipt);
@@ -399,7 +388,6 @@ export async function sendManagedLocalInput(
             ? {
                 ...pending,
                 phase: responseTurnPhase,
-                serverInputId: result.input_id ?? pending.serverInputId,
                 serverLiveInputId:
                   result.live_input_id ?? pending.serverLiveInputId,
               }
@@ -416,7 +404,6 @@ export async function sendManagedLocalInput(
             ? {
                 ...pending,
                 phase: "unknown",
-                serverInputId: result.input_id ?? pending.serverInputId,
                 serverLiveInputId:
                   result.live_input_id ?? pending.serverLiveInputId,
                 detail: STALE_CONSOLE_TURN_DETAIL,
@@ -428,20 +415,18 @@ export async function sendManagedLocalInput(
       return { kind: "accepted", clientRequestId };
     }
     if (result.outcome === "sent") {
-      markInputDelivered(
-        clientRequestId,
-        result.input_id,
-        result.live_input_id,
-      );
-      queryClient.setQueryData<SessionLockInfo | null>(
-        ["session-lock", sessionId],
-        {
-          locked: true,
-          holder: null,
-          time_remaining_seconds: null,
-          fork_available: true,
-        },
-      );
+      markInputDelivered(clientRequestId, result.live_input_id);
+      if (isHelmSession) {
+        queryClient.setQueryData<SessionLockInfo | null>(
+          ["session-lock", sessionId],
+          {
+            locked: true,
+            holder: null,
+            time_remaining_seconds: null,
+            fork_available: true,
+          },
+        );
+      }
       refreshAfterSend();
       return { kind: "accepted", clientRequestId };
     }
@@ -484,7 +469,7 @@ export async function sendManagedLocalInput(
         attachments,
         options,
         clientRequestId,
-        model,
+        includeModel ? model : undefined,
         includeEffort ? effort : undefined,
       );
     }
@@ -527,15 +512,6 @@ export async function sendManagedLocalInput(
     const messageFromServer =
       structured?.message ||
       (error instanceof Error ? error.message : "Input request failed.");
-    if (intent === "steer" && structured?.error_code === "turn_ended") {
-      setTurnEndedDraft({ clientRequestId, text: message, model: model ?? null });
-      return setRejected(
-        messageFromServer,
-        exactReceipt?.status ?? structured.delivery_status,
-        exactReceipt?.id ?? structured.input_id,
-        exactReceipt?.live_input_id ?? structured.live_input_id,
-      );
-    }
     if (exactReceipt) return setPendingReceipt(exactReceipt);
     if (structured?.disposition === "rejected") {
       return setRejected(messageFromServer, structured.delivery_status);
@@ -552,8 +528,6 @@ export async function sendManagedLocalInput(
               ? {
                   ...pending,
                   phase: errorTurnPhase,
-                  serverInputId:
-                    structured.input_id ?? pending.serverInputId,
                   serverLiveInputId:
                     structured.live_input_id ?? pending.serverLiveInputId,
                 }
@@ -570,7 +544,6 @@ export async function sendManagedLocalInput(
         setRejected(
           "Input was cancelled before completion.",
           structured.delivery_status ?? errorTurnState,
-          structured.input_id,
           structured.live_input_id,
         );
         return { kind: "accepted", clientRequestId };
@@ -586,8 +559,6 @@ export async function sendManagedLocalInput(
               ? {
                   ...pending,
                   phase: "failed",
-                  serverInputId:
-                    structured.input_id ?? pending.serverInputId,
                   serverLiveInputId:
                     structured.live_input_id ?? pending.serverLiveInputId,
                   deliveryStatus:
@@ -616,9 +587,8 @@ export async function sendManagedLocalInput(
         autoRetryTimersRef.current.delete(clientRequestId);
         void outboxActionsRef.current.retry(message, intent, attachments, {
           existingClientRequestId: clientRequestId,
-          model,
+          ...(includeModel ? { model } : {}),
           ...(includeEffort ? { effort } : {}),
-          legacyModelMissing: options.legacyModelMissing,
           autoRetryAttempt: attempt + 1,
         });
       }, retryDelay);

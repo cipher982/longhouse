@@ -1,5 +1,6 @@
-//! RPC handlers for `session.console.create.v2`, `session.console.turn.starting_for_device.v2`,
-//! `session.branch.create.v2`, and `session.continuation.fallback_brief.v2`.
+//! RPC handlers for `session.console.create.v2`, `session.branch.create.v2`,
+//! `session.continuation.fallback_brief.v2`, `session.console.turn.{enqueue,update}.v2`,
+//! and `session.console.config.update.v2`.
 
 use longhouse_catalog_core::validation::{
     is_bounded_nonempty_str, is_canonical_uuid, require_exact_keys, strict_i64,
@@ -10,7 +11,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::dispatch::{error_response, ok_response};
-use crate::dispatch_writer::{map_read_err, map_writer_err, parse_dt, WriterContext};
+use crate::dispatch_writer::{map_writer_err, parse_dt, WriterContext};
 
 pub async fn try_dispatch_console_request(
     ctx: Arc<WriterContext>,
@@ -20,9 +21,6 @@ pub async fn try_dispatch_console_request(
     let resp = match request.method.as_str() {
         "session.console.create.v2" => {
             handle_create_console_session(ctx, request, deadline_mono_ns).await
-        }
-        "session.console.turn.starting_for_device.v2" => {
-            handle_list_starting_console_turns(ctx, request, deadline_mono_ns).await
         }
         "session.branch.create.v2" => {
             handle_create_branch_session(ctx, request, deadline_mono_ns).await
@@ -103,14 +101,8 @@ async fn handle_create_console_session(
     }
     let started_at = match parse_dt(&obj["started_at"], "console session.started_at") {
         Ok(dt) => dt,
-        Err(_) => {
-            return error_response(
-                id,
-                "invalid_request",
-                "console session ids must be UUIDs",
-                false,
-                None,
-            );
+        Err(msg) => {
+            return error_response(id, "invalid_request", msg, false, None);
         }
     };
     if strict_i64(&obj["owner_id"]).map(|v| v <= 0).unwrap_or(true) {
@@ -147,59 +139,6 @@ async fn handle_create_console_session(
     {
         Ok(r) => ok_response(id, r),
         Err(err) => map_writer_err(id, err),
-    }
-}
-
-async fn handle_list_starting_console_turns(
-    ctx: Arc<WriterContext>,
-    request: &CatalogRpcRequest,
-    deadline_mono_ns: Option<u128>,
-) -> CatalogRpcResponse {
-    let id = request.id.clone();
-    let params = match require_exact_keys(
-        &request.params,
-        &["device_id", "owner_id"],
-        "session.console.turn.starting_for_device.v2 has invalid parameters",
-    ) {
-        Ok(p) => p,
-        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
-    };
-    let owner_id = match strict_i64(&params["owner_id"]) {
-        Some(v) if v > 0 => v,
-        _ => {
-            return error_response(
-                id,
-                "invalid_request",
-                "console turn device identity is invalid",
-                false,
-                None,
-            );
-        }
-    };
-    let Some(dev_s) = is_bounded_nonempty_str(&params["device_id"], 255) else {
-        return error_response(
-            id,
-            "invalid_request",
-            "console turn device identity is invalid",
-            false,
-            None,
-        );
-    };
-    let device_id = dev_s.to_string();
-
-    let ctx_c = Arc::clone(&ctx);
-    match tokio::task::spawn_blocking(move || {
-        ctx_c.read_store.list_starting_console_turns_for_device(
-            owner_id,
-            &device_id,
-            deadline_mono_ns,
-        )
-    })
-    .await
-    {
-        Ok(Ok(val)) => ok_response(id, val),
-        Ok(Err(err)) => map_read_err(id, err),
-        Err(join_err) => error_response(id, "internal", join_err.to_string(), false, None),
     }
 }
 

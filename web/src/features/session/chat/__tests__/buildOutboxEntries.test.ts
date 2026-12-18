@@ -27,9 +27,7 @@ function build(
     echoed: new Set<string>(),
     inputRows: rows.map((row) => ("input" in row ? row : tail(row))),
     pendingManagedLocalInputs: pending,
-    turnEndedDraft: null,
     outboxActionsRef: { current: {} as OutboxActionHandlers },
-    onDismissTurnEndedDraft: () => {},
     machineName: "cinder",
     ...extra,
   });

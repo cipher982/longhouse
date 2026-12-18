@@ -56,7 +56,7 @@ pub use console::{
 pub use input_drain::spawn_queued_input_recovery;
 #[allow(unused_imports)]
 pub use inputs::{
-    cancel_live_session_input_handler, cancel_session_input_handler,
+    cancel_live_session_input_handler,
     create_session_input_agents_handler, create_session_input_handler,
     create_session_input_multipart_handler, interrupt_live_session_agents_handler,
     interrupt_live_session_handler, list_session_inputs_handler,
@@ -257,10 +257,6 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/sessions/{session_id}/inputs",
             get(list_session_inputs_handler),
-        )
-        .route(
-            "/api/sessions/{session_id}/inputs/{input_id}",
-            delete(cancel_session_input_handler),
         )
         .route(
             "/api/sessions/{session_id}/inputs/live/{live_input_id}",
@@ -560,17 +556,10 @@ pub(crate) fn slash_command_runs_mid_turn(provider: &str, mode: &str, text: &str
     })
 }
 
-pub(crate) fn provider_supports_helm_steer(provider: &str) -> bool {
+pub(crate) fn provider_supports_steer(provider: &str) -> bool {
     matches!(
         provider.trim().to_ascii_lowercase().as_str(),
         "claude" | "codex" | "opencode" | "antigravity" | "pi" | "omp"
-    )
-}
-
-pub(crate) fn console_provider_supports_steer(provider: &str) -> bool {
-    matches!(
-        provider.trim().to_ascii_lowercase().as_str(),
-        "claude" | "codex" | "opencode" | "pi" | "omp" | "antigravity"
     )
 }
 
@@ -585,58 +574,7 @@ pub(super) fn provider_supports_coordination_tools(provider: &str) -> bool {
     DIRECTED_INPUT_PROVIDERS.contains(&provider.trim().to_ascii_lowercase().as_str())
 }
 
-/// Reasoning effort is chosen by Longhouse at launch, like the model, and is
-/// stored in the thread's `provider_config` as `effort`. A provider with no
-/// levels refuses one. A level is explicit: nothing is inferred from provider
-/// memory (Codex, OMP and Pi keep an effort once one is sent, so "send
-/// nothing" cannot mean default). The provider may still clamp it downward; what
-/// ran is read from the transcript, not from this value. The same level table
-/// is repeated in `control_dispatch.rs` and catalogd `store_console_turns.rs`.
-pub(super) fn resolve_console_effort(
-    provider: &str,
-    raw: Option<&str>,
-    allow_clear: bool,
-) -> Result<Option<String>, String> {
-    let harness = provider.trim().to_ascii_lowercase();
-    let allowed: Option<&[&str]> = match harness.as_str() {
-        "claude" => Some(&["low", "medium", "high", "xhigh", "max"]),
-        "codex" => Some(&[
-            "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
-        ]),
-        "omp" => Some(&[
-            "off", "minimal", "low", "medium", "high", "xhigh", "max", "auto",
-        ]),
-        "pi" => Some(&["off", "minimal", "low", "medium", "high", "xhigh", "max"]),
-        "opencode" => Some(&[
-            "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
-        ]),
-        _ => None,
-    };
-    let effort = raw
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty());
-    let Some(levels) = allowed else {
-        if effort.is_some() {
-            let label = if harness.is_empty() {
-                provider
-            } else {
-                harness.as_str()
-            };
-            return Err(format!(
-                "{label} Console sessions do not take a reasoning effort"
-            ));
-        }
-        return Ok(None);
-    };
-    let Some(level) = effort else {
-        let _ = allow_clear;
-        return Ok(None);
-    };
-    if !levels.contains(&level.as_str()) {
-        return Err(format!("effort must be one of: {}", levels.join(", ")));
-    }
-    Ok(Some(level))
-}
+pub(super) use longhouse_catalog_core::session_views::resolve_console_effort;
 
 pub(super) fn provider_display_name(provider: Option<&str>) -> &'static str {
     match provider.unwrap_or("").trim().to_ascii_lowercase().as_str() {
@@ -763,11 +701,7 @@ pub(super) struct LoadedSession {
     pub(super) anchor_title: Option<String>,
     pub(super) provider_session_id: Option<String>,
     pub(super) primary_thread_id: Option<String>,
-    #[allow(dead_code)]
-    pub(super) last_activity_at: Option<String>,
     pub(super) command_family: Option<String>,
-    #[allow(dead_code)]
-    pub(super) legacy_facts: Value,
     pub(super) session_state: SessionStateFacts,
     pub(super) ancestor_session_ids: Vec<Uuid>,
 }
@@ -967,9 +901,7 @@ pub(super) async fn load_owned_session(
         anchor_title,
         provider_session_id,
         primary_thread_id,
-        last_activity_at: proj.last_activity_at,
         command_family,
-        legacy_facts,
         session_state: proj.session_state,
         ancestor_session_ids,
     })

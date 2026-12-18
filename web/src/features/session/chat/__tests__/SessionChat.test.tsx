@@ -573,13 +573,16 @@ describe("SessionChat", () => {
     ["a crash", { key: "provider_error", label: "Provider crashed", tone: "blocked" }, false],
     ["a generic failed run", { key: "ended", label: "Run failed", tone: "blocked" }, false],
     ["a turn that is running", { key: "provider_model_unavailable", label: "Model unavailable", tone: "blocked" }, true],
-  ])("does not blame the model for %s", async (_case, primary, locked) => {
+  ])("does not blame the model for %s", async (_case, primary, running) => {
     requestMock.mockImplementation((path: string) => {
-      if (String(path).endsWith("/lock")) return Promise.resolve({ locked, fork_available: false });
       if (String(path).endsWith("/machines/cinder/models")) return Promise.resolve({ device_id: "cinder", providers: [] });
       return Promise.reject(new Error(`Unexpected request: ${path}`));
     });
-    const state = makeSessionStateFacts({ access: "live_control", mode: "console" });
+    const state = makeSessionStateFacts({
+      access: "live_control",
+      mode: "console",
+      activity: running ? "executing" : "quiescent",
+    });
     state.presentation = { ...state.presentation, primary: { ...primary, observed_at: "2026-12-08T03:20:00Z" } };
     renderSessionChat({
       chatMode: "managed_local",
@@ -587,7 +590,6 @@ describe("SessionChat", () => {
     });
 
     await screen.findByRole("textbox", { name: "Next instruction" });
-    await waitFor(() => expect(requestMock.mock.calls.some(([path]) => String(path).endsWith("/lock"))).toBe(true));
     await waitFor(() => expect(screen.queryByTestId("session-model-recovery")).toBeNull());
   });
 
@@ -3016,10 +3018,29 @@ describe("SessionChat", () => {
       );
     });
 
-    it("matches a delivered send by the server input id alone", async () => {
+    it("matches a delivered send by client_request_id even if the transcript rewords text", async () => {
       const user = userEvent.setup();
       const onOutboxChange = vi.fn();
-      mockSendOutcome("sent", "by id");
+      let sentClientRequestId = "";
+      requestMock.mockImplementation((path: string, init?: RequestInit) => {
+        const requestPath = String(path);
+        if (requestPath.endsWith("/lock")) {
+          return Promise.resolve({ locked: false, fork_available: false });
+        }
+        if (requestPath.endsWith("/input") && init?.method === "POST") {
+          const payload = JSON.parse(String(init.body ?? "{}"));
+          sentClientRequestId = payload.client_request_id;
+          return Promise.resolve({
+            disposition: "accepted",
+            outcome: "sent",
+            live_input_id: "live-by-id",
+            intent: "auto",
+            client_request_id: sentClientRequestId,
+            queued: [],
+          });
+        }
+        return Promise.reject(new Error(`Unexpected request: ${path}`));
+      });
       const { rerenderSessionChat } = renderSessionChat({
         chatMode: "managed_local",
         timelineItems: [],
@@ -3038,7 +3059,7 @@ describe("SessionChat", () => {
         chatMode: "managed_local",
         onOutboxChange,
         timelineItems: [
-          makeLonghouseUserItem({ sessionInputId: 7, text: "reworded" }),
+          makeLonghouseUserItem({ clientRequestId: sentClientRequestId, text: "reworded" }),
         ],
       });
       await waitFor(() => expect(lastOutbox(onOutboxChange)).toEqual([]));
@@ -3528,11 +3549,12 @@ describe("SessionChat", () => {
       let cancelled = false;
       let clientRequestId = "";
       const receipt = () => ({
-        id: 7,
+        live_input_id: "live-cancel-7",
         client_request_id: clientRequestId,
         text: "never mind",
         intent: "auto",
         status: cancelled ? "cancelled" : "queued",
+        delivery: cancelled ? "cancelled" : "queued",
         last_error: cancelled ? "cancelled by user" : null,
         created_at: null,
       });
@@ -3546,7 +3568,7 @@ describe("SessionChat", () => {
         }
         if (init?.method === "DELETE") {
           cancelled = true;
-          return Promise.resolve({ cancelled: true, input_id: 7 });
+          return Promise.resolve({ cancelled: true, live_input_id: "live-cancel-7" });
         }
         if (requestPath.endsWith("/input") && init?.method === "POST") {
           const payload = JSON.parse(String(init.body ?? "{}"));
@@ -3554,10 +3576,11 @@ describe("SessionChat", () => {
           return Promise.resolve({
             disposition: "accepted",
             outcome: "queued",
-            input_id: 7,
+            live_input_id: "live-cancel-7",
             intent: "auto",
             client_request_id: clientRequestId,
             queued: [receipt()],
+            receipt: receipt(),
           });
         }
         return Promise.reject(new Error(`Unexpected request: ${path}`));
@@ -5149,14 +5172,84 @@ describe("SessionChat", () => {
         },
         { timeout: 4_000 },
       );
-      expect(lastOutbox(onOutboxChange)[0].warning).toMatch(/model was not recorded/i);
       lastOutbox(onOutboxChange)[0]
         .actions?.find((action) => action.label === "Retry")
         ?.onClick();
       await waitFor(() => expect(requestBodies).toHaveLength(1));
       expect(requestBodies[0]).toMatchObject({ client_request_id: clientRequestId });
       expect(requestBodies[0]).not.toHaveProperty("model");
-      expect(lastOutbox(onOutboxChange)[0].warning).toMatch(/model was not recorded/i);
+    });
+
+    it("does not inject the session picker model when auto-retrying a transient send failure", async () => {
+      const user = userEvent.setup();
+      const onOutboxChange = vi.fn();
+      const requestBodies: Array<Record<string, unknown>> = [];
+      let attempts = 0;
+      requestMock.mockImplementation((path: string, init?: RequestInit) => {
+        if (String(path).endsWith("/lock")) {
+          return Promise.resolve({ locked: false, fork_available: false });
+        }
+        if (String(path).includes("/inputs?client_request_id=")) {
+          return Promise.resolve([]);
+        }
+        if (String(path).endsWith("/input") && init?.method === "POST") {
+          const payload = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+          requestBodies.push(payload);
+          attempts += 1;
+          if (attempts === 1) {
+            return Promise.reject(Object.assign(new Error("503"), { status: 503 }));
+          }
+          return Promise.resolve({
+            disposition: "accepted",
+            outcome: "sent",
+            live_input_id: "live-steer-retry",
+            intent: "steer",
+            client_request_id: payload.client_request_id,
+            queued: [],
+            receipt: {
+              live_input_id: "live-steer-retry",
+              client_request_id: payload.client_request_id,
+              text: "hows it going",
+              intent: "steer",
+              status: "delivered",
+              delivery: "delivered",
+            },
+          });
+        }
+        return Promise.reject(new Error(`Unexpected request: ${path}`));
+      });
+
+      renderSessionChat({
+        chatMode: "managed_local",
+        timelineItems: [],
+        onOutboxChange,
+        canFollowUp: true,
+        canSteerActiveTurn: true,
+        session: makeSession({
+          selected_model: "gpt-6.3-astra",
+          capabilities: {
+            composer_enabled: true,
+            input_mode: "live_send",
+            target_machine_name: "laptop",
+            target_machine_online: true,
+            can_follow_up: true,
+            can_steer_active_turn: true,
+          },
+          session_state: makeSessionStateFacts({
+            access: "live_control",
+            mode: "console",
+            activity: "executing",
+          }),
+        }),
+      });
+
+      await user.type(screen.getByRole("textbox"), "hows it going");
+      await user.click(screen.getByRole("button", { name: /send/i }));
+
+      await waitFor(() => expect(requestBodies).toHaveLength(2), { timeout: 4_000 });
+      expect(requestBodies[0]).not.toHaveProperty("model");
+      expect(requestBodies[1]).not.toHaveProperty("model");
+      expect(requestBodies[1]).not.toHaveProperty("effort");
     });
     it("stabilizes outbox notifications when the parent stores them", async () => {
       requestMock.mockImplementation((path: string) => {

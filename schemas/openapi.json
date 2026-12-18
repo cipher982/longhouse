@@ -10486,6 +10486,16 @@
             ],
             "title": "Client Request Id"
           },
+          "command": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InputCommandResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "disposition": {
             "default": "accepted",
             "description": "Operation ownership, separate from delivery outcome and Console turn state.",
@@ -10544,6 +10554,16 @@
             },
             "title": "Queued",
             "type": "array"
+          },
+          "receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QueuedInputSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "turn": {
             "anyOf": [
@@ -26236,59 +26256,6 @@
           }
         },
         "summary": "Cancel Live Session Input Endpoint",
-        "tags": [
-          "session-chat"
-        ]
-      }
-    },
-    "/api/sessions/{session_id}/inputs/{input_id}": {
-      "delete": {
-        "operationId": "cancel_session_input_endpoint_sessions__session_id__inputs__input_id__delete",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "session_id",
-            "required": true,
-            "schema": {
-              "title": "Session Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "input_id",
-            "required": true,
-            "schema": {
-              "title": "Input Id",
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Cancel Session Input Endpoint Sessions  Session Id  Inputs  Input Id  Delete",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Cancel Session Input Endpoint",
         "tags": [
           "session-chat"
         ]
