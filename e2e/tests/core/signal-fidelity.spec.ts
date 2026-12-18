@@ -749,7 +749,9 @@ test.describe("0-to-1 engine-to-pixel signal fidelity", () => {
       await expect(page.getByTestId("session-usage")).toContainText("13% of 1.0M");
       await expect(page.getByTestId("session-cost")).toContainText("$53.89");
       await expect(page.getByTestId("session-cumulative-duration")).toContainText("8h 1m");
-      await expect(page.getByTestId("session-git-context")).toContainText("wt:claude-fidelity");
+      // The branch chip is gone from the header; the worktree stays in the identity tooltip.
+      await expect(page.getByTestId("session-git-context")).toHaveCount(0);
+      await expect(page.getByTestId("session-identity")).toHaveAttribute("title", /wt:claude-fidelity/);
       await expect(page.getByTestId("session-permission-mode")).toContainText("bypass permissions");
       await expect(page.getByTestId("session-crons-pill")).toContainText("1 cron");
       await expect(page.getByTestId("session-away-recap")).toContainText("Landed Step 2 projections.");
