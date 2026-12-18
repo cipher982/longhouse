@@ -22,16 +22,16 @@
 [codex]
 kind = "npm"
 package = "@openai/codex"
-version = "0.178.0"
+version = "0.179.0"
 binary = "codex"
-reports = "codex-cli 0.178.0"
+reports = "codex-cli 0.179.0"
 
 [claude]
 kind = "npm"
 package = "@anthropic-ai/claude-code"
-version = "2.1.348"
+version = "2.1.352"
 binary = "claude"
-reports = "2.1.348 (Claude Code)"
+reports = "2.1.352 (Claude Code)"
 
 [opencode]
 kind = "npm"
@@ -49,9 +49,9 @@ reports = "1.10.0"
 
 [omp]
 kind = "omp"
-version = "19.7.1"
+version = "19.8.2"
 binary = "omp"
-reports = "omp/19.7.1"
+reports = "omp/19.8.2"
 
 [antigravity]
 kind = "agy"

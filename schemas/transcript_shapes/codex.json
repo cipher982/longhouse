@@ -662,7 +662,7 @@
   "response_item/function_call_output": {
    "classification": "transcript",
    "first_seen_version": "0.142.2",
-   "last_seen_version": "0.173.0",
+   "last_seen_version": "0.179.0",
    "entrypoints": [
     "codex-tui",
     "longhouse_codex_bridge",
@@ -672,6 +672,8 @@
     "call_id",
     "id",
     "internal_chat_message_metadata_passthrough",
+    "name",
+    "namespace",
     "output",
     "type"
    ]

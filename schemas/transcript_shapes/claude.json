@@ -2481,7 +2481,7 @@
     "user/meta+string": {
       "classification": "transcript",
       "first_seen_version": "2.1.153",
-      "last_seen_version": "2.1.336",
+      "last_seen_version": "2.1.352",
       "entrypoints": [
         "cli",
         "sdk-cli"
@@ -2492,6 +2492,7 @@
         "dataFlowOn",
         "entrypoint",
         "gitBranch",
+        "hookFeedback",
         "hookText",
         "hookTextLead",
         "isMeta",
