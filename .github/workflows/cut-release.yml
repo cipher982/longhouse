@@ -233,8 +233,11 @@ jobs:
           [[ "$DRY_RUN" != true ]] || args+=(--dry-run)
           python3 scripts/ops/cut_release.py "${args[@]}"
 
+      # Only after a green run. A failed run keeps the branch so its rerun pins nothing new: recreating the branch
+      # once main has changed a workflow file is a workflow write this token may not make, and the rerun dies at
+      # "Pin the candidate" (v0.1.106 attempt 3, 2026-12-18).
       - name: Unpin the candidate
-        if: always() && needs.plan.outputs.resume != 'true'
+        if: success() && needs.plan.outputs.resume != 'true'
         run: git push --quiet origin --delete "refs/heads/$CANDIDATE_REF" || true
 
       - name: Summary
