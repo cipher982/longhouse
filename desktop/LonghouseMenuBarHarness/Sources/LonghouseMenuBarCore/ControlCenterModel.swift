@@ -106,7 +106,7 @@ public struct ControlCenterModel: Equatable, Sendable {
         case let .loaded(at):
             if now.timeIntervalSince(at) > staleAfterSeconds {
                 return unavailable(
-                    message: "The last status check finished \(AgeLabel.compact(now.timeIntervalSince(at))) ago.",
+                    message: "The last status check finished \(AgeLabel.ago(now.timeIntervalSince(at))).",
                     command: nil
                 )
             }
@@ -239,7 +239,7 @@ public struct ControlCenterModel: Equatable, Sendable {
     private static func uploadsFact(_ snapshot: HealthSnapshot, now: Date) -> PanelFact? {
         guard snapshot.engineStatus != nil else { return nil }
         let payload = snapshot.engineStatus?.payload
-        let last = snapshot.lastUploadDate.map { "last upload \(AgeLabel.compact(max(0, now.timeIntervalSince($0)))) ago" }
+        let last = snapshot.lastUploadDate.map { "last upload \(AgeLabel.ago(now.timeIntervalSince($0)))" }
         // A status file the engine stopped writing says nothing about now.
         if snapshot.engineStatus?.fresh == false {
             return PanelFact(id: "uploads", text: ["Uploads stopped", last].compactMap { $0 }.joined(separator: " · "), tone: .problem)
@@ -256,7 +256,9 @@ public struct ControlCenterModel: Equatable, Sendable {
         if let last {
             return PanelFact(id: "uploads", text: "Uploads up to date · \(last)", tone: .ok)
         }
-        return PanelFact(id: "uploads", text: "No uploads yet", tone: .neutral)
+        // The engine forgets its last upload when it restarts, so this is also
+        // what a long-connected Mac says for its first seconds after one.
+        return PanelFact(id: "uploads", text: "No uploads since Longhouse started", tone: .neutral)
     }
 
     private static func historyFact(_ snapshot: HealthSnapshot) -> PanelFact? {
@@ -445,6 +447,11 @@ struct Problem: Equatable {
 
 /// "12s", "4m", "3h", "2d".
 public enum AgeLabel {
+    /// "just now" under five seconds, otherwise "12s ago", "2m ago".
+    public static func ago(_ seconds: TimeInterval) -> String {
+        seconds < 5 ? "just now" : "\(compact(seconds)) ago"
+    }
+
     public static func compact(_ seconds: TimeInterval) -> String {
         let value = Int(seconds.rounded(.down))
         switch value {

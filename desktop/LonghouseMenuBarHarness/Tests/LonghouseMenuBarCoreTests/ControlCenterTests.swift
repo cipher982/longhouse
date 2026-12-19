@@ -288,5 +288,17 @@ struct ControlCenterTests {
         #expect(AgeLabel.compact(125) == "2m")
         #expect(AgeLabel.compact(7300) == "2h")
         #expect(AgeLabel.compact(200_000) == "2d")
+        #expect(AgeLabel.ago(0) == "just now")
+        #expect(AgeLabel.ago(-3) == "just now")
+        #expect(AgeLabel.ago(12) == "12s ago")
+    }
+
+    @Test func noUploadSinceARestartIsNotNeverUploaded() throws {
+        var snapshot = try fixture("healthy")
+        snapshot.engineStatus?.payload?.lastShipAt = nil
+        let now = try #require(snapshot.collectedAtDate)
+        let m = ControlCenterModel.make(snapshot: snapshot, load: .loaded(at: now), now: now)
+        #expect(m.facts.first?.text == "No uploads since Longhouse started")
+        #expect(m.title == "Syncing")
     }
 }
