@@ -11,7 +11,7 @@ import "./styles/app.css";
 import { AppContent, AppProviders } from "./AppRoot";
 import { installVitePreloadRecovery } from "@/shared/lib/vitePreloadRecovery";
 import { startWebVitalsReporting } from "./webVitals";
-import { recordFirstTouch } from "@/features/marketing/analytics";
+import { loadPublicAnalytics, recordFirstTouch } from "@/features/marketing/analytics";
 
 installVitePreloadRecovery();
 if (!config.demoMode) {
@@ -22,38 +22,8 @@ if (!config.demoMode) {
   recordFirstTouch();
 }
 
-// Umami analytics is driven by runtime config.js.
-// Vite env fallback remains only for older standalone frontend deployments.
-const isLocalhost = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
-const umamiWebsiteId = config.umamiWebsiteId;
-const umamiScriptSrc = config.umamiScriptSrc;
-const umamiDomains = config.umamiDomains;
-const umamiTag = config.umamiTag;
-
-// Both halves are required: a website id with no script URL would inject
-// <script src="">, which re-requests the page itself instead of a tracker.
-if (config.demoMode && !isLocalhost && umamiWebsiteId && umamiScriptSrc) {
-  const script = document.createElement("script");
-  script.defer = true;
-  script.src = umamiScriptSrc;
-  script.dataset.websiteId = umamiWebsiteId;
-  if (umamiDomains) {
-    script.dataset.domains = umamiDomains;
-  }
-  if (umamiTag) {
-    script.dataset.tag = umamiTag;
-  }
-  script.dataset.performance = "true";
-  document.head.appendChild(script);
-
-  const recorder = document.createElement("script");
-  recorder.defer = true;
-  recorder.src = umamiScriptSrc.replace("script.js", "recorder.js");
-  recorder.dataset.websiteId = umamiWebsiteId;
-  recorder.dataset.sampleRate = "1";
-  recorder.dataset.maskLevel = "moderate";
-  recorder.dataset.maxDuration = "1800000";
-  document.head.appendChild(recorder);
+if (config.demoMode && !["localhost", "127.0.0.1"].includes(window.location.hostname)) {
+  loadPublicAnalytics(config);
 }
 
 // Global error beacon - captures JS errors from all users (including anonymous)

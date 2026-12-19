@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import type { AppConfig } from "@/shared/lib/config";
 
 type UmamiLike = {
   track?: (eventName: string, eventData?: Record<string, string | number | boolean | null>) => void;
@@ -7,7 +8,42 @@ type UmamiLike = {
 declare global {
   interface Window {
     umami?: UmamiLike;
+    longhouseTraffic?: (type: string, payload: object) => { tag: string };
   }
+}
+
+type AnalyticsConfig = Pick<AppConfig, "umamiWebsiteId" | "umamiScriptSrc" | "umamiDomains" | "umamiTag">;
+
+export function loadPublicAnalytics(config: AnalyticsConfig) {
+  const { umamiWebsiteId, umamiScriptSrc, umamiDomains, umamiTag } = config;
+  if (!umamiWebsiteId || !umamiScriptSrc) return;
+
+  // Account pages serve the same tagger. Fetch both in parallel but execute
+  // in order so even the first automatic pageview has the right tag.
+  const traffic = document.createElement("script");
+  traffic.async = false;
+  traffic.src = "/static/traffic.js";
+  const tracker = document.createElement("script");
+  tracker.async = false;
+  tracker.src = umamiScriptSrc;
+  tracker.dataset.websiteId = umamiWebsiteId;
+  tracker.dataset.beforeSend = "longhouseTraffic";
+  tracker.dataset.performance = "true";
+  if (umamiDomains) tracker.dataset.domains = umamiDomains;
+  if (umamiTag) tracker.dataset.tag = umamiTag;
+
+  tracker.addEventListener("load", () => {
+    // Never replay internal visits or sessions without a classification.
+    if (window.longhouseTraffic?.("event", {}).tag !== "public") return;
+    const recorder = document.createElement("script");
+    recorder.src = umamiScriptSrc.replace("script.js", "recorder.js");
+    recorder.dataset.websiteId = umamiWebsiteId;
+    recorder.dataset.sampleRate = "1";
+    recorder.dataset.maskLevel = "moderate";
+    recorder.dataset.maxDuration = "1800000";
+    document.head.appendChild(recorder);
+  }, { once: true });
+  document.head.append(traffic, tracker);
 }
 
 export type AcquisitionEventProps = Record<string, string | number | boolean | null | undefined>;
