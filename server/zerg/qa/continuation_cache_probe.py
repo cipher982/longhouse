@@ -198,6 +198,29 @@ def _wait_session_idle(api: RuntimeApi, sid: str, timeout: float = TURN_WAIT_S) 
         time.sleep(0.5)
 
 
+def reap_scratch_processes(root: Path) -> list[int]:
+    """Kill every process living in or launched from this probe's scratch.
+
+    A Machine Agent leaves a parked Console provider (Claude's ``--resume`` worker) running for the next agent to adopt,
+    so stopping the passes is not enough; ``make prove`` reaps by its run marker, a standalone run needs this.
+    """
+
+    import signal
+
+    needle = str(root)
+    killed = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        with contextlib.suppress(OSError):
+            cwd = os.readlink(entry / "cwd")
+            environ = (entry / "environ").read_bytes()
+            if cwd.startswith(needle) or f"={needle}".encode() in environ or f"={needle}/".encode() in environ:
+                os.kill(int(entry.name), signal.SIGKILL)
+                killed.append(int(entry.name))
+    return killed
+
+
 def run(provider: str, engine: Path, cli: Path | None, out: Path, same_cwd: bool) -> dict[str, Any]:
     nonce = secrets.token_hex(4)
     markers = {step: f"CACHEQA_{step}_{nonce}" for step in STEPS}
@@ -280,6 +303,7 @@ def run(provider: str, engine: Path, cli: Path | None, out: Path, same_cwd: bool
             with contextlib.suppress(Exception):
                 stop_pass(pas, False)
         host.stop()
+        result["reaped_pids"] = reap_scratch_processes(root)
         for key, value in saved.items():
             if value is None:
                 os.environ.pop(key, None)
