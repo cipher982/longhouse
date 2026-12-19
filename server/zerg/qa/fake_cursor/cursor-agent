@@ -1092,10 +1092,304 @@ def parse(argv: list[str]) -> tuple[dict[str, Any], list[str]]:
     return options, rest
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# ACP mode (`cursor-agent acp`)
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def _acp_conversation(conversation_id: str, cwd: Path) -> Conversation:
+    conv = Conversation(conversation_id, cwd)
+    conv.dir = cursor_home() / "acp-sessions" / conversation_id
+    conv.store = conv.dir / "store.db"
+    return conv
+
+
+class AcpSurface(Surface):
+    def __init__(self, emit_fn, request_perm_fn, session_id: str) -> None:
+        self._emit = emit_fn
+        self._request_perm = request_perm_fn
+        self.session_id = session_id
+
+    def _update(self, update: dict[str, Any]) -> None:
+        self._emit({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": self.session_id, "update": update}})
+
+    def text(self, delta: str) -> None:
+        self._update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": delta}})
+
+    def reasoning(self, delta: str) -> None:
+        self._update({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": delta}})
+
+    def tool_started(self, call: dict[str, Any]) -> None:
+        args = call["args"] if isinstance(call["args"], dict) else {}
+        cmd = args.get("command", "")
+        self._update(
+            {
+                "sessionUpdate": "tool_call",
+                "toolCallId": call["id"],
+                "title": f"`{cmd}`" if cmd else "Terminal",
+                "kind": "execute",
+                "status": "in_progress",
+                "rawInput": args,
+            }
+        )
+
+    def tool_done(self, call: dict[str, Any], output: str, exit_code: int, millis: int) -> None:
+        self._update(
+            {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": call["id"],
+                "status": "completed" if exit_code == 0 else "failed",
+                "rawOutput": {"exitCode": exit_code, "stdout": output, "stderr": "", "executionTime": millis},
+            }
+        )
+
+    def approve(self, call: dict[str, Any]) -> bool:
+        return self._request_perm(call)
+
+    def note(self, line: str) -> None:
+        print(line, file=sys.stderr, flush=True)
+
+
+def run_acp() -> int:
+    write_lock = threading.Lock()
+    perm_lock = threading.Lock()
+    perm_waiters: dict[int, tuple[threading.Event, list[bool]]] = {}
+    next_perm_id = [100_000]
+    state_lock = threading.Lock()
+    conversations: dict[str, Conversation] = {}
+    models: dict[str, str] = {}
+    active: dict[str, tuple[Generation, int, threading.Thread]] = {}
+
+    def emit(obj: dict[str, Any]) -> None:
+        line = json.dumps(obj, separators=(",", ":")) + "\n"
+        with write_lock:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+
+    def request_perm(session_id: str, call: dict[str, Any]) -> bool:
+        with perm_lock:
+            pid = next_perm_id[0]
+            next_perm_id[0] += 1
+            ev = threading.Event()
+            res = [False]
+            perm_waiters[pid] = (ev, res)
+        args = call["args"] if isinstance(call["args"], dict) else {}
+        emit(
+            {
+                "jsonrpc": "2.0",
+                "id": pid,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": session_id,
+                    "toolCall": {"toolCallId": call["id"], "title": args.get("command", "command")},
+                    "options": [
+                        {"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"},
+                    ],
+                },
+            }
+        )
+        ev.wait(timeout=30)
+        with perm_lock:
+            perm_waiters.pop(pid, None)
+        return res[0]
+
+    def replay_history(conv: Conversation) -> None:
+        for msg in conv.messages:
+            role = msg.get("role")
+            content = msg.get("content")
+            if role == "user" and isinstance(content, list):
+                text = "".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+                if text:
+                    emit(
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": {
+                                "sessionId": conv.id,
+                                "update": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": text}},
+                            },
+                        }
+                    )
+            elif role == "assistant" and isinstance(content, list):
+                for block in content:
+                    if not isinstance(block, dict):
+                        continue
+                    bt = block.get("type")
+                    if bt == "text" and block.get("text"):
+                        emit(
+                            {
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": {
+                                    "sessionId": conv.id,
+                                    "update": {
+                                        "sessionUpdate": "agent_message_chunk",
+                                        "content": {"type": "text", "text": block["text"]},
+                                    },
+                                },
+                            }
+                        )
+
+    def start_prompt(session_id: str, rid: Any, prompt_text: str) -> None:
+        with state_lock:
+            conv = conversations.get(session_id)
+            model = models.get(session_id, DEFAULT_MODEL)
+            prev = active.pop(session_id, None)
+        if conv is None:
+            emit({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f'Session "{session_id}" not found'}})
+            return
+        if prev is not None:
+            prev_gen, _prev_rid, prev_thread = prev
+            prev_gen.interrupt()
+            prev_thread.join(timeout=5)
+        surface = AcpSurface(emit, lambda call: request_perm(session_id, call), session_id)
+        hooks = Hooks(conv, model)
+        gen = Generation(conv, hooks, surface, model=model, force=False, interactive=True)
+
+        def run_one() -> None:
+            if not gen.submit(prompt_text):
+                emit({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+                return
+            status = gen.run()
+            conv.write_store()
+            stop_reason = "cancelled" if status == "aborted" else ("error" if status == "error" else "end_turn")
+            with state_lock:
+                if active.get(session_id, (None,))[0] is gen:
+                    active.pop(session_id, None)
+            emit({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": stop_reason}})
+
+        worker = threading.Thread(target=run_one, daemon=True)
+        with state_lock:
+            active[session_id] = (gen, rid, worker)
+        worker.start()
+
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if "method" not in msg and "id" in msg:
+            with perm_lock:
+                waiter = perm_waiters.get(msg["id"])
+            if waiter is not None:
+                ev, res = waiter
+                outcome = ((msg.get("result") or {}).get("outcome") or {}).get("optionId", "")
+                res[0] = "allow" in str(outcome)
+                ev.set()
+            continue
+        rid = msg.get("id")
+        method = msg.get("method")
+        params = msg.get("params") or {}
+        if method == "initialize":
+            emit(
+                {
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "result": {
+                        "protocolVersion": 1,
+                        "agentCapabilities": {
+                            "loadSession": True,
+                            "promptCapabilities": {"image": True},
+                            "sessionCapabilities": {"list": {}},
+                        },
+                        "authMethods": [{"id": "cursor_login", "name": "Cursor Login"}],
+                    },
+                }
+            )
+        elif method == "authenticate":
+            emit({"jsonrpc": "2.0", "id": rid, "result": {}})
+        elif method == "session/new":
+            cwd = Path(params.get("cwd") or os.getcwd()).resolve()
+            sid = str(uuid.uuid4())
+            conv = _acp_conversation(sid, cwd)
+            conv.create()
+            with state_lock:
+                conversations[sid] = conv
+                models[sid] = DEFAULT_MODEL
+            emit(
+                {
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "result": {
+                        "sessionId": sid,
+                        "modes": {"currentModeId": "agent", "availableModes": [{"id": "agent", "name": "Agent"}]},
+                        "models": {"currentModelId": "default[]", "availableModels": [{"modelId": "default[]", "name": "Auto"}]},
+                    },
+                }
+            )
+        elif method == "session/load":
+            sid = str(params.get("sessionId") or "")
+            cwd = Path(params.get("cwd") or os.getcwd()).resolve()
+            conv = _acp_conversation(sid, cwd)
+            if not conv.load():
+                emit(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": rid,
+                        "error": {"code": -32602, "message": "Invalid params", "data": {"message": f'Session "{sid}" not found'}},
+                    }
+                )
+                continue
+            with state_lock:
+                conversations[sid] = conv
+                models.setdefault(sid, DEFAULT_MODEL)
+            replay_history(conv)
+            emit(
+                {
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "result": {"modes": {"currentModeId": "agent", "availableModes": [{"id": "agent", "name": "Agent"}]}},
+                }
+            )
+        elif method == "session/list":
+            root = cursor_home() / "acp-sessions"
+            items = []
+            if root.is_dir():
+                for child in sorted(root.iterdir()):
+                    meta_path = child / "meta.json"
+                    if meta_path.is_file():
+                        with contextlib.suppress(OSError, ValueError):
+                            m = json.loads(meta_path.read_text())
+                            items.append({"sessionId": child.name, "cwd": m.get("cwd", ""), "title": m.get("title", "")})
+            emit({"jsonrpc": "2.0", "id": rid, "result": {"sessions": items}})
+        elif method == "session/set_model":
+            sid = str(params.get("sessionId") or "")
+            model_id = str(params.get("modelId") or DEFAULT_MODEL)
+            with state_lock:
+                models[sid] = model_id
+            emit({"jsonrpc": "2.0", "id": rid, "result": {}})
+        elif method == "session/prompt":
+            sid = str(params.get("sessionId") or "")
+            blocks = params.get("prompt") or []
+            text = "".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
+            start_prompt(sid, rid, text)
+        elif method == "session/cancel":
+            sid = str(params.get("sessionId") or "")
+            with state_lock:
+                item = active.get(sid)
+            if item is not None:
+                item[0].interrupt()
+        elif rid is not None:
+            emit({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"Method not found: {method}"}})
+
+    with state_lock:
+        running = list(active.values())
+    for gen, _rid, worker in running:
+        gen.interrupt()
+        worker.join(timeout=5)
+    return 0
+
+
 def main(argv: list[str]) -> int:
     if "--version" in argv or "-v" in argv:
         print(VERSION)
         return 0
+    if argv and argv[0] == "acp":
+        return run_acp()
     if argv and argv[0] == "create-chat":
         conversation = Conversation(str(uuid.uuid4()), Path(os.getcwd()).resolve())
         conversation.create()
