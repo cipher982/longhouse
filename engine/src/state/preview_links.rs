@@ -71,6 +71,10 @@ pub fn observe(conn: &Connection, session: &str, parsed: &ParseResult) {
     let Some(home) = std::env::var_os("HOME") else {
         return;
     };
+    observe_with_home(conn, Path::new(&home), session, parsed);
+}
+
+pub fn observe_with_home(conn: &Connection, home: &Path, session: &str, parsed: &ParseResult) {
     // Incremental batches need not repeat the initial working directory.
     if let Some(cwd) = parsed
         .metadata
@@ -90,7 +94,7 @@ pub fn observe(conn: &Connection, session: &str, parsed: &ParseResult) {
         }
     }
     for path in links(parsed) {
-        let hash = key(Path::new(&home), &path);
+        let hash = key(home, &path);
         if conn
             .execute(
                 "INSERT OR IGNORE INTO preview_link (session_id, digest) VALUES (?1,?2)",

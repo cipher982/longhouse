@@ -137,8 +137,14 @@ pub struct ConnectedMachine {
     tx: mpsc::Sender<ControlOutbound>,
 }
 
+#[derive(Debug)]
+pub enum ControlReply {
+    Json(Value),
+    Binary(Vec<u8>),
+}
+
 type PendingCommandMap =
-    HashMap<(i64, String, String), oneshot::Sender<Result<Value, &'static str>>>;
+    HashMap<(i64, String, String), oneshot::Sender<Result<ControlReply, &'static str>>>;
 
 #[derive(Debug)]
 pub struct ControlRegistry {
@@ -322,6 +328,26 @@ impl ControlRegistry {
         command_id: &str,
         payload: Value,
     ) -> bool {
+        self.resolve_command_reply(owner_id, device_id, command_id, ControlReply::Json(payload))
+    }
+
+    pub async fn resolve_command_binary(
+        &self,
+        owner_id: i64,
+        device_id: &str,
+        command_id: &str,
+        bytes: Vec<u8>,
+    ) -> bool {
+        self.resolve_command_reply(owner_id, device_id, command_id, ControlReply::Binary(bytes))
+    }
+
+    fn resolve_command_reply(
+        &self,
+        owner_id: i64,
+        device_id: &str,
+        command_id: &str,
+        reply: ControlReply,
+    ) -> bool {
         let key = (owner_id, device_id.to_string(), command_id.to_string());
         let tx = self
             .pending_commands
@@ -330,7 +356,7 @@ impl ControlRegistry {
             .remove(&key);
         match tx {
             Some(tx) => {
-                let _ = tx.send(Ok(payload));
+                let _ = tx.send(Ok(reply));
                 true
             }
             None => false,
@@ -393,6 +419,34 @@ impl ControlRegistry {
         payload: Value,
         timeout: Option<Duration>,
     ) -> Result<Value, &'static str> {
+        match self
+            .send_command_for_session_raw(
+                owner_id,
+                device_id,
+                command_id,
+                command_type,
+                session_id,
+                payload,
+                timeout,
+            )
+            .await?
+        {
+            ControlReply::Json(val) => Ok(val),
+            ControlReply::Binary(_) => Err("unexpected_binary_reply"),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_command_for_session_raw(
+        &self,
+        owner_id: i64,
+        device_id: &str,
+        command_id: String,
+        command_type: &str,
+        session_id: Option<&str>,
+        payload: Value,
+        timeout: Option<Duration>,
+    ) -> Result<ControlReply, &'static str> {
         let tx = {
             let guard = self.channels.read().await;
             guard
@@ -775,19 +829,14 @@ async fn handle_control_socket(
                         }
                     }
                     Ok(Some(Ok(Message::Binary(bytes)))) => {
-                        if let Some(blk) = crate::control_dispatch::decode_file_block_frame(&bytes) {
-                            use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-                            use base64::Engine;
+                        if let Some(frame) = crate::control_dispatch::decode_inline_file_frame(&bytes) {
                             state
                                 .control_registry
-                                .resolve_command_result(
+                                .resolve_command_binary(
                                     owner_id,
                                     &device_id,
-                                    &blk.command_id,
-                                    json!({
-                                        "size": blk.size,
-                                        "block_b64": BASE64_STANDARD.encode(&blk.data),
-                                    }),
+                                    &frame.command_id,
+                                    frame.data,
                                 )
                                 .await;
                         }

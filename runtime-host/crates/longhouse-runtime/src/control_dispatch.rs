@@ -29,11 +29,10 @@ use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use base64::Engine;
 use chrono::{DateTime, Utc};
+use futures_util::StreamExt;
 use longhouse_catalog_core::state_reducer::MAX_MACHINE_EVIDENCE_BYTES;
 use longhouse_catalog_core::time::parse_sqlite_utc;
 use longhouse_catalog_core::validation::is_canonical_uuid;
@@ -42,7 +41,7 @@ use longhouse_core::state_projector::project_catalog_session_facts;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use tokio::sync::{broadcast, mpsc, Mutex as AsyncMutex};
+use tokio::sync::{broadcast, mpsc, watch, Mutex as AsyncMutex};
 use uuid::Uuid;
 
 use crate::agent_auth::{
@@ -73,10 +72,15 @@ pub use crate::routes_session_chat::managed_token::{
     MANAGED_SESSION_TOKEN_LIFETIME_SECS, MANAGED_SESSION_TOKEN_PREFIX,
 };
 
-pub const FILE_PREVIEW_BLOCK_BYTES: usize = 512 * 1024;
+pub const FILE_PREVIEW_INLINE_BYTES: usize = 256 * 1024;
+pub const FILE_PREVIEW_SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
 pub const FILE_PREVIEW_MAX_BYTES: u64 = 256 * 1024 * 1024;
 pub const FILE_PREVIEW_MAX_PATH_LEN: usize = 4096;
-pub const FILE_PREVIEW_WINDOW: usize = 3;
+const FILE_PREVIEW_CHANNEL_CAPACITY: usize = 4;
+const FILE_PREVIEW_DECODE_STEP_BYTES: usize = 64 * 1024;
+const FILE_PREVIEW_ZSTD_WINDOW_LOG: u32 = 22;
+const FILE_PREVIEW_START_TIMEOUT: Duration = Duration::from_secs(15);
+const FILE_PREVIEW_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 const FILE_PREVIEW_RATE_LIMIT: usize = 60;
 const FILE_PREVIEW_RATE_WINDOW: Duration = Duration::from_secs(60);
 
@@ -245,6 +249,7 @@ pub struct ConsoleTurnDispatcher {
     session_locks: StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     max_locks: usize,
     file_preview_limiter: OwnerRateLimiter,
+    preview_streams: PreviewStreamRegistry,
 }
 
 impl Default for ConsoleTurnDispatcher {
@@ -263,6 +268,7 @@ impl ConsoleTurnDispatcher {
             session_locks: StdMutex::new(HashMap::new()),
             max_locks: max_locks.max(1),
             file_preview_limiter: OwnerRateLimiter::default(),
+            preview_streams: PreviewStreamRegistry::default(),
         }
     }
 
@@ -1384,11 +1390,11 @@ async fn resolve_managed_session_token_for_state(
 }
 
 // ---------------------------------------------------------------------------
-// File Preview Path Validation, Size Caps & Binary Block Frame Decoder
+// File Preview Path Validation, Size Caps & Inline Frame Decoder
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DecodedFileBlock {
+pub struct DecodedInlineFile {
     pub command_id: String,
     pub size: u64,
     pub data: Vec<u8>,
@@ -1416,61 +1422,184 @@ pub fn validate_preview_file_path(raw: &str) -> Result<String, &'static str> {
     Ok(raw.to_string())
 }
 
-/// Decode a Machine Agent binary `session.file_block` WebSocket frame:
-/// `16-byte command UUID + 8-byte big-endian u64 total file size + raw payload`.
+/// Decode a Machine Agent inline binary `session.file_stream` WebSocket frame:
+/// `16-byte command UUID + 8-byte big-endian u64 file size + exact raw payload`.
 ///
-/// Enforces both the 512 KiB per-block cap and the 256 MiB total file size cap.
-pub fn decode_file_block_frame(frame: &[u8]) -> Option<DecodedFileBlock> {
-    if frame.len() < 24 || frame.len() > 24 + FILE_PREVIEW_BLOCK_BYTES {
+/// Enforces `size <= FILE_PREVIEW_INLINE_BYTES` and `payload.len() == size`.
+pub fn decode_inline_file_frame(frame: &[u8]) -> Option<DecodedInlineFile> {
+    if frame.len() < 24 || frame.len() > 24 + FILE_PREVIEW_INLINE_BYTES {
         return None;
     }
     let uuid = Uuid::from_slice(&frame[..16]).ok()?;
     let size = u64::from_be_bytes(frame[16..24].try_into().ok()?);
-    if size > FILE_PREVIEW_MAX_BYTES {
+    if size > FILE_PREVIEW_INLINE_BYTES as u64 {
         return None;
     }
-    Some(DecodedFileBlock {
+    let data = &frame[24..];
+    if data.len() as u64 != size {
+        return None;
+    }
+    Some(DecodedInlineFile {
         command_id: uuid.hyphenated().to_string(),
         size,
-        data: frame[24..].to_vec(),
+        data: data.to_vec(),
     })
 }
 
-/// Extract `(size, block_bytes)` from a `ControlRegistry` command result JSON value.
-/// Supports both `{"size": u64, "block_b64": "..."}` (decoded from WS binary frames)
-/// and `{"size": u64, "block": [u8...]}` (direct JSON representation).
-fn extract_file_block_from_reply(reply: &Value) -> Option<(u64, Vec<u8>)> {
-    let size = reply.get("size").and_then(Value::as_u64)?;
-    if size > FILE_PREVIEW_MAX_BYTES {
-        return None;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlotMeta {
+    AwaitingMeta,
+    Ready {
+        expected_size: u64,
+        segment_bytes: u64,
+        total_segments: u32,
+    },
+    Cancelled,
+}
+
+#[derive(Debug)]
+struct SegmentProgress {
+    next_segment: u32,
+    in_flight: bool,
+    total_decoded: u64,
+    cancelled: bool,
+    failed: bool,
+}
+
+#[derive(Debug)]
+enum StreamEvent {
+    Chunk(Vec<u8>),
+    Done,
+    Failed(&'static str),
+}
+
+#[derive(Debug)]
+struct PreviewStreamSlot {
+    owner_id: i64,
+    device_id: String,
+    session_id: String,
+    meta: watch::Sender<SlotMeta>,
+    progress: StdMutex<SegmentProgress>,
+    tx: mpsc::Sender<StreamEvent>,
+}
+
+#[derive(Debug, Default)]
+struct PreviewStreamRegistry {
+    slots: StdMutex<HashMap<String, Arc<PreviewStreamSlot>>>,
+}
+
+impl PreviewStreamRegistry {
+    fn register(
+        &self,
+        ticket: String,
+        owner_id: i64,
+        device_id: String,
+        session_id: String,
+    ) -> (Arc<PreviewStreamSlot>, mpsc::Receiver<StreamEvent>) {
+        let (meta, _) = watch::channel(SlotMeta::AwaitingMeta);
+        let (tx, rx) = mpsc::channel(FILE_PREVIEW_CHANNEL_CAPACITY);
+        let slot = Arc::new(PreviewStreamSlot {
+            owner_id,
+            device_id,
+            session_id,
+            meta,
+            progress: StdMutex::new(SegmentProgress {
+                next_segment: 0,
+                in_flight: false,
+                total_decoded: 0,
+                cancelled: false,
+                failed: false,
+            }),
+            tx,
+        });
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        slots.insert(ticket, Arc::clone(&slot));
+        (slot, rx)
     }
-    let bytes = if let Some(b64) = reply.get("block_b64").and_then(Value::as_str) {
-        // Bound encoded length BEFORE allocating/decoding base64.
-        let max_b64_len = (FILE_PREVIEW_BLOCK_BYTES / 3 + 1) * 4 + 8;
-        if b64.len() > max_b64_len {
-            return None;
+
+    fn get(&self, ticket: &str) -> Option<Arc<PreviewStreamSlot>> {
+        self.slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(ticket)
+            .cloned()
+    }
+
+    fn remove(&self, ticket: &str) -> Option<Arc<PreviewStreamSlot>> {
+        self.slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(ticket)
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.slots.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
+
+struct TicketGuard {
+    dispatcher: Arc<ConsoleTurnDispatcher>,
+    ticket: String,
+    slot: Arc<PreviewStreamSlot>,
+    completed: bool,
+}
+
+impl Drop for TicketGuard {
+    fn drop(&mut self) {
+        self.dispatcher.preview_streams.remove(&self.ticket);
+        if !self.completed {
+            let mut progress = self.slot.progress.lock().unwrap_or_else(|e| e.into_inner());
+            progress.cancelled = true;
+            let _ = self.slot.meta.send_replace(SlotMeta::Cancelled);
         }
-        BASE64_STANDARD.decode(b64).ok()?
-    } else if let Some(arr) = reply.get("block").and_then(Value::as_array) {
-        if arr.len() > FILE_PREVIEW_BLOCK_BYTES {
-            return None;
-        }
-        let mut out = Vec::with_capacity(arr.len());
-        for v in arr {
-            let n = v.as_u64()?;
-            if n > 255 {
-                return None;
+    }
+}
+
+struct SegmentGuard {
+    dispatcher: Arc<ConsoleTurnDispatcher>,
+    ticket: String,
+    slot: Arc<PreviewStreamSlot>,
+    disarmed: bool,
+}
+
+impl Drop for SegmentGuard {
+    fn drop(&mut self) {
+        if !self.disarmed {
+            {
+                let mut progress = self.slot.progress.lock().unwrap_or_else(|e| e.into_inner());
+                progress.in_flight = false;
+                progress.failed = true;
             }
-            out.push(n as u8);
+            self.dispatcher.preview_streams.remove(&self.ticket);
+            let _ = self.slot.meta.send_replace(SlotMeta::Cancelled);
+            let _ = self
+                .slot
+                .tx
+                .try_send(StreamEvent::Failed("segment_aborted"));
         }
-        out
-    } else {
-        return None;
-    };
-    if bytes.len() > FILE_PREVIEW_BLOCK_BYTES {
-        return None;
     }
-    Some((size, bytes))
+}
+
+fn parse_preview_encoding(headers: &HeaderMap) -> Result<bool, &'static str> {
+    let mut values = headers.get_all(header::CONTENT_ENCODING).iter();
+    let Some(first) = values.next() else {
+        return Ok(false);
+    };
+    if values.next().is_some() {
+        return Err("duplicate_content_encoding");
+    }
+    let raw = first.to_str().map_err(|_| "invalid_content_encoding")?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "identity" => Ok(false),
+        "zstd" => Ok(true),
+        _ => Err("unsupported_content_encoding"),
+    }
+}
+
+fn zstd_max_wire_bytes(raw_len: u64) -> u64 {
+    let raw_usize = usize::try_from(raw_len).unwrap_or(usize::MAX);
+    zstd::zstd_safe::compress_bound(raw_usize) as u64 + 1024
 }
 
 // ---------------------------------------------------------------------------
@@ -1529,6 +1658,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/timeline/sessions/{session_id}/preview-file",
             post(preview_session_file_handler),
+        )
+        .route(
+            "/api/agents/preview-streams/{ticket}/{segment}",
+            put(put_preview_stream_handler),
         )
         .route(
             "/api/agents/sessions/{session_id}/launch-outcome",
@@ -2648,6 +2781,7 @@ pub async fn cancel_sign_in_handler(
 
 // ---------------------------------------------------------------------------
 // 7. POST /api/timeline/sessions/{session_id}/preview-file
+//    PUT  /api/agents/preview-streams/{ticket}/{segment}
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize)]
@@ -2655,37 +2789,34 @@ struct PreviewFileRequest {
     path: String,
 }
 
-async fn pull_file_block(
-    state: &AppState,
-    owner_id: i64,
-    device_id: &str,
-    command_id: String,
-    payload: Value,
-    timeout_secs: u64,
-) -> Result<(u64, Vec<u8>), Response> {
-    let reply = state
-        .control_registry
-        .send_command_with_id(
-            owner_id,
-            device_id,
-            command_id,
-            "session.file_block",
-            payload,
-            Duration::from_secs(timeout_secs),
-        )
-        .await
-        .map_err(|_| {
-            json_err(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Source machine unavailable",
-            )
-        })?;
-    extract_file_block_from_reply(&reply).ok_or_else(|| {
-        json_err(
-            StatusCode::NOT_FOUND,
-            "File unavailable, restricted, or larger than 256 MiB",
-        )
-    })
+fn preview_err(status: StatusCode, code: &'static str, message: &'static str) -> Response {
+    json_err(status, json!({"code": code, "message": message}))
+}
+
+fn apply_preview_headers(resp: &mut Response, size: u64) {
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    if let Ok(hv) = HeaderValue::from_str(&size.to_string()) {
+        resp.headers_mut().insert(header::CONTENT_LENGTH, hv);
+    }
+    resp.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment"),
+    );
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    resp.headers_mut().insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    resp.headers_mut().insert(
+        HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
 }
 
 pub async fn preview_session_file_handler(
@@ -2711,9 +2842,10 @@ pub async fn preview_session_file_handler(
         FILE_PREVIEW_RATE_LIMIT,
         FILE_PREVIEW_RATE_WINDOW,
     ) {
-        let mut resp = json_err(
+        let mut resp = preview_err(
             StatusCode::TOO_MANY_REQUESTS,
-            "File preview rate limit exceeded",
+            "rate_limited",
+            "Too many file previews. Wait a moment and try again.",
         );
         if let Ok(hv) = HeaderValue::from_str(&retry_after.to_string()) {
             resp.headers_mut().insert(header::RETRY_AFTER, hv);
@@ -2747,14 +2879,20 @@ pub async fn preview_session_file_handler(
     {
         Ok(v) => v,
         Err(err) => {
-            return json_err(
+            return preview_err(
                 StatusCode::SERVICE_UNAVAILABLE,
-                format!("Catalog read failed: {}", err.message),
-            );
+                "machine_offline",
+                "Unable to look up the source machine right now.",
+            )
+            .tap_log_err(&parsed_sid, &err.message);
         }
     };
     if snapshot.get("found").and_then(Value::as_bool) != Some(true) {
-        return json_err(StatusCode::NOT_FOUND, "No source machine for this session");
+        return preview_err(
+            StatusCode::NOT_FOUND,
+            "file_unavailable",
+            "This file is unavailable on the session machine.",
+        );
     }
     let Some(device_id) = snapshot
         .pointer("/facts/catalog/device_id")
@@ -2763,138 +2901,811 @@ pub async fn preview_session_file_handler(
         .filter(|s| !s.is_empty())
         .map(String::from)
     else {
-        return json_err(StatusCode::NOT_FOUND, "No source machine for this session");
+        return preview_err(
+            StatusCode::NOT_FOUND,
+            "file_unavailable",
+            "This file is unavailable on the session machine.",
+        );
     };
     if let Some(ref dc) = caller.device_credential {
         if dc.device_id != device_id {
-            return json_err(
+            return preview_err(
                 StatusCode::FORBIDDEN,
-                json!({
-                    "code": "device_token_wrong_machine",
-                    "message": "A device token can only preview files for sessions on its own machine.",
-                }),
+                "device_token_wrong_machine",
+                "A device token can only preview files for sessions on its own machine.",
             );
         }
     }
 
     let ticket = Uuid::new_v4().hyphenated().to_string();
-    let (size, first) = match pull_file_block(
-        &state,
-        caller.owner_id,
-        &device_id,
+    let (slot, mut rx) = state.console_dispatcher.preview_streams.register(
         ticket.clone(),
-        json!({"path": clean_path, "session_id": parsed_sid}),
-        15,
-    )
-    .await
+        caller.owner_id,
+        device_id.clone(),
+        parsed_sid.clone(),
+    );
+    let mut ticket_guard = TicketGuard {
+        dispatcher: Arc::clone(&state.console_dispatcher),
+        ticket: ticket.clone(),
+        slot: Arc::clone(&slot),
+        completed: false,
+    };
+
+    let reply = match state
+        .control_registry
+        .send_command_for_session_raw(
+            caller.owner_id,
+            &device_id,
+            ticket.clone(),
+            "session.file_stream",
+            Some(&parsed_sid),
+            json!({
+                "ticket": ticket,
+                "path": clean_path,
+                "inline_max": FILE_PREVIEW_INLINE_BYTES,
+                "segment_bytes": FILE_PREVIEW_SEGMENT_BYTES,
+            }),
+            Some(FILE_PREVIEW_START_TIMEOUT),
+        )
+        .await
     {
-        Ok(v) => v,
-        Err(resp) => return resp,
+        Ok(reply) => reply,
+        Err("command_timeout") => {
+            return preview_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "transfer_timeout",
+                "Timed out waiting for the source machine to respond.",
+            );
+        }
+        Err(_) => {
+            return preview_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "machine_offline",
+                "Source machine is offline or disconnected.",
+            );
+        }
     };
 
-    let expected_first = (size as usize).min(FILE_PREVIEW_BLOCK_BYTES);
-    if first.len() != expected_first {
-        return json_err(StatusCode::FAILED_DEPENDENCY, "Incomplete first block");
-    }
-
-    let apply_headers = |resp: &mut Response| {
-        resp.headers_mut().insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/octet-stream"),
-        );
-        if let Ok(hv) = HeaderValue::from_str(&size.to_string()) {
-            resp.headers_mut().insert(header::CONTENT_LENGTH, hv);
+    match reply {
+        crate::control_channel::ControlReply::Binary(bytes) => {
+            ticket_guard.completed = true;
+            drop(ticket_guard);
+            let size = bytes.len() as u64;
+            let mut resp = Response::new(Body::from(bytes));
+            apply_preview_headers(&mut resp, size);
+            resp
         }
-        resp.headers_mut().insert(
-            header::CONTENT_DISPOSITION,
-            HeaderValue::from_static("attachment"),
-        );
-        resp.headers_mut().insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("private, no-store"),
-        );
-        resp.headers_mut().insert(
-            HeaderName::from_static("x-content-type-options"),
-            HeaderValue::from_static("nosniff"),
-        );
-        resp.headers_mut().insert(
-            HeaderName::from_static("x-accel-buffering"),
-            HeaderValue::from_static("no"),
-        );
-    };
+        crate::control_channel::ControlReply::Json(val) => {
+            if val.get("ok").and_then(Value::as_bool) != Some(true) {
+                let code = val
+                    .pointer("/error/code")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unavailable");
+                tracing::info!(
+                    session_id = %parsed_sid,
+                    device_id = %device_id,
+                    engine_code = code,
+                    "Preview open rejected"
+                );
+                return match code {
+                    "unsupported_command" => preview_err(
+                        StatusCode::FAILED_DEPENDENCY,
+                        "engine_upgrade_required",
+                        "Update Longhouse on that machine to preview files.",
+                    ),
+                    "busy" => preview_err(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "transfer_busy",
+                        "Too many file transfers are running on that machine.",
+                    ),
+                    "too_large" => preview_err(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "file_too_large",
+                        "This file exceeds the 256 MiB preview limit.",
+                    ),
+                    _ => preview_err(
+                        StatusCode::NOT_FOUND,
+                        "file_unavailable",
+                        "This file is unavailable on the session machine.",
+                    ),
+                };
+            }
+            let Some(expected_size) = val.pointer("/result/size").and_then(Value::as_u64) else {
+                return preview_err(
+                    StatusCode::FAILED_DEPENDENCY,
+                    "transfer_failed",
+                    "The source machine returned an invalid preview response.",
+                );
+            };
+            if expected_size == 0 || expected_size > FILE_PREVIEW_MAX_BYTES {
+                return preview_err(
+                    StatusCode::FAILED_DEPENDENCY,
+                    "transfer_failed",
+                    "The source machine returned an invalid preview size.",
+                );
+            }
+            let segment_bytes = val
+                .pointer("/result/segment_bytes")
+                .and_then(Value::as_u64)
+                .unwrap_or(FILE_PREVIEW_SEGMENT_BYTES);
+            if segment_bytes == 0 || segment_bytes > FILE_PREVIEW_SEGMENT_BYTES {
+                return preview_err(
+                    StatusCode::FAILED_DEPENDENCY,
+                    "transfer_failed",
+                    "The source machine returned an invalid preview segment size.",
+                );
+            }
+            let total_segments_u64 = expected_size.div_ceil(segment_bytes);
+            let Ok(total_segments) = u32::try_from(total_segments_u64) else {
+                return preview_err(
+                    StatusCode::FAILED_DEPENDENCY,
+                    "transfer_failed",
+                    "The source machine returned an invalid preview size.",
+                );
+            };
+            let _ = slot.meta.send_replace(SlotMeta::Ready {
+                expected_size,
+                segment_bytes,
+                total_segments,
+            });
+            let mut meta_rx = slot.meta.subscribe();
 
-    if size <= FILE_PREVIEW_BLOCK_BYTES as u64 {
-        let mut resp = Response::new(Body::from(first));
-        apply_headers(&mut resp);
-        return resp;
-    }
-
-    let (tx, mut rx) = mpsc::channel::<Result<Vec<u8>, std::io::Error>>(FILE_PREVIEW_WINDOW);
-    let owner_id = caller.owner_id;
-    tokio::spawn(async move {
-        if tx.send(Ok(first)).await.is_err() {
-            let _ = state
-                .control_registry
-                .send_command(
-                    owner_id,
-                    &device_id,
-                    "session.file_block",
-                    json!({"transfer": ticket, "close": true}),
-                    Duration::from_secs(2),
-                )
-                .await;
-            return;
-        }
-        let mut offset: u64 = FILE_PREVIEW_BLOCK_BYTES as u64;
-        while offset < size {
-            let cmd_id = Uuid::new_v4().hyphenated().to_string();
-            let res = pull_file_block(
-                &state,
-                owner_id,
-                &device_id,
-                cmd_id,
-                json!({"transfer": ticket, "offset": offset}),
-                15,
-            )
-            .await;
-            match res {
-                Ok((total, chunk)) => {
-                    let expected = (size - offset).min(FILE_PREVIEW_BLOCK_BYTES as u64) as usize;
-                    if total != size || chunk.len() != expected {
-                        let _ = tx
-                            .send(Err(std::io::Error::other("File changed during transfer")))
-                            .await;
-                        break;
+            // Wait for the first decoded chunk before committing HTTP 200 so
+            // pre-transfer errors still return a typed JSON response.
+            let first_chunk = {
+                let start_deadline = tokio::time::sleep(FILE_PREVIEW_START_TIMEOUT);
+                tokio::pin!(start_deadline);
+                loop {
+                    tokio::select! {
+                        ev = rx.recv() => match ev {
+                            Some(StreamEvent::Chunk(chunk)) => break chunk,
+                            Some(StreamEvent::Failed(reason)) => {
+                                tracing::info!(
+                                    session_id = %parsed_sid,
+                                    device_id = %device_id,
+                                    reason,
+                                    "Preview stream failed before first byte"
+                                );
+                                return preview_err(
+                                    StatusCode::FAILED_DEPENDENCY,
+                                    "transfer_failed",
+                                    "File transfer failed before any data arrived.",
+                                );
+                            }
+                            Some(StreamEvent::Done) | None => {
+                                return preview_err(
+                                    StatusCode::FAILED_DEPENDENCY,
+                                    "transfer_failed",
+                                    "File transfer ended before any data arrived.",
+                                );
+                            }
+                        },
+                        changed = meta_rx.changed() => {
+                            if changed.is_err() || *meta_rx.borrow() == SlotMeta::Cancelled {
+                                if let Ok(StreamEvent::Chunk(chunk)) = rx.try_recv() {
+                                    break chunk;
+                                }
+                                return preview_err(
+                                    StatusCode::FAILED_DEPENDENCY,
+                                    "transfer_failed",
+                                    "File transfer failed before any data arrived.",
+                                );
+                            }
+                        }
+                        _ = &mut start_deadline => {
+                            return preview_err(
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                "transfer_timeout",
+                                "Timed out waiting for the file stream from the source machine.",
+                            );
+                        }
                     }
-                    if tx.send(Ok(chunk)).await.is_err() {
-                        break;
-                    }
-                    offset += FILE_PREVIEW_BLOCK_BYTES as u64;
                 }
-                Err(_) => {
-                    let _ = tx
-                        .send(Err(std::io::Error::other("File transfer interrupted")))
-                        .await;
-                    break;
+            };
+
+            // Hold back the final chunk until StreamEvent::Done confirms every
+            // segment finished with exact byte count and unchanged metadata.
+            let stream_state = (rx, meta_rx, Some(first_chunk), ticket_guard, false);
+            let body_stream = futures_util::stream::unfold(
+                stream_state,
+                |(mut rx, mut meta_rx, mut pending, mut guard, finished)| async move {
+                    if finished {
+                        return None;
+                    }
+                    let idle = tokio::time::sleep(FILE_PREVIEW_IDLE_TIMEOUT);
+                    tokio::pin!(idle);
+                    loop {
+                        tokio::select! {
+                            ev = rx.recv() => match ev {
+                                Some(StreamEvent::Chunk(next)) => {
+                                    let emit = pending.replace(next);
+                                    return emit.map(|bytes| {
+                                        (
+                                            Ok::<Vec<u8>, std::io::Error>(bytes),
+                                            (rx, meta_rx, pending, guard, false),
+                                        )
+                                    });
+                                }
+                                Some(StreamEvent::Done) => {
+                                    guard.completed = true;
+                                    let last = pending.take();
+                                    return last.map(|bytes| {
+                                        (
+                                            Ok::<Vec<u8>, std::io::Error>(bytes),
+                                            (rx, meta_rx, None, guard, true),
+                                        )
+                                    });
+                                }
+                                Some(StreamEvent::Failed(_)) | None => {
+                                    // Never emit `pending` so the client cannot accept a torn file.
+                                    let _ = pending.take();
+                                    return Some((
+                                        Err(std::io::Error::other("File transfer interrupted")),
+                                        (rx, meta_rx, None, guard, true),
+                                    ));
+                                }
+                            },
+                            changed = meta_rx.changed() => {
+                                // Only fail if `Done` is not already buffered in `rx`.
+                                if changed.is_err() || *meta_rx.borrow() == SlotMeta::Cancelled {
+                                    if let Ok(ev) = rx.try_recv() {
+                                        match ev {
+                                            StreamEvent::Chunk(next) => {
+                                                let emit = pending.replace(next);
+                                                return emit.map(|bytes| {
+                                                    (
+                                                        Ok::<Vec<u8>, std::io::Error>(bytes),
+                                                        (rx, meta_rx, pending, guard, false),
+                                                    )
+                                                });
+                                            }
+                                            StreamEvent::Done => {
+                                                guard.completed = true;
+                                                let last = pending.take();
+                                                return last.map(|bytes| {
+                                                    (
+                                                        Ok::<Vec<u8>, std::io::Error>(bytes),
+                                                        (rx, meta_rx, None, guard, true),
+                                                    )
+                                                });
+                                            }
+                                            StreamEvent::Failed(_) => {}
+                                        }
+                                    }
+                                    let _ = pending.take();
+                                    return Some((
+                                        Err(std::io::Error::other("File transfer interrupted")),
+                                        (rx, meta_rx, None, guard, true),
+                                    ));
+                                }
+                            }
+                            _ = &mut idle => {
+                                let _ = pending.take();
+                                return Some((
+                                    Err(std::io::Error::other("File transfer timed out")),
+                                    (rx, meta_rx, None, guard, true),
+                                ));
+                            }
+                        }
+                    }
+                },
+            );
+
+            let mut resp = Response::new(Body::from_stream(body_stream));
+            apply_preview_headers(&mut resp, expected_size);
+            resp
+        }
+    }
+}
+
+trait TapPreviewLog {
+    fn tap_log_err(self, session_id: &str, message: &str) -> Self;
+}
+
+impl TapPreviewLog for Response {
+    fn tap_log_err(self, session_id: &str, message: &str) -> Self {
+        tracing::warn!(session_id = %session_id, error = %message, "Preview catalog read failed");
+        self
+    }
+}
+
+fn parse_strict_content_length(headers: &HeaderMap) -> Result<Option<u64>, &'static str> {
+    let mut values = headers.get_all(header::CONTENT_LENGTH).iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err("duplicate_content_length");
+    }
+    let raw = first.to_str().map_err(|_| "invalid_content_length")?;
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("invalid_content_length");
+    }
+    raw.parse::<u64>()
+        .map(Some)
+        .map_err(|_| "invalid_content_length")
+}
+
+async fn fail_segment(
+    state: &AppState,
+    ticket: &str,
+    slot: &PreviewStreamSlot,
+    reason: &'static str,
+    status: StatusCode,
+    message: &'static str,
+) -> Response {
+    {
+        let mut progress = slot.progress.lock().unwrap_or_else(|e| e.into_inner());
+        progress.failed = true;
+        progress.in_flight = false;
+    }
+    state.console_dispatcher.preview_streams.remove(ticket);
+    // Notify via `meta` so the viewer wakes immediately even when `tx` is full.
+    let _ = slot.tx.try_send(StreamEvent::Failed(reason));
+    let _ = slot.meta.send_replace(SlotMeta::Cancelled);
+    preview_err(status, "transfer_failed", message)
+}
+
+async fn send_stream_event(slot: &PreviewStreamSlot, event: StreamEvent) -> Result<(), &'static str> {
+    match tokio::time::timeout(FILE_PREVIEW_IDLE_TIMEOUT, slot.tx.send(event)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) => Err("viewer_closed"),
+        Err(_) => Err("viewer_stalled"),
+    }
+}
+
+pub async fn put_preview_stream_handler(
+    State(state): State<AppState>,
+    Path((ticket, segment_raw)): Path<(String, String)>,
+    req: Request,
+) -> Response {
+    let principal = match verify_agents_caller_without_rate_limit(req.headers(), &state).await {
+        Ok(p) => p,
+        Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
+    };
+    if Uuid::parse_str(&ticket).is_err() {
+        return preview_err(
+            StatusCode::NOT_FOUND,
+            "file_unavailable",
+            "Unknown preview stream.",
+        );
+    }
+    if segment_raw.is_empty() || !segment_raw.bytes().all(|b| b.is_ascii_digit()) {
+        return preview_err(
+            StatusCode::BAD_REQUEST,
+            "transfer_failed",
+            "Invalid preview segment index.",
+        );
+    }
+    let Ok(segment) = segment_raw.parse::<u32>() else {
+        return preview_err(
+            StatusCode::BAD_REQUEST,
+            "transfer_failed",
+            "Invalid preview segment index.",
+        );
+    };
+
+    let Some(slot) = state.console_dispatcher.preview_streams.get(&ticket) else {
+        return preview_err(
+            StatusCode::NOT_FOUND,
+            "file_unavailable",
+            "Unknown preview stream.",
+        );
+    };
+    if principal.owner_id != slot.owner_id {
+        return preview_err(StatusCode::FORBIDDEN, "forbidden", "Forbidden.");
+    }
+    // Fail closed when auth is enabled: device tokens must match the ticket's device.
+    let device_ok = match principal.device_id.as_deref() {
+        Some(d) => d == slot.device_id,
+        None => state.auth.auth_disabled,
+    };
+    if !device_ok {
+        return preview_err(StatusCode::FORBIDDEN, "forbidden", "Forbidden.");
+    }
+
+    let compressed = match parse_preview_encoding(req.headers()) {
+        Ok(c) => c,
+        Err(reason) => {
+            tracing::info!(session_id = %slot.session_id, reason, "Rejected preview upload encoding");
+            return preview_err(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "transfer_failed",
+                "Unsupported preview Content-Encoding.",
+            );
+        }
+    };
+    let content_length = match parse_strict_content_length(req.headers()) {
+        Ok(len) => len,
+        Err(_) => {
+            return preview_err(
+                StatusCode::BAD_REQUEST,
+                "transfer_failed",
+                "Invalid Content-Length header.",
+            );
+        }
+    };
+
+    // Wait briefly if HTTP PUT arrived ahead of the WebSocket open reply.
+    let mut meta_rx = slot.meta.subscribe();
+    let (expected_size, segment_bytes, total_segments) = loop {
+        let current = *meta_rx.borrow_and_update();
+        match current {
+            SlotMeta::Ready {
+                expected_size,
+                segment_bytes,
+                total_segments,
+            } => break (expected_size, segment_bytes, total_segments),
+            SlotMeta::Cancelled => {
+                return preview_err(
+                    StatusCode::NOT_FOUND,
+                    "file_unavailable",
+                    "Preview cancelled.",
+                );
+            }
+            SlotMeta::AwaitingMeta => {
+                match tokio::time::timeout(FILE_PREVIEW_START_TIMEOUT, meta_rx.changed()).await {
+                    Ok(Ok(())) => continue,
+                    _ => {
+                        return preview_err(
+                            StatusCode::NOT_FOUND,
+                            "file_unavailable",
+                            "Preview cancelled or timed out.",
+                        );
+                    }
                 }
             }
         }
-        let _ = state
-            .control_registry
-            .send_command(
-                owner_id,
-                &device_id,
-                "session.file_block",
-                json!({"transfer": ticket, "close": true}),
-                Duration::from_secs(2),
+    };
+
+    let seg_offset = (segment as u64).saturating_mul(segment_bytes);
+    if segment >= total_segments || seg_offset >= expected_size {
+        return preview_err(
+            StatusCode::CONFLICT,
+            "transfer_failed",
+            "Unexpected preview segment.",
+        );
+    }
+
+    // Claim the segment BEFORE Content-Length / encoding checks so a stray or
+    // duplicate PUT cannot fail an active healthy segment.
+    {
+        let mut progress = slot.progress.lock().unwrap_or_else(|e| e.into_inner());
+        if progress.cancelled || progress.failed {
+            return preview_err(
+                StatusCode::NOT_FOUND,
+                "file_unavailable",
+                "Preview cancelled.",
+            );
+        }
+        if segment != progress.next_segment || progress.in_flight {
+            return preview_err(
+                StatusCode::CONFLICT,
+                "transfer_failed",
+                "Out-of-order or duplicate preview segment.",
+            );
+        }
+        progress.in_flight = true;
+    }
+    let mut seg_guard = SegmentGuard {
+        dispatcher: Arc::clone(&state.console_dispatcher),
+        ticket: ticket.clone(),
+        slot: Arc::clone(&slot),
+        disarmed: false,
+    };
+
+    let seg_raw_len = (expected_size - seg_offset).min(segment_bytes);
+    let max_wire = if compressed {
+        zstd_max_wire_bytes(seg_raw_len)
+    } else {
+        seg_raw_len
+    };
+    if let Some(cl) = content_length {
+        if (!compressed && cl != seg_raw_len) || cl > max_wire {
+            return fail_segment(
+                &state,
+                &ticket,
+                &slot,
+                "invalid_content_length",
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Preview segment size does not match expected length.",
             )
             .await;
-    });
+        }
+    }
 
-    let stream = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx));
-    let mut resp = Response::new(Body::from_stream(stream));
-    apply_headers(&mut resp);
-    resp
+    let mut decoder = if compressed {
+        match zstd::stream::raw::Decoder::new() {
+            Ok(mut d) => {
+                if d.set_parameter(zstd::zstd_safe::DParameter::WindowLogMax(
+                    FILE_PREVIEW_ZSTD_WINDOW_LOG,
+                ))
+                .is_err()
+                {
+                    return fail_segment(
+                        &state,
+                        &ticket,
+                        &slot,
+                        "zstd_init_failed",
+                        StatusCode::FAILED_DEPENDENCY,
+                        "Unable to initialize zstd decoder.",
+                    )
+                    .await;
+                }
+                Some(d)
+            }
+            Err(_) => {
+                return fail_segment(
+                    &state,
+                    &ticket,
+                    &slot,
+                    "zstd_init_failed",
+                    StatusCode::FAILED_DEPENDENCY,
+                    "Unable to initialize zstd decoder.",
+                )
+                .await;
+            }
+        }
+    } else {
+        None
+    };
+
+    let mut wire_bytes = 0u64;
+    let mut seg_decoded = 0u64;
+    let mut last_zstd_remaining = 0usize;
+    let mut out_scratch = if compressed {
+        vec![0u8; FILE_PREVIEW_DECODE_STEP_BYTES]
+    } else {
+        Vec::new()
+    };
+    let mut data_stream = req.into_body().into_data_stream();
+
+    loop {
+        let next = tokio::time::timeout(FILE_PREVIEW_IDLE_TIMEOUT, data_stream.next()).await;
+        match next {
+            Ok(Some(Ok(chunk))) => {
+                if chunk.is_empty() {
+                    continue;
+                }
+                wire_bytes = wire_bytes.saturating_add(chunk.len() as u64);
+                if wire_bytes > max_wire {
+                    return fail_segment(
+                        &state,
+                        &ticket,
+                        &slot,
+                        "wire_limit_exceeded",
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "Preview upload exceeded allowed size.",
+                    )
+                    .await;
+                }
+                if let Some(dec) = decoder.as_mut() {
+                    let mut in_pos = 0usize;
+                    let mut output_full = false;
+                    while in_pos < chunk.len() || output_full {
+                        let mut in_buf = zstd::stream::raw::InBuffer::around(&chunk[in_pos..]);
+                        let mut out_buf =
+                            zstd::stream::raw::OutBuffer::around(out_scratch.as_mut_slice());
+                        let remaining =
+                            match zstd::stream::raw::Operation::run(dec, &mut in_buf, &mut out_buf)
+                            {
+                                Ok(s) => s,
+                                Err(_) => {
+                                    return fail_segment(
+                                        &state,
+                                        &ticket,
+                                        &slot,
+                                        "zstd_corrupt",
+                                        StatusCode::BAD_REQUEST,
+                                        "Corrupt compressed preview stream.",
+                                    )
+                                    .await;
+                                }
+                            };
+                        let read_now = in_buf.pos();
+                        let written = out_buf.pos();
+                        // Only update `last_zstd_remaining` when the call made progress;
+                        // an empty follow-up flush after a 64 KiB-aligned frame end
+                        // returns nonzero ("waiting for next frame") in libzstd 1.6.
+                        if read_now > 0 || written > 0 {
+                            last_zstd_remaining = remaining;
+                        }
+                        output_full = written == FILE_PREVIEW_DECODE_STEP_BYTES;
+                        seg_decoded = seg_decoded.saturating_add(written as u64);
+                        if seg_decoded > seg_raw_len {
+                            return fail_segment(
+                                &state,
+                                &ticket,
+                                &slot,
+                                "decoded_limit_exceeded",
+                                StatusCode::PAYLOAD_TOO_LARGE,
+                                "Decompressed preview exceeded expected file size.",
+                            )
+                            .await;
+                        }
+                        if written > 0 {
+                            if let Err(reason) = send_stream_event(
+                                &slot,
+                                StreamEvent::Chunk(out_buf.as_slice().to_vec()),
+                            )
+                            .await
+                            {
+                                return fail_segment(
+                                    &state,
+                                    &ticket,
+                                    &slot,
+                                    reason,
+                                    if reason == "viewer_stalled" {
+                                        StatusCode::REQUEST_TIMEOUT
+                                    } else {
+                                        StatusCode::CONFLICT
+                                    },
+                                    if reason == "viewer_stalled" {
+                                        "Viewer stopped reading preview."
+                                    } else {
+                                        "Viewer closed preview."
+                                    },
+                                )
+                                .await;
+                            }
+                        }
+                        if read_now == 0 && written == 0 {
+                            if in_pos < chunk.len() {
+                                return fail_segment(
+                                    &state,
+                                    &ticket,
+                                    &slot,
+                                    "zstd_stalled",
+                                    StatusCode::BAD_REQUEST,
+                                    "Invalid compressed preview stream.",
+                                )
+                                .await;
+                            }
+                            break;
+                        }
+                        in_pos += read_now;
+                    }
+                } else {
+                    seg_decoded = seg_decoded.saturating_add(chunk.len() as u64);
+                    if seg_decoded > seg_raw_len {
+                        return fail_segment(
+                            &state,
+                            &ticket,
+                            &slot,
+                            "raw_limit_exceeded",
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "Preview upload exceeded expected file size.",
+                        )
+                        .await;
+                    }
+                    if let Err(reason) =
+                        send_stream_event(&slot, StreamEvent::Chunk(chunk.to_vec())).await
+                    {
+                        return fail_segment(
+                            &state,
+                            &ticket,
+                            &slot,
+                            reason,
+                            if reason == "viewer_stalled" {
+                                StatusCode::REQUEST_TIMEOUT
+                            } else {
+                                StatusCode::CONFLICT
+                            },
+                            if reason == "viewer_stalled" {
+                                "Viewer stopped reading preview."
+                            } else {
+                                "Viewer closed preview."
+                            },
+                        )
+                        .await;
+                    }
+                }
+            }
+            Ok(Some(Err(_))) => {
+                return fail_segment(
+                    &state,
+                    &ticket,
+                    &slot,
+                    "body_read_error",
+                    StatusCode::FAILED_DEPENDENCY,
+                    "Preview upload stream interrupted.",
+                )
+                .await;
+            }
+            Ok(None) => break,
+            Err(_) => {
+                return fail_segment(
+                    &state,
+                    &ticket,
+                    &slot,
+                    "upload_idle_timeout",
+                    StatusCode::REQUEST_TIMEOUT,
+                    "Preview upload stalled.",
+                )
+                .await;
+            }
+        }
+    }
+
+    if compressed && last_zstd_remaining != 0 {
+        return fail_segment(
+            &state,
+            &ticket,
+            &slot,
+            "zstd_truncated",
+            StatusCode::BAD_REQUEST,
+            "Compressed preview segment ended prematurely.",
+        )
+        .await;
+    }
+    if seg_decoded != seg_raw_len {
+        return fail_segment(
+            &state,
+            &ticket,
+            &slot,
+            "segment_size_mismatch",
+            StatusCode::BAD_REQUEST,
+            "Preview segment size did not match expected length.",
+        )
+        .await;
+    }
+
+    let is_final = {
+        let mut progress = slot.progress.lock().unwrap_or_else(|e| e.into_inner());
+        if progress.cancelled || progress.failed {
+            return preview_err(
+                StatusCode::CONFLICT,
+                "transfer_failed",
+                "Preview cancelled.",
+            );
+        }
+        progress.total_decoded = progress.total_decoded.saturating_add(seg_decoded);
+        progress.next_segment += 1;
+        progress.in_flight = false;
+        progress.next_segment == total_segments
+    };
+    if is_final {
+        let total_decoded = slot
+            .progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .total_decoded;
+        if total_decoded != expected_size {
+            return fail_segment(
+                &state,
+                &ticket,
+                &slot,
+                "total_size_mismatch",
+                StatusCode::BAD_REQUEST,
+                "Total preview size did not match expected length.",
+            )
+            .await;
+        }
+        if let Err(reason) = send_stream_event(&slot, StreamEvent::Done).await {
+            return fail_segment(
+                &state,
+                &ticket,
+                &slot,
+                reason,
+                if reason == "viewer_stalled" {
+                    StatusCode::REQUEST_TIMEOUT
+                } else {
+                    StatusCode::CONFLICT
+                },
+                if reason == "viewer_stalled" {
+                    "Viewer stopped reading preview."
+                } else {
+                    "Viewer closed preview."
+                },
+            )
+            .await;
+        }
+        seg_guard.disarmed = true;
+        state.console_dispatcher.preview_streams.remove(&ticket);
+    } else {
+        seg_guard.disarmed = true;
+    }
+    StatusCode::OK.into_response()
 }
 
 // ---------------------------------------------------------------------------
@@ -3982,6 +4793,7 @@ mod tests {
     };
     use crate::normalizer_pool::NormalizerPoolConfig;
     use crate::routes_health::BuildInfo;
+    use base64::Engine;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn make_test_tenant(tmp_root: &std::path::Path, tenant_id: &str) -> TenantContext {
@@ -4477,32 +5289,41 @@ mod tests {
         // Legitimate filenames containing double dots are fine
         assert!(validate_preview_file_path("/tmp/foo..bar.txt").is_ok());
 
-        // Binary block frame decoding & 256 MiB / 512 KiB caps
+        // Inline binary frame decoding & exact-size / 256 KiB inline cap
         let cmd_uuid = Uuid::parse_str("12345678-1234-4123-8123-123456789abc").unwrap();
         let mut frame = Vec::new();
         frame.extend_from_slice(cmd_uuid.as_bytes());
         frame.extend_from_slice(&11u64.to_be_bytes());
         frame.extend_from_slice(b"hello world");
-        let decoded = decode_file_block_frame(&frame).expect("valid frame");
+        let decoded = decode_inline_file_frame(&frame).expect("valid inline frame");
         assert_eq!(decoded.command_id, "12345678-1234-4123-8123-123456789abc");
         assert_eq!(decoded.size, 11);
         assert_eq!(decoded.data, b"hello world");
 
-        // Size > 256 MiB rejected
-        let mut huge_size_frame = Vec::new();
-        huge_size_frame.extend_from_slice(cmd_uuid.as_bytes());
-        huge_size_frame.extend_from_slice(&(FILE_PREVIEW_MAX_BYTES + 1).to_be_bytes());
-        assert!(decode_file_block_frame(&huge_size_frame).is_none());
+        // 0-byte inline frame accepted
+        let mut empty_frame = Vec::new();
+        empty_frame.extend_from_slice(cmd_uuid.as_bytes());
+        empty_frame.extend_from_slice(&0u64.to_be_bytes());
+        let empty = decode_inline_file_frame(&empty_frame).expect("valid empty inline frame");
+        assert_eq!(empty.size, 0);
+        assert!(empty.data.is_empty());
 
-        // Block payload > 512 KiB rejected
-        let mut huge_block_frame = Vec::with_capacity(24 + FILE_PREVIEW_BLOCK_BYTES + 1);
+        // Size mismatch rejected
+        let mut mismatch_frame = Vec::new();
+        mismatch_frame.extend_from_slice(cmd_uuid.as_bytes());
+        mismatch_frame.extend_from_slice(&12u64.to_be_bytes());
+        mismatch_frame.extend_from_slice(b"hello world");
+        assert!(decode_inline_file_frame(&mismatch_frame).is_none());
+
+        // Inline payload > 256 KiB rejected
+        let mut huge_block_frame = Vec::with_capacity(24 + FILE_PREVIEW_INLINE_BYTES + 1);
         huge_block_frame.extend_from_slice(cmd_uuid.as_bytes());
-        huge_block_frame.extend_from_slice(&(FILE_PREVIEW_BLOCK_BYTES as u64 + 1).to_be_bytes());
-        huge_block_frame.resize(24 + FILE_PREVIEW_BLOCK_BYTES + 1, 0xAB);
-        assert!(decode_file_block_frame(&huge_block_frame).is_none());
+        huge_block_frame.extend_from_slice(&(FILE_PREVIEW_INLINE_BYTES as u64 + 1).to_be_bytes());
+        huge_block_frame.resize(24 + FILE_PREVIEW_INLINE_BYTES + 1, 0xAB);
+        assert!(decode_inline_file_frame(&huge_block_frame).is_none());
 
         // Truncated header rejected
-        assert!(decode_file_block_frame(&frame[..23]).is_none());
+        assert!(decode_inline_file_frame(&frame[..23]).is_none());
     }
 
     #[test]
@@ -4829,5 +5650,1085 @@ mod tests {
             json!("fix workspace sse state delta")
         );
         assert_eq!(summary["title_source"], json!("prompt"));
+    }
+
+    fn seed_preview_session(
+        db_path: &std::path::Path,
+        owner_id: i64,
+        session_id: &str,
+        device_id: &str,
+    ) {
+        let now = "2026-12-19T20:00:00Z";
+        let thread_id = Uuid::new_v4().hyphenated().to_string();
+        let conn = rusqlite::Connection::open(db_path).unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO users (id, email, is_active, created_at) VALUES (?1, ?2, 1, ?3)",
+            rusqlite::params![owner_id, format!("user-{owner_id}@test.local"), now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions \
+             (session_id, tenant_id, owner_id, provider, machine_id, environment, project, cwd, \
+              render_state, user_messages, started_at, last_activity_at, commit_seq, created_at, updated_at) \
+             VALUES (?1, 'default', ?2, 'codex', ?3, 'production', 'demo', '/work/demo', 'ready', 1, ?4, ?4, 1, ?4, ?4)",
+            rusqlite::params![session_id, owner_id.to_string(), device_id, now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO live_session_catalog \
+             (session_id, provider, environment, device_id, project, cwd, primary_thread_id, origin_kind, \
+              user_messages, started_at, updated_at, last_activity_at, user_hidden_from_timeline) \
+             VALUES (?1, 'codex', 'production', ?2, 'demo', '/work/demo', ?3, 'managed', 1, ?4, ?4, ?4, 0)",
+            rusqlite::params![session_id, device_id, thread_id, now],
+        )
+        .unwrap();
+    }
+
+    async fn spawn_preview_test_server(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[tokio::test]
+    async fn preview_stream_end_to_end_over_ws_and_http() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+        let tmp_root =
+            std::env::temp_dir().join(format!("longhouse-preview-e2e-{}", Uuid::new_v4().simple()));
+        let tenant = make_test_tenant(&tmp_root, "preview-e2e");
+        let state = tenant.app_state();
+        let db_path = tmp_root.join("preview-e2e").join("live.db");
+        let session_id = Uuid::new_v4().hyphenated().to_string();
+        let device_id = "dev-preview";
+        seed_preview_session(&db_path, 1, &session_id, device_id);
+
+        let app = Router::new()
+            .route(
+                "/api/agents/control/ws",
+                get(crate::control_channel::control_ws_handler),
+            )
+            .merge(router())
+            .with_state(state.clone());
+        let (base_url, server_handle) = spawn_preview_test_server(app).await;
+        let ws_url = format!(
+            "{}/api/agents/control/ws",
+            base_url.replace("http://", "ws://")
+        );
+        let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+        ws.send(WsMsg::Text(
+            json!({
+                "type": "hello",
+                "schema_version": 1,
+                "device_id": device_id,
+                "machine_name": device_id,
+                "supports": [],
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        let _ack = ws.next().await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let http = reqwest::Client::new();
+        let preview_url = format!("{base_url}/api/timeline/sessions/{session_id}/preview-file");
+
+        // 1. 0-byte inline reply verifies explicit top-level session_id and zero base64.
+        let post = tokio::spawn({
+            let http = http.clone();
+            let preview_url = preview_url.clone();
+            async move {
+                http.post(&preview_url)
+                    .json(&json!({"path": "~/Drop/empty.txt"}))
+                    .send()
+                    .await
+                    .unwrap()
+            }
+        });
+        let frame: Value = loop {
+            match ws.next().await.unwrap().unwrap() {
+                WsMsg::Text(txt) => {
+                    let v: Value = serde_json::from_str(&txt).unwrap();
+                    if v["type"] == "command" {
+                        break v;
+                    }
+                }
+                _ => continue,
+            }
+        };
+        assert_eq!(frame["command_type"], "session.file_stream");
+        assert_eq!(frame["session_id"], session_id);
+        let cmd_id = Uuid::parse_str(frame["command_id"].as_str().unwrap()).unwrap();
+        let mut bin = Vec::from(cmd_id.as_bytes().as_slice());
+        bin.extend_from_slice(&0u64.to_be_bytes());
+        ws.send(WsMsg::Binary(bin.into())).await.unwrap();
+        let resp = post.await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers().get(header::CONTENT_LENGTH).unwrap(), "0");
+        assert!(resp.bytes().await.unwrap().is_empty());
+        assert_eq!(state.console_dispatcher.preview_streams.len(), 0);
+
+        // 2. 703 KiB HTML streamed with zstd -> host decompresses, serves exact Content-Length.
+        let html_payload = "<!doctype html><p>review</p>\n".repeat(25_000); // 725,000 B (> 512 KiB)
+        let html_len = html_payload.len() as u64;
+        let compressed = zstd::stream::encode_all(html_payload.as_bytes(), 1).unwrap();
+        assert!(compressed.len() < html_payload.len() / 2);
+        let post = tokio::spawn({
+            let http = http.clone();
+            let preview_url = preview_url.clone();
+            async move {
+                http.post(&preview_url)
+                    .json(&json!({"path": "~/Drop/Review.html"}))
+                    .send()
+                    .await
+                    .unwrap()
+            }
+        });
+        let frame: Value = loop {
+            match ws.next().await.unwrap().unwrap() {
+                WsMsg::Text(txt) => {
+                    let v: Value = serde_json::from_str(&txt).unwrap();
+                    if v["type"] == "command" {
+                        break v;
+                    }
+                }
+                _ => continue,
+            }
+        };
+        assert_eq!(frame["session_id"], session_id);
+        let ticket = frame["payload"]["ticket"].as_str().unwrap().to_string();
+        let cmd_id = frame["command_id"].as_str().unwrap().to_string();
+        // Exercise WS/HTTP reordering: PUT /0 arrives before the WS open reply!
+        let put = tokio::spawn({
+            let http = http.clone();
+            let url = format!("{base_url}/api/agents/preview-streams/{ticket}/0");
+            let body = compressed.clone();
+            async move {
+                http.put(url)
+                    .header("Content-Encoding", "zstd")
+                    .body(body)
+                    .send()
+                    .await
+                    .unwrap()
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        ws.send(WsMsg::Text(
+            json!({
+                "type": "command_result",
+                "command_id": cmd_id,
+                "ok": true,
+                "result": { "mode": "stream", "size": html_len },
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(put.await.unwrap().status(), StatusCode::OK);
+        let resp = post.await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.headers().get(header::CONTENT_ENCODING).is_none());
+        assert_eq!(
+            resp.headers().get(header::CONTENT_LENGTH).unwrap(),
+            &html_len.to_string()
+        );
+        let got = resp.bytes().await.unwrap();
+        assert_eq!(got.as_ref(), html_payload.as_bytes());
+        assert_eq!(state.console_dispatcher.preview_streams.len(), 0);
+
+        // 3. Old engine unsupported_command -> 424 engine_upgrade_required (never 502/504).
+        let post = tokio::spawn({
+            let http = http.clone();
+            let preview_url = preview_url.clone();
+            async move {
+                http.post(&preview_url)
+                    .json(&json!({"path": "~/Drop/Review.html"}))
+                    .send()
+                    .await
+                    .unwrap()
+            }
+        });
+        let frame: Value = loop {
+            match ws.next().await.unwrap().unwrap() {
+                WsMsg::Text(txt) => {
+                    let v: Value = serde_json::from_str(&txt).unwrap();
+                    if v["type"] == "command" {
+                        break v;
+                    }
+                }
+                _ => continue,
+            }
+        };
+        ws.send(WsMsg::Text(
+            json!({
+                "type": "command_result",
+                "command_id": frame["command_id"],
+                "ok": false,
+                "error": { "code": "unsupported_command", "message": "old engine" },
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        let resp = post.await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FAILED_DEPENDENCY);
+        let err_json: Value = resp.json().await.unwrap();
+        assert_eq!(err_json["detail"]["code"], "engine_upgrade_required");
+
+        // 4. Machine busy -> 429 transfer_busy.
+        let post = tokio::spawn({
+            let http = http.clone();
+            let preview_url = preview_url.clone();
+            async move {
+                http.post(&preview_url)
+                    .json(&json!({"path": "~/Drop/Review.html"}))
+                    .send()
+                    .await
+                    .unwrap()
+            }
+        });
+        let frame: Value = loop {
+            match ws.next().await.unwrap().unwrap() {
+                WsMsg::Text(txt) => {
+                    let v: Value = serde_json::from_str(&txt).unwrap();
+                    if v["type"] == "command" {
+                        break v;
+                    }
+                }
+                _ => continue,
+            }
+        };
+        ws.send(WsMsg::Text(
+            json!({
+                "type": "command_result",
+                "command_id": frame["command_id"],
+                "ok": false,
+                "error": { "code": "busy", "message": "busy" },
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        let resp = post.await.unwrap();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        let err_json: Value = resp.json().await.unwrap();
+        assert_eq!(err_json["detail"]["code"], "transfer_busy");
+
+        // 5. Mid-stream abort must NOT deliver the held-back final chunk (torn-file guard).
+        let expected_size = 200_000u64;
+        let post = tokio::spawn({
+            let http = http.clone();
+            let preview_url = preview_url.clone();
+            async move {
+                let r = http
+                    .post(&preview_url)
+                    .json(&json!({"path": "~/Drop/torn.bin"}))
+                    .send()
+                    .await
+                    .unwrap();
+                r.bytes().await
+            }
+        });
+        let frame: Value = loop {
+            match ws.next().await.unwrap().unwrap() {
+                WsMsg::Text(txt) => {
+                    let v: Value = serde_json::from_str(&txt).unwrap();
+                    if v["type"] == "command" {
+                        break v;
+                    }
+                }
+                _ => continue,
+            }
+        };
+        let ticket = frame["payload"]["ticket"].as_str().unwrap().to_string();
+        ws.send(WsMsg::Text(
+            json!({
+                "type": "command_result",
+                "command_id": frame["command_id"],
+                "ok": true,
+                "result": { "mode": "stream", "size": expected_size },
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        // Send only 120,000 bytes (short of 200,000) with matching Content-Length -> rejected!
+        let short_put = http
+            .put(format!("{base_url}/api/agents/preview-streams/{ticket}/0"))
+            .body(vec![b'x'; 120_000])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(short_put.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let body_res = post.await.unwrap();
+        assert!(body_res.is_ok(), "pre-200 failure returns JSON error body");
+        assert!(body_res.unwrap().len() < expected_size as usize);
+
+        server_handle.abort();
+        drop(state);
+        drop(tenant);
+        let _ = std::fs::remove_dir_all(&tmp_root);
+    }
+
+    #[tokio::test]
+    async fn preview_stream_guards_bombs_encoding_multisegment_and_cancel() {
+        use axum::http::{Method, Request as HttpRequest};
+        use tower::ServiceExt;
+        let tmp_root = std::env::temp_dir().join(format!(
+            "longhouse-preview-guards-{}",
+            Uuid::new_v4().simple()
+        ));
+        let tenant = make_test_tenant(&tmp_root, "preview-guards");
+        let state = tenant.app_state();
+        let app = Router::new().merge(router()).with_state(state.clone());
+
+        // A. Multi-segment (3 segments) completes cleanly and empties registry.
+        let ticket = Uuid::new_v4().hyphenated().to_string();
+        let (slot, mut rx) = state.console_dispatcher.preview_streams.register(
+            ticket.clone(),
+            1,
+            "dev-a".to_string(),
+            Uuid::new_v4().hyphenated().to_string(),
+        );
+        let seg_size = 100u64;
+        let _ = slot.meta.send_replace(SlotMeta::Ready {
+            expected_size: 250,
+            segment_bytes: seg_size,
+            total_segments: 3,
+        });
+        let reader = tokio::spawn(async move {
+            let mut out = Vec::new();
+            while let Some(ev) = rx.recv().await {
+                match ev {
+                    StreamEvent::Chunk(c) => out.extend_from_slice(&c),
+                    StreamEvent::Done => return Ok(out),
+                    StreamEvent::Failed(r) => return Err(r),
+                }
+            }
+            Err("eof_without_done")
+        });
+        // Out-of-order segment 1 rejected with 409 without consuming slot.
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::PUT)
+                    .uri(format!("/api/agents/preview-streams/{ticket}/1"))
+                    .body(Body::from(vec![b'b'; 100]))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        // Duplicate Content-Encoding rejected with 415.
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::PUT)
+                    .uri(format!("/api/agents/preview-streams/{ticket}/0"))
+                    .header("content-encoding", "zstd")
+                    .header("content-encoding", "gzip")
+                    .body(Body::from(vec![b'a'; 10]))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        // Valid segments 0 (raw), 1 (zstd), 2 (raw).
+        for (seg, bytes, enc) in [
+            (0, vec![b'a'; 100], None),
+            (
+                1,
+                zstd::stream::encode_all(vec![b'b'; 100].as_slice(), 1).unwrap(),
+                Some("zstd"),
+            ),
+            (2, vec![b'c'; 50], None),
+        ] {
+            let mut builder = HttpRequest::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/agents/preview-streams/{ticket}/{seg}"));
+            if let Some(e) = enc {
+                builder = builder.header("content-encoding", e);
+            }
+            let resp = app
+                .clone()
+                .oneshot(builder.body(Body::from(bytes)).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+        }
+        let got = reader.await.unwrap().unwrap();
+        let mut expected = vec![b'a'; 100];
+        expected.extend_from_slice(&vec![b'b'; 100]);
+        expected.extend_from_slice(&vec![b'c'; 50]);
+        assert_eq!(got, expected);
+        assert_eq!(state.console_dispatcher.preview_streams.len(), 0);
+
+        // B. Zstd decompression bomb rejected with 413 and fails viewer stream.
+        let bomb_ticket = Uuid::new_v4().hyphenated().to_string();
+        let (slot, mut rx) = state.console_dispatcher.preview_streams.register(
+            bomb_ticket.clone(),
+            1,
+            "dev-a".to_string(),
+            Uuid::new_v4().hyphenated().to_string(),
+        );
+        let _ = slot.meta.send_replace(SlotMeta::Ready {
+            expected_size: 1024,
+            segment_bytes: 1024,
+            total_segments: 1,
+        });
+        drop(slot);
+        let bomb = zstd::stream::encode_all(vec![0u8; 1024 * 1024].as_slice(), 1).unwrap();
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::PUT)
+                    .uri(format!("/api/agents/preview-streams/{bomb_ticket}/0"))
+                    .header("content-encoding", "zstd")
+                    .body(Body::from(bomb))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let mut saw_fail = false;
+        while let Some(ev) = rx.recv().await {
+            if matches!(ev, StreamEvent::Failed(_)) {
+                saw_fail = true;
+                break;
+            }
+        }
+        assert!(saw_fail);
+        assert_eq!(state.console_dispatcher.preview_streams.len(), 0);
+
+        // C. Truncated zstd frame rejected with 400.
+        let trunc_ticket = Uuid::new_v4().hyphenated().to_string();
+        let (slot, _rx) = state.console_dispatcher.preview_streams.register(
+            trunc_ticket.clone(),
+            1,
+            "dev-a".to_string(),
+            Uuid::new_v4().hyphenated().to_string(),
+        );
+        let _ = slot.meta.send_replace(SlotMeta::Ready {
+            expected_size: 5000,
+            segment_bytes: 5000,
+            total_segments: 1,
+        });
+        let mut truncated = zstd::stream::encode_all(vec![b'z'; 5000].as_slice(), 1).unwrap();
+        truncated.truncate(truncated.len() - 4);
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::PUT)
+                    .uri(format!("/api/agents/preview-streams/{trunc_ticket}/0"))
+                    .header("content-encoding", "zstd")
+                    .body(Body::from(truncated))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(state.console_dispatcher.preview_streams.len(), 0);
+
+        // D. Browser drop cleans up ticket and causes PUT to fail cleanly.
+        let drop_ticket = Uuid::new_v4().hyphenated().to_string();
+        let (slot, rx) = state.console_dispatcher.preview_streams.register(
+            drop_ticket.clone(),
+            1,
+            "dev-a".to_string(),
+            Uuid::new_v4().hyphenated().to_string(),
+        );
+        let _ = slot.meta.send_replace(SlotMeta::Ready {
+            expected_size: 100,
+            segment_bytes: 100,
+            total_segments: 1,
+        });
+        drop(rx);
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::PUT)
+                    .uri(format!("/api/agents/preview-streams/{drop_ticket}/0"))
+                    .body(Body::from(vec![b'q'; 100]))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        assert_eq!(state.console_dispatcher.preview_streams.len(), 0);
+
+        // E. Skippable-frame wire bomb rejected with 413 before reaching EOF.
+        let skip_ticket = Uuid::new_v4().hyphenated().to_string();
+        let (slot, _rx) = state.console_dispatcher.preview_streams.register(
+            skip_ticket.clone(),
+            1,
+            "dev-a".to_string(),
+            Uuid::new_v4().hyphenated().to_string(),
+        );
+        let _ = slot.meta.send_replace(SlotMeta::Ready {
+            expected_size: 64,
+            segment_bytes: 64,
+            total_segments: 1,
+        });
+        // Zstd skippable frame magic 0x184D2A50 + payload larger than max_wire_bytes(64).
+        let mut skippable = Vec::new();
+        skippable.extend_from_slice(&0x184D2A50u32.to_le_bytes());
+        skippable.extend_from_slice(&4096u32.to_le_bytes());
+        skippable.resize(skippable.len() + 4096, 0xAA);
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::PUT)
+                    .uri(format!("/api/agents/preview-streams/{skip_ticket}/0"))
+                    .header("content-encoding", "zstd")
+                    .body(Body::from(skippable))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(state.console_dispatcher.preview_streams.len(), 0);
+
+        drop(app);
+        drop(state);
+        let _ = std::fs::remove_dir_all(&tmp_root);
+    }
+
+    #[tokio::test]
+    async fn preview_stream_device_auth_fails_closed() {
+        use axum::http::{Method, Request as HttpRequest};
+        use tower::ServiceExt;
+        let tmp_root = std::env::temp_dir().join(format!(
+            "longhouse-preview-auth-{}",
+            Uuid::new_v4().simple()
+        ));
+        let dir = tmp_root.join("preview-auth");
+        std::fs::create_dir_all(dir.join("objects-v2")).unwrap();
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        let host = Arc::new(
+            HostContext::new(HostContextConfig {
+                build_info: BuildInfo {
+                    version: "0.2.0-test".to_string(),
+                    commit: "12345678".to_string(),
+                    commit_short: "12345678".to_string(),
+                    dirty: false,
+                    built_at: "2026-12-14T12:00:00Z".to_string(),
+                    channel: "dev".to_string(),
+                },
+                frontend_dist_dir: None,
+                static_dir: None,
+                normalizer: NormalizerPoolConfig::default(),
+                embedder: crate::embedder::EmbedderConfig::default(),
+            })
+            .unwrap(),
+        );
+        let db_path = dir.join("live.db");
+        let cfg = TenantConfig {
+            tenant_id: "preview-auth".to_string(),
+            stored_bytes_ceiling: 0,
+            catalog: CatalogConfig::InProcess {
+                database_path: db_path.clone(),
+                runtime_boot_id: Some("boot-test".to_string()),
+                embedding_projector_id: None,
+                writer_max_depth: 64,
+                writer_derived_max_depth: 16,
+                e2e_reset_enabled: false,
+            },
+            search: SearchConfig::Disabled,
+            objects_root: dir.join("objects-v2"),
+            data_dir: dir.join("data"),
+            auth: AuthConfig {
+                auth_disabled: false,
+                jwt_secret: Some("test-jwt-secret-0123456789abcdef".to_string()),
+                default_owner_id: 1,
+                control_plane_auth: false,
+            },
+            agents_rate_limit_max_requests: 600,
+            default_list_days_back: 14,
+            internal_api_secret: None,
+            public_origin_configured: false,
+            projectors: crate::projectors::ProjectorsConfig::default(),
+            utility: crate::routes_utility::UtilityConfig::default(),
+            auth_runtime: crate::routes_auth::AuthRuntimeConfig::default(),
+            frontend: crate::routes_frontend::FrontendConfig::default(),
+            storage: crate::routes_storage::StorageConfig::default(),
+            client_ws_hub: crate::routes_streams::ClientWsHubConfig::default(),
+        };
+        let tenant = TenantContext::open(host, cfg).unwrap();
+        let state = tenant.app_state();
+        let app = Router::new()
+            .merge(router())
+            .layer(axum::middleware::from_fn(crate::auth::probe_read_only))
+            .with_state(state.clone());
+
+        let token_right = "zdt_right_device_token_0123456789";
+        let token_wrong_dev = "zdt_wrong_device_token_0123456789";
+        let token_wrong_owner = "zdt_wrong_owner_token_0123456789";
+        let hash_hex = |tok: &str| {
+            let mut h = Sha256::new();
+            h.update(tok.as_bytes());
+            h.finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            let now = "2026-12-19T20:00:00Z";
+            for (uid, email) in [(1i64, "o1@test.local"), (2i64, "o2@test.local")] {
+                conn.execute(
+                    "INSERT OR REPLACE INTO users (id, email, is_active, created_at) VALUES (?1, ?2, 1, ?3)",
+                    rusqlite::params![uid, email, now],
+                )
+                .unwrap();
+            }
+            for (tid, owner, tok, dev) in [
+                ("t1", 1i64, token_right, "dev-owner"),
+                ("t2", 1i64, token_wrong_dev, "dev-other"),
+                ("t4", 2i64, token_wrong_owner, "dev-owner"),
+            ] {
+                conn.execute(
+                    "INSERT INTO device_tokens (id, owner_id, device_id, token_hash, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![tid, owner, dev, hash_hex(tok), now],
+                )
+                .unwrap();
+            }
+        }
+
+        let ticket = Uuid::new_v4().hyphenated().to_string();
+        let (slot, _rx) = state.console_dispatcher.preview_streams.register(
+            ticket.clone(),
+            1,
+            "dev-owner".to_string(),
+            Uuid::new_v4().hyphenated().to_string(),
+        );
+        let _ = slot.meta.send_replace(SlotMeta::Ready {
+            expected_size: 4,
+            segment_bytes: 4,
+            total_segments: 1,
+        });
+
+        // Probe token blocked by probe_read_only middleware.
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::PUT)
+                    .uri(format!("/api/agents/preview-streams/{ticket}/0"))
+                    .header("authorization", "Bearer lhp_probe_token")
+                    .body(Body::from(b"abcd".to_vec()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        // Wrong owner and wrong device both rejected with 403 without consuming slot.
+        for bad_tok in [token_wrong_owner, token_wrong_dev] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    HttpRequest::builder()
+                        .method(Method::PUT)
+                        .uri(format!("/api/agents/preview-streams/{ticket}/0"))
+                        .header("x-agents-token", bad_tok)
+                        .body(Body::from(b"abcd".to_vec()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        }
+        assert_eq!(state.console_dispatcher.preview_streams.len(), 1);
+
+        // Right owner + matching device succeeds!
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::PUT)
+                    .uri(format!("/api/agents/preview-streams/{ticket}/0"))
+                    .header("x-agents-token", token_right)
+                    .body(Body::from(b"abcd".to_vec()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(state.console_dispatcher.preview_streams.len(), 0);
+
+        drop(app);
+        drop(state);
+        drop(tenant);
+        let _ = std::fs::remove_dir_all(&tmp_root);
+    }
+
+    #[tokio::test]
+    async fn preview_stream_zstd_64k_aligned_truncation_trailing_and_post_200_abort() {
+        use axum::http::{Method, Request as HttpRequest};
+        use futures_util::SinkExt;
+        use std::io::Write;
+        use tokio_tungstenite::tungstenite::Message as WsMsg;
+        use tower::ServiceExt;
+
+        let tmp_root = std::env::temp_dir().join(format!(
+            "longhouse-preview-zstd-edge-{}",
+            Uuid::new_v4().simple()
+        ));
+        let tenant = make_test_tenant(&tmp_root, "preview-zstd-edge");
+        let state = tenant.app_state();
+        let db_path = tmp_root.join("preview-zstd-edge").join("live.db");
+        let session_id = Uuid::new_v4().hyphenated().to_string();
+        let device_id = "dev-zstd";
+        seed_preview_session(&db_path, 1, &session_id, device_id);
+        let app = Router::new()
+            .route(
+                "/api/agents/control/ws",
+                get(crate::control_channel::control_ws_handler),
+            )
+            .merge(router())
+            .with_state(state.clone());
+
+        // 1. Exact 64 KiB-aligned sizes (matching libzstd 1.6 empty flush edge case) + +/- 1 byte.
+        for raw_len in [
+            65_535usize,
+            65_536,
+            65_537,
+            327_679,
+            327_680,
+            327_681,
+            1_048_576,
+        ] {
+            let mut raw = Vec::with_capacity(raw_len);
+            let pattern = b"<!doctype html><style>body{color:#fff}</style><p>preview</p>\n";
+            while raw.len() < raw_len {
+                let take = (raw_len - raw.len()).min(pattern.len());
+                raw.extend_from_slice(&pattern[..take]);
+            }
+            let mut enc = zstd::stream::write::Encoder::new(Vec::new(), 1).unwrap();
+            enc.window_log(FILE_PREVIEW_ZSTD_WINDOW_LOG).unwrap();
+            for chunk in raw.chunks(64 * 1024) {
+                enc.write_all(chunk).unwrap();
+            }
+            let compressed = enc.finish().unwrap();
+
+            let ticket = Uuid::new_v4().hyphenated().to_string();
+            let (slot, mut rx) = state.console_dispatcher.preview_streams.register(
+                ticket.clone(),
+                1,
+                device_id.to_string(),
+                session_id.clone(),
+            );
+            let _ = slot.meta.send_replace(SlotMeta::Ready {
+                expected_size: raw_len as u64,
+                segment_bytes: FILE_PREVIEW_SEGMENT_BYTES,
+                total_segments: 1,
+            });
+            drop(slot);
+            let collector = tokio::spawn(async move {
+                let mut out = Vec::new();
+                while let Some(ev) = rx.recv().await {
+                    match ev {
+                        StreamEvent::Chunk(c) => out.extend_from_slice(&c),
+                        StreamEvent::Done => return Ok(out),
+                        StreamEvent::Failed(r) => return Err(r),
+                    }
+                }
+                Err("eof_without_done")
+            });
+            let resp = app
+                .clone()
+                .oneshot(
+                    HttpRequest::builder()
+                        .method(Method::PUT)
+                        .uri(format!("/api/agents/preview-streams/{ticket}/0"))
+                        .header("content-encoding", "zstd")
+                        .body(Body::from(compressed.clone()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "raw_len={raw_len} failed");
+            assert_eq!(collector.await.unwrap().unwrap(), raw);
+            assert_eq!(state.console_dispatcher.preview_streams.len(), 0);
+
+            // Truncated streams on 327,680 B must still be rejected.
+            if raw_len == 327_680 {
+                for cut in [1usize, 2, 3, 4, 100] {
+                    let t2 = Uuid::new_v4().hyphenated().to_string();
+                    let (slot2, mut rx2) = state.console_dispatcher.preview_streams.register(
+                        t2.clone(),
+                        1,
+                        device_id.to_string(),
+                        session_id.clone(),
+                    );
+                    let _ = slot2.meta.send_replace(SlotMeta::Ready {
+                        expected_size: raw_len as u64,
+                        segment_bytes: FILE_PREVIEW_SEGMENT_BYTES,
+                        total_segments: 1,
+                    });
+                    drop(slot2);
+                    let drainer = tokio::spawn(async move { while rx2.recv().await.is_some() {} });
+                    let resp2 = app
+                        .clone()
+                        .oneshot(
+                            HttpRequest::builder()
+                                .method(Method::PUT)
+                                .uri(format!("/api/agents/preview-streams/{t2}/0"))
+                                .header("content-encoding", "zstd")
+                                .body(Body::from(compressed[..compressed.len() - cut].to_vec()))
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        resp2.status(),
+                        StatusCode::BAD_REQUEST,
+                        "truncated cut={cut} must fail"
+                    );
+                    let _ = drainer.await;
+                    assert_eq!(state.console_dispatcher.preview_streams.len(), 0);
+                }
+
+                // Valid frame followed by trailing garbage byte must fail.
+                let mut with_garbage = compressed.clone();
+                with_garbage.push(0xFF);
+                let t3 = Uuid::new_v4().hyphenated().to_string();
+                let (slot3, mut rx3) = state.console_dispatcher.preview_streams.register(
+                    t3.clone(),
+                    1,
+                    device_id.to_string(),
+                    session_id.clone(),
+                );
+                let _ = slot3.meta.send_replace(SlotMeta::Ready {
+                    expected_size: raw_len as u64,
+                    segment_bytes: FILE_PREVIEW_SEGMENT_BYTES,
+                    total_segments: 1,
+                });
+                drop(slot3);
+                let drainer = tokio::spawn(async move { while rx3.recv().await.is_some() {} });
+                let resp3 = app
+                    .clone()
+                    .oneshot(
+                        HttpRequest::builder()
+                            .method(Method::PUT)
+                            .uri(format!("/api/agents/preview-streams/{t3}/0"))
+                            .header("content-encoding", "zstd")
+                            .body(Body::from(with_garbage))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(resp3.status(), StatusCode::BAD_REQUEST);
+                let _ = drainer.await;
+                assert_eq!(state.console_dispatcher.preview_streams.len(), 0);
+            }
+        }
+
+        // 2. Real out-of-order PUT with bad Content-Length must return 409 without failing segment 0.
+        let t_ooo = Uuid::new_v4().hyphenated().to_string();
+        let (slot_ooo, mut rx_ooo) = state.console_dispatcher.preview_streams.register(
+            t_ooo.clone(),
+            1,
+            device_id.to_string(),
+            session_id.clone(),
+        );
+        let _ = slot_ooo.meta.send_replace(SlotMeta::Ready {
+            expected_size: 200,
+            segment_bytes: 100,
+            total_segments: 2,
+        });
+        drop(slot_ooo);
+        let resp_stray = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::PUT)
+                    .uri(format!("/api/agents/preview-streams/{t_ooo}/1"))
+                    .body(Body::from(vec![b'x'; 5]))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_stray.status(), StatusCode::CONFLICT);
+        assert_eq!(state.console_dispatcher.preview_streams.len(), 1);
+        let collector = tokio::spawn(async move {
+            let mut out = Vec::new();
+            while let Some(ev) = rx_ooo.recv().await {
+                match ev {
+                    StreamEvent::Chunk(c) => out.extend_from_slice(&c),
+                    StreamEvent::Done => return Ok(out),
+                    StreamEvent::Failed(r) => return Err(r),
+                }
+            }
+            Err("eof_without_done")
+        });
+        for (seg, b) in [(0, b'a'), (1, b'b')] {
+            let r = app
+                .clone()
+                .oneshot(
+                    HttpRequest::builder()
+                        .method(Method::PUT)
+                        .uri(format!("/api/agents/preview-streams/{t_ooo}/{seg}"))
+                        .body(Body::from(vec![b; 100]))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::OK);
+        }
+        assert_eq!(collector.await.unwrap().unwrap().len(), 200);
+        assert_eq!(state.console_dispatcher.preview_streams.len(), 0);
+
+        // 3. Real post-200 torn-file abort: segment 0 delivers chunk 0, segment 1 fails ->
+        //    viewer body stream errors and never emits the held-back final chunk.
+        let (base_url, server_handle) = spawn_preview_test_server(app.clone()).await;
+        let ws_url = format!("{}/api/agents/control/ws", base_url.replace("http://", "ws://"));
+        let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+        ws.send(WsMsg::Text(
+            json!({
+                "type": "hello",
+                "schema_version": 1,
+                "device_id": device_id,
+                "machine_name": device_id,
+                "supports": [],
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        let _ack = ws.next().await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let http = reqwest::Client::new();
+        let preview_url = format!("{base_url}/api/timeline/sessions/{session_id}/preview-file");
+        let post = tokio::spawn({
+            let http = http.clone();
+            let preview_url = preview_url.clone();
+            async move {
+                let r = http
+                    .post(&preview_url)
+                    .json(&json!({"path": "~/Drop/post200.bin"}))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), StatusCode::OK);
+                let mut stream = r.bytes_stream();
+                let mut got = Vec::new();
+                while let Some(item) = stream.next().await {
+                    match item {
+                        Ok(chunk) => got.extend_from_slice(&chunk),
+                        Err(_) => return Err(got),
+                    }
+                }
+                Ok(got)
+            }
+        });
+        let frame: Value = loop {
+            match ws.next().await.unwrap().unwrap() {
+                WsMsg::Text(txt) => {
+                    let v: Value = serde_json::from_str(&txt).unwrap();
+                    if v["type"] == "command" {
+                        break v;
+                    }
+                }
+                _ => continue,
+            }
+        };
+        let ticket = frame["payload"]["ticket"].as_str().unwrap().to_string();
+        ws.send(WsMsg::Text(
+            json!({
+                "type": "command_result",
+                "command_id": frame["command_id"],
+                "ok": true,
+                "result": { "mode": "stream", "size": 256_000u64, "segment_bytes": 128_000u64 },
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        // Segment 0 completes cleanly -> HTTP 200 committed to viewer.
+        let s0 = http
+            .put(format!("{base_url}/api/agents/preview-streams/{ticket}/0"))
+            .body(vec![b'a'; 128_000])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(s0.status(), StatusCode::OK);
+        // Segment 1 sends wrong length -> aborted immediately via meta cancel.
+        let s1 = http
+            .put(format!("{base_url}/api/agents/preview-streams/{ticket}/1"))
+            .body(vec![b'b'; 10_000])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(s1.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let viewer_res = post.await.unwrap();
+        assert!(viewer_res.is_err(), "viewer must receive stream error, not full torn body");
+        assert!(viewer_res.unwrap_err().len() < 256_000);
+        assert_eq!(state.console_dispatcher.preview_streams.len(), 0);
+
+        // 4. Engine too_large -> 413 file_too_large.
+        let post = tokio::spawn({
+            let http = http.clone();
+            let preview_url = preview_url.clone();
+            async move {
+                http.post(&preview_url)
+                    .json(&json!({"path": "~/Drop/huge.bin"}))
+                    .send()
+                    .await
+                    .unwrap()
+            }
+        });
+        let frame: Value = loop {
+            match ws.next().await.unwrap().unwrap() {
+                WsMsg::Text(txt) => {
+                    let v: Value = serde_json::from_str(&txt).unwrap();
+                    if v["type"] == "command" {
+                        break v;
+                    }
+                }
+                _ => continue,
+            }
+        };
+        ws.send(WsMsg::Text(
+            json!({
+                "type": "command_result",
+                "command_id": frame["command_id"],
+                "ok": false,
+                "error": { "code": "too_large", "message": "too large" },
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        let resp = post.await.unwrap();
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let err_json: Value = resp.json().await.unwrap();
+        assert_eq!(err_json["detail"]["code"], "file_too_large");
+
+        server_handle.abort();
+        drop(app);
+        drop(state);
+        drop(tenant);
+        let _ = std::fs::remove_dir_all(&tmp_root);
     }
 }

@@ -21,6 +21,13 @@ function htmlFrame(source: string) {
   return frame;
 }
 
+export class FilePreviewError extends Error {
+  constructor(message: string, public readonly code?: string) {
+    super(message);
+    this.name = "FilePreviewError";
+  }
+}
+
 export async function previewFile(
   raw: string,
   session: string,
@@ -150,8 +157,10 @@ export async function previewFile(
       body.append(pre);
       markLines(pre, text, file.lines);
     }
-  } catch {
-    body.textContent = "Couldn’t open this file. Check that the machine is online and the linked file is still in the session workspace or ~/Drop. Maximum size is 256 MiB.";
+  } catch (error) {
+    body.textContent = error instanceof FilePreviewError && error.message.trim()
+      ? error.message.trim()
+      : "Couldn’t open this file. Check that the machine is online and the linked file is still in the session workspace or ~/Drop. Maximum size is 256 MiB.";
   }
 }
 

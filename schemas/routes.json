@@ -281,6 +281,17 @@
       "include_in_schema": true,
       "kind": "http",
       "methods": [
+        "PUT"
+      ],
+      "names": [
+        "put_preview_stream"
+      ],
+      "path": "/api/agents/preview-streams/{ticket}/{segment}"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
         "GET"
       ],
       "names": [

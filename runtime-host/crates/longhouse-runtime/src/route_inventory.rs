@@ -299,6 +299,7 @@ pub fn native_rust_routes() -> RouteInventory {
         .with_route("POST", "/api/timeline/machines/{device_id}/sign-in/{attempt_id}/code")
         .with_route("DELETE", "/api/timeline/machines/{device_id}/sign-in/{attempt_id}")
         .with_route("POST", "/api/timeline/sessions/{session_id}/preview-file")
+        .with_route("PUT", "/api/agents/preview-streams/{ticket}/{segment}")
         .with_route("POST", "/api/agents/sessions/{session_id}/launch-outcome")
         .with_route("POST", "/api/agents/sessions/{session_id}/coordination-token")
         .with_methods(&["GET", "POST"], "/api/agents/sessions")

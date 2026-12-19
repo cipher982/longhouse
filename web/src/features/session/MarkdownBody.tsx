@@ -3,7 +3,7 @@ import { fetchWithAuth } from "@/shared/auth/authFetch";
 import { createRoot } from "react-dom/client";
 import { SyntaxHighlighter, emberPrismTheme, resolveHighlightLanguage } from "./syntaxHighlighter";
 import { useParams } from "react-router";
-import { previewFile } from "../../shared/session/filePreview";
+import { FilePreviewError, previewFile } from "../../shared/session/filePreview";
 import "../../shared/session/filePreview.css";
 import { Children, isValidElement, memo, useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
@@ -213,15 +213,48 @@ function MarkdownImage({ src, alt }: { src: string; alt: string }) {
   );
 }
 
+async function parsePreviewError(response: Response): Promise<FilePreviewError> {
+  try {
+    const body = await response.json();
+    const detail = body?.detail;
+    if (detail && typeof detail === "object") {
+      const message = typeof detail.message === "string" && detail.message.trim() ? detail.message.trim() : "";
+      const code = typeof detail.code === "string" ? detail.code : undefined;
+      if (message) return new FilePreviewError(message, code);
+    }
+    if (typeof detail === "string" && detail.trim()) {
+      return new FilePreviewError(detail.trim());
+    }
+  } catch {
+    // Non-JSON response body; fall back to status-based message below.
+  }
+  if (response.status === 503) return new FilePreviewError("Source machine is offline or timed out.");
+  if (response.status === 429) return new FilePreviewError("Too many file previews right now. Wait a moment and try again.");
+  if (response.status === 403) return new FilePreviewError("Not allowed to preview files from that machine.");
+  if (response.status === 404) return new FilePreviewError("This file is unavailable on the session machine.");
+  if (response.status === 424) return new FilePreviewError("File transfer failed. Try again.");
+  return new FilePreviewError("Couldn’t open this file.");
+}
+
 async function loadPreview(session: string, path: string, signal: AbortSignal) {
   const response = await fetchWithAuth(
     buildUrl(`/timeline/sessions/${encodeURIComponent(session)}/preview-file`),
     { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path }), signal },
   );
-  if (!response.ok || response.headers.get("content-type") !== "application/octet-stream") throw new Error("Unavailable");
-  const blob = await response.blob();
+  if (!response.ok) throw await parsePreviewError(response);
+  if (response.headers.get("content-type") !== "application/octet-stream") {
+    throw new FilePreviewError("Unexpected response while opening this file.");
+  }
+  let blob: Blob;
+  try {
+    blob = await response.blob();
+  } catch {
+    throw new FilePreviewError("Download was interrupted before the full file arrived. Try again.");
+  }
   const length = response.headers.get("content-length");
-  if (length && Number(length) !== blob.size) throw new Error("Incomplete download");
+  if (length && Number(length) !== blob.size) {
+    throw new FilePreviewError("Download was interrupted before the full file arrived. Try again.");
+  }
   return blob;
 }
 

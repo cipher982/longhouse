@@ -21232,6 +21232,81 @@
         ]
       }
     },
+    "/api/agents/preview-streams/{ticket}/{segment}": {
+      "put": {
+        "description": "Upload a single segment of an authorized session file preview stream.",
+        "operationId": "put_preview_stream_agents_preview_streams__ticket___segment__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ticket",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Ticket",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "segment",
+            "required": true,
+            "schema": {
+              "minimum": 0,
+              "title": "Segment",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Corrupt, truncated, or mismatched segment"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Unknown or expired preview stream"
+          },
+          "408": {
+            "description": "Upload stalled or viewer stopped reading"
+          },
+          "409": {
+            "description": "Out-of-order, duplicate, or cancelled segment"
+          },
+          "413": {
+            "description": "Segment exceeded allowed size"
+          },
+          "415": {
+            "description": "Unsupported Content-Encoding"
+          },
+          "424": {
+            "description": "Upload stream failed"
+          }
+        },
+        "summary": "Put Preview Stream",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
     "/api/agents/providers/action-coverage": {
       "get": {
         "operationId": "list_provider_action_coverage_agents_providers_action_coverage_get",

@@ -61,22 +61,53 @@ final class SessionFileController: UIViewController, QLPreviewControllerDataSour
         download = Task { [weak self] in
             do {
                 let (temp, response) = try await URLSession.shared.download(for: request)
+                var moved = false
+                defer {
+                    if !moved { try? FileManager.default.removeItem(at: temp) }
+                }
                 try Task.checkCancellation()
                 guard let self else { return }
+                let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if statusCode != 200 {
+                    let serverMessage = (try? Data(contentsOf: temp)).flatMap { data -> String? in
+                        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+                        if let detail = json["detail"] as? [String: Any],
+                           let message = detail["message"] as? String,
+                           !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            return message
+                        }
+                        if let detail = json["detail"] as? String,
+                           !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            return detail
+                        }
+                        return nil
+                    }
+                    self.status.text = serverMessage ?? "File unavailable (HTTP \(statusCode))."
+                    return
+                }
                 let size = try temp.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? -1
-                guard (response as? HTTPURLResponse)?.statusCode == 200,
-                      response.mimeType == "application/octet-stream",
+                guard response.mimeType == "application/octet-stream",
                       (0...268435456).contains(size),
                       response.expectedContentLength < 0 || Int64(size) == response.expectedContentLength
-                else { throw URLError(.badServerResponse) }
+                else {
+                    self.status.text = "Download was interrupted before the full file arrived. Try again."
+                    return
+                }
                 let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
                 let url = dir.appendingPathComponent(name)
-                self.file = url
                 try FileManager.default.moveItem(at: temp, to: url)
+                moved = true
+                self.file = url
                 self.display(url, size: size, lines: lines)
+            } catch is CancellationError {
+                return
+            } catch let error as URLError where error.code == .cancelled {
+                return
+            } catch let error as URLError where error.code == .networkConnectionLost {
+                self?.status.text = "Download was interrupted before the full file arrived. Try again."
             } catch {
-                self?.status.text = "File unavailable. Check the machine connection and the original file."
+                self?.status.text = "Couldn’t reach the server to load this file. Check your connection and try again."
             }
         }
     }

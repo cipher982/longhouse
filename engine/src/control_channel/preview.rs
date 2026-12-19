@@ -1,32 +1,135 @@
 //! Click-to-read transcript files. Walk from a trusted directory descriptor so
 //! replacing a parent with a symlink during a read cannot escape the workspace.
-use std::collections::HashMap;
+//!
+//! Small files (<= `INLINE_MAX_BYTES`, including 0-byte files) return as a
+//! single binary WebSocket frame so they hit the `RTT_b + RTT_e` floor with no
+//! extra HTTP handshake. Larger files reply on the WebSocket as soon as the
+//! file is opened and stream raw or zstd-compressed bytes over dedicated
+//! keep-alive HTTP PUT segments (<= `SEGMENT_BYTES` each to stay below
+//! Cloudflare's 100 MB request-body cap).
 use std::fs::File;
+use std::io::Write;
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::fs::FileExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Component, Path};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
+
+use futures_util::stream;
+use serde_json::json;
+use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit};
+use tokio_tungstenite::tungstenite::Message;
 use uuid::Uuid;
 
-pub(super) const MAX_TRANSFERS: usize = 8;
-const LIMIT: u64 = 256 * 1024 * 1024;
-const CHUNK: u64 = 512 * 1024;
-const TTL: Duration = Duration::from_secs(45);
+pub(super) const MAX_CONCURRENT_TRANSFERS: usize = 8;
+pub(super) const FILE_LIMIT: u64 = 256 * 1024 * 1024;
+pub(super) const INLINE_MAX_BYTES: u64 = 256 * 1024;
+pub(super) const SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
+pub(super) const ZSTD_WINDOW_LOG: u32 = 22;
 
-fn open(home: &Path, cwd: &Path, path: &str) -> Option<File> {
+const READ_CHUNK_BYTES: usize = 64 * 1024;
+const ZSTD_LEVEL: i32 = 1;
+const UPLOAD_CHANNEL_CAPACITY: usize = 4;
+const STALL_TIMEOUT: Duration = Duration::from_secs(20);
+// Slightly above Cloudflare's 125 s proxy read timeout so buffered tail drain completes.
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(130);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenError {
+    NotAuthorized,
+    NotFound,
+    PolicyRejected,
+    Hardlink,
+    TooLarge,
+    OpenFailed,
+}
+
+impl OpenError {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::NotAuthorized => "not_authorized",
+            Self::NotFound => "not_found",
+            Self::PolicyRejected => "policy_rejected",
+            Self::Hardlink => "hardlink",
+            Self::TooLarge => "too_large",
+            Self::OpenFailed => "open_failed",
+        }
+    }
+}
+
+fn should_compress_path(path: &str) -> bool {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    !matches!(
+        ext.as_str(),
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "avif"
+            | "mp4"
+            | "webm"
+            | "mov"
+            | "m4v"
+            | "mp3"
+            | "ogg"
+            | "wav"
+            | "m4a"
+            | "flac"
+            | "pdf"
+            | "zip"
+            | "gz"
+            | "bz2"
+            | "xz"
+            | "zst"
+            | "7z"
+            | "woff"
+            | "woff2"
+            | "pptx"
+            | "xlsx"
+            | "docx"
+            | "jar"
+            | "whl"
+    )
+}
+
+pub(super) fn shared_http_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    match CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .user_agent(format!("longhouse-engine/{}", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(CONNECT_TIMEOUT)
+            .pool_idle_timeout(POOL_IDLE_TIMEOUT)
+            .tcp_keepalive(TCP_KEEPALIVE)
+            .build()
+            .map_err(|err| err.to_string())
+    }) {
+        Ok(client) => Ok(client),
+        Err(err) => Err(err.clone()),
+    }
+}
+
+fn open(home: &Path, cwd: &Path, path: &str) -> Result<File, OpenError> {
     let target = if let Some(rest) = path.strip_prefix("~/") {
         home.join(rest)
     } else {
         cwd.join(path)
     };
-    let relative = target.strip_prefix(home).ok()?;
+    let relative = target
+        .strip_prefix(home)
+        .map_err(|_| OpenError::PolicyRejected)?;
     let project = cwd.strip_prefix(home).ok();
     let in_project =
         project.is_some_and(|p| p.components().next().is_some()) && target.starts_with(cwd);
     if !(relative.starts_with("Drop") || in_project) {
-        return None;
+        return Err(OpenError::PolicyRejected);
     }
     if matches!(
         target
@@ -48,15 +151,15 @@ fn open(home: &Path, cwd: &Path, path: &str) -> Option<File> {
             | "asc"
             | "der"
     ) {
-        return None;
+        return Err(OpenError::PolicyRejected);
     }
-    let mut file = File::open(home).ok()?;
+    let mut file = File::open(home).map_err(|_| OpenError::OpenFailed)?;
     let mut parts = relative.components().peekable();
     while let Some(part) = parts.next() {
         let Component::Normal(name) = part else {
-            return None;
+            return Err(OpenError::PolicyRejected);
         };
-        let name = name.to_str()?;
+        let name = name.to_str().ok_or(OpenError::PolicyRejected)?;
         let lower = name.to_ascii_lowercase();
         if name.starts_with('.')
             || matches!(
@@ -69,9 +172,9 @@ fn open(home: &Path, cwd: &Path, path: &str) -> Option<File> {
                 .iter()
                 .any(|key| lower.contains(key))
         {
-            return None;
+            return Err(OpenError::PolicyRejected);
         }
-        let name = std::ffi::CString::new(name).ok()?;
+        let name = std::ffi::CString::new(name).map_err(|_| OpenError::PolicyRejected)?;
         let mut flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
         if parts.peek().is_some() {
             flags |= libc::O_DIRECTORY;
@@ -79,191 +182,1218 @@ fn open(home: &Path, cwd: &Path, path: &str) -> Option<File> {
         // SAFETY: live directory fd and NUL-terminated single component.
         let fd = unsafe { libc::openat(file.as_raw_fd(), name.as_ptr(), flags) };
         if fd < 0 {
-            return None;
+            let errno = std::io::Error::last_os_error().raw_os_error();
+            return Err(match errno {
+                Some(libc::ENOENT | libc::ENOTDIR) => OpenError::NotFound,
+                Some(libc::ELOOP) => OpenError::PolicyRejected,
+                _ => OpenError::OpenFailed,
+            });
         }
         // SAFETY: openat returned a new owned descriptor.
         file = unsafe { File::from_raw_fd(fd) };
     }
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.nlink() != 1 || meta.len() > LIMIT {
-        return None;
+    let meta = file.metadata().map_err(|_| OpenError::OpenFailed)?;
+    if !meta.is_file() {
+        return Err(OpenError::PolicyRejected);
     }
-    Some(file)
+    if meta.nlink() != 1 {
+        return Err(OpenError::Hardlink);
+    }
+    if meta.len() > FILE_LIMIT {
+        return Err(OpenError::TooLarge);
+    }
+    Ok(file)
 }
 
-// The descriptor stays on this authenticated socket. A pull reads at most
-// one block, even if the browser goes away during a large transfer.
-struct Transfer {
-    file: File,
+fn verify_unchanged(file: &File, expected_size: u64, expected_modified: SystemTime) -> bool {
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    meta.len() == expected_size
+        && meta.nlink() == 1
+        && meta.modified().ok() == Some(expected_modified)
+}
+
+fn encode_inline_frame(id: Uuid, size: u64, bytes: &[u8]) -> Vec<u8> {
+    // UUID (16 bytes), total length (u64 big endian), then raw bytes.
+    let mut out = Vec::with_capacity(24 + bytes.len());
+    out.extend_from_slice(id.as_bytes());
+    out.extend_from_slice(&size.to_be_bytes());
+    out.extend_from_slice(bytes);
+    out
+}
+
+fn read_inline(file: &File, size: u64, modified: SystemTime) -> Result<Vec<u8>, &'static str> {
+    let total = usize::try_from(size).map_err(|_| "too_large")?;
+    let mut out = vec![0u8; total];
+    let mut offset = 0usize;
+    while offset < total {
+        let end = (offset + READ_CHUNK_BYTES).min(total);
+        if file
+            .read_exact_at(&mut out[offset..end], offset as u64)
+            .is_err()
+        {
+            return Err(if verify_unchanged(file, size, modified) {
+                "read_failed"
+            } else {
+                "changed_during_read"
+            });
+        }
+        if !verify_unchanged(file, size, modified) {
+            return Err("changed_during_read");
+        }
+        offset = end;
+    }
+    if total == 0 && !verify_unchanged(file, size, modified) {
+        return Err("changed_during_read");
+    }
+    Ok(out)
+}
+
+fn command_error_msg(command_id: &str, code: &str, message: &str) -> Message {
+    Message::Text(
+        super::command_error(command_id, code, message)
+            .to_string()
+            .into(),
+    )
+}
+
+pub(super) struct UploadJob {
     session: String,
+    ticket: String,
+    api_url: String,
+    api_token: String,
+    file: Arc<File>,
     size: u64,
     modified: SystemTime,
-    touched: Instant,
+    segment_bytes: u64,
+    compress: bool,
+    started_at: Instant,
 }
 
-impl Transfer {
-    fn block(&self, id: Uuid, offset: u64) -> Option<Vec<u8>> {
-        if offset > self.size || !offset.is_multiple_of(CHUNK) {
-            return None;
+impl UploadJob {
+    pub(super) async fn run(self, _permit: OwnedSemaphorePermit) {
+        let result = self.run_inner().await;
+        match result {
+            Ok((wire_bytes, segments)) => {
+                tracing::info!(
+                    session_id = %self.session,
+                    outcome = "ok",
+                    raw_bytes = self.size,
+                    wire_bytes,
+                    compressed = self.compress,
+                    segments,
+                    elapsed_ms = self.started_at.elapsed().as_millis() as u64,
+                    "Session file preview"
+                );
+            }
+            Err((reason, wire_bytes, segments)) => {
+                tracing::info!(
+                    session_id = %self.session,
+                    outcome = "failed",
+                    reason,
+                    raw_bytes = self.size,
+                    wire_bytes,
+                    compressed = self.compress,
+                    segments,
+                    elapsed_ms = self.started_at.elapsed().as_millis() as u64,
+                    "Session file preview"
+                );
+            }
         }
-        let len = (self.size - offset).min(CHUNK) as usize;
-        // UUID (16 bytes), total length (u64 big endian), then raw bytes.
-        let mut out = vec![0; 24 + len];
-        out[..16].copy_from_slice(id.as_bytes());
-        out[16..24].copy_from_slice(&self.size.to_be_bytes());
-        self.file.read_exact_at(&mut out[24..], offset).ok()?;
-        let meta = self.file.metadata().ok()?;
-        (meta.len() == self.size && meta.nlink() == 1 && meta.modified().ok()? == self.modified)
-            .then_some(out)
     }
-}
 
-#[derive(Clone, Default)]
-pub(super) struct Transfers(Arc<Mutex<HashMap<Uuid, Arc<Transfer>>>>);
-
-impl Transfers {
-    pub(super) fn expire(&self) {
-        if let Ok(mut items) = self.0.lock() {
-            items.retain(|_, f| f.touched.elapsed() < TTL);
+    async fn run_inner(&self) -> Result<(u64, u32), (&'static str, u64, u32)> {
+        if crate::shipping::client::check_tailscale_route(&self.api_url)
+            .await
+            .is_err()
+        {
+            return Err(("tailscale_route_unavailable", 0, 0));
         }
-    }
-
-    pub(super) fn pull(&self, frame: &serde_json::Value, db: &Path) -> Option<Vec<u8>> {
-        let id = Uuid::parse_str(frame["command_id"].as_str()?).ok()?;
-        let session = frame["session_id"].as_str()?;
-        Uuid::parse_str(session).ok()?;
-        let payload = &frame["payload"];
-        if let Some(ticket) = payload.get("transfer") {
-            let ticket = Uuid::parse_str(ticket.as_str()?).ok()?;
-            let mut items = self.0.lock().ok()?;
-            let file = items.get_mut(&ticket)?;
-            if file.session != session || file.touched.elapsed() >= TTL {
-                return None;
+        let client = shared_http_client().map_err(|_| ("http_client_failed", 0, 0))?;
+        let base = self.api_url.trim_end_matches('/');
+        let mut offset = 0u64;
+        let mut segment = 0u32;
+        let mut total_wire = 0u64;
+        while offset < self.size {
+            let seg_len = (self.size - offset).min(self.segment_bytes);
+            let url = format!(
+                "{base}/api/agents/preview-streams/{}/{segment}",
+                self.ticket
+            );
+            let (seg_wire, reason) = upload_segment(
+                client,
+                &url,
+                &self.api_token,
+                self.file.clone(),
+                self.size,
+                self.modified,
+                offset,
+                seg_len,
+                self.compress,
+            )
+            .await;
+            total_wire = total_wire.saturating_add(seg_wire);
+            if let Some(reason) = reason {
+                return Err((reason, total_wire, segment));
             }
-            if payload["close"] == true {
-                items.remove(&ticket);
-                let mut out = vec![0; 24];
-                out[..16].copy_from_slice(id.as_bytes());
-                return Some(out);
-            }
-            if let Some(file) = Arc::get_mut(file) {
-                file.touched = Instant::now();
-            }
-            let file = file.clone();
-            drop(items);
-            return file.block(id, payload["offset"].as_u64()?);
+            offset += seg_len;
+            segment += 1;
         }
-        let home = std::env::var_os("HOME")?;
-        let home = Path::new(&home);
-        let path = payload["path"].as_str()?;
-        if path.len() > 4096 {
-            return None;
-        }
-        let conn =
-            rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .ok()?;
-        let cwd = crate::state::preview_links::authorized_cwd(&conn, home, session, path);
-        let file = cwd.and_then(|cwd| open(home, Path::new(&cwd), path));
-        tracing::info!(session_id=%session,allowed=file.is_some(),"Session file transfer");
-        let file = file?;
-        let meta = file.metadata().ok()?;
-        let file = Transfer {
-            file,
-            session: session.to_owned(),
-            size: meta.len(),
-            modified: meta.modified().ok()?,
-            touched: Instant::now(),
-        };
-        let first = file.block(id, 0)?;
-        if file.size > CHUNK {
-            let mut items = self.0.lock().ok()?;
-            if items.len() >= MAX_TRANSFERS || items.contains_key(&id) {
-                return None;
-            }
-            items.insert(id, Arc::new(file));
-        }
-        Some(first)
+        Ok((total_wire, segment))
     }
 }
 
-#[test]
-fn preview_scope() {
-    fn read(home: &Path, cwd: &Path, path: &str) -> Option<Vec<u8>> {
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        open(home, cwd, path)?.read_to_end(&mut bytes).ok()?;
-        Some(bytes)
+struct ChannelWriter {
+    tx: mpsc::Sender<Result<Vec<u8>, std::io::Error>>,
+    buf: Vec<u8>,
+    wire_bytes: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl ChannelWriter {
+    fn new(
+        tx: mpsc::Sender<Result<Vec<u8>, std::io::Error>>,
+        wire_bytes: Arc<std::sync::atomic::AtomicU64>,
+    ) -> Self {
+        Self {
+            tx,
+            buf: Vec::with_capacity(READ_CHUNK_BYTES),
+            wire_bytes,
+        }
     }
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path();
-    let cwd = home.join("git/demo");
-    std::fs::create_dir_all(&cwd).unwrap();
-    std::fs::create_dir(home.join("Drop")).unwrap();
-    std::fs::write(home.join("Drop/example.png"), b"image").unwrap();
-    std::fs::write(cwd.join("demo.md"), b"ok").unwrap();
-    assert_eq!(read(home, &cwd, "demo.md").unwrap(), b"ok");
-    assert_eq!(read(home, &cwd, "~/Drop/example.png").unwrap(), b"image");
-    std::os::unix::fs::symlink(home.join("Drop"), cwd.join("escape")).unwrap();
-    for name in [
-        "escape/example.png",
-        "../../Drop/example.png",
-        "/etc/passwd",
-        "../demo/demo.md",
-    ] {
-        assert!(read(home, &cwd, name).is_none())
-    }
-    std::fs::write(home.join("outside.md"), b"no").unwrap();
-    std::fs::hard_link(home.join("outside.md"), cwd.join("alias.md")).unwrap();
-    assert!(read(home, &cwd, "alias.md").is_none());
-    assert!(read(home, &cwd, home.join("outside.md").to_str().unwrap()).is_none());
-    let other = home.join("Code/demo");
-    std::fs::create_dir_all(&other).unwrap();
-    for name in ["report.pptx", "page.html", "model.unknown", "Makefile"] {
-        std::fs::write(other.join(name), b"ok").unwrap();
-        assert!(open(home, &other, name).is_some());
-        assert!(open(home, home, other.join(name).to_str().unwrap()).is_none());
-    }
-    File::create(cwd.join("huge"))
-        .unwrap()
-        .set_len(LIMIT + 1)
-        .unwrap();
-    assert!(open(home, &cwd, "huge").is_none());
-    for name in [
-        ".env.txt",
-        "credentials.txt",
-        "private.pem",
-        "id_rsa",
-        "bundle.p12",
-    ] {
-        std::fs::write(cwd.join(name), b"no").unwrap();
-        assert!(open(home, &cwd, name).is_none());
+
+    fn flush_chunk(&mut self) -> std::io::Result<()> {
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        let chunk = std::mem::replace(&mut self.buf, Vec::with_capacity(READ_CHUNK_BYTES));
+        let len = chunk.len() as u64;
+        if self.tx.blocking_send(Ok(chunk)).is_err() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "upload receiver dropped",
+            ));
+        }
+        self.wire_bytes
+            .fetch_add(len, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 }
 
-#[test]
-fn preview_binary_transfer() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("example.pptx");
-    let data = vec![42; CHUNK as usize * 3 + 97];
-    std::fs::write(&path, &data).unwrap();
-    let file = File::open(&path).unwrap();
-    let modified = file.metadata().unwrap().modified().unwrap();
-    let f = Transfer {
-        file,
-        session: String::new(),
-        size: data.len() as u64,
-        modified,
-        touched: Instant::now(),
+impl Write for ChannelWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let mut rest = data;
+        while !rest.is_empty() {
+            let space = READ_CHUNK_BYTES.saturating_sub(self.buf.len());
+            if space == 0 {
+                self.flush_chunk()?;
+                continue;
+            }
+            let take = rest.len().min(space);
+            self.buf.extend_from_slice(&rest[..take]);
+            rest = &rest[take..];
+            if self.buf.len() >= READ_CHUNK_BYTES {
+                self.flush_chunk()?;
+            }
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flush_chunk()
+    }
+}
+
+fn stream_segment_blocking(
+    file: &File,
+    total_size: u64,
+    modified: SystemTime,
+    offset: u64,
+    seg_len: u64,
+    compress: bool,
+    tx: mpsc::Sender<Result<Vec<u8>, std::io::Error>>,
+    wire_bytes: Arc<std::sync::atomic::AtomicU64>,
+) -> Result<(), &'static str> {
+    let mut read_pos = offset;
+    let end = offset.saturating_add(seg_len);
+    let mut scratch = vec![0u8; READ_CHUNK_BYTES];
+
+    if compress {
+        let writer = ChannelWriter::new(tx.clone(), wire_bytes);
+        let mut encoder = zstd::stream::write::Encoder::new(writer, ZSTD_LEVEL)
+            .map_err(|_| "zstd_init_failed")?;
+        encoder
+            .window_log(ZSTD_WINDOW_LOG)
+            .map_err(|_| "zstd_init_failed")?;
+        while read_pos < end {
+            let take = (end - read_pos).min(READ_CHUNK_BYTES as u64) as usize;
+            if file.read_exact_at(&mut scratch[..take], read_pos).is_err() {
+                let reason = if verify_unchanged(file, total_size, modified) {
+                    "read_failed"
+                } else {
+                    "changed_during_read"
+                };
+                let _ = tx.blocking_send(Err(std::io::Error::other(reason)));
+                return Err(reason);
+            }
+            if !verify_unchanged(file, total_size, modified) {
+                let _ = tx.blocking_send(Err(std::io::Error::other("changed_during_read")));
+                return Err("changed_during_read");
+            }
+            if encoder.write_all(&scratch[..take]).is_err() {
+                return Err("upload_aborted");
+            }
+            read_pos += take as u64;
+        }
+        let mut writer = encoder.finish().map_err(|_| "upload_aborted")?;
+        if writer.flush().is_err() {
+            return Err("upload_aborted");
+        }
+        Ok(())
+    } else {
+        while read_pos < end {
+            let take = (end - read_pos).min(READ_CHUNK_BYTES as u64) as usize;
+            if file.read_exact_at(&mut scratch[..take], read_pos).is_err() {
+                let reason = if verify_unchanged(file, total_size, modified) {
+                    "read_failed"
+                } else {
+                    "changed_during_read"
+                };
+                let _ = tx.blocking_send(Err(std::io::Error::other(reason)));
+                return Err(reason);
+            }
+            if !verify_unchanged(file, total_size, modified) {
+                let _ = tx.blocking_send(Err(std::io::Error::other("changed_during_read")));
+                return Err("changed_during_read");
+            }
+            if tx.blocking_send(Ok(scratch[..take].to_vec())).is_err() {
+                return Err("upload_aborted");
+            }
+            wire_bytes.fetch_add(take as u64, std::sync::atomic::Ordering::Relaxed);
+            read_pos += take as u64;
+        }
+        Ok(())
+    }
+}
+
+async fn upload_segment(
+    client: &reqwest::Client,
+    url: &str,
+    api_token: &str,
+    file: Arc<File>,
+    total_size: u64,
+    modified: SystemTime,
+    offset: u64,
+    seg_len: u64,
+    compress: bool,
+) -> (u64, Option<&'static str>) {
+    let (tx, rx) = mpsc::channel::<Result<Vec<u8>, std::io::Error>>(UPLOAD_CHANNEL_CAPACITY);
+    let wire_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let wire_reader = wire_bytes.clone();
+    let started = Instant::now();
+    let last_progress_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let progress_stream = last_progress_ms.clone();
+    let reader_handle = tokio::task::spawn_blocking(move || {
+        stream_segment_blocking(
+            &file,
+            total_size,
+            modified,
+            offset,
+            seg_len,
+            compress,
+            tx,
+            wire_reader,
+        )
+    });
+
+    let (eof_tx, eof_rx) = oneshot::channel::<()>();
+    let body_stream = stream::unfold((rx, Some(eof_tx)), move |(mut rx, mut eof_tx)| {
+        let progress_stream = progress_stream.clone();
+        async move {
+            match tokio::time::timeout(STALL_TIMEOUT, rx.recv()).await {
+                Ok(Some(item)) => {
+                    progress_stream.store(
+                        started.elapsed().as_millis() as u64,
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                    Some((item, (rx, eof_tx)))
+                }
+                Ok(None) => {
+                    progress_stream.store(
+                        started.elapsed().as_millis() as u64,
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                    if let Some(done) = eof_tx.take() {
+                        let _ = done.send(());
+                    }
+                    None
+                }
+                Err(_) => {
+                    let _ = eof_tx.take();
+                    Some((
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "segment read stalled",
+                        )),
+                        (rx, None),
+                    ))
+                }
+            }
+        }
+    });
+
+    let mut req = client
+        .put(url)
+        .header("X-Agents-Token", api_token)
+        .header("Content-Type", "application/octet-stream");
+    if compress {
+        req = req.header("Content-Encoding", "zstd");
+    } else {
+        req = req.header("Content-Length", seg_len.to_string());
+    }
+    let send_fut = req.body(reqwest::Body::wrap_stream(body_stream)).send();
+    tokio::pin!(send_fut);
+
+    let progress_watch = last_progress_ms.clone();
+    let watchdog = async move {
+        let mut eof_rx = eof_rx;
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        interval.tick().await;
+        loop {
+            tokio::select! {
+                res = &mut eof_rx => {
+                    if res.is_ok() {
+                        tokio::time::sleep(RESPONSE_TIMEOUT).await;
+                        return "response_timeout";
+                    }
+                    return "upload_stalled";
+                }
+                _ = interval.tick() => {
+                    let last = progress_watch.load(std::sync::atomic::Ordering::Relaxed);
+                    let now = started.elapsed().as_millis() as u64;
+                    if now.saturating_sub(last) >= STALL_TIMEOUT.as_millis() as u64 {
+                        return "upload_stalled";
+                    }
+                }
+            }
+        }
     };
-    let mut received = Vec::new();
-    let id = Uuid::new_v4();
-    for offset in (0..data.len()).step_by(CHUNK as usize) {
-        let frame = f.block(id, offset as u64).unwrap();
-        assert_eq!(&frame[..16], id.as_bytes());
-        assert!(frame.len() <= 24 + CHUNK as usize);
-        received.extend_from_slice(&frame[24..]);
+
+    let response = tokio::select! {
+        res = &mut send_fut => res,
+        reason = watchdog => {
+            reader_handle.abort();
+            return (wire_bytes.load(std::sync::atomic::Ordering::Relaxed), Some(reason));
+        }
+    };
+
+    let reader_res = tokio::time::timeout(Duration::from_secs(2), reader_handle)
+        .await
+        .ok()
+        .and_then(Result::ok);
+    let final_wire = wire_bytes.load(std::sync::atomic::Ordering::Relaxed);
+    match (reader_res, response) {
+        (Some(Err(reason)), _) => (final_wire, Some(reason)),
+        (_, Ok(resp)) if resp.status().is_success() => (final_wire, None),
+        (_, Ok(resp)) => {
+            tracing::debug!(status = %resp.status(), url, "preview upload rejected");
+            (final_wire, Some("upload_rejected"))
+        }
+        (_, Err(err)) => {
+            tracing::debug!(error = %err, url, "preview upload failed");
+            (final_wire, Some("upload_failed"))
+        }
     }
-    assert_eq!(received, data);
-    std::fs::write(path, b"changed").unwrap();
-    assert!(f.block(id, 0).is_none());
+}
+
+pub(super) fn prepare_file_stream(
+    frame: &serde_json::Value,
+    db: &Path,
+    api_url: &str,
+    api_token: Option<&str>,
+) -> (Message, Option<UploadJob>) {
+    let raw_cid = frame["command_id"].as_str().unwrap_or("");
+    let Some(home) = std::env::var_os("HOME") else {
+        tracing::info!(
+            outcome = "rejected",
+            reason = "missing_home",
+            "Session file preview"
+        );
+        return (
+            command_error_msg(raw_cid, "unavailable", "File unavailable"),
+            None,
+        );
+    };
+    prepare_file_stream_with_home(frame, db, Path::new(&home), api_url, api_token)
+}
+
+fn prepare_file_stream_with_home(
+    frame: &serde_json::Value,
+    db: &Path,
+    home: &Path,
+    api_url: &str,
+    api_token: Option<&str>,
+) -> (Message, Option<UploadJob>) {
+    let started_at = Instant::now();
+    let raw_cid = frame["command_id"].as_str().unwrap_or("");
+    let Some(cmd_id) = Uuid::parse_str(raw_cid).ok() else {
+        tracing::info!(
+            outcome = "rejected",
+            reason = "invalid_command_id",
+            "Session file preview"
+        );
+        return (
+            command_error_msg(raw_cid, "invalid_command", "Invalid command_id"),
+            None,
+        );
+    };
+    let Some(session) = frame["session_id"].as_str() else {
+        tracing::info!(
+            outcome = "rejected",
+            reason = "missing_session_id",
+            "Session file preview"
+        );
+        return (
+            command_error_msg(raw_cid, "unavailable", "File unavailable"),
+            None,
+        );
+    };
+    if Uuid::parse_str(session).is_err() {
+        tracing::info!(
+            session_id = %session,
+            outcome = "rejected",
+            reason = "invalid_session_id",
+            "Session file preview"
+        );
+        return (
+            command_error_msg(raw_cid, "unavailable", "File unavailable"),
+            None,
+        );
+    }
+    let payload = &frame["payload"];
+    let Some(path) = payload["path"].as_str() else {
+        tracing::info!(
+            session_id = %session,
+            outcome = "rejected",
+            reason = "missing_path",
+            "Session file preview"
+        );
+        return (
+            command_error_msg(raw_cid, "unavailable", "File unavailable"),
+            None,
+        );
+    };
+    if path.is_empty() || path.len() > 4096 {
+        tracing::info!(
+            session_id = %session,
+            outcome = "rejected",
+            reason = "invalid_path",
+            "Session file preview"
+        );
+        return (
+            command_error_msg(raw_cid, "unavailable", "File unavailable"),
+            None,
+        );
+    }
+    let inline_max = payload["inline_max"]
+        .as_u64()
+        .map(|v| v.min(INLINE_MAX_BYTES))
+        .unwrap_or(INLINE_MAX_BYTES);
+    let segment_bytes = payload["segment_bytes"]
+        .as_u64()
+        .map(|v| v.clamp(1, SEGMENT_BYTES))
+        .unwrap_or(SEGMENT_BYTES);
+
+    let Ok(conn) =
+        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    else {
+        tracing::info!(
+            session_id = %session,
+            outcome = "rejected",
+            reason = "db_open_failed",
+            "Session file preview"
+        );
+        return (
+            command_error_msg(raw_cid, "unavailable", "File unavailable"),
+            None,
+        );
+    };
+    let Some(cwd) = crate::state::preview_links::authorized_cwd(&conn, home, session, path) else {
+        tracing::info!(
+            session_id = %session,
+            outcome = "rejected",
+            reason = OpenError::NotAuthorized.reason(),
+            "Session file preview"
+        );
+        return (
+            command_error_msg(raw_cid, "unavailable", "File unavailable"),
+            None,
+        );
+    };
+    let file = match open(home, Path::new(&cwd), path) {
+        Ok(file) => file,
+        Err(err) => {
+            tracing::info!(
+                session_id = %session,
+                outcome = "rejected",
+                reason = err.reason(),
+                "Session file preview"
+            );
+            let code = if err == OpenError::TooLarge {
+                "too_large"
+            } else {
+                "unavailable"
+            };
+            return (command_error_msg(raw_cid, code, "File unavailable"), None);
+        }
+    };
+    let Ok(meta) = file.metadata() else {
+        tracing::info!(
+            session_id = %session,
+            outcome = "rejected",
+            reason = "stat_failed",
+            "Session file preview"
+        );
+        return (
+            command_error_msg(raw_cid, "unavailable", "File unavailable"),
+            None,
+        );
+    };
+    let Ok(modified) = meta.modified() else {
+        tracing::info!(
+            session_id = %session,
+            outcome = "rejected",
+            reason = "mtime_unavailable",
+            "Session file preview"
+        );
+        return (
+            command_error_msg(raw_cid, "unavailable", "File unavailable"),
+            None,
+        );
+    };
+    let size = meta.len();
+    if size > FILE_LIMIT {
+        tracing::info!(
+            session_id = %session,
+            outcome = "rejected",
+            reason = OpenError::TooLarge.reason(),
+            "Session file preview"
+        );
+        return (
+            command_error_msg(raw_cid, "too_large", "File unavailable"),
+            None,
+        );
+    }
+
+    if size <= inline_max {
+        return match read_inline(&file, size, modified) {
+            Ok(bytes) => {
+                tracing::info!(
+                    session_id = %session,
+                    outcome = "inline",
+                    raw_bytes = size,
+                    wire_bytes = size,
+                    compressed = false,
+                    elapsed_ms = started_at.elapsed().as_millis() as u64,
+                    "Session file preview"
+                );
+                (
+                    Message::Binary(encode_inline_frame(cmd_id, size, &bytes).into()),
+                    None,
+                )
+            }
+            Err(reason) => {
+                tracing::info!(
+                    session_id = %session,
+                    outcome = "rejected",
+                    reason,
+                    raw_bytes = size,
+                    elapsed_ms = started_at.elapsed().as_millis() as u64,
+                    "Session file preview"
+                );
+                (
+                    command_error_msg(raw_cid, "unavailable", "File unavailable"),
+                    None,
+                )
+            }
+        };
+    }
+
+    let Some(ticket) = payload["ticket"]
+        .as_str()
+        .and_then(|t| Uuid::parse_str(t).ok())
+        .map(|u| u.hyphenated().to_string())
+    else {
+        tracing::info!(
+            session_id = %session,
+            outcome = "rejected",
+            reason = "invalid_ticket",
+            "Session file preview"
+        );
+        return (
+            command_error_msg(raw_cid, "invalid_command", "Invalid ticket"),
+            None,
+        );
+    };
+    let Some(api_token) = api_token.filter(|t| !t.trim().is_empty()) else {
+        tracing::info!(
+            session_id = %session,
+            outcome = "rejected",
+            reason = "missing_api_token",
+            "Session file preview"
+        );
+        return (
+            command_error_msg(raw_cid, "unavailable", "File unavailable"),
+            None,
+        );
+    };
+
+    let reply = json!({
+        "type": "command_result",
+        "command_id": raw_cid,
+        "ok": true,
+        "result": {
+            "mode": "stream",
+            "size": size,
+            "segment_bytes": segment_bytes,
+        },
+    });
+    let job = UploadJob {
+        session: session.to_owned(),
+        ticket,
+        api_url: api_url.to_owned(),
+        api_token: api_token.to_owned(),
+        file: Arc::new(file),
+        size,
+        modified,
+        segment_bytes,
+        compress: should_compress_path(path),
+        started_at,
+    };
+    (Message::Text(reply.to_string().into()), Some(job))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_scope() {
+        fn read(home: &Path, cwd: &Path, path: &str) -> Result<Vec<u8>, OpenError> {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            open(home, cwd, path)?.read_to_end(&mut bytes).unwrap();
+            Ok(bytes)
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let cwd = home.join("git/demo");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir(home.join("Drop")).unwrap();
+        std::fs::write(home.join("Drop/example.png"), b"image").unwrap();
+        std::fs::write(cwd.join("demo.md"), b"ok").unwrap();
+        assert_eq!(read(home, &cwd, "demo.md").unwrap(), b"ok");
+        assert_eq!(read(home, &cwd, "~/Drop/example.png").unwrap(), b"image");
+        std::os::unix::fs::symlink(home.join("Drop"), cwd.join("escape")).unwrap();
+        for name in [
+            "escape/example.png",
+            "../../Drop/example.png",
+            "/etc/passwd",
+            "../demo/demo.md",
+        ] {
+            assert!(read(home, &cwd, name).is_err());
+        }
+        std::fs::write(home.join("outside.md"), b"no").unwrap();
+        std::fs::hard_link(home.join("outside.md"), cwd.join("alias.md")).unwrap();
+        assert_eq!(
+            read(home, &cwd, "alias.md").unwrap_err(),
+            OpenError::Hardlink
+        );
+        assert!(read(home, &cwd, home.join("outside.md").to_str().unwrap()).is_err());
+        let other = home.join("Code/demo");
+        std::fs::create_dir_all(&other).unwrap();
+        for name in ["report.pptx", "page.html", "model.unknown", "Makefile"] {
+            std::fs::write(other.join(name), b"ok").unwrap();
+            assert!(open(home, &other, name).is_ok());
+            assert!(open(home, home, other.join(name).to_str().unwrap()).is_err());
+        }
+        File::create(cwd.join("huge"))
+            .unwrap()
+            .set_len(FILE_LIMIT + 1)
+            .unwrap();
+        assert_eq!(open(home, &cwd, "huge").unwrap_err(), OpenError::TooLarge);
+        for name in [
+            ".env.txt",
+            "credentials.txt",
+            "private.pem",
+            "id_rsa",
+            "bundle.p12",
+        ] {
+            std::fs::write(cwd.join(name), b"no").unwrap();
+            assert_eq!(
+                open(home, &cwd, name).unwrap_err(),
+                OpenError::PolicyRejected
+            );
+        }
+        assert_eq!(
+            open(home, &cwd, "missing.txt").unwrap_err(),
+            OpenError::NotFound
+        );
+    }
+
+    #[test]
+    fn compress_extension_selection() {
+        assert!(should_compress_path("Review.html"));
+        assert!(should_compress_path("src/main.rs"));
+        assert!(should_compress_path("notes.md"));
+        assert!(should_compress_path("Makefile"));
+        assert!(!should_compress_path("Compare.png"));
+        assert!(!should_compress_path("clip.mp4"));
+        assert!(!should_compress_path("deck.pptx"));
+        assert!(!should_compress_path("report.PDF"));
+    }
+
+    #[test]
+    fn inline_frame_and_mid_read_mutation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("demo.txt");
+        let data = vec![b'a'; 70 * 1024];
+        std::fs::write(&path, &data).unwrap();
+        let file = File::open(&path).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        let got = read_inline(&file, data.len() as u64, modified).unwrap();
+        assert_eq!(got, data);
+
+        let id = Uuid::new_v4();
+        let frame = encode_inline_frame(id, data.len() as u64, &got);
+        assert_eq!(&frame[..16], id.as_bytes());
+        assert_eq!(
+            u64::from_be_bytes(frame[16..24].try_into().unwrap()),
+            data.len() as u64
+        );
+        assert_eq!(&frame[24..], data.as_slice());
+
+        std::fs::write(&path, b"changed").unwrap();
+        assert_eq!(
+            read_inline(&file, data.len() as u64, modified).unwrap_err(),
+            "changed_during_read"
+        );
+    }
+
+    #[test]
+    fn zstd_streaming_segment_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("page.html");
+        let data = "<html><body>hello world</body></html>\n".repeat(4000);
+        let data_len = data.len() as u64;
+        std::fs::write(&path, data.as_bytes()).unwrap();
+        let file = File::open(&path).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        let (tx, mut rx) = mpsc::channel(64);
+        let wire = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let wire_reader = wire.clone();
+        let handle = std::thread::spawn(move || {
+            stream_segment_blocking(
+                &file,
+                data_len,
+                modified,
+                0,
+                data_len,
+                true,
+                tx,
+                wire_reader,
+            )
+        });
+        let mut compressed = Vec::new();
+        while let Some(chunk) = rx.blocking_recv() {
+            compressed.extend_from_slice(&chunk.unwrap());
+        }
+        handle.join().unwrap().unwrap();
+        assert!(compressed.len() < data.len() / 10);
+        assert_eq!(
+            wire.load(std::sync::atomic::Ordering::Relaxed) as usize,
+            compressed.len()
+        );
+        let decoded = zstd::stream::decode_all(compressed.as_slice()).unwrap();
+        assert_eq!(decoded, data.as_bytes());
+    }
+
+    async fn spawn_put_collector() -> (
+        String,
+        tokio::sync::mpsc::UnboundedReceiver<(String, Vec<(String, String)>, Vec<u8>)>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 8192];
+                    let header_end = loop {
+                        let Ok(n) = sock.read(&mut tmp).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                    let mut lines = head.split("\r\n");
+                    let req_line = lines.next().unwrap_or("");
+                    let path = req_line.split_whitespace().nth(1).unwrap_or("").to_string();
+                    let mut headers = Vec::new();
+                    let mut content_length: Option<usize> = None;
+                    let mut chunked = false;
+                    for line in lines {
+                        if let Some((k, v)) = line.split_once(':') {
+                            let kl = k.trim().to_ascii_lowercase();
+                            let vl = v.trim().to_string();
+                            if kl == "content-length" {
+                                content_length = vl.parse().ok();
+                            } else if kl == "transfer-encoding"
+                                && vl.to_ascii_lowercase().contains("chunked")
+                            {
+                                chunked = true;
+                            }
+                            headers.push((kl, vl));
+                        }
+                    }
+                    let mut rest = buf[header_end + 4..].to_vec();
+                    let body = if chunked {
+                        let mut out = Vec::new();
+                        let mut cursor = 0usize;
+                        loop {
+                            let line_end = loop {
+                                if let Some(pos) =
+                                    rest[cursor..].windows(2).position(|w| w == b"\r\n")
+                                {
+                                    break cursor + pos;
+                                }
+                                let Ok(n) = sock.read(&mut tmp).await else {
+                                    return;
+                                };
+                                if n == 0 {
+                                    return;
+                                }
+                                rest.extend_from_slice(&tmp[..n]);
+                            };
+                            let size_str =
+                                std::str::from_utf8(&rest[cursor..line_end]).unwrap().trim();
+                            let chunk_size =
+                                usize::from_str_radix(size_str.split(';').next().unwrap(), 16)
+                                    .unwrap();
+                            cursor = line_end + 2;
+                            if chunk_size == 0 {
+                                break out;
+                            }
+                            while rest.len() < cursor + chunk_size + 2 {
+                                let Ok(n) = sock.read(&mut tmp).await else {
+                                    return;
+                                };
+                                if n == 0 {
+                                    return;
+                                }
+                                rest.extend_from_slice(&tmp[..n]);
+                            }
+                            out.extend_from_slice(&rest[cursor..cursor + chunk_size]);
+                            cursor += chunk_size + 2;
+                        }
+                    } else {
+                        let need = content_length.unwrap_or(0);
+                        while rest.len() < need {
+                            let Ok(n) = sock.read(&mut tmp).await else {
+                                return;
+                            };
+                            if n == 0 {
+                                return;
+                            }
+                            rest.extend_from_slice(&tmp[..n]);
+                        }
+                        rest.truncate(need);
+                        rest
+                    };
+                    let _ = tx.send((path, headers, body));
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                });
+            }
+        });
+        (format!("http://{addr}"), rx)
+    }
+
+    #[tokio::test]
+    async fn prepare_and_upload_covers_inline_zstd_raw_multisegment_and_rejections() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let drop_dir = home.join("Drop");
+        std::fs::create_dir_all(&drop_dir).unwrap();
+        let db_path = home.join("shipper.db");
+        let conn = crate::state::db::open_db(Some(&db_path)).unwrap();
+        let session = Uuid::new_v4().hyphenated().to_string();
+
+        let empty_path = drop_dir.join("empty.txt");
+        let small_path = drop_dir.join("small.md");
+        let html_path = drop_dir.join("Review.html");
+        let bin_path = drop_dir.join("shot.png");
+        let unlinked_path = drop_dir.join("secret_free.txt");
+
+        let small_data = vec![b's'; 10 * 1024];
+        let html_data = "<!doctype html><style>body{color:red}</style><p>hi</p>\n".repeat(13_000);
+        let mut bin_data = vec![0u8; 1_100_000];
+        for (i, b) in bin_data.iter_mut().enumerate() {
+            *b = ((i * 31 + 17) % 251) as u8;
+        }
+        std::fs::write(&empty_path, b"").unwrap();
+        std::fs::write(&small_path, &small_data).unwrap();
+        std::fs::write(&html_path, html_data.as_bytes()).unwrap();
+        std::fs::write(&bin_path, &bin_data).unwrap();
+        std::fs::write(&unlinked_path, b"not linked").unwrap();
+
+        let source =
+            home.join("rollout-2026-12-19T12-00-00-019c638d-ea04-7983-a845-d0b68a77fa62.jsonl");
+        let reply = format!(
+            "[a]({}) [b]({}) [c]({}) [d]({})",
+            empty_path.display(),
+            small_path.display(),
+            html_path.display(),
+            bin_path.display()
+        );
+        let rows = [
+            serde_json::json!({
+                "timestamp": "2026-12-19T12:00:00Z",
+                "type": "session_meta",
+                "payload": {
+                    "id": "019c638d-ea04-7983-a845-d0b68a77fa62",
+                    "cwd": home.join("work"),
+                    "originator": "codex_exec"
+                }
+            })
+            .to_string(),
+            serde_json::json!({
+                "timestamp": "2026-12-19T12:00:01Z",
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{ "type": "output_text", "text": reply }]
+                }
+            })
+            .to_string(),
+        ];
+        std::fs::write(&source, rows.join("\n") + "\n").unwrap();
+        let parsed =
+            crate::pipeline::parser::parse_session_file_with_provider(&source, 0, Some("codex"))
+                .unwrap();
+        crate::state::preview_links::observe_with_home(&conn, home, &session, &parsed);
+        drop(conn);
+
+        let (api_url, mut rx) = spawn_put_collector().await;
+        let permits = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_TRANSFERS));
+
+        let make_frame = |path: &Path, seg_bytes: u64, with_sid: bool| {
+            let mut f = serde_json::json!({
+                "command_id": Uuid::new_v4().hyphenated().to_string(),
+                "payload": {
+                    "ticket": Uuid::new_v4().hyphenated().to_string(),
+                    "path": path.to_string_lossy(),
+                    "inline_max": INLINE_MAX_BYTES,
+                    "segment_bytes": seg_bytes,
+                }
+            });
+            if with_sid {
+                f["session_id"] = serde_json::json!(session);
+            }
+            f
+        };
+
+        // 0-byte inline
+        let (msg, job) = prepare_file_stream_with_home(
+            &make_frame(&empty_path, SEGMENT_BYTES, true),
+            &db_path,
+            home,
+            &api_url,
+            Some("tok"),
+        );
+        assert!(job.is_none());
+        let Message::Binary(bytes) = msg else {
+            panic!("expected binary inline")
+        };
+        assert_eq!(bytes.len(), 24);
+        assert_eq!(u64::from_be_bytes(bytes[16..24].try_into().unwrap()), 0);
+
+        // 10 KiB inline
+        let (msg, job) = prepare_file_stream_with_home(
+            &make_frame(&small_path, SEGMENT_BYTES, true),
+            &db_path,
+            home,
+            &api_url,
+            Some("tok"),
+        );
+        assert!(job.is_none());
+        let Message::Binary(bytes) = msg else {
+            panic!("expected binary inline")
+        };
+        assert_eq!(&bytes[24..], small_data.as_slice());
+
+        // 700+ KiB HTML single-segment zstd stream
+        let (msg, job) = prepare_file_stream_with_home(
+            &make_frame(&html_path, SEGMENT_BYTES, true),
+            &db_path,
+            home,
+            &api_url,
+            Some("tok"),
+        );
+        let Message::Text(text) = msg else {
+            panic!("expected text open reply")
+        };
+        let val: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(val["ok"], true);
+        assert_eq!(val["result"]["mode"], "stream");
+        assert_eq!(val["result"]["size"], html_data.len() as u64);
+        let permit = permits.clone().try_acquire_owned().unwrap();
+        job.unwrap().run(permit).await;
+        let (req_path, headers, body) = rx.recv().await.unwrap();
+        assert!(req_path.ends_with("/0"));
+        assert!(headers
+            .iter()
+            .any(|(k, v)| k == "content-encoding" && v == "zstd"));
+        assert!(headers
+            .iter()
+            .any(|(k, v)| k == "x-agents-token" && v == "tok"));
+        assert!(body.len() < html_data.len() / 2);
+        assert_eq!(
+            zstd::stream::decode_all(body.as_slice()).unwrap(),
+            html_data.as_bytes()
+        );
+
+        // 1.1 MiB PNG identity stream with Content-Length
+        let (_, job) = prepare_file_stream_with_home(
+            &make_frame(&bin_path, SEGMENT_BYTES, true),
+            &db_path,
+            home,
+            &api_url,
+            Some("tok"),
+        );
+        let permit = permits.clone().try_acquire_owned().unwrap();
+        job.unwrap().run(permit).await;
+        let (req_path, headers, body) = rx.recv().await.unwrap();
+        assert!(req_path.ends_with("/0"));
+        assert!(!headers.iter().any(|(k, _)| k == "content-encoding"));
+        assert!(headers
+            .iter()
+            .any(|(k, v)| k == "content-length" && v == &bin_data.len().to_string()));
+        assert_eq!(body, bin_data);
+
+        // Multi-segment HTML (256 KiB segments -> 3 PUT requests /0, /1, /2)
+        let (_, job) = prepare_file_stream_with_home(
+            &make_frame(&html_path, 256 * 1024, true),
+            &db_path,
+            home,
+            &api_url,
+            Some("tok"),
+        );
+        let permit = permits.clone().try_acquire_owned().unwrap();
+        job.unwrap().run(permit).await;
+        let mut reassembled = Vec::new();
+        for seg in 0..3 {
+            let (req_path, headers, body) = rx.recv().await.unwrap();
+            assert!(req_path.ends_with(&format!("/{seg}")));
+            assert!(headers
+                .iter()
+                .any(|(k, v)| k == "content-encoding" && v == "zstd"));
+            reassembled.extend_from_slice(&zstd::stream::decode_all(body.as_slice()).unwrap());
+        }
+        assert_eq!(reassembled, html_data.as_bytes());
+
+        // Missing session_id rejected
+        let (msg, job) = prepare_file_stream_with_home(
+            &make_frame(&small_path, SEGMENT_BYTES, false),
+            &db_path,
+            home,
+            &api_url,
+            Some("tok"),
+        );
+        assert!(job.is_none());
+        let Message::Text(text) = msg else {
+            panic!("expected error")
+        };
+        assert!(text.contains("\"ok\":false"));
+
+        // Unlinked file rejected
+        let (msg, job) = prepare_file_stream_with_home(
+            &make_frame(&unlinked_path, SEGMENT_BYTES, true),
+            &db_path,
+            home,
+            &api_url,
+            Some("tok"),
+        );
+        assert!(job.is_none());
+        let Message::Text(text) = msg else {
+            panic!("expected error")
+        };
+        assert!(text.contains("\"ok\":false"));
+    }
+
+    #[test]
+    fn streamed_segment_aborts_on_mid_read_mutation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mutating.html");
+        let data = vec![b'm'; 200 * 1024];
+        std::fs::write(&path, &data).unwrap();
+        let file = File::open(&path).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        // Modify file in place with identical length before reading chunk 0.
+        std::fs::write(&path, vec![b'x'; 200 * 1024]).unwrap();
+        let (tx, mut rx) = mpsc::channel(16);
+        let wire = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let res = stream_segment_blocking(
+            &file,
+            data.len() as u64,
+            modified,
+            0,
+            data.len() as u64,
+            true,
+            tx,
+            wire,
+        );
+        // Same-second mtime could match on coarse FS; force truncation if still matching.
+        if res.is_ok() {
+            std::fs::write(&path, b"short").unwrap();
+            let (tx2, _rx2) = mpsc::channel(16);
+            let wire2 = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let res2 = stream_segment_blocking(
+                &file,
+                data.len() as u64,
+                modified,
+                0,
+                data.len() as u64,
+                false,
+                tx2,
+                wire2,
+            );
+            assert_eq!(res2.unwrap_err(), "changed_during_read");
+        } else {
+            assert_eq!(res.unwrap_err(), "changed_during_read");
+            let mut saw_err = false;
+            while let Some(item) = rx.blocking_recv() {
+                if item.is_err() {
+                    saw_err = true;
+                }
+            }
+            assert!(saw_err);
+        }
+    }
 }

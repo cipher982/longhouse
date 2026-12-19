@@ -1,6 +1,6 @@
 import { Blob as NodeBlob } from "node:buffer";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { previewFile } from "../filePreview";
+import { FilePreviewError, previewFile } from "../filePreview";
 
 beforeEach(() => {
   vi.stubGlobal("Blob", NodeBlob);
@@ -40,6 +40,16 @@ it.each(["report.pptx","report.unrecognized","Makefile"])("downloads %s without 
   await previewFile(name, "demo", async () => blob);
   expect(document.querySelector("dialog a")?.getAttribute("download")).toBe(name);
   expect(document.querySelector("dialog pre")).toBeNull();
+});
+
+it("surfaces specific preview error messages while keeping the path available", async () => {
+  await previewFile("large.html", "demo", async () => {
+    throw new FilePreviewError("Update Longhouse on that machine to preview files.", "engine_upgrade_required");
+  });
+  expect(document.querySelector("dialog strong")?.textContent).toBe("large.html");
+  expect(document.querySelector("dialog section")?.textContent).toBe(
+    "Update Longhouse on that machine to preview files.",
+  );
 });
 
 it("renders HTML only in an isolated frame and offers inert source", async () => {
