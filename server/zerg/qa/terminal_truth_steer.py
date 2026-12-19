@@ -338,14 +338,18 @@ def _is_auxiliary_request(body: str) -> bool:
 
 
 def steer_joined_first(plan: SteerPlan) -> bool:
-    """The first model request that carries the first message carries the steer too: the provider took the steer
-    before it called the model, and sent both in one request. Every later request repeats the history, so only the
-    earliest one tells a joined steer from one delivered after the tool."""
+    """A model request carries the first message and the steer together: the provider sent both in one request.
+
+    Only asked while the model has answered no request for the first message alone (`first_answered`), so a request
+    with the first message and no steer was abandoned unanswered. Codex 0.179 does that when the steer arrives while
+    the scripted model still holds its first request: it drops the request and resends the first message with the
+    steer (6 of 21 steer_early runs on cube-proof, 2026-12-19). Requiring the earliest request to carry both
+    failed those runs although the steer rode the request that was answered. A steer delivered after the tool is not
+    mistaken for this: by then the model has answered the first message's request with the tool call."""
 
     first = json.dumps(plan.first)[1:-1]
     steer = json.dumps(plan.steer)[1:-1]
-    earliest = next((body for body in _request_bodies() if not _is_auxiliary_request(body) and first in body), None)
-    return earliest is not None and steer in earliest
+    return any(steer in body for body in _request_bodies() if not _is_auxiliary_request(body) and first in body)
 
 
 def notice_kept_from_model(plan: SteerPlan, notice: str) -> tuple[bool, str]:
