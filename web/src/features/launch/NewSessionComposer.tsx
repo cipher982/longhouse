@@ -10,7 +10,7 @@
  */
 import { useConfirm } from "@/shared/ui/confirm";
 import { createPortal } from "react-dom";
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 
 import type { MachineDirectoryEntry } from "@/shared/api/index";
@@ -126,6 +126,7 @@ export function RoutedDraft({ target, reset, reportDraft }: {
 }
 
 function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; discard?: () => void}) {
+  const permissionNoteId = useId();
   const machinePickerRef = useRef<HTMLDetailsElement | null>(null);
   const providerPickerRef = useRef<HTMLDetailsElement | null>(null);
   const modelPickerRef = useRef<HTMLDetailsElement | null>(null);
@@ -526,12 +527,19 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
                 type="submit"
                 className="new-session__start"
                 disabled={!form.canSubmit}
+                aria-describedby={ready ? permissionNoteId : undefined}
                 data-testid="launch-submit"
               >
                 {form.submitLabel ?? "Start"}
               </button>
             </div>
           </form>
+        )}
+
+        {composerShown && ready && (
+          <p id={permissionNoteId} className="new-session__note">
+            The agent can run commands and change files on the selected computer without asking for approval.
+          </p>
         )}
 
         {composerShown && !ready ? (

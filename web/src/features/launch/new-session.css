@@ -591,6 +591,17 @@ button.launch-machine-row:focus-visible {
     position: relative;
   }
 
+  .new-session__start,
+  .new-session__discard,
+  .new-session__chips .launch-chip > summary,
+  .new-session__chips .model-chip > summary {
+    min-height: 44px;
+  }
+
+  .new-session__chips input {
+    font-size: 16px;
+  }
+
   .launch-chip,
   .new-session__chips .model-capsule,
   .new-session__chips .model-chip {

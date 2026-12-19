@@ -313,6 +313,7 @@ describe("NewSessionComposer", () => {
     await user.type(cwdInput, "/Users/me/repo");
     expect(screen.getByTestId("launch-advanced-runtime")).not.toHaveAttribute("open");
     expect(screen.getByTestId("launch-submit")).toBeEnabled();
+    expect(screen.getByTestId("launch-submit")).toHaveAccessibleDescription(/run commands and change files.*without asking/);
     await user.click(screen.getByTestId("launch-submit"));
 
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith("new-session-id"));

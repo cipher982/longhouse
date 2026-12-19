@@ -10,7 +10,7 @@ export function MachineSurfaceSection() {
           <strong>Start on your phone or computer.</strong>{" "}
           <a href={SIGNUP_URL} onClick={() => trackAcquisitionEvent("hosted_signup_click", {
             surface: "landing", placement: "setup", plan: "hosted_starter",
-          })}>Create your free account</a> and launch your workspace.
+          })}>Create your free account</a>, verify your email and launch your workspace from the dashboard.
           We’ll email you a setup link to open on your computer.
         </li>
         <li>

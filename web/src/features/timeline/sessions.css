@@ -557,13 +557,15 @@
     .sessions-search-row .sessions-search-input {
       padding: 8px 10px;
       border-radius: 10px;
-      font-size: 14px;
+      height: 44px;
+      /* Smaller text makes iOS zoom the whole timeline when search gets focus. */
+      font-size: 16px;
       line-height: 1.2;
     }
 
-
     .sessions-toolbar-actions {
       width: 100%;
+      flex-wrap: wrap;
       justify-content: flex-end;
       gap: 6px;
     }
@@ -579,10 +581,19 @@
       font-size: 12px;
     }
 
-    .sessions-recall-toggle,
+    .sessions-toolbar-actions button {
+      min-height: 44px;
+      min-width: 44px;
+    }
+
     .sessions-filter-toggle {
-      min-height: 34px;
       padding: 0 9px;
+    }
+  }
+
+  @media (max-width: 374px) {
+    .sessions-header-count {
+      display: none;
     }
   }
 
