@@ -57,6 +57,8 @@ describe("ConnectMachine", () => {
 
     expect(screen.getByTestId("connect-machine-command")).toHaveTextContent(`LONGHOUSE_URL='${window.location.origin}'`);
 
+    expect(screen.getByText(/enter 2 for new sessions only/i)).toHaveTextContent(/blank answer selects all history/);
+    expect(screen.getByText(/without an interactive terminal/)).toBeInTheDocument();
     vi.mocked(copyToClipboard).mockResolvedValueOnce(false).mockResolvedValue(true);
     await user.click(screen.getByRole("button", { name: "Copy command" }));
     expect(copyToClipboard).toHaveBeenCalledWith(screen.getByTestId("connect-machine-command").textContent);
@@ -74,6 +76,8 @@ describe("ConnectMachine", () => {
       "href",
       "https://github.com/cipher982/longhouse/releases/latest/download/Longhouse-macos-arm64.dmg",
     );
+    expect(mac.getByText(/let Longhouse control Terminal/)).toHaveTextContent(/run it yourself/);
+    expect(mac.getByText(/enter 2 for new sessions only/i)).toHaveTextContent(/blank answer selects all history/);
     expect(mac.getByText(window.location.origin)).toBeInTheDocument();
   });
 });

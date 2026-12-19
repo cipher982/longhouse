@@ -83,6 +83,14 @@ export default function ConnectMachine() {
 function Installer() {
   const [terminal, setTerminal] = useState(true);
   const insecureNote = insecureHttpNote();
+  const historyChoice = (
+    <li>
+      <strong>Choose which sessions to upload</strong>
+      <p>Old sessions can contain code and secrets. At the import prompt, enter 2 for new sessions only.
+        A blank answer selects all history.</p>
+      {terminal && <p>A fresh install without an interactive terminal defaults to all history.</p>}
+    </li>
+  );
 
   return (
     <div className="connect-machine">
@@ -98,11 +106,7 @@ function Installer() {
             <CopyLine key="command" terminal />
             {insecureNote && <p data-testid="insecure-http-note">{insecureNote}</p>}
           </li>
-          <li>
-            <strong>Choose which sessions to upload</strong>
-            <p>On a new install, choose all history, a start date or new sessions only.
-              Old transcripts can contain code and secrets.</p>
-          </li>
+          {historyChoice}
           <li>
             <strong>Approve the machine in your browser</strong>
             <p>Select “Connect this device” to start importing your newest sessions first.</p>
@@ -115,11 +119,13 @@ function Installer() {
             <p>For an Apple silicon Mac with macOS 14 or later. Open the disk image and move Longhouse to Applications.</p>
           </li>
           <li>
-            <strong>Open Longhouse and choose which sessions to upload</strong>
-            <p>Follow the setup prompts in Terminal. Old transcripts can contain code and secrets.</p>
+            <strong>Open Longhouse and select “Sign in to connect this Mac”</strong>
+            <p>macOS may ask to let Longhouse control Terminal. The app uses Terminal to run setup.
+              If you prefer to run it yourself, use the Terminal tab above.</p>
           </li>
+          {historyChoice}
           <li>
-            <strong>Enter this address and approve this Mac</strong>
+            <strong>Enter this address in Terminal and approve this Mac in your browser</strong>
             <CopyLine key="address" terminal={false} />
           </li>
         </ol>
