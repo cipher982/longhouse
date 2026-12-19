@@ -18,7 +18,10 @@
  * modal dialog is what covers it.
  *
  * Content a trigger expands inline (a tool row's output, a notice body) is
- * not an overlay and is not judged: it scrolls with the page.
+ * not an overlay and is not judged: it scrolls with the page. That holds for
+ * everything inside the in-flow region a trigger names in aria-controls, even
+ * an absolutely placed part of a row in it (a thought's clock), which a
+ * scrolling transcript may legitimately cut off at its edge.
  *
  * Triggers are the ones that declare a popup: <details>, aria-haspopup and
  * aria-expanded. A declared trigger inside an opened menu (a menu item that
@@ -98,7 +101,9 @@ const SNAPSHOT_VISIBLE = `(() => {
 // mode "new": overlays that appeared since SNAPSHOT_VISIBLE. mode "open":
 // dialogs and menus already showing (a scene that renders one open). parent:
 // mark declared triggers inside the overlays as data-sweep-child="<parent>.<n>".
-const CHECK_OVERLAYS = `((mode, parent) => {
+// trigger: the clicked trigger's selector, whose aria-controls region, when it
+// is in flow, holds inline content rather than overlays.
+const CHECK_OVERLAYS = `((mode, parent, trigger) => {
   const visible = ${VISIBLE_FN};
   const label = ${LABEL_FN};
   const vw = document.documentElement.clientWidth;
@@ -107,6 +112,14 @@ const CHECK_OVERLAYS = `((mode, parent) => {
   const appeared = [];
   // Anything newly showing, inline or not: proof a declared popup opened.
   let shown = 0;
+  const triggerEl = trigger ? document.querySelector(trigger) : null;
+  // A declared popup is judged wherever it renders; only a plain disclosure
+  // (aria-expanded, no aria-haspopup) can name an inline region.
+  const disclosure = triggerEl && !triggerEl.matches('[aria-haspopup]:not([aria-haspopup="false"])');
+  const controlsId = disclosure ? triggerEl.getAttribute("aria-controls") : null;
+  const controlled = controlsId ? document.getElementById(controlsId) : null;
+  const inlineRegion =
+    controlled && !/^(absolute|fixed)$/.test(getComputedStyle(controlled).position) ? controlled : null;
   const candidates = mode === "open"
     ? document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"]')
     : document.querySelectorAll("body *");
@@ -116,6 +129,7 @@ const CHECK_OVERLAYS = `((mode, parent) => {
     shown += 1;
     const pos = getComputedStyle(el).position;
     if (mode === "new" && pos !== "absolute" && pos !== "fixed") continue;
+    if (inlineRegion && inlineRegion.contains(el)) continue;
     const r = el.getBoundingClientRect();
     if (r.width < 24 || r.height < 16) continue; // dots, carets, focus rings
     if (getComputedStyle(el).pointerEvents === "none") continue; // decoration
@@ -297,7 +311,7 @@ export async function sweepPopovers(page: Page, shotPrefix?: string): Promise<Po
   };
 
   // A dialog the scene renders open never gets a trigger click: judge it now.
-  const atLoad = (await page.evaluate(`${CHECK_OVERLAYS}("open", null)`)) as CheckResult;
+  const atLoad = (await page.evaluate(`${CHECK_OVERLAYS}("open", null, null)`)) as CheckResult;
   if (atLoad.checked > 0) record("(open at load)", atLoad);
 
   // Click a trigger, judge what it opened, then put the page back.
@@ -356,7 +370,7 @@ export async function sweepPopovers(page: Page, shotPrefix?: string): Promise<Po
         await page.goBack().catch(() => undefined);
         return null;
       }
-      result = (await page.evaluate(`${CHECK_OVERLAYS}("new", ${JSON.stringify(parent)})`)) as CheckResult;
+      result = (await page.evaluate(`${CHECK_OVERLAYS}("new", ${JSON.stringify(parent)}, ${JSON.stringify(selector)})`)) as CheckResult;
       if (result.checked > 0) break;
     }
     if (expectsPopup && result.shown === 0) {
