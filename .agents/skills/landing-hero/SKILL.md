@@ -9,7 +9,8 @@ The public site (`longhouse.ai`) is this landing page, prerendered and served
 as static files by clifford-caddy; `make public-site` builds and publishes it
 (`DRY=1` stages only). The account pages under `longhouse.ai` (`/signup`,
 `/login`, `/dashboard`, `/terms`, ...) are the control plane's. `/landing`
-renders the page locally.
+renders the page locally. Start live browser checks at https://longhouse.ai/?utm_source=qa
+so they stay out of public analytics. See `zerg-ui` for CI and campaign checks.
 
 ## What it is
 

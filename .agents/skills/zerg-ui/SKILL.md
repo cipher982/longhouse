@@ -191,6 +191,10 @@ make ui-capture ALL=1         # demo data; needs `make dev-demo` (backend on :47
 - Public pages need no identity: use a disposable headless browser (`browser`
   skill). `make qa-remote-scene` writes a frame bundle for a separate vision agent
   to describe.
+- Start checks of the live site at https://longhouse.ai/?utm_source=qa or
+  https://longhouse.ai/?utm_source=ci in CI. For a direct entry on another page,
+  add the same parameter to its URL. This keeps the visit and any signup out
+  of public funnel counts even when the browser hides automation.
 
 ## How to look
 
