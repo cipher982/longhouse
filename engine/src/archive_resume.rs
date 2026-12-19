@@ -188,7 +188,15 @@ fn opencode_import(archive: &Path, cwd: &Path, parent: &str, id: &str) -> Result
         );
         match field(&row, "kind")? {
             "session" => {
-                info = json!({"id":id,"slug":"continued","version":row["version"],"title":row["title"],"directory":cwd,"projectID":"global","time":{"created":row["time_created"],"updated":row["time_updated"]}})
+                // Import scope applies to OpenCode's session creation time.
+                // This row is new on this machine, even if every message is
+                // older than the machine's enrollment. Keep message clocks.
+                let now = chrono::Utc::now().timestamp_millis();
+                info = json!({
+                    "id": id, "slug": "continued", "version": row["version"],
+                    "title": row["title"], "directory": cwd, "projectID": "global",
+                    "time": {"created": now, "updated": now},
+                });
             }
             "message" => {
                 messages.insert(
@@ -373,7 +381,7 @@ mod tests {
         let path = dir.path().join("rows");
         let mut file = private_file(&path).unwrap();
         for mut row in [
-            json!({"kind":"session"}),
+            json!({"kind":"session","time_created":1,"time_updated":2}),
             json!({"kind":"message","message_id":"msg_b","message_data":r#"{"parentID":"msg_a"}"#}),
             json!({"kind":"message","message_id":"msg_a","message_data":r#"{"role":"user"}"#}),
             json!({"kind":"part","message_id":"msg_a","part_id":"p","part_data":r#"{"text":"hello"}"#}),
@@ -381,7 +389,9 @@ mod tests {
             row["provider_session_id"] = json!("ses_original");
             writeln!(file, "{row}").unwrap();
         }
+        let enrolled = chrono::Utc::now().timestamp_millis();
         let data = opencode_import(&path, dir.path(), "ses_original", "ses_new").unwrap();
+        assert!(data["info"]["time"]["created"].as_i64().unwrap() >= enrolled);
         let msgs = &data["messages"];
         let first = &msgs[0]["info"]["id"];
         assert_ne!(first, "msg_a");
