@@ -750,6 +750,8 @@ def run_steer_suite(
             finally:
                 if keep:
                     shutil.copytree(dump_dir, pas.root / "model-requests", dirs_exist_ok=True)
+                if previous:  # a caller collecting every request body (make prove --dump-requests) gets this cell's too
+                    shutil.copytree(dump_dir, Path(previous) / spec.key.replace("/", "_"), dirs_exist_ok=True)
                 stop_pass(pas, keep)
         finally:
             if previous is None:

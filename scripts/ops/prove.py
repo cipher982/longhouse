@@ -305,6 +305,7 @@ def orchestrate(args: argparse.Namespace) -> int:
             f"--cells {shlex.quote(' '.join(cells))} --deadline {int(args.deadline)}"
             + (" --keep" if args.keep else "")
             + (" --real-cursor" if args.real_cursor else "")
+            + (" --dump-requests" if args.dump_requests else "")
             + (f" --fault {shlex.quote(args.fault)}" if args.fault else "")
             + (f" --cell-timeout {int(args.cell_timeout)}" if args.cell_timeout else "")
         )
@@ -406,7 +407,15 @@ def control_verdict(result: dict, receipts: Path, target: str, fault: str, secon
 
 class ProofRun:
     def __init__(
-        self, run_id: str, sha: str, keep: bool, deadline: int, cell_timeout: int = 0, fault: str = "", real_cursor: bool = False
+        self,
+        run_id: str,
+        sha: str,
+        keep: bool,
+        deadline: int,
+        cell_timeout: int = 0,
+        fault: str = "",
+        real_cursor: bool = False,
+        dump_requests: bool = False,
     ) -> None:
         self.run_id, self.sha, self.keep = run_id, sha, keep
         self.fault = fault
@@ -421,6 +430,7 @@ class ProofRun:
         # over, so every Codex Helm cell failed with "path must be shorter than SUN_LEN").
         self.scratch = Path("/dev/shm") / f"lp{secrets.token_hex(3)}"
         self.cell_timeout = cell_timeout
+        self.dump_requests = dump_requests
         self.started = time.monotonic()
         self.deadline_at = self.started + deadline - 60  # leave time to tear down before `timeout` fires
         self.phases: dict[str, float] = {}
@@ -711,7 +721,8 @@ class ProofRun:
         code = self.run(
             argv,
             cwd=self.tree,
-            env=self.py_env(),
+            # Every model request body, one file each in arrival order, comes back under out/model-requests/<group>.
+            env=self.py_env(**({"TT_DUMP_REQUESTS_DIR": str(self.out / "model-requests" / label)} if self.dump_requests else {})),
             log_path=self.out / f"tt-{label}.log",
             timeout=(self.cell_timeout or CELL_TIMEOUT_S) * max(1, len(cells)),
             label=f"terminal truth {label}",
@@ -1103,7 +1114,9 @@ def sweep_old_runs(base: Path, keep_id: str) -> None:
 
 
 def on_host(args: argparse.Namespace) -> int:
-    run = ProofRun(args.run_id, args.sha, args.keep, args.deadline, args.cell_timeout, args.fault, args.real_cursor)
+    run = ProofRun(
+        args.run_id, args.sha, args.keep, args.deadline, args.cell_timeout, args.fault, args.real_cursor, args.dump_requests
+    )
     run.run_dir.mkdir(parents=True, exist_ok=True)
     sweep_old_runs(run.base, args.run_id)
 
@@ -1290,6 +1303,12 @@ def main(argv: list[str] | None = None) -> int:
         "--real-cursor",
         action="store_true",
         help="run the Cursor slash_command cell against the real cursor-agent signed in on the proof host (bills that Cursor account)",
+    )
+    parser.add_argument(
+        "--dump-requests",
+        action="store_true",
+        default=bool(os.environ.get("DUMP_REQUESTS")),
+        help="keep every request body the scripted model received (Terminal Truth cells), to compare prompt prefixes for caching",
     )
     parser.add_argument(
         "--keep", action="store_true", help="leave the proof host's scratch, venv and worktree for debugging (swept after 6 h)"
