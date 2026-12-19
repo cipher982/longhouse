@@ -53,6 +53,15 @@ Cell syntax, scenarios and how a run works: the header of `scripts/ops/prove.py`
 - A web cell, `web/<provider>/<mode>[:thinking|tool|subagent]`, runs the same turn
   in headless Chromium on the commit's own web bundle and films it; its evidence is
   a contact sheet to look at (`zerg-ui`).
+- A cache cell, `cache/<provider>`, answers "does this provider's prompt cache survive a
+  Console turn and a move to another machine": two Machine Agents on one scratch host, a real
+  continuation, and every request body compared prefix by prefix
+  (`server/zerg/qa/continuation_cache_probe.py`, whose `MOVE_KEEPS_PREFIX` records each
+  provider's known result). Run all six after changing a launcher, a restore path
+  (`engine/src/archive_resume.rs`, `fork_staging.rs`) or anything Longhouse adds to a prompt.
+  It reads what the CLI sends, not what a provider's servers bill.
+- `ARGS=--dump-requests` keeps every request body Terminal Truth cells send to the scripted
+  model under `model-requests/<group>/` in the evidence, for any other prompt question.
 - A factory producer cell runs only if its producer is allow-listed in
   `PROOF_PRODUCERS` (`scripts/ops/prove.py`), which happens after a real run.
 - A summary that says `DIRTY` instead of `cleanup clean` counts as a failure.
