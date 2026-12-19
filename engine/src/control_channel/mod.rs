@@ -1972,7 +1972,12 @@ mod tests {
     /// them. Safe in one direction only: the Runtime Host sends a control
     /// command only when the machine advertises it, so an unadvertised path is
     /// never reached. Each entry is a deliberate decision, not drift.
-    const DISPATCHED_BUT_UNADVERTISED: &[(&str, &str, &str)] = &[];
+    const DISPATCHED_BUT_UNADVERTISED: &[(&str, &str, &str)] = &[(
+        "cursor",
+        "turn_steer",
+        "cursor_acp steers a running ACP turn, but legacy cursor_print turns cannot and no \
+         live cursor-agent proof covers it yet; advertise it once one does",
+    )];
 
     /// One (command, payload) probe per manifest operation, shaped so the real
     /// dispatcher reaches its provider routing and then fails harmlessly: no
