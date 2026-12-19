@@ -592,6 +592,20 @@ fn variant_model_grouping_collapses_multi_and_singleton_variants() {
     );
     assert_eq!(omp_ref.display_route.as_deref(), Some("bedrock"));
     assert_eq!(omp_ref.display_name, "global.openai.gpt-6.2-sol");
+
+    let agy_pretty = vec![
+        json!({"model": "gemini-helium-high", "label": "Gemini Helium (High)", "source": "machine", "device_id": "d1", "last_used_at": null, "tier": "primary"}),
+        json!({"model": "gemini-helium-xhigh", "label": "Gemini Helium (XHigh)", "source": "machine", "device_id": "d1", "last_used_at": null, "tier": "primary"}),
+    ];
+    let grouped_pretty = group_variant_model_rows("antigravity", agy_pretty, Some("high"));
+    assert_eq!(grouped_pretty.len(), 1);
+    assert_eq!(grouped_pretty[0]["label"], json!("Gemini Helium"));
+    assert_eq!(grouped_pretty[0]["tier"], json!("primary"));
+    assert_eq!(grouped_pretty[0]["efforts"], json!(["high", "xhigh"]));
+
+    assert!(super::machines::cli_version_below("2.1.275", "2.1.290"));
+    assert!(!super::machines::cli_version_below("2.1.290", "2.1.290"));
+    assert!(!super::machines::cli_version_below("2.1.353", "2.1.290"));
 }
 
 fn make_test_decoded_render_object(hash: &str, text_len: usize) -> Arc<DecodedRenderObject> {

@@ -2727,6 +2727,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/timeline/machines/{device_id}/models/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Probe Browser Machine Model
+         * @description Test whether a custom model id works on the selected machine without creating a session or transcript.
+         */
+        post: operations["probe_browser_machine_model_timeline_machines__device_id__models_probe_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/machines/{device_id}/models/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh Browser Machine Models
+         * @description Ask the machine to refresh live provider model catalogs and return the merged list.
+         */
+        post: operations["refresh_browser_machine_models_timeline_machines__device_id__models_refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/model-preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update Browser Model Preferences
+         * @description Update user pinned models or remembered last selection per machine and provider.
+         */
+        put: operations["update_browser_model_preferences_timeline_model_preferences_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/timeline/machines/{device_id}/providers/{provider}/sign-in": {
         parameters: {
             query?: never;
@@ -5133,6 +5193,11 @@ export interface components {
              */
             default_effort?: string | null;
             /**
+             * Description
+             * @description Short provider description for the model when supplied.
+             */
+            description?: string | null;
+            /**
              * Device Id
              * @description Machine that listed or last ran it; differs from the response device_id when borrowed.
              */
@@ -5150,6 +5215,12 @@ export interface components {
              */
             efforts?: string[];
             /**
+             * Is New
+             * @description True when this model recently appeared in the machine's live catalog and has not been used yet.
+             * @default false
+             */
+            is_new: boolean;
+            /**
              * Label
              * @description Display name: the provider's own, else a short form of the id ('opus 5.5').
              */
@@ -5160,16 +5231,38 @@ export interface components {
              */
             last_used_at?: string | null;
             /**
+             * Min Cli Version
+             * @description Minimum provider CLI version required for this model when reported.
+             */
+            min_cli_version?: string | null;
+            /**
              * Model
              * @description Provider model id, exactly as the provider CLI takes it.
              */
             model: string;
+            /**
+             * Pinned
+             * @description True when the user pinned this model to their favorites for this provider.
+             * @default false
+             */
+            pinned: boolean;
             /**
              * Source
              * @description machine: the provider CLI on device_id lists it. history: Longhouse saw it run.
              * @enum {string}
              */
             source: "machine" | "history";
+            /**
+             * Tier
+             * @description Provider curation tier: primary, legacy, or deprecated.
+             */
+            tier?: ("primary" | "legacy" | "deprecated") | null;
+            /**
+             * Update Required
+             * @description True when the installed CLI on device_id is older than min_cli_version.
+             * @default false
+             */
+            update_required: boolean;
             /**
              * Upstream Provider
              * @description Upstream LLM/billing route when disambiguating (e.g. 'bedrock', 'cursor', 'openrouter').
@@ -5198,6 +5291,86 @@ export interface components {
              * @description Upstream LLM/billing route of the configured default, when meaningful.
              */
             upstream_provider?: string | null;
+        };
+        /** MachineModelProbeRequest */
+        MachineModelProbeRequest: {
+            /** Effort */
+            effort?: string | null;
+            /** Model */
+            model: string;
+            /** Provider */
+            provider: string;
+        };
+        /** MachineModelProbeResponse */
+        MachineModelProbeResponse: {
+            /** Detail */
+            detail?: string | null;
+            /** Latency Ms */
+            latency_ms: number;
+            /** Message */
+            message: string;
+            /** Ok */
+            ok: boolean;
+            /** Resolved Model */
+            resolved_model?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "verified" | "rejected" | "update_required" | "auth_required" | "quota_exceeded" | "unsupported" | "error";
+            /** Suggested Models */
+            suggested_models: string[];
+        };
+        /** MachineModelsRefreshError */
+        MachineModelsRefreshError: {
+            /** Message */
+            message: string;
+            /** Provider */
+            provider: string;
+        };
+        /** MachineModelsRefreshRequest */
+        MachineModelsRefreshRequest: {
+            /** Force */
+            force?: boolean | null;
+            /** Provider */
+            provider?: string | null;
+        };
+        /** MachineModelsRefreshResponse */
+        MachineModelsRefreshResponse: {
+            /** Device Id */
+            device_id: string;
+            /** Errors */
+            errors?: components["schemas"]["MachineModelsRefreshError"][];
+            /** Newly Discovered */
+            newly_discovered?: string[];
+            /** Providers */
+            providers: components["schemas"]["MachineProviderModels"][];
+            /** Refreshed Providers */
+            refreshed_providers?: string[];
+        };
+        /** ModelPreferencesLastSelected */
+        ModelPreferencesLastSelected: {
+            /** Device Id */
+            device_id: string;
+            /** Effort */
+            effort?: string | null;
+            /** Model */
+            model: string;
+        };
+        /** ModelPreferencesUpdateRequest */
+        ModelPreferencesUpdateRequest: {
+            last_selected?: components["schemas"]["ModelPreferencesLastSelected"] | null;
+            /** Pinned */
+            pinned?: string[] | null;
+            /** Provider */
+            provider: string;
+        };
+        /** ModelPreferencesUpdateResponse */
+        ModelPreferencesUpdateResponse: {
+            /** Pinned */
+            pinned: string[];
+            /** Provider */
+            provider: string;
         };
         /** MachineModelsResponse */
         MachineModelsResponse: {
@@ -5274,6 +5447,16 @@ export interface components {
         };
         /** MachineProviderModels */
         MachineProviderModels: {
+            /**
+             * Catalog Fetched At
+             * @description When the machine last refreshed this provider's live model catalog.
+             */
+            catalog_fetched_at?: string | null;
+            /**
+             * Cli Version
+             * @description Installed CLI version reported by the machine for this provider.
+             */
+            cli_version?: string | null;
             /** @description What this machine's CLI runs with no model sent; null when the machine has not said. */
             default?: components["schemas"]["MachineModelDefault"] | null;
             /**
@@ -5298,10 +5481,37 @@ export interface components {
              */
             multi_provider: boolean;
             /**
+             * Pinned Models
+             * @description Model ids pinned by the user for this provider.
+             */
+            pinned_models?: string[];
+            /**
              * Provider
              * @description Provider CLI the models are for.
              */
             provider: string;
+            /**
+             * Recommended Effort
+             * @description Remembered reasoning effort paired with recommended_model when set.
+             */
+            recommended_effort?: string | null;
+            /**
+             * Recommended Model
+             * @description Preferred starting model for this machine and provider, derived from last selection, recent history, pins, and primary catalog.
+             */
+            recommended_model?: string | null;
+            /**
+             * Supports Probe
+             * @description True when the connected machine supports isolated custom-model testing.
+             * @default false
+             */
+            supports_probe: boolean;
+            /**
+             * Supports Refresh
+             * @description True when the connected machine supports on-demand live model catalog refresh.
+             * @default false
+             */
+            supports_refresh: boolean;
         };
         /** MachineResourceUsage */
         MachineResourceUsage: {
@@ -15783,6 +15993,109 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MachineModelsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    probe_browser_machine_model_timeline_machines__device_id__models_probe_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MachineModelProbeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineModelProbeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    refresh_browser_machine_models_timeline_machines__device_id__models_refresh_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MachineModelsRefreshRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineModelsRefreshResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_browser_model_preferences_timeline_model_preferences_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelPreferencesUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelPreferencesUpdateResponse"];
                 };
             };
             /** @description Validation Error */

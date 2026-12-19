@@ -924,6 +924,14 @@ export async function installSceneMocks(
         });
         return;
       }
+      if (pathname === "/api/timeline/model-preferences" && request.method() === "PUT") {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ provider: "claude", pinned: [] }),
+        });
+        return;
+      }
       if ((scene === "session-console" || scene === "session-console-running" || scene === "session-console-model-failed" || scene === "session-helm-console-continue" || scene === "session-shadow-console-continue") && pathname.startsWith("/api/timeline/machines/") && pathname.endsWith("/models")) {
         await route.fulfill({
           status: 200,
@@ -933,16 +941,20 @@ export async function installSceneMocks(
             providers: [{
             provider: "claude",
             multi_provider: false,
-            default: { model: "claude-opus-5-5", label: "opus 5.5", effort: "high" },
+            cli_version: "2.1.285",
+            catalog_fetched_at: hoursBeforeFixtureNow(0.1),
+            supports_refresh: true,
+            supports_probe: true,
+            default: { model: "claude-opus-5-5", label: "Opus 5.5", effort: "high" },
             default_efforts: ["low", "medium", "high", "xhigh", "max"],
             default_effort: "high",
+            pinned_models: ["claude-opus-5-5"],
             models: [
-              { model: "opus", label: "opus", source: "machine", device_id: "device-cinder", last_used_at: null, efforts: ["low", "medium", "high", "xhigh", "max"], default_effort: "high" },
-              { model: "sonnet", label: "sonnet", source: "machine", device_id: "device-cinder", last_used_at: null, efforts: ["low", "medium", "high", "xhigh", "max"], default_effort: "high" },
-              { model: "haiku", label: "haiku", source: "machine", device_id: "device-cinder", last_used_at: null, efforts: ["low", "medium", "high"], default_effort: "medium" },
-              { model: "claude-opus-5-5", label: "opus 5.5", source: "history", device_id: "device-cinder", last_used_at: hoursBeforeFixtureNow(0.05), efforts: ["low", "medium", "high", "xhigh", "max"], default_effort: "high" },
-              { model: "claude-sonnet-5-5", label: "sonnet 5.5", source: "history", device_id: "device-cinder", last_used_at: hoursBeforeFixtureNow(72), efforts: ["low", "medium", "high", "xhigh", "max"], default_effort: "high" },
-              { model: "claude-fable-5-1", label: "fable 5.1", source: "history", device_id: "device-cinder", last_used_at: hoursBeforeFixtureNow(24 * 8), efforts: ["low", "medium", "high", "xhigh", "max"], default_effort: "high" },
+              { model: "claude-opus-5-5", label: "Opus 5.5", source: "machine", device_id: "device-cinder", last_used_at: hoursBeforeFixtureNow(0.05), efforts: ["low", "medium", "high", "xhigh", "max"], default_effort: "high", tier: "primary", pinned: true, description: "For complex work and everyday tasks" },
+              { model: "claude-fable-5-2", label: "Fable 5.2", source: "machine", device_id: "device-cinder", last_used_at: null, efforts: ["low", "medium", "high", "xhigh", "max"], default_effort: "medium", tier: "primary", is_new: true, min_cli_version: "2.1.290", update_required: true, description: "For your toughest challenges" },
+              { model: "claude-sonnet-5-5", label: "Sonnet 5.5", source: "machine", device_id: "device-cinder", last_used_at: hoursBeforeFixtureNow(72), efforts: ["low", "medium", "high", "xhigh", "max"], default_effort: "high", tier: "primary" },
+              { model: "claude-haiku-5-5", label: "Haiku 5.5", source: "machine", device_id: "device-cinder", last_used_at: null, efforts: ["low", "medium", "high"], default_effort: "medium", tier: "primary" },
+              { model: "claude-fable-5-1", label: "Fable 5.1", source: "machine", device_id: "device-cinder", last_used_at: hoursBeforeFixtureNow(24 * 8), efforts: ["low", "medium", "high", "xhigh", "max"], default_effort: "high", tier: "legacy" },
             ],
             }],
           }),
@@ -1703,6 +1715,15 @@ export async function installSceneMocks(
       return;
     }
 
+    if (pathname === "/api/timeline/model-preferences" && request.method() === "PUT") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ provider: "codex", pinned: [] }),
+      });
+      return;
+    }
+
     if (LAUNCH_MODEL_SCENES.includes(scene) && pathname.startsWith("/api/timeline/machines/") && pathname.endsWith("/models")) {
       await route.fulfill({
         status: 200,
@@ -1712,17 +1733,25 @@ export async function installSceneMocks(
           providers: [{
           provider: "codex",
           multi_provider: false,
+          cli_version: "0.179.0",
+          catalog_fetched_at: hoursBeforeFixtureNow(0.05),
+          supports_refresh: true,
+          supports_probe: true,
           // What Codex on the workbench reports from its own files, then history.
-          default: { model: "gpt-5.6-luna", label: "GPT-5.6-Luna", effort: "medium" },
+          default: { model: "gpt-5.6-luna", label: "GPT-5.6-Luna", effort: "xhigh" },
+          recommended_model: "gpt-6.3-astra",
+          recommended_effort: "xhigh",
+          pinned_models: ["gpt-6.3-astra"],
           default_efforts: ["low", "medium", "high", "xhigh", "max"],
           default_effort: "medium",
           models: [
-            { model: "gpt-6.2-sol", label: "GPT-6.2-Sol", source: "machine", device_id: "workbench", last_used_at: null, efforts: ["low", "medium", "high", "xhigh", "max"], default_effort: "medium" },
-            { model: "gpt-6.2-astra", label: "GPT-6.2-Astra", source: "machine", device_id: "workbench", last_used_at: null, efforts: ["low", "medium", "high", "xhigh", "max"], default_effort: "medium" },
-            { model: "gpt-6.1-terra", label: "GPT-6.1 Terra", source: "machine", device_id: "workbench", last_used_at: null, efforts: ["low", "medium", "high", "xhigh"], default_effort: "medium" },
-            { model: "gpt-5.6-luna", label: "GPT-5.6-Luna", source: "machine", device_id: "workbench", last_used_at: hoursBeforeFixtureNow(2), efforts: ["low", "medium", "high", "xhigh"], default_effort: "medium" },
-            { model: "gpt-5.6-sol", label: "gpt 5.6 sol", source: "history", device_id: "workbench", last_used_at: hoursBeforeFixtureNow(26), efforts: ["low", "medium", "high", "xhigh"], default_effort: "medium" },
-            { model: "gpt-5.5", label: "gpt 5.5", source: "history", device_id: "cinder", last_used_at: hoursBeforeFixtureNow(24 * 5), efforts: ["low", "medium", "high"], default_effort: "medium" },
+            { model: "gpt-6.3-astra", label: "GPT-6.3-Astra", source: "machine", device_id: "workbench", last_used_at: hoursBeforeFixtureNow(1), efforts: ["low", "medium", "high", "xhigh", "max"], default_effort: "medium", tier: "primary", pinned: true, description: "Our most capable and intuitive model." },
+            { model: "gpt-6.2-sol", label: "GPT-6.2-Sol", source: "machine", device_id: "workbench", last_used_at: null, efforts: ["low", "medium", "high", "xhigh", "max"], default_effort: "medium", tier: "primary", is_new: true },
+            { model: "gpt-6.2-astra", label: "GPT-6.2-Astra", source: "machine", device_id: "workbench", last_used_at: null, efforts: ["low", "medium", "high", "xhigh", "max"], default_effort: "medium", tier: "primary" },
+            { model: "gpt-6.1-terra", label: "GPT-6.1 Terra", source: "machine", device_id: "workbench", last_used_at: null, efforts: ["low", "medium", "high", "xhigh"], default_effort: "medium", tier: "primary" },
+            { model: "gpt-5.6-luna", label: "GPT-5.6-Luna", source: "machine", device_id: "workbench", last_used_at: hoursBeforeFixtureNow(26), efforts: ["low", "medium", "high", "xhigh"], default_effort: "medium", tier: "legacy" },
+            { model: "gpt-5.6-sol", label: "gpt 5.6 sol", source: "history", device_id: "workbench", last_used_at: hoursBeforeFixtureNow(48), efforts: ["low", "medium", "high", "xhigh"], default_effort: "medium", tier: "deprecated" },
+            { model: "gpt-5.5", label: "gpt 5.5", source: "history", device_id: "cinder", last_used_at: hoursBeforeFixtureNow(24 * 5), efforts: ["low", "medium", "high"], default_effort: "medium", tier: "legacy" },
           ],
           }],
         }),

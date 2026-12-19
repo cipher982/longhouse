@@ -208,6 +208,7 @@ fn provider_failure_headline(end_reason: Option<&str>, machine: Option<&str>) ->
             "provider_quota_exceeded" => "Usage limit reached",
             "provider_rate_limited" => "Rate limited",
             "provider_model_unavailable" => "Model unavailable",
+            "provider_update_required" => "CLI update needed",
             "provider_unavailable" => "Provider unavailable",
             "provider_unreachable" => "Provider unreachable",
             "provider_crashed" => "Provider crashed",

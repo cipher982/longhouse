@@ -101,6 +101,7 @@ pub fn spawn_control_channel(
                 tracing::warn!(%error, "Failed to reconcile Antigravity Console turn claims")
             }
         }
+        crate::provider_models_refresh::spawn_background_refresh_loop();
         run_reconnect_loop(config, status, host_link).await;
     }))
 }

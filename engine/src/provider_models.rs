@@ -1,10 +1,15 @@
 //! What each provider CLI on this machine would run, read from the files the
-//! CLI itself keeps: its configured default model and the models it offers.
+//! CLI itself keeps plus the Machine Agent's cached live catalog snapshots.
 //!
 //! One reader per provider, all returning [`ProviderModels`]. Readers only
-//! read files: no subprocess, no network. A missing or unreadable file means
-//! "this provider reported nothing", never an error. The Runtime Host merges
-//! this with Longhouse's own history into the launch picker.
+//! read files: no subprocess, no network. Live CLI refreshes (`agy models`,
+//! `cursor-agent models`, `omp models --json`, `pi --list-models`,
+//! `opencode models --refresh`) run asynchronously in
+//! [`crate::provider_models_refresh`] and atomically write
+//! `provider-models-cache.json`, which these readers overlay onto the CLI's
+//! own config files. A missing or unreadable file means "this provider
+//! reported nothing", never an error. The Runtime Host merges this with
+//! Longhouse's own history and user preferences into the launch picker.
 //!
 //! Two rules keep the picker honest:
 //! - A row in `models` is an id the provider's launch path accepts as-is.
@@ -13,54 +18,107 @@
 //!   default is a label only (Antigravity stores a display name, Pi and OMP
 //!   store provider-qualified names their launch paths take differently).
 
-use serde::Serialize;
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-/// Enough for a full Codex menu and a long Cursor history; a cap keeps one
-/// OpenCode account with every provider signed in from flooding the frame.
-const MAX_MODELS: usize = 40;
+/// High enough for a full Cursor/Antigravity/Codex catalog and multi-upstream
+/// OMP/OpenCode accounts without allowing an unbounded frame.
+pub const MAX_MODELS: usize = 250;
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+/// How long a newly discovered model keeps its `first_seen_at` marker in cache.
+const FIRST_SEEN_RETENTION_DAYS: i64 = 30;
+
+/// Cap on Codex primary models when the provider does not emit explicit section labels.
+const CODEX_PRIMARY_COUNT: usize = 4;
+
+/// Cap on OpenCode models per configured upstream provider.
+const OPENCODE_PER_PROVIDER_CAP: usize = 40;
+const OPENCODE_PRIMARY_PER_PROVIDER: usize = 4;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProviderModels {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<DefaultModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at: Option<String>,
+    #[serde(default)]
     pub models: Vec<ModelChoice>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DefaultModel {
     /// The sendable id, when the CLI's config names one.
     pub model: Option<String>,
     /// What to show the reader; falls back to `model` on the server.
     pub label: Option<String>,
     /// Upstream billing/route provider (e.g. `cursor`, `amazon-bedrock`, `openrouter`).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream_provider: Option<String>,
     /// Configured default reasoning/thinking effort, when the CLI's config names one.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelChoice {
     pub model: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream_provider: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub efforts: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_effort: Option<String>,
+    /// Provider-supplied curation tier: `"primary"`, `"legacy"`, or `"deprecated"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+    /// Short provider description when the catalog includes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Minimum provider CLI version required for this model (e.g. Claude `min_claude_code_version`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_cli_version: Option<String>,
+    /// RFC3339 timestamp when this model first appeared after the machine's initial baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_seen_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProviderModelsDiskCache {
+    #[serde(default)]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub providers: HashMap<String, CachedProviderCatalog>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CachedProviderCatalog {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_version: Option<String>,
+    #[serde(default)]
+    pub known_ids: Vec<String>,
+    #[serde(default)]
+    pub first_seen: HashMap<String, String>,
+    #[serde(default)]
+    pub models: Vec<ModelChoice>,
 }
 
 impl ProviderModels {
     fn is_empty(&self) -> bool {
-        self.default.is_none() && self.models.is_empty()
+        self.default.is_none()
+            && self.models.is_empty()
+            && self.cli_version.is_none()
+            && self.fetched_at.is_none()
     }
 
     /// Append a row unless its id is blank or already listed (case-insensitive).
@@ -76,25 +134,41 @@ impl ProviderModels {
         efforts: Option<Vec<String>>,
         default_effort: Option<&str>,
     ) {
-        let model = model.trim();
-        if model.is_empty() || self.models.len() >= MAX_MODELS {
-            return;
-        }
-        if self
-            .models
-            .iter()
-            .any(|row| row.model.eq_ignore_ascii_case(model))
-        {
-            return;
-        }
-        let efforts = efforts.filter(|levels| !levels.is_empty());
-        self.models.push(ModelChoice {
+        self.push_choice(ModelChoice {
             model: model.to_string(),
             label: nonblank(label),
             upstream_provider: nonblank(upstream_provider),
             efforts,
             default_effort: nonblank(default_effort),
+            tier: None,
+            description: None,
+            min_cli_version: None,
+            first_seen_at: None,
         });
+    }
+
+    fn push_choice(&mut self, mut choice: ModelChoice) {
+        let trimmed = choice.model.trim();
+        if trimmed.is_empty() || self.models.len() >= MAX_MODELS {
+            return;
+        }
+        if self
+            .models
+            .iter()
+            .any(|row| row.model.eq_ignore_ascii_case(trimmed))
+        {
+            return;
+        }
+        choice.model = trimmed.to_string();
+        choice.label = nonblank(choice.label.as_deref());
+        choice.upstream_provider = nonblank(choice.upstream_provider.as_deref());
+        choice.efforts = choice.efforts.filter(|levels| !levels.is_empty());
+        choice.default_effort = nonblank(choice.default_effort.as_deref());
+        choice.tier = nonblank(choice.tier.as_deref());
+        choice.description = truncate_description(choice.description.as_deref());
+        choice.min_cli_version = nonblank(choice.min_cli_version.as_deref());
+        choice.first_seen_at = nonblank(choice.first_seen_at.as_deref());
+        self.models.push(choice);
     }
 }
 
@@ -111,6 +185,7 @@ pub struct Roots {
     pub opencode_cache: PathBuf,
     pub pi: PathBuf,
     pub omp: PathBuf,
+    pub cache_path: PathBuf,
 }
 
 impl Roots {
@@ -128,6 +203,9 @@ impl Roots {
                     .fold(home.clone(), |path, part| path.join(part))
             })
         };
+        let cache_path = crate::config::get_agent_dir()
+            .unwrap_or_else(|_| home.join(".longhouse").join("agent"))
+            .join("provider-models-cache.json");
         Self {
             claude: env("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude")),
             codex: env("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),
@@ -139,6 +217,7 @@ impl Roots {
             opencode_cache: xdg("XDG_CACHE_HOME", &[".cache"]).join("opencode"),
             pi: env("PI_CODING_AGENT_DIR").unwrap_or_else(|| home.join(".pi").join("agent")),
             omp: home.join(".omp").join("agent"),
+            cache_path,
         }
     }
 }
@@ -189,13 +268,12 @@ const READERS: &[Reader] = &[
 
 type Fingerprint = Vec<(PathBuf, Option<(SystemTime, u64)>)>;
 
-/// Last result per provider, keyed by its input files' mtime and size: the
-/// capabilities refresh runs every minute, and the OpenCode and Codex caches
-/// are megabytes of JSON that rarely change.
 /// Last result per provider, keyed by its input files' paths, mtime, and size:
 /// the capabilities refresh runs every minute, and the OpenCode and Codex caches
 /// are megabytes of JSON that rarely change. Bounded to `READERS.len()` entries.
 static MEMO: Mutex<Option<HashMap<&'static str, (Fingerprint, ProviderModels)>>> = Mutex::new(None);
+/// Serializes atomic read-modify-write updates to `provider-models-cache.json`.
+static CACHE_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 fn fingerprint(paths: &[PathBuf]) -> Fingerprint {
     paths
@@ -232,6 +310,189 @@ pub fn snapshot(roots: &Roots) -> Value {
     Value::Object(out)
 }
 
+/// Read the disk cache without panicking on missing or corrupt files.
+pub fn read_disk_cache(cache_path: &Path) -> ProviderModelsDiskCache {
+    std::fs::read(cache_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn cached_entry(roots: &Roots, provider: &str) -> Option<CachedProviderCatalog> {
+    read_disk_cache(&roots.cache_path)
+        .providers
+        .remove(provider)
+}
+
+/// Atomically persist updated live catalog models and/or CLI version for one provider.
+///
+/// First-seen tracking: on the first catalog ever written for a provider,
+/// `known_ids` is seeded as baseline with no `first_seen` timestamps so existing
+/// models do not all appear as "New". Any model id that arrives on a later
+/// update is stamped in `first_seen` and returned in `newly_discovered`.
+pub fn update_cached_provider_catalog(
+    cache_path: &Path,
+    provider: &str,
+    cli_version: Option<String>,
+    models: Option<Vec<ModelChoice>>,
+    now: DateTime<Utc>,
+) -> anyhow::Result<Vec<String>> {
+    let _guard = CACHE_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut cache = read_disk_cache(cache_path);
+    cache.schema_version = 1;
+    let entry = cache.providers.entry(provider.to_string()).or_default();
+    let now_iso = now.to_rfc3339();
+    let mut newly_discovered = Vec::new();
+
+    if let Some(version) = nonblank(cli_version.as_deref()) {
+        entry.cli_version = Some(version);
+    }
+
+    if let Some(mut incoming) = models {
+        incoming.truncate(MAX_MODELS);
+        let had_baseline = !entry.known_ids.is_empty();
+        let mut known: HashSet<String> = entry
+            .known_ids
+            .iter()
+            .map(|id| id.to_ascii_lowercase())
+            .collect();
+
+        // Prune expired first_seen timestamps so the cache stays compact.
+        let cutoff = now - Duration::days(FIRST_SEEN_RETENTION_DAYS);
+        entry.first_seen.retain(|_, ts| {
+            DateTime::parse_from_rfc3339(ts)
+                .map(|dt| dt.with_timezone(&Utc) >= cutoff)
+                .unwrap_or(false)
+        });
+
+        for row in &mut incoming {
+            let key = row.model.trim().to_ascii_lowercase();
+            if key.is_empty() {
+                continue;
+            }
+            if !known.contains(&key) {
+                known.insert(key.clone());
+                entry.known_ids.push(key.clone());
+                if had_baseline {
+                    entry.first_seen.insert(key.clone(), now_iso.clone());
+                    newly_discovered.push(row.model.clone());
+                }
+            }
+            if row.first_seen_at.is_none() {
+                row.first_seen_at = entry.first_seen.get(&key).cloned();
+            }
+        }
+        entry.fetched_at = Some(now_iso);
+        entry.models = incoming;
+    }
+
+    if let Some(parent) = cache_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp_path = cache_path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
+    let bytes = serde_json::to_vec(&cache)?;
+    std::fs::write(&tmp_path, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp_path, cache_path)?;
+
+    // Invalidate memo so the very next snapshot() picks up the fresh cache.
+    if let Ok(mut memo) = MEMO.lock() {
+        if let Some(map) = memo.as_mut() {
+            map.remove(provider);
+        }
+    }
+    Ok(newly_discovered)
+}
+
+/// Passively capture Antigravity's live model catalog returned inside every
+/// `agy acp` `session/new` (or `session/resume`) response. Costs zero extra
+/// subprocesses or network calls.
+#[allow(dead_code)]
+pub fn record_antigravity_acp_models(session_result: &Value) {
+    let models = parse_antigravity_acp_models(session_result);
+    if models.is_empty() {
+        return;
+    }
+    let roots = Roots::from_env();
+    let changed = update_cached_provider_catalog(
+        &roots.cache_path,
+        "antigravity",
+        None,
+        Some(models),
+        Utc::now(),
+    );
+    if changed.is_ok() {
+        crate::sign_in::readiness_refresh_now().notify_one();
+    }
+}
+
+/// Extract sendable Antigravity models from an ACP `session/new` or `session/resume` payload.
+pub fn parse_antigravity_acp_models(session_result: &Value) -> Vec<ModelChoice> {
+    let Some(items) = session_result
+        .get("models")
+        .and_then(|m| m.get("availableModels"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for item in items {
+        let Some(model_id) = item
+            .get("modelId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if !seen.insert(model_id.to_ascii_lowercase()) {
+            continue;
+        }
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        out.push(ModelChoice {
+            model: model_id.to_string(),
+            label: name,
+            upstream_provider: None,
+            efforts: None,
+            default_effort: None,
+            tier: Some("primary".to_string()),
+            description: None,
+            min_cli_version: None,
+            first_seen_at: None,
+        });
+    }
+    out
+}
+
+fn overlay_cached_models(out: &mut ProviderModels, cached: &CachedProviderCatalog) {
+    if out.cli_version.is_none() {
+        out.cli_version = cached.cli_version.clone();
+    }
+    if out.fetched_at.is_none() {
+        out.fetched_at = cached.fetched_at.clone();
+    }
+    for row in &cached.models {
+        let mut choice = row.clone();
+        if choice.first_seen_at.is_none() {
+            let key = choice.model.trim().to_ascii_lowercase();
+            choice.first_seen_at = cached.first_seen.get(&key).cloned();
+        }
+        out.push_choice(choice);
+    }
+}
+
 // --- Claude -----------------------------------------------------------------
 
 /// Claude Code's stable aliases; each always resolves to the newest model of
@@ -241,10 +502,40 @@ const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const OMP_EFFORTS: &[&str] = &[
     "off", "minimal", "low", "medium", "high", "xhigh", "max", "auto",
 ];
-const PI_EFFORTS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+pub(crate) const PI_EFFORTS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// Locate the freshest Claude Code model-catalog file (`*-cc.json`, excluding
+/// `*.badges.json`) inside `~/.claude/cache/model-catalog/`.
+fn latest_claude_catalog_path(claude_root: &Path) -> Option<PathBuf> {
+    let dir = claude_root.join("cache").join("model-catalog");
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut best: Option<(SystemTime, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.ends_with("-cc.json") || name.ends_with(".badges.json") {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        if best.as_ref().is_none_or(|(cur, _)| modified > *cur) {
+            best = Some((modified, path));
+        }
+    }
+    best.map(|(_, path)| path)
+}
 
 fn claude_inputs(roots: &Roots) -> Vec<PathBuf> {
-    vec![roots.claude.join("settings.json")]
+    let mut paths = vec![roots.claude.join("settings.json"), roots.cache_path.clone()];
+    if let Some(catalog) = latest_claude_catalog_path(&roots.claude) {
+        paths.push(catalog);
+    }
+    paths
 }
 
 fn is_truthy_env(value: &Value) -> bool {
@@ -291,23 +582,130 @@ fn read_claude(roots: &Roots) -> ProviderModels {
         .and_then(|s| string_at(s, &["effortLevel"]).or_else(|| string_at(s, &["effort"])))
         .map(|value| value.to_ascii_lowercase());
     let upstream = claude_upstream_route(settings.as_ref());
+    let cached = cached_entry(roots, "claude");
+    if let Some(ref c) = cached {
+        out.cli_version = c.cli_version.clone();
+    }
+
     if configured.is_some() || configured_effort.is_some() || upstream.is_some() {
         out.default = Some(DefaultModel {
-            model: configured,
+            model: configured.clone(),
             label: None,
             upstream_provider: upstream.map(str::to_string),
             effort: configured_effort.clone(),
         });
     }
-    let efforts: Vec<String> = CLAUDE_EFFORTS.iter().map(|s| (*s).to_string()).collect();
-    for alias in CLAUDE_ALIASES {
-        out.push_full(
-            alias,
-            None,
-            upstream,
-            Some(efforts.clone()),
-            configured_effort.as_deref(),
-        );
+
+    // Claude Code caches its live account catalog (including `section: main |
+    // overflow | deprecated`, exact per-model effort levels, and
+    // `min_claude_code_version`) under `~/.claude/cache/model-catalog/*-cc.json`.
+    let catalog = latest_claude_catalog_path(&roots.claude).and_then(|p| read_json(&p));
+    let mut loaded_catalog = false;
+    if let Some(catalog) = catalog.as_ref() {
+        if let Some(ms) = catalog.get("fetchedAt").and_then(Value::as_i64) {
+            if let Some(dt) = DateTime::from_timestamp_millis(ms) {
+                out.fetched_at = Some(dt.to_rfc3339());
+            }
+        }
+        if let Some(models) = catalog
+            .get("catalog")
+            .and_then(|c| c.get("config"))
+            .and_then(|c| c.get("models"))
+            .and_then(Value::as_array)
+        {
+            if upstream.is_some() {
+                // Bedrock / Vertex routes rely on Claude Code's alias resolution
+                // for regional inference profiles, so keep aliases first.
+                let efforts: Vec<String> =
+                    CLAUDE_EFFORTS.iter().map(|s| (*s).to_string()).collect();
+                for alias in CLAUDE_ALIASES {
+                    out.push_choice(ModelChoice {
+                        model: (*alias).to_string(),
+                        label: None,
+                        upstream_provider: upstream.map(str::to_string),
+                        efforts: Some(efforts.clone()),
+                        default_effort: configured_effort.clone(),
+                        tier: Some("primary".to_string()),
+                        description: None,
+                        min_cli_version: None,
+                        first_seen_at: None,
+                    });
+                }
+            }
+            for row in models {
+                let Some(id) = row
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                loaded_catalog = true;
+                let section = row
+                    .get("section")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase());
+                let tier = match section.as_deref() {
+                    Some("main") => Some("primary".to_string()),
+                    Some("deprecated") => Some("deprecated".to_string()),
+                    Some("overflow") => Some("legacy".to_string()),
+                    _ => Some("legacy".to_string()),
+                };
+                let runtime = row.get("runtime");
+                let efforts: Option<Vec<String>> = runtime
+                    .and_then(|rt| rt.get("effort_levels"))
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(|s| s.trim().to_ascii_lowercase())
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|v| !v.is_empty());
+                let default_effort = runtime
+                    .and_then(|rt| rt.get("default_effort"))
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .or_else(|| configured_effort.clone());
+                let first_seen_at = cached
+                    .as_ref()
+                    .and_then(|c| c.first_seen.get(&id.to_ascii_lowercase()).cloned());
+                out.push_choice(ModelChoice {
+                    model: id.to_string(),
+                    label: nonblank(row.get("name").and_then(Value::as_str)),
+                    upstream_provider: upstream.map(str::to_string),
+                    efforts,
+                    default_effort,
+                    tier,
+                    description: nonblank(row.get("description").and_then(Value::as_str)),
+                    min_cli_version: nonblank(
+                        row.get("min_claude_code_version").and_then(Value::as_str),
+                    ),
+                    first_seen_at,
+                });
+            }
+        }
+    }
+
+    if !loaded_catalog {
+        let efforts: Vec<String> = CLAUDE_EFFORTS.iter().map(|s| (*s).to_string()).collect();
+        for alias in CLAUDE_ALIASES {
+            out.push_full(
+                alias,
+                None,
+                upstream,
+                Some(efforts.clone()),
+                configured_effort.as_deref(),
+            );
+        }
+    }
+
+    if let Some(default) = out.default.as_mut() {
+        if default.label.is_none() {
+            default.label = label_for(&out.models, default.model.as_deref());
+        }
     }
     out
 }
@@ -318,6 +716,7 @@ fn codex_inputs(roots: &Roots) -> Vec<PathBuf> {
     vec![
         roots.codex.join("models_cache.json"),
         roots.codex.join("config.toml"),
+        roots.cache_path.clone(),
     ]
 }
 
@@ -376,6 +775,10 @@ fn codex_upstream_route(toml_text: &str) -> Option<String> {
 /// menu leaves out.
 fn read_codex(roots: &Roots) -> ProviderModels {
     let mut out = ProviderModels::default();
+    let cached = cached_entry(roots, "codex");
+    if let Some(ref c) = cached {
+        out.cli_version = c.cli_version.clone();
+    }
     let toml_text = std::fs::read_to_string(roots.codex.join("config.toml")).ok();
     let configured_model = toml_text
         .as_deref()
@@ -394,6 +797,12 @@ fn read_codex(roots: &Roots) -> ProviderModels {
         });
     }
     let cache = read_json(&roots.codex.join("models_cache.json"));
+    if let Some(cache_val) = cache.as_ref() {
+        if out.cli_version.is_none() {
+            out.cli_version = string_at(cache_val, &["client_version"]);
+        }
+        out.fetched_at = string_at(cache_val, &["fetched_at"]);
+    }
     let mut rows: Vec<&Value> = cache
         .as_ref()
         .and_then(|cache| cache.get("models"))
@@ -406,6 +815,7 @@ fn read_codex(roots: &Roots) -> ProviderModels {
             .and_then(Value::as_i64)
             .unwrap_or(i64::MAX)
     });
+    let mut primary_assigned = 0usize;
     for row in rows {
         if let Some(slug) = row.get("slug").and_then(Value::as_str) {
             let efforts = codex_row_efforts(row);
@@ -413,13 +823,33 @@ fn read_codex(roots: &Roots) -> ProviderModels {
                 .get("default_reasoning_level")
                 .and_then(Value::as_str)
                 .map(|s| s.to_ascii_lowercase());
-            out.push_full(
-                slug,
-                row.get("display_name").and_then(Value::as_str),
-                configured_upstream.as_deref(),
+            let upgrade = row.get("upgrade").filter(|v| !v.is_null());
+            let has_retirement = upgrade
+                .and_then(|u| u.get("retirement_at"))
+                .and_then(Value::as_str)
+                .is_some();
+            let tier = if has_retirement {
+                Some("deprecated".to_string())
+            } else if upgrade.is_none() && primary_assigned < CODEX_PRIMARY_COUNT {
+                primary_assigned += 1;
+                Some("primary".to_string())
+            } else {
+                Some("legacy".to_string())
+            };
+            let first_seen_at = cached
+                .as_ref()
+                .and_then(|c| c.first_seen.get(&slug.to_ascii_lowercase()).cloned());
+            out.push_choice(ModelChoice {
+                model: slug.to_string(),
+                label: nonblank(row.get("display_name").and_then(Value::as_str)),
+                upstream_provider: configured_upstream.clone(),
                 efforts,
-                default_effort.as_deref(),
-            );
+                default_effort,
+                tier,
+                description: nonblank(row.get("description").and_then(Value::as_str)),
+                min_cli_version: None,
+                first_seen_at,
+            });
         }
     }
     if let Some(default) = out.default.as_mut() {
@@ -431,39 +861,46 @@ fn read_codex(roots: &Roots) -> ProviderModels {
 // --- Cursor -----------------------------------------------------------------
 
 fn cursor_inputs(roots: &Roots) -> Vec<PathBuf> {
-    vec![roots.cursor.join("cli-config.json")]
+    vec![
+        roots.cursor.join("cli-config.json"),
+        roots.cache_path.clone(),
+    ]
 }
 
 /// `cli-config.json` holds the model `/model` last chose (the CLI's default)
-/// and the ids picked before it, newest first. Cursor keeps no full catalog on
-/// disk; `default` in the history is the "let Cursor choose" entry.
+/// and the ids picked before it, newest first. Live `cursor-agent models`
+/// results cached in `provider-models-cache.json` extend it with the full
+/// account catalog.
 fn read_cursor(roots: &Roots) -> ProviderModels {
     let mut out = ProviderModels::default();
-    let Some(config) = read_json(&roots.cursor.join("cli-config.json")) else {
-        return out;
-    };
-    let current = string_at(&config, &["model", "modelId"]);
-    let current_label = string_at(&config, &["model", "displayName"]);
-    if let Some(model) = current.as_deref() {
-        out.push(model, current_label.as_deref());
+    let config = read_json(&roots.cursor.join("cli-config.json"));
+    if let Some(config) = config.as_ref() {
+        let current = string_at(config, &["model", "modelId"]);
+        let current_label = string_at(config, &["model", "displayName"]);
+        if let Some(model) = current.as_deref() {
+            out.push(model, current_label.as_deref());
+        }
+        for id in config
+            .get("modelSelectionHistory")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|id| *id != "default")
+        {
+            out.push(id, None);
+        }
+        if current.is_some() {
+            out.default = Some(DefaultModel {
+                model: current,
+                label: current_label,
+                upstream_provider: None,
+                effort: None,
+            });
+        }
     }
-    for id in config
-        .get("modelSelectionHistory")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter(|id| *id != "default")
-    {
-        out.push(id, None);
-    }
-    if current.is_some() {
-        out.default = Some(DefaultModel {
-            model: current,
-            label: current_label,
-            upstream_provider: None,
-            effort: None,
-        });
+    if let Some(cached) = cached_entry(roots, "cursor") {
+        overlay_cached_models(&mut out, &cached);
     }
     out
 }
@@ -471,7 +908,10 @@ fn read_cursor(roots: &Roots) -> ProviderModels {
 // --- Antigravity ------------------------------------------------------------
 
 fn antigravity_inputs(roots: &Roots) -> Vec<PathBuf> {
-    vec![roots.antigravity.join("settings.json")]
+    vec![
+        roots.antigravity.join("settings.json"),
+        roots.cache_path.clone(),
+    ]
 }
 
 fn parse_parenthesized_effort(label: &str) -> Option<String> {
@@ -485,11 +925,12 @@ fn parse_parenthesized_effort(label: &str) -> Option<String> {
 }
 
 /// agy stores its default as a display name ("Gemini 4 Neon (High)"), not the
-/// ACP model id, so it is a label only.
+/// ACP model id, so it is a label only. Live sendable models come from
+/// `agy models` and passive `agy acp` `session/new` capture in the disk cache.
 fn read_antigravity(roots: &Roots) -> ProviderModels {
     let label = read_json(&roots.antigravity.join("settings.json"))
         .and_then(|settings| string_at(&settings, &["model"]));
-    ProviderModels {
+    let mut out = ProviderModels {
         default: label.map(|label| {
             let effort = parse_parenthesized_effort(&label);
             DefaultModel {
@@ -499,8 +940,14 @@ fn read_antigravity(roots: &Roots) -> ProviderModels {
                 effort,
             }
         }),
+        cli_version: None,
+        fetched_at: None,
         models: Vec::new(),
+    };
+    if let Some(cached) = cached_entry(roots, "antigravity") {
+        overlay_cached_models(&mut out, &cached);
     }
+    out
 }
 
 // --- OpenCode ---------------------------------------------------------------
@@ -518,6 +965,7 @@ fn opencode_inputs(roots: &Roots) -> Vec<PathBuf> {
         roots.opencode_state.join("model.json"),
         roots.opencode_data.join("auth.json"),
         roots.opencode_cache.join("models.json"),
+        roots.cache_path.clone(),
     ]);
     paths
 }
@@ -529,12 +977,23 @@ fn opencode_inputs(roots: &Roots) -> Vec<PathBuf> {
 /// providers, so an unconfigured provider never appears.
 fn read_opencode(roots: &Roots) -> ProviderModels {
     let mut out = ProviderModels::default();
+    let cached = cached_entry(roots, "opencode");
+    if let Some(ref c) = cached {
+        out.cli_version = c.cli_version.clone();
+    }
     let configs: Vec<Value> = opencode_config_paths(roots)
         .iter()
         .filter_map(|path| std::fs::read_to_string(path).ok())
         .filter_map(|text| serde_json::from_str(&strip_json_comments(&text)).ok())
         .collect();
-    let catalog = read_json(&roots.opencode_cache.join("models.json"));
+    let catalog_path = roots.opencode_cache.join("models.json");
+    if let Ok(meta) = std::fs::metadata(&catalog_path) {
+        if let Ok(modified) = meta.modified() {
+            let dt: DateTime<Utc> = modified.into();
+            out.fetched_at = Some(dt.to_rfc3339());
+        }
+    }
+    let catalog = read_json(&catalog_path);
     let catalog_name = |id: &str| -> Option<String> {
         let (provider, model) = id.split_once('/')?;
         string_at(catalog.as_ref()?, &[provider, "models", model, "name"])
@@ -565,13 +1024,17 @@ fn read_opencode(roots: &Roots) -> ProviderModels {
         .find_map(|config| string_at(config, &["model"]));
     if let Some(model) = configured_default.as_deref() {
         let upstream = model.split_once('/').map(|(p, _)| p);
-        out.push_full(
-            model,
-            catalog_name(model).as_deref(),
-            upstream,
-            configured_variants(model),
-            None,
-        );
+        out.push_choice(ModelChoice {
+            model: model.to_string(),
+            label: catalog_name(model),
+            upstream_provider: upstream.map(str::to_string),
+            efforts: configured_variants(model),
+            default_effort: None,
+            tier: Some("primary".to_string()),
+            description: None,
+            min_cli_version: None,
+            first_seen_at: None,
+        });
     }
     let state = read_json(&roots.opencode_state.join("model.json"));
     for key in ["favorite", "recent"] {
@@ -589,13 +1052,17 @@ fn read_opencode(roots: &Roots) -> ProviderModels {
                 continue;
             };
             let id = format!("{provider}/{model}");
-            out.push_full(
-                &id,
-                catalog_name(&id).as_deref(),
-                Some(provider),
-                configured_variants(&id),
-                None,
-            );
+            out.push_choice(ModelChoice {
+                model: id.clone(),
+                label: catalog_name(&id),
+                upstream_provider: Some(provider.to_string()),
+                efforts: configured_variants(&id),
+                default_effort: None,
+                tier: Some("primary".to_string()),
+                description: None,
+                min_cli_version: None,
+                first_seen_at: None,
+            });
         }
     }
 
@@ -631,15 +1098,27 @@ fn read_opencode(roots: &Roots) -> ProviderModels {
             };
             date(b.1).cmp(&date(a.1)).then_with(|| a.0.cmp(b.0))
         });
-        for (model, row) in rows.into_iter().take(12) {
+        for (idx, (model, row)) in rows.into_iter().take(OPENCODE_PER_PROVIDER_CAP).enumerate() {
             let id = format!("{provider}/{model}");
-            out.push_full(
-                &id,
-                row.get("name").and_then(Value::as_str),
-                Some(&provider),
-                configured_variants(&id),
-                None,
-            );
+            let tier = if idx < OPENCODE_PRIMARY_PER_PROVIDER {
+                Some("primary".to_string())
+            } else {
+                Some("legacy".to_string())
+            };
+            let first_seen_at = cached
+                .as_ref()
+                .and_then(|c| c.first_seen.get(&id.to_ascii_lowercase()).cloned());
+            out.push_choice(ModelChoice {
+                model: id.clone(),
+                label: nonblank(row.get("name").and_then(Value::as_str)),
+                upstream_provider: Some(provider.clone()),
+                efforts: configured_variants(&id),
+                default_effort: None,
+                tier,
+                description: None,
+                min_cli_version: None,
+                first_seen_at,
+            });
         }
     }
     if let Some(model) = configured_default {
@@ -657,12 +1136,13 @@ fn read_opencode(roots: &Roots) -> ProviderModels {
 // --- Pi and OMP -------------------------------------------------------------
 
 fn pi_inputs(roots: &Roots) -> Vec<PathBuf> {
-    vec![roots.pi.join("settings.json")]
+    vec![roots.pi.join("settings.json"), roots.cache_path.clone()]
 }
 
 /// Pi stores `defaultProvider`, `defaultModel`, and `defaultThinkingLevel` in
 /// `settings.json`. Console launch (`pi_print`) splits `provider/model` back
-/// into `--provider` and `--model`.
+/// into `--provider` and `--model`. Cached `pi --list-models` rows extend it
+/// with every available model on the machine.
 fn read_pi(roots: &Roots) -> ProviderModels {
     let mut out = ProviderModels::default();
     let settings = read_json(&roots.pi.join("settings.json"));
@@ -682,13 +1162,17 @@ fn read_pi(roots: &Roots) -> ProviderModels {
             Some(p) if !model.starts_with(&format!("{p}/")) => format!("{p}/{model}"),
             _ => model.clone(),
         };
-        out.push_full(
-            &combined,
-            None,
-            provider.as_deref(),
-            Some(pi_efforts),
-            thinking.as_deref(),
-        );
+        out.push_choice(ModelChoice {
+            model: combined.clone(),
+            label: None,
+            upstream_provider: provider.clone(),
+            efforts: Some(pi_efforts),
+            default_effort: thinking.clone(),
+            tier: Some("primary".to_string()),
+            description: None,
+            min_cli_version: None,
+            first_seen_at: None,
+        });
         out.default = Some(DefaultModel {
             model: Some(combined),
             label: None,
@@ -703,11 +1187,14 @@ fn read_pi(roots: &Roots) -> ProviderModels {
             effort: thinking,
         });
     }
+    if let Some(cached) = cached_entry(roots, "pi") {
+        overlay_cached_models(&mut out, &cached);
+    }
     out
 }
 
 fn omp_inputs(roots: &Roots) -> Vec<PathBuf> {
-    vec![roots.omp.join("config.yml")]
+    vec![roots.omp.join("config.yml"), roots.cache_path.clone()]
 }
 
 /// Split an OMP role spec like `cursor/gemini-4-neon:high` into
@@ -758,48 +1245,57 @@ fn yaml_nested_entries(text: &str, parent: &str) -> Vec<(String, String)> {
 }
 
 /// OMP's roles in `config.yml` are written as `provider/model[:thinking]`.
-/// Emit `default` as a structured `DefaultModel` and list every configured role
-/// model so the picker offers all models the user configured.
+/// Emit `default` as a structured `DefaultModel`, list every configured role
+/// model as `primary`, and overlay the cached live `omp models --json` catalog.
 fn read_omp(roots: &Roots) -> ProviderModels {
     let mut out = ProviderModels::default();
-    let Ok(text) = std::fs::read_to_string(roots.omp.join("config.yml")) else {
-        return out;
-    };
-    let entries = yaml_nested_entries(&text, "modelRoles");
-    let omp_efforts: Vec<String> = OMP_EFFORTS.iter().map(|s| (*s).to_string()).collect();
-    // Put the default role first when present.
-    if let Some((_, raw_default)) = entries.iter().find(|(k, _)| k == "default") {
-        let (wire_model, upstream, effort) = split_omp_model_spec(raw_default);
-        if !wire_model.is_empty() {
-            out.push_full(
-                &wire_model,
-                None,
-                upstream.as_deref(),
-                Some(omp_efforts.clone()),
-                effort.as_deref(),
-            );
-            out.default = Some(DefaultModel {
-                model: Some(wire_model),
-                label: None,
-                upstream_provider: upstream,
-                effort,
-            });
+    if let Ok(text) = std::fs::read_to_string(roots.omp.join("config.yml")) {
+        let entries = yaml_nested_entries(&text, "modelRoles");
+        let omp_efforts: Vec<String> = OMP_EFFORTS.iter().map(|s| (*s).to_string()).collect();
+        if let Some((_, raw_default)) = entries.iter().find(|(k, _)| k == "default") {
+            let (wire_model, upstream, effort) = split_omp_model_spec(raw_default);
+            if !wire_model.is_empty() {
+                out.push_choice(ModelChoice {
+                    model: wire_model.clone(),
+                    label: None,
+                    upstream_provider: upstream.clone(),
+                    efforts: Some(omp_efforts.clone()),
+                    default_effort: effort.clone(),
+                    tier: Some("primary".to_string()),
+                    description: None,
+                    min_cli_version: None,
+                    first_seen_at: None,
+                });
+                out.default = Some(DefaultModel {
+                    model: Some(wire_model),
+                    label: None,
+                    upstream_provider: upstream,
+                    effort,
+                });
+            }
+        }
+        for (role, raw_value) in entries {
+            if role == "default" {
+                continue;
+            }
+            let (wire_model, upstream, effort) = split_omp_model_spec(&raw_value);
+            if !wire_model.is_empty() {
+                out.push_choice(ModelChoice {
+                    model: wire_model,
+                    label: None,
+                    upstream_provider: upstream,
+                    efforts: Some(omp_efforts.clone()),
+                    default_effort: effort,
+                    tier: Some("primary".to_string()),
+                    description: None,
+                    min_cli_version: None,
+                    first_seen_at: None,
+                });
+            }
         }
     }
-    for (role, raw_value) in entries {
-        if role == "default" {
-            continue;
-        }
-        let (wire_model, upstream, effort) = split_omp_model_spec(&raw_value);
-        if !wire_model.is_empty() {
-            out.push_full(
-                &wire_model,
-                None,
-                upstream.as_deref(),
-                Some(omp_efforts.clone()),
-                effort.as_deref(),
-            );
-        }
+    if let Some(cached) = cached_entry(roots, "omp") {
+        overlay_cached_models(&mut out, &cached);
     }
     out
 }
@@ -811,6 +1307,18 @@ fn nonblank(value: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
+}
+
+fn truncate_description(value: Option<&str>) -> Option<String> {
+    let cleaned: String = value?.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.is_empty() {
+        return None;
+    }
+    if cleaned.chars().count() <= 140 {
+        return Some(cleaned);
+    }
+    let truncated: String = cleaned.chars().take(139).collect();
+    Some(format!("{}…", truncated.trim_end()))
 }
 
 fn read_json(path: &Path) -> Option<Value> {
@@ -954,6 +1462,7 @@ mod tests {
             opencode_cache: base.join("oc-cache"),
             pi: base.join("pi"),
             omp: base.join("omp"),
+            cache_path: base.join("provider-models-cache.json"),
         }
     }
 
@@ -986,40 +1495,111 @@ mod tests {
     }
 
     #[test]
-    fn claude_default_comes_from_settings() {
+    fn claude_default_comes_from_settings_and_reads_live_catalog() {
         let dir = tempfile::tempdir().unwrap();
         let r = roots(dir.path());
         write(
             r.claude.join("settings.json"),
             r#"{"model": "claude-opus-5-5", "effortLevel": "xhigh", "env": {}}"#,
         );
+        write(
+            r.claude
+                .join("cache")
+                .join("model-catalog")
+                .join("acct-cc.json"),
+            &json!({
+                "version": 2,
+                "fetchedAt": 1797697954685i64,
+                "catalog": {
+                    "config": {
+                        "models": [
+                            {
+                                "id": "claude-opus-5-5",
+                                "name": "Opus 5.5",
+                                "description": "For complex work",
+                                "section": "main",
+                                "min_claude_code_version": "2.1.280",
+                                "runtime": {
+                                    "effort_levels": ["low", "medium", "high", "xhigh", "max"],
+                                    "default_effort": "medium"
+                                }
+                            },
+                            {
+                                "id": "claude-fable-5-2",
+                                "name": "Fable 5.2",
+                                "section": "main",
+                                "min_claude_code_version": "2.1.290",
+                                "runtime": {
+                                    "effort_levels": ["low", "medium", "high", "xhigh", "max"],
+                                    "default_effort": "medium"
+                                }
+                            },
+                            {
+                                "id": "claude-opus-4-6",
+                                "name": "Opus 4.6",
+                                "section": "overflow",
+                                "runtime": {"effort_levels": ["low", "medium", "high"], "default_effort": "high"}
+                            },
+                            {
+                                "id": "claude-sonnet-4-6",
+                                "name": "Sonnet 4.6",
+                                "section": "deprecated"
+                            }
+                        ]
+                    }
+                }
+            })
+            .to_string(),
+        );
         let models = read_claude(&r);
         let default = models.default.as_ref().unwrap();
         assert_eq!(default.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(default.label.as_deref(), Some("Opus 5.5"));
         assert_eq!(default.effort.as_deref(), Some("xhigh"));
-        assert_eq!(ids(&models), vec!["opus", "sonnet", "haiku"]);
+        assert_eq!(
+            ids(&models),
+            vec![
+                "claude-opus-5-5",
+                "claude-fable-5-2",
+                "claude-opus-4-6",
+                "claude-sonnet-4-6"
+            ]
+        );
+        assert_eq!(models.models[0].tier.as_deref(), Some("primary"));
+        assert_eq!(models.models[1].min_cli_version.as_deref(), Some("2.1.290"));
+        assert_eq!(models.models[2].tier.as_deref(), Some("legacy"));
+        assert_eq!(models.models[3].tier.as_deref(), Some("deprecated"));
+        assert!(models.fetched_at.is_some());
     }
 
     #[test]
-    fn codex_lists_visible_cache_rows_in_priority_order() {
+    fn codex_lists_visible_cache_rows_in_priority_order_with_tiers() {
         let dir = tempfile::tempdir().unwrap();
         let r = roots(dir.path());
         write(
             r.codex.join("models_cache.json"),
             &json!({
-                "client_version": "0.174.0",
+                "client_version": "0.179.0",
+                "fetched_at": "2026-12-19T16:29:37Z",
                 "models": [
                     {"slug": "gpt-6.1-sol", "display_name": "GPT-6.1-Sol", "visibility": "list", "priority": 5},
                     {"slug": "gpt-reserve", "display_name": "Reserve", "visibility": "hide", "priority": 4},
                     {
-                        "slug": "gpt-6.2-sol",
-                        "display_name": "GPT-6.2-Sol",
+                        "slug": "gpt-6.3-astra",
+                        "display_name": "GPT-6.3-Astra",
+                        "description": "Most capable model",
                         "visibility": "list",
                         "priority": 1,
                         "default_reasoning_level": "medium",
                         "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "high"}, {"effort": "xhigh"}]
                     },
-                    {"slug": "gpt-5.6-luna", "display_name": "GPT-5.6-Luna", "visibility": "list", "priority": 11}
+                    {
+                        "slug": "gpt-5.6-luna",
+                        "display_name": "GPT-5.6-Luna",
+                        "visibility": "list",
+                        "priority": 12,
+                        "upgrade": {"model": "gpt-6.3-astra", "retirement_at": "2026-12-23T20:00:00Z"}
+                    }
                 ]
             })
             .to_string(),
@@ -1031,8 +1611,11 @@ mod tests {
         let models = read_codex(&r);
         assert_eq!(
             ids(&models),
-            vec!["gpt-6.2-sol", "gpt-6.1-sol", "gpt-5.6-luna"]
+            vec!["gpt-6.3-astra", "gpt-6.1-sol", "gpt-5.6-luna"]
         );
+        assert_eq!(models.cli_version.as_deref(), Some("0.179.0"));
+        assert_eq!(models.models[0].tier.as_deref(), Some("primary"));
+        assert_eq!(models.models[2].tier.as_deref(), Some("deprecated"));
         assert_eq!(
             models.models[0].efforts.as_deref(),
             Some(
@@ -1092,6 +1675,73 @@ mod tests {
                 upstream_provider: None,
                 effort: None,
             })
+        );
+    }
+
+    #[test]
+    fn disk_cache_tracks_newly_discovered_models_after_baseline() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = roots(dir.path());
+        let t0 = DateTime::parse_from_rfc3339("2026-12-18T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let t1 = DateTime::parse_from_rfc3339("2026-12-19T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let initial = vec![ModelChoice {
+            model: "gemini-4-neon-high".into(),
+            label: Some("Gemini Neon (High)".into()),
+            upstream_provider: None,
+            efforts: None,
+            default_effort: None,
+            tier: Some("primary".into()),
+            description: None,
+            min_cli_version: None,
+            first_seen_at: None,
+        }];
+        let added0 = update_cached_provider_catalog(
+            &r.cache_path,
+            "antigravity",
+            Some("1.6.0".into()),
+            Some(initial.clone()),
+            t0,
+        )
+        .unwrap();
+        assert!(
+            added0.is_empty(),
+            "baseline seed must not badge every existing model as new"
+        );
+
+        let mut next = initial;
+        next.push(ModelChoice {
+            model: "gemini-helium-high".into(),
+            label: Some("Gemini Helium (High)".into()),
+            upstream_provider: None,
+            efforts: None,
+            default_effort: None,
+            tier: Some("primary".into()),
+            description: None,
+            min_cli_version: None,
+            first_seen_at: None,
+        });
+        let added1 = update_cached_provider_catalog(
+            &r.cache_path,
+            "antigravity",
+            Some("1.6.1".into()),
+            Some(next),
+            t1,
+        )
+        .unwrap();
+        assert_eq!(added1, vec!["gemini-helium-high"]);
+
+        let agy = read_antigravity(&r);
+        assert_eq!(agy.cli_version.as_deref(), Some("1.6.1"));
+        assert_eq!(ids(&agy), vec!["gemini-4-neon-high", "gemini-helium-high"]);
+        assert!(agy.models[0].first_seen_at.is_none());
+        assert_eq!(
+            agy.models[1].first_seen_at.as_deref(),
+            Some("2026-12-19T12:00:00+00:00")
         );
     }
 
@@ -1274,6 +1924,24 @@ mod tests {
             snapshot(&r)["cursor"]["default"]["model"],
             "first-root-model"
         );
+    }
+
+    #[test]
+    fn parses_antigravity_acp_session_models_payload() {
+        let payload = json!({
+            "sessionId": "2f765b05-fdbd-4c1b-9b78-3a912dd3663e",
+            "models": {
+                "availableModels": [
+                    {"modelId": "gemini-4-neon-high", "name": "Gemini Neon (High)"},
+                    {"modelId": "gemini-helium-high", "name": "Gemini Helium (High)"}
+                ]
+            }
+        });
+        let parsed = parse_antigravity_acp_models(&payload);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[1].model, "gemini-helium-high");
+        assert_eq!(parsed[1].label.as_deref(), Some("Gemini Helium (High)"));
+        assert_eq!(parsed[1].tier.as_deref(), Some("primary"));
     }
 
     #[test]

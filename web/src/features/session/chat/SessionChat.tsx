@@ -30,7 +30,7 @@ import type {
 } from "@/shared/session/model";
 import { AgentHandoffDialog } from "./AgentHandoffDialog";
 import { evaluateComposerSlash } from "@/shared/session/slashCommands";
-import { sessionModelUnavailable } from "@/shared/session/sessionRuntime";
+import { isSessionClosed, sessionModelUnavailable } from "@/shared/session/sessionRuntime";
 import { getProviderLabel } from "@/shared/lib/providers";
 import { useMediaQuery } from "@/shared/hooks/useMediaQuery";
 import { useWallClock } from "@/shared/hooks/useWallClock";
@@ -840,11 +840,14 @@ export function SessionChat({
     targetHonorsModelOverride || otherAvailableTargets.length > 0 || Boolean(openHandoff);
   const providerFailed = session.session_state.presentation.primary?.key === "provider_error" ||
     ["provider_quota_exceeded", "provider_rate_limited"].includes(session.session_state.run?.end_reason ?? "");
+  const cliUpdateRequired =
+    !isSessionClosed(session) &&
+    session.session_state.run?.end_reason === "provider_update_required";
   const offerModelRecovery =
     session.session_state.mode === "console" &&
     hasComposerToolbar &&
     !isSendLocked &&
-    sessionModelUnavailable(session);
+    (sessionModelUnavailable(session) || cliUpdateRequired);
   const recoverWithAnotherModel = () => {
     const lastText = lastUserMessageText(timelineItems);
     if (!draft.trim() && lastText) setDraft(lastText);
@@ -1097,7 +1100,16 @@ export function SessionChat({
               <div className="session-chat-model-recovery" data-testid="session-model-recovery">
                 <span className="session-chat-model-recovery__dot" aria-hidden="true" />
                 <span className="session-chat-model-recovery__copy">
-                  <strong>Model unavailable.</strong> The agent could not use this model. Pick another and send again.
+                  {cliUpdateRequired ? (
+                    <>
+                      <strong>CLI update needed.</strong> Update {providerDisplayName}
+                      {activeMachineName ? ` on ${activeMachineName}` : ""}, or pick another model and send again.
+                    </>
+                  ) : (
+                    <>
+                      <strong>Model unavailable.</strong> The agent could not use this model. Pick another and send again.
+                    </>
+                  )}
                 </span>
                 <button
                   type="button"

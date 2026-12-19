@@ -79,7 +79,8 @@ export async function fetchWorkspaceSuggestions(
 
 /**
  * One pickable model. `machine` rows are what the provider CLI on that machine
- * lists from its own files; `history` rows are models Longhouse saw run.
+ * lists from its own files or live catalog; `history` rows are models Longhouse
+ * saw run.
  */
 export type MachineModel = {
   model: string;
@@ -97,6 +98,18 @@ export type MachineModel = {
   default_effort?: string | null;
   /** For harnesses with effort baked into model ids (Cursor, Antigravity), maps effort level to wire model id. */
   effort_variants?: Record<string, string> | null;
+  /** Provider curation tier: primary, legacy, or deprecated. */
+  tier?: "primary" | "legacy" | "deprecated" | null;
+  /** Short provider description when supplied. */
+  description?: string | null;
+  /** Minimum provider CLI version required for this model when reported. */
+  min_cli_version?: string | null;
+  /** True when the installed CLI on device_id is older than min_cli_version. */
+  update_required?: boolean;
+  /** True when this model recently appeared in the live catalog and has not been used yet. */
+  is_new?: boolean;
+  /** True when the user pinned this model to their favorites for this provider. */
+  pinned?: boolean;
 };
 
 /** What the CLI runs when Longhouse sends no model. `model` is null when the CLI names it in a form it does not take back as an id. */
@@ -114,6 +127,13 @@ export type MachineProviderModels = {
   default: MachineModelDefault | null;
   default_efforts?: string[];
   default_effort?: string | null;
+  cli_version?: string | null;
+  catalog_fetched_at?: string | null;
+  supports_refresh?: boolean;
+  supports_probe?: boolean;
+  recommended_model?: string | null;
+  recommended_effort?: string | null;
+  pinned_models?: string[];
   models: MachineModel[];
 };
 
@@ -123,8 +143,91 @@ export type MachineModelsResponse = {
   providers: MachineProviderModels[];
 };
 
+export type MachineModelsRefreshError = {
+  provider: string;
+  message: string;
+};
+
+export type MachineModelsRefreshResponse = MachineModelsResponse & {
+  refreshed_providers?: string[];
+  newly_discovered?: string[];
+  errors?: MachineModelsRefreshError[];
+};
+
+export type MachineModelProbeStatus =
+  | "verified"
+  | "rejected"
+  | "update_required"
+  | "auth_required"
+  | "quota_exceeded"
+  | "unsupported"
+  | "error";
+
+export type MachineModelProbeResponse = {
+  ok: boolean;
+  status: MachineModelProbeStatus;
+  latency_ms: number;
+  resolved_model?: string | null;
+  message: string;
+  detail?: string | null;
+  suggested_models: string[];
+};
+
+export type ModelPreferencesUpdateRequest = {
+  provider: string;
+  pinned?: string[] | null;
+  last_selected?: {
+    device_id: string;
+    model: string;
+    effort?: string | null;
+  } | null;
+};
+
+export type ModelPreferencesUpdateResponse = {
+  provider: string;
+  pinned: string[];
+};
+
 export async function fetchMachineModels(deviceId: string): Promise<MachineModelsResponse> {
   return request<MachineModelsResponse>(`/timeline/machines/${encodeURIComponent(deviceId)}/models`);
+}
+
+export async function refreshMachineModels(
+  deviceId: string,
+  opts: { provider?: string | null; force?: boolean } = {},
+): Promise<MachineModelsRefreshResponse> {
+  return request<MachineModelsRefreshResponse>(
+    `/timeline/machines/${encodeURIComponent(deviceId)}/models/refresh`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        provider: opts.provider ?? null,
+        force: opts.force ?? true,
+      }),
+    },
+  );
+}
+
+export async function probeMachineModel(
+  deviceId: string,
+  body: { provider: string; model: string; effort?: string | null },
+): Promise<MachineModelProbeResponse> {
+  return request<MachineModelProbeResponse>(
+    `/timeline/machines/${encodeURIComponent(deviceId)}/models/probe`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export async function updateModelPreferences(
+  body: ModelPreferencesUpdateRequest,
+): Promise<ModelPreferencesUpdateResponse> {
+  return request<ModelPreferencesUpdateResponse>("/timeline/model-preferences", {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
 }
 
 export type LaunchState =

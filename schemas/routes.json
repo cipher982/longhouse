@@ -1696,6 +1696,39 @@
         "POST"
       ],
       "names": [
+        "refresh_browser_machine_models"
+      ],
+      "path": "/api/timeline/machines/{device_id}/models/refresh"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
+        "probe_browser_machine_model"
+      ],
+      "path": "/api/timeline/machines/{device_id}/models/probe"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "PUT"
+      ],
+      "names": [
+        "update_browser_model_preferences"
+      ],
+      "path": "/api/timeline/model-preferences"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
         "start_sign_in"
       ],
       "path": "/api/timeline/machines/{device_id}/providers/{provider}/sign-in"

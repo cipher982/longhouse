@@ -15,15 +15,38 @@ export function normalizeModelText(text: string | null | undefined): string {
 }
 
 export type ModelSearch = {
-  /** Rows whose id or label contains the query, in served order. */
+  /** Rows whose id, label, route, or description contains the query, in served order. */
   matches: MachineModel[];
   /** A row the query names in another spelling (claude-opus-5.5 for claude-opus-5-5). */
   didYouMean: MachineModel | null;
-  /** The query is an id no row has: offer it, with a caution. */
+  /** The typed id offered for first-class custom selection and testing. */
   custom: string | null;
 };
 
-const VARIANT_EFFORT_SUFFIX_RE = /^(.+?)-(low|medium|high|xhigh)$/i;
+const VARIANT_EFFORT_SUFFIX_RE = /^(.+?)-(low|medium|high|xhigh|max)$/i;
+
+/** Stable pin identifier for a row (base slug for effort-variant rows so pinning covers all tiers). */
+export function pinIdForRow(row: MachineModel): string {
+  if (row.effort_variants && Object.keys(row.effort_variants).length > 0) {
+    const match = VARIANT_EFFORT_SUFFIX_RE.exec(row.model);
+    if (match?.[1]) return match[1];
+  }
+  return row.model;
+}
+
+export function rowMatchesPin(row: MachineModel, pin: string): boolean {
+  const pinLower = pin.trim().toLowerCase();
+  if (!pinLower) return false;
+  if (row.model.toLowerCase() === pinLower) return true;
+  if (pinIdForRow(row).toLowerCase() === pinLower) return true;
+  if (row.label && row.label.toLowerCase() === pinLower) return true;
+  if (row.effort_variants) {
+    if (Object.values(row.effort_variants).some((v) => v.toLowerCase() === pinLower)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function rowMatchesId(row: MachineModel, valueLower: string): boolean {
   const rowModelLower = row.model.toLowerCase();
@@ -68,6 +91,15 @@ export function variantEffortForModel(row: MachineModel | undefined, model: stri
   return null;
 }
 
+/**
+ * True when the input looks like a full wire model id (contains a separator
+ * such as `-`, `/`, `:`, or `.` and no spaces), rather than a casual search word
+ * like `"sol"` or `"astra"`.
+ */
+function looksLikeExplicitModelId(raw: string): boolean {
+  return raw.length >= 4 && !/\s/.test(raw) && /[-/:.]/.test(raw);
+}
+
 export function searchModels(rows: MachineModel[], query: string): ModelSearch {
   const raw = query.trim();
   if (!raw) return { matches: rows, didYouMean: null, custom: null };
@@ -77,18 +109,25 @@ export function searchModels(rows: MachineModel[], query: string): ModelSearch {
   const didYouMean = exact
     ? null
     : (rows.find(
-        (row) => normalizeModelText(row.model) === needle || normalizeModelText(row.label) === needle,
+        (row) =>
+          normalizeModelText(row.model) === needle ||
+          normalizeModelText(row.label) === needle ||
+          normalizeModelText(pinIdForRow(row)) === needle,
       ) ?? null);
   const matches = rows.filter(
     (row) =>
       row !== didYouMean &&
       (normalizeModelText(row.model).includes(needle) ||
         normalizeModelText(row.label).includes(needle) ||
-        normalizeModelText(row.upstream_provider).includes(needle)),
+        normalizeModelText(row.upstream_provider).includes(needle) ||
+        normalizeModelText(row.description).includes(needle)),
   );
-  // A search fragment isn't a second model to launch.
-  const suppressCustom = exact !== null || matches.length > 0 || didYouMean !== null;
-  return { matches, didYouMean, custom: suppressCustom ? null : raw };
+  // A short search fragment like "sol" or "astra" shouldn't show a noisy custom row;
+  // an explicit wire id like "gpt-6.4-astra" or "bedrock/custom-v1" is always offered
+  // whenever no row matches it verbatim.
+  const hasAnyHit = exact !== null || matches.length > 0 || didYouMean !== null;
+  const showCustom = exact === null && (!hasAnyHit || (didYouMean === null && looksLikeExplicitModelId(raw)));
+  return { matches, didYouMean, custom: showCustom ? raw : null };
 }
 
 /** True when `model` is set and no listed or used row carries it. */

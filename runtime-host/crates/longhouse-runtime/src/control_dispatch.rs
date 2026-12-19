@@ -631,7 +631,14 @@ fn classify_launch_failure(detail: &str) -> Option<&'static str> {
     let cls = classify_provider_failure_class(detail);
     if matches!(
         cls,
-        "machine_slept" | "auth" | "quota" | "rate_limit" | "model" | "server" | "network"
+        "machine_slept"
+            | "auth"
+            | "quota"
+            | "rate_limit"
+            | "model"
+            | "client_update"
+            | "server"
+            | "network"
     ) {
         Some(failure_code_for_class(cls))
     } else {

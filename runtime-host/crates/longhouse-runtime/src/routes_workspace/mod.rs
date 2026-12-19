@@ -48,7 +48,9 @@ pub use machines::{
     agents_machine_archive_backlog_handler, agents_machines_handler,
     agents_machines_health_handler, agents_machines_summary_handler, derive_machine_health,
     timeline_machine_models_handler, timeline_machines_handler, timeline_machines_summary_handler,
-    DerivedMachineHealth, MachineModelsQuery, MachinesHealthQuery, MachinesSummaryQuery,
+    timeline_probe_machine_model_handler, timeline_refresh_machine_models_handler,
+    timeline_update_model_preferences_handler, DerivedMachineHealth, MachineModelsQuery,
+    MachinesHealthQuery, MachinesSummaryQuery,
 };
 pub(crate) use render_cache::load_cached_render_objects;
 #[allow(unused_imports)]
@@ -65,7 +67,7 @@ pub use timeline::{
 
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use longhouse_core::state_projector::{format_utc, parse_dt};
@@ -106,6 +108,18 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/timeline/machines/{device_id}/models",
             get(timeline_machine_models_handler),
+        )
+        .route(
+            "/api/timeline/machines/{device_id}/models/refresh",
+            post(timeline_refresh_machine_models_handler),
+        )
+        .route(
+            "/api/timeline/machines/{device_id}/models/probe",
+            post(timeline_probe_machine_model_handler),
+        )
+        .route(
+            "/api/timeline/model-preferences",
+            put(timeline_update_model_preferences_handler),
         )
         .route("/api/agents/machines", get(agents_machines_handler))
         .route(

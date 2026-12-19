@@ -589,6 +589,18 @@
       ]
     },
     {
+      "path": "engine/src/provider_models_refresh.rs",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
+      ]
+    },
+    {
       "path": "engine/src/provider_readiness.rs",
       "providers": [
         "antigravity",

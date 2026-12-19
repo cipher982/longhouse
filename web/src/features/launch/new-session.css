@@ -485,12 +485,8 @@ button.launch-machine-row:focus-visible {
   box-shadow: none;
 }
 
-/* The model chip keeps its own upward menu; here it is anchored to the capsule,
-   so give it the other menus' width and keep it clear of the app bar at 720p. */
-.new-session__chips .model-chip__panel {
-  width: min(22rem, calc(100vw - 2 * var(--space-4)));
-  max-height: min(24rem, 46vh);
-}
+/* ModelPicker now opens in a centered viewport modal via portal, so the launch
+   toolbar no longer needs upward-popover height clamps. */
 
 .new-session__start {
   margin-left: auto;
@@ -608,21 +604,11 @@ button.launch-machine-row:focus-visible {
     position: static;
   }
 
-  .launch-chip__panel,
-  .new-session__chips .model-chip__panel {
+  .launch-chip__panel {
     width: 100%;
     /* Leave the 8px trigger gap and 4px below the app bar. */
     max-height: min(26rem, calc(var(--launch-menu-room, 34dvh) - 12px));
     overflow-y: auto;
-  }
-
-  .new-session__chips .model-chip__list {
-    min-height: 7rem;
-  }
-
-  .new-session__chips .model-chip .model-chip__search input,
-  .new-session__chips .model-chip .model-chip__search input:focus {
-    font-size: 16px;
   }
 }
 

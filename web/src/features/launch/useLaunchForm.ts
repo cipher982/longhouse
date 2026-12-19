@@ -22,6 +22,7 @@ import {
   fetchWorkspaceSuggestions,
   postSessionInput,
   postSessionInputMultipart,
+  updateModelPreferences,
   type MachineDirectoryEntry,
 } from "@/shared/api/index";
 import { useMachineModels } from "./ModelPicker";
@@ -32,6 +33,47 @@ import { CONSOLE_EFFORT_LEVELS, initialConsoleEffort, rememberConsoleEffort } fr
 
 const WORKSPACE_LIMIT = 12;
 const LAST_LAUNCH_KEY = "longhouse:launch:last";
+const MODELS_BY_TARGET_KEY = "longhouse:launch:modelsByTarget:v1";
+
+type SavedTargetModel = { model: string; effort: string | null };
+
+function readSavedTargetModels(): Record<string, SavedTargetModel> {
+  try {
+    const raw = window.localStorage.getItem(MODELS_BY_TARGET_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, SavedTargetModel> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v && typeof v === "object" && typeof (v as SavedTargetModel).model === "string") {
+        const eff = (v as SavedTargetModel).effort;
+        out[k] = {
+          model: (v as SavedTargetModel).model,
+          effort: typeof eff === "string" ? eff : null,
+        };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeSavedTargetModel(deviceId: string, provider: string, model: string, effort: string | null): void {
+  if (!deviceId || !provider) return;
+  try {
+    const current = readSavedTargetModels();
+    const key = `${deviceId}:${provider.toLowerCase()}`;
+    if (!model.trim()) {
+      delete current[key];
+    } else {
+      current[key] = { model: model.trim(), effort };
+    }
+    window.localStorage.setItem(MODELS_BY_TARGET_KEY, JSON.stringify(current));
+  } catch {
+    // Storage is a convenience.
+  }
+}
 
 // Restore launch choices only when reopening the same machine and folder.
 export interface LastLaunch {
@@ -181,9 +223,12 @@ export function useLaunchForm({
       setModelState(next);
       if (provider) {
         setModelByProvider((prev) => ({ ...prev, [provider]: next }));
+        if (deviceId) {
+          writeSavedTargetModel(deviceId, provider, next, effort);
+        }
       }
     },
-    [provider],
+    [deviceId, effort, provider],
   );
 
   const machines = useMemo(() => machinesQuery.data?.machines ?? [], [machinesQuery.data]);
@@ -256,23 +301,50 @@ export function useLaunchForm({
     }
   }, [selectedMachine, provider, modelByProvider]);
 
-  // An agent with no model picked here starts on its CLI's own default when
-  // the machine named it (sent as no model, shown as "Default · <name>"), else
-  // the model it last ran, else the first one its machine lists. Once per
-  // agent: clearing the box afterwards is the reader's call.
+  // Resolve the starting model per (deviceId, provider):
+  // 1. Server's `recommended_model` (remembered last pick -> newest live history -> pin -> non-deprecated default -> primary)
+  // 2. Local per-(deviceId, provider) saved model from previous launches in this browser
+  // 3. CLI default (empty model string) when the machine named one
+  // 4. First history / live model row
   useEffect(() => {
-    if (!provider || autoModelProviderRef.current === provider) return;
+    const targetKey = deviceId && provider ? `${deviceId}:${provider}` : null;
+    if (!targetKey || autoModelProviderRef.current === targetKey) return;
     if (model || Object.hasOwn(modelByProvider, provider)) {
-      autoModelProviderRef.current = provider;
+      autoModelProviderRef.current = targetKey;
       return;
     }
     if (!modelsQuery.isSuccess && !modelsQuery.isError) return;
-    autoModelProviderRef.current = provider;
+    autoModelProviderRef.current = targetKey;
     const data = modelsQuery.data;
+    const recommended = data?.recommended_model?.trim();
+    if (recommended) {
+      setModelState(recommended);
+      if (data?.recommended_effort && !Object.prototype.hasOwnProperty.call(effortByProvider, provider)) {
+        setEffortByProvider((prev) => ({ ...prev, [provider]: data.recommended_effort ?? null }));
+      }
+      return;
+    }
+    const savedLocal = readSavedTargetModels()[`${deviceId}:${provider.toLowerCase()}`];
+    if (savedLocal?.model) {
+      setModelState(savedLocal.model);
+      if (savedLocal.effort && !Object.prototype.hasOwnProperty.call(effortByProvider, provider)) {
+        setEffortByProvider((prev) => ({ ...prev, [provider]: savedLocal.effort }));
+      }
+      return;
+    }
     if (!data || data.default) return;
     const start = data.models.find((row) => row.source === "history") ?? data.models[0];
     if (start) setModelState(start.model);
-  }, [provider, model, modelByProvider, modelsQuery.isSuccess, modelsQuery.isError, modelsQuery.data]);
+  }, [
+    deviceId,
+    provider,
+    model,
+    modelByProvider,
+    effortByProvider,
+    modelsQuery.isSuccess,
+    modelsQuery.isError,
+    modelsQuery.data,
+  ]);
 
   // Auto-select a workspace once per machine when suggestions arrive (preferring
   // the same git_repo across a machine switch). Never fight the user clearing "Other path".
@@ -422,6 +494,13 @@ export function useLaunchForm({
       }
     }
     writeLastLaunch({ deviceId, cwd: cwd.trim(), selection: { provider, model: model.trim(), effort } });
+    writeSavedTargetModel(deviceId, provider, model.trim(), effort);
+    if (model.trim() && typeof updateModelPreferences === "function") {
+      void updateModelPreferences({
+        provider,
+        last_selected: { device_id: deviceId, model: model.trim(), effort },
+      }).catch(() => {});
+    }
     attachments.clear();
     setSubmitLabel(null);
     onLaunched(sessionId);

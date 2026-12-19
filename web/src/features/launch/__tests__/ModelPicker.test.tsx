@@ -1,13 +1,19 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import ModelPicker from "../ModelPicker";
 
 const fetchMachineModelsMock = vi.fn();
+const refreshMachineModelsMock = vi.fn();
+const probeMachineModelMock = vi.fn();
+const updateModelPreferencesMock = vi.fn();
 
 vi.mock("@/shared/api/index", () => ({
   fetchMachineModels: (...args: unknown[]) => fetchMachineModelsMock(...args),
+  refreshMachineModels: (...args: unknown[]) => refreshMachineModelsMock(...args),
+  probeMachineModel: (...args: unknown[]) => probeMachineModelMock(...args),
+  updateModelPreferences: (...args: unknown[]) => updateModelPreferencesMock(...args),
 }));
 
 function renderPicker(
@@ -44,6 +50,10 @@ describe("ModelPicker", () => {
   beforeEach(() => {
     window.localStorage.clear();
     fetchMachineModelsMock.mockReset();
+    refreshMachineModelsMock.mockReset();
+    probeMachineModelMock.mockReset();
+    updateModelPreferencesMock.mockReset();
+    updateModelPreferencesMock.mockResolvedValue({ provider: "omp", pinned: [] });
     fetchMachineModelsMock.mockResolvedValue({
       device_id: "cinder",
       providers: [
@@ -196,25 +206,23 @@ describe("ModelPicker", () => {
     expect(picker.querySelector("summary")).toHaveTextContent("high");
     await user.click(picker.querySelector("summary")!);
 
-    const listbox = within(picker).getByRole("listbox", { name: "Models" });
-    expect(within(listbox).getAllByRole("option").slice(1).map((option) => option.textContent)).toEqual([
+    const dialog = await screen.findByTestId("test-model-picker-dialog");
+    const listbox = within(dialog).getByRole("listbox", { name: "Models" });
+    expect(within(listbox).getAllByRole("option").slice(0, 3).map((option) => option.textContent)).toEqual([
       expect.stringContaining("GPT-6.3 Astra"),
       expect.stringContaining("Gemini 4 Neon"),
       expect.stringContaining("GPT-5.6 Luna"),
     ]);
     expect(within(listbox).getByText("Recent")).toBeInTheDocument();
     expect(within(listbox).getByText("More models")).toBeInTheDocument();
-    expect(within(listbox).queryByRole("button", { name: "low" })).not.toBeInTheDocument();
 
     const reasoning = screen.getByTestId("test-effort-picker");
-    const slider = within(reasoning).getByRole("slider", { name: /Reasoning effort for GPT-6\.3 Astra/ });
-    expect(slider).toHaveValue("3");
-    fireEvent.change(slider, { target: { value: "1" } });
+    await user.click(within(reasoning).getByRole("button", { name: "low" }));
     expect(onEffortChange).toHaveBeenCalledWith("low");
 
     await user.click(within(listbox).getByRole("option", { name: /GPT-5\.6 Luna/ }));
     expect(onChange).toHaveBeenCalledWith("global.openai.gpt-5.6-luna");
-    expect(picker.open).toBe(true);
+    expect(picker.open).toBe(false);
   });
 
   it("maps variant-effort harnesses (Antigravity/Cursor) back to concrete variant model ids", async () => {
@@ -448,17 +456,18 @@ describe("ModelPicker", () => {
 
     const picker = screen.getByTestId("test-model-picker") as HTMLDetailsElement;
     // Unprefixed session model matches prefixed OMP row without caution dot.
-    await screen.findByTestId("test-effort-picker");
+    await waitFor(() => expect(picker.querySelector("summary")).toHaveTextContent("global.openai.gpt-6.2-sol"));
     expect(picker.querySelector(".model-chip__caution-dot")).toBeNull();
 
     await user.click(picker.querySelector("summary")!);
-    const defaultBtn = await within(picker).findByRole("option", { name: /Default/i });
+    const dialog = await screen.findByTestId("test-model-picker-dialog");
+    const defaultBtn = await within(dialog).findByRole("option", { name: /Default/i });
     await user.click(defaultBtn);
     expect(onChange).toHaveBeenCalledWith("");
     expect(onEffortChange).toHaveBeenCalledWith(null);
   });
 
-  it("offers Default beside the reasoning slider and suppresses multi-word custom ids", async () => {
+  it("offers Default beside reasoning buttons, renders slider for 6+ tiers, and suppresses multi-word custom ids", async () => {
     fetchMachineModelsMock.mockResolvedValue({
       device_id: "workbench",
       providers: [
@@ -495,8 +504,7 @@ describe("ModelPicker", () => {
     expect(modelChip.querySelector("summary")).toHaveTextContent("xhigh");
     await user.click(modelChip.querySelector("summary")!);
     const reasoning = await screen.findByTestId("test-effort-picker");
-    expect(within(reasoning).getByRole("slider", { name: /Reasoning effort for opus/ })).toHaveValue("3");
-    expect(within(reasoning).queryByRole("button", { name: "high" })).not.toBeInTheDocument();
+    expect(within(reasoning).getByRole("button", { name: "xhigh" })).toHaveAttribute("aria-pressed", "true");
     await user.click(within(reasoning).getByRole("button", { name: "Default" }));
     expect(onEffortChange).toHaveBeenCalledWith(null);
 
@@ -504,5 +512,128 @@ describe("ModelPicker", () => {
     const input = screen.getByTestId("test-model-picker-input");
     await user.type(input, "opus ");
     expect(screen.queryByTestId("test-model-picker-custom")).not.toBeInTheDocument();
+  });
+
+  it("supports live catalog refresh, pinning favorites, and isolated custom-model testing with suggestions", async () => {
+    fetchMachineModelsMock.mockResolvedValue({
+      device_id: "cube-ws",
+      providers: [
+        {
+          provider: "antigravity",
+          cli_version: "1.6.1",
+          supports_refresh: true,
+          supports_probe: true,
+          default: { model: null, label: "Gemini 4 Neon", effort: "high" },
+          pinned_models: [],
+          models: [
+            {
+              source: "machine",
+              device_id: "cube-ws",
+              last_used_at: null,
+              model: "gemini-4-neon-high",
+              label: "Gemini Neon",
+              tier: "primary",
+              efforts: ["low", "medium", "high", "xhigh"],
+              default_effort: "high",
+              effort_variants: {
+                low: "gemini-4-neon-low",
+                medium: "gemini-4-neon-medium",
+                high: "gemini-4-neon-high",
+                xhigh: "gemini-4-neon-xhigh",
+              },
+              pinned: false,
+              is_new: false,
+            },
+          ],
+        },
+      ],
+    });
+    refreshMachineModelsMock.mockResolvedValue({
+      device_id: "cube-ws",
+      refreshed_providers: ["antigravity"],
+      newly_discovered: ["gemini-helium-high"],
+      errors: [],
+      providers: [
+        {
+          provider: "antigravity",
+          cli_version: "1.6.1",
+          supports_refresh: true,
+          supports_probe: true,
+          default: { model: null, label: "Gemini 4 Neon", effort: "high" },
+          pinned_models: [],
+          models: [
+            {
+              source: "machine",
+              device_id: "cube-ws",
+              last_used_at: null,
+              model: "gemini-4-neon-high",
+              label: "Gemini Neon",
+              tier: "primary",
+              efforts: ["high", "xhigh"],
+              default_effort: "high",
+              effort_variants: { high: "gemini-4-neon-high", xhigh: "gemini-4-neon-xhigh" },
+            },
+            {
+              source: "machine",
+              device_id: "cube-ws",
+              last_used_at: null,
+              model: "gemini-helium-high",
+              label: "Gemini Helium",
+              tier: "primary",
+              is_new: true,
+              efforts: ["high", "xhigh"],
+              default_effort: "high",
+              effort_variants: { high: "gemini-helium-high", xhigh: "gemini-helium-xhigh" },
+            },
+          ],
+        },
+      ],
+    });
+    probeMachineModelMock.mockResolvedValue({
+      ok: false,
+      status: "rejected",
+      latency_ms: 420,
+      resolved_model: null,
+      message: "Unknown model ID: gemini-4-helium. Did you mean gemini-helium-high?",
+      detail: "Checked 23 live models from antigravity",
+      suggested_models: ["gemini-helium-high"],
+    });
+    updateModelPreferencesMock.mockResolvedValue({ provider: "antigravity", pinned: ["gemini-helium"] });
+
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    renderPicker({ provider: "antigravity", value: "", onChange });
+
+    const picker = screen.getByTestId("test-model-picker") as HTMLDetailsElement;
+    await user.click(picker.querySelector("summary")!);
+    const dialog = await screen.findByTestId("test-model-picker-dialog");
+    expect(within(dialog).getByText("v1.6.1")).toBeInTheDocument();
+
+    // Refresh pulls Gemini Helium with New badge.
+    await user.click(screen.getByTestId("test-model-picker-refresh"));
+    await waitFor(() => expect(screen.getByTestId("test-model-picker-refresh-status")).toHaveTextContent("1 new model found"));
+    expect(within(dialog).getByText("Gemini Helium")).toBeInTheDocument();
+    expect(within(dialog).getByText("New")).toBeInTheDocument();
+
+    // Pin Gemini Helium -> moves to Pinned section and persists.
+    const pinBtn = within(dialog).getByRole("button", { name: "Pin gemini-helium-high" });
+    await user.click(pinBtn);
+    await waitFor(() =>
+      expect(updateModelPreferencesMock).toHaveBeenCalledWith({
+        provider: "antigravity",
+        pinned: ["gemini-helium"],
+      }),
+    );
+    expect(within(dialog).getByText("Pinned")).toBeInTheDocument();
+
+    // Type a wrong custom model id -> click Test -> renders rejected verdict + clickable suggestion.
+    const input = screen.getByTestId("test-model-picker-input");
+    await user.type(input, "gemini-4-helium");
+    await user.click(screen.getByTestId("test-model-picker-probe"));
+    const verdict = await screen.findByTestId("test-model-picker-probe-result");
+    expect(verdict).toHaveTextContent("Rejected");
+    expect(verdict).toHaveTextContent("Unknown model ID: gemini-4-helium");
+    await user.click(within(verdict).getByRole("button", { name: "gemini-helium-high" }));
+    expect(onChange).toHaveBeenCalledWith("gemini-helium-high");
   });
 });

@@ -1,19 +1,21 @@
 //! Machine directory, health, summary, models, and archive-backlog routes.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::Duration;
 
 use axum::extract::{Path, Query, Request, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
 use longhouse_core::state_projector::{format_utc, parse_dt, project_catalog_session_facts};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::agent_auth::{verify_agents_caller, AgentAuthError};
 use crate::control_channel::ConnectedMachine;
 use crate::http_util::{bool_field, i64_field, json_err, str_field};
+use crate::routes_auth::authenticate_user;
 use crate::AppState;
 
 use super::{authorize_browser, normalize_iso_dt, DEFAULT_HEARTBEAT_STALE_SECS};
@@ -36,6 +38,54 @@ pub struct MachinesHealthQuery {
 pub struct MachineModelsQuery {
     pub limit: Option<i64>,
 }
+
+#[derive(Debug, Deserialize)]
+pub struct RefreshMachineModelsRequest {
+    pub provider: Option<String>,
+    pub force: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProbeMachineModelRequest {
+    pub provider: String,
+    pub model: String,
+    pub effort: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateModelPreferencesRequest {
+    pub provider: String,
+    pub pinned: Option<Vec<String>>,
+    pub last_selected: Option<UpdateLastSelectedModel>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateLastSelectedModel {
+    pub device_id: String,
+    pub model: String,
+    pub effort: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct StoredLastSelectedModel {
+    model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ParsedModelPrefs {
+    pinned: HashMap<String, Vec<String>>,
+    last_selected: HashMap<String, StoredLastSelectedModel>,
+}
+
+const MAX_PINNED_PER_PROVIDER: usize = 30;
+const MAX_LAST_SELECTED_SLOTS: usize = 100;
+const NEW_MODEL_BADGE_DAYS: i64 = 14;
+const MODEL_REFRESH_TIMEOUT: Duration = Duration::from_secs(20);
+const MODEL_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
 // ---------------------------------------------------------------------------
 // 13. Machines Directory, Health, Summary, Import-Status, Models & Backlog
@@ -1447,6 +1497,148 @@ pub(super) fn parse_model_ref(
     }
 }
 
+fn strip_trailing_effort_from_label(label: &str) -> String {
+    let mut cleaned = label.trim().to_string();
+    // Strip parenthesized effort suffix like "Gemini Helium (High)" -> "Gemini Helium"
+    if let Some((prefix, rest)) = cleaned.rsplit_once('(') {
+        if let Some(inner) = rest.strip_suffix(')') {
+            let low = inner.trim().to_ascii_lowercase();
+            if matches!(
+                low.as_str(),
+                "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "extra" | "max"
+            ) {
+                cleaned = prefix.trim().to_string();
+            }
+        }
+    }
+    // Strip trailing space-separated effort words like "Claude Opus 5.5 1M Extra High"
+    for suffix in [" Extra High", " XHigh", " High", " Medium", " Low", " Max"] {
+        if cleaned.len() > suffix.len()
+            && cleaned[cleaned.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        {
+            cleaned = cleaned[..cleaned.len() - suffix.len()].trim().to_string();
+            break;
+        }
+    }
+    cleaned
+}
+
+fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim().trim_start_matches('v');
+    let candidate = trimmed
+        .rsplit_once('/')
+        .map(|(_, right)| right)
+        .unwrap_or(trimmed);
+    let mut parts = candidate.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch_raw = parts.next()?;
+    let patch_digits: String = patch_raw
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    let patch = patch_digits.parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+pub(super) fn cli_version_below(installed: &str, required: &str) -> bool {
+    match (parse_semver_tuple(installed), parse_semver_tuple(required)) {
+        (Some(inst), Some(req)) => inst < req,
+        _ => false,
+    }
+}
+
+fn extract_model_prefs(user: &Value) -> ParsedModelPrefs {
+    let mut out = ParsedModelPrefs::default();
+    let Some(mp) = user
+        .get("prefs")
+        .and_then(|p| p.get("model_prefs"))
+        .and_then(Value::as_object)
+    else {
+        return out;
+    };
+    if let Some(pinned_obj) = mp.get("pinned").and_then(Value::as_object) {
+        for (prov, arr) in pinned_obj {
+            if let Some(items) = arr.as_array() {
+                let mut list = Vec::new();
+                let mut seen = HashSet::new();
+                for item in items {
+                    if let Some(id) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        if seen.insert(id.to_ascii_lowercase()) {
+                            list.push(id.to_string());
+                        }
+                    }
+                }
+                if !list.is_empty() {
+                    out.pinned.insert(prov.to_ascii_lowercase(), list);
+                }
+            }
+        }
+    }
+    if let Some(last_obj) = mp.get("last_selected").and_then(Value::as_object) {
+        for (key, val) in last_obj {
+            if let Ok(parsed) = serde_json::from_value::<StoredLastSelectedModel>(val.clone()) {
+                if !parsed.model.trim().is_empty() {
+                    out.last_selected.insert(key.clone(), parsed);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn row_matches_pin(row: &Value, pin_lower: &str) -> bool {
+    if row
+        .get("model")
+        .and_then(Value::as_str)
+        .is_some_and(|m| m.eq_ignore_ascii_case(pin_lower))
+    {
+        return true;
+    }
+    if row
+        .get("label")
+        .and_then(Value::as_str)
+        .is_some_and(|l| l.eq_ignore_ascii_case(pin_lower))
+    {
+        return true;
+    }
+    if let Some(variants) = row.get("effort_variants").and_then(Value::as_object) {
+        if variants
+            .values()
+            .filter_map(Value::as_str)
+            .any(|v| v.eq_ignore_ascii_case(pin_lower))
+        {
+            return true;
+        }
+    }
+    // Match base slug for variant models (e.g. pin "gemini-helium" matches "gemini-helium-high")
+    if let Some(model) = row.get("model").and_then(Value::as_str) {
+        let lower = model.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix(pin_lower) {
+            if matches!(rest, "-low" | "-medium" | "-high" | "-xhigh" | "-max") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_new_model(first_seen_at: Option<&str>, last_used_at: Option<&str>, now: DateTime<Utc>) -> bool {
+    if last_used_at.is_some() {
+        return false;
+    }
+    let Some(ts) = first_seen_at else {
+        return false;
+    };
+    let Some(dt) = DateTime::parse_from_rfc3339(ts)
+        .ok()
+        .map(|d| d.with_timezone(&Utc))
+    else {
+        return false;
+    };
+    dt >= now - ChronoDuration::days(NEW_MODEL_BADGE_DAYS)
+}
+
 pub(super) fn group_variant_model_rows(
     harness: &str,
     rows: Vec<Value>,
@@ -1494,6 +1686,12 @@ pub(super) fn group_variant_model_rows(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+        let mut pretty_label: Option<String> = None;
+        let mut tier: Option<String> = None;
+        let mut description: Option<String> = None;
+        let mut min_cli_version: Option<String> = None;
+        let mut update_required = false;
+        let mut first_seen_at: Option<String> = None;
 
         for (idx, eff, row) in entries {
             merged_indices.insert(*idx);
@@ -1505,6 +1703,41 @@ pub(super) fn group_variant_model_rows(
                 source = "machine".to_string();
                 if let Some(d) = row.get("device_id").and_then(Value::as_str) {
                     dev_id = d.to_string();
+                }
+            }
+            if pretty_label.is_none() {
+                if let Some(raw_lbl) = row.get("label").and_then(Value::as_str) {
+                    let cleaned = strip_trailing_effort_from_label(raw_lbl);
+                    if !cleaned.is_empty() && !cleaned.eq_ignore_ascii_case(wire) {
+                        pretty_label = Some(cleaned);
+                    }
+                }
+            }
+            if tier.is_none() {
+                tier = row.get("tier").and_then(Value::as_str).map(String::from);
+            }
+            if description.is_none() {
+                description = row
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(String::from);
+            }
+            if min_cli_version.is_none() {
+                min_cli_version = row
+                    .get("min_cli_version")
+                    .and_then(Value::as_str)
+                    .map(String::from);
+            }
+            if row
+                .get("update_required")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                update_required = true;
+            }
+            if let Some(fs) = row.get("first_seen_at").and_then(Value::as_str) {
+                if first_seen_at.as_deref().is_none_or(|cur| fs < cur) {
+                    first_seen_at = Some(fs.to_string());
                 }
             }
             if let Some(ts) = row.get("last_used_at").and_then(Value::as_str) {
@@ -1547,7 +1780,7 @@ pub(super) fn group_variant_model_rows(
             first_idx,
             json!({
                 "model": canonical_wire,
-                "label": base_slug,
+                "label": pretty_label.unwrap_or(base_slug),
                 "source": source,
                 "device_id": dev_id,
                 "last_used_at": latest_used,
@@ -1555,6 +1788,11 @@ pub(super) fn group_variant_model_rows(
                 "efforts": ordered_efforts,
                 "default_effort": default_effort,
                 "effort_variants": Value::Object(ev_map),
+                "tier": tier,
+                "description": description,
+                "min_cli_version": min_cli_version,
+                "update_required": update_required,
+                "first_seen_at": first_seen_at,
             }),
         );
     }
@@ -1601,24 +1839,13 @@ fn provider_supported_on_machine(
     true
 }
 
-pub async fn timeline_machine_models_handler(
-    State(state): State<AppState>,
-    Path(device_id): Path<String>,
-    Query(query): Query<MachineModelsQuery>,
-    req: Request,
-) -> Response {
-    let owner_id = match authorize_browser(req.headers(), &state).await {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    let limit = query.limit.unwrap_or(20);
-    if !(1..=50).contains(&limit) {
-        return json_err(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "limit must be between 1 and 50",
-        );
-    }
-
+async fn build_machine_models_payload(
+    state: &AppState,
+    owner_id: i64,
+    user: &Value,
+    device_id: &str,
+    limit: i64,
+) -> Value {
     // History only ranks and extends live machine models; catalog failure must not hide them.
     let history_providers: Map<String, Value> = state
         .catalog
@@ -1626,7 +1853,7 @@ pub async fn timeline_machine_models_handler(
             "machine.models.list.v2",
             json!({
                 "owner_id": owner_id,
-                "device_id": &device_id,
+                "device_id": device_id,
                 "limit": limit,
             }),
         )
@@ -1635,10 +1862,20 @@ pub async fn timeline_machine_models_handler(
         .and_then(|v| v.get("providers").and_then(Value::as_object).cloned())
         .unwrap_or_default();
 
+    let model_prefs = extract_model_prefs(user);
+    let now = Utc::now();
+
     let own_info = state
         .control_registry
-        .get_machine(owner_id, &device_id)
+        .get_machine(owner_id, device_id)
         .await;
+    let supports_refresh = own_info
+        .as_ref()
+        .is_some_and(|m| m.supports.iter().any(|s| s == "provider.models.refresh"));
+    let supports_probe = own_info
+        .as_ref()
+        .is_some_and(|m| m.supports.iter().any(|s| s == "provider.probe_model"));
+
     let mut others: Vec<crate::control_channel::ConnectedMachine> = state
         .control_registry
         .list_for_owner(owner_id)
@@ -1699,6 +1936,15 @@ pub async fn timeline_machine_models_handler(
             .as_ref()
             .and_then(|m| m.provider_models.get(&provider))
             .and_then(Value::as_object);
+        let cli_version: Option<String> = own_prov
+            .and_then(|p| p.get("cli_version"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let catalog_fetched_at: Option<String> = own_prov
+            .and_then(|p| p.get("fetched_at"))
+            .and_then(|v| normalize_iso_dt(Some(v)));
 
         let mut default_val = Value::Null;
         let mut default_effort_opt: Option<String> = None;
@@ -1720,11 +1966,16 @@ pub async fn timeline_machine_models_handler(
             let raw_effort = raw_default.get("effort").and_then(Value::as_str);
             let parsed =
                 parse_model_ref(&provider, raw_model.or(raw_label), raw_upstream, raw_effort);
-            let label = if !parsed.display_name.is_empty() {
-                Some(parsed.display_name)
-            } else {
-                raw_model.or(raw_label).map(String::from)
-            };
+            let label = raw_label
+                .map(strip_trailing_effort_from_label)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    if !parsed.display_name.is_empty() {
+                        Some(parsed.display_name)
+                    } else {
+                        raw_model.map(String::from)
+                    }
+                });
             let filtered_def = parsed
                 .effort
                 .map(|e| filter_efforts_for_harness(&provider, [e]))
@@ -1745,9 +1996,9 @@ pub async fn timeline_machine_models_handler(
             .and_then(Value::as_array)
             .filter(|a| !a.is_empty())
         {
-            (device_id.clone(), arr.clone())
+            (device_id.to_string(), arr.clone())
         } else {
-            let mut borrowed = (device_id.clone(), Vec::new());
+            let mut borrowed = (device_id.to_string(), Vec::new());
             for info in &others {
                 if let Some(arr) = info
                     .provider_models
@@ -1829,7 +2080,18 @@ pub async fn timeline_machine_models_handler(
             );
             let key = make_key(wire_model, &parsed);
             let used = last_used_map.get(&wire_model.to_ascii_lowercase());
-            let label = if !parsed.display_name.is_empty() {
+            let provider_label = row
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let label = if let Some(lbl) = provider_label {
+                if is_variant {
+                    lbl.to_string()
+                } else {
+                    strip_trailing_effort_from_label(lbl)
+                }
+            } else if !parsed.display_name.is_empty() {
                 parsed.display_name.clone()
             } else {
                 wire_model.to_string()
@@ -1865,6 +2127,16 @@ pub async fn timeline_machine_models_handler(
             } else {
                 row_def_eff = None;
             }
+            let min_cli_version = row
+                .get("min_cli_version")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let update_required = match (cli_version.as_deref(), min_cli_version.as_deref()) {
+                (Some(inst), Some(req)) => cli_version_below(inst, req),
+                _ => false,
+            };
             let entry = json!({
                 "model": wire_model,
                 "label": label,
@@ -1875,6 +2147,11 @@ pub async fn timeline_machine_models_handler(
                 "efforts": row_efforts,
                 "default_effort": row_def_eff,
                 "effort_variants": Value::Null,
+                "tier": row.get("tier").cloned().unwrap_or(Value::Null),
+                "description": row.get("description").cloned().unwrap_or(Value::Null),
+                "min_cli_version": min_cli_version,
+                "update_required": update_required,
+                "first_seen_at": row.get("first_seen_at").cloned().unwrap_or(Value::Null),
             });
             merge_or_append(&mut raw_rows, &mut seen_index, entry, key);
         }
@@ -1908,21 +2185,42 @@ pub async fn timeline_machine_models_handler(
                 "model": wire_model,
                 "label": label,
                 "source": "history",
-                "device_id": str_field(row, "device_id").unwrap_or(&device_id),
+                "device_id": str_field(row, "device_id").unwrap_or(device_id),
                 "last_used_at": normalize_iso_dt(row.get("last_used_at")),
                 "upstream_provider": parsed.display_route,
                 "efforts": row_efforts,
                 "default_effort": row_def_eff,
                 "effort_variants": Value::Null,
+                "tier": Value::Null,
+                "description": Value::Null,
+                "min_cli_version": Value::Null,
+                "update_required": false,
+                "first_seen_at": Value::Null,
             });
             merge_or_append(&mut raw_rows, &mut seen_index, entry, key);
         }
 
         let mut grouped =
             group_variant_model_rows(&provider, raw_rows, default_effort_opt.as_deref());
-        if is_variant {
-            for entry in &mut grouped {
-                if let Some(obj) = entry.as_object_mut() {
+        let provider_pins: Vec<String> = model_prefs
+            .pinned
+            .get(&provider.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_default();
+        let pin_lowers: Vec<String> = provider_pins
+            .iter()
+            .map(|p| p.to_ascii_lowercase())
+            .collect();
+
+        for entry in &mut grouped {
+            let is_pinned = pin_lowers.iter().any(|p| row_matches_pin(entry, p));
+            let new_flag = is_new_model(
+                entry.get("first_seen_at").and_then(Value::as_str),
+                entry.get("last_used_at").and_then(Value::as_str),
+                now,
+            );
+            if let Some(obj) = entry.as_object_mut() {
+                if is_variant {
                     let has_variants = obj
                         .get("effort_variants")
                         .and_then(Value::as_object)
@@ -1937,8 +2235,89 @@ pub async fn timeline_machine_models_handler(
                         }
                     }
                 }
+                obj.remove("first_seen_at");
+                obj.insert("pinned".into(), json!(is_pinned));
+                obj.insert("is_new".into(), json!(new_flag));
+                if !obj.contains_key("update_required") {
+                    obj.insert("update_required".into(), json!(false));
+                }
             }
         }
+
+        // Compute one authoritative starting model for this (device_id, provider)
+        // so both web and iOS open on what the user actually uses instead of
+        // snapping back to a stale CLI config default (e.g. Codex config.toml).
+        let slot_key = format!("{device_id}:{}", provider.to_ascii_lowercase());
+        let (recommended_model, recommended_effort) =
+            if let Some(saved) = model_prefs.last_selected.get(&slot_key) {
+                (Some(saved.model.clone()), saved.effort.clone())
+            } else {
+                // Most recently used model that is still on this machine's live list
+                // (or newest history row if the machine has no live list yet).
+                let latest_live = grouped
+                    .iter()
+                    .filter(|r| {
+                        r.get("source").and_then(Value::as_str) == Some("machine")
+                            && r.get("last_used_at").and_then(Value::as_str).is_some()
+                    })
+                    .max_by(|a, b| {
+                        let ta = a.get("last_used_at").and_then(Value::as_str).unwrap_or("");
+                        let tb = b.get("last_used_at").and_then(Value::as_str).unwrap_or("");
+                        ta.cmp(tb)
+                    });
+                let first_pinned = grouped.iter().find(|r| {
+                    r.get("pinned").and_then(Value::as_bool) == Some(true)
+                        && r.get("source").and_then(Value::as_str) == Some("machine")
+                });
+                let first_primary = grouped.iter().find(|r| {
+                    r.get("tier").and_then(Value::as_str) == Some("primary")
+                        && r.get("source").and_then(Value::as_str) == Some("machine")
+                });
+                let latest_any = grouped
+                    .iter()
+                    .filter(|r| r.get("last_used_at").and_then(Value::as_str).is_some())
+                    .max_by(|a, b| {
+                        let ta = a.get("last_used_at").and_then(Value::as_str).unwrap_or("");
+                        let tb = b.get("last_used_at").and_then(Value::as_str).unwrap_or("");
+                        ta.cmp(tb)
+                    });
+                if let Some(row) = latest_live.or(first_pinned) {
+                    (
+                        row.get("model").and_then(Value::as_str).map(String::from),
+                        None,
+                    )
+                } else if !default_val.is_null() {
+                    // Only prefer CLI config default when it is not retired/deprecated.
+                    let def_model = default_val.get("model").and_then(Value::as_str);
+                    let def_is_deprecated = def_model.is_some_and(|dm| {
+                        grouped.iter().any(|r| {
+                            r.get("model")
+                                .and_then(Value::as_str)
+                                .is_some_and(|m| m.eq_ignore_ascii_case(dm))
+                                && r.get("tier").and_then(Value::as_str) == Some("deprecated")
+                        })
+                    });
+                    if def_is_deprecated {
+                        (
+                            first_primary
+                                .or(grouped.first())
+                                .and_then(|r| r.get("model"))
+                                .and_then(Value::as_str)
+                                .map(String::from),
+                            None,
+                        )
+                    } else {
+                        (None, None)
+                    }
+                } else if let Some(row) = latest_any.or(first_primary).or(grouped.first()) {
+                    (
+                        row.get("model").and_then(Value::as_str).map(String::from),
+                        None,
+                    )
+                } else {
+                    (None, None)
+                }
+            };
 
         let provider_default_effort = default_effort_opt
             .as_ref()
@@ -1950,15 +2329,363 @@ pub async fn timeline_machine_models_handler(
             "default": default_val,
             "default_efforts": harness_efforts,
             "default_effort": provider_default_effort,
+            "cli_version": cli_version,
+            "catalog_fetched_at": catalog_fetched_at,
+            "supports_refresh": supports_refresh,
+            "supports_probe": supports_probe,
+            "recommended_model": recommended_model,
+            "recommended_effort": recommended_effort,
+            "pinned_models": provider_pins,
             "models": grouped,
         }));
     }
 
+    json!({
+        "device_id": device_id,
+        "providers": providers_out,
+    })
+}
+
+pub async fn timeline_machine_models_handler(
+    State(state): State<AppState>,
+    Path(device_id): Path<String>,
+    Query(query): Query<MachineModelsQuery>,
+    req: Request,
+) -> Response {
+    let caller = match authenticate_user(req.headers(), &state).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let limit = query.limit.unwrap_or(20);
+    if !(1..=50).contains(&limit) {
+        return json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "limit must be between 1 and 50",
+        );
+    }
+    let payload =
+        build_machine_models_payload(&state, caller.owner_id, &caller.user, &device_id, limit)
+            .await;
+    (StatusCode::OK, Json(payload)).into_response()
+}
+
+/// `POST /api/timeline/machines/{device_id}/models/refresh`
+pub async fn timeline_refresh_machine_models_handler(
+    State(state): State<AppState>,
+    Path(device_id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<RefreshMachineModelsRequest>,
+) -> Response {
+    let caller = match authenticate_user(&headers, &state).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let provider = body
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let force = body.force.unwrap_or(true);
+    let cmd_payload = json!({
+        "provider": provider,
+        "force": force,
+    });
+    let reply = match state
+        .control_registry
+        .send_command(
+            caller.owner_id,
+            &device_id,
+            "provider.models.refresh",
+            cmd_payload,
+            MODEL_REFRESH_TIMEOUT,
+        )
+        .await
+    {
+        Ok(val) => val,
+        Err("machine_offline") => {
+            return json_err(
+                StatusCode::CONFLICT,
+                format!("Machine {device_id} is offline"),
+            );
+        }
+        Err("command_timeout") => {
+            return json_err(
+                StatusCode::GATEWAY_TIMEOUT,
+                format!("Timed out refreshing models on {device_id}"),
+            );
+        }
+        Err(reason) => {
+            return json_err(
+                StatusCode::BAD_GATEWAY,
+                format!("Model refresh failed on {device_id}: {reason}"),
+            );
+        }
+    };
+
+    if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+        let msg = reply
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("Machine Agent does not support live model refresh yet (update engine)");
+        return json_err(StatusCode::BAD_GATEWAY, msg);
+    }
+
+    let result = reply.get("result").cloned().unwrap_or(Value::Null);
+    if let Some(pm) = result.get("provider_models").filter(|v| v.is_object()) {
+        state
+            .control_registry
+            .update_provider_models(caller.owner_id, &device_id, pm.clone())
+            .await;
+    }
+
+    let mut merged =
+        build_machine_models_payload(&state, caller.owner_id, &caller.user, &device_id, 20).await;
+    if let Some(obj) = merged.as_object_mut() {
+        obj.insert(
+            "refreshed_providers".into(),
+            result
+                .get("refreshed_providers")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+        );
+        obj.insert(
+            "newly_discovered".into(),
+            result
+                .get("newly_discovered")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+        );
+        obj.insert(
+            "errors".into(),
+            result.get("errors").cloned().unwrap_or_else(|| json!([])),
+        );
+    }
+    (StatusCode::OK, Json(merged)).into_response()
+}
+
+/// `POST /api/timeline/machines/{device_id}/models/probe`
+pub async fn timeline_probe_machine_model_handler(
+    State(state): State<AppState>,
+    Path(device_id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<ProbeMachineModelRequest>,
+) -> Response {
+    let caller = match authenticate_user(&headers, &state).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let provider = body.provider.trim();
+    let model = body.model.trim();
+    if provider.is_empty() || model.is_empty() {
+        return json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "provider and model are required",
+        );
+    }
+    let effort = body
+        .effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let cmd_payload = json!({
+        "provider": provider,
+        "model": model,
+        "effort": effort,
+    });
+    let reply = match state
+        .control_registry
+        .send_command(
+            caller.owner_id,
+            &device_id,
+            "provider.probe_model",
+            cmd_payload,
+            MODEL_PROBE_TIMEOUT,
+        )
+        .await
+    {
+        Ok(val) => val,
+        Err("machine_offline") => {
+            return json_err(
+                StatusCode::CONFLICT,
+                format!("Machine {device_id} is offline"),
+            );
+        }
+        Err("command_timeout") => {
+            return json_err(
+                StatusCode::GATEWAY_TIMEOUT,
+                format!("Model test timed out on {device_id}"),
+            );
+        }
+        Err(reason) => {
+            return json_err(
+                StatusCode::BAD_GATEWAY,
+                format!("Model test failed on {device_id}: {reason}"),
+            );
+        }
+    };
+
+    if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+        let msg = reply
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("Machine Agent does not support model testing yet");
+        return json_err(StatusCode::BAD_GATEWAY, msg);
+    }
+
+    let mut result = reply.get("result").cloned().unwrap_or(Value::Null);
+    if let Some(pm) = result.get("provider_models").filter(|v| v.is_object()) {
+        state
+            .control_registry
+            .update_provider_models(caller.owner_id, &device_id, pm.clone())
+            .await;
+    }
+    if let Some(obj) = result.as_object_mut() {
+        obj.remove("provider_models");
+    }
+    (StatusCode::OK, Json(result)).into_response()
+}
+
+/// `PUT /api/timeline/model-preferences`
+pub async fn timeline_update_model_preferences_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<UpdateModelPreferencesRequest>,
+) -> Response {
+    let caller = match authenticate_user(&headers, &state).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let provider = body.provider.trim().to_ascii_lowercase();
+    if provider.is_empty() || provider.len() > 40 {
+        return json_err(StatusCode::UNPROCESSABLE_ENTITY, "provider is required");
+    }
+
+    let mut prefs: Map<String, Value> = caller
+        .user
+        .get("prefs")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut model_prefs: Map<String, Value> = prefs
+        .get("model_prefs")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut pinned_map: Map<String, Value> = model_prefs
+        .get("pinned")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(raw_pins) = body.pinned {
+        let mut deduped = Vec::new();
+        let mut seen = HashSet::new();
+        for item in raw_pins {
+            let trimmed = item.trim();
+            if trimmed.is_empty() || trimmed.len() > 200 {
+                continue;
+            }
+            if seen.insert(trimmed.to_ascii_lowercase()) {
+                deduped.push(Value::String(trimmed.to_string()));
+                if deduped.len() >= MAX_PINNED_PER_PROVIDER {
+                    break;
+                }
+            }
+        }
+        pinned_map.insert(provider.clone(), Value::Array(deduped));
+    }
+
+    let mut last_map: Map<String, Value> = model_prefs
+        .get("last_selected")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(sel) = body.last_selected {
+        let dev = sel.device_id.trim();
+        let model = sel.model.trim();
+        if !dev.is_empty() {
+            let slot_key = format!("{dev}:{provider}");
+            if model.is_empty() {
+                last_map.remove(&slot_key);
+            } else {
+                let effort = sel
+                    .effort
+                    .as_deref()
+                    .map(|e| e.trim().to_ascii_lowercase())
+                    .filter(|e| !e.is_empty());
+                last_map.insert(
+                    slot_key,
+                    json!({
+                        "model": model,
+                        "effort": effort,
+                        "updated_at": Utc::now().to_rfc3339(),
+                    }),
+                );
+                // Keep bounded by trimming oldest entries if > MAX_LAST_SELECTED_SLOTS.
+                if last_map.len() > MAX_LAST_SELECTED_SLOTS {
+                    let mut entries: Vec<(String, String)> = last_map
+                        .iter()
+                        .map(|(k, v)| {
+                            (
+                                k.clone(),
+                                v.get("updated_at")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string(),
+                            )
+                        })
+                        .collect();
+                    entries.sort_by(|a, b| a.1.cmp(&b.1));
+                    let remove_count = last_map.len() - MAX_LAST_SELECTED_SLOTS;
+                    for (old_k, _) in entries.into_iter().take(remove_count) {
+                        last_map.remove(&old_k);
+                    }
+                }
+            }
+        }
+    }
+
+    model_prefs.insert("pinned".into(), Value::Object(pinned_map.clone()));
+    model_prefs.insert("last_selected".into(), Value::Object(last_map.clone()));
+    prefs.insert("model_prefs".into(), Value::Object(model_prefs));
+
+    let result = match state
+        .catalog
+        .call(
+            "auth.user.update.v2",
+            json!({
+                "user_id": caller.owner_id,
+                "display_name": Value::Null,
+                "avatar_url": Value::Null,
+                "prefs": Value::Object(prefs),
+                "update_mask": ["prefs"],
+            }),
+        )
+        .await
+    {
+        Ok(v) => v,
+        Err(err) => {
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("Failed to save model preferences: {err}"),
+            );
+        }
+    };
+    if result.get("found").and_then(Value::as_bool) != Some(true) {
+        return json_err(StatusCode::NOT_FOUND, "User not found");
+    }
+
+    let pinned_out = pinned_map
+        .get(&provider)
+        .cloned()
+        .unwrap_or_else(|| json!([]));
     (
         StatusCode::OK,
         Json(json!({
-            "device_id": device_id,
-            "providers": providers_out,
+            "provider": provider,
+            "pinned": pinned_out,
         })),
     )
         .into_response()

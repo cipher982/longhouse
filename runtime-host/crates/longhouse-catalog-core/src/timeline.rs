@@ -38,6 +38,7 @@ pub const FAILED_RUN_END_REASONS: &[&str] = &[
     "provider_rate_limited",
     "provider_unavailable",
     "provider_unreachable",
+    "provider_update_required",
     "run_failed",
     "turn_start_ambiguous",
     "turn_start_outcome_unknown",

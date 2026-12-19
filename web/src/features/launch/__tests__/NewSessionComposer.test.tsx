@@ -17,6 +17,9 @@ const apiMocks = vi.hoisted(() => ({
   postSessionInputMultipart: vi.fn(),
   fetchWorkspaceSuggestions: vi.fn(),
   fetchMachineModels: vi.fn(),
+  refreshMachineModels: vi.fn(),
+  probeMachineModel: vi.fn(),
+  updateModelPreferences: vi.fn(async () => ({ provider: "codex", pinned: [] })),
   listMachines: vi.fn(),
   startProviderSignIn: vi.fn(),
   submitProviderSignInCode: vi.fn(),
@@ -635,11 +638,9 @@ describe("NewSessionComposer", () => {
     await user.click(picker.querySelector("summary")!);
     expect(picker.querySelector("summary")).toHaveTextContent("default");
     const reasoning = await screen.findByTestId("launch-effort-select");
-    fireEvent.change(within(reasoning).getByRole("slider", { name: /Reasoning effort/ }), {
-      target: { value: "3" },
-    });
+    await user.click(within(reasoning).getByRole("button", { name: "xhigh" }));
     expect(picker.querySelector("summary")).toHaveTextContent("xhigh");
-    await user.click(picker.querySelector("summary")!);
+    await user.click(within(reasoning).getByRole("button", { name: "Done" }));
     await user.click(screen.getByTestId("launch-submit"));
 
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith("s-e"));
@@ -1338,6 +1339,56 @@ describe("NewSessionComposer", () => {
     });
     await waitFor(() => expect(screen.queryByTestId("launch-waiting")).not.toBeInTheDocument());
     expect(screen.getByTestId("launch-submit")).toBeEnabled();
+  });
+
+  it("opens Codex on the server's recommended_model instead of a stale config.toml default", async () => {
+    apiMocks.listMachines.mockResolvedValue({
+      machines: [
+        machine({
+          device_id: "cube-ws",
+          machine_name: "cube-ws",
+          control_operations_by_provider: { codex: ["turn_start"] },
+          supports: ["codex.turn_start"],
+        }),
+      ],
+    });
+    apiMocks.fetchMachineModels.mockResolvedValue({
+      device_id: "cube-ws",
+      providers: [
+        {
+          provider: "codex",
+          default: { model: "gpt-5.6-luna", label: "GPT-5.6-Luna", effort: "xhigh" },
+          recommended_model: "gpt-6.3-astra",
+          recommended_effort: "xhigh",
+          models: [
+            {
+              source: "machine",
+              device_id: "cube-ws",
+              last_used_at: "2026-12-19T12:00:00Z",
+              model: "gpt-6.3-astra",
+              label: "GPT-6.3-Astra",
+              tier: "primary",
+              efforts: ["low", "medium", "high", "xhigh"],
+              default_effort: "medium",
+            },
+            {
+              source: "machine",
+              device_id: "cube-ws",
+              last_used_at: null,
+              model: "gpt-5.6-luna",
+              label: "GPT-5.6-Luna",
+              tier: "legacy",
+              efforts: ["low", "medium", "high", "xhigh"],
+              default_effort: "medium",
+            },
+          ],
+        },
+      ],
+    });
+    renderModal();
+    const picker = (await screen.findByTestId("launch-model-select")) as HTMLDetailsElement;
+    await waitFor(() => expect(picker.querySelector("summary")).toHaveTextContent("GPT-6.3-Astra"));
+    expect(picker.querySelector("summary")).toHaveTextContent("xhigh");
   });
 });
 

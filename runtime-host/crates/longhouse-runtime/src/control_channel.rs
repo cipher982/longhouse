@@ -293,6 +293,21 @@ impl ControlRegistry {
             .cloned()
     }
 
+    pub async fn update_provider_models(
+        &self,
+        owner_id: i64,
+        device_id: &str,
+        provider_models: Value,
+    ) {
+        if !provider_models.is_object() {
+            return;
+        }
+        let mut guard = self.channels.write().await;
+        if let Some(machine) = guard.get_mut(&(owner_id, device_id.to_string())) {
+            machine.provider_models = provider_models;
+        }
+    }
+
     pub fn subscribe_connect_events(&self) -> broadcast::Receiver<(i64, String, bool)> {
         self.connect_events.subscribe()
     }

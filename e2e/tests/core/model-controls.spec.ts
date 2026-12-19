@@ -199,15 +199,17 @@ test.describe("Model, route, and reasoning controls", () => {
       );
       await expect(tab2.getByTestId("session-model-select").locator("summary")).toContainText("xhigh");
 
-      // One combined capsule reveals the model list and the reasoning control.
+      // One combined capsule reveals the model dialog and the reasoning control.
       await modelChip.locator("summary").click();
       await expect(modelChip).toHaveAttribute("open", "");
+      const modelDialog = page.getByRole("dialog", { name: "Model" });
+      await expect(modelDialog).toBeVisible();
       const reasoning = page.getByTestId("session-effort");
       await expect(reasoning).toBeVisible();
 
       // Switch to gemini-4-neon, then medium in the reasoning control; verify PATCH /config
       // fans out live to Tab 2 over SSE and persists across reload.
-      const neonRow = modelChip.locator(".model-chip__option", {
+      const neonRow = modelDialog.locator(".model-chip__option", {
         hasText: "gemini-4-neon",
       });
       await expect(neonRow).toBeVisible();
@@ -219,21 +221,38 @@ test.describe("Model, route, and reasoning controls", () => {
       );
       await neonRow.locator(".model-chip__option-main").click();
       await modelPatch;
-      await expect(modelChip).toHaveAttribute("open", "");
       await expect(modelChip.locator("summary")).toContainText("gemini-4-neon");
-      const effortSlider = reasoning.getByRole("slider", { name: /Reasoning effort for/ });
-      await effortSlider.focus();
-      await effortSlider.press("Home");
-      for (let step = 0; step < 8; step += 1) {
-        if ((await effortSlider.getAttribute("aria-valuetext")) === "medium") break;
-        await effortSlider.press("ArrowRight");
-      }
-      await expect(effortSlider).toHaveAttribute("aria-valuetext", "medium");
+      await modelChip.locator("summary").click();
+      await expect(modelDialog).toBeVisible();
+      const effortPatch = page.waitForResponse(
+        (res) =>
+          res.url().includes(`/sessions/${agy.session_id}/config`) &&
+          res.request().method() === "PATCH" &&
+          res.status() === 200,
+      );
+      await reasoning.getByRole("button", { name: "medium", exact: true }).click();
+      await effortPatch;
+      await expect(
+        reasoning.getByRole("button", { name: "medium", exact: true }),
+      ).toHaveAttribute("aria-pressed", "true");
       await expect(modelChip.locator("summary")).toContainText("medium");
       await expect(tab2.getByTestId("session-model-select").locator("summary")).toContainText(
         "gemini-4-neon",
       );
       await expect(tab2.getByTestId("session-model-select").locator("summary")).toContainText("medium");
+
+      // Pin gemini-4-neon and verify the pin persists across reload via user preferences.
+      const pinPut = page.waitForResponse(
+        (res) =>
+          res.url().includes("/api/timeline/model-preferences") &&
+          res.request().method() === "PUT" &&
+          res.status() === 200,
+      );
+      const pinNeonRow = modelDialog.locator(".model-chip__option", {
+        hasText: "gemini-4-neon",
+      });
+      await pinNeonRow.locator(".model-chip__option-pin").click();
+      await pinPut;
 
       await page.reload();
       await expect(
@@ -242,6 +261,13 @@ test.describe("Model, route, and reasoning controls", () => {
       await expect(
         page.getByTestId("session-model-select").locator("summary"),
       ).toContainText("medium");
+      await page.getByTestId("session-model-select").locator("summary").click();
+      await expect(
+        page
+          .getByRole("dialog", { name: "Model" })
+          .locator(".model-chip__option", { hasText: "gemini-4-neon" })
+          .locator(".model-chip__option-pin"),
+      ).toHaveAttribute("aria-pressed", "true");
 
       // 2. OMP multi-provider session: one list shows every route, and Default clears effort.
       const ompRes = await request.post("/api/sessions/console", {
@@ -268,11 +294,12 @@ test.describe("Model, route, and reasoning controls", () => {
 
       // No route tabs: both upstream routes are visible in the same list.
       await ompModel.locator("summary").click();
+      const ompDialog = page.getByRole("dialog", { name: "Model" });
       await expect(
-        ompModel.getByRole("option", { name: /^gemini-4-neon\b/ }),
+        ompDialog.getByRole("option", { name: /^gemini-4-neon\b/ }),
       ).toBeVisible();
       await expect(
-        ompModel.getByRole("option", { name: /global\.openai\.gpt-6\.2-sol/ }),
+        ompDialog.getByRole("option", { name: /global\.openai\.gpt-6\.2-sol/ }),
       ).toBeVisible();
 
       // Clear pinned effort back to CLI default via the reasoning control and verify persistence across reload.

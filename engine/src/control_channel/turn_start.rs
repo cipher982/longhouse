@@ -114,7 +114,7 @@ pub(super) async fn execute_turn_start(
         crate::input_attachments::text_or_attachments(payload, "message", &attachments).map_err(
             |error| CommandError {
                 code: "invalid_command".to_string(),
-                message: error.to_string(),
+                message: format!("{error:#}"),
             },
         )?
     };
@@ -158,7 +158,7 @@ pub(super) async fn execute_turn_start(
     if provider == "claude" {
         crate::claude_print::require_claude_lifecycle_hook().map_err(|error| CommandError {
             code: "claude_lifecycle_hook_missing".to_string(),
-            message: error.to_string(),
+            message: format!("{error:#}"),
         })?;
     }
     let launch_actor = payload_optional_string(payload, "launch_actor");
@@ -834,7 +834,7 @@ pub(super) async fn execute_turn_start(
         }
         Err(err) => {
             cleanup_staging();
-            let message = err.to_string();
+            let message = format!("{err:#}");
             let _ = registry.mark_failed(&run_id, &message);
             Err(CommandError {
                 code: "provider_launch_failed".to_string(),

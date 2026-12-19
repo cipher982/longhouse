@@ -1094,6 +1094,7 @@ pub(super) fn input_failure_retryable(code: Option<&str>) -> bool {
         "provider_auth_required"
             | "provider_launch_failed"
             | "provider_model_unavailable"
+            | "provider_update_required"
             | "provider_not_found"
             | "model_not_found"
             | "cwd_not_found"

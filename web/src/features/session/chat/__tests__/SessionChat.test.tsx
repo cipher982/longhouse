@@ -569,6 +569,37 @@ describe("SessionChat", () => {
     expect(screen.getByTestId("session-model-select")).toHaveAttribute("open");
   });
 
+  it("explains when the local provider CLI needs an update and still offers model recovery", async () => {
+    requestMock.mockImplementation((path: string) => {
+      if (String(path).endsWith("/lock")) return Promise.resolve({ locked: false, fork_available: false });
+      if (String(path).endsWith("/machines/cinder/models")) return Promise.resolve({ device_id: "cinder", providers: [] });
+      return Promise.reject(new Error(`Unexpected request: ${path}`));
+    });
+    const failedState = makeSessionStateFacts({ access: "live_control", mode: "console" });
+    failedState.presentation = {
+      ...failedState.presentation,
+      primary: { key: "provider_error", label: "CLI update needed", tone: "blocked", observed_at: "2026-12-08T03:20:00Z" },
+    };
+    failedState.run = {
+      ...(failedState.run ?? { state: "ended" as const }),
+      end_reason: "provider_update_required",
+    };
+    renderSessionChat({
+      chatMode: "managed_local",
+      session: makeSession({
+        device_id: "cinder",
+        provider: "claude",
+        selected_model: "claude-fable-5-2",
+        session_state: failedState,
+      }),
+    });
+
+    const banner = await screen.findByTestId("session-model-recovery");
+    expect(banner).toHaveTextContent("CLI update needed.");
+    expect(banner).toHaveTextContent("Update Claude on cinder");
+    expect(screen.getByTestId("session-model-recovery-action")).toBeInTheDocument();
+  });
+
   it.each([
     ["a crash", { key: "provider_error", label: "Provider crashed", tone: "blocked" }, false],
     ["a generic failed run", { key: "ended", label: "Run failed", tone: "blocked" }, false],
@@ -6613,9 +6644,7 @@ describe("SessionChat composer status", () => {
     const picker = (await screen.findByTestId("session-model-select")) as HTMLDetailsElement;
     await user.click(picker.querySelector("summary")!);
     const reasoning = await screen.findByTestId("session-effort");
-    fireEvent.change(within(reasoning).getByRole("slider", { name: /Reasoning effort/ }), {
-      target: { value: "0" },
-    });
+    await user.click(within(reasoning).getByRole("button", { name: "low" }));
 
     await waitFor(() => expect(configPatches).toHaveLength(1));
     expect(configPatches[0].path).toBe("/timeline/sessions/sess-config-sync/config");

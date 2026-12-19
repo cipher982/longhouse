@@ -84,6 +84,8 @@ const COMMAND_TURN_STEER: &str = "session.turn.steer";
 const COMMAND_PROVIDER_SIGN_IN_START: &str = "provider.sign_in.start";
 const COMMAND_PROVIDER_SIGN_IN_CODE: &str = "provider.sign_in.code";
 const COMMAND_PROVIDER_SIGN_IN_CANCEL: &str = "provider.sign_in.cancel";
+const COMMAND_PROVIDER_MODELS_REFRESH: &str = "provider.models.refresh";
+const COMMAND_PROVIDER_PROBE_MODEL: &str = "provider.probe_model";
 // A command frame that omits `provider` is routed here. This was five
 // unexplained copies of the literal "codex", which silently sent an unknown or
 // missing provider into the Codex bridge and contradicts the repo's
@@ -2442,6 +2444,8 @@ mod tests {
                 "archive.backlog_control".to_string(),
                 "archive.backlog_control.v2".to_string(),
                 "console.turn_steer_attachments".to_string(),
+                "provider.models.refresh".to_string(),
+                "provider.probe_model".to_string(),
                 "opencode.send".to_string(),
                 "opencode.interrupt".to_string(),
                 "opencode.steer".to_string(),
@@ -2461,6 +2465,8 @@ mod tests {
                 "archive.backlog_control".to_string(),
                 "archive.backlog_control.v2".to_string(),
                 "console.turn_steer_attachments".to_string(),
+                "provider.models.refresh".to_string(),
+                "provider.probe_model".to_string(),
                 "opencode.send".to_string(),
                 "opencode.interrupt".to_string(),
                 "opencode.steer".to_string(),
@@ -2515,6 +2521,8 @@ mod tests {
             "archive.backlog_control".to_string(),
             "archive.backlog_control.v2".to_string(),
             "console.turn_steer_attachments".to_string(),
+            "provider.models.refresh".to_string(),
+            "provider.probe_model".to_string(),
         ];
         for contract in managed_provider_contract_items() {
             expected.extend(

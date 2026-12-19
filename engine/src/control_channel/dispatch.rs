@@ -138,6 +138,35 @@ pub(super) async fn execute_command(
     {
         return run_provider_sign_in_command(&command_type, &payload).await;
     }
+    if command_type == COMMAND_PROVIDER_MODELS_REFRESH {
+        let provider = payload_optional_string(&payload, "provider");
+        let force = payload
+            .get("force")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let outcome =
+            crate::provider_models_refresh::refresh_models_command(provider.as_deref(), force)
+                .await;
+        return serde_json::to_value(outcome).map_err(|err| CommandError {
+            code: "command_failed".to_string(),
+            message: err.to_string(),
+        });
+    }
+    if command_type == COMMAND_PROVIDER_PROBE_MODEL {
+        let provider = payload_required_string(&payload, "provider")?;
+        let model = payload_required_string(&payload, "model")?;
+        let effort = payload_optional_string(&payload, "effort");
+        let outcome = crate::provider_models_refresh::probe_model_command(
+            &provider,
+            &model,
+            effort.as_deref(),
+        )
+        .await;
+        return serde_json::to_value(outcome).map_err(|err| CommandError {
+            code: "command_failed".to_string(),
+            message: err.to_string(),
+        });
+    }
     if command_type == COMMAND_ARCHIVE_BACKLOG_CONTROL
         || command_type == COMMAND_ARCHIVE_BACKLOG_CONTROL_V2
     {

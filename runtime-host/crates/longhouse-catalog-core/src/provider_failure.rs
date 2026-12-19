@@ -35,6 +35,7 @@ pub fn failure_code(cls: &str) -> &'static str {
         "quota" => "provider_quota_exceeded",
         "rate_limit" => "provider_rate_limited",
         "model" => "provider_model_unavailable",
+        "client_update" => "provider_update_required",
         "server" => "provider_unavailable",
         "network" => "provider_unreachable",
         "crash" => "provider_crashed",
@@ -52,6 +53,7 @@ pub fn failure_class_of_code(code: Option<&str>) -> Option<&'static str> {
         "provider_quota_exceeded" => Some("quota"),
         "provider_rate_limited" => Some("rate_limit"),
         "provider_model_unavailable" => Some("model"),
+        "provider_update_required" => Some("client_update"),
         "provider_unavailable" => Some("server"),
         "provider_unreachable" => Some("network"),
         "provider_crashed" => Some("crash"),
@@ -67,6 +69,7 @@ pub fn known_failure_class(cls: Option<&str>) -> Option<&'static str> {
         "quota" => Some("quota"),
         "rate_limit" => Some("rate_limit"),
         "model" => Some("model"),
+        "client_update" => Some("client_update"),
         "server" => Some("server"),
         "network" => Some("network"),
         "crash" => Some("crash"),
@@ -236,6 +239,20 @@ pub fn classify_provider_failure_with_status(
         return "rate_limit";
     }
 
+    // 4b. client_update (before model so "model requires CLI version X+" names the update)
+    if h.contains("please update")
+        || h.contains("update required")
+        || h.contains("upgrade required")
+        || h.contains("update your cli")
+        || h.contains("minimum version")
+        || h.contains("requires version")
+        || h.contains("requires claude code")
+        || h.contains("outdated client")
+        || h.contains("unsupported client version")
+    {
+        return "client_update";
+    }
+
     // 5. model
     if h.contains("model_not_found")
         || h.contains("model not found")
@@ -358,6 +375,7 @@ pub fn failure_headline(cls: &str, machine: Option<&str>) -> String {
         "quota" => "Usage limit reached",
         "rate_limit" => "Rate limited",
         "model" => "Model unavailable",
+        "client_update" => "CLI update needed",
         "server" => "Provider unavailable",
         "network" => "Provider unreachable",
         "crash" => "Provider crashed",
@@ -396,6 +414,15 @@ pub fn failure_advice(cls: &str, provider: Option<&str>, machine: Option<&str>) 
         "model" => format!(
             "{agent} could not use the model this session asked for. Pick a model your account can use, then send again."
         ),
+        "client_update" => {
+            let target = machine
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("the machine running this session");
+            format!(
+                "{agent} on {target} needs an update before it can run this model. Update the {agent} CLI on {target}, then send again."
+            )
+        }
         "server" => format!(
             "{agent}'s model provider is having problems. Try again in a few minutes."
         ),
@@ -447,7 +474,13 @@ pub fn provider_words(detail: Option<&str>, limit: usize) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    for prefix in ["run_failed:", "provider_launch_failed:", "API error:"] {
+    for prefix in [
+        "run_failed:",
+        "provider_launch_failed:",
+        "API error:",
+        "agy acp handshake failed:",
+        "session/set_model failed:",
+    ] {
         if text.len() >= prefix.len()
             && text
                 .get(..prefix.len())
@@ -585,5 +618,37 @@ mod tests {
             ),
             "Rate limit exceeded"
         );
+        assert_eq!(
+            provider_words(
+                Some("agy acp handshake failed: session/set_model failed: Unknown model ID: gemini-4-helium"),
+                400
+            ),
+            "Unknown model ID: gemini-4-helium"
+        );
+        let model_fail = describe_failure(
+            Some("agy acp handshake failed: session/set_model failed: Unknown model ID: gemini-4-helium"),
+            None,
+            None,
+            None,
+            false,
+            Some("antigravity"),
+            Some("cube-ws"),
+        );
+        assert_eq!(model_fail.failure_class, "model");
+        assert_eq!(model_fail.code, "provider_model_unavailable");
+        assert_eq!(model_fail.words, "Unknown model ID: gemini-4-helium");
+
+        let update_fail = describe_failure(
+            Some("claude-fable-5-2 requires Claude Code 2.1.290 or newer. Please update your CLI."),
+            None,
+            None,
+            None,
+            false,
+            Some("claude"),
+            Some("cube-ws"),
+        );
+        assert_eq!(update_fail.failure_class, "client_update");
+        assert_eq!(update_fail.code, "provider_update_required");
+        assert_eq!(update_fail.headline, "CLI update needed");
     }
 }

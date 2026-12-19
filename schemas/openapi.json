@@ -4187,6 +4187,18 @@
             "description": "Default reasoning effort level for this model when known.",
             "title": "Default Effort"
           },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Short provider description for the model when supplied.",
+            "title": "Description"
+          },
           "device_id": {
             "description": "Machine that listed or last ran it; differs from the response device_id when borrowed.",
             "title": "Device Id",
@@ -4215,6 +4227,12 @@
             "title": "Efforts",
             "type": "array"
           },
+          "is_new": {
+            "default": false,
+            "description": "True when this model recently appeared in the machine's live catalog and has not been used yet.",
+            "title": "Is New",
+            "type": "boolean"
+          },
           "label": {
             "description": "Display name: the provider's own, else a short form of the id ('opus 5.5').",
             "title": "Label",
@@ -4233,10 +4251,28 @@
             "description": "When Longhouse last saw it run, if it has.",
             "title": "Last Used At"
           },
+          "min_cli_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Minimum provider CLI version required for this model when reported.",
+            "title": "Min Cli Version"
+          },
           "model": {
             "description": "Provider model id, exactly as the provider CLI takes it.",
             "title": "Model",
             "type": "string"
+          },
+          "pinned": {
+            "default": false,
+            "description": "True when the user pinned this model to their favorites for this provider.",
+            "title": "Pinned",
+            "type": "boolean"
           },
           "source": {
             "description": "machine: the provider CLI on device_id lists it. history: Longhouse saw it run.",
@@ -4246,6 +4282,29 @@
             ],
             "title": "Source",
             "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "enum": [
+                  "primary",
+                  "legacy",
+                  "deprecated"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Provider curation tier: primary, legacy, or deprecated.",
+            "title": "Tier"
+          },
+          "update_required": {
+            "default": false,
+            "description": "True when the installed CLI on device_id is older than min_cli_version.",
+            "title": "Update Required",
+            "type": "boolean"
           },
           "upstream_provider": {
             "anyOf": [
@@ -4317,6 +4376,277 @@
           "label"
         ],
         "title": "MachineModelDefault",
+        "type": "object"
+      },
+      "MachineModelProbeRequest": {
+        "properties": {
+          "effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effort"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "model"
+        ],
+        "title": "MachineModelProbeRequest",
+        "type": "object"
+      },
+      "MachineModelProbeResponse": {
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "latency_ms": {
+            "title": "Latency Ms",
+            "type": "integer"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "resolved_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Model"
+          },
+          "status": {
+            "enum": [
+              "verified",
+              "rejected",
+              "update_required",
+              "auth_required",
+              "quota_exceeded",
+              "unsupported",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "suggested_models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Suggested Models",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ok",
+          "status",
+          "latency_ms",
+          "message",
+          "suggested_models"
+        ],
+        "title": "MachineModelProbeResponse",
+        "type": "object"
+      },
+      "MachineModelsRefreshError": {
+        "properties": {
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "message"
+        ],
+        "title": "MachineModelsRefreshError",
+        "type": "object"
+      },
+      "MachineModelsRefreshRequest": {
+        "properties": {
+          "force": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Force"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          }
+        },
+        "title": "MachineModelsRefreshRequest",
+        "type": "object"
+      },
+      "MachineModelsRefreshResponse": {
+        "properties": {
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/MachineModelsRefreshError"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "newly_discovered": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Newly Discovered",
+            "type": "array"
+          },
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/MachineProviderModels"
+            },
+            "title": "Providers",
+            "type": "array"
+          },
+          "refreshed_providers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Refreshed Providers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "device_id",
+          "providers"
+        ],
+        "title": "MachineModelsRefreshResponse",
+        "type": "object"
+      },
+      "ModelPreferencesLastSelected": {
+        "properties": {
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effort"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "model"
+        ],
+        "title": "ModelPreferencesLastSelected",
+        "type": "object"
+      },
+      "ModelPreferencesUpdateRequest": {
+        "properties": {
+          "last_selected": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelPreferencesLastSelected"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pinned": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pinned"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider"
+        ],
+        "title": "ModelPreferencesUpdateRequest",
+        "type": "object"
+      },
+      "ModelPreferencesUpdateResponse": {
+        "properties": {
+          "pinned": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Pinned",
+            "type": "array"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "pinned"
+        ],
+        "title": "ModelPreferencesUpdateResponse",
         "type": "object"
       },
       "MachineModelsResponse": {
@@ -4489,6 +4819,31 @@
       },
       "MachineProviderModels": {
         "properties": {
+          "catalog_fetched_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the machine last refreshed this provider's live model catalog.",
+            "title": "Catalog Fetched At"
+          },
+          "cli_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Installed CLI version reported by the machine for this provider.",
+            "title": "Cli Version"
+          },
           "default": {
             "anyOf": [
               {
@@ -4534,10 +4889,54 @@
             "title": "Multi Provider",
             "type": "boolean"
           },
+          "pinned_models": {
+            "description": "Model ids pinned by the user for this provider.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Pinned Models",
+            "type": "array"
+          },
           "provider": {
             "description": "Provider CLI the models are for.",
             "title": "Provider",
             "type": "string"
+          },
+          "recommended_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Remembered reasoning effort paired with recommended_model when set.",
+            "title": "Recommended Effort"
+          },
+          "recommended_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Preferred starting model for this machine and provider, derived from last selection, recent history, pins, and primary catalog.",
+            "title": "Recommended Model"
+          },
+          "supports_probe": {
+            "default": false,
+            "description": "True when the connected machine supports isolated custom-model testing.",
+            "title": "Supports Probe",
+            "type": "boolean"
+          },
+          "supports_refresh": {
+            "default": false,
+            "description": "True when the connected machine supports on-demand live model catalog refresh.",
+            "title": "Supports Refresh",
+            "type": "boolean"
           }
         },
         "required": [
@@ -27053,6 +27452,154 @@
           }
         },
         "summary": "List Browser Machine Models",
+        "tags": [
+          "timeline"
+        ]
+      }
+    },
+    "/api/timeline/machines/{device_id}/models/probe": {
+      "post": {
+        "description": "Test whether a custom model id works on the selected machine without creating a session or transcript.",
+        "operationId": "probe_browser_machine_model_timeline_machines__device_id__models_probe_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MachineModelProbeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MachineModelProbeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Probe Browser Machine Model",
+        "tags": [
+          "timeline"
+        ]
+      }
+    },
+    "/api/timeline/machines/{device_id}/models/refresh": {
+      "post": {
+        "description": "Ask the machine to refresh live provider model catalogs and return the merged list.",
+        "operationId": "refresh_browser_machine_models_timeline_machines__device_id__models_refresh_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MachineModelsRefreshRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MachineModelsRefreshResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Refresh Browser Machine Models",
+        "tags": [
+          "timeline"
+        ]
+      }
+    },
+    "/api/timeline/model-preferences": {
+      "put": {
+        "description": "Update user pinned models or remembered last selection per machine and provider.",
+        "operationId": "update_browser_model_preferences_timeline_model_preferences_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelPreferencesUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelPreferencesUpdateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Browser Model Preferences",
         "tags": [
           "timeline"
         ]

@@ -539,6 +539,8 @@ async fn handshake(
         .or_else(|| resume_id.map(str::to_string))
         .context("the session response carries no sessionId")?;
     validate_uuid(&session_id, "Antigravity session id")?;
+    #[cfg(not(test))]
+    crate::provider_models::record_antigravity_acp_models(&session);
     if let Some(expected) = resume_id {
         anyhow::ensure!(
             expected == session_id,

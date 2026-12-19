@@ -209,6 +209,7 @@ fn is_failed_run_end_reason(reason: &str) -> bool {
             | "provider_quota_exceeded"
             | "provider_rate_limited"
             | "provider_model_unavailable"
+            | "provider_update_required"
             | "provider_unavailable"
             | "provider_unreachable"
             | "provider_crashed"
