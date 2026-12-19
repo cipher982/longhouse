@@ -508,6 +508,10 @@ fn session_response_reads_first_user_message_preview_and_search_match() {
                 "session_id": "11111111-1111-4111-8111-111111111111",
                 "provider": "claude",
                 "project": "fts-e2e",
+                "thread_head_session_id": "newer",
+                "thread_continuation_count": 3,
+                "continued_from_session_id": "earlier",
+                "continuation_kind": "continuation",
                 "environment": "development",
                 "started_at": "2026-11-14T10:00:00Z",
             },
@@ -553,6 +557,10 @@ fn session_response_reads_first_user_message_preview_and_search_match() {
     assert_eq!(resp["selected_model"], json!("gemini-4-hydrogen-xhigh"));
     assert_eq!(resp["selected_effort"], json!("high"));
     assert_eq!(resp["match_event_id"], json!("evt-123"));
+    assert_eq!(resp["thread_head_session_id"], "newer");
+    assert_eq!(resp["thread_continuation_count"], 3);
+    assert_eq!(resp["continued_from_session_id"], "earlier");
+    assert_eq!(resp["is_writable_head"], false);
     assert_eq!(
         resp["match_snippet"],
         json!("Find krypton-needle in this session")

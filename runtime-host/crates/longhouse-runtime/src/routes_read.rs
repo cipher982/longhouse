@@ -443,22 +443,8 @@ pub(crate) async fn turn_index_impl(
         .ok()
         .filter(|v| v.get("found").and_then(Value::as_bool) == Some(true));
 
-    // Multi-segment continuation sessions require stitching ancestor segments.
-    let is_continuation = focus_session
-        .as_ref()
-        .and_then(|v| v.pointer("/row/facts/catalog/continued_from_session_id"))
-        .and_then(Value::as_str)
-        .is_some_and(|s| !s.is_empty());
-    if is_continuation {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(
-                json!({"detail": "Multi-segment continuation turn index is not yet supported"}),
-            ),
-        )
-            .into_response();
-    }
-
+    // A native continuation contains its own history. Its event ids and
+    // turn index are local to this segment, just like an explicit fork.
     if !found || retired {
         // Check if this is an empty Console session (present in live catalog, no transcript rows yet).
         let deleted = index.get("deleted").and_then(Value::as_bool) == Some(true);

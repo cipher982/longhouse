@@ -440,7 +440,7 @@ async fn session_workspace_impl(
 
     let thread_json = json!({
         "root_session_id": session_json.get("thread_root_session_id").cloned().unwrap_or(json!(&resolved.effective_session_id)),
-        "head_session_id": resolved.effective_session_id,
+        "head_session_id": session_json["thread_head_session_id"].as_str().unwrap_or(&resolved.effective_session_id),
         "sessions": [session_json.clone()],
     });
     let workspace_revision = build_workspace_revision(&resolved, latest_event_id.as_deref(), 1);
@@ -1130,7 +1130,7 @@ async fn session_thread_impl(state: AppState, owner_id: i64, session_id: String)
         StatusCode::OK,
         Json(json!({
             "root_session_id": root_id,
-            "head_session_id": resolved.effective_session_id,
+            "head_session_id": session_json["thread_head_session_id"].as_str().unwrap_or(&resolved.effective_session_id),
             "sessions": [session_json],
         })),
     )

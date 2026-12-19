@@ -1596,8 +1596,9 @@ pub(super) fn build_session_response_json(
         json!(search_match.and_then(|m| m.match_score)),
     );
     out.insert("thread_root_session_id".to_string(), json!(thread_root));
-    out.insert("thread_head_session_id".to_string(), json!(sid));
-    out.insert("thread_continuation_count".to_string(), json!(1));
+    let head = str_field(catalog, "thread_head_session_id").unwrap_or(sid);
+    out.insert("thread_head_session_id".to_string(), json!(head));
+    out.insert("thread_continuation_count".to_string(), json!(catalog.get("thread_continuation_count").and_then(Value::as_i64).unwrap_or(1)));
     out.insert(
         "continued_from_session_id".to_string(),
         json!(continued_from),
@@ -1607,7 +1608,7 @@ pub(super) fn build_session_response_json(
     out.insert("provider_sign_in_notice".to_string(), Value::Null);
     out.insert("home_label".to_string(), json!(home_label));
     out.insert("branched_from_event_id".to_string(), Value::Null);
-    out.insert("is_writable_head".to_string(), json!(true));
+    out.insert("is_writable_head".to_string(), json!(head == sid));
     out.insert(
         "is_sidechain".to_string(),
         json!(bool_field(catalog, "is_sidechain")),

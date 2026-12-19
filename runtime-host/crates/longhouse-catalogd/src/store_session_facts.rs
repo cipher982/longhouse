@@ -1767,7 +1767,32 @@ pub(crate) fn assemble_session_facts(
 
         let mut item = Map::new();
         item.insert("owner_id".into(), json!(owner_by_session.get(sid).copied()));
-        item.insert("catalog".into(), Value::Object(cat.clone()));
+        // The catalog table describes an execution. The UI also needs the
+        // conversation it belongs to, including the successor of a stale link.
+        let mut catalog = cat.clone();
+        if let Some(thread) = primary_thread {
+            if matches!(thread["branch_kind"].as_str(), Some("continuation" | "fork")) {
+                catalog.insert("continued_from_session_id".into(), thread["parent_session_id"].clone());
+                catalog.insert("continuation_kind".into(), thread["branch_kind"].clone());
+            }
+        }
+        if let Some(lineage) = lineages_by_sid.get(sid) {
+            for (dest, source) in [
+                ("thread_root_session_id", "root_session_id"),
+                ("thread_head_session_id", "head_session_id"),
+                ("thread_continuation_count", "continuation_count"),
+            ] {
+                catalog.insert(dest.into(), lineage[source].clone());
+            }
+            if lineage["root_session_id"] != *sid {
+                if let Some(title) = lineage["root_anchor_title"].as_str()
+                    .or_else(|| lineage["root_summary_title"].as_str())
+                    .or_else(|| lineage["root_first_user_message_preview"].as_str()) {
+                    catalog.insert("anchor_title".into(), json!(title));
+                }
+            }
+        }
+        item.insert("catalog".into(), Value::Object(catalog));
         item.insert(
             "card".into(),
             cards.get(sid).cloned().unwrap_or(Value::Null),

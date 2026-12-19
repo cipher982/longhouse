@@ -510,6 +510,9 @@ pub(super) async fn execute_turn_start(
                 &cwd,
                 fork_provider_thread_id.as_deref().unwrap_or_default(),
                 profile.as_deref(),
+                session_id,
+                &thread_id,
+                &run_id,
             )
             .await;
             match result {

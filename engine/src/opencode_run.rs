@@ -1306,16 +1306,16 @@ async fn begin_turn(
                 .context("OpenCode created a session without an id")?
                 .to_string();
             validate_provider_thread_id(&id)?;
-            promote_binding(sink, &id)?;
-            crate::turn_claims::default_registry()?.mark_provider_binding(
-                &sink.run_id,
-                &id,
-                None,
-            )?;
-            sink.post_binding(&id).await;
             id
         }
     };
+    promote_binding(sink, &provider_session_id)?;
+    crate::turn_claims::default_registry()?.mark_provider_binding(
+        &sink.run_id,
+        &provider_session_id,
+        None,
+    )?;
+    sink.post_binding(&provider_session_id).await;
     state.provider_session_id = Some(provider_session_id.clone());
     state.save(run_dir)?;
 
@@ -2716,20 +2716,39 @@ fn promote_binding(sink: &OpenCodeRunSink, provider_thread_id: &str) -> Result<(
             "observed_at": Utc::now().to_rfc3339(),
         }),
     )?;
+    persist_identity(
+        &sink.session_id,
+        &sink.thread_id,
+        provider_thread_id,
+        &sink.launch_id,
+    )
+}
+
+// OpenCode import makes a complete session visible immediately. Reserve
+// the exact ID before spawning the importer so the watcher never ships
+// it as a separate, unmanaged session.
+pub(crate) fn persist_identity(
+    session_id: &str,
+    thread_id: &str,
+    provider_thread_id: &str,
+    launch_id: &str,
+) -> Result<()> {
+    validate_uuid(session_id, "session_id")?;
+    validate_provider_thread_id(provider_thread_id)?;
     let managed_root =
         crate::config::get_longhouse_home()?.join("managed-local/opencode/bridge/sessions");
     std::fs::create_dir_all(&managed_root)?;
     set_private_dir(&managed_root)?;
     atomic_write_json(
-        &managed_root.join(format!("{}.json", sink.session_id)),
+        &managed_root.join(format!("{}.json", session_id)),
         &json!({
             "schema_version": 1,
             "provider": "opencode",
-            "longhouse_session_id": sink.session_id,
-            "thread_id": sink.thread_id,
+            "longhouse_session_id": session_id,
+            "thread_id": thread_id,
             "provider_session_id": provider_thread_id,
             "adapter": OPENCODE_RUN_ADAPTER,
-            "launch_id": sink.launch_id,
+            "launch_id": launch_id,
             "updated_at": Utc::now().to_rfc3339(),
         }),
     )

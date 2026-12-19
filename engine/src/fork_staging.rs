@@ -1,5 +1,5 @@
 //! One-shot staging of a parent session's immutable raw transcript for
-//! cross-device native fork (`claude`, `codex`).
+//! cross-device native continuation.
 //!
 //! Longhouse never writes into a provider's internal database or syncs session
 //! files two-way. When a user explicitly continues a session on another machine,
@@ -129,6 +129,8 @@ struct RawExportPage {
 
 #[derive(Debug, Deserialize)]
 struct RawExportRecord {
+    #[serde(default)]
+    opaque_source_id: String,
     data_b64: String,
 }
 
@@ -770,6 +772,11 @@ async fn write_staged_transcript(
             validate_object_stream(meta, &mut stream_identity, &mut last_range_end)?;
         }
         for record in page.records {
+            // Cursor can also ship the rendered JSONL view. Only the store
+            // stream validated above contains native SQLite rows.
+            if provider == "cursor" && !record.opaque_source_id.starts_with("cursor-store-v1:") {
+                continue;
+            }
             let decoded = general_purpose::STANDARD
                 .decode(record.data_b64.as_bytes())
                 .context("decoding base64 raw transcript record")?;

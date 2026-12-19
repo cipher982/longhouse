@@ -441,7 +441,7 @@ pub fn build_relocation_note(
     let target_path = sanitize_single_line(target_cwd, 300);
     let mut lines = vec![
         "<longhouse_continuation_context>".to_string(),
-        "This conversation was forked onto a different machine.".to_string(),
+        "This conversation continued on a different machine.".to_string(),
         format!("- Previous machine: {origin_label} ({origin_path})"),
         format!("- Current machine: {target_label} ({target_path})"),
     ];
@@ -1746,9 +1746,7 @@ pub async fn create_session_continuation_handler(
                 .iter()
                 .any(|s| s == ANTIGRAVITY_NATIVE_FORK_CAPABILITY)
         {
-            if has_checkpoint(&state, &parent, caller.owner_id).await {
-                mechanism = "native_fork";
-            } else if !origin_dev.is_empty()
+            if !origin_dev.is_empty()
                 && machine_supports_capability(
                     &state,
                     caller.owner_id,
@@ -1768,6 +1766,7 @@ pub async fn create_session_continuation_handler(
                                 "provider": target_provider,
                                 "provider_thread_id": ptid,
                                 "session_id": parent.id,
+                                "run_id": parent.checkpoint_run,
                             }),
                             Duration::from_secs(NATIVE_STATE_EXPORT_TIMEOUT_SECS),
                         )
@@ -1778,6 +1777,8 @@ pub async fn create_session_continuation_handler(
                         }
                     }
                 }
+            } else if has_checkpoint(&state, &parent, caller.owner_id).await {
+                mechanism = "native_fork";
             }
         }
     }

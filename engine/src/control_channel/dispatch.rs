@@ -1822,7 +1822,7 @@ pub(super) async fn execute_export_native_state(
             api_token,
             session_id,
             &provider_thread_id,
-            None,
+            payload.get("run_id").and_then(Value::as_str),
         ),
     )
     .await

@@ -105,7 +105,10 @@ pub(crate) fn build_timeline_card_from_catalog_row(
         .filter(|s| !s.is_empty())
         .unwrap_or(&sid)
         .to_string();
-    let continuation_count = i64_field(row, "continuation_count").unwrap_or(1).max(1);
+    let lineage = &facts["continuation_lineage"];
+    let continuation_count = i64_field(lineage, "continuation_count")
+        .or_else(|| i64_field(row, "continuation_count")).unwrap_or(1).max(1);
+    let started_origin = str_field(lineage, "root_origin_label").map(String::from);
 
     let provider = facts.pointer("/catalog/provider").and_then(Value::as_str);
     let provider_facts = facts
@@ -157,7 +160,7 @@ pub(crate) fn build_timeline_card_from_catalog_row(
         "thread_id": thread_id,
         "timeline_anchor_at": resolved.timeline_anchor_at,
         "continuation_count": continuation_count,
-        "started_origin_label": origin_label,
+        "started_origin_label": started_origin.map(Value::String).unwrap_or_else(|| origin_label.clone()),
         "head_origin_label": origin_label,
     });
     card["head"] = head;
@@ -332,6 +335,7 @@ async fn timeline_sessions_search_impl(
         .collect();
 
     let mut cards: Vec<Value> = Vec::new();
+    let mut seen_heads = HashSet::new();
     for chunk in ordered_ids.chunks(20) {
         let batch = match state.catalog.read_shadow_state_batch(owner_id, chunk).await {
             Ok(v) => v,
@@ -360,11 +364,39 @@ async fn timeline_sessions_search_impl(
                 by_sid.insert(sid.to_string(), item.clone());
             }
         }
+        // Search indexes immutable segments. Open the latest continuation
+        // of each matching segment, retaining independent sibling branches.
+        // A machine-filtered search intentionally stays on that machine.
+        let mut destinations = HashMap::new();
+        if query.device_id.is_none() {
+            for (sid, item) in &by_sid {
+                if let Some(head) = item.pointer("/legacy_facts/continuation_lineage/head_session_id").and_then(Value::as_str) {
+                    destinations.insert(sid.clone(), head.to_owned());
+                }
+            }
+            let missing: Vec<_> = destinations.values().filter(|id|!by_sid.contains_key(*id)).cloned().collect::<HashSet<_>>().into_iter().collect();
+            if !missing.is_empty() {
+                let batch = match state.catalog.read_shadow_state_batch(owner_id, &missing).await {
+                    Ok(v) => v,
+                    Err(err) => return json_err(StatusCode::SERVICE_UNAVAILABLE, format!("catalogd continuation read failed: {err}")),
+                };
+                for item in batch["sessions"].as_array().into_iter().flatten() {
+                    if let Some(id) = str_field(item, "session_id").filter(|_| item["found"] == true) {
+                        by_sid.insert(id.to_owned(), item.clone());
+                    }
+                }
+            }
+        }
         for sid in chunk {
-            let Some(item) = by_sid.get(sid) else {
-                continue;
-            };
-            let match_meta = match_by_sid.get(sid);
+            let destination = destinations.get(sid).filter(|id|by_sid.contains_key(*id)).unwrap_or(sid);
+            if !seen_heads.insert(destination.clone()) {continue;}
+            let Some(item) = by_sid.get(destination) else {continue;};
+            let mut hit = match_by_sid.get(sid).cloned();
+            if destination != sid {
+                // Event anchors are local to the segment that produced them.
+                if let Some(meta) = hit.as_mut() { meta.match_event_id = None; }
+            }
+            let match_meta = hit.as_ref();
             let Some(card) = build_timeline_card_from_catalog_row(
                 item,
                 commit_seq,

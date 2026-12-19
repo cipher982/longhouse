@@ -4112,6 +4112,7 @@ pub async fn read_storage_v2_session_raw_handler(
                 for rec in &spec.records {
                     exported_records.push(json!({
                         "source_position": rec.source_position,
+                        "opaque_source_id": spec.opaque_source_id,
                         "data_b64": BASE64_STANDARD.encode(&rec.data),
                     }));
                 }

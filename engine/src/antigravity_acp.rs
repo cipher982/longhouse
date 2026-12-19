@@ -2000,15 +2000,17 @@ async fn finish_turn(
         let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
     }
     let _ = std::fs::remove_file(&fifo);
-    // The final SQLite WAL is stable after the ACP process exits. Bind the
-    // checkpoint to this run so a failed upload cannot revive an older turn.
-    if let (Verdict::Completed, Some(native)) = (&verdict, session.as_deref()) {
-        if let Err(error) = checkpoint(&sink.session_id, native, &sink.run_id).await {
-            tracing::warn!(%error, "Could not archive Antigravity checkpoint");
-        }
-    }
     match verdict {
-        Verdict::Completed => sink.post_terminal("run_completed", exit_code, None).await,
+        Verdict::Completed => {
+            sink.post_terminal("run_completed", exit_code, None).await;
+            // The WAL is stable once ACP exits. A failed upload must not
+            // hold the completed turn open or revive an older checkpoint.
+            if let Some(native) = session.as_deref() {
+                if let Err(error) = checkpoint(&sink.session_id, native, &sink.run_id).await {
+                    tracing::warn!(%error, "Could not archive Antigravity checkpoint");
+                }
+            }
+        }
         Verdict::Cancelled => sink.post_terminal("run_cancelled", exit_code, None).await,
         Verdict::Failed(message) => {
             let detail = if message.is_empty() {
