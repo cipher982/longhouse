@@ -234,9 +234,9 @@ try {
       await page.screenshot({ path: path.join(shotsDir, `${viewport.name}-search.png`) });
 
       // Leave one row visible as the first letter gives way to the offscreen still.
-      const drift = await page.waitForFunction(async () => {
-        const figure = document.querySelector("#sessions figure");
-        if (figure.querySelector(".sample-query").textContent !== "f") return false;
+      await page.waitForFunction(() => document.querySelector("#sessions .sample-query").textContent === "f",
+        null, { timeout: 8000 });
+      const { shift, mode } = await archive.locator("figure").evaluate(async (figure) => {
         const lastRow = figure.querySelector("li:last-child");
         window.scrollBy({ top: lastRow.getBoundingClientRect().top - 8, behavior: "instant" });
         const top = window.scrollY;
@@ -246,9 +246,7 @@ try {
           shift = Math.max(shift, Math.abs(window.scrollY - top));
         }
         return { shift, mode: figure.querySelector(".sample-query").dataset.mode };
-      }, undefined, { timeout: 8000 });
-      const { shift, mode } = await drift.jsonValue();
-      await drift.dispose();
+      });
       check(`${viewport.name}: stopping the search keeps the page in place`, shift < 1 && mode === "still",
         `${shift}px shift`);
       await page.locator("#execution").scrollIntoViewIfNeeded();
