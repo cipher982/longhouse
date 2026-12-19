@@ -1677,8 +1677,22 @@ pub fn extract_derived_tool_intent(
         let files = extract_patch_files(&patch);
         return Some(files_summary(&files).unwrap_or_else(|| "Applied patch".to_string()));
     }
-    let map = parsed?;
     let label = lookup_tool_meta(tool_rules(), name).map(|m| m.label.as_str());
+    let Some(map) = parsed else {
+        // Bare string input (for example Codex `exec` / `js_repl` scripts that
+        // did not match a single-child wrapper): summarize its first line rather
+        // than leaving tool_intent empty and falling back to tool output text.
+        if matches!(label, Some("Wait" | "Ask")) {
+            return None;
+        }
+        let raw = tool_input_json.and_then(Value::as_str)?;
+        let line = if label == Some("Shell") {
+            shell_headline(raw)?
+        } else {
+            first_line(raw)?
+        };
+        return Some(line.chars().take(INTENT_CHARS).collect());
+    };
     let lower = name.to_ascii_lowercase();
 
     match label {
@@ -1767,7 +1781,14 @@ pub fn extract_tool_target(
             Some(joined.chars().take(TARGET_CHARS).collect())
         };
     }
-    let map = parsed?;
+    let Some(map) = parsed else {
+        let raw = tool_input_json.and_then(Value::as_str)?.trim();
+        return if raw.is_empty() {
+            None
+        } else {
+            Some(raw.chars().take(TARGET_CHARS).collect())
+        };
+    };
     let label = lookup_tool_meta(tool_rules(), name).map(|m| m.label.as_str());
     if label == Some("Shell") {
         let cmd = shell_command_from_input(&map)?;

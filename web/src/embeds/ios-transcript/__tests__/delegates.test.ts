@@ -101,8 +101,8 @@ describe("behavior without inline handlers", () => {
   });
 
   it("reveals earlier calls when the button is pressed", () => {
-    const calls = Array.from({ length: 10 }, (_, i) => ({ title: `call ${i}`, subtitle: "", status: "done" }));
-    render({ items: [{ id: "g", kind: "activityGroup", title: "Ran 10 commands", calls }] });
+    const calls = Array.from({ length: 18 }, (_, i) => ({ title: `call ${i}`, subtitle: "", status: "done" }));
+    render({ items: [{ id: "g", kind: "activityGroup", title: "Ran 18 commands", calls }] });
     const earlier = root().querySelector<HTMLElement>(".passive-earlier")!;
     expect(earlier.hidden).toBe(true);
     root().querySelector<HTMLButtonElement>(".passive-earlier-btn")!.click();

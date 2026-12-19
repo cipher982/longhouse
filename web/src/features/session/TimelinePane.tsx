@@ -137,6 +137,12 @@ export const TimelinePane = memo(function TimelinePane({
   // pollute the URL/selection with transient UI state. Selection ≠ expanded.
   const [expandedTools, setExpandedTools] = useState<Set<string>>(new Set());
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
+  const localSelectKeyRef = useRef<string | null>(null);
+  const lastRevealedSelectedKeyRef = useRef<string | null>(null);
+  const handleSelectKey = useCallback((key: string) => {
+    localSelectKeyRef.current = key;
+    onSelectKey(key);
+  }, [onSelectKey]);
   const toggleTool = useCallback((key: string) => {
     setExpandedTools((prev) => {
       const next = new Set(prev);
@@ -153,19 +159,6 @@ export const TimelinePane = memo(function TimelinePane({
       return next;
     });
   }, []);
-
-  // A deep link or external selection of a child call must reveal the exact
-  // evidence instead of landing on a closed parent activity row.
-  useEffect(() => {
-    if (!selectedKey?.startsWith("tool:")) return;
-    const interactionKey = selectedKey.slice("tool:".length);
-    const parent = items.find(
-      (item) => item.kind === "activity_group" && item.group.interactions.some((interaction) => interaction.key === interactionKey),
-    );
-    if (!parent || parent.kind !== "activity_group") return;
-    setExpandedGroups((current) => current.has(parent.group.key) ? current : new Set(current).add(parent.group.key));
-    setExpandedTools((current) => current.has(interactionKey) ? current : new Set(current).add(interactionKey));
-  }, [items, selectedKey]);
 
   const messageCount = useMemo(
     () => items.filter((item) => item.kind === "message").length,
@@ -290,7 +283,7 @@ export const TimelinePane = memo(function TimelinePane({
           foldIdentity,
           lastProgressIndex,
           selectedKey,
-          onSelectKey,
+          onSelectKey: handleSelectKey,
           expandedTools,
           expandedGroups,
           toggleTool,
@@ -303,6 +296,42 @@ export const TimelinePane = memo(function TimelinePane({
           continueEventId,
           narration,
         });
+
+  const selectedWorkKey = builtTimeline?.selectedWorkKey ?? null;
+  // A deep link or external selection targeting an item inside a collapsed work
+  // stretch or activity group opens its enclosing container once so the reader
+  // sees the exact row, without pinning the container open when they later
+  // click to collapse it or click rows directly inside it.
+  useEffect(() => {
+    if (!selectedKey) {
+      lastRevealedSelectedKeyRef.current = null;
+      return;
+    }
+    if (localSelectKeyRef.current === selectedKey) {
+      lastRevealedSelectedKeyRef.current = selectedKey;
+      return;
+    }
+    if (lastRevealedSelectedKeyRef.current === selectedKey) return;
+    const present = items.some((item) => timelineItemContainsSelection(item, selectedKey));
+    if (!present) return;
+
+    if (selectedWorkKey) {
+      setExpandedGroups((current) => (current.has(selectedWorkKey) ? current : new Set(current).add(selectedWorkKey)));
+    }
+    if (selectedKey.startsWith("tool:")) {
+      const interactionKey = selectedKey.slice("tool:".length);
+      const parent = items.find(
+        (item) => item.kind === "activity_group" && item.group.interactions.some((interaction) => interaction.key === interactionKey),
+      );
+      if (!foldsWork && parent && parent.kind === "activity_group") {
+        setExpandedGroups((current) => (current.has(parent.group.key) ? current : new Set(current).add(parent.group.key)));
+      }
+      if (selectedWorkKey || parent) {
+        setExpandedTools((current) => (current.has(interactionKey) ? current : new Set(current).add(interactionKey)));
+      }
+    }
+    lastRevealedSelectedKeyRef.current = selectedKey;
+  }, [items, selectedKey, selectedWorkKey, foldsWork]);
 
   const {
     paneRef,

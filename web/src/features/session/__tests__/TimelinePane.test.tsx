@@ -619,8 +619,8 @@ describe("TimelinePane", () => {
     );
   });
 
-  it("keeps repeated shell work recognizable while collapsed", () => {
-    render(
+  it("keeps repeated shell work recognizable while collapsed and unpacks straight to its calls", () => {
+    const { container } = renderClosed(
       <TimelinePane
         items={[makeNamedShellActivityGroupItem()]}
         totalEntries={4}
@@ -636,11 +636,14 @@ describe("TimelinePane", () => {
       />,
     );
 
-    expect(screen.getByText("Ran gh run view ×2")).toBeInTheDocument();
-    // The group's right column is duration/time now, not a redundant count
-    // pill; the count already lives in the
-    // summary text asserted above.
-    expect(screen.getByTestId("session-timeline-row")).toHaveClass("tl-noise");
+    const workRow = screen.getByTestId("session-work-row");
+    expect(workRow).toHaveTextContent("2 actions");
+    expect(workRow).toHaveTextContent("Ran gh run view ×2");
+
+    fireEvent.click(workRow.querySelector("button.tl-work__head")!);
+    // Opening the work stretch reveals the two tool calls directly without a nested activity group.
+    expect(container.querySelector('[data-row-kind="activity-group"]')).toBeNull();
+    expect(screen.getAllByTestId("session-timeline-row")).toHaveLength(2);
   });
 
   it("reveals the exact child when a grouped tool is selected", () => {
@@ -1482,15 +1485,14 @@ attachments: [{ filename: "image.webp", mime_type: "image/webp", byte_size: 1, u
       },
     };
     const { container } = renderPane([group]);
-    fireEvent.click(screen.getByText(/Edited/));
 
-    const heads = container.querySelectorAll(".tl-noise__item-head");
+    const heads = container.querySelectorAll(".tl-action__head");
     expect(heads.length).toBe(2);
     fireEvent.click(heads[0]);
     fireEvent.click(heads[1]);
 
     // Previously an accordion: opening the second closed the first.
-    expect(container.querySelectorAll(".tl-noise__item.is-expanded").length).toBe(2);
+    expect(container.querySelectorAll(".tl-action.is-expanded").length).toBe(2);
     expect(container.querySelectorAll(".tl-diff").length).toBe(2);
   });
 });

@@ -2227,6 +2227,22 @@ async function captureBundle(
   }
 
   // The task-streams scene opens the Monitor row and its first traceback.
+  if (scene === "session-claude-narration" && frameName.endsWith("-expanded")) {
+    const workHeads = page.locator("[data-testid='session-work-row'] button.tl-work__head");
+    const count = await workHeads.count();
+    for (let index = 0; index < count; index += 1) {
+      await workHeads.nth(index).click();
+    }
+    const firstChildCall = page
+      .locator("[data-testid='session-work-row']")
+      .last()
+      .locator(".tl-work__list [role='button']")
+      .first();
+    if ((await firstChildCall.count()) > 0) {
+      await firstChildCall.click();
+    }
+  }
+
   if (scene === "session-task-streams" && frameName.endsWith("-expanded")) {
     await page.locator("[data-testid='session-task-stream'] button.tl-reasoning__head").last().click();
     await page.waitForSelector("[data-testid='session-task-stream-events']", { timeout: 5000 });
@@ -2502,7 +2518,8 @@ async function main() {
         ? SESSION_TONES.map((tone) => ({ pageName: "session-detail" as const, frameName: `session-detail-${tone}`, tone }))
         : opts.scene === "session-background-notices" ||
             opts.scene === "session-task-streams" ||
-            opts.scene === "session-claude-fidelity"
+            opts.scene === "session-claude-fidelity" ||
+            opts.scene === "session-claude-narration"
           ? ["collapsed", "expanded"].map((state) => ({
               pageName: "session-detail" as const,
               frameName: `session-detail-${state}`,

@@ -18,15 +18,20 @@ export interface MediaRef {
 }
 
 export interface ToolCall {
+  id?: string;
   title?: string;
   subtitle?: string;
   status?: string;
+  duration?: string | null;
   input?: string | null;
   rawInput?: string | null;
   output?: string | null;
   media?: MediaRef[] | null;
+  diff?: DiffLine[] | null;
   startedAtMs?: number | null;
   toolIntent?: string | null;
+  bodyCursors?: string[] | null;
+  bodyState?: string | null;
 }
 
 export interface DiffLine {

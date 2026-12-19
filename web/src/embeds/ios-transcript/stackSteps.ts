@@ -33,6 +33,49 @@ function hint(rows: TranscriptItem[]): string {
   return last.toolIntent || last.subtitle || last.title || "";
 }
 
+/**
+ * Unpack activity groups into individual tool rows inside a steps container so
+ * expanding a work stretch takes 2 taps (stretch -> tool -> detail), matching
+ * the web timeline.
+ */
+function flattenSteps(rows: TranscriptItem[]): TranscriptItem[] {
+  const out: TranscriptItem[] = [];
+  for (const row of rows) {
+    if (row.kind === "activityGroup" && row.calls && row.calls.length > 0) {
+      row.calls.forEach((call, index) => {
+        const item: TranscriptItem = {
+          id: call.id || `${row.id}:call:${index}`,
+          kind: "tool",
+          title: call.title || "Tool",
+          subtitle: call.subtitle || "",
+          status: call.status || "done",
+          duration: call.duration,
+          input: call.input,
+          output: call.output,
+          media: call.media,
+          diff: call.diff,
+          toolIntent: call.toolIntent,
+          startedAtMs: call.startedAtMs,
+          narrationTrail: row.narrationTrail,
+          bodyCursors: call.bodyCursors ?? row.bodyCursors,
+          bodyState: call.bodyState ?? row.bodyState,
+        };
+        if (call.rawInput) {
+          item.calls = [{ title: "Raw enclosing wrapper", rawInput: call.rawInput }];
+        }
+        if (index === row.calls!.length - 1 && row.subagents?.length) {
+          item.subagents = row.subagents;
+          item.subagentSummary = row.subagentSummary;
+        }
+        out.push(item);
+      });
+    } else {
+      out.push(row.turnEnd ? { ...row, turnEnd: null } : row);
+    }
+  }
+  return out;
+}
+
 function stack(id: string, rows: TranscriptItem[]): TranscriptItem {
   const calls = rows.reduce((sum, row) => sum + callCount(row), 0);
   const count = calls || rows.length;
@@ -50,7 +93,7 @@ function stack(id: string, rows: TranscriptItem[]): TranscriptItem {
     kind: "steps",
     title: `${count} ${noun}${count === 1 ? "" : "s"}`,
     subtitle: hint(rows),
-    steps: rows.map((row) => (row.turnEnd ? { ...row, turnEnd: null } : row)),
+    steps: flattenSteps(rows),
   };
   const running = rows.filter((row) => row.status === "running").length;
   if (failed) item.status = `${failed} failed`;

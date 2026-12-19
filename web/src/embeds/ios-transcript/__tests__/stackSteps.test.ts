@@ -24,9 +24,24 @@ describe("stackSteps", () => {
     expect(grown[1]).toMatchObject({ title: "2 actions", status: "1 running" });
   });
 
-  it("says what a group of calls did, not how many it held", () => {
-    const group = { id: "a1", kind: "activityGroup", title: "Read 2 files", subtitle: "2", calls: [{}, {}] };
-    expect(stackSteps([prose("p0"), group, prose("p1")], null).items[1]).toMatchObject({ title: "2 actions", subtitle: "Read 2 files" });
+  it("says what a group of calls did and unpacks its calls directly into steps", () => {
+    const group = {
+      id: "a1",
+      kind: "activityGroup",
+      title: "Read 2 files",
+      subtitle: "2",
+      calls: [
+        { id: "tool:1", title: "Read", subtitle: "a.ts", status: "done" },
+        { id: "tool:2", title: "Read", subtitle: "b.ts", status: "done" },
+      ],
+    };
+    const stacked = stackSteps([prose("p0"), group, prose("p1")], null).items[1];
+    expect(stacked).toMatchObject({ title: "2 actions", subtitle: "Read 2 files" });
+    expect(stacked.steps).toHaveLength(2);
+    expect(stacked.steps?.map((s) => [s.kind, s.id, s.subtitle])).toEqual([
+      ["tool", "tool:1", "a.ts"],
+      ["tool", "tool:2", "b.ts"],
+    ]);
   });
 
   it("leaves a question alone", () => {

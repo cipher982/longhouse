@@ -5,6 +5,7 @@ import {
   foldWork,
   getFailurePreview,
   isToolInteractionFailed,
+  splitExplorationOverflow,
   timelineItemContainsSelection,
   timelineItemIdentity,
   type FoldedItem,
@@ -74,6 +75,12 @@ interface BuildTimelineRowsOptions {
  * row of the saved work before it. A send on its way splits them where it
  * stands among the live rows, so the work it started reads below it.
  */
+/**
+ * Max rows shown directly when a work stretch opens before folding older rows
+ * behind a single "Show N earlier" button (never a nested group chip).
+ */
+const WORK_OVERFLOW_VISIBLE = 16;
+
 export function buildTimelineRows({
   filteredItems,
   foldsWork,
@@ -98,8 +105,9 @@ export function buildTimelineRows({
   onContinue,
   continueEventId = null,
   narration,
-}: BuildTimelineRowsOptions): { rows: ReactNode[]; rowIdByItem: Map<string, string> } {
+}: BuildTimelineRowsOptions): { rows: ReactNode[]; rowIdByItem: Map<string, string>; selectedWorkKey: string | null } {
   const rowIdByItem = new Map<string, string>();
+  let selectedWorkKey: string | null = null;
   // Pair each goal-end reply with the preceding `/goal` message in the loaded
   // window so the divider can report elapsed time and turns.
   const goalEndSummaryByEventId = new Map<AgentEventId, GoalEndSummary>();
@@ -288,8 +296,36 @@ export function buildTimelineRows({
     );
   }
 
+  function renderToolInteractionRow(
+    interaction: ToolInteraction,
+    footed: ToolInteraction | null,
+    options: { trail: boolean; suppressOutputPreview?: boolean },
+  ): ReactNode {
+    const selectionKey = `tool:${interaction.key}`;
+    return (
+      <Fragment key={interaction.key}>
+        <ToolRow
+          interaction={interaction}
+          rowId={`event-${interaction.anchorId}`}
+          expanded={expandedTools.has(interaction.key)}
+          isSelected={selectedKey === selectionKey}
+          onSelect={() => onSelectKey(selectionKey)}
+          onToggleExpand={() => toggleTool(interaction.key)}
+          renderMedia={renderMedia}
+          trail={options.trail}
+          suppressOutputPreview={options.suppressOutputPreview}
+        />
+        {interaction === footed ? null : (
+          <TurnEndRow turnEnd={turnEndForInteraction(interaction)} />
+        )}
+      </Fragment>
+    );
+  }
+
   function renderWork(stretch: WorkStretch, start: number, tail: boolean): ReactNode {
-    const selected = stretch.items.some((item) => timelineItemContainsSelection(item, selectedKey));
+    if (selectedWorkKey === null && stretch.items.some((item) => timelineItemContainsSelection(item, selectedKey))) {
+      selectedWorkKey = stretch.key;
+    }
     const last = stretch.calls[stretch.calls.length - 1];
     // A failure's output is shown when the work stopped on it: nothing was
     // said after, and the session came to rest since.
@@ -304,6 +340,38 @@ export function buildTimelineRows({
     const failedFirst = [...stretch.items].sort(
       (a, b) => Number(b.kind === "tool" && isToolInteractionFailed(b.interaction)) - Number(a.kind === "tool" && isToolInteractionFailed(a.interaction)),
     );
+    // WorkRow is already the grouping layer: unpack activity_group runs into
+    // their individual tool rows so expanding work takes 2 levels, not 3.
+    type WorkChild = {
+      node: ReactNode;
+      matchesSelection: boolean;
+      isToolExpanded: boolean;
+    };
+    const workChildren: WorkChild[] = [];
+    for (const item of failedFirst) {
+      if (item.kind === "activity_group") {
+        const groupTrail = narration.trail.has(timelineItemIdentity(item));
+        const groupSelected = selectedKey === `group:${item.group.key}`;
+        for (const interaction of item.group.interactions) {
+          workChildren.push({
+            node: renderToolInteractionRow(interaction, last, {
+              trail: groupTrail,
+              suppressOutputPreview: true,
+            }),
+            matchesSelection: groupSelected || selectedKey === `tool:${interaction.key}`,
+            isToolExpanded: expandedTools.has(interaction.key),
+          });
+        }
+      } else {
+        workChildren.push({
+          node: renderTimelineItem(item, bodies.get(item)!, last),
+          matchesSelection: timelineItemContainsSelection(item, selectedKey),
+          isToolExpanded: item.kind === "tool" && expandedTools.has(item.interaction.key),
+        });
+      }
+    }
+    const { earlier, latest } = splitExplorationOverflow(workChildren, WORK_OVERFLOW_VISIBLE);
+    const forceShowEarlier = earlier.some((entry) => entry.matchesSelection || entry.isToolExpanded);
     const tailEvent = stretch.items[stretch.items.length - 1];
     const workTurnEnd =
       stretch.calls.length > 0
@@ -316,12 +384,15 @@ export function buildTimelineRows({
         <WorkRow
           stretch={stretch}
           rowId={stretch.key.replace(/[^\w-]/g, "-")}
-          expanded={selected || expandedGroups.has(stretch.key)}
+          expanded={expandedGroups.has(stretch.key)}
           onToggle={() => toggleGroup(stretch.key)}
           failurePreview={stoppedOnFailure ? getFailurePreview(last) : null}
           tail={tail}
+          earlierCount={earlier.length}
+          earlier={earlier.length > 0 ? earlier.map((entry) => entry.node) : null}
+          forceShowEarlier={forceShowEarlier}
         >
-          {failedFirst.map((item) => renderTimelineItem(item, bodies.get(item)!, last))}
+          {latest.map((entry) => entry.node)}
         </WorkRow>
         <TurnEndRow turnEnd={workTurnEnd} />
       </Fragment>
@@ -412,5 +483,5 @@ export function buildTimelineRows({
   flushTier3Run();
   // Every break starts a folded entry, so only sends after the last row are left.
   for (const send of splits.get(filteredItems.length) ?? []) rows.push(renderOutboxEntry(send));
-  return { rows, rowIdByItem };
+  return { rows, rowIdByItem, selectedWorkKey };
 }

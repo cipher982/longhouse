@@ -3214,6 +3214,17 @@ button.timeline-pane__status-chip:hover {
   font-size: 11.5px;
   color: var(--color-text-secondary);
 }
+.tl-context__chev {
+  color: var(--color-text-muted);
+  font-size: 13px;
+  transition: transform var(--motion-duration-fast)
+    var(--motion-easing-standard);
+  display: inline-block;
+  line-height: 1;
+}
+.tl-context__chev.is-open {
+  transform: rotate(90deg);
+}
 
 /* --- Noise chip: "Explored Read × 3, Grep × 2" --- */
 .tl-noise {
@@ -6325,6 +6336,36 @@ button.tl-task-stream__line {
 }
 
 /* A stretch of work: one line between messages, whatever happens inside it. */
+.tl-work.is-expanded {
+  background: transparent;
+}
+.tl-work__head {
+  user-select: none;
+  border-radius: var(--radius-md);
+}
+.tl-work__head:hover {
+  background: rgba(246, 235, 214, 0.035);
+}
+.tl-work__chev {
+  flex-shrink: 0;
+  width: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-text-muted);
+  font-size: 14px;
+  line-height: 1;
+  transition: transform var(--motion-duration-fast)
+    var(--motion-easing-standard), color var(--motion-duration-fast)
+    var(--motion-easing-standard);
+}
+.tl-work__head:hover .tl-work__chev {
+  color: var(--color-text-secondary);
+}
+.tl-work__chev.is-open {
+  transform: rotate(90deg);
+  color: var(--color-text-secondary);
+}
 .tl-work .tl-work__count {
   flex-shrink: 0;
   color: var(--color-text-secondary);
@@ -6351,6 +6392,48 @@ button.tl-task-stream__line {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* Expanded work list: one subtle guide rail dropping straight from the
+   disclosure chevron, no nested dark container and no detached conductor dots. */
+.tl-work__list {
+  margin: 2px 0 8px calc(var(--trace-indent, var(--space-2)) + 5px);
+  padding: 2px 0 2px 12px;
+  border-left: 1px solid rgba(233, 185, 73, 0.16);
+  gap: 2px;
+}
+.tl-work__earlier {
+  margin: 2px 0 4px 8px;
+}
+.tl-work__list .tl-action__head::before,
+.tl-work__list .tl-action__head::after,
+.tl-work__list .tl-context__head::before,
+.tl-work__list .tl-context__head::after,
+.tl-work__list .tl-noise__head::before,
+.tl-work__list .tl-noise__head::after,
+.tl-work__list .tl-reasoning__head::before,
+.tl-work__list .tl-reasoning__head::after {
+  display: none;
+}
+.tl-work__list .tl-action__head,
+.tl-work__list .tl-context__head {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 4px;
+}
+.tl-work__list .tl-action.is-expanded,
+.tl-work__list .tl-context.is-expanded {
+  margin: 2px 0;
+  border: 1px solid rgba(246, 235, 214, 0.06);
+  border-radius: var(--radius-md);
+  background: rgba(18, 11, 9, 0.48);
+}
+.tl-work__list .tl-action.is-expanded .tl-action__head,
+.tl-work__list .tl-context.is-expanded .tl-context__head {
+  background: rgba(246, 235, 214, 0.03);
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+}
+.tl-work__list .tl-detail {
+  padding: 4px 10px 10px 10px;
 }
 .tl-work__failure {
   margin: 4px 8px 0;

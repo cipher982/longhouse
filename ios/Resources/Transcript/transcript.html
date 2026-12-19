@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-YgQGEd06GG5+JsNoWN1HvTiOgvIdQV0YpxdkKZy0N7Q='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-cNI++VxZAvx9QbvvK/hFoVvW5JfAParXq14AdoObnSU='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -5958,7 +5958,12 @@ summary:has(> .run-dot) {
 		const rows = rowsOf.get(details);
 		const body = details.querySelector(":scope > .steps-body");
 		if (!rows || !body || body.childElementCount > 0) return;
-		body.innerHTML = rows.map((row) => renderItem(row, -1)).join("");
+		const earlierCount = Math.max(0, rows.length - 16);
+		if (earlierCount > 0) {
+			const earlierHtml = rows.slice(0, earlierCount).map((row) => renderItem(row, -1)).join("");
+			const latestHtml = rows.slice(earlierCount).map((row) => renderItem(row, -1)).join("");
+			body.innerHTML = `<button type="button" class="passive-earlier-btn">Show ${earlierCount} earlier</button><div class="passive-earlier" hidden>${earlierHtml}</div>` + latestHtml;
+		} else body.innerHTML = rows.map((row) => renderItem(row, -1)).join("");
 		attach(body);
 	}
 	//#endregion
@@ -6645,6 +6650,47 @@ summary:has(> .run-dot) {
 		if (last.kind === "activityGroup") return last.title || "";
 		return last.toolIntent || last.subtitle || last.title || "";
 	}
+	/**
+	* Unpack activity groups into individual tool rows inside a steps container so
+	* expanding a work stretch takes 2 taps (stretch -> tool -> detail), matching
+	* the web timeline.
+	*/
+	function flattenSteps(rows) {
+		const out = [];
+		for (const row of rows) if (row.kind === "activityGroup" && row.calls && row.calls.length > 0) row.calls.forEach((call, index) => {
+			const item = {
+				id: call.id || `${row.id}:call:${index}`,
+				kind: "tool",
+				title: call.title || "Tool",
+				subtitle: call.subtitle || "",
+				status: call.status || "done",
+				duration: call.duration,
+				input: call.input,
+				output: call.output,
+				media: call.media,
+				diff: call.diff,
+				toolIntent: call.toolIntent,
+				startedAtMs: call.startedAtMs,
+				narrationTrail: row.narrationTrail,
+				bodyCursors: call.bodyCursors ?? row.bodyCursors,
+				bodyState: call.bodyState ?? row.bodyState
+			};
+			if (call.rawInput) item.calls = [{
+				title: "Raw enclosing wrapper",
+				rawInput: call.rawInput
+			}];
+			if (index === row.calls.length - 1 && row.subagents?.length) {
+				item.subagents = row.subagents;
+				item.subagentSummary = row.subagentSummary;
+			}
+			out.push(item);
+		});
+		else out.push(row.turnEnd ? {
+			...row,
+			turnEnd: null
+		} : row);
+		return out;
+	}
 	function stack(id, rows) {
 		const calls = rows.reduce((sum, row) => sum + callCount(row), 0);
 		const count = calls || rows.length;
@@ -6655,10 +6701,7 @@ summary:has(> .run-dot) {
 			kind: "steps",
 			title: `${count} ${noun}${count === 1 ? "" : "s"}`,
 			subtitle: hint(rows),
-			steps: rows.map((row) => row.turnEnd ? {
-				...row,
-				turnEnd: null
-			} : row)
+			steps: flattenSteps(rows)
 		};
 		const running = rows.filter((row) => row.status === "running").length;
 		if (failed) item.status = `${failed} failed`;
@@ -11395,7 +11438,7 @@ summary:has(> .run-dot) {
 		if (state === "running") setIf(row, "startedAtMs", parseMs(call.timestamp));
 		return row;
 	}
-	function activityRow(id, group, serverUrl) {
+	function activityRow(id, group, serverUrl, liteBodies) {
 		const calls = group.interactions;
 		const summary = formatActivitySummary(calls);
 		const seen = /* @__PURE__ */ new Set();
@@ -11409,19 +11452,28 @@ summary:has(> .run-dot) {
 			const result = interaction.resultEvent;
 			const presentation = call.tool_presentation;
 			const state = call.tool_call_state;
-			const summaryLine = getToolSummary(interaction);
+			const editStat = isEditInteraction(interaction) ? getEditStat(interaction) : null;
+			const summaryLine = (editStat ? formatEditStat(editStat) : null) ?? getToolSummary(interaction);
 			const entry = {
+				id: interaction.callEvent ? `tool:${interaction.callEvent.id}` : `orphan:${interaction.resultEvent?.id}`,
 				title: presentation?.label ?? resolveToolInfo(presentedToolName(call)).label,
 				subtitle: summaryLine,
 				status: state === "running" ? "running" : state === "dropped" ? "dropped" : state === "failed" ? "failed" : "done"
 			};
+			setIf(entry, "duration", result ? toolDuration(call, result) : void 0);
 			entry.input = prettyJsonValue(presentation?.wrapper_recedes ? presentation.tool_input_json : call.tool_input_json) ?? "";
 			if (presentation?.wrapper_recedes) setIf(entry, "rawInput", prettyJsonValue(call.tool_input_json));
 			setIf(entry, "output", truncatedOutput(result ?? (state === "running" ? call : null)));
 			setIf(entry, "media", mediaRefs([...call.media_refs ?? [], ...result?.media_refs ?? []], serverUrl));
+			if (editStat?.patch) setIf(entry, "diff", diffRows(editStat.patch, editStat.hasStat));
 			if (state === "running") setIf(entry, "startedAtMs", parseMs(call.timestamp));
 			const intent = trimmed(call.tool_intent);
 			if (intent !== summaryLine) setIf(entry, "toolIntent", intent);
+			const cursors = bodyCursors([interaction]);
+			if (cursors.length > 0) {
+				entry.bodyCursors = cursors;
+				entry.bodyState = bodyState(cursors, liteBodies);
+			}
 			return entry;
 		});
 		const row = baseRow(id, "activityGroup");
@@ -11502,7 +11554,7 @@ summary:has(> .run-dot) {
 					...item.group,
 					interactions: item.group.interactions.map((interaction) => mergedInteraction(interaction, liteBodies))
 				};
-				row = activityRow(id, merged, serverUrl);
+				row = activityRow(id, merged, serverUrl, liteBodies);
 				attachCursors(row, merged.interactions, liteBodies);
 				break;
 			}

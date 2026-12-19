@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   formatActivitySummary,
   getInteractionDisplayInfo,
@@ -9,7 +9,6 @@ import {
   type ToolInteraction,
   type WorkStretch,
 } from "@/shared/session/model";
-import { RowHead } from "./RowHead";
 import { WorkWindow } from "./WorkWindow";
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
@@ -46,6 +45,9 @@ export function WorkRow({
   onToggle,
   failurePreview,
   tail = false,
+  earlierCount = 0,
+  earlier = null,
+  forceShowEarlier = false,
   children,
 }: {
   stretch: WorkStretch;
@@ -56,8 +58,21 @@ export function WorkRow({
   failurePreview?: string | null;
   /** Nothing follows it: closed, it shows its newest lines in a window. */
   tail?: boolean;
+  /** Hidden older rows in a long stretch, revealed on demand. */
+  earlierCount?: number;
+  earlier?: ReactNode;
+  /** Reveal hidden earlier rows when a deep link targets one of them. */
+  forceShowEarlier?: boolean;
   children: ReactNode;
 }) {
+  const [showEarlier, setShowEarlier] = useState(false);
+  useEffect(() => {
+    if (!expanded) setShowEarlier(false);
+  }, [expanded]);
+  useEffect(() => {
+    if (forceShowEarlier) setShowEarlier(true);
+  }, [forceShowEarlier]);
+
   const { calls, thoughts, visibleThoughts, running } = stretch;
   const failed = stretch.failed.length + stretch.failedTasks;
   const isSingleCall = calls.length === 1 && visibleThoughts === 0 && stretch.taskNotices === 0;
@@ -78,7 +93,14 @@ export function WorkRow({
       data-action-count={calls.length}
       className={`tl-noise tl-work${expanded ? " is-expanded" : ""}${omitSoloCount ? " is-solo" : ""}`}
     >
-      <RowHead className="tl-noise__head" onActivate={onToggle} aria-expanded={expanded} aria-controls={`${rowId}-list`}>
+      <button
+        type="button"
+        className="tl-noise__head tl-work__head"
+        onClick={onToggle}
+        aria-expanded={expanded}
+        aria-controls={`${rowId}-list`}
+      >
+        <span className={`tl-work__chev${expanded ? " is-open" : ""}`} aria-hidden="true">›</span>
         {omitSoloCount ? null : (
           <span className="tl-work__count">
             {calls.length > 0
@@ -96,8 +118,7 @@ export function WorkRow({
         {failed > 0 ? <span className="tl-work__failed">{failed} failed</span> : null}
         {running.length > 0 ? <span className="tl-work__running">{running.length} running</span> : null}
         <span className="tl-noise__summary tl-work__summary">{expanded ? "" : summary}</span>
-        <span className={`tl-noise__chev${expanded ? " is-open" : ""}`} aria-hidden="true">›</span>
-      </RowHead>
+      </button>
       {failurePreview && !expanded ? (
         <pre className="tl-work__failure" role="note" data-testid="work-failure">{failurePreview}</pre>
       ) : tail && !expanded ? (
@@ -105,6 +126,15 @@ export function WorkRow({
       ) : null}
       {expanded ? (
         <div className="tl-noise__list tl-work__list" id={`${rowId}-list`}>
+          {earlierCount > 0 && !showEarlier ? (
+            <button
+              type="button"
+              className="tl-noise__earlier tl-work__earlier"
+              onClick={() => setShowEarlier(true)}
+            >
+              Show {earlierCount} earlier
+            </button>
+          ) : earlier}
           {children}
         </div>
       ) : null}

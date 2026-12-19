@@ -32,10 +32,23 @@ export function rememberSteps(nodes: Element[], item: TranscriptItem, attach: At
   });
 }
 
+/** Max rows shown directly when a steps stack opens before folding older rows behind one button. */
+export const STEPS_OVERFLOW_VISIBLE = 16;
+
 export function fillSteps(details: Element, attach: Attach): void {
   const rows = rowsOf.get(details);
   const body = details.querySelector(":scope > .steps-body");
   if (!rows || !body || body.childElementCount > 0) return;
-  body.innerHTML = rows.map((row) => renderItem(row, -1)).join("");
+  const earlierCount = Math.max(0, rows.length - STEPS_OVERFLOW_VISIBLE);
+  if (earlierCount > 0) {
+    const earlierHtml = rows.slice(0, earlierCount).map((row) => renderItem(row, -1)).join("");
+    const latestHtml = rows.slice(earlierCount).map((row) => renderItem(row, -1)).join("");
+    body.innerHTML =
+      `<button type="button" class="passive-earlier-btn">Show ${earlierCount} earlier</button>` +
+      `<div class="passive-earlier" hidden>${earlierHtml}</div>` +
+      latestHtml;
+  } else {
+    body.innerHTML = rows.map((row) => renderItem(row, -1)).join("");
+  }
   attach(body);
 }

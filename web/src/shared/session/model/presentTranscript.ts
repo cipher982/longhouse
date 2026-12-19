@@ -730,6 +730,7 @@ function activityRow(
   id: string,
   group: ActivityGroup,
   serverUrl: string | null | undefined,
+  liteBodies?: LiteBodyState,
 ): PresentedTranscriptItem {
   const calls = group.interactions;
   const summary = formatActivitySummary(calls);
@@ -745,22 +746,32 @@ function activityRow(
     const result = interaction.resultEvent;
     const presentation = call.tool_presentation;
     const state = call.tool_call_state;
-    const summaryLine = getToolSummary(interaction);
+    const editStat = isEditInteraction(interaction) ? getEditStat(interaction) : null;
+    const editLabel = editStat ? formatEditStat(editStat) : null;
+    const summaryLine = editLabel ?? getToolSummary(interaction);
     const entry: ToolCall = {
+      id: interaction.callEvent ? `tool:${interaction.callEvent.id}` : `orphan:${interaction.resultEvent?.id}`,
       title: presentation?.label ?? resolveToolInfo(presentedToolName(call)).label,
       subtitle: summaryLine,
       status:
         state === "running" ? "running" : state === "dropped" ? "dropped" : state === "failed" ? "failed" : "done",
     };
+    setIf(entry, "duration", result ? toolDuration(call, result) : undefined);
     entry.input =
       prettyJsonValue(presentation?.wrapper_recedes ? presentation.tool_input_json : call.tool_input_json) ??
       "";
     if (presentation?.wrapper_recedes) setIf(entry, "rawInput", prettyJsonValue(call.tool_input_json));
     setIf(entry, "output", truncatedOutput(result ?? (state === "running" ? call : null)));
     setIf(entry, "media", mediaRefs([...(call.media_refs ?? []), ...(result?.media_refs ?? [])], serverUrl));
+    if (editStat?.patch) setIf(entry, "diff", diffRows(editStat.patch, editStat.hasStat));
     if (state === "running") setIf(entry, "startedAtMs", parseMs(call.timestamp));
     const intent = trimmed(call.tool_intent);
     if (intent !== summaryLine) setIf(entry, "toolIntent", intent);
+    const cursors = bodyCursors([interaction]);
+    if (cursors.length > 0) {
+      entry.bodyCursors = cursors;
+      entry.bodyState = bodyState(cursors, liteBodies);
+    }
     return entry;
   });
 
@@ -878,7 +889,7 @@ function mapItem(
         ...item.group,
         interactions: item.group.interactions.map((interaction) => mergedInteraction(interaction, liteBodies)),
       };
-      row = activityRow(id, merged, serverUrl);
+      row = activityRow(id, merged, serverUrl, liteBodies);
       attachCursors(row, merged.interactions, liteBodies);
       break;
     }

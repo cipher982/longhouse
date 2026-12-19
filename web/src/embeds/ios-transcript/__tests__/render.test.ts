@@ -68,13 +68,15 @@ describe("renderTranscript against the golden payload", () => {
         'Here is a <code>code</code> span and a <a href="https://example.com" rel="noreferrer noopener">link</a>.</p>',
     );
 
-    const group = root().querySelector("details.passive.row")!;
-    expect(group.querySelector(".tool-title")?.textContent).toBe("Searched 2 times, read 1 file, ran 1 command");
-    expect(group.querySelectorAll(".passive-call")).toHaveLength(4);
-    expect(group.querySelector(".passive-earlier-btn")).toBeNull();
+    expect(root().querySelector("details.passive.row")).toBeNull();
+    const steps = root().querySelector("details.steps.row")!;
+    expect(steps.querySelector(".steps-count")?.textContent).toBe("5 actions");
+    expect(steps.querySelector(".steps-hint")?.textContent).toBe("getJiraIssue");
+    const tools = Array.from(root().querySelectorAll("details.tool.row"));
+    expect(tools).toHaveLength(5);
+    expect(steps.querySelector(".passive-earlier-btn")).toBeNull();
 
-    const orphan = root().querySelector("details.tool.row")!;
-    expect(orphan.querySelector(".tool-title")?.textContent).toBe("getJiraIssue");
+    const orphan = tools.find((node) => node.querySelector(".tool-meta.orphan"))!;
     const meta = orphan.querySelector(".tool-meta")!;
     expect(meta.className).toBe("tool-meta orphan");
     expect(meta.textContent).toBe("0ms");
@@ -416,11 +418,13 @@ describe("rows", () => {
     expect(root().textContent).not.toContain("raw");
   });
 
-  it("folds all but the last eight calls of an activity group behind a button", () => {
-    const calls = Array.from({ length: 10 }, (_, i) => ({ title: `call ${i}`, subtitle: "", status: "done" }));
-    render({ items: [{ id: "g", kind: "activityGroup", title: "Ran 10 commands", calls }] });
+  it("folds all but the last sixteen steps behind one earlier button without nested passive groups", () => {
+    const calls = Array.from({ length: 18 }, (_, i) => ({ title: `call ${i}`, subtitle: "", status: "done" }));
+    render({ items: [{ id: "g", kind: "activityGroup", title: "Ran 18 commands", calls }] });
+    expect(root().querySelector("details.passive.row")).toBeNull();
     expect(root().querySelector(".passive-earlier-btn")?.textContent).toBe("Show 2 earlier");
-    expect(root().querySelectorAll(".passive-earlier .passive-call")).toHaveLength(2);
+    expect(root().querySelectorAll(".passive-earlier details.tool.row")).toHaveLength(2);
+    expect(root().querySelectorAll("details.steps > .steps-body > details.tool.row")).toHaveLength(16);
   });
 
   it("renders media, pending placeholders and animated stills", () => {

@@ -2450,6 +2450,13 @@
       ]
     },
     {
+      "path": "web/src/features/session/__tests__/WorkWindow.test.tsx",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "web/src/features/session/__tests__/useSessionWorkspace.test.tsx",
       "providers": [
         "claude",

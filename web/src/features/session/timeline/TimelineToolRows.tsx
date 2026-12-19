@@ -41,6 +41,7 @@ function ActionCard({
   onToggleExpand,
   renderMedia,
   trail = false,
+  suppressOutputPreview = false,
 }: {
   interaction: ToolInteraction;
   rowId: string;
@@ -50,6 +51,7 @@ function ActionCard({
   onToggleExpand: () => void;
   renderMedia: boolean;
   trail?: boolean;
+  suppressOutputPreview?: boolean;
 }) {
   const info = getInteractionDisplayInfo(interaction);
   const intent = getToolIntentLabel(interaction);
@@ -75,9 +77,10 @@ function ActionCard({
   // as successes even though grouping had already rejected them.
   const failed = isToolInteractionFailed(interaction);
   const failurePreview = getFailurePreview(interaction);
-  // A trailing call never opens its own output: the thought above is the
-  // story, the output is one click away. Failures keep their preview.
-  const outputPreview = failed || trail ? null : getToolOutputPreview(interaction);
+  // A trailing call or one unpacked from a multi-call work run never opens its
+  // own output preview: the row stays scannable and the full output is one click
+  // away. Failures always keep their preview.
+  const outputPreview = failed || trail || suppressOutputPreview ? null : getToolOutputPreview(interaction);
   // Only edits get a diff stat: a non-edit input that happens to carry a path
   // must keep its normal summary.
   const editLabel = isEditInteraction(interaction) ? formatEditStat(getEditStat(interaction)) : null;
@@ -238,6 +241,7 @@ function ContextLine({
           {pending ? <span className="tl-chip tl-chip--pending">running</span> : null}
           {dropped ? <span className="tl-chip tl-chip--warning">dropped</span> : null}
           {duration ? <span className="tl-context__time">{duration}</span> : null}
+          <span className={`tl-context__chev${expanded ? " is-open" : ""}`} aria-hidden="true">›</span>
         </span>
       </RowHead>
       {expanded ? (
@@ -494,6 +498,8 @@ export function ToolRow(props: {
   renderMedia: boolean;
   /** Trails a thought: one dim line, no output preview unless it failed. */
   trail?: boolean;
+  /** Unpacked inside a work stretch: stay one line until clicked (failures keep previews). */
+  suppressOutputPreview?: boolean;
 }) {
   const { liveness } = useTimelineLiveness();
   if (liveness && isToolInteractionRunning(props.interaction) && !isAskUserQuestion(props.interaction)) {

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { TimelinePane } from "../TimelinePane";
@@ -214,6 +215,139 @@ describe("work window", () => {
     rerender(pane([turn[0], thought(2, "Checking disk usage."), thought(11, "Checking logs."), bash(3, "df -h", "ok"), bash(4, "ls", "ok"), message(9, "assistant", "Done.")]));
     expect(screen.getByTestId("session-work-row")).toHaveTextContent("2 actions");
     expect(screen.getByTestId("session-work-row")).toHaveTextContent("2 thoughts");
+  });
+
+  it("collapses a work row after selecting and expanding a call inside it, even after items refresh", () => {
+    const first = bash(3, "df -h", "Filesystem 100%");
+    const second = bash(4, "du -sh /mnt/data", "120G /mnt/data");
+    if (first.kind !== "tool" || second.kind !== "tool") throw new Error("fixture");
+    const group: TimelineItem = {
+      kind: "activity_group",
+      group: {
+        key: "activity:3",
+        interactions: [first.interaction, second.interaction],
+        timestamp: first.interaction.timestamp,
+        anchorId: first.interaction.anchorId,
+      },
+    };
+    const initialItems = [turn[0], group, message(9, "assistant", "Done.")];
+
+    function StatefulPane({ items }: { items: TimelineItem[] }) {
+      const [selectedKey, setSelectedKey] = useState<string | null>(null);
+      return (
+        <TimelinePane
+          items={items}
+          totalEntries={items.length}
+          loadedEntries={items.length}
+          abandonedEvents={0}
+          showAbandonedBranches={false}
+          onShowAbandonedBranchesChange={vi.fn()}
+          hasPreviousPage={false}
+          isFetchingPreviousPage={false}
+          onFetchPreviousPage={vi.fn()}
+          loading={false}
+          error={null}
+          selectedKey={selectedKey}
+          onSelectKey={setSelectedKey}
+          provider="codex"
+          liveness={null}
+        />
+      );
+    }
+
+    const { container, rerender } = render(<StatefulPane items={initialItems} />);
+    const workHead = () => screen.getByTestId("session-work-row").querySelector<HTMLButtonElement>("button.tl-work__head")!;
+
+    // Level 1 -> Level 2 directly (no nested activity-group wrapper).
+    fireEvent.click(workHead());
+    const workRow = screen.getByTestId("session-work-row");
+    expect(workRow).toHaveClass("is-expanded");
+    expect(container.querySelector('[data-row-kind="activity-group"]')).toBeNull();
+    const callHeads = workRow.querySelectorAll('.tl-work__list [role="button"]');
+    expect(callHeads).toHaveLength(2);
+
+    // Expanding both calls updates selectedKey; closing the first stays closed.
+    fireEvent.click(callHeads[0]);
+    fireEvent.click(callHeads[1]);
+    expect(workRow.querySelectorAll('.tl-work__list [data-row-kind="tool"].is-expanded')).toHaveLength(2);
+    fireEvent.click(callHeads[0]);
+    expect(workRow.querySelectorAll('.tl-work__list [data-row-kind="tool"].is-expanded')).toHaveLength(1);
+
+    // Clicking the work row header collapses it even though a descendant is selected.
+    fireEvent.click(workHead());
+    expect(screen.getByTestId("session-work-row")).not.toHaveClass("is-expanded");
+
+    // A later transcript refresh must not pop the collapsed row back open.
+    rerender(<StatefulPane items={[...initialItems]} />);
+    expect(screen.getByTestId("session-work-row")).not.toHaveClass("is-expanded");
+  });
+
+  it("folds stretches longer than 16 rows behind one Show earlier button", () => {
+    const calls = Array.from({ length: 18 }, (_, i) => {
+      const item = bash(10 + i, `cmd-${i}`, `out-${i}`);
+      if (item.kind !== "tool") throw new Error("fixture");
+      return item.interaction;
+    });
+    const group: TimelineItem = {
+      kind: "activity_group",
+      group: {
+        key: "activity:10",
+        interactions: calls,
+        timestamp: calls[0].timestamp,
+        anchorId: calls[0].anchorId,
+      },
+    };
+    render(pane([turn[0], group, message(99, "assistant", "Done.")]));
+    const workRow = screen.getByTestId("session-work-row");
+    fireEvent.click(workRow.querySelector("button.tl-work__head")!);
+
+    expect(screen.getByRole("button", { name: "Show 2 earlier" })).toBeInTheDocument();
+    expect(within(workRow).getAllByTestId("session-timeline-row")).toHaveLength(16);
+
+    fireEvent.click(screen.getByRole("button", { name: "Show 2 earlier" }));
+    expect(screen.queryByRole("button", { name: "Show 2 earlier" })).not.toBeInTheDocument();
+    expect(within(workRow).getAllByTestId("session-timeline-row")).toHaveLength(18);
+  });
+
+  it("auto-opens a work row on an external deep link and still allows collapsing it", () => {
+    const first = bash(3, "df -h", "Filesystem 100%");
+    const second = bash(4, "du -sh /mnt/data", "120G /mnt/data");
+    if (first.kind !== "tool" || second.kind !== "tool") throw new Error("fixture");
+    const group: TimelineItem = {
+      kind: "activity_group",
+      group: {
+        key: "activity:3",
+        interactions: [first.interaction, second.interaction],
+        timestamp: first.interaction.timestamp,
+        anchorId: first.interaction.anchorId,
+      },
+    };
+    render(
+      <TimelinePane
+        items={[turn[0], group, message(9, "assistant", "Done.")]}
+        totalEntries={3}
+        loadedEntries={3}
+        abandonedEvents={0}
+        showAbandonedBranches={false}
+        onShowAbandonedBranchesChange={vi.fn()}
+        hasPreviousPage={false}
+        isFetchingPreviousPage={false}
+        onFetchPreviousPage={vi.fn()}
+        loading={false}
+        error={null}
+        selectedKey={`tool:${second.interaction.key}`}
+        onSelectKey={vi.fn()}
+        provider="codex"
+        liveness={null}
+      />,
+    );
+
+    const workRow = screen.getByTestId("session-work-row");
+    expect(workRow).toHaveClass("is-expanded");
+    expect(screen.getByText(/^input$/i)).toBeInTheDocument();
+
+    fireEvent.click(workRow.querySelector("button.tl-work__head")!);
+    expect(workRow).not.toHaveClass("is-expanded");
   });
 });
 

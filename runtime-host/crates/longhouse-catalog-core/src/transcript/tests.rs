@@ -87,6 +87,29 @@ fn tool_presentation_covers_exact_mcp_codex_exec_and_shell_summary() {
     let codex_text = resolve_call_text(Some(&codex), &[], None);
     assert_eq!(codex_text.tool_intent.as_deref(), Some("src/main.rs"));
     assert_eq!(codex_text.tool_intent_source.as_deref(), Some("derived"));
+
+    // Codex exec raw script string (not a single-child wrapper) still derives
+    // its first-line intent and target instead of leaving the row to fall back
+    // to tool output text.
+    let raw_script =
+        "await eval(load('db'))(`select status from projector_state`)\nconsole.log('done')";
+    let codex_raw = project_tool_presentation(
+        Some("exec"),
+        Some(&Value::String(raw_script.to_string())),
+        Some("codex"),
+    )
+    .unwrap();
+    assert_eq!(codex_raw["label"], "Shell");
+    let codex_raw_text = resolve_call_text(Some(&codex_raw), &[], None);
+    assert_eq!(
+        codex_raw_text.tool_intent.as_deref(),
+        Some("await eval(load('db'))(`select status from projector_state`)")
+    );
+    assert_eq!(
+        codex_raw_text.tool_intent_source.as_deref(),
+        Some("derived")
+    );
+    assert_eq!(codex_raw_text.tool_target.as_deref(), Some(raw_script));
 }
 
 #[test]
