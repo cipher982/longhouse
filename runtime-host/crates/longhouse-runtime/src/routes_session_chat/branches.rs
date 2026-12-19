@@ -1154,6 +1154,34 @@ pub async fn preview_continuation_brief_handler(
     resp
 }
 
+fn supports_restore(provider: &str, supports: &[String]) -> bool {
+    provider == "claude"
+        || supports
+            .iter()
+            .any(|s| s == &format!("{provider}.archive_resume"))
+}
+
+async fn has_checkpoint(state: &AppState, parent: &LoadedSession, owner: i64) -> bool {
+    if parent.provider != "antigravity" {
+        return false;
+    }
+    let (Some(thread), Some(run)) = (&parent.provider_session_id, &parent.checkpoint_run) else {
+        return false;
+    };
+    let dir = crate::routes_ingest::native_state_session_dir(&state.data_dir, owner, parent.uuid);
+    let Ok(data) = tokio::fs::read(dir.join("antigravity.meta.json")).await else {
+        return false;
+    };
+    let Ok(meta) = serde_json::from_slice::<Value>(&data) else {
+        return false;
+    };
+    meta["provider_thread_id"] == *thread
+        && meta["run_id"] == *run
+        && tokio::fs::try_exists(dir.join("antigravity.db.zst"))
+            .await
+            .unwrap_or(false)
+}
+
 async fn session_has_raw_archive(state: &AppState, session_id: &str, owner_id: i64) -> bool {
     let Ok(manifest) = state
         .catalog
@@ -1257,10 +1285,11 @@ pub async fn list_continuation_targets_handler(
     }
 
     let origin_dev = parent.device_id.as_deref().unwrap_or("").trim();
-    let origin_can_export = !origin_dev.is_empty()
-        && connected_map
-            .get(origin_dev)
-            .is_some_and(|m| m.supports.iter().any(|s| s == EXPORT_NATIVE_STATE_COMMAND));
+    let origin_can_export = has_checkpoint(&state, &parent, caller.owner_id).await
+        || !origin_dev.is_empty()
+            && connected_map
+                .get(origin_dev)
+                .is_some_and(|m| m.supports.iter().any(|s| s == EXPORT_NATIVE_STATE_COMMAND));
 
     let mut targets: Vec<Value> = Vec::new();
     for did in &device_ids {
@@ -1339,6 +1368,7 @@ pub async fn list_continuation_targets_handler(
             "in_place"
         } else if CROSS_DEVICE_NATIVE_FORK_PROVIDERS.contains(&parent.provider.as_str())
             && has_raw
+            && conn_opt.is_some_and(|m| supports_restore(&parent.provider, &m.supports))
             && has_provider_thread_id
         {
             "native_fork"
@@ -1431,6 +1461,8 @@ pub struct SessionContinuationCreateRequest {
     target_provider: Option<String>,
     #[serde(default)]
     handoff_digest: Option<String>,
+    #[serde(default)]
+    allow_handoff_brief: bool,
     target_device_id: String,
     #[serde(default)]
     target_cwd: Option<String>,
@@ -1704,6 +1736,7 @@ pub async fn create_session_continuation_handler(
     let mut mechanism = "handoff_brief";
     if !changing_agent && has_provider_thread_id {
         if CROSS_DEVICE_NATIVE_FORK_PROVIDERS.contains(&target_provider.as_str())
+            && supports_restore(&target_provider, &target_machine.supports)
             && session_has_raw_archive(&state, &parent.id, caller.owner_id).await
         {
             mechanism = "native_fork";
@@ -1712,39 +1745,51 @@ pub async fn create_session_continuation_handler(
                 .supports
                 .iter()
                 .any(|s| s == ANTIGRAVITY_NATIVE_FORK_CAPABILITY)
-            && !origin_dev.is_empty()
-            && machine_supports_capability(
-                &state,
-                caller.owner_id,
-                origin_dev,
-                EXPORT_NATIVE_STATE_COMMAND,
-            )
-            .await
         {
-            if let Some(ref ptid) = parent.provider_session_id {
-                let export_res = state
-                    .control_registry
-                    .send_command(
-                        caller.owner_id,
-                        origin_dev,
-                        EXPORT_NATIVE_STATE_COMMAND,
-                        json!({
-                            "provider": target_provider,
-                            "provider_thread_id": ptid,
-                            "session_id": parent.id,
-                        }),
-                        Duration::from_secs(NATIVE_STATE_EXPORT_TIMEOUT_SECS),
-                    )
-                    .await;
-                if let Ok(msg) = export_res {
-                    if msg.get("ok").and_then(Value::as_bool) == Some(true) {
-                        mechanism = "native_fork";
+            if has_checkpoint(&state, &parent, caller.owner_id).await {
+                mechanism = "native_fork";
+            } else if !origin_dev.is_empty()
+                && machine_supports_capability(
+                    &state,
+                    caller.owner_id,
+                    origin_dev,
+                    EXPORT_NATIVE_STATE_COMMAND,
+                )
+                .await
+            {
+                if let Some(ref ptid) = parent.provider_session_id {
+                    let export_res = state
+                        .control_registry
+                        .send_command(
+                            caller.owner_id,
+                            origin_dev,
+                            EXPORT_NATIVE_STATE_COMMAND,
+                            json!({
+                                "provider": target_provider,
+                                "provider_thread_id": ptid,
+                                "session_id": parent.id,
+                            }),
+                            Duration::from_secs(NATIVE_STATE_EXPORT_TIMEOUT_SECS),
+                        )
+                        .await;
+                    if let Ok(msg) = export_res {
+                        if msg.get("ok").and_then(Value::as_bool) == Some(true) {
+                            mechanism = "native_fork";
+                        }
                     }
                 }
             }
         }
     }
-
+    if !changing_agent && mechanism == "handoff_brief" && !body.allow_handoff_brief {
+        return json_err(
+            StatusCode::CONFLICT,
+            json!({
+                "code": "native_resume_unavailable",
+                "message": "Full history is unavailable on this machine. Choose a summary to start a new chat."
+            }),
+        );
+    }
     let prompt_prefix = if changing_agent {
         let (events, goal) =
             match load_parent_events_for_brief(&state, &parent, caller.owner_id).await {

@@ -1016,7 +1016,7 @@ fn optional_string(value: &Value, key: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn decode_hex(value: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn decode_hex(value: &[u8]) -> Result<Vec<u8>> {
     if !value.len().is_multiple_of(2) {
         bail!("hex payload has odd length");
     }
@@ -1181,7 +1181,7 @@ fn skip(bytes: &[u8], index: &mut usize, length: usize) -> Result<()> {
     Ok(())
 }
 
-fn hex_bytes(bytes: &[u8]) -> String {
+pub(crate) fn hex_bytes(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

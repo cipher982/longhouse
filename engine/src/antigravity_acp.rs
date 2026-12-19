@@ -2000,6 +2000,13 @@ async fn finish_turn(
         let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
     }
     let _ = std::fs::remove_file(&fifo);
+    // The final SQLite WAL is stable after the ACP process exits. Bind the
+    // checkpoint to this run so a failed upload cannot revive an older turn.
+    if let (Verdict::Completed, Some(native)) = (&verdict, session.as_deref()) {
+        if let Err(error) = checkpoint(&sink.session_id, native, &sink.run_id).await {
+            tracing::warn!(%error, "Could not archive Antigravity checkpoint");
+        }
+    }
     match verdict {
         Verdict::Completed => sink.post_terminal("run_completed", exit_code, None).await,
         Verdict::Cancelled => sink.post_terminal("run_cancelled", exit_code, None).await,
@@ -2503,6 +2510,25 @@ pub(crate) fn bind_discovered_source(
     } else {
         SourceOwnership::Unclaimed
     })
+}
+
+async fn checkpoint(session: &str, native: &str, run: &str) -> anyhow::Result<()> {
+    let config = crate::config::ShipperConfig::from_env()?;
+    config.enforce_transport()?;
+    let Some(token) = config.api_token else {
+        return Ok(());
+    };
+    let http = crate::fork_staging::native_state_http_client()?;
+    crate::fork_staging::export_antigravity_native_state(
+        &http,
+        &config.api_url,
+        &token,
+        session,
+        native,
+        Some(run),
+    )
+    .await?;
+    Ok(())
 }
 
 impl AntigravityAcpSink {

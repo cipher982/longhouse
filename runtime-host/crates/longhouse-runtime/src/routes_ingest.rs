@@ -4243,7 +4243,11 @@ pub fn validate_native_state_payload(
     Ok(())
 }
 
-fn native_state_session_dir(data_dir: &Path, owner_id: i64, session_id: Uuid) -> PathBuf {
+pub(crate) fn native_state_session_dir(
+    data_dir: &Path,
+    owner_id: i64,
+    session_id: Uuid,
+) -> PathBuf {
     data_dir
         .join("continuation-state")
         .join(owner_id.to_string())
@@ -4461,6 +4465,11 @@ pub async fn put_storage_v2_session_native_state_handler(
         return resp;
     }
 
+    let run_id = req
+        .headers()
+        .get("x-longhouse-run-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     let provider_hdr = req
         .headers()
         .get("x-longhouse-provider")
@@ -4627,6 +4636,7 @@ pub async fn put_storage_v2_session_native_state_handler(
         "compressed_bytes": total_bytes,
         "origin_device_id": origin_device_id,
         "exported_at": Utc::now().to_rfc3339(),
+        "run_id": run_id,
     });
     let meta_for_write = meta.clone();
 

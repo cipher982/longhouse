@@ -157,6 +157,16 @@
       ]
     },
     {
+      "path": "engine/src/archive_resume.rs",
+      "providers": [
+        "codex",
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
+      ]
+    },
+    {
       "path": "engine/src/claude_channel_server.rs",
       "providers": [
         "claude",
@@ -193,7 +203,10 @@
         "antigravity",
         "claude",
         "codex",
-        "omp"
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
       ]
     },
     {
@@ -343,7 +356,10 @@
         "antigravity",
         "claude",
         "codex",
-        "cursor"
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
       ]
     },
     {
@@ -1295,6 +1311,13 @@
         "claude",
         "codex",
         "cursor"
+      ]
+    },
+    {
+      "path": "runtime-host/crates/longhouse-runtime/src/routes_session_chat/branches.rs",
+      "providers": [
+        "antigravity",
+        "claude"
       ]
     },
     {

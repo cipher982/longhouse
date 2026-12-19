@@ -206,7 +206,10 @@ pub(super) async fn execute_turn_start(
             .await?;
     let (staged_fork, staged_antigravity_fork) =
         if let Some(parent_session_id) = fork_from_session_id.as_deref() {
-            if matches!(provider.as_str(), "claude" | "codex") {
+            if matches!(
+                provider.as_str(),
+                "claude" | "codex" | "pi" | "omp" | "opencode" | "cursor"
+            ) {
                 let api_token = config.api_token.as_deref().ok_or_else(|| {
                     if let Some(dir) = staging_dir.as_ref() {
                         crate::input_attachments::cleanup_dir(dir);
@@ -229,7 +232,11 @@ pub(super) async fn execute_turn_start(
                         &http,
                         &config.api_url,
                         api_token,
-                        &provider,
+                        if provider == "codex" {
+                            "codex-copy"
+                        } else {
+                            &provider
+                        },
                         parent_session_id,
                         parent_thread_id,
                         &staging_scope_id,
@@ -490,6 +497,39 @@ pub(super) async fn execute_turn_start(
         Some(prefix) => crate::text::wrap_continuation_prompt(prefix, &message),
         None => message,
     };
+    // Only the winning claim may publish a provider source. From here on
+    // the normal resume path owns the new identity, including cold starts.
+    let mut resume_file =
+        payload_optional_string(payload, "resume_session_file").map(PathBuf::from);
+    let (resume_provider_thread_id, fork_provider_thread_id) =
+        if let Some(archive) = staged_fork.as_ref().filter(|_| provider != "claude") {
+            let profile = payload_optional_string(payload, "profile");
+            let result = crate::archive_resume::restore(
+                &provider,
+                &archive.path,
+                &cwd,
+                fork_provider_thread_id.as_deref().unwrap_or_default(),
+                profile.as_deref(),
+            )
+            .await;
+            match result {
+                Ok((id, file)) => {
+                    resume_file = file;
+                    (Some(id), None)
+                }
+                Err(error) => {
+                    cleanup_staging();
+                    let message = format!("Cannot restore {provider} history: {error:#}");
+                    let _ = registry.mark_failed(&run_id, &message);
+                    return Err(CommandError {
+                        code: "fork_stage_failed".into(),
+                        message,
+                    });
+                }
+            }
+        } else {
+            (resume_provider_thread_id, fork_provider_thread_id)
+        };
     let local_db_path = config
         .db_path
         .clone()
@@ -638,8 +678,7 @@ pub(super) async fn execute_turn_start(
             effort: payload_optional_string(payload, "effort"),
             session_dir: payload_optional_string(payload, "session_dir").map(PathBuf::from),
             resume_thread_id: resume_provider_thread_id.clone(),
-            resume_session_file: payload_optional_string(payload, "resume_session_file")
-                .map(PathBuf::from),
+            resume_session_file: resume_file,
             machine_name: config.machine_name.clone(),
             local_db_path,
         })
@@ -678,8 +717,7 @@ pub(super) async fn execute_turn_start(
             profile: payload_optional_string(payload, "profile"),
             session_dir: payload_optional_string(payload, "session_dir").map(PathBuf::from),
             resume_provider_thread_id: resume_provider_thread_id.clone(),
-            resume_session_file: payload_optional_string(payload, "resume_session_file")
-                .map(PathBuf::from),
+            resume_session_file: resume_file,
             origin: payload_optional_string(payload, "origin")
                 .unwrap_or_else(|| "user".to_string()),
             wake_id: payload_optional_string(payload, "wake_id"),
@@ -785,7 +823,7 @@ pub(super) async fn execute_turn_start(
                 launch_surface,
                 resume_thread_id: resume_provider_thread_id,
                 fork_thread_id: fork_provider_thread_id,
-                fork_staged_rollout: staged_fork.clone(),
+                fork_staged_rollout: None,
                 machine_name: config.machine_name.clone(),
                 local_db_path,
                 transcript_wake_socket: None,
@@ -815,7 +853,11 @@ pub(super) async fn execute_turn_start(
                 crate::input_attachments::schedule_console_cleanup(dir, run_id.clone());
             }
             if let Some(staged_parent) = staged_fork.as_ref() {
-                if let Some(dir) = staged_parent.cleanup_dir.clone() {
+                if let Some(dir) = staged_parent
+                    .cleanup_dir
+                    .clone()
+                    .filter(|_| provider == "claude")
+                {
                     // Transfer cleanup ownership from Drop to the run-exit monitor.
                     staged_parent.disarm_drop();
                     crate::input_attachments::schedule_console_cleanup(dir, run_id.clone());

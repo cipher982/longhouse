@@ -742,6 +742,7 @@ fn loaded_console_session(closed_at: Option<&str>, done_at: Option<&str>) -> Loa
         summary_title: None,
         anchor_title: None,
         provider_session_id: None,
+        checkpoint_run: None,
         primary_thread_id: None,
         command_family: Some("console_turn".to_string()),
         session_state: proj.session_state,

@@ -175,20 +175,11 @@ pub(super) const CONSOLE_STEER_ATTACHMENTS_CAPABILITY: &str = "console.turn_stee
 pub(super) const EXPORT_NATIVE_STATE_COMMAND: &str = "session.export_native_state";
 pub(super) const ANTIGRAVITY_NATIVE_FORK_CAPABILITY: &str = "antigravity.native_fork";
 
-pub(super) const DIRECTED_INPUT_PROVIDERS: &[&str] = &["claude", "codex", "omp", "opencode", "cursor", "pi"];
-// Cross-device continuation picks one explicit mechanism from the provider's
-// store format. `native_fork` (the target machine downloads the parent's
-// verbatim raw transcript and the provider CLI forks it into a fresh child id)
-// is only for providers whose open file fork was probed across directories and
-// fresh homes: Claude and Codex. Closed-store providers (Cursor) and providers
-// not yet proven (Pi, OMP, OpenCode), or a Claude/Codex parent with no raw
-// archive yet, get a `handoff_brief`: a fresh native Console session whose first
-// turn carries a bounded brief built from normalized events, with a
-// deterministic file/command ledger (never an LLM summary) and a recall pointer
-// to the parent session. Antigravity forks through its own exported native
-// state (`NATIVE_STATE_FORK_PROVIDERS`). Transcript shipping stays one-way from
-// each machine to Longhouse; no two-way sync of provider stores.
-pub(super) const CROSS_DEVICE_NATIVE_FORK_PROVIDERS: &[&str] = &["claude", "codex"];
+pub(super) const DIRECTED_INPUT_PROVIDERS: &[&str] =
+    &["claude", "codex", "omp", "opencode", "cursor", "pi"];
+// These providers can restore a new native identity from archived records.
+pub(super) const CROSS_DEVICE_NATIVE_FORK_PROVIDERS: &[&str] =
+    &["claude", "codex", "pi", "omp", "opencode", "cursor"];
 pub(super) const NATIVE_STATE_FORK_PROVIDERS: &[&str] = &["antigravity"];
 
 pub(super) const BRIEF_TOKEN_LIMIT: usize = 32_000;
@@ -700,6 +691,7 @@ pub(super) struct LoadedSession {
     pub(super) summary_title: Option<String>,
     pub(super) anchor_title: Option<String>,
     pub(super) provider_session_id: Option<String>,
+    pub(super) checkpoint_run: Option<String>,
     pub(super) primary_thread_id: Option<String>,
     pub(super) command_family: Option<String>,
     pub(super) session_state: SessionStateFacts,
@@ -851,6 +843,7 @@ pub(super) async fn load_owned_session(
     let primary_thread_id = ptr_str(&legacy_facts, "/catalog/primary_thread_id").map(String::from);
 
     let provider_session_id = ptr_str(&legacy_facts, "/catalog/provider_session_id")
+        .or_else(|| ptr_str(&legacy_facts, "/resume/provider_session_id"))
         .or_else(|| {
             legacy_facts
                 .get("aliases")
@@ -900,6 +893,7 @@ pub(super) async fn load_owned_session(
         summary_title,
         anchor_title,
         provider_session_id,
+        checkpoint_run: ptr_str(&legacy_facts, "/latest_run/id").map(String::from),
         primary_thread_id,
         command_family,
         session_state: proj.session_state,

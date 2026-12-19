@@ -140,7 +140,7 @@ struct StreamIdentity {
     source_epoch: String,
 }
 
-fn codex_home_dir() -> Result<PathBuf> {
+pub(crate) fn codex_home_dir() -> Result<PathBuf> {
     if let Some(explicit) = std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(explicit));
     }
@@ -190,7 +190,7 @@ async fn staging_target_for_provider(
     let parsed_scope_id = Uuid::parse_str(staging_scope_id.trim())
         .with_context(|| format!("invalid staging_scope_id UUID: {staging_scope_id}"))?;
     match provider {
-        "claude" => {
+        "claude" | "pi" | "omp" | "opencode" | "cursor" | "codex-copy" => {
             let dir = crate::codex_attachments::tmp_root()
                 .join(CLAUDE_FORK_STAGE_SUBDIR)
                 .join(parsed_scope_id.to_string());
@@ -694,7 +694,11 @@ pub async fn stage_parent_transcript(
         http,
         api_url,
         api_token,
-        provider,
+        if provider == "codex-copy" {
+            "codex"
+        } else {
+            provider
+        },
         parent_session_id,
         &target.path,
     )
@@ -758,7 +762,9 @@ async fn write_staged_transcript(
             .context("decoding storage-v2 raw export page")?;
         if !page.objects.is_empty() {
             for meta in &page.objects {
-                validate_object_stream(meta, &mut stream_identity, &mut last_range_end)?;
+                if provider != "cursor" || meta.opaque_source_id.starts_with("cursor-store-v1:") {
+                    validate_object_stream(meta, &mut stream_identity, &mut last_range_end)?;
+                }
             }
         } else if let Some(meta) = page.object.as_ref() {
             validate_object_stream(meta, &mut stream_identity, &mut last_range_end)?;
@@ -1175,6 +1181,7 @@ pub async fn export_antigravity_native_state(
     api_token: &str,
     session_id: &str,
     provider_thread_id: &str,
+    run_id: Option<&str>,
 ) -> Result<AntigravityNativeStateReceipt> {
     let parsed_session = Uuid::parse_str(session_id.trim())
         .with_context(|| format!("invalid session_id '{session_id}'"))?
@@ -1228,6 +1235,7 @@ pub async fn export_antigravity_native_state(
         .header("X-Longhouse-Provider", "antigravity")
         .header("X-Longhouse-Provider-Thread-Id", &parsed_thread)
         .header("X-Longhouse-State-Sha256", &sha_hex)
+        .header("X-Longhouse-Run-Id", run_id.unwrap_or_default())
         .body(compressed_bytes)
         .send()
         .await
@@ -2007,6 +2015,7 @@ mod tests {
             "tok",
             &parent_session_id,
             &parent_conv_id,
+            None,
         )
         .await
         .expect("export should succeed");

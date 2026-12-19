@@ -14,6 +14,7 @@ mod claude_channel_server;
 mod claude_helm_live;
 mod claude_lifecycle_hook;
 // Shared with the longhouse launcher, which uses the launch half (the route).
+mod archive_resume;
 #[allow(dead_code)]
 mod claude_owner_input;
 mod claude_permission_gate;

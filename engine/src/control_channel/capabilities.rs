@@ -296,6 +296,11 @@ pub(super) fn control_supports_for_path_with_env(
                     .map(str::to_string),
             );
         }
+        if let Some(provider @ ("codex" | "omp" | "pi" | "opencode" | "cursor")) =
+            contract.get("provider").and_then(Value::as_str)
+        {
+            supports.push(format!("{provider}.archive_resume"));
+        }
         if contract.get("provider").and_then(Value::as_str) == Some("antigravity") {
             supports.push(COMMAND_EXPORT_NATIVE_STATE.to_string());
             supports.push(CAPABILITY_ANTIGRAVITY_NATIVE_FORK.to_string());
