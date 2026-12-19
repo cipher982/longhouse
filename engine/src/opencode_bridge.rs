@@ -1420,7 +1420,7 @@ fn idle_session_id(event: &Value) -> Option<&str> {
 }
 
 #[cfg(unix)]
-async fn wake_transcript_shipper(longhouse_session_id: &str, provider_session_id: &str) {
+pub(crate) async fn wake_transcript_shipper(longhouse_session_id: &str, provider_session_id: &str) {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return;
     };
@@ -1444,7 +1444,8 @@ async fn wake_transcript_shipper(longhouse_session_id: &str, provider_session_id
 }
 
 fn opencode_database_path(home: &Path) -> PathBuf {
-    home.join(".local/share/opencode/opencode.db")
+    crate::opencode_db::opencode_db_override(home)
+        .unwrap_or_else(|| crate::opencode_db::opencode_data_dir(home).join("opencode.db"))
 }
 
 #[cfg(unix)]
@@ -1490,7 +1491,11 @@ async fn send_transcript_wake(
 }
 
 #[cfg(not(unix))]
-async fn wake_transcript_shipper(_longhouse_session_id: &str, _provider_session_id: &str) {}
+pub(crate) async fn wake_transcript_shipper(
+    _longhouse_session_id: &str,
+    _provider_session_id: &str,
+) {
+}
 
 fn update_provider_session_id(
     state_path: &Path,

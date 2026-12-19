@@ -1721,6 +1721,11 @@ async fn finish_turn(
         }
     };
     tokio::join!(cleanup_process_group(sink.process_group_id), reap);
+    // A Console import can create the database after the watcher started.
+    // Wake it on the final WAL flush, as the interactive bridge does.
+    if let Some(native) = provider_session_id {
+        crate::opencode_bridge::wake_transcript_shipper(&sink.session_id, native).await;
+    }
     let cancel_requested = crate::turn_claims::default_registry()
         .and_then(|registry| registry.read(&sink.run_id))
         .ok()
