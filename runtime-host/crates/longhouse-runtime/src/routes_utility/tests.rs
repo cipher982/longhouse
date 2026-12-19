@@ -230,6 +230,54 @@ fn stored_zip_writer_produces_valid_pkzip_with_exact_crc32_and_contents() {
 }
 
 #[tokio::test]
+async fn gdpr_export_poll_cannot_overwrite_a_completed_job() {
+    let tenant = open_test_tenant("export-poll", true, UtilityConfig::default(), None, false);
+    let state = &tenant.state;
+    let mut status = ExportStatus {
+        export_id: "trial".to_string(),
+        owner_id: 1,
+        state: "running".to_string(),
+        created_at: Utc::now().to_rfc3339(),
+        sessions_total: 1,
+        sessions_done: 0,
+        files_written: 0,
+        bytes_written: 0,
+        finished_at: None,
+        expires_at: None,
+        filename: None,
+        zip_bytes: None,
+        error: None,
+    };
+    let stale_poll = status.clone();
+    status.state = "ready".to_string();
+    status.sessions_done = 1;
+    exports::write_export_status_disk(state, &status);
+    state.utility.exports.lock().unwrap().upsert(status);
+
+    let observed = exports::normalize_export_status(state, stale_poll);
+    assert_eq!(observed.state, "ready");
+    assert_eq!(observed.sessions_done, 1);
+    assert_eq!(exports::load_owner_exports(state, 1)[0].state, "ready");
+    state.utility.exports.lock().unwrap().clear_all();
+    assert_eq!(
+        exports::get_owner_export(state, 1, "trial").unwrap().state,
+        "ready"
+    );
+
+    // An unfinished record with no live task really was interrupted.
+    let mut abandoned = observed;
+    abandoned.export_id = "interrupted".to_string();
+    abandoned.state = "running".to_string();
+    exports::write_export_status_disk(state, &abandoned);
+    assert_eq!(
+        exports::get_owner_export(state, 1, "interrupted")
+            .unwrap()
+            .state,
+        "failed"
+    );
+}
+
+#[tokio::test]
 async fn gdpr_export_lifecycle_download_delete_and_session_deletion_contract() {
     let tenant = open_test_tenant("gdpr", true, UtilityConfig::default(), None, false);
     let _owner_id = seed_owner(&tenant.state, "owner@test.local", "ADMIN").await;

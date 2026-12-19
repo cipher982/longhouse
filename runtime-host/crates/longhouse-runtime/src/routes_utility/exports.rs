@@ -204,11 +204,23 @@ pub(super) fn write_export_status_disk(state: &AppState, status: &ExportStatus) 
     }
 }
 
-fn normalize_export_status(
-    state: &AppState,
-    mut status: ExportStatus,
-    is_active_task: bool,
-) -> ExportStatus {
+// A poll may overlap the worker's final write. Resolve progress and liveness
+// together, after disk I/O. Never publish a reader's queued/running snapshot
+// back into the manager: it could overwrite a completed job.
+pub(super) fn normalize_export_status(state: &AppState, mut status: ExportStatus) -> ExportStatus {
+    let is_active_task = {
+        let guard = state
+            .utility
+            .exports
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(current) = guard.records.get(&status.export_id) {
+            if current.owner_id == status.owner_id {
+                status = current.clone();
+            }
+        }
+        guard.active_cancels.contains_key(&status.export_id)
+    };
     let mut changed = false;
     if (status.state == "queued" || status.state == "running") && !is_active_task {
         status.state = "failed".to_string();
@@ -231,20 +243,28 @@ fn normalize_export_status(
     }
     if changed {
         write_export_status_disk(state, &status);
+        let mut guard = state
+            .utility
+            .exports
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(record) = guard.records.get_mut(&status.export_id) {
+            if record.owner_id == status.owner_id {
+                *record = status.clone();
+            }
+        }
     }
     status
 }
 
 pub(super) fn load_owner_exports(state: &AppState, owner_id: i64) -> Vec<ExportStatus> {
     let mut by_id: HashMap<String, ExportStatus> = HashMap::new();
-    let active_ids: Vec<String>;
     {
         let guard = state
             .utility
             .exports
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        active_ids = guard.active_cancels.keys().cloned().collect();
         for status in guard.records.values() {
             if status.owner_id == owner_id {
                 by_id.insert(status.export_id.clone(), status.clone());
@@ -268,7 +288,10 @@ pub(super) fn load_owner_exports(state: &AppState, owner_id: i64) -> Vec<ExportS
             }
             if let Ok(raw) = fs::read(entry.path()) {
                 if let Ok(status) = serde_json::from_slice::<ExportStatus>(&raw) {
-                    if status.owner_id == owner_id {
+                    if status.owner_id == owner_id
+                        && name == format!("{}.status.json", status.export_id)
+                        && is_safe_export_id(&status.export_id)
+                    {
                         by_id.entry(status.export_id.clone()).or_insert(status);
                     }
                 }
@@ -278,53 +301,38 @@ pub(super) fn load_owner_exports(state: &AppState, owner_id: i64) -> Vec<ExportS
 
     let mut items: Vec<ExportStatus> = by_id
         .into_values()
-        .map(|s| {
-            let active = active_ids.contains(&s.export_id);
-            normalize_export_status(state, s, active)
-        })
+        .map(|status| normalize_export_status(state, status))
         .collect();
     items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-
-    if let Ok(mut guard) = state.utility.exports.lock() {
-        for item in &items {
-            guard.upsert(item.clone());
-        }
-    }
     items
 }
 
-pub(super) fn get_owner_export(state: &AppState, owner_id: i64, export_id: &str) -> Option<ExportStatus> {
+pub(super) fn get_owner_export(
+    state: &AppState,
+    owner_id: i64,
+    export_id: &str,
+) -> Option<ExportStatus> {
     if !is_safe_export_id(export_id) {
         return None;
     }
-    let (cached, is_active) = {
-        let guard = state
-            .utility
-            .exports
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        (
-            guard
-                .records
-                .get(export_id)
-                .filter(|r| r.owner_id == owner_id)
-                .cloned(),
-            guard.active_cancels.contains_key(export_id),
-        )
-    };
+    let cached = state
+        .utility
+        .exports
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .records
+        .get(export_id)
+        .filter(|r| r.owner_id == owner_id)
+        .cloned();
     let status = cached.or_else(|| {
         let bytes = read_safe_regular_file_under(
             &export_owner_dir(state, owner_id),
             &[&format!("{export_id}.status.json")],
         )?;
         let parsed: ExportStatus = serde_json::from_slice(&bytes).ok()?;
-        (parsed.owner_id == owner_id).then_some(parsed)
+        (parsed.owner_id == owner_id && parsed.export_id == export_id).then_some(parsed)
     })?;
-    let normalized = normalize_export_status(state, status, is_active);
-    if let Ok(mut guard) = state.utility.exports.lock() {
-        guard.upsert(normalized.clone());
-    }
-    Some(normalized)
+    Some(normalize_export_status(state, status))
 }
 
 pub(super) fn delete_all_owner_exports(state: &AppState, owner_id: i64) -> Result<usize, String> {
