@@ -924,7 +924,7 @@ export async function installSceneMocks(
         });
         return;
       }
-      if (pathname === "/api/timeline/model-preferences" && request.method() === "PUT") {
+      if (pathname === "/api/timeline/model-preferences" && route.request().method() === "PUT") {
         await route.fulfill({
           status: 200,
           contentType: "application/json",
@@ -1715,7 +1715,7 @@ export async function installSceneMocks(
       return;
     }
 
-    if (pathname === "/api/timeline/model-preferences" && request.method() === "PUT") {
+    if (pathname === "/api/timeline/model-preferences" && route.request().method() === "PUT") {
       await route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -2184,7 +2184,7 @@ async function captureBundle(
   if (scene === "launch-model-picked") {
     await openLaunchSheet(page, "[data-testid='launch-model-select']");
     await page.click("[data-testid='launch-model-select'] summary");
-    await page.getByRole("option", { name: /gpt-6\.2-sol/ }).click();
+    await page.getByRole("option", { name: /gpt-6\.2-sol/i }).first().click();
   }
 
   // A search fragment should offer the matching model without a custom id warning.

@@ -322,7 +322,7 @@
 }
 
 .model-chip__refresh-btn.is-spinning svg {
-  animation: model-spin 0.8s linear infinite;
+  animation: model-spin 0.8s linear 30;
 }
 
 @keyframes model-spin {

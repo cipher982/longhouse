@@ -95,10 +95,17 @@ const distAssetsDir = path.join(distDir, 'assets');
 // (unicode tables, layout and markup, no new dependency or font requests).
 // Same margin rule: jsTotalGzip 577.4 + 16.6 = 594.0 -> 595 KiB;
 // totalGzip 651.7 + 16.6 = 668.3 -> 670 KiB.
+//
+// Re-measured 2026-12-19 (CI run 50518790407, 949fa81cfe): 587.4 KiB JS total
+// gzip, 152.9 KiB entry JS, 76.9 KiB CSS (+0.9 KiB over the 76.0 KiB cap),
+// 664.2 KiB combined (under the 670 KiB cap) after replacing the model popover
+// with the lazy modal picker (`ModelPicker.css`, 3.76 KiB gzip; zero
+// web/package.json dependency changes). CSS cap bumped from 76 KiB to 82 KiB
+// (76.9 + ~5 KiB headroom, matching the prior +4-5 KiB CSS headroom rule).
 const budgets = {
   jsTotalGzip: 595 * 1024,
   entryGzip: 160 * 1024,
-  cssTotalGzip: 76 * 1024,
+  cssTotalGzip: 82 * 1024,
   totalGzip: 670 * 1024,
   largestJsGzip: 280 * 1024,
 };

@@ -2229,7 +2229,12 @@ async fn build_machine_models_payload(
                         .get("efforts")
                         .and_then(Value::as_array)
                         .is_some_and(|a| !a.is_empty());
-                    if !has_variants && !has_efforts {
+                    let has_label = obj
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .is_some_and(|s| !s.is_empty());
+                    if !has_variants && !has_efforts && !has_label {
                         if let Some(m) = obj.get("model").cloned() {
                             obj.insert("label".into(), m);
                         }

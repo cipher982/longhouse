@@ -410,6 +410,9 @@ async fn run_cli_capture(
     extra_env: &[(&str, &str)],
     cwd: Option<&Path>,
 ) -> Result<(i32, String, String), String> {
+    // no managed identity: read-only model catalog refresh or isolated model
+    // probe; intentionally strips managed-session env vars so it never creates
+    // or binds a Longhouse session.
     let mut cmd = tokio::process::Command::new(binary);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -733,6 +736,18 @@ pub fn suggest_close_models(query: &str, available: &[ModelChoice]) -> Vec<Strin
         }
         score += overlap;
         if score >= 80 {
+            // Prefer standard default effort variants (`-high`, `-medium`) over
+            // `-low` when base-model similarity ties (otherwise `-low` wins on
+            // string length alone).
+            if cand_norm.ends_with("-high") {
+                score += 4;
+            } else if cand_norm.ends_with("-medium") {
+                score += 3;
+            } else if cand_norm.ends_with("-xhigh") {
+                score += 2;
+            } else if cand_norm.ends_with("-low") {
+                score += 1;
+            }
             scored.push((score, &choice.model));
         }
     }
