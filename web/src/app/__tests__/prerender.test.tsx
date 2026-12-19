@@ -146,7 +146,7 @@ describe("prerendered routes", () => {
     expect(html).toContain("Page not found");
     expect(html).toContain('href="/docs"');
     expect(html).toContain('href="https://longhouse.ai/signup"');
-    expect(html).not.toContain("Run coding agents");
+    expect(html).not.toContain('id="landing-install"');
   });
 
   it("the blog and landing page turn app effects off", async () => {
@@ -167,18 +167,20 @@ describe("prerendered routes", () => {
   it("prerenders the phone workflow and setup before archive search and agent capabilities", async () => {
     const { html } = await renderRoute("/");
 
-    expect(html).toContain("Run coding agents <em>from your phone.</em>");
+    expect(html).toContain("<h1>Longhouse</h1>");
+    expect(html).toContain("Search your coding sessions across agents and computers.");
+    expect(html).toContain('href="#execution"');
     expect(html).toContain('href="#live-demo"');
     expect(html).toContain("longhouse claude");
     expect(html).toContain("longhouse codex");
     expect(html).toContain("Stop duplicate checkout requests");
-    expect(html.indexOf("Run coding agents")).toBeLessThan(html.indexOf("How it works"));
-    expect(html.indexOf("How it works")).toBeLessThan(html.indexOf("Stop duplicate checkout requests"));
+    expect(html.indexOf("<h1>Longhouse</h1>")).toBeLessThan(html.indexOf('id="execution"'));
+    expect(html.indexOf('id="execution"')).toBeLessThan(html.indexOf("Stop duplicate checkout requests"));
     expect(html).toContain('src="/images/landing/longhouse.webp');
     expect(html).not.toContain('src="/src/');
     expect(html).toContain("Get started free");
     expect(html).toContain("https://longhouse.ai/signup");
-    expect(html).toContain("How it works");
+    expect(html).toContain('<h2>How it works</h2>');
     expect(html).toContain("Create your free account");
     // A signup only sends a verification email; the user launches from the dashboard.
     expect(html).toContain("verify your email and launch your workspace from the dashboard");

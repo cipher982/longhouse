@@ -1,4 +1,4 @@
-import { IOS_TESTFLIGHT_URL, MAC_DOWNLOAD_URL, SIGNUP_URL } from "./links";
+import { IOS_TESTFLIGHT_URL, MAC_DOWNLOAD_URL, SELF_HOST_GUIDE_PATH, SIGNUP_URL } from "./links";
 import { trackAcquisitionEvent } from "../analytics";
 
 export function MachineSurfaceSection() {
@@ -7,19 +7,28 @@ export function MachineSurfaceSection() {
       <h2>How it works</h2>
       <div className="field-steps">
         <h3>On your computer</h3>
-        <p>After setup, put <code>longhouse</code> before your usual command.</p>
+        <p>After setup, start your agent in the project folder.</p>
         <div className="field-commands">
           <code>longhouse claude</code>
           <code>longhouse codex</code>
         </div>
         <h3>On your phone</h3>
         <p>
-          Open the session in your browser or the{" "}
-          <a href={IOS_TESTFLIGHT_URL} onClick={() => trackAcquisitionEvent("ios_download_click", {
-            surface: "landing", placement: "hero_steps", method: "testflight",
-          })}>iPhone beta</a>. Read the output and send a follow-up. Your agent keeps working in the same folder
-          as long as your computer stays awake.
+          Open the same session in your browser. Read what changed and send the next instruction.
+          Your computer needs to stay awake.
         </p>
+        <h3>Later</h3>
+        <p>Search by a phrase, filename or machine to find the conversation again.</p>
+        <div className="field-step-links">
+          <a href="/docs">Read the docs</a>
+          <a href={SELF_HOST_GUIDE_PATH} onClick={() => trackAcquisitionEvent("self_host_cta_click", {
+            surface: "landing", placement: "setup",
+          })}>Host it yourself</a>
+          <a href="#live-demo" aria-label="Try live demo with Claude Code" onClick={() => {
+            const demo = document.querySelector<HTMLDetailsElement>("#live-demo");
+            if (demo) demo.open = true;
+          }}>Try live demo</a>
+        </div>
         <details>
           <summary>How do I connect my first computer?</summary>
           <p>
@@ -33,7 +42,10 @@ export function MachineSurfaceSection() {
             <a href={MAC_DOWNLOAD_URL} onClick={() => trackAcquisitionEvent("mac_download_click", {
               surface: "landing", placement: "hero_steps", method: "direct_download",
             })}>Mac app (Apple silicon, macOS 14+)</a>. Choose how much history to import and approve the connection.
-            You can also start a new session from your phone once your computer is connected.
+            Once connected, start a new session in your browser or the{" "}
+            <a href={IOS_TESTFLIGHT_URL} onClick={() => trackAcquisitionEvent("ios_download_click", {
+              surface: "landing", placement: "hero_steps", method: "testflight",
+            })}>iPhone beta</a>.
           </p>
         </details>
       </div>

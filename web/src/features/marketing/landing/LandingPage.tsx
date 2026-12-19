@@ -1,4 +1,4 @@
-import { useLandingAnalytics } from "../analytics";
+import { trackAcquisitionEvent, useLandingAnalytics } from "../analytics";
 import { Navigate, useLocation } from "react-router";
 import { useAuth } from "@/features/auth/auth";
 import { config } from "@/shared/lib/config";
@@ -7,7 +7,7 @@ import { SampleArchive } from "./SampleArchive";
 import { usePublicPageScroll } from "../usePublicPageScroll";
 import { useRootUiEffects } from "../useRootUiEffects";
 import { usePageMeta } from "@/shared/hooks/usePageMeta";
-import { SIGN_IN_URL } from "./links";
+import { SELF_HOST_GUIDE_PATH, SIGN_IN_URL } from "./links";
 import "./landing.css";
 
 // Section components
@@ -57,16 +57,15 @@ export default function LandingPage() {
     <div className="landing-page">
       <header className="field-header landing-section-inner">
         <a className="field-brand" href="/">
-          <SwarmLogo size={32} /> Longhouse
+          <SwarmLogo size={31} />
         </a>
         <nav aria-label="Main">
-          <a href="#try">Demo</a>
-          <a href="#sessions">Search</a>
-          <a href="#providers">Providers</a>
-          <a href="#pricing">Hosting</a>
+          <a href={SELF_HOST_GUIDE_PATH} onClick={() => trackAcquisitionEvent("self_host_cta_click", {
+            surface: "landing", placement: "header",
+          })}>Self-host</a>
           <a href="/docs">Docs</a>
+          <a href={config.demoMode ? SIGN_IN_URL : "/login"}>Sign in</a>
         </nav>
-        <a href={config.demoMode ? SIGN_IN_URL : "/login"}>Sign in →</a>
       </header>
       <main className="landing-main">
         <HeroSection />

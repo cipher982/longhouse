@@ -190,14 +190,23 @@ try {
         Array.from(document.querySelectorAll(".landing-section-inner")).every((el) => el.scrollWidth <= el.clientWidth + 20)));
       const archive = page.getByRole("searchbox", { name: "Search sample sessions" });
       const button = await page.locator(".hero-cta").boundingBox();
-      const demoLink = page.locator(".hero-demo-link");
-      const liveBox = await demoLink.boundingBox();
+      const explainer = page.getByRole("link", { name: "How it works" });
+      const demoLink = page.getByRole("link", { name: "Try live demo with Claude Code" });
+      const stepsBox = await explainer.boundingBox();
       const artwork = await illustration.boundingBox();
-      check(`${viewport.name}: signup, live demo and cabin visible on arrival`,
-        button && liveBox && artwork && [button, liveBox, artwork].every((box) => box.y + box.height <= viewport.height));
+      check(`${viewport.name}: signup, setup link and cabin visible on arrival`,
+        button && stepsBox && artwork && [button, stepsBox, artwork].every((box) => box.y + box.height <= viewport.height));
       await page.screenshot({ path: path.join(shotsDir, `${viewport.name}-hero.png`) });
-      check(`${viewport.name}: every supported agent appears on arrival`,
-        await page.locator(".hero-agents > span").count() === await page.locator(".landing-provider-rail").count());
+      const labels = page.locator(".hero-agent > span:last-child");
+      check(`${viewport.name}: every agent name is readable on arrival`,
+        await labels.count() === await page.locator(".landing-provider-rail").count() &&
+        await labels.evaluateAll((names) => names.length > 0 && names.every((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+        })));
+      await explainer.click();
+      check(`${viewport.name}: setup opens without starting a sandbox`,
+        await page.locator("#execution:target").count() === 1 && await page.locator("#live-demo[open]").count() === 0);
       const commands = await page.locator(".field-commands").innerText();
       check(`${viewport.name}: shows the commands to start a session`,
         commands.includes("longhouse claude") && commands.includes("longhouse codex"));
