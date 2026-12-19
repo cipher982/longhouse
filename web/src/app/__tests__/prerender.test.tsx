@@ -173,9 +173,10 @@ describe("prerendered routes", () => {
     expect(html).toContain('href="#live-demo"');
     expect(html).toContain("longhouse claude");
     expect(html).toContain("longhouse codex");
-    expect(html).toContain("Stop duplicate checkout requests");
+    expect(html).toContain("Search across agents");
+    expect(html).toContain("<mark>flaky</mark>");
     expect(html.indexOf("<h1>Longhouse</h1>")).toBeLessThan(html.indexOf('id="execution"'));
-    expect(html.indexOf('id="execution"')).toBeLessThan(html.indexOf("Stop duplicate checkout requests"));
+    expect(html.indexOf('id="execution"')).toBeLessThan(html.indexOf("Search across agents"));
     expect(html).toContain('src="/images/landing/longhouse.webp');
     expect(html).not.toContain('src="/src/');
     expect(html).toContain("Get started free");

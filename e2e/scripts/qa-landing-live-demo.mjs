@@ -2,9 +2,8 @@
 /**
  * QA harness for the landing page's real below-fold steering demo.
  *
- * The sample archive is interactive before the recorded story. The sandbox belongs
- * in the separate SteerPlayground section, where a visitor edits the iPhone
- * composer and watches the real Claude Code terminal respond.
+ * The search example plays automatically. Only the separate sandbox can
+ * start a real session, and only after a visitor opens it.
  *
  * Usage:
  *   cd e2e && node scripts/qa-landing-live-demo.mjs [url] [--offline] [--run] [--shots DIR] [--seed=NAME]
@@ -188,7 +187,6 @@ try {
       check(`${viewport.name}: illustration loaded`, await illustration.evaluate((image) => image.naturalWidth > 0));
       check(`${viewport.name}: sections fit viewport`, await page.evaluate(() =>
         Array.from(document.querySelectorAll(".landing-section-inner")).every((el) => el.scrollWidth <= el.clientWidth + 20)));
-      const archive = page.getByRole("searchbox", { name: "Search sample sessions" });
       const button = await page.locator(".hero-cta").boundingBox();
       const explainer = page.getByRole("link", { name: "How it works" });
       const demoLink = page.getByRole("link", { name: "Try live demo with Claude Code" });
@@ -215,11 +213,25 @@ try {
       check(`${viewport.name}: setup links to signup`,
         await page.locator('.field-steps a[href="https://longhouse.ai/signup"]').isVisible());
       await setup.click();
-      await archive.fill("retry");
-      check(`${viewport.name}: searches across agents`, await page.locator(".sample-list button").count() === 2);
-      await page.locator(".sample-list button").last().click();
-      check(`${viewport.name}: imported session shows read only`, (await page.locator(".sample-detail").innerText()).includes("Read only"));
-      await archive.fill("");
+      const archive = page.locator("#sessions");
+      await archive.scrollIntoViewIfNeeded();
+      check(`${viewport.name}: search demo has no interactive controls`,
+        await archive.locator("input, button, details, a").count() === 0);
+      const agents = new Set();
+      for (const word of ["flaky", "cart.ts", "git bisect", "flaky"]) {
+        const result = await page.waitForFunction((expected) => {
+          const root = document.querySelector("#sessions");
+          const marks = root.querySelectorAll("li mark");
+          if (root.querySelector(".sample-query").textContent !== expected ||
+              marks.length !== 3 || !Array.from(marks).every((mark) => mark.textContent === expected) ||
+              root.querySelectorAll("li svg").length !== 3) return false;
+          return Array.from(root.querySelectorAll("li b"), (el) => el.textContent);
+        }, word, { timeout: 8000 });
+        for (const name of await result.jsonValue()) agents.add(name);
+        await result.dispose();
+      }
+      check(`${viewport.name}: automatic search loop shows all seven agents`, agents.size === 7);
+      await page.screenshot({ path: path.join(shotsDir, `${viewport.name}-search.png`) });
       await page.locator("#execution").scrollIntoViewIfNeeded();
       await page.screenshot({ path: path.join(shotsDir, `${viewport.name}-steps.png`) });
       await hero.scrollIntoViewIfNeeded();

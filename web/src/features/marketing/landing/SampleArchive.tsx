@@ -1,147 +1,125 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { renderHighlightedText } from "@/features/timeline/searchHighlight";
+import { useEffect, useRef, useState } from "react";
+import { getLaunchProviderSupport } from "@/shared/lib/providers";
 import { SearchIcon } from "@/shared/ui/icons";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
-import { trackAcquisitionEvent } from "../analytics";
 
-// Fixed examples only. No visitor input leaves the page.
 const samples = [
-  {
-    provider: "claude", agent: "Claude Code", machine: "macbook", project: "store",
-    title: "Stop duplicate checkout requests", time: "10:42",
-    prompt: "Why did one order create two charges?",
-    reply: "A retry created a fresh payment key. I moved the key outside the retry loop so every attempt uses the same one.",
-    file: "checkout.ts", before: "retry(() => charge(order, uuid()))",
-    after: "const key = uuid()\nretry(() => charge(order, key))",
-    result: "12 tests passed", launch: "longhouse claude",
-  },
-  {
-    provider: "codex", agent: "Codex", machine: "devbox", project: "gateway",
-    title: "Investigate the login timeout", time: "09:18",
-    prompt: "Why does login hang when the identity server goes offline?",
-    reply: "The client waited indefinitely for a response. I added a five-second timeout and a test for a stalled connection.",
-    file: "client.py", before: "requests.get(url)", after: "requests.get(url, timeout=5)",
-    result: "8 tests passed", launch: "longhouse codex",
-  },
-  {
-    provider: "opencode", agent: "OpenCode", machine: "macbook", project: "store",
-    title: "Fix the cart cache key", time: "Yesterday",
-    prompt: "Changing stores leaves the previous cart on screen.",
-    reply: "Two stores shared a cache entry. The key now includes the store ID so switching stores loads the right cart.",
-    file: "cart.ts", before: "cache.get(userId)", after: "cache.get([storeId, userId])",
-    result: "6 tests passed", launch: "opencode",
-  },
-  {
-    provider: "cursor", agent: "Cursor", machine: "studio", project: "worker",
-    title: "Retry failed uploads", time: "Monday",
-    prompt: "Retry an upload when the connection drops.",
-    reply: "Uploads now retry twice on network errors. The worker still stops immediately if the server rejects a file.",
-    file: "worker.ts", before: "await upload(file)", after: "await upload(file, { retries: 2 })",
-    result: "9 tests passed", launch: "cursor-agent",
-  },
+  ["pi", "studio", "Just now", "Can we cache the catalog between runs?"],
+  ["opencode", "homelab", "8 min ago", "Fix the overflow in the sidebar."],
+  ["codex", "devbox", "Today", "Why did the git hook skip the tests?"],
+  ["claude", "macbook", "2 days ago", "The checkout test is flaky on CI."],
+  ["codex", "devbox", "Last week", "The login test is flaky on Safari."],
+  ["cursor", "studio", "Mar 12", "Uploads get flaky on hotel Wi-Fi."],
+  ["opencode", "homelab", "Yesterday", "Move the tax calculation into cart.ts."],
+  ["claude", "macbook", "3 days ago", "Where does cart.ts round the total?"],
+  ["pi", "studio", "Feb 28", "The coupon fix is in cart.ts."],
+  ["codex", "devbox", "Yesterday", "Run git bisect to find the first bad commit."],
+  ["antigravity", "studio", "6 days ago", "I used git bisect to track down the crash."],
+  ["omp", "macbook", "Jan 16", "Can git bisect run the test for me?"],
+] as const;
+
+const HOLD_MS = 500;
+const VISIBLE_FRACTION = 0.43;
+
+type Frame = { term: string; mode: "typing" | "still" | "selected"; duration: number };
+
+function typeSearch(term: string, gaps: number[]): Frame[] {
+  return [
+    ...gaps.map((duration, i): Frame => ({ term: term.slice(0, i + 1), mode: "typing", duration })),
+    { term, mode: "typing", duration: 200 },
+    { term, mode: "still", duration: HOLD_MS - 300 },
+    { term, mode: "selected", duration: 100 },
+  ];
+}
+
+const frames = [
+  ...typeSearch("flaky", [140, 120, 145, 115]),
+  ...typeSearch("cart.ts", [100, 115, 120, 145, 110, 120]),
+  ...typeSearch("git bisect", [95, 110, 110, 150, 90, 100, 115, 85, 115]),
 ];
+const still = frames.find((frame) => frame.mode === "still")!;
+
+function excerpt(text: string, term: string) {
+  if (term.length < 2) return text;
+  const start = text.toLowerCase().indexOf(term);
+  const end = start + term.length;
+  return <>{text.slice(0, start)}<mark>{text.slice(start, end)}</mark>{text.slice(end)}</>;
+}
 
 export function SampleArchive() {
-  const [query, setQuery] = useState("");
-  const [typed, setTyped] = useState(false);
-  const recordedSearch = useRef(false);
-  const [selection, setSelection] = useState(samples[0]);
-  const term = query.trim();
-  const words = term.toLowerCase().split(/\s+/);
-  const matches = samples.filter((row) => {
-    const index = Object.values(row).join(" ").toLowerCase();
-    return words.every((word) => index.includes(word));
-  });
-  const current = matches.includes(selection) ? selection : matches[0];
-  // A matching prefix during typing can still end in a miss. Count once when
-  // the visitor pauses, confirms the search or leaves the field. Send no text.
-  const matched = typed && term !== "" && !!current;
-  const recordMatch = useCallback(() => {
-    if (!matched || recordedSearch.current) return;
-    recordedSearch.current = true;
-    trackAcquisitionEvent("sample_typed_match");
-  }, [matched]);
+  const figure = useRef<HTMLElement>(null);
+  const [{ term, mode }, setFrame] = useState(still);
 
   useEffect(() => {
-    if (!matched || recordedSearch.current) return;
-    const timer = window.setTimeout(recordMatch, 500);
-    return () => window.clearTimeout(timer);
-  }, [query, matched, recordMatch]);
+    const root = figure.current;
+    if (!root || !window.IntersectionObserver || !window.matchMedia) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let visible = false;
+    let timer: number | undefined;
+    let index = 0;
 
-  const managed = current?.launch.startsWith("longhouse ");
-  const highlight = (value: string) => renderHighlightedText(value, term);
+    const tick = () => {
+      const frame = frames[index];
+      setFrame(frame);
+      index = (index + 1) % frames.length;
+      timer = window.setTimeout(tick, frame.duration);
+    };
+    const update = () => {
+      window.clearTimeout(timer);
+      if (!visible || reduced.matches) {
+        index = 0;
+        setFrame(still);
+      } else if (!document.hidden) {
+        tick();
+      }
+    };
 
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = entry.intersectionRatio >= VISIBLE_FRACTION;
+      update();
+    }, { threshold: VISIBLE_FRACTION });
+    observer.observe(root);
+    reduced.addEventListener("change", update);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      window.clearTimeout(timer);
+      observer.disconnect();
+      reduced.removeEventListener("change", update);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, []);
+
+  const matches = samples.filter(([, , , text]) => text.toLowerCase().includes(term));
   return (
-    <section className="landing-section-inner sample" id="sessions" aria-label="Sample session archive">
-      <div className="sample-heading">
-        <h2>Find an old session</h2>
-        <span>4 examples · 3 machines</span>
+    <section className="landing-section-inner sample" id="sessions" aria-labelledby="search-heading">
+      <div>
+        <h2 id="search-heading">Search across agents</h2>
+        <p>Look up a phrase, filename or command across all your computers.</p>
       </div>
-      <div className="sample-book">
-        <div className="sample-bar">
-          <label>
-            <SearchIcon width={19} height={19} />
-            <input
-              type="search" aria-label="Search sample sessions" maxLength={100}
-              placeholder="Search by phrase, file or machine" autoComplete="off"
-              value={query}
-              onChange={(event) => { setTyped(true); setQuery(event.target.value); }}
-              onBlur={recordMatch}
-              onKeyDown={(event) => { if (event.key === "Enter") recordMatch(); }}
-            />
-          </label>
-          <div className="sample-examples">
-            Try
-            {["retry", "timeout", "macbook"].map((word) => (
-              <button key={word} type="button" aria-pressed={word === term}
-                onClick={() => {
-                  setTyped(false);
-                  setQuery(word === term ? "" : word);
-                  if (word !== term) trackAcquisitionEvent("sample_search", { example: word });
-                }}>{word}</button>
-            ))}
-          </div>
+      <figure
+        ref={figure}
+        role="img"
+        aria-label="An example search for flaky finds conversations in Claude Code on macbook, Codex on devbox and Cursor on studio."
+      >
+        <div className="sample-bar" aria-hidden="true">
+          <SearchIcon width={22} height={22} />
+          <span className="sample-query" data-mode={mode}>{term}</span>
+          <span className="sample-total">{matches.length} matches</span>
         </div>
-        <span className="field-reader" role="status">{matches.length} matching session{matches.length === 1 ? "" : "s"}</span>
-        {current ? (
-          <div className="sample-columns">
-            <div className="sample-list">
-              {matches.map((row) => (
-                <button type="button" key={row.title} aria-pressed={current === row}
-                  onClick={() => {
-                    setSelection(row);
-                    trackAcquisitionEvent("sample_open", { provider: row.provider });
-                  }}>
-                  <ProviderGlyph provider={row.provider} size={21} variant="bare" />
-                  <span>
-                    <strong>{highlight(row.title)}</strong>
-                    <small>{highlight(row.agent)} · {highlight(row.machine)} / {highlight(row.project)}</small>
-                  </span>
-                  <small>{row.time}</small>
-                </button>
-              ))}
-            </div>
-            <article className="sample-detail" aria-live="polite">
-              <div className="sample-source">
-                <code>$ {highlight(current.launch)}</code>
-                <span>{managed ? "Managed" : "Read only"}</span>
+        <ul aria-hidden="true">
+          {matches.slice(0, 3).map(([provider, machine, time, text]) => (
+            <li key={text}>
+              <div className="sample-by" data-provider={provider}>
+                <ProviderGlyph provider={provider} variant="bare" tone="mono" size={24} />
+                <b>{getLaunchProviderSupport(provider)?.marketingName.replace(/ (CLI|Agent)$/, "")}</b>
+                <span>on {machine}</span>
+                <span className="sample-time">{time}</span>
               </div>
-              <p><b>You</b> {highlight(current.prompt)}</p>
-              <p><b>{current.agent}</b> {highlight(current.reply)}</p>
-              <pre><span>{highlight(current.file)}</span>{"\n"}<del>− {highlight(current.before)}</del>{"\n"}<ins>+ {highlight(current.after.replaceAll("\n", "\n+ "))}</ins></pre>
-              <small>✓ {current.result}</small>
-            </article>
-          </div>
-        ) : (
-          <p className="sample-empty">No sample sessions match. <button type="button" onClick={() => setQuery("")}>Clear search</button></p>
-        )}
-      </div>
-      <p className="sample-caption">
-        {current && (managed
-          ? `You started ${current.agent} with Longhouse. You can send a follow-up from your phone while it runs on ${current.machine}. `
-          : `Longhouse imported this ${current.agent} session. You can search its history. Longhouse can’t send messages to this terminal. `)}
-        <a href="#steer-playground">See how remote control works</a>
-      </p>
+              <span className="sample-line">{excerpt(text, term)}</span>
+            </li>
+          ))}
+        </ul>
+      </figure>
     </section>
   );
 }

@@ -2416,10 +2416,13 @@
     {
       "path": "web/src/features/marketing/landing/SampleArchive.tsx",
       "providers": [
+        "antigravity",
         "claude",
         "codex",
         "cursor",
-        "opencode"
+        "omp",
+        "opencode",
+        "pi"
       ]
     },
     {
