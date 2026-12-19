@@ -1167,7 +1167,7 @@ async fn monitor_cursor_acp(
     }
     state.flush_all(transcript_path, &sink.run_id);
     crate::console_adapter::cleanup_process_group("cursor-acp", sink.process_group_id).await;
-    if let Some(proc_child) = child.as_deref_mut() {
+    if let Some(proc_child) = child {
         let _ = proc_child.wait().await;
     }
 
@@ -1351,6 +1351,8 @@ pub async fn recover_cursor_acp_turns(
 }
 
 #[cfg(test)]
+// Tests serialize process-wide env mutations with std::sync::Mutex guards across .await.
+#[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
 

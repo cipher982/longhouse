@@ -143,6 +143,13 @@ pub(crate) fn prepare_next_cursor_acp_envelope(
                 &resolution.opened_at,
             )?;
             session.origin_kind = Some("cursor_acp".to_string());
+            // The transcript names no provider session, so session_facts falls
+            // back to the Longhouse session id. The host resumes the next turn
+            // with the newest provider_session_id alias, and `cursor-agent acp`
+            // answers session/load for a Longhouse id with "Session not found".
+            // The real ACP session id is on the run's turn claim; before the
+            // claim has it, ship no id rather than a wrong one.
+            session.provider_session_id = acp_session_id_for_run(run_id);
             let mut facts = parse_result
                 .provider_facts
                 .iter()
@@ -229,6 +236,25 @@ pub(crate) fn prepare_next_cursor_acp_envelope(
     persist_prepared(conn, &path_text, prepared).map(Some)
 }
 
+/// The `cursor-agent acp` session id the engine recorded for this run when the
+/// handshake answered (`turn_claims::mark_spawned_invocation`), or `None` before
+/// that or when no claim exists.
+fn acp_session_id_for_run(run_id: &str) -> Option<String> {
+    acp_session_id_in(&crate::turn_claims::default_registry().ok()?, run_id)
+}
+
+fn acp_session_id_in(
+    registry: &crate::turn_claims::TurnClaimRegistry,
+    run_id: &str,
+) -> Option<String> {
+    registry
+        .peek(run_id)
+        .ok()
+        .flatten()?
+        .provider_thread_id
+        .filter(|id| !id.trim().is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,6 +308,40 @@ mod tests {
                 .unwrap()
                 .skipped_record_count,
             1
+        );
+    }
+
+    #[test]
+    fn acp_source_ships_the_acp_session_id_from_the_turn_claim_never_the_longhouse_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = crate::turn_claims::TurnClaimRegistry::new(dir.path().join("turn-claims"));
+        let run_id = "019c638d-0000-0000-0000-0000000000b1";
+        let session_id = "019c638d-0000-0000-0000-0000000000b2";
+        let thread_id = "019c638d-0000-0000-0000-0000000000b3";
+        let acp_session = "d7de9c45-d3a8-4415-b3fd-cc1180af1c09";
+
+        assert_eq!(acp_session_id_in(&registry, run_id), None);
+        registry
+            .claim(run_id, session_id, thread_id, None, None, "cursor")
+            .unwrap();
+        assert_eq!(acp_session_id_in(&registry, run_id), None);
+        registry
+            .mark_spawned_invocation(
+                run_id,
+                4242,
+                4242,
+                None,
+                crate::cursor_acp::CURSOR_ACP_ADAPTER,
+                "launch",
+                Some(acp_session),
+                "stdout",
+                "stderr",
+                serde_json::json!({}),
+            )
+            .unwrap();
+        assert_eq!(
+            acp_session_id_in(&registry, run_id).as_deref(),
+            Some(acp_session)
         );
     }
 }
