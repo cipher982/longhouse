@@ -69,17 +69,41 @@ fn main() {
     }
     assert!(link.status().unwrap().success(), "link pack encoder");
     if !apple {
-        let tool = compiler
-            .to_command()
-            .arg("-print-prog-name=objcopy")
-            .output()
-            .unwrap();
-        let status = Command::new(String::from_utf8(tool.stdout).unwrap().trim())
+        let objcopy = objcopy(&compiler);
+        let status = Command::new(&objcopy)
             .arg("--keep-global-symbol=lh_pack_compress_156")
             .arg(&obj)
             .status()
-            .unwrap();
-        assert!(status.success(), "isolate pack encoder symbols");
+            .unwrap_or_else(|err| panic!("run {objcopy}: {err}"));
+        assert!(
+            status.success(),
+            "isolate pack encoder symbols with {objcopy} (a cross build sets OBJCOPY_<target> to the target's objcopy)"
+        );
     }
     cc::Build::new().object(obj).compile("lh_pack_encoder_156");
+}
+
+/// The objcopy that reads the target's objects. A cross build through zig
+/// (cargo zigbuild) has no target binutils of its own and `-print-prog-name`
+/// falls back to the host's objcopy, which cannot read an aarch64 object, so
+/// the build names one in `OBJCOPY_<target>` or `OBJCOPY`, the variables cc
+/// reads for its other tools.
+fn objcopy(compiler: &cc::Tool) -> String {
+    let target = env::var("TARGET").unwrap();
+    for key in [
+        format!("OBJCOPY_{target}"),
+        format!("OBJCOPY_{}", target.replace('-', "_")),
+        "OBJCOPY".to_string(),
+    ] {
+        println!("cargo:rerun-if-env-changed={key}");
+        if let Some(tool) = env::var(&key).ok().filter(|tool| !tool.is_empty()) {
+            return tool;
+        }
+    }
+    let named = compiler
+        .to_command()
+        .arg("-print-prog-name=objcopy")
+        .output()
+        .unwrap();
+    String::from_utf8(named.stdout).unwrap().trim().to_string()
 }
