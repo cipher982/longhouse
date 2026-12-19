@@ -1324,6 +1324,17 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
         provider_error.as_deref(),
     );
     if let cursor_store::RootMessageBlobIds::Parsed(ids) = &store_snapshot.root_message_blob_ids {
+        // The original machine's committed block IDs remain stable across a
+        // move because Cursor addresses messages by content. Never reveal an
+        // uncommitted block just because this machine lacks its receipts.
+        if let Ok(bytes) = std::fs::read(db_path.with_file_name(".longhouse-visible")) {
+            let visible: HashSet<String> = serde_json::from_slice(&bytes)?;
+            render_inputs.suppressed.retain(|&(ordinal, sub)| {
+                ids.get(ordinal).is_none_or(|blob| {
+                    !visible.contains(&crate::normalize::cursor::block_id(blob, sub))
+                })
+            });
+        }
         let selected_blobs = selected_cursor_blobs(&selected);
         if ids.iter().any(|id| selected_blobs.contains_key(id)) {
             let prompt_blobs = cursor_store::read_cursor_prompt_blobs(db_path)?

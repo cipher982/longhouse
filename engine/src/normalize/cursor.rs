@@ -6,6 +6,11 @@ use crate::pipeline::items::{
     Phase, PhaseSource, Visibility,
 };
 
+pub(crate) fn block_id(blob_id: &str, subordinal: usize) -> String {
+    let key = format!("cursor:{blob_id}:{subordinal}");
+    Uuid::new_v5(&Uuid::NAMESPACE_URL, key.as_bytes()).to_string()
+}
+
 pub(crate) fn cursor_message_blocks(message: &Value) -> Vec<Value> {
     match message.get("content") {
         Some(Value::Array(values)) => values.clone(),
@@ -271,11 +276,9 @@ pub(crate) fn render_cursor_records(
             } else {
                 cursor_block_item(kind, &event_role, block, &phase)
             };
-            let event_id_material = format!("cursor:{blob_id}:{subordinal}");
             records.push(StorageV2RenderRecord {
                 item,
-                event_id: Uuid::new_v5(&Uuid::NAMESPACE_URL, event_id_material.as_bytes())
-                    .to_string(),
+                event_id: block_id(blob_id, subordinal),
                 order_time_us: clocks
                     .get(&message_order)
                     .copied()
@@ -434,7 +437,12 @@ pub(crate) fn classify_cursor_text_with(
             effective_text,
             Some("provider_notification".to_string()),
         ),
-        _ => (effective_role, effective_text, None),
+        _ => {
+            let visible = parser::strip_longhouse_continuation_wrapper(&effective_text)
+                .map(str::to_owned)
+                .unwrap_or(effective_text);
+            (effective_role, visible, None)
+        }
     }
 }
 

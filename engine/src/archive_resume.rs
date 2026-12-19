@@ -82,6 +82,11 @@ pub(crate) async fn restore(
         if provider == "cursor" {
             drop(file);
             cursor_store(archive, &tmp, parent, &id)?;
+            let mut visible = private_file(&dir.join(".longhouse-visible"))?;
+            std::io::copy(
+                &mut File::open(archive.with_extension("visible"))?,
+                &mut visible,
+            )?;
         } else {
             rewrite_header(archive, file, provider, cwd, parent, &id)?;
         }

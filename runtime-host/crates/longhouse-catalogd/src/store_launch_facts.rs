@@ -1560,6 +1560,21 @@ impl CatalogWriteStore {
                 }));
             }
 
+            // Check inside the same write transaction as the new child, after
+            // replay lookup. Two devices must not advance the same head.
+            if mechanism == "native_fork" {
+                let kind = crate::store_session_facts::BRANCH_KIND_SQL;
+                let moved: bool = conn.query_row(
+                    &format!("SELECT EXISTS(SELECT 1 FROM live_session_threads t
+                       WHERE t.parent_session_id = ?1 AND t.is_primary = 1 AND ({kind}) = 'continuation'
+                         AND NOT EXISTS (SELECT 1 FROM session_tombstones s WHERE s.session_id = t.session_id))"),
+                    params![parent_session_id], |r| r.get(0)
+                ).map_err(StoreError::from)?;
+                if moved {
+                    return Ok(json!({"found": true, "unavailable": "conversation_moved"}));
+                }
+            }
+
             // Ensure parent_thread exists
             let mut parent_thread_id: Option<String> = None;
             let mut parent_thread_branch_kind: Option<String> = None;
@@ -1791,8 +1806,8 @@ impl CatalogWriteStore {
             shell.insert("launch_surface".to_string(), json!(launch_surface));
             shell.insert("parent_thread_id".to_string(), json!(parent_thread_id));
             shell.insert("parent_session_id".to_string(), json!(parent_session_id));
-            // Only a move within the same provider advances the existing thread.
-            let branch_kind = if changing_agent { "fork" } else { "continuation" };
+            // A summary starts a separate chat. Only native history advances the thread.
+            let branch_kind = if mechanism == "native_fork" { "continuation" } else { "fork" };
             shell.insert("branch_kind".to_string(), json!(branch_kind));
 
             create_live_console_session_shell(conn, &shell, now)?;

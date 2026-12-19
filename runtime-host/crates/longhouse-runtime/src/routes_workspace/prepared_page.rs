@@ -211,7 +211,7 @@ impl PageRequest<'_> {
             return Err(super::projection::input_origins_unavailable());
         };
         let prepare = |page: &RenderPageResult| {
-            let (items, ends) = project_page_items(
+            let (mut items, ends) = project_page_items(
                 id,
                 provider,
                 closed,
@@ -225,6 +225,7 @@ impl PageRequest<'_> {
                 machine,
                 &origins,
             );
+            super::detail::insert_machine_change(&mut items, &resolved.legacy_facts);
             let items = with_input_rows(
                 items,
                 rows.as_deref(),

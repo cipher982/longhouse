@@ -75,6 +75,24 @@ pub(super) fn requested_input_rows(
     (inputs == Some("rows")).then(|| input_rows(receipts))
 }
 
+pub(super) fn insert_machine_change(items: &mut Vec<Value>, facts: &Value) {
+    let catalog = &facts["catalog"];
+    let Some(request) = catalog["continuation_request_id"].as_str() else {return;};
+    let Some(index) = items.iter().position(|item| {
+        item.pointer("/event/input_origin/client_request_id").and_then(Value::as_str) == Some(request)
+    }) else {return;};
+    let lineage = &facts["continuation_lineage"];
+    items.insert(index, json!({
+        "kind": "seam",
+        "session_id": catalog["session_id"],
+        "timestamp": items[index]["timestamp"],
+        "continued_from_session_id": catalog["continued_from_session_id"],
+        "continuation_kind": "continuation",
+        "origin_label": lineage["origin_label"],
+        "parent_origin_label": lineage["parent_origin_label"],
+    }));
+}
+
 /// Splice the requested input rows into a page of items, in commit order.
 pub(super) fn with_input_rows(
     items: Vec<Value>,
@@ -346,7 +364,7 @@ async fn session_workspace_impl(
         else {
             return input_origins_unavailable();
         };
-        let (items, turn_ends) = project_page_items(
+        let (mut items, turn_ends) = project_page_items(
             effective_uuid,
             provider,
             closed,
@@ -360,6 +378,7 @@ async fn session_workspace_impl(
             machine_name,
             &origins,
         );
+        insert_machine_change(&mut items, &resolved.legacy_facts);
         let items = with_input_rows(
             items,
             rows.as_deref(),

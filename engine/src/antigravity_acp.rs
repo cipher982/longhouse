@@ -2358,6 +2358,26 @@ fn read_session_identity(stdout_path: &Path) -> Result<Option<String>> {
     Ok(Some(id.to_string()))
 }
 
+// ACP loads context from the conversation DB but only appends new steps to
+// the JSONL. Seed the independent display source before starting the process.
+pub(crate) fn restore_transcript(archive: &Path, session_id: &str, native: &str) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    validate_uuid(native, "Antigravity session id")?;
+    let root = antigravity_brain_root().context("HOME is unset")?;
+    let path = conversation_transcript_path(&root, native);
+    crate::codex_attachments::create_dir_owner_only(path.parent().context("missing logs path")?)?;
+    let mut source = std::fs::File::open(archive)?;
+    persist_transcript_binding(&path, session_id, native)?;
+    let mut target = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)?;
+    std::io::copy(&mut source, &mut target)?;
+    target.sync_all()?;
+    Ok(())
+}
+
 fn persist_transcript_binding(
     transcript: &Path,
     session_id: &str,

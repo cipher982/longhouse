@@ -32,10 +32,16 @@ const MAX_CONTINUATION_CHAIN_DEPTH: usize = 64;
 
 // The first agent handoffs were stored as continuations. Interpret each
 // cross-provider edge as a fork in both directions without rewriting history.
+// A restore that failed before producing a transcript must leave the
+// source in the timeline and available for a retry.
 // Caller aliases the child thread as t. Its parent_thread_id is indexed by PK.
 pub(crate) const BRANCH_KIND_SQL: &str = "CASE WHEN t.branch_kind = 'continuation' AND EXISTS (\
     SELECT 1 FROM live_session_threads parent WHERE parent.id = t.parent_thread_id \
-    AND parent.provider <> t.provider) THEN 'fork' ELSE t.branch_kind END";
+    AND parent.provider <> t.provider) THEN 'fork' \
+    WHEN t.branch_kind = 'continuation' AND EXISTS (\
+    SELECT 1 FROM live_console_turns first WHERE first.thread_id = t.id \
+    AND first.fork_from_session_id IS NOT NULL AND first.state IN ('failed', 'cancelled') \
+    AND first.transcript_started_at IS NULL) THEN 'fork' ELSE t.branch_kind END";
 
 // The launch row stores a snapshot of the original task. Only agent forks
 // inherit it permanently. Native same-agent branches keep their own titles.
@@ -1777,6 +1783,18 @@ pub(crate) fn assemble_session_facts(
             }
         }
         if let Some(lineage) = lineages_by_sid.get(sid) {
+            if let Some(thread_id) = tid.filter(|_| catalog.get("continuation_kind").and_then(Value::as_str) == Some("continuation")) {
+                // Only the receipt that opened this segment marks a machine
+                // change. A page of later messages must never repeat it.
+                let first_request: Option<String> = conn.query_row(
+                    "SELECT r.client_request_id FROM live_console_turns t
+                     JOIN live_session_input_receipts r ON r.id = t.receipt_id
+                     WHERE t.thread_id = ?1 AND t.provider_prompt_prefix IS NOT NULL
+                     ORDER BY t.created_at, t.id LIMIT 1",
+                    params![thread_id], |r| r.get(0)
+                ).optional().map_err(StoreError::from)?;
+                catalog.insert("continuation_request_id".into(), json!(first_request));
+            }
             for (dest, source) in [
                 ("thread_root_session_id", "root_session_id"),
                 ("thread_head_session_id", "head_session_id"),
@@ -2084,6 +2102,9 @@ fn resolve_continuation_lineages(
         if chain_ids.len() <= 1 {
             continue;
         }
+        if let Some(parent) = path_ids.iter().rev().nth(1) {
+            needed_meta.insert(parent.clone());
+        }
         needed_meta.insert(chain_ids[0].clone());
         needed_meta.insert(chain_ids[chain_ids.len() - 1].clone());
         for csid in &path_ids[1..] {
@@ -2187,6 +2208,8 @@ fn resolve_continuation_lineages(
                 "root_summary_title": meta_str(root_id, "summary_title").map(|s| truncate_utf8(&s, 255)),
                 "root_first_user_message_preview": meta_str(root_id, "first_user_message_preview").map(|s| truncate_utf8(&s, 384)),
                 "root_origin_label": origin_label(root_id),
+                "parent_origin_label": path_ids.iter().rev().nth(1).and_then(|id|origin_label(id)),
+                "origin_label": origin_label(&chain_ids[path_ids.len()-1]),
                 "head_origin_label": origin_label(head_id),
             }),
         );

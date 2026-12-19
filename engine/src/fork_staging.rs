@@ -192,7 +192,7 @@ async fn staging_target_for_provider(
     let parsed_scope_id = Uuid::parse_str(staging_scope_id.trim())
         .with_context(|| format!("invalid staging_scope_id UUID: {staging_scope_id}"))?;
     match provider {
-        "claude" | "pi" | "omp" | "opencode" | "cursor" | "codex-copy" => {
+        "claude" | "pi" | "omp" | "opencode" | "cursor" | "antigravity" | "codex-copy" => {
             let dir = crate::codex_attachments::tmp_root()
                 .join(CLAUDE_FORK_STAGE_SUBDIR)
                 .join(parsed_scope_id.to_string());
@@ -709,7 +709,62 @@ pub async fn stage_parent_transcript(
         target.cleanup_now();
         return Err(err);
     }
+    if provider == "cursor" {
+        capture_cursor_visibility(http, api_url, api_token, parent_session_id, &target.path)
+            .await?;
+    }
     Ok(target)
+}
+
+// Cursor's SQLite file includes abandoned attempts. Only the source's
+// committed assistant blocks can be shown again without local hook receipts.
+async fn capture_cursor_visibility(
+    http: &reqwest::Client,
+    api_url: &str,
+    token: &str,
+    parent: &str,
+    archive: &Path,
+) -> Result<()> {
+    let mut ids = Vec::new();
+    let mut cursor = None::<String>;
+    let url = format!(
+        "{}/api/agents/sessions/{parent}/events",
+        api_url.trim_end_matches('/')
+    );
+    for _ in 0..MAX_RAW_PAGES {
+        let mut req = http
+            .get(&url)
+            .header("X-Agents-Token", token)
+            .query(&[("limit", 1000)]);
+        if let Some(c) = cursor.as_deref() {
+            req = req.query(&[("cursor", c)]);
+        }
+        let page: serde_json::Value = req.send().await?.error_for_status()?.json().await?;
+        for event in page["events"].as_array().context("Missing Cursor events")? {
+            if event["role"] == "assistant" {
+                if let Some(id) = event["event_id"].as_str() {
+                    ids.push(Uuid::parse_str(id)?.to_string());
+                }
+            }
+        }
+        if page["has_more"] != true {
+            let file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(archive.with_extension("visible"))?;
+            serde_json::to_writer(file, &ids)?;
+            return Ok(());
+        }
+        let next = page["next_cursor"]
+            .as_str()
+            .context("Missing Cursor history page")?;
+        if cursor.as_deref() == Some(next) {
+            bail!("Repeated Cursor history page");
+        }
+        cursor = Some(next.to_owned());
+    }
+    bail!("Cursor history exceeds page limit")
 }
 
 async fn write_staged_transcript(

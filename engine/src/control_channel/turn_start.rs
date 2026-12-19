@@ -291,17 +291,31 @@ pub(super) async fn execute_turn_start(
                 let parent_thread_id = fork_provider_thread_id.as_deref().unwrap_or("");
                 match tokio::time::timeout(
                     Duration::from_secs(crate::fork_staging::FORK_STAGE_DEADLINE_SECS),
-                    crate::fork_staging::stage_antigravity_fork(
-                        &http,
-                        &config.api_url,
-                        api_token,
-                        parent_session_id,
-                        parent_thread_id,
-                    ),
+                    async {
+                        let agy = crate::fork_staging::stage_antigravity_fork(
+                            &http,
+                            &config.api_url,
+                            api_token,
+                            parent_session_id,
+                            parent_thread_id,
+                        )
+                        .await?;
+                        let history = crate::fork_staging::stage_parent_transcript(
+                            &http,
+                            &config.api_url,
+                            api_token,
+                            "antigravity",
+                            parent_session_id,
+                            parent_thread_id,
+                            &staging_scope_id,
+                        )
+                        .await?;
+                        Ok::<_, anyhow::Error>((history, agy))
+                    },
                 )
                 .await
                 {
-                    Ok(Ok(staged_agy)) => (None, Some(staged_agy)),
+                    Ok(Ok((history, staged_agy))) => (Some(history), Some(staged_agy)),
                     Ok(Err(error)) => {
                         if let Some(dir) = staging_dir.as_ref() {
                             crate::input_attachments::cleanup_dir(dir);
@@ -504,17 +518,26 @@ pub(super) async fn execute_turn_start(
     let (resume_provider_thread_id, fork_provider_thread_id) =
         if let Some(archive) = staged_fork.as_ref().filter(|_| provider != "claude") {
             let profile = payload_optional_string(payload, "profile");
-            let result = crate::archive_resume::restore(
-                &provider,
-                &archive.path,
-                &cwd,
-                fork_provider_thread_id.as_deref().unwrap_or_default(),
-                profile.as_deref(),
-                session_id,
-                &thread_id,
-                &run_id,
-            )
-            .await;
+            let result = if let Some(agy) = staged_antigravity_fork.as_ref() {
+                crate::antigravity_acp::restore_transcript(
+                    &archive.path,
+                    session_id,
+                    &agy.conversation_id,
+                )
+                .map(|()| (agy.conversation_id.clone(), None))
+            } else {
+                crate::archive_resume::restore(
+                    &provider,
+                    &archive.path,
+                    &cwd,
+                    fork_provider_thread_id.as_deref().unwrap_or_default(),
+                    profile.as_deref(),
+                    session_id,
+                    &thread_id,
+                    &run_id,
+                )
+                .await
+            };
             match result {
                 Ok((id, file)) => {
                     resume_file = file;

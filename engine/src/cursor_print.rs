@@ -165,7 +165,8 @@ pub async fn start_cursor_print_turn(
     // A restored store already supplies these turns to Cursor. Replaying
     // stdout on top of it duplicates both sides of every follow-up.
     let provider_prompt = if config.resume_provider_thread_id.is_some()
-        && crate::cursor_visibility::configured_cursor_store(&provider_thread_id).is_none()
+        && !crate::cursor_visibility::configured_cursor_store(&provider_thread_id)
+            .is_some_and(|db| db.with_file_name(".longhouse-visible").is_file())
     {
         cursor_resume_prompt(
             &crate::turn_claims::default_registry()?.list_all()?,

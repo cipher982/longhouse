@@ -1235,7 +1235,8 @@ pub async fn list_continuation_targets_handler(
     };
 
     let has_provider_thread_id = parent.provider_session_id.is_some();
-    let has_raw = if CROSS_DEVICE_NATIVE_FORK_PROVIDERS.contains(&parent.provider.as_str())
+    let has_raw = if (CROSS_DEVICE_NATIVE_FORK_PROVIDERS.contains(&parent.provider.as_str())
+        || NATIVE_STATE_FORK_PROVIDERS.contains(&parent.provider.as_str()))
         && has_provider_thread_id
     {
         session_has_raw_archive(&state, &parent.id, caller.owner_id).await
@@ -1374,6 +1375,7 @@ pub async fn list_continuation_targets_handler(
             "native_fork"
         } else if NATIVE_STATE_FORK_PROVIDERS.contains(&parent.provider.as_str())
             && has_provider_thread_id
+            && has_raw
             && origin_can_export
             && conn_opt.is_none_or(|m| {
                 m.supports
@@ -1741,6 +1743,7 @@ pub async fn create_session_continuation_handler(
         {
             mechanism = "native_fork";
         } else if NATIVE_STATE_FORK_PROVIDERS.contains(&target_provider.as_str())
+            && session_has_raw_archive(&state, &parent.id, caller.owner_id).await
             && target_machine
                 .supports
                 .iter()
@@ -1938,7 +1941,9 @@ pub async fn create_session_continuation_handler(
     if let Some(unavail) = str_field(&res, "unavailable") {
         return json_err(
             StatusCode::CONFLICT,
-            json!({"code": unavail, "message": "Continuation target is unavailable"}),
+            json!({"code": unavail, "message": if unavail == "conversation_moved" {
+                "This conversation has already moved. Open the latest continuation to switch machines."
+            } else { "Continuation target is unavailable" }}),
         );
     }
 

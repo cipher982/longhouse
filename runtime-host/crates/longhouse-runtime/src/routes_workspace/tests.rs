@@ -860,3 +860,20 @@ fn attach_images_capability_follows_send_mode_and_provider() {
     let caps = build_session_capabilities_json(&unknown_provider, &helm);
     assert_eq!(caps["attach_images"], json!(false));
 }
+
+#[test]
+fn machine_change_sits_before_the_first_destination_input_only() {
+    let facts = json!({
+        "catalog": {"continuation_request_id":"move","session_id":"b","continued_from_session_id":"a"},
+        "continuation_lineage": {"origin_label":"desktop","parent_origin_label":"laptop"}
+    });
+    let row = |id: &str| json!({"timestamp":"2026-01-01T12:00:00Z","kind":"event","event":{"input_origin":{"client_request_id":id}}});
+    let mut items = vec![row("old"),row("move"),row("later")];
+    super::detail::insert_machine_change(&mut items, &facts);
+    assert_eq!(items[1]["kind"], "seam");
+    assert_eq!(items[1]["origin_label"], "desktop");
+    assert_eq!(items[2], row("move"));
+    let mut next = vec![row("later")];
+    super::detail::insert_machine_change(&mut next, &facts);
+    assert_eq!(next.len(), 1);
+}
