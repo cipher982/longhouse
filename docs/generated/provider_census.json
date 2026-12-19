@@ -2109,6 +2109,17 @@
       ]
     },
     {
+      "path": "server/zerg/qa/continuation_cache_probe.py",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "omp",
+        "opencode",
+        "pi"
+      ]
+    },
+    {
       "path": "server/zerg/qa/conversation_reset.py",
       "providers": [
         "antigravity",

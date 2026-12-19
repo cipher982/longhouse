@@ -18,6 +18,11 @@ A cell is one of:
     ``web/omp/helm:tool``: the same live turn watched by headless Chromium on the scratch host's own web bundle
     (scripts/qa/web-paint-e2e.py --film). Its evidence is a contact sheet of the frames a person would have seen, with the
     single frames and film.json beside it, for an agent to look at.
+  * a cache cell, ``cache/<provider>``: whether the provider's prompt cache survives a Console turn and a move to
+    another machine (``zerg.qa.continuation_cache_probe``). Two Machine Agents share one scratch Runtime Host; machine A
+    runs two Console turns, the session moves to machine B (same folder path) through the continuation API, and B runs
+    one more. PASS when every request on one machine repeats the one before it byte for byte and the move keeps or
+    loses the prefix as that module's ``MOVE_KEEPS_PREFIX`` records. Its evidence is every request body.
   * a factory producer cell, an assertion id such as ``pi_helm_steer_active``, run by its producer
     (``server/zerg/qa``) against a scratch Runtime Host with the credential-free scripted model. A producer runs
     its whole lifecycle once and every named cell of it is read from that one result.
@@ -126,6 +131,9 @@ TT_CELL = re.compile(r"^(?P<provider>[a-z]+)/(?P<mode>helm|console|shadow)(?::(?
 # filmed: its contact sheet and frames come back with the evidence for an agent to look at.
 WEB_CELL = re.compile(r"^web/(?P<provider>[a-z]+)/(?P<mode>helm|console)(?::(?P<scenario>thinking|tool|subagent))?$")
 ASSERTION_CELL = re.compile(r"^[a-z][a-z0-9_]+$")
+# A cache cell, ``cache/<provider>``: two Machine Agents on one scratch host, two Console turns on machine A, a move to
+# machine B and one more turn, comparing every request's prompt prefix (zerg.qa.continuation_cache_probe).
+CACHE_CELL = re.compile(r"^cache/(?P<provider>[a-z]+)$")
 
 # Producers whose proof-host envelope has been run end to end against the scripted model. The factory builds each
 # producer's argv from its own plan; this is the part of that this runner restates, so a producer is added here only
@@ -169,6 +177,12 @@ def parse_cells(text: str) -> list[str]:
 def classify(cell: str) -> tuple[str, dict]:
     """("tt", {...}) for a Terminal Truth cell, ("web", {...}) for a web cell, ("producer", {...}) for an assertion id, or ("bad", {reason})."""
 
+    cache = CACHE_CELL.match(cell)
+    if cache:
+        provider = cache["provider"]
+        if provider not in TT_PROVIDERS or provider in TT_FAKE_PROVIDERS:
+            return "bad", {"reason": f"no cache cell for {provider!r}: its CLI is not run against the scripted model here"}
+        return "cache", {"provider": provider}
     web = WEB_CELL.match(cell)
     if web:
         provider, mode, scenario = web["provider"], web["mode"], web["scenario"] or "tool"
@@ -189,7 +203,7 @@ def classify(cell: str) -> tuple[str, dict]:
     if ASSERTION_CELL.match(cell):
         return "producer", {"assertion": cell}
     return "bad", {
-        "reason": "not a cell name: use provider/mode[:scenario] (claude/helm:tool), web/provider/mode[:scenario] (web/omp/helm:tool) or a producer assertion id (pi_helm_steer_active)"
+        "reason": "not a cell name: use provider/mode[:scenario] (claude/helm:tool), web/provider/mode[:scenario] (web/omp/helm:tool), cache/provider (cache/codex) or a producer assertion id (pi_helm_steer_active)"
     }
 
 
@@ -753,6 +767,31 @@ class ProofRun:
         if any_fail:
             self.keep_scratch_evidence(f"tt-{label}")
 
+    def run_cache_cell(self, cell: dict, engine: Path, cli: Path, verdicts: dict[str, dict]) -> None:
+        provider = cell["provider"]
+        out = self.out / "cache"
+        argv = [self.venv_python(), "-m", "zerg.qa.continuation_cache_probe", "--provider", provider, "--engine", str(engine),
+                "--longhouse-cli", str(cli), "--out", str(out), "--same-cwd"]  # fmt: skip
+        t0 = time.monotonic()
+        code = self.run(
+            argv,
+            cwd=self.tree,
+            env=self.py_env(),
+            log_path=self.out / f"cache-{provider}.log",
+            timeout=self.cell_timeout or CELL_TIMEOUT_S * 2,
+            label=f"cache probe {provider}",
+        )
+        seconds = time.monotonic() - t0
+        result_path = out / provider / "result.json"
+        result = json.loads(result_path.read_text()) if result_path.is_file() else {}
+        if result.get("verdict"):
+            verdict, reason = result["verdict"], result["detail"]
+        else:
+            verdict = "FAIL"
+            reason = result.get("error") or ("timed out" if code == 124 else f"cache probe produced no result (exit {code})")
+        evidence = f"cache/{provider}/result.json" if result_path.is_file() else f"cache-{provider}.log"
+        verdicts[cell["name"]] = {"verdict": verdict, "reason": reason, "seconds": seconds, "evidence": evidence}
+
     def bun(self) -> Path:
         """The repo's pinned Bun (package.json packageManager), downloaded once per version."""
 
@@ -1134,10 +1173,12 @@ def on_host(args: argparse.Namespace) -> int:
                 run.prepare_tree()
             with run.phase("venv"):
                 run.sync_venv()
-            tt, web, producer_cells = [], [], []
+            tt, web, producer_cells, cache_cells = [], [], [], []
             for name in order:
                 kind, info = classify(name)
-                if kind == "tt":
+                if kind == "cache":
+                    cache_cells.append({**info, "name": name})
+                elif kind == "tt":
                     tt.append({**info, "name": name})
                 elif kind == "web":
                     web.append({**info, "name": name})
@@ -1164,8 +1205,8 @@ def on_host(args: argparse.Namespace) -> int:
                     }  # fmt: skip
                 else:
                     runnable_producers.setdefault(info["producer_id"], []).append({**cell, **info})
-            if tt or web or runnable_producers:
-                providers = {c["provider"] for c in [*tt, *web] if c["provider"] not in TT_FAKE_PROVIDERS} | {
+            if tt or web or runnable_producers or cache_cells:
+                providers = {c["provider"] for c in [*tt, *web, *cache_cells] if c["provider"] not in TT_FAKE_PROVIDERS} | {
                     PROOF_PRODUCERS[p][0] for p in runnable_producers
                 }
                 with run.phase("providers"):
@@ -1195,6 +1236,16 @@ def on_host(args: argparse.Namespace) -> int:
                                 }
                             continue
                         run.run_tt_group(scenario, warm, cells, engine, cli, verdicts)
+                    for cell in cache_cells:
+                        if run.remaining() < 30:
+                            verdicts[cell["name"]] = {
+                                "verdict": "FAIL",
+                                "reason": "run deadline reached before this cell started",
+                                "seconds": 0,
+                                "evidence": "",
+                            }
+                            continue
+                        run.run_cache_cell(cell, engine, cli, verdicts)
                     for cell in web:
                         if run.remaining() < 30:
                             verdicts[cell["name"]] = {
