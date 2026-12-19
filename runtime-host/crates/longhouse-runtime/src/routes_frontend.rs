@@ -898,7 +898,7 @@ pub fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
     false
 }
 
-const HTML_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' ws: wss: https:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'";
+const HTML_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss: https:; frame-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'";
 
 fn apply_html_security_headers(
     mut builder: axum::http::response::Builder,
@@ -2334,6 +2334,8 @@ mod tests {
             .unwrap();
         assert!(csp.contains("frame-ancestors 'none'"));
         assert!(csp.contains("object-src 'none'"));
+        assert!(csp.contains("media-src 'self' data: blob:"));
+        assert!(csp.contains("frame-src 'self' blob:"));
 
         let js_resp = build_bytes_response(
             b"console.log(1);".to_vec(),
