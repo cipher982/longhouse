@@ -37,6 +37,10 @@ if [[ "$target" != "fake-zerg" ]]; then
   echo "Unexpected ssh target: $target" >&2
   exit 1
 fi
+if [[ "$cmd" == *"docker inspect"* ]]; then
+  printf '%s\n' "${FAKE_CONTAINER_RUNNING:-true}"
+  exit 0
+fi
 if [[ "$cmd" == python3\ -* ]]; then
   printf '%s' '{
     "db_path": "/srv/longhouse/demo/longhouse-live.db",
@@ -173,5 +177,22 @@ assert payload["database"]["runtime_state"]["phase"] == "running"
 assert payload["log_counts"]["agents_ingest"] == 1
 assert payload["logs"] == ["session sess-1 log line"]
 PY
+
+
+# A tenant whose container does not run on the host being read (it moved) is refused, not reported as missing.
+REFUSED_OUTPUT="$TMP_DIR/refused.txt"
+if PATH="$TMP_DIR/bin:$PATH" \
+  HOSTED_INSTANCE_HELPER="$FAKE_HELPER" \
+  HOSTED_SESSION_DEBUG_SSH_TARGET="fake-zerg" \
+  FAKE_CONTAINER_RUNNING="false" \
+  bash "$ROOT_DIR/ops/hosted-session-debug.sh" --subdomain demo --session sess-1 >"$REFUSED_OUTPUT" 2>&1; then
+  echo "Expected a stopped tenant container to be refused"
+  exit 1
+fi
+if ! grep -q "longhouse-demo is not running on fake-zerg" "$REFUSED_OUTPUT"; then
+  echo "Expected the refusal to name the container and host"
+  cat "$REFUSED_OUTPUT"
+  exit 1
+fi
 
 echo "hosted-session-debug helper tests passed"

@@ -44,7 +44,10 @@ read-only over ssh, summarizes the session's `live_sessions`, `live_runtime_stat
 (a database without live tables falls back to the legacy tables), and summarizes
 WriteSerializer pressure and request counts from tenant logs. It needs
 `CONTROL_PLANE_ADMIN_TOKEN` or `ADMIN_TOKEN` (Infisical, see the hosted-operations runbook) and
-ssh to the runtime host (`HOSTED_SESSION_DEBUG_SSH_TARGET`). Pass `--subdomain`
+ssh to the runtime host that holds the tenant (`HOSTED_SESSION_DEBUG_SSH_TARGET`, plus
+`HOSTED_SESSION_DEBUG_SSH_OPTS` for a host reached with its own key; the runbook says which host
+holds which tenant). It refuses when the tenant's container is not running on that host, because a
+tenant that moved leaves a stale copy of its data behind. Pass `--subdomain`
 or set `LONGHOUSE_DEFAULT_SUBDOMAIN`. Prefer it over
 hand-written `ssh` plus guessed DB paths. Auth helpers are in
 `scripts/lib/hosted-instance.sh`.

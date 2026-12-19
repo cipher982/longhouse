@@ -4,6 +4,10 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HOSTED_INSTANCE_HELPER="${HOSTED_INSTANCE_HELPER:-$ROOT_DIR/scripts/lib/hosted-instance.sh}"
 SSH_TARGET="${HOSTED_SESSION_DEBUG_SSH_TARGET:-cube}"
+# Extra ssh arguments, split on spaces, for a runtime host reached with its own key (see the private
+# hosted-operations runbook for which host holds which tenant).
+read -r -a SSH_OPTS <<<"${HOSTED_SESSION_DEBUG_SSH_OPTS:-}"
+remote() { ssh ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} "$SSH_TARGET" "$@"; }
 
 if [[ ! -f "$HOSTED_INSTANCE_HELPER" ]]; then
   echo "Hosted instance helper missing: $HOSTED_INSTANCE_HELPER" >&2
@@ -33,7 +37,8 @@ What it does:
 
 Requirements:
   - CONTROL_PLANE_ADMIN_TOKEN (or ADMIN_TOKEN)
-  - SSH access to host "cube" (override with HOSTED_SESSION_DEBUG_SSH_TARGET)
+  - SSH access to the runtime host that holds the tenant: "cube" unless HOSTED_SESSION_DEBUG_SSH_TARGET
+    names another (HOSTED_SESSION_DEBUG_SSH_OPTS adds ssh arguments such as "-i <key>")
 
 Options:
   --subdomain <name>   Hosted instance subdomain (required unless $LONGHOUSE_DEFAULT_SUBDOMAIN is set)
@@ -145,8 +150,17 @@ if [[ -z "$CONTAINER_NAME" ]]; then
   exit 1
 fi
 
+# A tenant that moved leaves its old data behind on the previous host. Reading that copy reports
+# the session as missing, so refuse unless the tenant's container runs on the host being read.
+CONTAINER_STATE="$(remote "docker inspect -f '{{.State.Running}}' '$CONTAINER_NAME' 2>/dev/null || echo missing")"
+if [[ "$CONTAINER_STATE" != "true" ]]; then
+  echo "$CONTAINER_NAME is not running on $SSH_TARGET (${CONTAINER_STATE:-no answer}), so its data there is not live." >&2
+  echo "Point HOSTED_SESSION_DEBUG_SSH_TARGET (and HOSTED_SESSION_DEBUG_SSH_OPTS) at the runtime host that holds $INSTANCE_SUBDOMAIN." >&2
+  exit 1
+fi
+
 SQLITE_FILE="$(mktemp)"
-ssh "$SSH_TARGET" "python3 - '$HOST_DB_PATH' '$SESSION_ID' '$LIMIT'" > "$SQLITE_FILE" <<'PY'
+remote "python3 - '$HOST_DB_PATH' '$SESSION_ID' '$LIMIT'" > "$SQLITE_FILE" <<'PY'
 import json
 import sqlite3
 import sys
@@ -408,7 +422,7 @@ json.dump(payload, sys.stdout, default=str)
 PY
 
 RAW_LOGS_FILE="$(mktemp)"
-ssh "$SSH_TARGET" "docker logs --since '$LOGS_SINCE' '$CONTAINER_NAME' 2>&1 || true" > "$RAW_LOGS_FILE"
+remote "docker logs --since '$LOGS_SINCE' '$CONTAINER_NAME' 2>&1 || true" > "$RAW_LOGS_FILE"
 
 COUNTS_FILE="$(mktemp)"
 python3 - "$RAW_LOGS_FILE" > "$COUNTS_FILE" <<'PY'
@@ -448,7 +462,7 @@ PY
 
 if [[ "$SHOW_LOGS" == "true" ]]; then
   LOGS_FILE="$(mktemp)"
-  ssh "$SSH_TARGET" \
+  remote \
     "docker logs --since '$LOGS_SINCE' '$CONTAINER_NAME' 2>&1 | grep -F '$SESSION_ID' | tail -n 80 || true" \
     > "$LOGS_FILE"
 fi
