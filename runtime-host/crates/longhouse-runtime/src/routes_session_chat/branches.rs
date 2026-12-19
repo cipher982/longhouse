@@ -1780,7 +1780,10 @@ pub async fn create_session_continuation_handler(
                         }
                     }
                 }
-            } else if has_checkpoint(&state, &parent, caller.owner_id).await {
+            }
+            // An online origin may have gone to sleep during the export.
+            // Reuse only the checkpoint for this exact native id and run.
+            if mechanism != "native_fork" && has_checkpoint(&state, &parent, caller.owner_id).await {
                 mechanism = "native_fork";
             }
         }

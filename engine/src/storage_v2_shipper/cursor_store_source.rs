@@ -1327,15 +1327,38 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
         // The original machine's committed block IDs remain stable across a
         // move because Cursor addresses messages by content. Never reveal an
         // uncommitted block just because this machine lacks its receipts.
-        if let Ok(bytes) = std::fs::read(db_path.with_file_name(".longhouse-visible")) {
-            let visible: HashSet<String> = serde_json::from_slice(&bytes)?;
-            render_inputs.suppressed.retain(|&(ordinal, sub)| {
-                ids.get(ordinal).is_none_or(|blob| {
-                    !visible.contains(&crate::normalize::cursor::block_id(blob, sub))
-                })
-            });
-        }
         let selected_blobs = selected_cursor_blobs(&selected);
+        let witness = db_path.with_file_name(".longhouse-visible");
+        if witness.try_exists()? {
+            let (inherited, visible): (HashSet<String>, HashSet<String>) =
+                serde_json::from_slice(&std::fs::read(witness)?)?;
+            render_inputs.suppressed.retain(|&(ordinal, _)| {
+                ids.get(ordinal)
+                    .is_none_or(|blob| !inherited.contains(blob))
+            });
+            for (ordinal, blob) in ids
+                .iter()
+                .enumerate()
+                .filter(|(_, blob)| inherited.contains(*blob))
+            {
+                let Some((_, _, bytes)) = selected_blobs.get(blob) else {
+                    continue;
+                };
+                let Ok(msg) = serde_json::from_slice::<Value>(bytes) else {
+                    continue;
+                };
+                if msg["role"] != "assistant" {
+                    continue;
+                }
+                for (sub, block) in cursor_message_blocks(&msg).iter().enumerate() {
+                    if matches!(block["type"].as_str(), Some("text" | "reasoning"))
+                        && !visible.contains(&crate::normalize::cursor::block_id(blob, sub))
+                    {
+                        render_inputs.suppressed.push((ordinal, sub));
+                    }
+                }
+            }
+        }
         if ids.iter().any(|id| selected_blobs.contains_key(id)) {
             let prompt_blobs = cursor_store::read_cursor_prompt_blobs(db_path)?
                 .into_iter()

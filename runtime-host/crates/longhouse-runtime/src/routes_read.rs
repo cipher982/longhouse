@@ -443,6 +443,18 @@ pub(crate) async fn turn_index_impl(
         .ok()
         .filter(|v| v.get("found").and_then(Value::as_bool) == Some(true));
 
+    // Older segmented handoffs have no complete local turn index.
+    if let Some(catalog) = focus_session.as_ref().and_then(|v| v.pointer("/row/facts/catalog")) {
+        if catalog["continued_from_session_id"].as_str().is_some_and(|s| !s.is_empty())
+            && catalog["continuation_kind"] != "fork"
+            && catalog["continuation_request_id"].is_null()
+        {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"detail": "Multi-segment continuation turn index is not yet supported"})),
+            ).into_response();
+        }
+    }
     // A native continuation contains its own history. Its event ids and
     // turn index are local to this segment, just like an explicit fork.
     if !found || retired {

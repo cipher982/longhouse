@@ -81,14 +81,21 @@ pub(crate) async fn restore(
         let file = private_file(&tmp)?;
         if provider == "cursor" {
             drop(file);
-            cursor_store(archive, &tmp, parent, &id)?;
-            let mut visible = private_file(&dir.join(".longhouse-visible"))?;
-            std::io::copy(
-                &mut File::open(archive.with_extension("visible"))?,
-                &mut visible,
+            let messages = cursor_store(archive, &tmp, parent, &id)?;
+            let visible: Vec<String> =
+                serde_json::from_reader(File::open(archive.with_extension("visible"))?)?;
+            serde_json::to_writer(
+                private_file(&dir.join(".longhouse-visible"))?,
+                &(messages, visible),
             )?;
+            crate::cursor_print::reserve_restore(session_id, thread_id, run_id, &id)?;
         } else {
             rewrite_header(archive, file, provider, cwd, parent, &id)?;
+            // Publish only after discovery knows the owning managed session.
+            crate::managed_source_claim::reserve(session_id, provider, &dest, cwd, None, None)?;
+            crate::managed_source_claim::confirm_identity(
+                session_id, provider, &dest, &id, None, None,
+            )?;
         }
         // A hard link publishes a complete file without replacing a prior one.
         fs::hard_link(&tmp, &dest)?;
@@ -232,11 +239,19 @@ fn opencode_import(archive: &Path, cwd: &Path, parent: &str, id: &str) -> Result
     Ok(json!({"info":info,"messages":output}))
 }
 
-fn cursor_store(archive: &Path, dest: &Path, parent: &str, id: &str) -> Result<()> {
+fn cursor_value(bytes: Vec<u8>, kind: &str) -> Result<rusqlite::types::Value> {
+    match kind {
+        "text" => Ok(rusqlite::types::Value::Text(String::from_utf8(bytes)?)),
+        "blob" => Ok(rusqlite::types::Value::Blob(bytes)),
+        _ => bail!("Unexpected Cursor storage class"),
+    }
+}
+
+fn cursor_store(archive: &Path, dest: &Path, parent: &str, id: &str) -> Result<Vec<String>> {
     use crate::cursor_store::{decode_hex, hex_bytes};
     let mut db = rusqlite::Connection::open(dest)?;
     let tx = db.transaction()?;
-    tx.execute_batch("CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT); CREATE TABLE blobs(id TEXT PRIMARY KEY,data BLOB);")?;
+    tx.execute_batch("CREATE TABLE meta(key TEXT PRIMARY KEY,value BLOB); CREATE TABLE blobs(id TEXT PRIMARY KEY,data BLOB);")?;
     let mut root = None;
     for line in BufReader::new(File::open(archive)?).lines() {
         let row: Value = serde_json::from_str(&line?)?;
@@ -257,7 +272,10 @@ fn cursor_store(archive: &Path, dest: &Path, parent: &str, id: &str) -> Result<(
                 }
                 tx.execute(
                     "INSERT OR REPLACE INTO meta VALUES (?1,?2)",
-                    (key, String::from_utf8(bytes)?),
+                    (
+                        key,
+                        cursor_value(bytes, field(&row, "meta_value_storage_class")?)?,
+                    ),
                 )?;
             }
             kind @ ("blob" | "root_reference" | "root_observation") => {
@@ -268,7 +286,20 @@ fn cursor_store(archive: &Path, dest: &Path, parent: &str, id: &str) -> Result<(
                 };
                 tx.execute(
                     "INSERT OR REPLACE INTO blobs VALUES (?1,?2)",
-                    (field(&row, key)?, STANDARD.decode(field(&row, body)?)?),
+                    (
+                        field(&row, key)?,
+                        cursor_value(
+                            STANDARD.decode(field(&row, body)?)?,
+                            field(
+                                &row,
+                                if kind == "root_observation" {
+                                    "root_blob_storage_class"
+                                } else {
+                                    "blob_storage_class"
+                                },
+                            )?,
+                        )?,
+                    ),
                 )?;
             }
             other => bail!("Unknown Cursor record {other}"),
@@ -285,11 +316,11 @@ fn cursor_store(archive: &Path, dest: &Path, parent: &str, id: &str) -> Result<(
         messages.extend(crate::cursor_store::parse_compaction_archive(&read(&archive)?)?.messages);
     }
     ensure!(!messages.is_empty(), "Empty Cursor history");
-    for message in messages {
-        read(&message)?;
+    for message in &messages {
+        read(message)?;
     }
     tx.commit()?;
-    Ok(())
+    Ok(messages)
 }
 
 #[cfg(test)]
@@ -360,12 +391,26 @@ mod tests {
     }
 
     #[test]
+    fn cursor_preserves_binary_values_and_text() {
+        use rusqlite::types::Value as Sql;
+        assert_eq!(
+            cursor_value(vec![0xff, 0], "blob").unwrap(),
+            Sql::Blob(vec![0xff, 0])
+        );
+        assert_eq!(
+            cursor_value(b"abc".to_vec(), "text").unwrap(),
+            Sql::Text("abc".into())
+        );
+        assert!(cursor_value(vec![], "real").is_err());
+    }
+
+    #[test]
     fn cursor_rejects_an_archive_without_its_root() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rows");
         let meta =
             crate::cursor_store::hex_bytes(br#"{"agentId":"p","latestRootBlobId":"missing"}"#);
-        fs::write(&path,json!({"kind":"meta","conversation_uuid":"p","meta_key":"0","meta_value_bytes_b64":STANDARD.encode(meta)}).to_string()).unwrap();
+        fs::write(&path,json!({"kind":"meta","conversation_uuid":"p","meta_key":"0","meta_value_storage_class":"text","meta_value_bytes_b64":STANDARD.encode(meta)}).to_string()).unwrap();
         assert!(cursor_store(&path, &dir.path().join("store.db"), "p", "child").is_err());
     }
 }

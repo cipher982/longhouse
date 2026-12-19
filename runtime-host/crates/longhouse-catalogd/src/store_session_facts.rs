@@ -41,7 +41,9 @@ pub(crate) const BRANCH_KIND_SQL: &str = "CASE WHEN t.branch_kind = 'continuatio
     WHEN t.branch_kind = 'continuation' AND EXISTS (\
     SELECT 1 FROM live_console_turns first WHERE first.thread_id = t.id \
     AND first.fork_from_session_id IS NOT NULL AND first.state IN ('failed', 'cancelled') \
-    AND first.transcript_started_at IS NULL) THEN 'fork' ELSE t.branch_kind END";
+    AND first.transcript_started_at IS NULL \
+    AND first.id = (SELECT last.id FROM live_console_turns last WHERE last.thread_id = t.id \
+        AND last.fork_from_session_id IS NOT NULL ORDER BY last.created_at DESC, last.id DESC LIMIT 1)) THEN 'fork' ELSE t.branch_kind END";
 
 // The launch row stores a snapshot of the original task. Only agent forks
 // inherit it permanently. Native same-agent branches keep their own titles.
@@ -1789,8 +1791,8 @@ pub(crate) fn assemble_session_facts(
                 let first_request: Option<String> = conn.query_row(
                     "SELECT r.client_request_id FROM live_console_turns t
                      JOIN live_session_input_receipts r ON r.id = t.receipt_id
-                     WHERE t.thread_id = ?1 AND t.provider_prompt_prefix IS NOT NULL
-                     ORDER BY t.created_at, t.id LIMIT 1",
+                     WHERE t.thread_id = ?1 AND t.fork_from_session_id IS NOT NULL
+                     ORDER BY t.created_at DESC, t.id DESC LIMIT 1",
                     params![thread_id], |r| r.get(0)
                 ).optional().map_err(StoreError::from)?;
                 catalog.insert("continuation_request_id".into(), json!(first_request));

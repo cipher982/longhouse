@@ -4641,6 +4641,28 @@ pub async fn put_storage_v2_session_native_state_handler(
     });
     let meta_for_write = meta.clone();
 
+    // Serialize only publication, after streaming. A slow checkpoint from a
+    // previous turn must never evict a newer turn's offline resume state.
+    static PUBLISH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _publish = PUBLISH.lock().await;
+    let current = state.catalog.call(
+        "session.shadow_state.read.v2",
+        json!({"session_id": session_id.to_string(), "owner_id": principal.owner_id}),
+    ).await;
+    if !current.is_ok_and(|snapshot| {
+        snapshot["found"] == true
+            && snapshot.pointer("/legacy_facts/latest_run/id").and_then(Value::as_str)
+                == run_id.as_deref().filter(|s| !s.is_empty())
+    }) {
+        drop(tmp_file);
+        let _ = std::fs::remove_file(&tmp_path);
+        return storage_error(
+            StatusCode::CONFLICT,
+            "stale_native_state",
+            "This checkpoint no longer matches the latest turn.",
+        );
+    }
+
     let commit_res = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
         tmp_file.flush()?;
         tmp_file.sync_all()?;

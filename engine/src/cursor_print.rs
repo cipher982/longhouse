@@ -1064,6 +1064,19 @@ fn cursor_message_text(event: &Value) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+pub(crate) fn reserve_restore(session: &str, thread: &str, run: &str, native: &str) -> Result<()> {
+    reserve_binding(
+        &cursor_managed_root()?,
+        session,
+        thread,
+        None,
+        run,
+        None,
+        native,
+        run,
+    )
+}
+
 fn cursor_managed_root() -> Result<PathBuf> {
     Ok(crate::config::get_longhouse_home()?
         .join("managed-local")

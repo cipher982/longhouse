@@ -2005,10 +2005,16 @@ async fn finish_turn(
             sink.post_terminal("run_completed", exit_code, None).await;
             // The WAL is stable once ACP exits. A failed upload must not
             // hold the completed turn open or revive an older checkpoint.
-            if let Some(native) = session.as_deref() {
-                if let Err(error) = checkpoint(&sink.session_id, native, &sink.run_id).await {
-                    tracing::warn!(%error, "Could not archive Antigravity checkpoint");
-                }
+            if let Some(native) = session {
+                let session_id = sink.session_id.clone();
+                let run_id = sink.run_id.clone();
+                // The monitor owns the conversation lock. Never hold it
+                // while the cache upload waits on the network.
+                tokio::spawn(async move {
+                    if let Err(error) = checkpoint(&session_id, &native, &run_id).await {
+                        tracing::warn!(%error, "Could not archive Antigravity checkpoint");
+                    }
+                });
             }
         }
         Verdict::Cancelled => sink.post_terminal("run_cancelled", exit_code, None).await,
