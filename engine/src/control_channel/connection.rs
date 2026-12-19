@@ -101,6 +101,20 @@ pub fn spawn_control_channel(
                 tracing::warn!(%error, "Failed to reconcile Antigravity Console turn claims")
             }
         }
+        match crate::cursor_acp::recover_cursor_acp_turns(
+            &config.machine_name,
+            config.db_path.clone(),
+        )
+        .await
+        {
+            Ok(count) if count > 0 => {
+                tracing::info!(count, "Recovered Cursor ACP Console turn monitors")
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, "Failed to reconcile Cursor ACP Console turn claims")
+            }
+        }
         crate::provider_models_refresh::spawn_background_refresh_loop();
         run_reconnect_loop(config, status, host_link).await;
     }))

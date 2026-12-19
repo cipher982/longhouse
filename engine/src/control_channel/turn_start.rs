@@ -620,38 +620,78 @@ pub(super) async fn execute_turn_start(
             result
         })
     } else if provider == "cursor" {
-        start_cursor_print_turn(CursorPrintRunConfig {
-            session_id: session_id.to_string(),
-            thread_id: thread_id.clone(),
-            turn_id: turn_id.clone(),
-            run_id: run_id.clone(),
-            client_request_id: client_request_id.clone(),
-            cwd,
-            cursor_bin: std::env::var("LONGHOUSE_CURSOR_BIN")
-                .unwrap_or_else(|_| DEFAULT_CURSOR_BIN.to_string()),
-            prompt: message,
-            resume_provider_thread_id,
-            model: payload_optional_string(payload, "model"),
-            machine_name: config.machine_name.clone(),
-            local_db_path,
-        })
-        .await
-        .map(|summary| {
-            json!({
-                "session_id": summary.session_id,
-                "thread_id": thread_id,
-                "run_id": summary.run_id,
-                "provider": "cursor",
-                "transport": CURSOR_PRINT_ADAPTER,
-                "provider_thread_id": summary.provider_thread_id,
-                "launch_id": summary.launch_id,
-                "pid": summary.pid,
-                "process_group_id": summary.process_group_id,
-                "stdout_path": summary.stdout_path,
-                "stderr_path": summary.stderr_path,
-                "argv": summary.argv,
+        let cursor_bin = std::env::var("LONGHOUSE_CURSOR_BIN")
+            .unwrap_or_else(|_| DEFAULT_CURSOR_BIN.to_string());
+        let use_legacy_print = resume_provider_thread_id
+            .as_deref()
+            .is_some_and(crate::cursor_acp::is_legacy_cursor_chat_store);
+        if use_legacy_print {
+            start_cursor_print_turn(CursorPrintRunConfig {
+                session_id: session_id.to_string(),
+                thread_id: thread_id.clone(),
+                turn_id: turn_id.clone(),
+                run_id: run_id.clone(),
+                client_request_id: client_request_id.clone(),
+                cwd,
+                cursor_bin,
+                prompt: message,
+                resume_provider_thread_id,
+                model: payload_optional_string(payload, "model"),
+                machine_name: config.machine_name.clone(),
+                local_db_path,
             })
-        })
+            .await
+            .map(|summary| {
+                json!({
+                    "session_id": summary.session_id,
+                    "thread_id": thread_id,
+                    "run_id": summary.run_id,
+                    "provider": "cursor",
+                    "transport": CURSOR_PRINT_ADAPTER,
+                    "provider_thread_id": summary.provider_thread_id,
+                    "launch_id": summary.launch_id,
+                    "pid": summary.pid,
+                    "process_group_id": summary.process_group_id,
+                    "stdout_path": summary.stdout_path,
+                    "stderr_path": summary.stderr_path,
+                    "argv": summary.argv,
+                })
+            })
+        } else {
+            crate::cursor_acp::start_cursor_acp_turn(crate::cursor_acp::CursorAcpRunConfig {
+                session_id: session_id.to_string(),
+                thread_id: thread_id.clone(),
+                turn_id: turn_id.clone(),
+                run_id: run_id.clone(),
+                client_request_id: client_request_id.clone(),
+                cwd,
+                cursor_bin,
+                prompt: message,
+                image_paths: image_paths.clone(),
+                resume_provider_thread_id,
+                model: payload_optional_string(payload, "model"),
+                machine_name: config.machine_name.clone(),
+                local_db_path,
+            })
+            .await
+            .map(|summary| {
+                json!({
+                    "session_id": summary.session_id,
+                    "thread_id": thread_id,
+                    "run_id": summary.run_id,
+                    "provider": "cursor",
+                    "transport": crate::cursor_acp::CURSOR_ACP_ADAPTER,
+                    "provider_thread_id": summary.provider_thread_id,
+                    "launch_id": summary.launch_id,
+                    "pid": summary.pid,
+                    "process_group_id": summary.process_group_id,
+                    "stdout_path": summary.stdout_path,
+                    "stderr_path": summary.stderr_path,
+                    "transcript_path": summary.transcript_path,
+                    "argv": summary.argv,
+                })
+            })
+        }
     } else if provider == "opencode" {
         start_opencode_run_turn(OpenCodeRunConfig {
             session_id: session_id.to_string(),

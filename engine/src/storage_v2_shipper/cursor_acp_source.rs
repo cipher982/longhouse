@@ -12,7 +12,8 @@ pub(crate) fn prepare_next_cursor_acp_envelope(
         .and_then(Path::file_name)
         .and_then(|v| v.to_str())
         .context("Cursor ACP source path has no managed session directory")?;
-    Uuid::parse_str(session_id).context("Cursor ACP source session id is not a UUID")?;
+    let session_uuid =
+        Uuid::parse_str(session_id).context("Cursor ACP source session id is not a UUID")?;
     let run_id = path
         .file_stem()
         .and_then(|v| v.to_str())
@@ -91,6 +92,106 @@ pub(crate) fn prepare_next_cursor_acp_envelope(
     let observed_at = DateTime::parse_from_rfc3339(&resolution.opened_at)
         .expect("source epoch opened_at is generated internally")
         .with_timezone(&Utc);
+    let source_bytes = raw_bytes.concat();
+    let source_identity = crate::pipeline::source::SourceIdentity {
+        format: crate::pipeline::source::SourceFormat::Jsonl,
+        location_session_id: session_id.to_string(),
+        workflow_run_id: None,
+        codex_rollout: false,
+        label: path_text.to_string(),
+    };
+    let mem_source = crate::pipeline::source::MemorySource::at(
+        source_identity.clone(),
+        batch.range_start,
+        source_bytes.as_slice(),
+    );
+    let witness = crate::pipeline::source::CapturedWitness {
+        identity: source_identity,
+        fallback_time: observed_at,
+        subagent_meta: None,
+        antigravity_child: None,
+        cursor_transcript_timestamps: None,
+        workspace: None,
+        git: Vec::new(),
+        previous_provider_session_id: None,
+        managed_binding_is_exact: true,
+        render_withheld: false,
+        media_files: std::collections::BTreeMap::new(),
+        media: std::collections::HashMap::new(),
+    };
+    let parse_result = crate::pipeline::parser::parse_source(
+        &mem_source,
+        &witness,
+        batch.range_start,
+        Some(batch.range_end),
+        Some("cursor"),
+    )?;
+    let (render, event_count, has_reply_evidence, facts, session) =
+        if !parse_result.events.is_empty() || !parse_result.provider_facts.is_empty() {
+            let render_records = render_records_for_batch(&parse_result, &batch)?;
+            let reply_evidence = render_records.iter().any(|record| {
+                record.role == "assistant"
+                    && record
+                        .content_text
+                        .as_deref()
+                        .is_some_and(|text| !text.trim().is_empty())
+            });
+            let mut session = session_facts(
+                "cursor",
+                &parse_result.metadata,
+                &render_records,
+                &resolution.opened_at,
+            )?;
+            session.origin_kind = Some("cursor_acp".to_string());
+            let mut facts = parse_result
+                .provider_facts
+                .iter()
+                .map(|fact| StorageV2ProviderFact {
+                    kind: fact.kind.clone(),
+                    at: fact.at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+                    source_position: fact.source_offset,
+                    payload: fact.payload.clone(),
+                })
+                .collect::<Vec<_>>();
+            facts.insert(0, capture_witness_fact(&witness, batch.range_start)?);
+            let count = render_records.len();
+            let render = Some(StorageV2Render {
+                generation_id: render_generation_id(session_uuid).to_string(),
+                parser_revision: crate::normalize::PARSER_REVISION.to_string(),
+                ordering_revision: crate::normalize::ORDERING_REVISION.to_string(),
+                records: render_records,
+            });
+            (render, count, reply_evidence, facts, session)
+        } else {
+            (
+                None,
+                0,
+                false,
+                Vec::new(),
+                StorageV2SessionFacts {
+                    provider_session_id: None,
+                    environment: "local".to_string(),
+                    project: None,
+                    cwd: None,
+                    git_repo: None,
+                    git_branch: None,
+                    provider_version: None,
+                    started_at: observed_at.to_rfc3339(),
+                    last_activity_at: observed_at.to_rfc3339(),
+                    ended_at: None,
+                    origin_kind: Some("cursor_acp".to_string()),
+                    hidden_from_default_timeline: false,
+                    launch_actor: None,
+                    launch_surface: None,
+                    // Cursor stores no subagent lineage.
+                    is_subagent: false,
+                    parent_provider_session_id: None,
+                    parent_tool_call_id: None,
+                    workflow_run_id: None,
+                    parent_longhouse_session_id: None,
+                },
+            )
+        };
     let prepared = PreparedStorageV2Envelope {
         envelope: StorageV2Envelope {
             protocol_version: 2,
@@ -105,43 +206,22 @@ pub(crate) fn prepare_next_cursor_acp_envelope(
             range_kind: "byte_offset".to_string(),
             range_start: batch.range_start,
             range_end: batch.range_end,
-            render: None,
+            render,
             media: Vec::new(),
-            session: StorageV2SessionFacts {
-                provider_session_id: None,
-                environment: "local".to_string(),
-                project: None,
-                cwd: None,
-                git_repo: None,
-                git_branch: None,
-                provider_version: None,
-                started_at: observed_at.to_rfc3339(),
-                last_activity_at: observed_at.to_rfc3339(),
-                ended_at: None,
-                origin_kind: Some("cursor_acp".to_string()),
-                hidden_from_default_timeline: false,
-                launch_actor: None,
-                launch_surface: None,
-                // Cursor stores no subagent lineage.
-                is_subagent: false,
-                parent_provider_session_id: None,
-                parent_tool_call_id: None,
-                workflow_run_id: None,
-                parent_longhouse_session_id: None,
-            },
+            session,
             records: batch
                 .records
                 .into_iter()
                 .map(|record| StorageV2Record::from_bytes(record.range_start, record.bytes))
                 .collect(),
-            facts: Vec::new(),
+            facts,
             expected_envelope_id: hex_hash(storage_v2_contract::envelope_id(&identity)?),
         },
         source_epoch: resolution.source_epoch,
         range_start: batch.range_start,
         range_end: batch.range_end,
-        event_count: 0,
-        has_reply_evidence: false,
+        event_count,
+        has_reply_evidence,
         raw_bytes: batch.range_end - batch.range_start,
         has_more: batch.range_end < source_len,
         media_objects: Vec::new(),

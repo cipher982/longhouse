@@ -72,7 +72,10 @@ pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // Cursor root, over any number of lines (a multi-line `<system_reminder>` was
 // read as the prompt and broke receipt alignment); a `<user_query>` behind a
 // timestamp and a `<system_notification>` is unwrapped.
-pub(crate) const CURSOR_PARSER_REVISION: &str = "cursor-store-render-v13-harness-blocks";
+// v14: unwrap legacy `Longhouse Console continuation context:` wrappers on
+// Cursor user messages, and classify Cursor's internal auto-continuation prompt
+// as a provider notification even when `prompt_history.json` is absent.
+pub(crate) const CURSOR_PARSER_REVISION: &str = "cursor-store-render-v14-console-cleanup";
 
 /// What the host normalizer reports: every parser revision a rebuild can run.
 /// A bump of either makes the host render shadow compare stored envelopes again.

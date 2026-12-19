@@ -237,7 +237,14 @@ pub fn lifecycle(event: &str) {
             &json!({"session_id":session_id,"conversation_id":conversation,"launch_id":launch_id,"phase":phase,"generation_id":payload.get("generation_id"),"observed_at":now}),
         );
         let state = if phase == "active" {
-            "thinking"
+            if matches!(
+                event,
+                "preToolUse" | "beforeShellExecution" | "beforeMCPExecution"
+            ) {
+                "executing"
+            } else {
+                "thinking"
+            }
         } else {
             "idle"
         };

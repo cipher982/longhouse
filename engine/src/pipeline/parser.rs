@@ -373,6 +373,26 @@ pub(crate) fn strip_longhouse_continuation_wrapper(text: &str) -> Option<&str> {
     Some(body)
 }
 
+/// Strip the legacy `Longhouse Console continuation context:` wrapper that
+/// older `cursor_print` builds prepended to resumed Console prompts. Cursor
+/// echoes the wrapped prompt verbatim into `store.db`; unwrapping it here keeps
+/// historical transcripts showing only what the user actually typed.
+pub(crate) fn strip_cursor_console_continuation_wrapper(text: &str) -> Option<&str> {
+    const PREFIX: &str = "Longhouse Console continuation context:";
+    const OPEN: &str = "</conversation_history>\n<current_user_message>\n";
+    const CLOSE: &str = "</current_user_message>";
+
+    if !text.trim_start().starts_with(PREFIX) {
+        return None;
+    }
+    let at = text.rfind(OPEN)?;
+    let rest = text[at + OPEN.len()..].trim_end();
+    let body = rest
+        .strip_suffix(CLOSE)
+        .map_or(rest, |prompt| prompt.strip_suffix('\n').unwrap_or(prompt));
+    Some(body)
+}
+
 fn parse_source_clocked(
     source: &dyn SourceBytes,
     witness: &dyn Witness,
@@ -784,9 +804,10 @@ fn extract_events(
 
     // Cursor's agent transcript closes every turn with its outcome.
     if event_type == "turn_ended" {
-        // Like Cursor's message lines, it has no clock of its own: it orders
-        // by position from the session anchor, or is kept raw-only.
-        let Some(timestamp) = cursor_order_anchor else {
+        // Prefer the record's own timestamp when present (`cursor_acp` stamps
+        // real UTC clocks); fall back to the session anchor for Cursor's
+        // clockless projection.
+        let Some(timestamp) = source_timestamp.or(cursor_order_anchor) else {
             return;
         };
         let reason = match obj.status.as_ref().and_then(Value::as_str) {

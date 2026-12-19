@@ -21,6 +21,7 @@ use crate::managed_identity_contract::ManagedProvider;
 use uuid::Uuid;
 
 pub const CURSOR_PRINT_ADAPTER: &str = "cursor_print";
+#[cfg(test)]
 const RESUME_CONTEXT_MAX_CHARS: usize = 48_000;
 
 #[derive(Clone, Debug)]
@@ -77,46 +78,97 @@ struct CursorLiveProjection {
     segment_index: u64,
     open: bool,
     text: String,
+    /// Thinking segments streamed via `{"type":"thinking","subtype":"delta"}`.
+    thinking_index: u64,
+    thinking_open: bool,
+    thinking_text: String,
 }
 
 struct CursorLiveUpdate {
     item_index: u64,
     text: String,
     completed: bool,
+    kind: &'static str,
 }
 
 impl CursorLiveProjection {
     fn apply(&mut self, event: &Value) -> Option<CursorLiveUpdate> {
-        if event.get("type").and_then(Value::as_str) != Some("assistant") {
-            return None;
-        }
-        let text = cursor_message_text(event).unwrap_or_default();
-        let delta = event.get("timestamp_ms").is_some() && event.get("model_call_id").is_none();
-        if !self.open {
-            // A flush that repeats the segment it closed is not a new message.
-            if text.is_empty() || (!delta && text == self.text) {
-                return None;
+        match event.get("type").and_then(Value::as_str) {
+            Some("thinking") => {
+                let subtype = event.get("subtype").and_then(Value::as_str);
+                match subtype {
+                    Some("delta") => {
+                        let delta = event
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        if delta.is_empty() {
+                            return None;
+                        }
+                        if !self.thinking_open {
+                            self.thinking_index += 1;
+                            self.thinking_open = true;
+                            self.thinking_text.clear();
+                        }
+                        crate::status_slot::append_live_text(&mut self.thinking_text, delta);
+                        if self.thinking_text.trim().is_empty() {
+                            return None;
+                        }
+                        Some(CursorLiveUpdate {
+                            item_index: self.thinking_index,
+                            text: self.thinking_text.clone(),
+                            completed: false,
+                            kind: "thinking",
+                        })
+                    }
+                    Some("completed") if self.thinking_open => {
+                        self.thinking_open = false;
+                        if self.thinking_text.trim().is_empty() {
+                            return None;
+                        }
+                        Some(CursorLiveUpdate {
+                            item_index: self.thinking_index,
+                            text: self.thinking_text.clone(),
+                            completed: true,
+                            kind: "thinking",
+                        })
+                    }
+                    _ => None,
+                }
             }
-            self.segment_index += 1;
-            self.open = true;
-            self.text.clear();
-        }
-        if delta {
-            self.text.push_str(&text);
-        } else {
-            if self.text.is_empty() {
-                self.text = text;
+            Some("assistant") => {
+                let text = cursor_message_text(event).unwrap_or_default();
+                let delta =
+                    event.get("timestamp_ms").is_some() && event.get("model_call_id").is_none();
+                if !self.open {
+                    // A flush that repeats the segment it closed is not a new message.
+                    if text.is_empty() || (!delta && text == self.text) {
+                        return None;
+                    }
+                    self.segment_index += 1;
+                    self.open = true;
+                    self.text.clear();
+                }
+                if delta {
+                    self.text.push_str(&text);
+                } else {
+                    if self.text.is_empty() {
+                        self.text = text;
+                    }
+                    self.open = false;
+                }
+                if self.text.trim().is_empty() {
+                    return None;
+                }
+                Some(CursorLiveUpdate {
+                    item_index: self.segment_index,
+                    text: self.text.clone(),
+                    completed: !delta,
+                    kind: "reply",
+                })
             }
-            self.open = false;
+            _ => None,
         }
-        if self.text.trim().is_empty() {
-            return None;
-        }
-        Some(CursorLiveUpdate {
-            item_index: self.segment_index,
-            text: self.text.clone(),
-            completed: !delta,
-        })
     }
 }
 
@@ -162,22 +214,10 @@ pub async fn start_cursor_print_turn(
         }
         None => create_chat(&config.cursor_bin, &config.cwd).await?,
     };
-    // A restored store already supplies these turns to Cursor. Replaying
-    // stdout on top of it duplicates both sides of every follow-up.
-    let provider_prompt = if config.resume_provider_thread_id.is_some()
-        && !crate::cursor_visibility::configured_cursor_store(&provider_thread_id)
-            .is_some_and(|db| db.with_file_name(".longhouse-visible").is_file())
-    {
-        cursor_resume_prompt(
-            &crate::turn_claims::default_registry()?.list_all()?,
-            &config.session_id,
-            &config.thread_id,
-            &provider_thread_id,
-            &config.prompt,
-        )
-    } else {
-        config.prompt.clone()
-    };
+    // Modern `cursor-agent --print --resume` preserves full conversation
+    // history natively (verified live on 2026.11.22-e9042b2). Never inject a
+    // synthetic `<conversation_history>` wrapper into the user's prompt.
+    let provider_prompt = config.prompt.clone();
     let launch_id = Uuid::new_v4().to_string();
     let conversation_lock = crate::conversation_lock::ConversationLock::acquire_after_own_release(
         &crate::config::get_longhouse_home()?,
@@ -861,10 +901,24 @@ impl CursorPrintSink {
             "event": event,
         }));
         let Some(live) = live else {
-            self.post_event(&self.run_event("progress_signal", &format!("stdout:{seq}"), payload));
+            let event_value = self.run_event("progress_signal", &format!("stdout:{seq}"), payload);
+            if event.get("type").and_then(Value::as_str) == Some("tool_call")
+                && crate::control_channel::live_previews::try_send_preview_events(
+                    std::slice::from_ref(&event_value),
+                )
+            {
+                return;
+            }
+            self.post_event(&event_value);
             return;
         };
-        payload["item_id"] = json!(format!("{}:assistant:{}", self.run_id, live.item_index));
+        if live.kind == "thinking" {
+            payload["preview_kind"] = json!("thinking");
+            payload["tool_call_id"] = json!(format!("thinking:{}", live.item_index));
+            payload["item_id"] = json!(format!("{}:thinking:{}", self.run_id, live.item_index));
+        } else {
+            payload["item_id"] = json!(format!("{}:assistant:{}", self.run_id, live.item_index));
+        }
         payload["live_text"] = json!(live.text);
         if live.completed {
             payload["completed"] = json!(true);
@@ -921,15 +975,12 @@ impl CursorPrintSink {
 }
 
 fn cursor_tool_name(event: &Value) -> Option<String> {
-    let call = event.get("tool_call")?;
-    for key in [
-        "shellToolCall",
-        "mcpToolCall",
-        "readToolCall",
-        "writeToolCall",
-    ] {
-        if call.get(key).is_some() {
-            return Some(key.trim_end_matches("ToolCall").to_string());
+    let call = event.get("tool_call")?.as_object()?;
+    for key in call.keys() {
+        if let Some(stem) = key.strip_suffix("ToolCall") {
+            if !stem.is_empty() {
+                return Some(stem.to_string());
+            }
         }
     }
     None
@@ -963,6 +1014,7 @@ fn cursor_receipt_status(terminal_state: &str) -> &'static str {
     }
 }
 
+#[cfg(test)]
 fn cursor_resume_prompt(
     claims: &[crate::turn_claims::TurnClaim],
     session_id: &str,
@@ -1032,6 +1084,7 @@ fn cursor_resume_prompt(
 /// earlier turn inside it and Cursor echoes it back whole, so reading the echo
 /// as "what the user said" nested the full history again on every resume
 /// (one turn, then three, then seven) until the size cap cut real turns.
+#[cfg(test)]
 fn prompt_as_typed(text: &str) -> String {
     const PREFIX: &str = "Longhouse Console continuation context:";
     const OPEN: &str = "</conversation_history>\n<current_user_message>\n";

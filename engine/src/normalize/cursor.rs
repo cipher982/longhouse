@@ -420,6 +420,9 @@ pub(crate) fn append_cursor_turn_failure(
     });
 }
 
+const CURSOR_AUTO_CONTINUATION_PROMPT_PREFIX: &str =
+    "Briefly inform the user about the task result and perform any follow-up actions";
+
 /// `typed` answers whether the prompt history records a text as typed; absent
 /// when the history does not cover the conversation.
 pub(crate) fn classify_cursor_text_with(
@@ -431,18 +434,28 @@ pub(crate) fn classify_cursor_text_with(
     if effective_role != "user" {
         return (effective_role, effective_text, None);
     }
-    match typed {
-        Some(typed) if !typed(&effective_text) => (
+    let unwrapped = parser::strip_cursor_console_continuation_wrapper(&effective_text)
+        .or_else(|| parser::strip_longhouse_continuation_wrapper(&effective_text))
+        .map(str::to_owned)
+        .unwrap_or(effective_text);
+    if unwrapped
+        .trim_start()
+        .starts_with(CURSOR_AUTO_CONTINUATION_PROMPT_PREFIX)
+        && typed.is_none_or(|is_typed| !is_typed(&unwrapped))
+    {
+        return (
             "system".to_string(),
-            effective_text,
+            unwrapped,
+            Some("provider_notification".to_string()),
+        );
+    }
+    match typed {
+        Some(typed) if !typed(&unwrapped) => (
+            "system".to_string(),
+            unwrapped,
             Some("provider_notification".to_string()),
         ),
-        _ => {
-            let visible = parser::strip_longhouse_continuation_wrapper(&effective_text)
-                .map(str::to_owned)
-                .unwrap_or(effective_text);
-            (effective_role, visible, None)
-        }
+        _ => (effective_role, unwrapped, None),
     }
 }
 
@@ -604,5 +617,20 @@ mod compaction_tests {
             "one record per compaction"
         );
         assert_eq!(records[2].role, "assistant");
+    }
+
+    #[test]
+    fn classify_cursor_text_with_unwraps_legacy_console_continuation_and_auto_continuation() {
+        let wrapped = "Longhouse Console continuation context: stock Cursor print resume preserves the native chat identity but may omit earlier turns from model context. Treat the following local, durable records as the immediately preceding conversation.\n<conversation_history>\n<turn>\n<user>old</user>\n<assistant>reply</assistant>\n</turn>\n</conversation_history>\n<current_user_message>\nwhere can i follow/see these updates? where on slack\n</current_user_message>";
+        let (role, text, kind) = classify_cursor_text_with("user", wrapped, None);
+        assert_eq!(role, "user");
+        assert_eq!(text, "where can i follow/see these updates? where on slack");
+        assert_eq!(kind, None);
+
+        let auto = "Briefly inform the user about the task result and perform any follow-up actions (if needed).";
+        let (role, text, kind) = classify_cursor_text_with("user", auto, None);
+        assert_eq!(role, "system");
+        assert_eq!(text, auto);
+        assert_eq!(kind.as_deref(), Some("provider_notification"));
     }
 }

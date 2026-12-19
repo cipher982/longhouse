@@ -811,6 +811,7 @@ const LIVE_PREVIEW_SOURCES: &[&str] = &[
     "antigravity_acp",
     "antigravity_print",
     "claude_print",
+    "cursor_acp",
     "cursor_print",
     "opencode_run",
     "opencode_server_bridge",
@@ -1702,14 +1703,30 @@ fn omp_print_preview_candidate(
 }
 
 fn cursor_tool_detail(call: &Map<String, Value>) -> (String, Option<&Map<String, Value>>) {
-    for (key, label) in [
-        ("shellToolCall", "Shell"),
-        ("mcpToolCall", "MCP"),
-        ("readToolCall", "Read"),
-        ("writeToolCall", "Write"),
-    ] {
-        if let Some(value) = call.get(key).and_then(Value::as_object) {
-            return (label.to_string(), Some(value));
+    for (key, value) in call {
+        if let Some(stem) = key.strip_suffix("ToolCall") {
+            let label = match stem {
+                "shell" => "Shell".to_string(),
+                "mcp" => "MCP".to_string(),
+                "read" => "Read".to_string(),
+                "write" => "Write".to_string(),
+                "edit" => "Edit".to_string(),
+                "grep" => "Grep".to_string(),
+                "glob" => "Glob".to_string(),
+                "delete" => "Delete".to_string(),
+                "ls" | "listDir" => "List".to_string(),
+                "task" => "Task".to_string(),
+                "todoWrite" => "TodoWrite".to_string(),
+                "semSearch" => "Search".to_string(),
+                "webFetch" => "WebFetch".to_string(),
+                other if !other.is_empty() => {
+                    let mut chars = other.chars();
+                    let first = chars.next().unwrap().to_ascii_uppercase();
+                    format!("{first}{}", chars.as_str())
+                }
+                _ => "Tool".to_string(),
+            };
+            return (label, value.as_object());
         }
     }
     ("Tool".to_string(), None)
@@ -1743,6 +1760,9 @@ fn cursor_print_preview_candidate(
     payload: &Map<String, Value>,
     observation_id: &str,
 ) -> Option<LivePreviewCandidate> {
+    if opt_payload_str(payload, "preview_kind").as_deref() == Some(PREVIEW_KIND_THINKING) {
+        return helm_preview_candidate(event, payload, observation_id, "cursor_print");
+    }
     let raw = payload.get("event").and_then(Value::as_object)?;
     let session_id = event.session_id.as_deref()?;
     let raw_type = raw
@@ -2156,6 +2176,12 @@ pub fn live_preview_candidate_from_runtime_event(
         return None;
     }
     let progress_kind = payload.get("progress_kind").and_then(Value::as_str);
+    if provider == "cursor"
+        && source_lc == "cursor_acp"
+        && progress_kind == Some("cursor_acp_stream")
+    {
+        return helm_preview_candidate(event, payload, observation_id, "cursor_acp");
+    }
     if provider == "cursor"
         && source_lc == "cursor_print"
         && progress_kind == Some("cursor_print_stream")
@@ -3163,5 +3189,86 @@ mod tests {
             Some("42")
         );
         assert_eq!(canonical_decimal_str(Some(&json!(true))), None);
+    }
+
+    #[test]
+    fn cursor_print_accepts_dynamic_tool_call_and_thinking_previews() {
+        let session_id = Uuid::new_v4().hyphenated().to_string();
+        let make_ev = |source: &str, dedupe: &str, payload: Value| RuntimeEventInput {
+            runtime_key: format!("cursor:{session_id}"),
+            session_id: Some(session_id.clone()),
+            thread_id: None,
+            run_id: Some("run-1".to_string()),
+            provider: "cursor".to_string(),
+            device_id: Some("dev-1".to_string()),
+            source: source.to_string(),
+            kind: "progress_signal".to_string(),
+            phase: None,
+            tool_name: None,
+            occurred_at: Utc::now(),
+            freshness_ms: None,
+            dedupe_key: dedupe.to_string(),
+            payload: payload.as_object().unwrap().clone(),
+        };
+
+        let grep_ev = make_ev(
+            "cursor_print",
+            "d1",
+            json!({
+                "progress_kind": "cursor_print_stream",
+                "seq": 1,
+                "call_id": "call-grep",
+                "event": {
+                    "type": "tool_call",
+                    "subtype": "started",
+                    "call_id": "call-grep",
+                    "tool_call": {
+                        "grepToolCall": {
+                            "args": { "pattern": "needle" }
+                        }
+                    }
+                }
+            }),
+        );
+        let (_, grep_preview) = live_preview_publication_from_runtime_event(&grep_ev, "obs-1")
+            .expect("grepToolCall must publish a preview");
+        assert_eq!(grep_preview["kind"], json!("tool"));
+        assert_eq!(grep_preview["tool_name"], json!("Grep"));
+
+        let think_ev = make_ev(
+            "cursor_print",
+            "d2",
+            json!({
+                "progress_kind": "cursor_print_stream",
+                "seq": 2,
+                "preview_kind": "thinking",
+                "tool_call_id": "thinking:1",
+                "live_text": "checking needle",
+                "event": { "type": "thinking", "subtype": "delta", "text": "checking needle" }
+            }),
+        );
+        let (_, think_preview) = live_preview_publication_from_runtime_event(&think_ev, "obs-2")
+            .expect("cursor_print thinking preview must publish");
+        assert_eq!(think_preview["kind"], json!("thinking"));
+        assert_eq!(think_preview["text"], json!("checking needle"));
+
+        let acp_ev = make_ev(
+            "cursor_acp",
+            "d3",
+            json!({
+                "progress_kind": "cursor_acp_stream",
+                "seq": 3,
+                "preview_kind": "tool",
+                "tool_call_id": "c1",
+                "tool_name": "Search",
+                "tool_state": "running",
+                "live_text": "grep needle",
+                "tool_input": { "pattern": "needle" }
+            }),
+        );
+        let (_, acp_preview) = live_preview_publication_from_runtime_event(&acp_ev, "obs-3")
+            .expect("cursor_acp tool preview must publish");
+        assert_eq!(acp_preview["kind"], json!("tool"));
+        assert_eq!(acp_preview["tool_name"], json!("Search"));
     }
 }

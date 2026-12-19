@@ -2334,7 +2334,8 @@ mod tests {
         };
         assert_eq!(shown(&aligned), vec!["old reply", "new reply"]);
 
-        // Receipts in an order the history's prompts cannot take.
+        // Receipts in an order the history's prompts cannot take: history text
+        // stays visible (marked abandoned) instead of vanishing.
         let history_does_not_align = crate::cursor_visibility::CursorVisibilityEvidence {
             turns: vec![
                 turn("g2", "new ask", "new reply"),
@@ -2342,7 +2343,10 @@ mod tests {
             ],
             ..Default::default()
         };
-        assert_eq!(shown(&history_does_not_align), vec!["new reply"]);
+        assert_eq!(
+            shown(&history_does_not_align),
+            vec!["old reply", "new reply"]
+        );
     }
 
     #[test]
@@ -2894,12 +2898,17 @@ mod tests {
 
         let rendered =
             cursor_render_records(&snapshot, &selected, 0, Some(&evidence), None, None).unwrap();
-        assert_eq!(rendered.len(), 1);
+        // Ambiguous retry artifacts stay visible and marked abandoned instead
+        // of silently deleting real assistant replies.
+        assert_eq!(rendered.len(), 3);
         assert_eq!(rendered[0].role, "user");
+        assert!(rendered[1..].iter().all(|record| {
+            record.role == "assistant" && record.branch_kind.as_deref() == Some("abandoned")
+        }));
     }
 
     #[test]
-    fn cursor_conflicting_hook_receipts_fail_closed() {
+    fn cursor_conflicting_hook_receipts_keep_text_visible_as_abandoned() {
         let user = "1111111111111111111111111111111111111111111111111111111111111111";
         let reply = "2222222222222222222222222222222222222222222222222222222222222222";
         let (snapshot, selected) = cursor_visibility_fixture(vec![
@@ -2927,8 +2936,10 @@ mod tests {
 
         let rendered =
             cursor_render_records(&snapshot, &selected, 0, Some(&evidence), None, None).unwrap();
-        assert_eq!(rendered.len(), 1);
+        assert_eq!(rendered.len(), 2);
         assert_eq!(rendered[0].role, "user");
+        assert_eq!(rendered[1].role, "assistant");
+        assert_eq!(rendered[1].branch_kind.as_deref(), Some("abandoned"));
     }
 
     #[test]
@@ -3116,7 +3127,10 @@ mod tests {
             ("assistant", "Picking up where the last turn stopped.")
         );
         assert_eq!(rows[4].0, "system", "a finished task with no query");
-        assert_eq!(rows[5].0, "user");
+        assert_eq!(
+            rows[5].0, "system",
+            "Cursor internal auto-continuation prompt"
+        );
         assert!(rows[5].1.starts_with("Briefly inform the user"));
         assert_eq!(rows[6], ("assistant", "The package tests passed."));
     }
@@ -3238,8 +3252,18 @@ mod tests {
 
         let rendered =
             cursor_render_records(&snapshot, &selected, 0, Some(&evidence), None, None).unwrap();
-        assert_eq!(rendered.len(), 2);
-        assert!(rendered.iter().all(|record| record.role == "user"));
+        assert_eq!(rendered.len(), 4);
+        assert_eq!(
+            rendered
+                .iter()
+                .filter(|record| record.role == "user")
+                .count(),
+            2
+        );
+        assert!(rendered
+            .iter()
+            .filter(|record| record.role == "assistant")
+            .all(|record| record.branch_kind.as_deref() == Some("abandoned")));
     }
 
     #[test]

@@ -309,8 +309,15 @@ fn aligned_text_projection(
             reason = "conflicting_provider_receipt",
             store_turn_count = store_turns.len(),
             receipt_turn_count = evidence.turns.len(),
-            "Suppressing managed Cursor assistant text"
+            "Keeping managed Cursor assistant text visible as unverified"
         );
+        for store_turn in &store_turns {
+            for (blob_id, subordinal, _) in &store_turn.text_blocks {
+                let key = (blob_id.clone(), *subordinal);
+                projection.suppressed.remove(&key);
+                projection.abandoned.insert(key);
+            }
+        }
         return (projection, false);
     }
     let Some(alignment) = unique_cursor_turn_alignment(&store_turns, &evidence.turns) else {
@@ -318,8 +325,15 @@ fn aligned_text_projection(
             reason = "ambiguous_turn_alignment",
             store_turn_count = store_turns.len(),
             receipt_turn_count = evidence.turns.len(),
-            "Suppressing managed Cursor assistant text"
+            "Keeping managed Cursor assistant text visible as unverified"
         );
+        for store_turn in &store_turns {
+            for (blob_id, subordinal, _) in &store_turn.text_blocks {
+                let key = (blob_id.clone(), *subordinal);
+                projection.suppressed.remove(&key);
+                projection.abandoned.insert(key);
+            }
+        }
         return (projection, false);
     };
     for (store_index, evidence_index) in alignment {
@@ -340,8 +354,13 @@ fn aligned_text_projection(
                     reason = "ambiguous_receipt_binding",
                     generation_id = receipt_turn.generation_id,
                     text_block_count = store_turn.text_blocks.len(),
-                    "Suppressing managed Cursor assistant text"
+                    "Keeping managed Cursor assistant text visible as unverified"
                 );
+                for (blob_id, subordinal, _) in &store_turn.text_blocks {
+                    let key = (blob_id.clone(), *subordinal);
+                    projection.suppressed.remove(&key);
+                    projection.abandoned.insert(key);
+                }
             }
         } else if matches!(
             receipt_turn.stop_status.as_deref(),

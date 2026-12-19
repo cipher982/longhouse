@@ -355,6 +355,27 @@ pub(super) async fn execute_command(
                         })?;
                         (OMP_PRINT_ADAPTER, ConsoleSteerOutcome::Steered)
                     }
+                    "cursor" => {
+                        crate::console_adapter::steer_once_started(&run_id, || {
+                            crate::cursor_acp::steer_cursor_acp_turn(
+                                &run_id,
+                                &session_id,
+                                &text,
+                                &image_paths,
+                            )
+                        })
+                        .await
+                        .map_err(|reason| CommandError {
+                            code: reason.clone(),
+                            message: format!(
+                                "Cursor Console turn {run_id} did not take the steer: {reason}"
+                            ),
+                        })?;
+                        (
+                            crate::cursor_acp::CURSOR_ACP_ADAPTER,
+                            ConsoleSteerOutcome::Steered,
+                        )
+                    }
                     "antigravity" => {
                         crate::console_adapter::steer_once_started(&run_id, || {
                             crate::antigravity_acp::steer_antigravity_acp_turn(
@@ -433,14 +454,32 @@ pub(super) async fn execute_command(
                     CODEX_EXEC_ADAPTER
                 }
                 "cursor" => {
-                    crate::cursor_print::interrupt_cursor_print_turn(
-                        &run_id,
-                        &session_id,
-                        &thread_id,
-                        &turn_id,
-                    )
-                    .map_err(CommandError::command_failed)?;
-                    CURSOR_PRINT_ADAPTER
+                    let is_acp = crate::turn_claims::default_registry()
+                        .ok()
+                        .and_then(|registry| registry.read(&run_id).ok())
+                        .and_then(|claim| claim.adapter)
+                        .as_deref()
+                        == Some(crate::cursor_acp::CURSOR_ACP_ADAPTER);
+                    if is_acp {
+                        crate::cursor_acp::interrupt_cursor_acp_turn(
+                            &run_id,
+                            &session_id,
+                            &thread_id,
+                            &turn_id,
+                        )
+                        .await
+                        .map_err(CommandError::command_failed)?;
+                        crate::cursor_acp::CURSOR_ACP_ADAPTER
+                    } else {
+                        crate::cursor_print::interrupt_cursor_print_turn(
+                            &run_id,
+                            &session_id,
+                            &thread_id,
+                            &turn_id,
+                        )
+                        .map_err(CommandError::command_failed)?;
+                        CURSOR_PRINT_ADAPTER
+                    }
                 }
                 "opencode" => {
                     crate::opencode_run::interrupt_opencode_run_turn(
