@@ -67,7 +67,7 @@ export function TimelineSetup({ refreshSessions }: { refreshSessions: () => Prom
     return (
       <section className="sessions-hero-empty">
         <h1>Connect your first machine</h1>
-        <p>Import past conversations from Claude Code, Codex, Cursor, OpenCode, Antigravity, Pi and OMP.</p>
+        <p>Longhouse runs tasks on the computer where you use your coding agents. You choose how much history to bring over.</p>
         <div className="sessions-guided-steps"><ConnectMachine /></div>
         <div className="sessions-guided-actions">
           <span role="status">

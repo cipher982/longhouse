@@ -114,6 +114,19 @@
 
   .connect-machine-steps .connect-machine-command { margin-top: var(--space-2); }
 
+  .connect-handoff { line-height: 1.5; text-align: left; }
+  .connect-handoff > strong { color: var(--color-text-primary); font-size: 1rem; }
+  .connect-handoff > p { margin: 0; }
+  .connect-handoff > .connect-machine-command { margin-left: 0; }
+  .connect-handoff > .connect-machine-feedback:empty { display: none; }
+  .connect-handoff > .ui-button, .connect-handoff .connect-machine-command .ui-button { min-height: 44px; }
+  .connect-handoff summary {
+    color: var(--color-brand-primary);
+    cursor: pointer;
+    padding-block: var(--space-3);
+    border-top: 1px solid var(--color-border-subtle);
+  }
+
   @media (max-width: 520px) {
     .connect-machine-command {
       margin-left: -2rem;

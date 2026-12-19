@@ -2122,7 +2122,7 @@ async function captureBundle(
 
   if (scene === FIRST_RUN_SCENE && pageName === "machines") {
     await page.click("[data-testid='machines-connect-first-button']");
-    await page.waitForSelector("[data-testid='connect-machine-command']", { timeout: 5000 });
+    await page.waitForSelector("[data-testid='connect-machine-command'], [data-testid='connect-machine-address']", { timeout: 5000 });
   }
 
   if (scene === PROVIDER_SUPPORT_SCENE) {

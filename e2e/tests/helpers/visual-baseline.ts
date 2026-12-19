@@ -118,6 +118,7 @@ export async function stubBaselineDeviceTokens(page: Page): Promise<void> {
 export function volatileRegions(page: Page) {
   return [
     page.locator('[data-testid="connect-machine-command"]'),
+    page.locator('[data-testid="connect-machine-address"]'),
     page.locator('.cli-instructions code'),
   ];
 }

@@ -2,12 +2,51 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { copyToClipboard } from "@/shared/lib/clipboard";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import ConnectMachine from "../ConnectMachine";
 
 vi.mock("@/shared/lib/clipboard", () => ({ copyToClipboard: vi.fn() }));
 
 describe("ConnectMachine", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  it("offers just the workspace address on a phone, with installation details on demand", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    vi.mocked(copyToClipboard).mockResolvedValue(true);
+    render(<MemoryRouter><ConnectMachine /></MemoryRouter>);
+    expect(screen.getByTestId("connect-machine-command")).not.toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Copy address" }));
+    expect(copyToClipboard).toHaveBeenCalledWith(window.location.origin);
+    expect(screen.getByText(/Open it in a browser on your computer/)).toBeVisible();
+    await user.click(screen.getByText("Show computer setup instructions"));
+    expect(screen.getByTestId("connect-machine-command")).toBeVisible();
+  });
+
+  it("shares only the origin and leaves copy available when sharing fails", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    const share = vi.fn().mockRejectedValueOnce(new DOMException("Canceled", "AbortError")).mockRejectedValue(new Error());
+    vi.stubGlobal("navigator", { ...navigator, share });
+    const original = window.location.href;
+    window.history.replaceState(null, "", "/timeline?code=private#private");
+    try {
+      render(<MemoryRouter><ConnectMachine /></MemoryRouter>);
+      const button = screen.getByRole("button", { name: "Share setup link" });
+      await user.click(button);
+      expect(share).toHaveBeenCalledWith({ title: "Open Longhouse on your computer", url: window.location.origin });
+      expect(screen.queryByText(/Sharing is unavailable/)).toBeNull();
+      await user.click(button);
+      expect(await screen.findByText(/Sharing is unavailable/)).toBeVisible();
+      expect(screen.getByRole("button", { name: "Copy address" })).toBeEnabled();
+    } finally {
+      window.history.replaceState(null, "", original);
+    }
+  });
+
   it("keeps the Terminal command primary and offers the Mac app with this address", async () => {
     const user = userEvent.setup();
     render(

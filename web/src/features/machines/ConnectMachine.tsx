@@ -5,10 +5,12 @@ import { useVisibleUsage } from "@/shared/lib/useVisibleUsage";
 import { copyToClipboard } from "@/shared/lib/clipboard";
 import { connectMachineCommand, insecureHttpNote } from "./connectCommands";
 import { Button } from "@/shared/ui";
+import { useMediaQuery } from "@/shared/hooks/useMediaQuery";
+import { servedByHostedRuntime } from "./machinePresentation";
 import { MAC_DOWNLOAD_URL } from "@/features/marketing/landing/links";
 import "./ConnectMachine.css";
 
-function CopyLine({ terminal }: { terminal: boolean }) {
+function CopyLine({ terminal, handoff = false }: { terminal: boolean; handoff?: boolean }) {
   const value = terminal ? connectMachineCommand() : window.location.origin;
   const [result, setResult] = useState<"idle" | "copied" | "failed">("idle");
   const label = terminal ? "command" : "address";
@@ -32,7 +34,7 @@ function CopyLine({ terminal }: { terminal: boolean }) {
       </div>
       <div role="status" className="connect-machine-feedback">
         {result === "failed" && `Select the ${label} above and copy it manually.`}
-        {result === "copied" && (terminal
+        {result === "copied" && (handoff ? "Address copied. Open it in a browser on your computer." : terminal
           ? "Command copied. Paste it into your terminal and press Enter."
           : "Address copied. Paste it into the Longhouse app.")}
       </div>
@@ -41,9 +43,46 @@ function CopyLine({ terminal }: { terminal: boolean }) {
 }
 
 export default function ConnectMachine() {
+  const compact = useMediaQuery("(max-width: 760px)");
+  const [shareFailed, setShareFailed] = useState(false);
+  useVisibleUsage("setup_view", "setup");
+
+  if (!compact) return <Installer />;
+
+  async function shareAddress() {
+    setShareFailed(false);
+    try {
+      // Only the public origin. Never forward the current path, sign-in codes or installer credentials.
+      await navigator.share({ title: "Open Longhouse on your computer", url: window.location.origin });
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === "AbortError")) setShareFailed(true);
+    }
+  }
+
+  return (
+    <div className="connect-machine connect-handoff">
+      <strong>Open this address on your computer</strong>
+      <CopyLine terminal={false} handoff />
+      {typeof navigator.share === "function" && (
+        <Button variant="secondary" onClick={shareAddress}>Share setup link</Button>
+      )}
+      {shareFailed && <p role="status">Sharing is unavailable. Copy the address above instead.</p>}
+      {servedByHostedRuntime() && (
+        <p>You can also open the email “Your Longhouse is ready” on your computer.</p>
+      )}
+      <p>Sign in there, follow the install steps and choose which sessions to import. Approve the connection in your browser.</p>
+      <p>Then come back here. Keep your computer awake to start a task or send another instruction.</p>
+      <details>
+        <summary>Show computer setup instructions</summary>
+        <Installer />
+      </details>
+    </div>
+  );
+}
+
+function Installer() {
   const [terminal, setTerminal] = useState(true);
   const insecureNote = insecureHttpNote();
-  useVisibleUsage("setup_view", "setup");
 
   return (
     <div className="connect-machine">
