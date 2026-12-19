@@ -29,9 +29,9 @@ reports = "codex-cli 0.179.0"
 [claude]
 kind = "npm"
 package = "@anthropic-ai/claude-code"
-version = "2.1.352"
+version = "2.1.353"
 binary = "claude"
-reports = "2.1.352 (Claude Code)"
+reports = "2.1.353 (Claude Code)"
 
 [opencode]
 kind = "npm"
@@ -49,9 +49,9 @@ reports = "1.10.0"
 
 [omp]
 kind = "omp"
-version = "19.8.2"
+version = "19.8.4"
 binary = "omp"
-reports = "omp/19.8.2"
+reports = "omp/19.8.4"
 
 [antigravity]
 kind = "agy"
