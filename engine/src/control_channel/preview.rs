@@ -561,12 +561,12 @@ async fn upload_segment(
         interval.tick().await;
         loop {
             tokio::select! {
-                res = &mut eof_rx => {
-                    if res.is_ok() {
-                        tokio::time::sleep(RESPONSE_TIMEOUT).await;
-                        return "response_timeout";
-                    }
-                    return "upload_stalled";
+                _ = &mut eof_rx => {
+                    // For identity uploads with Content-Length, hyper drops `body_stream`
+                    // immediately after reading the final byte without polling for None,
+                    // so `eof_rx` resolves with Err(RecvError) on normal completion too.
+                    tokio::time::sleep(RESPONSE_TIMEOUT).await;
+                    return "response_timeout";
                 }
                 _ = interval.tick() => {
                     let last = progress_watch.load(std::sync::atomic::Ordering::Relaxed);
@@ -1122,7 +1122,12 @@ mod tests {
                         rest.truncate(need);
                         rest
                     };
-                    let _ = tx.send((path, headers, body));
+                    let _ = tx.send((path, headers.clone(), body));
+                    // Simulate WAN latency after the final byte so Content-Length
+                    // body_stream drop races with the watchdog before 200 OK arrives.
+                    if !headers.iter().any(|(k, _)| k == "content-encoding") {
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                    }
                     let _ = sock
                         .write_all(
                             b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -1279,7 +1284,7 @@ mod tests {
             html_data.as_bytes()
         );
 
-        // 1.1 MiB PNG identity stream with Content-Length
+        // 1.1 MiB PNG identity stream with Content-Length (delayed 200 OK catches premature EOF abort)
         let (_, job) = prepare_file_stream_with_home(
             &make_frame(&bin_path, SEGMENT_BYTES, true),
             &db_path,
@@ -1287,8 +1292,7 @@ mod tests {
             &api_url,
             Some("tok"),
         );
-        let permit = permits.clone().try_acquire_owned().unwrap();
-        job.unwrap().run(permit).await;
+        assert!(job.unwrap().run_inner().await.is_ok());
         let (req_path, headers, body) = rx.recv().await.unwrap();
         assert!(req_path.ends_with("/0"));
         assert!(!headers.iter().any(|(k, _)| k == "content-encoding"));
@@ -1370,7 +1374,16 @@ mod tests {
             wire,
         );
         // Same-second mtime could match on coarse FS; force truncation if still matching.
-        if res.is_ok() {
+        if let Err(err) = res {
+            assert_eq!(err, "changed_during_read");
+            let mut saw_err = false;
+            while let Some(item) = rx.blocking_recv() {
+                if item.is_err() {
+                    saw_err = true;
+                }
+            }
+            assert!(saw_err);
+        } else {
             std::fs::write(&path, b"short").unwrap();
             let (tx2, _rx2) = mpsc::channel(16);
             let wire2 = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -1385,15 +1398,6 @@ mod tests {
                 wire2,
             );
             assert_eq!(res2.unwrap_err(), "changed_during_read");
-        } else {
-            assert_eq!(res.unwrap_err(), "changed_during_read");
-            let mut saw_err = false;
-            while let Some(item) = rx.blocking_recv() {
-                if item.is_err() {
-                    saw_err = true;
-                }
-            }
-            assert!(saw_err);
         }
     }
 }
