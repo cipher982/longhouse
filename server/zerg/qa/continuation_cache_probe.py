@@ -198,7 +198,7 @@ def _wait_session_idle(api: RuntimeApi, sid: str, timeout: float = TURN_WAIT_S) 
         time.sleep(0.5)
 
 
-def reap_scratch_processes(root: Path) -> list[int]:
+def reap_scratch_processes(roots: list[Path]) -> list[int]:
     """Kill every process living in or launched from this probe's scratch.
 
     A Machine Agent leaves a parked Console provider (Claude's ``--resume`` worker) running for the next agent to adopt,
@@ -207,7 +207,7 @@ def reap_scratch_processes(root: Path) -> list[int]:
 
     import signal
 
-    needle = str(root)
+    needles = [str(root) for root in roots]
     killed = []
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit() or int(entry.name) == os.getpid():
@@ -215,7 +215,7 @@ def reap_scratch_processes(root: Path) -> list[int]:
         with contextlib.suppress(OSError):
             cwd = os.readlink(entry / "cwd")
             environ = (entry / "environ").read_bytes()
-            if cwd.startswith(needle) or f"={needle}".encode() in environ or f"={needle}/".encode() in environ:
+            if any(cwd.startswith(n) or f"={n}".encode() in environ for n in needles):
                 os.kill(int(entry.name), signal.SIGKILL)
                 killed.append(int(entry.name))
     return killed
@@ -303,7 +303,7 @@ def run(provider: str, engine: Path, cli: Path | None, out: Path, same_cwd: bool
             with contextlib.suppress(Exception):
                 stop_pass(pas, False)
         host.stop()
-        result["reaped_pids"] = reap_scratch_processes(root)
+        result["reaped_pids"] = reap_scratch_processes([root, *(pas.root for pas in passes.values())])
         for key, value in saved.items():
             if value is None:
                 os.environ.pop(key, None)
