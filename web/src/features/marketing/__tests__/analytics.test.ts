@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FIRST_TOUCH_COOKIE, buildFirstTouchCookie, recordFirstTouch } from "../analytics";
 
 const NOW = new Date("2026-12-11T15:04:05.000Z");
@@ -63,6 +63,30 @@ describe("first-touch cookie", () => {
     expect(buildFirstTouchCookie(env({ cookie: "x_lh_first_touch=1" }))).not.toBeNull();
   });
 
+  it.each(["__Host-lh_owner=1", "__Host-lh_check=qa", "__Host-lh_check=ci"])(
+    "keeps internal visits out of attribution with %s",
+    (cookie) => expect(buildFirstTouchCookie(env({ cookie }))).toBeNull(),
+  );
+
+  it.each(["utm_source=qa", "utm_source=ci", "utm_campaign=qa_phone", "utm_campaign=ci_smoke"])(
+    "skips the very first test page before the shared script runs for %s",
+    (tag) => {
+      const location = { ...env().location, search: "?" + tag };
+      expect(buildFirstTouchCookie(env({ location }))).toBeNull();
+    },
+  );
+
+  it.each(["gclid", "gbraid", "wbraid"])("replaces stale QA attribution and drops the raw %s", (key) => {
+    const cookie = FIRST_TOUCH_COOKIE + "=" + encodeURIComponent(JSON.stringify({ utm_campaign: "qa_mobile" }));
+    const location = { ...env().location, search: "?utm_source=google&" + key + "=private" };
+    const result = buildFirstTouchCookie(env({ cookie, location }))!;
+    expect(parse(result).value).toMatchObject({ google_click: "1", utm_source: "google" });
+    expect(result).not.toContain("private");
+    expect(buildFirstTouchCookie(env({ cookie: result.split(";")[0] }))).toBeNull();
+    location.search = "?" + key + "=%20";
+    expect(parse(buildFirstTouchCookie(env({ location }))!).value.google_click).toBeUndefined();
+  });
+
   it("stays under 1 KB with huge or non-ASCII values", () => {
     const long = "ü".repeat(2000);
     const cookie = buildFirstTouchCookie(
@@ -77,7 +101,14 @@ describe("first-touch cookie", () => {
 
   describe("recordFirstTouch", () => {
     afterEach(() => {
+      vi.unstubAllGlobals();
       document.cookie = `${FIRST_TOUCH_COOKIE}=; Path=/; Max-Age=0`;
+    });
+
+    it.each(["HeadlessChrome/1", "AdsBot-Google", "Googlebot/2", "bingbot/2"])("skips %s", (userAgent) => {
+      vi.stubGlobal("navigator", { userAgent, webdriver: false });
+      recordFirstTouch();
+      expect(document.cookie).not.toContain(FIRST_TOUCH_COOKIE + "=");
     });
 
     it("writes the cookie once and keeps the first value", () => {

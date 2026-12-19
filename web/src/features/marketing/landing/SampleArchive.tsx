@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { renderHighlightedText } from "@/features/timeline/searchHighlight";
 import { SearchIcon } from "@/shared/ui/icons";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
@@ -43,6 +43,8 @@ const samples = [
 
 export function SampleArchive() {
   const [query, setQuery] = useState("");
+  const [typed, setTyped] = useState(false);
+  const recordedSearch = useRef(false);
   const [selection, setSelection] = useState(samples[0]);
   const term = query.trim();
   const words = term.toLowerCase().split(/\s+/);
@@ -51,6 +53,21 @@ export function SampleArchive() {
     return words.every((word) => index.includes(word));
   });
   const current = matches.includes(selection) ? selection : matches[0];
+  // A matching prefix during typing can still end in a miss. Count once when
+  // the visitor pauses, confirms the search or leaves the field. Send no text.
+  const matched = typed && term !== "" && !!current;
+  const recordMatch = useCallback(() => {
+    if (!matched || recordedSearch.current) return;
+    recordedSearch.current = true;
+    trackAcquisitionEvent("sample_typed_match");
+  }, [matched]);
+
+  useEffect(() => {
+    if (!matched || recordedSearch.current) return;
+    const timer = window.setTimeout(recordMatch, 500);
+    return () => window.clearTimeout(timer);
+  }, [query, matched, recordMatch]);
+
   const managed = current?.launch.startsWith("longhouse ");
   const highlight = (value: string) => renderHighlightedText(value, term);
 
@@ -67,7 +84,10 @@ export function SampleArchive() {
             <input
               type="search" aria-label="Search sample sessions" maxLength={100}
               placeholder="Search by phrase, file or machine" autoComplete="off"
-              value={query} onChange={(event) => setQuery(event.target.value)}
+              value={query}
+              onChange={(event) => { setTyped(true); setQuery(event.target.value); }}
+              onBlur={recordMatch}
+              onKeyDown={(event) => { if (event.key === "Enter") recordMatch(); }}
             />
           </label>
           <div className="sample-examples">
@@ -75,8 +95,9 @@ export function SampleArchive() {
             {["retry", "timeout", "macbook"].map((word) => (
               <button key={word} type="button" aria-pressed={word === term}
                 onClick={() => {
+                  setTyped(false);
                   setQuery(word === term ? "" : word);
-                  trackAcquisitionEvent("sample_search", { example: word });
+                  if (word !== term) trackAcquisitionEvent("sample_search", { example: word });
                 }}>{word}</button>
             ))}
           </div>

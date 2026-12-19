@@ -64,7 +64,7 @@ export function trackAcquisitionEvent(eventName: string, props: AcquisitionEvent
 }
 
 // First-touch attribution for hosted signup. The public site sets this cookie on
-// the first page a visitor loads; the control plane reads it at signup on the
+// the first non-test visit; the control plane reads it at signup on the
 // same host (longhouse.ai). Its name and JSON shape are a contract with the
 // control plane: change neither without changing the reader.
 export const FIRST_TOUCH_COOKIE = "lh_first_touch";
@@ -80,6 +80,7 @@ export type FirstTouch = {
   utm_content: string;
   path: string;
   ts: string;
+  google_click?: "1";
 };
 
 type FirstTouchEnv = {
@@ -99,15 +100,31 @@ function referrerHostPath(referrer: string): string {
   }
 }
 
-function hasCookie(cookieHeader: string, name: string): boolean {
-  return cookieHeader.split(";").some((part) => part.trim().startsWith(`${name}=`));
+function isCheck(source: string | null, campaign: string | null): boolean {
+  return source === "ci" || source === "qa" || /^(ci|qa)_/.test(campaign ?? "");
 }
 
-/** The Set-Cookie string to write, or null when the visitor already has one. */
-export function buildFirstTouchCookie(env: FirstTouchEnv): string | null {
-  if (hasCookie(env.cookie, FIRST_TOUCH_COOKIE)) return null;
+// Older test visits could leave QA campaign attribution behind for 90 days.
+// Replace just those cookies. Keep a genuine first touch across later visits.
+function hasMarketingTouch(cookies: string[]): boolean {
+  const prefix = FIRST_TOUCH_COOKIE + "=";
+  const pair = cookies.find(part => part.startsWith(prefix));
+  if (!pair) return false;
+  try {
+    const touch = JSON.parse(decodeURIComponent(pair.slice(prefix.length)));
+    return !isCheck(touch.utm_source, touch.utm_campaign);
+  } catch {
+    return false;
+  }
+}
 
+export function buildFirstTouchCookie(env: FirstTouchEnv): string | null {
   const params = new URLSearchParams(env.location.search);
+  const cookies = env.cookie.split(";").map(part => part.trim());
+  if (isCheck(params.get("utm_source"), params.get("utm_campaign")) ||
+      cookies.some(part => /^__Host-lh_(owner=1|check=(ci|qa))$/.test(part)) ||
+      hasMarketingTouch(cookies)) return null;
+
   const full: FirstTouch = {
     ref: referrerHostPath(env.referrer),
     utm_source: params.get("utm_source") ?? "",
@@ -117,6 +134,10 @@ export function buildFirstTouchCookie(env: FirstTouchEnv): string | null {
     path: env.location.pathname,
     ts: env.now.toISOString(),
   };
+  // Keep only click presence with the campaign, never a raw ad identifier.
+  if (["gclid", "gbraid", "wbraid"].some(key => params.get(key)?.trim())) {
+    full.google_click = "1";
+  }
   const attributes = `; Path=/; Max-Age=${FIRST_TOUCH_MAX_AGE_SEC}; SameSite=Lax${
     env.location.protocol === "https:" ? "; Secure" : ""
   }`;
@@ -137,6 +158,8 @@ export function buildFirstTouchCookie(env: FirstTouchEnv): string | null {
 export function recordFirstTouch(): void {
   if (typeof document === "undefined" || typeof window === "undefined") return;
   try {
+    // This runs before the shared traffic script, even when analytics is blocked.
+    if (navigator.webdriver || /HeadlessChrome\/|AdsBot-Google|Googlebot\/|bingbot\//i.test(navigator.userAgent)) return;
     const cookie = buildFirstTouchCookie({
       cookie: document.cookie,
       referrer: document.referrer,

@@ -20,6 +20,12 @@ import path from "node:path";
 const args = process.argv.slice(2);
 const url = args.find((arg) => arg.startsWith("http")) ?? "http://localhost:5173/landing";
 const qaUrl = new URL(url);
+// Mark the very first live pageview, even when the browser hides WebDriver.
+const liveSite = qaUrl.hostname === "longhouse.ai";
+if (liveSite) {
+  const ci = process.env.CI === "true" || process.env.CI === "1" || qaUrl.searchParams.get("utm_source") === "ci";
+  qaUrl.searchParams.set("utm_source", ci ? "ci" : "qa");
+}
 const seed = args.find((arg) => arg.startsWith("--seed="))?.slice("--seed=".length);
 qaUrl.searchParams.set("demoSeed", seed || "landing-hero-qa");
 const offline = args.includes("--offline");
@@ -149,6 +155,10 @@ try {
         )
         .catch(() => {});
       await page.evaluate(() => document.fonts.ready);
+      if (liveSite) {
+        const marker = await page.evaluate(() => window.longhouseTraffic?.("event", {}).tag);
+        check(`${viewport.name}: excluded from public analytics`, marker === qaUrl.searchParams.get("utm_source"));
+      }
       const illustration = page.locator(".landing-hero img");
       await illustration.evaluate((image) => image.decode());
       check(`${viewport.name}: illustration loaded`, await illustration.evaluate((image) => image.naturalWidth > 0));
