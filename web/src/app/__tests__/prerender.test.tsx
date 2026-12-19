@@ -146,7 +146,7 @@ describe("prerendered routes", () => {
     expect(html).toContain("Page not found");
     expect(html).toContain('href="/docs"');
     expect(html).toContain('href="https://longhouse.ai/signup"');
-    expect(html).not.toContain("Steer your coding agents from your phone.");
+    expect(html).not.toContain("Run coding agents");
   });
 
   it("the blog and landing page turn app effects off", async () => {
@@ -164,14 +164,15 @@ describe("prerendered routes", () => {
     }
   });
 
-  it("prerenders the phone example and setup before archive search and agent capabilities", async () => {
+  it("prerenders the phone workflow and setup before archive search and agent capabilities", async () => {
     const { html } = await renderRoute("/");
 
-    expect(html).toContain("Steer your coding agents from your phone.");
-    expect(html).toContain("Scripted example");
-    expect(html).toContain("Add dark mode");
+    expect(html).toContain("Run coding agents <em>from your phone.</em>");
+    expect(html).toContain('href="#live-demo"');
+    expect(html).toContain("longhouse claude");
+    expect(html).toContain("longhouse codex");
     expect(html).toContain("Stop duplicate checkout requests");
-    expect(html.indexOf("Add dark mode")).toBeLessThan(html.indexOf("How it works"));
+    expect(html.indexOf("Run coding agents")).toBeLessThan(html.indexOf("How it works"));
     expect(html.indexOf("How it works")).toBeLessThan(html.indexOf("Stop duplicate checkout requests"));
     expect(html).toContain('src="/images/landing/longhouse.webp');
     expect(html).not.toContain('src="/src/');
@@ -182,8 +183,8 @@ describe("prerendered routes", () => {
     // A signup only sends a verification email; the user launches from the dashboard.
     expect(html).toContain("verify your email and launch your workspace from the dashboard");
     expect(html).toContain("Mac app (Apple silicon, macOS 14+)");
-    expect(html).toContain("Connect your computer.");
-    expect(html).toContain("Go back to your phone.");
+    expect(html).toContain("On your computer");
+    expect(html).toContain("On your phone");
     expect(html).toContain("releases/latest/download/Longhouse-macos-arm64.dmg");
     expect(html).not.toContain('href="/download/macos"');
     expect(html).toContain("Supported agents");

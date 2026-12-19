@@ -12,7 +12,7 @@ import type { TimelineItem } from "@/shared/session/model";
 type Phase = "connecting" | "starting" | "ready" | "running" | "done" | "failed";
 
 export const DEFAULT_INSTRUCTION =
-  "Fix the off-by-one bug in count_items in inventory.py, then run: python3 test_inventory.py";
+  "The inventory count is too low. Fix count_items and run the tests.";
 
 function signalOf(raw: string): string {
   return (
@@ -262,6 +262,14 @@ export function LiveDemo({ active }: { active: boolean }) {
         </div>
         <div className="hero-live-screen">
           <div className="hero-live-terminal" ref={mountRef} />
+          {phase === "failed" && !sent && (
+            <div className="hero-live-cover" role="status">
+              <p>
+                The live demo is unavailable.<br />
+                <a href="#try">Watch the recorded session</a>
+              </p>
+            </div>
+          )}
           {(!active || phase === "connecting") && (
             <div className="hero-live-cover">
               <span className="hero-live-spinner" aria-hidden="true" />

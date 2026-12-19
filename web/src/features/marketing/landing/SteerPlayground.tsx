@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LiveDemo } from "../hero-demo/LiveDemo";
-import { prewarmLiveSession } from "../hero-demo/liveSession";
 import "./steer-playground.css";
 
 /** Input only a person produces; crawlers and prerenderers never do. */
@@ -12,18 +11,15 @@ const HUMAN_EVENTS = [
   "keydown",
 ] as const;
 
-/**
- * Warm the sandbox once a real person is within about a screen of the demo,
- * so Claude Code is already up (or nearly) when they reach it. Waiting for a
- * hover on the section itself meant every visitor sat through the whole boot.
- */
+/** Keep automatic fragment navigation from allocating a sandbox. */
 function useWarmWhenApproached(onApproach: () => void) {
   const ref = useRef<HTMLElement | null>(null);
   useEffect(() => {
     const el = ref.current;
     if (!el || typeof IntersectionObserver === "undefined") return;
     let near = false;
-    let human = false;
+    // The tap on "Try live demo" happens before this lazy section mounts.
+    let human = navigator.userActivation?.hasBeenActive ?? false;
     let fired = false;
     const maybeFire = () => {
       if (fired || !near || !human) return;
@@ -57,7 +53,7 @@ export function SteerPlayground() {
   const [active, setActive] = useState(false);
 
   const handleIntent = useCallback(() => {
-    prewarmLiveSession();
+    // LiveDemo owns the request, including the busy or unavailable state.
     setActive(true);
   }, []);
 
@@ -78,7 +74,7 @@ export function SteerPlayground() {
             <p className="steer-playground-kicker">SANDBOX</p>
             <h2>Send Claude a message</h2>
             <p className="steer-playground-lead">
-              Edit the sample prompt and press Send. Watch Claude work in the terminal. Keep private code and credentials out of this demo.
+              Edit the message and tap Send. Watch Claude work in the terminal.
             </p>
             <div
               className="steer-playground-live-facts"
@@ -90,8 +86,7 @@ export function SteerPlayground() {
               <span>Disposable Linux sandbox</span>
             </div>
             <p className="steer-playground-honesty">
-              The sandbox limits network and repository access. Nothing
-              persists after the session ends.
+              Keep private code and credentials out of this temporary project. Changes disappear when the session ends.
             </p>
           </div>
 

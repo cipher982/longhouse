@@ -90,6 +90,23 @@ async function checkCabin(page, name) {
   check(`${name}: sky resumes`, (await changes()) === 2);
 }
 
+async function openDemo(page, viewport, demoLink) {
+  if (viewport.isMobile) await demoLink.tap();
+  else await demoLink.click();
+
+  const state = page.locator(".steer-playground .phone-session-state");
+  await state.waitFor({ state: "visible", timeout: 15000 });
+  await page.waitForFunction(
+    () => !document.querySelector(".steer-playground .phone-session-state")?.textContent?.includes("Idle"),
+    null, { timeout: 5000 },
+  );
+  const sendBox = await page.locator(".steer-playground .phone-session-send").boundingBox();
+  check(`${viewport.name}: one gesture brings Send into view`, sendBox &&
+    sendBox.y >= 0 && sendBox.y + sendBox.height <= viewport.height &&
+    (!viewport.isMobile || Math.min(sendBox.width, sendBox.height) >= 44));
+  return state;
+}
+
 const shotsDir =
   shotsFlag >= 0 ? args[shotsFlag + 1] : await mkdtemp(path.join(tmpdir(), "landing-qa-"));
 
@@ -103,6 +120,13 @@ try {
     });
     const page = await context.newPage();
     try {
+      let sandboxAttempts = 0;
+      if (offline) {
+        await page.route("**/api/session", async (route) => {
+          sandboxAttempts++;
+          await route.fulfill({ status: 429, headers: { "Access-Control-Allow-Origin": "*" } });
+        });
+      }
       // Exercise the real cold-load seam. Without a delay, a warm local cache
       // can hide a broken Suspense fallback that visitors still see in prod.
       await page.route(/\/HeroDemo(?:-[^/]+)?\.(?:js|tsx)(?:\?.*)?$/, async (route) => {
@@ -166,17 +190,22 @@ try {
         Array.from(document.querySelectorAll(".landing-section-inner")).every((el) => el.scrollWidth <= el.clientWidth + 20)));
       const archive = page.getByRole("searchbox", { name: "Search sample sessions" });
       const button = await page.locator(".hero-cta").boundingBox();
-      const send = page.getByRole("button", { name: "Add dark mode" });
-      const sendBox = await send.boundingBox();
-      check(`${viewport.name}: signup and phone example visible on arrival`,
-        button && sendBox && Math.max(button.y + button.height, sendBox.y + sendBox.height) <= viewport.height);
+      const demoLink = page.locator(".hero-demo-link");
+      const liveBox = await demoLink.boundingBox();
+      const artwork = await illustration.boundingBox();
+      check(`${viewport.name}: signup, live demo and cabin visible on arrival`,
+        button && liveBox && artwork && [button, liveBox, artwork].every((box) => box.y + box.height <= viewport.height));
       await page.screenshot({ path: path.join(shotsDir, `${viewport.name}-hero.png`) });
-      await send.click();
-      check(`${viewport.name}: scripted request changes the page without starting a sandbox`,
-        await page.locator('.example-page[data-night="true"]').isVisible() &&
-        await page.locator(".steer-playground").count() === 0);
-      await page.getByRole("button", { name: "Replay example" }).click();
-      check(`${viewport.name}: replay restores daylight`, await send.isVisible());
+      check(`${viewport.name}: every supported agent appears on arrival`,
+        await page.locator(".hero-agents > span").count() === await page.locator(".landing-provider-rail").count());
+      const commands = await page.locator(".field-commands").innerText();
+      check(`${viewport.name}: shows the commands to start a session`,
+        commands.includes("longhouse claude") && commands.includes("longhouse codex"));
+      const setup = page.locator(".field-steps summary");
+      await setup.click();
+      check(`${viewport.name}: setup links to signup`,
+        await page.locator('.field-steps a[href="https://longhouse.ai/signup"]').isVisible());
+      await setup.click();
       await archive.fill("retry");
       check(`${viewport.name}: searches across agents`, await page.locator(".sample-list button").count() === 2);
       await page.locator(".sample-list button").last().click();
@@ -260,12 +289,19 @@ try {
 
       check(`${viewport.name}: sandbox waits for visitor`, (await page.locator(".steer-playground").count()) === 0);
       if (offline) {
+        check(`${viewport.name}: no sandbox request before opening`, sandboxAttempts === 0);
         await checkCabin(page, viewport.name);
+        await openDemo(page, viewport, demoLink);
+        const recording = page.getByRole("link", { name: "Watch the recorded session" });
+        await recording.waitFor({ state: "visible", timeout: 5000 });
+        await recording.click();
+        check(`${viewport.name}: busy demo links back to the recording`,
+          await page.locator(".field-recording").evaluate((el) => el.matches(":target")));
+        check(`${viewport.name}: one session request and no automatic retries`, sandboxAttempts === 1);
         continue;
       }
-      await page.locator(".example-live").click();
+      // Subscribe before the opening tap. A warm sandbox can clear the command between polls.
       const playground = page.locator(".steer-playground");
-      await playground.scrollIntoViewIfNeeded();
       await page.evaluate(() => {
         window.__landingQaSawShortCommand = false;
         const inspect = () => {
@@ -288,12 +324,7 @@ try {
         )
         .then(() => true)
         .catch(() => false);
-      // Subscribe before pointer intent starts the terminal. On a warm mobile
-      // sandbox the launch line can be visible for less than one poll cycle.
-      await playground.hover();
-
-      const state = page.locator(".steer-playground .phone-session-state");
-      await state.waitFor({ state: "visible", timeout: 15000 });
+      const state = await openDemo(page, viewport, demoLink);
       await page
         .waitForFunction(
           () => /ready|unavailable/i.test(

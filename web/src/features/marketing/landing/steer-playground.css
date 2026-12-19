@@ -569,11 +569,52 @@
     min-width: 240px;
   }
 
+  /* The live composer has no attachment picker. */
+  .steer-playground .phone-session-plus { display: none; }
+
   @media (width <= 820px) {
     .steer-playground-body {
-      grid-template-columns: 1fr;
-      gap: 42px;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 18px;
     }
+
+    /* On a phone, put the editable message and terminal in the page itself. */
+    .steer-playground-narrative { gap: 8px; }
+    .steer-playground-kicker,
+    .steer-playground-live-facts,
+    .steer-playground .phone-session-nav,
+    .steer-playground .phone-session-statusbar,
+    .steer-playground .phone-session-capability { display: none; }
+    .steer-playground-honesty { color: #c5c2b9; margin: 0; }
+    .steer-playground .phone-frame,
+    .steer-playground .phone-frame-screen {
+      width: 100%;
+      padding: 0;
+      border: 0;
+      box-shadow: none;
+      aspect-ratio: auto;
+      border-radius: 16px;
+      background: transparent;
+    }
+
+    .steer-playground .phone-session-screen { height: auto; --pt: 1px; }
+    .steer-playground .phone-session-transcript {
+      position: static;
+      padding: 12px;
+      max-height: 35vh;
+      background: #101512;
+    }
+    .steer-playground .phone-session-transcript:empty { display: none; }
+    .steer-playground .phone-session-bottom-card {
+      position: static;
+      padding: 12px;
+      border-radius: 16px;
+      background: #23322c;
+    }
+    .steer-playground .phone-session-state-detail { color: #c1cec7; }
+    .steer-playground .phone-session-input { font-size: 16px; }
+    .steer-playground .phone-session-send { width: 44px; height: 44px; font-size: 22px; }
+
 
     .steer-playground-body .hero-demo-terminal,
     .steer-playground-body .hero-live-terminal-window {
@@ -680,6 +721,12 @@
     font-size: 12px;
     text-align: center;
   }
+
+  .hero-live-cover[role="status"] {
+    color: #f8f5e8;
+    font: 16px/1.6 'Inter', sans-serif;
+  }
+  .hero-live-cover[role="status"] a { display: inline-block; padding-block: 10px; color: #f4c573; }
 
   .hero-live-spinner {
     width: 13px;

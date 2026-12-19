@@ -17,7 +17,7 @@ export function DemoSection() {
   return (
     <section className="field-demos" id="steer-playground">
       <div className="landing-section-inner">
-        <div className="field-recording">
+        <div className="field-recording" id="try">
           <div>
             <h2>From the terminal to your phone</h2>
             <p>Run <code>longhouse claude</code> instead of <code>claude</code>.

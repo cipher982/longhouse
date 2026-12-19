@@ -281,93 +281,53 @@
   .field-brand img { margin-right: 6px; }
   .landing-hero {
     display: grid;
+    grid-template-columns: 1fr 1.08fr;
     align-items: center;
-    grid-template-columns: 1.1fr 1fr;
-    gap: 6%;
-    padding-block: clamp(32px, 4vw, 60px);
+    gap: 3%;
+    padding-block: clamp(48px, 5vw, 64px);
   }
   .landing-hero h1 {
-    font-size: clamp(48px, 5.4vw, 78px);
-    text-wrap: balance;
-    letter-spacing: -.023em;
-    line-height: 1;
-    margin: 0 0 22px -.042em;
-    font-weight: 590;
+    font-size: clamp(42px, 4.5vw, 65px);
+    letter-spacing: -.045em;
+    line-height: 1.05;
+    margin: 0 0 22px -.04em;
+    font-weight: 560;
+  }
+  .landing-hero em {
+    display: block;
+    font-weight: 490;
+    color: #366046;
   }
   .hero-pitch p {
-    font-size: clamp(17px, 1.5vw, 20px);
-    letter-spacing: -.018em;
-    line-height: 1.52;
-    max-width: min(40ch, 95%);
+    font-size: clamp(17px, 1.4vw, 19px);
+    letter-spacing: -.012em;
+    line-height: 1.55;
+    max-width: 37ch;
     text-wrap: pretty;
   }
-  .example-wrap { min-width: 0; }
-  .example-label, .example-source, .example-page > div:first-child, .example-composer,
-  .example-composer button {
+  .landing-page .hero-demo-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    gap: 8px;
+    text-decoration: none;
+  }
+  .hero-demo-link:hover { text-decoration: underline; }
+  .landing-page .hero-agents {
+    --color-text-secondary: currentColor;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    padding: 23px 0;
+    gap: 12px;
+    border-block: 1px solid var(--rule);
+    font-size: 15px;
+    font-weight: 550;
+    color: #47564b;
+    text-decoration: none;
   }
-  .example-label { padding: 0 1px 12px; }
-  .example-label strong { font: 550 23px/1.2 var(--book); letter-spacing: -.03em; }
-  .example-label span, .example-source > span:last-child, .example-work code, .example-page span {
-    font: 12px/1.4 var(--mono);
-  }
-  .example-label span { color: var(--quiet); }
-  .phone-example {
-    background: #16241f;
-    color: var(--paper);
-    border-radius: 14px;
-    overflow: hidden;
-    box-shadow: 0 9px 22px #182d2614;
-  }
-  .example-source { justify-content: flex-start; padding: 15px 20px; border-bottom: 1px solid #3d5047; }
-  .example-source strong { font-size: 15px; font-weight: 550; }
-  .example-source > span:last-child { color: #bccac3; margin-left: auto; }
-  .example-work { padding: 15px 20px; }
-  .example-work p { font-size: 15px; line-height: 1.45; }
-  .example-page {
-    background: var(--paper);
-    color: var(--ink);
-    margin-block: 14px 10px;
-    padding: 12px 15px 0;
-    isolation: isolate;
-    overflow: hidden;
-    border-radius: 6px;
-  }
-  .example-page strong { font: 550 20px var(--book); letter-spacing: -.04em; }
-  .example-page span { font-size: 11px; }
-  .example-page[data-night="true"] {
-    background: linear-gradient(175deg, #11243a, #264661);
-    color: #fff3d4;
-  }
-  .example-page[data-night="true"] .cabin img {
-    mix-blend-mode: screen;
-    filter: invert(1) sepia(.35) contrast(1.2);
-  }
-  .example-page[data-night="true"] canvas { display: none; }
-  .example-work code { display: block; background: none; padding: 0; color: #aedfc8; }
-  .example-composer { background: #253931; padding: 14px 20px; font-size: 14px; color: #dae5de; }
-  .example-composer button {
-    justify-content: center;
-    cursor: pointer;
-    color: #172820;
-    background: #f6c575;
-    border: 0;
-    border-radius: 22px;
-    font: 600 15px/1.25 'Inter', sans-serif;
-    padding: 11px 16px;
-    min-height: 44px;
-    white-space: nowrap;
-  }
-  .example-composer button:hover { background: #ffda98; }
-  .example-composer button:focus-visible { outline-color: var(--paper); }
-  .landing-page .example-live { display: block; width: fit-content; margin: 6px auto 0; padding: 10px; font-size: 14px; }
-  @media (prefers-reduced-motion: no-preference) {
-    .example-page[data-night="true"] { animation: example-reveal 360ms ease-out; }
-    @keyframes example-reveal { from { opacity: .45; } to { opacity: 1; } }
-  }
+  .hero-agents > span { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+  .hero-agents:hover { color: var(--ink); }
   .cabin { position: relative; width: 100%; }
   .cabin img { display: block; width: 100%; height: auto; mix-blend-mode: multiply; filter: contrast(1.035); }
   .cabin canvas {
@@ -402,7 +362,7 @@
     text-decoration: none;
   }
   .landing-page .field-action:hover { background: #285346; }
-  .landing-hero small { display: block; margin-top: 12px; color: var(--quiet); font-size: 13px; }
+  .hero-pitch small { display: block; margin-top: 12px; color: var(--quiet); font-size: 13px; }
 
   .sample-heading, .sample-source, .sample-bar, .sample-examples, .sample-bar label {
     display: flex;
@@ -492,19 +452,26 @@
     grid-template-columns: 1fr 1.65fr;
     gap: 6%;
   }
-  .field-section, .field-demos, .landing-providers, .landing-pricing, .landing-footer-cta {
+  .field-demos, .landing-providers, .landing-pricing, .landing-footer-cta {
     padding-block: clamp(48px, 6vw, 88px);
   }
-  .field-steps { padding: 0; margin: 0; list-style: none; counter-reset: step; }
-  .field-steps li {
-    position: relative;
-    counter-increment: step;
-    padding: 0 0 22px 50px;
-    line-height: 1.7;
-  }
-  .field-steps li:last-child { padding-bottom: 0; }
-  .field-steps li::before { position: absolute; left: 0; content: '0' counter(step); font: 16px/1.7 var(--mono); color: #865920; }
+  .field-section { padding-block: 52px; }
+  .field-steps h3 { font-size: 24px; margin: 0 0 10px; }
+  .field-steps p { color: #3e5046; line-height: 1.6; }
   .field-steps code, .landing-trust code { font: 14px var(--mono); color: inherit; background: #e7e7dc; }
+  .field-commands {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 32px;
+    margin: 16px 0 28px;
+    padding-left: 14px;
+    border-left: 2px solid #c69746;
+  }
+  .field-commands code { font-size: 15px; background: none; padding: 0; }
+  .field-commands code::before { content: '$ '; color: #845a1a; }
+  .field-steps details { margin-top: 24px; }
+  .field-steps details p + p { margin-top: 12px; }
+  .field-steps details[open] { padding-bottom: 0; }
   .field-demos { background: #151b18; color: #f8f5e8; color-scheme: dark; }
   .field-demos .landing-section-inner .landing-section-inner { width: 100%; }
   .field-recording { align-items: center; padding-bottom: 44px; }
@@ -558,9 +525,10 @@
 
   @media (width <= 980px) {
     .landing-section-inner { width: 92%; }
-    .landing-hero { grid-template-columns: 1fr 1fr; gap: 4%; }
-    .example-composer { padding: 12px 14px; font-size: 13px; }
-    .example-composer button { font-size: 14px; }
+    .landing-hero { grid-template-columns: 1.12fr 1fr; }
+    .landing-hero h1 { font-size: 4.95vw; }
+    .landing-page .hero-agents { padding: 16px 0; font-size: 13px; }
+    .hero-agents > span { gap: 4px; }
     .field-actions { font-size: 14px; gap: 15px; }
     .sample-columns { grid-template-columns: 46% 54%; }
     .sample-detail { padding: 20px; }
@@ -569,6 +537,9 @@
     .landing-provider-rail { grid-template-columns: 29% 1fr; }
     .landing-provider-capabilities { font-size: 12px; }
     .landing-footer-nav { flex-wrap: wrap; gap: 15px; }
+  }
+  @media (width <= 850px) {
+    .hero-agents > span > span:last-child { display: none; }
   }
   @media (width <= 760px) {
     .landing-section-inner { width: calc(100% - 36px); }
@@ -580,20 +551,13 @@
     .field-actions, .landing-footer-cta-buttons { gap: 18px; font-size: 14px; }
     .landing-page .field-action { padding: 12px 16px; gap: 12px; }
     .landing-hero, .field-section, .field-intro, .field-recording, .landing-pricing-grid, .sample-columns { grid-template-columns: 100%; gap: 26px; }
-    .landing-hero { padding-block: 26px 20px; }
-    .landing-hero h1 { font-size: clamp(32px, 10.4vw, 56px); margin-bottom: 14px; }
-    .hero-pitch p { max-width: 100%; font-size: 16px; line-height: 1.48; }
-    .field-actions { margin-top: 18px; }
-    .landing-hero small { margin-top: 8px; }
-    .example-source { padding: 12px 15px; gap: 8px; }
-    .example-source > span:last-child, .example-work code { font-size: 11px; }
-    .example-work { padding: 12px 15px; }
-    .example-page { padding: 10px 12px 0; margin-block: 10px; }
-    .example-composer span { max-width: 11ch; line-height: 1.35; }
-    .example-composer button { flex: 1; max-width: 220px; }
-    .example-label { padding-bottom: 9px; }
+    .landing-hero { padding-block: 36px 24px; gap: 24px; }
+    .landing-hero h1 { font-size: clamp(30px, 9.9vw, 56px); margin-bottom: 16px; }
+    .hero-pitch p { max-width: 46ch; font-size: 16px; line-height: 1.5; }
+    .field-actions { margin-top: 20px; }
+    .hero-pitch small { margin-top: 9px; }
     .field-section { padding-block: 32px; }
-    #execution { border-top: 1px solid var(--rule); }
+    .landing-page .hero-agents { padding: 15px 4px; gap: 6px; }
     .cabin { width: 100%; max-width: 480px; justify-self: center; }
     .sample-heading h2 { font-size: 22px; }
     .sample-heading span { font-size: 10px; }
@@ -610,17 +574,23 @@
     .landing-provider-capabilities { display: flex; flex-wrap: wrap; gap: 4px 11px; }
     .landing-provider-capability::before { content: ''; }
     .landing-footer-links { flex-direction: column; align-items: flex-start; gap: 14px; }
-    .field-steps li { padding-left: 36px; }
+    .field-steps h3 { font-size: 21px; }
+    .field-commands { flex-direction: column; }
+    .field-steps summary { font-size: 15px; }
     .product-showcase-tabs { font-size: 14px; gap: 14px; }
   }
   @media (width <= 640px) {
     .app-screenshot-content.has-mobile { aspect-ratio: 390 / 720; }
   }
+  @media (width < 360px) {
+    .field-header nav a[href="#try"] { display: none; }
+    .landing-hero .field-actions { font-size: 13px; }
+    .landing-hero .field-action { gap: 8px; padding-inline: 12px; }
+    .landing-hero h1 { font-size: 9.5vw; }
+  }
   @media (width <= 400px) {
     .field-header nav a[href="#pricing"] { display: none; }
-    .example-composer { gap: 6px; }
-    .example-composer button { padding: 10px; gap: 6px; }
-    .example-source > span:last-child { font-size: 10px; }
+    .field-header nav { gap: 12px; }
     .sample-heading span { text-align: right; text-wrap: balance; }
     .field-actions, .landing-footer-cta-buttons { gap: 12px; flex-wrap: wrap; }
   }

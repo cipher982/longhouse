@@ -133,6 +133,14 @@ describe("LiveDemo composer", () => {
     expect(session.send).not.toHaveBeenCalled();
   });
 
+  it("offers the recording when no sandbox is available", () => {
+    fakeState = "failed";
+    render(<LiveDemo active />);
+
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    expect(screen.getByRole("link", { name: "Watch the recorded session" })).toHaveAttribute("href", "#try");
+  });
+
   it("lets the visitor send while Claude is starting and delivers once it is up", async () => {
     fakeState = "launching";
     render(<LiveDemo active />);
