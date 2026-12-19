@@ -260,6 +260,10 @@ pub(super) fn provider_binary_available(
         .is_some_and(|binary| command_value_exists_in_path(binary.as_os_str(), path_value))
 }
 
+/// Providers whose native conversation `crate::archive_resume::restore` can
+/// rebuild from an archived source; each advertises `<provider>.archive_resume`.
+pub(super) const ARCHIVE_RESUME_PROVIDERS: &[&str] = &["codex", "omp", "pi", "opencode", "cursor"];
+
 pub(super) fn control_supports_for_path_with_env(
     path_value: Option<&OsStr>,
     env_lookup: &dyn Fn(&str) -> Option<OsString>,
@@ -296,8 +300,10 @@ pub(super) fn control_supports_for_path_with_env(
                     .map(str::to_string),
             );
         }
-        if let Some(provider @ ("codex" | "omp" | "pi" | "opencode" | "cursor")) =
-            contract.get("provider").and_then(Value::as_str)
+        if let Some(provider) = contract
+            .get("provider")
+            .and_then(Value::as_str)
+            .filter(|provider| ARCHIVE_RESUME_PROVIDERS.contains(provider))
         {
             supports.push(format!("{provider}.archive_resume"));
         }

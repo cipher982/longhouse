@@ -2454,6 +2454,7 @@ mod tests {
                 "opencode.turn_start".to_string(),
                 "opencode.turn_interrupt".to_string(),
                 "opencode.turn_steer".to_string(),
+                "opencode.archive_resume".to_string(),
             ]
         );
 
@@ -2475,6 +2476,7 @@ mod tests {
                 "opencode.turn_start".to_string(),
                 "opencode.turn_interrupt".to_string(),
                 "opencode.turn_steer".to_string(),
+                "opencode.archive_resume".to_string(),
             ]
         );
 
@@ -2535,6 +2537,9 @@ mod tests {
                     .map(str::to_string),
             );
             let provider = contract.get("provider").and_then(Value::as_str).unwrap();
+            if capabilities::ARCHIVE_RESUME_PROVIDERS.contains(&provider) {
+                expected.push(format!("{provider}.archive_resume"));
+            }
             if provider == "antigravity" {
                 expected.push("session.export_native_state".to_string());
                 expected.push("antigravity.native_fork".to_string());
