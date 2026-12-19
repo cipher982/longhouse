@@ -258,7 +258,7 @@ const PHASE_PROJECTION_DEBOUNCE: Duration = Duration::from_millis(15);
 /// cinder (2026-10-12) drove 111 status-file writes a minute, each a full
 /// projection and machine-evidence rebuild, ~14% of the engine's busy samples.
 /// Live per-session phase reaches the host through status slots, not this
-/// projection, and the menu bar coalesces this churn to 5 s, so a second is
+/// projection, and the menu bar reads local-health at most every 5 s, so a second is
 /// below anything a reader can see while capping a busy turn at 60 rebuilds a
 /// minute.
 const PHASE_PROJECTION_MIN_INTERVAL: Duration = Duration::from_secs(1);

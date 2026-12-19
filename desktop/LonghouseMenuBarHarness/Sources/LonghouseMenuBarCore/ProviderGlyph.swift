@@ -144,7 +144,7 @@ struct ProviderGlyph: View {
         case .bare:
             mark
                 .frame(width: size, height: size)
-                .accessibilityLabel(Text(HealthSnapshot.providerDisplayName(key)))
+                .accessibilityLabel(Text(ProviderBrands.displayName(key, fallback: "Unknown")))
         case .chip:
             let markSize = size * 0.64
             mark
@@ -158,7 +158,7 @@ struct ProviderGlyph: View {
                     RoundedRectangle(cornerRadius: chipCornerRadius, style: .continuous)
                         .strokeBorder(chipStroke, lineWidth: 0.5)
                 )
-                .accessibilityLabel(Text(HealthSnapshot.providerDisplayName(key)))
+                .accessibilityLabel(Text(ProviderBrands.displayName(key, fallback: "Unknown")))
         }
     }
 }

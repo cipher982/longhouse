@@ -2,58 +2,34 @@ import AppKit
 import Combine
 import SwiftUI
 
+/// The same panel in an ordinary window, shown when Longhouse.app is opened by
+/// hand (from Finder, the Dock or the installer).
+@MainActor
 public final class StatusWindowController: NSWindowController, NSWindowDelegate {
-    private let hostingController: NSHostingController<HarnessRootView>
-    private let store: SnapshotStore
-    private let visibility: PanelVisibility
+    private let hostingController: NSHostingController<ControlCenterRootView>
+    private let store: StatusStore
+    private var isOnScreen = false
     private var cancellables: Set<AnyCancellable> = []
 
-    public init(
-        store: SnapshotStore,
-        actionSink: any HealthActionSink,
-        refreshIntervalSeconds: TimeInterval?
-    ) {
+    public init(store: StatusStore, runner: ActionRunner) {
         self.store = store
-        let visibility = PanelVisibility()
-        self.visibility = visibility
-        // This window is created hidden and laid out for sizing, which fires
-        // SwiftUI onAppear. Presentation updates and animation follow the
-        // window's real show/close instead.
-        let rootView = HarnessRootView(
-            store: store,
-            actionSink: actionSink,
-            refreshIntervalSeconds: refreshIntervalSeconds,
-            managePresentationUpdates: false,
-            visibility: visibility
-        )
-        self.hostingController = NSHostingController(rootView: rootView)
-        if #available(macOS 13.0, *) {
-            self.hostingController.sizingOptions = [.preferredContentSize, .intrinsicContentSize]
-        }
+        hostingController = NSHostingController(rootView: ControlCenterRootView(store: store, runner: runner))
+        hostingController.sizingOptions = [.preferredContentSize, .intrinsicContentSize]
         let window = NSWindow(
-            contentRect: NSRect(
-                x: 0,
-                y: 0,
-                width: MenuBarPanelLayout.panelWidth,
-                height: MenuBarPanelLayout.defaultWindowHeight
-            ),
+            contentRect: NSRect(origin: .zero, size: MenuBarPanelSizing.defaultSize()),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
         window.title = "Longhouse"
-        window.center()
         window.isReleasedWhenClosed = false
-        window.setContentSize(MenuBarPanelSizing.defaultSize())
-        window.contentViewController = self.hostingController
-
+        window.contentViewController = hostingController
+        window.center()
         super.init(window: window)
         window.delegate = self
-
-        observe(store: store)
-        DispatchQueue.main.async { [weak self] in
-            self?.updateContentSizeToFit()
-        }
+        store.objectWillChange
+            .sink { [weak self] _ in DispatchQueue.main.async { self?.fitContent() } }
+            .store(in: &cancellables)
     }
 
     @available(*, unavailable)
@@ -62,64 +38,25 @@ public final class StatusWindowController: NSWindowController, NSWindowDelegate 
     }
 
     public func showWindow() {
-        guard let window else {
-            return
-        }
-        let shouldStartPresentation = !visibility.isOnScreen
-        if shouldStartPresentation {
-            store.beginPresentationUpdates()
+        guard let window else { return }
+        if !isOnScreen {
+            isOnScreen = true
+            store.panelDidAppear()
         }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
-        if shouldStartPresentation {
-            visibility.isOnScreen = true
-        }
-        updateContentSizeToFit()
-        DispatchQueue.main.async { [weak self] in
-            self?.updateContentSizeToFit()
-        }
+        fitContent()
     }
 
     public func windowWillClose(_ notification: Notification) {
-        guard visibility.isOnScreen else {
-            return
-        }
-        store.endPresentationUpdates()
-        visibility.isOnScreen = false
+        guard isOnScreen else { return }
+        isOnScreen = false
+        store.panelDidDisappear()
     }
 
-    private func observe(store: SnapshotStore) {
-        Publishers.Merge5(
-            store.$snapshot.map { _ in () },
-            store.$isInitialLoading.map { _ in () },
-            store.$loadError.map { _ in () },
-            store.$isRecovering.map { _ in () },
-            store.$presentationDate.map { _ in () }
-        )
-        .sink { [weak self] _ in
-            DispatchQueue.main.async {
-                self?.updateContentSizeToFit()
-            }
-        }
-        .store(in: &cancellables)
-    }
-
-    private func updateContentSizeToFit() {
-        guard visibility.isOnScreen, let window, window.isVisible else {
-            return
-        }
-
-        let maximumHeight = min(
-            MenuBarPanelLayout.maximumWindowHeight,
-            max(
-                MenuBarPanelLayout.defaultWindowHeight,
-                ((window.screen ?? NSScreen.main)?.visibleFrame.height ?? MenuBarPanelLayout.maximumWindowHeight) - 24
-            )
-        )
-        let size = MenuBarPanelSizing.measuredSize(
-            for: hostingController.view,
-            maximumHeight: maximumHeight
-        )
+    private func fitContent() {
+        guard isOnScreen, let window, window.isVisible else { return }
+        let size = MenuBarPanelSizing.measuredSize(for: hostingController.view)
         if window.contentRect(forFrameRect: window.frame).size != size {
             window.setContentSize(size)
         }

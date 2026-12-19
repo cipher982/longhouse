@@ -11,24 +11,6 @@
   ],
   "files": [
     {
-      "path": "desktop/LonghouseMenuBarHarness/Sources/LonghouseMenuBarCore/ActionSink.swift",
-      "providers": [
-        "codex",
-        "cursor",
-        "opencode"
-      ]
-    },
-    {
-      "path": "desktop/LonghouseMenuBarHarness/Sources/LonghouseMenuBarCore/HealthSnapshot.swift",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "opencode"
-      ]
-    },
-    {
       "path": "desktop/LonghouseMenuBarHarness/Sources/LonghouseMenuBarCore/LocalHistory.swift",
       "providers": [
         "claude",
@@ -72,23 +54,6 @@
         "claude",
         "codex",
         "cursor"
-      ]
-    },
-    {
-      "path": "desktop/LonghouseMenuBarHarness/Tests/LonghouseMenuBarCoreTests/LonghouseMenuBarCoreTests.swift",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "opencode"
-      ]
-    },
-    {
-      "path": "desktop/LonghouseMenuBarHarness/Tests/LonghouseMenuBarCoreTests/MultiMachineTests.swift",
-      "providers": [
-        "claude",
-        "codex"
       ]
     },
     {

@@ -2,6 +2,7 @@ import AppKit
 import LonghouseMenuBarCore
 import SwiftUI
 
+/// The panel in a normal window, for fixture captures and UI tests.
 @MainActor
 private final class WindowHostAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -17,42 +18,37 @@ private final class WindowHostAppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct LonghouseMenuBarHarnessApp: App {
     @NSApplicationDelegateAdaptor(WindowHostAppDelegate.self) private var appDelegate
-    @StateObject private var store: SnapshotStore
-
-    private let config: HarnessRuntimeConfig
-    private let actionSink: SpyHealthActionSink
+    @StateObject private var store: StatusStore
+    private let runner: ActionRunner
 
     init() {
-        let parsed: HarnessRuntimeConfig
+        let config: AppConfig
         do {
-            parsed = try HarnessRuntimeConfig.parse(arguments: Array(CommandLine.arguments.dropFirst()))
+            config = try AppConfig.parse(arguments: Array(CommandLine.arguments.dropFirst()))
         } catch {
-            fputs("LonghouseDesktopWindow: \(error.localizedDescription)\n", stderr)
+            fputs("Longhouse window host: \(error.localizedDescription)\n", stderr)
             exit(2)
         }
-
-        self.config = parsed
-        self.actionSink = SpyHealthActionSink(logURL: parsed.actionLogURL, uiURL: parsed.uiURL, effectMode: parsed.effectMode)
-        let snapshotStore = SnapshotStore(source: parsed.source)
-        _store = StateObject(wrappedValue: snapshotStore)
-        HarnessAutomationCoordinator.schedule(
-            store: snapshotStore,
-            actionSink: actionSink,
-            exerciseActions: parsed.exerciseActions,
-            quitAfterSeconds: parsed.quitAfterSeconds,
+        let store = StatusStore(source: config.source, idleIntervalSeconds: config.idleRefreshSeconds)
+        let runner = ActionRunner(effectMode: config.effectMode, logURL: config.actionLogURL, uiURL: config.uiURL)
+        _store = StateObject(wrappedValue: store)
+        self.runner = runner
+        store.start()
+        Automation.schedule(
+            store: store,
+            runner: runner,
+            actions: config.exerciseActions,
+            quitAfterSeconds: config.quitAfterSeconds,
             quit: { NSApplication.shared.terminate(nil) }
         )
     }
 
     var body: some Scene {
-        WindowGroup("Longhouse Desktop") {
-            HarnessRootView(
-                store: store,
-                actionSink: actionSink,
-                refreshIntervalSeconds: config.refreshIntervalSeconds
-            )
+        WindowGroup("Longhouse") {
+            ControlCenterRootView(store: store, runner: runner)
+                .onAppear { store.panelDidAppear() }
+                .onDisappear { store.panelDidDisappear() }
         }
         .windowResizability(.contentSize)
-        .defaultSize(width: MenuBarPanelLayout.panelWidth, height: MenuBarPanelLayout.defaultWindowHeight)
     }
 }

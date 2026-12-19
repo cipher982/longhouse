@@ -8,10 +8,9 @@ import Foundation
 /// refused to a LAN or private address unless the user opted in, and refused
 /// everywhere else.
 ///
-/// One rule, four clients: this file (it is byte-identical in the iOS app and
-/// the macOS Desktop app; a backend test enforces that),
-/// `engine/src/plaintext_http.rs` and `server/zerg/services/plaintext_http.py`.
-/// `schemas/plaintext-http-vectors.json` is the shared case list all four read
+/// One rule, three clients: this file, `engine/src/plaintext_http.rs` and
+/// `server/zerg/services/plaintext_http.py`.
+/// `schemas/plaintext-http-vectors.json` is the shared case list all three read
 /// in their tests; change the rule there first.
 ///
 /// `*.local` is LAN by its suffix. A `*.ts.net` (MagicDNS) name is Tailscale only

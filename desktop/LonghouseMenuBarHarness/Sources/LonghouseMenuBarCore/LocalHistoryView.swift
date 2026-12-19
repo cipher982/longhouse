@@ -53,7 +53,7 @@ struct LocalHistoryView: View {
 
     private var start: some View {
         VStack(spacing: 16) {
-            MenuBarBrandIcon.panelImage(severity: .gray)
+            MenuBarBrandIcon.panelImage(tone: .neutral)
                 .resizable().scaledToFit().frame(width: 36, height: 36)
             if history.reading {
                 ProgressView("Looking for conversations…")

@@ -170,7 +170,7 @@ which paths are generated and where one concept lives across server, web and iOS
 | `web/` | React/TypeScript UI bundled into the Runtime Host, plus the iOS transcript document source |
 | `engine/` | Rust Machine Agent (`longhouse-engine`) and the native `longhouse` CLI (`engine/src/longhouse.rs`) |
 | `ios/` | SwiftUI iOS app, widget and Live Activity (read/steer client) |
-| `desktop/` | macOS Desktop App menu bar (Swift package `desktop/LonghouseMenuBarHarness/`) |
+| `desktop/` | macOS menu bar app, the control center for this Mac's install: connect, sync status, repair, local history search (Swift package `desktop/LonghouseMenuBarHarness/`) |
 | `schemas/` | Source-of-truth contracts: `schemas/openapi.json`, `schemas/routes.json`, `schemas/managed_providers.yml`, `schemas/session_state_contract.yml`, WS protocol, transcript shapes |
 | `config/` | Checked-in config: `config/models.json`, `config/tool-tiers.json`, `config/provider-brands.json`, fixtures |
 | `tests/fixtures/` | Cross-client fixtures that server, web and iOS tests all read |
@@ -220,7 +220,7 @@ clients.
 | Launch | `runtime-host/crates/longhouse-runtime/src/control_dispatch.rs`; engine `engine/src/managed_launch_lifecycle.rs` | `web/src/features/launch/` | `ios/Sources/LonghouseApp/Launch/` |
 | Hearth (row flame) | none: reads served facts | `web/src/shared/instruments/hearth/` (`signals.ts` maps facts to flame) | `ios/Sources/LonghouseApp/DesignSystem/EmberChrome.swift` (background light only) |
 | Provider support | `schemas/managed_providers.yml` | `web/src/generated/provider-capabilities.ts` | none |
-| Plaintext-http rule (which Runtime Host addresses native clients may reach without https: loopback, Tailscale, an opted-in LAN address) | `runtime-host/crates/longhouse-runtime/src/routes_utility/mod.rs`; engine `engine/src/plaintext_http.rs`; Desktop `desktop/LonghouseMenuBarHarness/Sources/LonghouseMenuBarCore/PlaintextHTTP.swift` (byte-identical to the iOS copy); shared cases `schemas/plaintext-http-vectors.json` | none | `ios/Sources/Shared/Auth/PlaintextHTTP.swift` |
+| Plaintext-http rule (which Runtime Host addresses native clients may reach without https: loopback, Tailscale, an opted-in LAN address) | `runtime-host/crates/longhouse-runtime/src/routes_utility/mod.rs`; engine `engine/src/plaintext_http.rs`; shared cases `schemas/plaintext-http-vectors.json` | none | `ios/Sources/Shared/Auth/PlaintextHTTP.swift` |
 | Import scope (which local history a Machine Agent may ship) and uninstall | `runtime-host/crates/longhouse-runtime/src/cli.rs` (`onboard`), `runtime-host/crates/longhouse-runtime/src/routes_auth.rs` (device token revocation); engine `engine/src/import_scope.rs` and `engine/src/machine_scope.rs` enforce the scope, `engine/src/machine_uninstall.rs` implements `longhouse uninstall` | `web/src/features/machines/` (revoke a machine) | none |
 
 ## Read next

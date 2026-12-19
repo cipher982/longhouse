@@ -1,0 +1,82 @@
+{
+  "build": {
+    "engine_restart_pending": false,
+    "running_engine": {
+      "channel": "stable",
+      "commit_short": "1f798482",
+      "version": "0.1.108"
+    }
+  },
+  "collected_at": "2026-12-19T18:14:18.207622+00:00",
+  "collection_tier": "native",
+  "engine_status": {
+    "age_seconds": 4,
+    "exists": true,
+    "fresh": true,
+    "path": "/Users/example/.longhouse/agent/engine-status.json",
+    "payload": {
+      "archive_backlog": {
+        "mode": "trickle",
+        "pending_bytes": 0,
+        "pending_ranges": 0,
+        "pending_sessions": 0,
+        "state": "complete"
+      },
+      "daemon_pid": 4242,
+      "disk_free_bytes": 466340388864,
+      "is_offline": true,
+      "last_ship_at": "2026-12-19T17:31:02.000000+00:00",
+      "last_updated": "2026-12-19T18:14:14.002752+00:00",
+      "sessions": [],
+      "shipping_progress": {
+        "pending_work": true,
+        "seconds_without_progress": 0,
+        "stalled": false
+      },
+      "version": "0.1.108"
+    }
+  },
+  "headline": "Longhouse native health needs attention",
+  "health_state": "degraded",
+  "heartbeat_transport": {
+    "evidence_state": "applied",
+    "state": "healthy"
+  },
+  "host_link": {
+    "claim": null,
+    "fresh_horizon_secs": 120,
+    "state": "serving"
+  },
+  "machine_setup": {
+    "configured": true,
+    "device_token_present": true,
+    "machine_name_present": true,
+    "machine_state_present": true,
+    "runtime_url_present": true
+  },
+  "managed_sessions": [],
+  "managed_summary": {
+    "attached_count": 0,
+    "degraded_count": 0,
+    "detached_count": 0
+  },
+  "realtime": {
+    "machine_name": "laptop",
+    "runtime_url": "https://example.longhouse.ai",
+    "token_path": "/Users/example/.longhouse/machine/device-token"
+  },
+  "reasons": [
+    "engine_offline"
+  ],
+  "schema_version": 1,
+  "severity": "yellow",
+  "suggested_action_ids": [
+    "inspect_transport"
+  ],
+  "suggested_actions": [],
+  "transport": {
+    "status": "healthy",
+    "status_reason": "healthy",
+    "status_summary": "Shipping healthy."
+  }
+}

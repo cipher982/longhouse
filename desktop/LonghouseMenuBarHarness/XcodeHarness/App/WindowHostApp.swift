@@ -14,45 +14,33 @@ private final class WindowHostDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+/// The panel in a window for XCUITest: same flags as the menu bar app.
 @main
 struct WindowHostApp: App {
     @NSApplicationDelegateAdaptor(WindowHostDelegate.self) private var appDelegate
-    @StateObject private var store: SnapshotStore
-
-    private let config: HarnessRuntimeConfig
-    private let actionSink: SpyHealthActionSink
+    @StateObject private var store: StatusStore
+    private let runner: ActionRunner
 
     init() {
-        let parsed: HarnessRuntimeConfig
+        let config: AppConfig
         do {
-            parsed = try HarnessRuntimeConfig.parse(arguments: Array(CommandLine.arguments.dropFirst()))
+            config = try AppConfig.parse(arguments: Array(CommandLine.arguments.dropFirst()))
         } catch {
-            fputs("LonghouseDesktopWindowHost: \(error.localizedDescription)\n", stderr)
+            fputs("Longhouse window host: \(error.localizedDescription)\n", stderr)
             exit(2)
         }
-
-        self.config = parsed
-        self.actionSink = SpyHealthActionSink(logURL: parsed.actionLogURL, uiURL: parsed.uiURL, effectMode: parsed.effectMode)
-        let snapshotStore = SnapshotStore(source: parsed.source)
-        _store = StateObject(wrappedValue: snapshotStore)
-        HarnessAutomationCoordinator.schedule(
-            store: snapshotStore,
-            actionSink: actionSink,
-            exerciseActions: parsed.exerciseActions,
-            quitAfterSeconds: parsed.quitAfterSeconds,
-            quit: { NSApplication.shared.terminate(nil) }
-        )
+        let store = StatusStore(source: config.source, idleIntervalSeconds: config.idleRefreshSeconds)
+        _store = StateObject(wrappedValue: store)
+        runner = ActionRunner(effectMode: config.effectMode, logURL: config.actionLogURL, uiURL: config.uiURL)
+        store.start()
     }
 
     var body: some Scene {
-        WindowGroup("Longhouse Desktop") {
-            HarnessRootView(
-                store: store,
-                actionSink: actionSink,
-                refreshIntervalSeconds: config.refreshIntervalSeconds
-            )
+        WindowGroup("Longhouse") {
+            ControlCenterRootView(store: store, runner: runner)
+                .onAppear { store.panelDidAppear() }
+                .onDisappear { store.panelDidDisappear() }
         }
         .windowResizability(.contentSize)
-        .defaultSize(width: MenuBarPanelLayout.panelWidth, height: MenuBarPanelLayout.defaultWindowHeight)
     }
 }

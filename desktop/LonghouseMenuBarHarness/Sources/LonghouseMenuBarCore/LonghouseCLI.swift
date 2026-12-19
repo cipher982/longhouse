@@ -57,80 +57,35 @@ enum LonghouseCLI {
         return nil
     }
 
-    static func defaultHealthInvocation() -> (launchPath: String, arguments: [String]) {
-        defaultHealthInvocation(
+    /// `longhouse machine repair --json`, with `--repair-service` when the
+    /// engine reported the service itself missing or out of date.
+    static func repairInvocation(reasons: Set<String>) -> (launchPath: String, arguments: [String])? {
+        repairInvocation(
+            reasons: reasons,
             homeDirectory: FileManager.default.homeDirectoryForCurrentUser,
             pathEnvironment: ProcessInfo.processInfo.environment["PATH"]
         )
     }
 
-    static func defaultHealthInvocation(
-        homeDirectory: URL,
-        pathEnvironment: String?
-    ) -> (launchPath: String, arguments: [String]) {
-        if let executable = resolveExecutable(homeDirectory: homeDirectory, pathEnvironment: pathEnvironment) {
-            return (executable.path, ["local-health", "--json"])
-        }
-
-        return ("/bin/zsh", ["-lc", "longhouse local-health --json"])
-    }
-
-    static func repairInstallInvocation(snapshot: HealthSnapshot) -> (launchPath: String, arguments: [String])? {
-        repairInstallInvocation(
-            snapshot: snapshot,
-            homeDirectory: FileManager.default.homeDirectoryForCurrentUser,
-            pathEnvironment: ProcessInfo.processInfo.environment["PATH"]
-        )
-    }
-
-    static func repairInstallInvocation(
-        homeDirectory: URL,
-        pathEnvironment: String?
-    ) -> (launchPath: String, arguments: [String])? {
-        repairInstallInvocation(
-            snapshot: nil,
-            homeDirectory: homeDirectory,
-            pathEnvironment: pathEnvironment
-        )
-    }
-
-    static func repairInstallInvocation(
-        snapshot: HealthSnapshot?,
+    static func repairInvocation(
+        reasons: Set<String>,
         homeDirectory: URL,
         pathEnvironment: String?
     ) -> (launchPath: String, arguments: [String])? {
         guard let executable = resolveExecutable(homeDirectory: homeDirectory, pathEnvironment: pathEnvironment) else {
             return nil
         }
-
-        var arguments = [
-            "machine",
-            "repair",
-            "--json",
-        ]
-        if let snapshot, shouldRepairServiceArtifact(snapshot) {
+        var arguments = ["machine", "repair", "--json"]
+        if !reasons.isDisjoint(with: serviceArtifactReasons) {
             arguments.append("--repair-service")
         }
-        return (
-            executable.path,
-            arguments
-        )
+        return (executable.path, arguments)
     }
 
-    private static func shouldRepairServiceArtifact(_ snapshot: HealthSnapshot) -> Bool {
-        // These are native observations, not inferred from a stale engine or
-        // parsed from the human-readable repair command.
-        snapshot.reasons.contains {
-            switch $0 {
-            case "service_not_installed", "service_artifact_mismatch",
-                 "service_generation_mismatch", "service_machine_name_mismatch",
-                 "service_state_hash_mismatch":
-                return true
-            default:
-                return false
-            }
-        }
-    }
+    private static let serviceArtifactReasons: Set<String> = [
+        "service_not_installed", "service_artifact_mismatch", "service_generation_mismatch",
+        "service_machine_name_mismatch", "service_state_hash_mismatch",
+    ]
 
     static func setupInvocation() -> (launchPath: String, arguments: [String])? {
         guard let scriptURL = LonghouseResourceLocator.url(forResource: setupScriptName, withExtension: "sh") else {

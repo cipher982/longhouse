@@ -3,8 +3,8 @@ import SwiftUI
 
 @MainActor
 public enum MenuBarBrandIcon {
-    public static func panelImage(severity: HarnessSeverity) -> Image {
-        Image(nsImage: panelBaseImage(for: severity))
+    public static func panelImage(tone: PanelTone) -> Image {
+        Image(nsImage: panelBaseImage(for: tone))
     }
 
     public static let statusItemBaseImage: NSImage = {
@@ -45,8 +45,8 @@ public enum MenuBarBrandIcon {
         return rendered
     }
 
-    private static func panelBaseImage(for severity: HarnessSeverity) -> NSImage {
-        let resourceName = panelResourceName(for: severity)
+    private static func panelBaseImage(for tone: PanelTone) -> NSImage {
+        let resourceName = panelResourceName(for: tone)
         if let nsImage = NSImage(named: resourceName) {
             return nsImage
         }
@@ -57,16 +57,12 @@ public enum MenuBarBrandIcon {
         return NSImage(systemSymbolName: "circle.dotted", accessibilityDescription: "Longhouse") ?? NSImage()
     }
 
-    private static func panelResourceName(for severity: HarnessSeverity) -> String {
-        switch severity {
-        case .green:
-            return "LonghousePanelIconGreen"
-        case .yellow:
-            return "LonghousePanelIconYellow"
-        case .red:
-            return "LonghousePanelIconRed"
-        case .gray:
-            return "LonghousePanelIconGray"
+    private static func panelResourceName(for tone: PanelTone) -> String {
+        switch tone {
+        case .ok: "LonghousePanelIconGreen"
+        case .attention: "LonghousePanelIconYellow"
+        case .problem: "LonghousePanelIconRed"
+        case .info, .neutral: "LonghousePanelIconGray"
         }
     }
 }

@@ -3,8 +3,8 @@ import Testing
 
 @testable import Longhouse
 
-/// The plaintext-http rule, against the case list the Python, Rust, macOS
-/// Desktop and iOS tests all read (`schemas/plaintext-http-vectors.json`).
+/// The plaintext-http rule, against the case list the Python, Rust and iOS
+/// tests all read (`schemas/plaintext-http-vectors.json`).
 struct PlaintextHTTPTests {
     struct Vectors: Decodable {
         struct Host: Decodable, CustomTestStringConvertible {

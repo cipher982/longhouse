@@ -3,7 +3,6 @@ import SwiftUI
 
 @MainActor
 public final class LocalHistoryWindow: NSObject, NSWindowDelegate {
-    public static let openRequest = Notification.Name("Longhouse.OpenLocalHistory")
     private var window: NSWindow?
     private let history = LocalHistory()
 

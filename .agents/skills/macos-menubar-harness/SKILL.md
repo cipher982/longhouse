@@ -1,44 +1,63 @@
 ---
 name: macos-menubar-harness
-description: Iterate on the Longhouse macOS local-health menu bar UI with a stable snapshot/window/menubar loop.
+description: Iterate on the Longhouse macOS menu bar app (this Mac's control center) with a stable fixture, test and PNG loop on the wisp bench.
 ---
 
 # Longhouse macOS Menu Bar Harness
 
-Use this when working on the local-health menu bar utility or its shared SwiftUI surface.
+Use this when working on Longhouse.app, the menu bar control center, or its shared SwiftUI panel.
 
-## Principle
+## What the app is
 
-Do not start with fragile GUI scripting. The inner loop is:
+Longhouse.app is the control center for **this Mac's** Longhouse install. It
+answers: is this Mac connected and syncing, and if not, what fixes it? It does:
 
-1. shared SwiftUI core
-2. fixture JSON in the shape of `longhouse local-health --json`
-3. PNG snapshot render
-4. full-frame visual inspection of the PNGs
-5. window-host app
-6. menu-bar-host app
+- onboarding: connect this Mac (sign-in in Terminal) and search the Mac's local
+  agent history before or without an account;
+- monitoring: one status line, uploads, history import;
+- repair: one card naming what is wrong and the one button that fixes it.
 
-For menu bar or dashboard information architecture, treat the harness as a mini product surface, not a screenshot tool. Decide which user-facing states must be obvious at a glance, then encode them as fixtures.
+It does **not** list sessions, show other machines or replace the web app. The
+web tab already flags sessions that need the user (tab title, favicon, app
+badge), and the Machines page covers other machines.
+
+The rules live in code: `ControlCenterModel.make` in
+`Sources/LonghouseMenuBarCore/ControlCenterModel.swift` is the whole
+presentation policy (tones, copy, which engine reasons earn a card and which
+button), and `ControlCenterTests.swift` pins it per fixture. The engine owns
+health (`longhouse local-health --json`); the app only words it.
 
 ## Commands
 
 `make menubar-harness` is a native target: from a developer machine it dispatches to
 the wisp bench runner (a clean, pushed revision and an authenticated `gh`,
-as in the `zerg-ui` skill) and copies the run's evidence back over ssh. The dispatcher accepts
-only the fixture modes; the live modes (`snapshot-live`, `window-live`,
-`menubar-live`, `full`) use a live Runtime Host and are refused.
+as in the `zerg-ui` skill) and copies the run's evidence back over ssh. These
+five modes are all there is; `scripts/qa/menubar-harness.sh` refuses to run
+outside the bench VM.
 
 ```bash
 make menubar-harness MODE=test             # build + Swift tests (the default)
-make menubar-harness MODE=render-fixtures  # render every fixture to a PNG
+make menubar-harness MODE=render-fixtures  # every fixture to a PNG, dark and light
 make menubar-harness MODE=render-trust-states
-make menubar-harness MODE=smoke            # boot both app shells and dry-run all controls
+make menubar-harness MODE=smoke            # boot both app shells and run every action log-only
 make menubar-harness MODE=xcuitest         # generate the Xcode wrapper and run macOS XCUITests
 make test-install                          # installer smoke (use when changing install path, launchd wiring or menu bar packaging)
 ```
 
-`scripts/qa/menubar-harness.sh` (its `snapshot-fixture <name>`, `window-fixture`,
-`menubar-fixture` subcommands) refuses to run outside that VM.
+Renders are offscreen (the Snapshot product draws the panel into a bitmap). The
+bench runner is a launch daemon outside wisp's logged-in GUI session, so apps it
+starts cannot open windows: window captures there time out with the app owning
+zero windows, and `xcuitest` builds the UI tests but cannot start them
+("Failed to establish communication with the test runner"). The offscreen
+render shows layout, copy and tone; the Liquid Glass material only shows in the
+real app.
+
+On an installed Mac (no window, works over ssh, never runs a provider CLI):
+
+```bash
+/Applications/Longhouse.app/Contents/MacOS/Longhouse --output /tmp/panel.png   # this Mac's panel, now
+log show --last 1h --predicate 'subsystem == "ai.longhouse.desktop"' --info     # "Panel: <tone>: <title>" per change
+```
 
 ## Artifacts
 
@@ -46,64 +65,51 @@ Each run writes `artifacts/menubar-harness/<run-id>/` inside the VM. The dispatc
 downloads the VM's `artifacts/` tree to
 `artifacts/test-isolation/<id>/evidence/menubar-harness/project/` (CI keeps it one
 day), so the files below are under `.../project/menubar-harness/<run-id>/`. Typical files:
-- one `<fixture>.png` per fixture in `desktop/LonghouseMenuBarHarness/Fixtures/`
-  (`healthy`, `degraded`, `broken`, `managed-attached`, `managed-detached`,
-  `managed-degraded`, `orphan-bridges`, `machine-broken`, ...)
-- `trust-never-loaded.png` and the other trust-state renders
-- `window-smoke-actions.jsonl`
-- `menubar-smoke-actions.jsonl`
-- `xcuitest.log`
-- `LonghouseMenuBarWindowHost.xcresult`
-- `manifest.json`
+- `<fixture>-dark.png` and `<fixture>-light.png` per fixture in
+  `desktop/LonghouseMenuBarHarness/Fixtures/` (`healthy`, `importing-history`,
+  `setup-required`, `not-running`, `disk-low`, `cant-reach-server`,
+  `upload-blocked`, `offline`, `updating`, `unrecognized-reason`)
+- `trust-never-loaded-dark.png`, `-light.png` (the panel when the status command fails)
+- `window-smoke-actions.jsonl`, `menubar-smoke-actions.jsonl`
+- `xcuitest.log`, `LonghouseMenuBarWindowHost.xcresult`
 
 ## Source Layout
 
 ```text
 desktop/LonghouseMenuBarHarness/
-  Fixtures/                       fixture JSON states
-  Sources/LonghouseMenuBarCore/   shared models, actions, SwiftUI surface
-  Sources/LonghouseMenuBarHarnessSnapshot/
-  Sources/LonghouseMenuBarHarnessApp/
-  Sources/LonghouseMenuBarHarnessMenuBar/
-  XcodeHarness/                    generated-on-demand Xcode wrapper for XCUITest
+  Fixtures/                       local-health readings, one per panel state
+  Sources/LonghouseMenuBarCore/
+    HealthSnapshot.swift          the part of local-health the app reads
+    HealthSource.swift            runs `longhouse local-health --json` or reads a fixture
+    ControlCenterModel.swift      reading -> what the panel and icon say (pure)
+    StatusStore.swift             polls: 5 s while open or something is wrong, 30 s otherwise
+    PanelActions.swift            connect, repair, details, logs, diagnostics, ...
+    ControlCenterView.swift       the panel
+    LocalHistory*.swift           local search of Claude Code and Codex history
+  Sources/LonghouseMenuBarHarnessMenuBar/   Longhouse.app (status item + panel)
+  Sources/LonghouseMenuBarHarnessApp/       the panel in a window, for smoke and XCUITest
+  Sources/LonghouseMenuBarHarnessSnapshot/  offscreen PNG render of a fixture or one live reading
+  XcodeHarness/                   generated-on-demand Xcode wrapper for XCUITest
 ```
 
 ## Rules
 
-- Keep the shared UI in `LonghouseMenuBarCore`.
-- Prefer adding accessibility identifiers at the shared view layer.
-- Use fixture PNGs first when changing layout or state presentation.
-- For local process/session truth, model it explicitly in the snapshot contract instead of trying to infer it from `recent activity`.
-- The key menu bar states for managed sessions are: `attached`, `detached`, `degraded`, and `orphan bridge`.
-- Keep orphaned background bridges separate from managed sessions in the UI. They are an attention surface, not a normal session card.
-- Do not hide managed session/process cards behind a generic blocker state. When the machine is broken, the specific managed sessions or orphan bridges causing it must stay visible and actionable.
-- The downloaded fixture PNGs are required QA. Look at the full-frame images before touching the installed app.
-- "Rendered successfully" and image dimensions are not proof. Catch spacing, clipping, edge contact and optical balance in the PNG stage.
-- Reinstall `Longhouse.app` only after the fixture PNGs look correct.
-- Treat the Xcode wrapper as generated harness infrastructure; regenerate it via the script instead of hand-editing `.xcodeproj` files.
-- Reuse the existing `longhouse local-health --json` contract. Do not teach the Swift code to parse launchd directly.
-
-## Recommended Iteration Loop For New States
-
-1. Write down the user-facing states first.
-   - Example: `managed-attached`, `managed-detached`, `managed-degraded`, `orphan-bridges`, `machine-broken`
-2. Add or update fixture JSON in `desktop/LonghouseMenuBarHarness/Fixtures/`.
-3. Extend the shared snapshot contract in `Sources/LonghouseMenuBarCore/HealthSnapshot.swift`.
-4. Render all fixtures (commit and push first; it is a dispatched run):
-   ```bash
-   make menubar-harness MODE=render-fixtures
-   ```
-5. Inspect the actual PNGs in the downloaded evidence (path above).
-6. Only after the fixtures read well, run `MODE=smoke` and `MODE=xcuitest`, then refresh the installed app (`make dogfood-refresh HERE=1` for your working tree before it lands; plain `make dogfood-refresh` installs `origin/main`) and look at the real menu bar.
-
-## Product Guidance
-
-- The menu bar should answer: **what Longhouse-owned things are alive on this Mac right now, and do I need to do anything?**
-- Prefer explicit session/process truth over passive telemetry summaries.
-- Use the menu bar for small, high-confidence actions (`reattach`, `stop`, `open`) and escalate to the full app for heavier workflows.
-- The menu bar answers two questions: which agent sessions are alive on the user's machines (every machine on the account, not only this Mac), and does the user need to do anything. It is not a telemetry dashboard or a narrator; current sessions outrank historical maintenance (archive scanning never badges or degrades).
-- Opening the app is never a dead end: it opens the status window, opens Longhouse in the browser, or shows the repair path (`longhouse local-health`, `longhouse machine repair`). The shell installer and `Longhouse.app` must leave the machine in the same state.
-- Keep the health axes separate (sessions, control, durable upload, transport, freshness, archive projection) instead of one health scalar. The attention order, panel layout and copy rules are on `MenuBarPromotion` (`MenuBarPresentation.swift`) and `MenuBarPanelView`.
-- Copy: state observations ("Retry scheduled in 18s"), never intent or filler. Do not use `WATCHING`, `quietly`, `should` or `What's happening` as status.
-- Not building: Stop from the panel, desktop notifications, status lines for other machines' engines, Homebrew Cask as a separate lifecycle.
-- `MODE=test` covers the reducer and `MultiMachineTests.swift`; `MODE=render-fixtures` renders every combined state, including `two-machine`.
+- Copy states what is true now ("Uploads up to date · last upload 12s ago"),
+  never intent or filler. Name the server and the Mac; never say "native",
+  "engine", "transport" or "projection" to the user.
+- The icon carries a dot only when the user has something to do (attention or
+  problem). Offline, a server update, a history import and a Mac that is not
+  set up yet are not problems.
+- At most one card, with at most one primary button. A reason the app has no
+  words for falls back to "Longhouse needs attention" with the engine's own
+  summary and Show details (Terminal running `longhouse local-health`).
+- A failing status command is never shown as health: after one failure past
+  90 s without a good reading the panel says it cannot read this Mac.
+- The app makes no network requests; Open Longhouse hands the URL to the browser.
+- Add a fixture and a `ControlCenterTests` case for every new state, render the
+  fixtures and look at the full-frame PNGs before touching the installed app.
+  "Rendered successfully" and image dimensions are not proof.
+- Reinstall `Longhouse.app` only after the PNGs look right (`make dogfood-refresh HERE=1`
+  for a working tree before it lands; plain `make dogfood-refresh` installs `origin/main`).
+- Treat the Xcode wrapper as generated harness infrastructure; regenerate it via
+  the script instead of hand-editing `.xcodeproj` files.

@@ -1,104 +1,76 @@
 {
-  "schema_version": 1,
-  "collected_at": "2026-04-08T01:52:00Z",
-  "health_state": "healthy",
-  "severity": "green",
-  "headline": "Longhouse shipping healthy",
-  "reasons": [],
-  "suggested_actions": [],
-  "service": {
-    "platform": "macos",
-    "status": "running",
-    "service_name": "com.longhouse.shipper",
-    "service_file": "/Users/example/Library/LaunchAgents/com.longhouse.shipper.plist",
-    "log_path": "/Users/example/.longhouse/agent/logs/engine.log.*"
+  "build": {
+    "engine_restart_pending": false,
+    "running_engine": {
+      "channel": "stable",
+      "commit_short": "1f798482",
+      "version": "0.1.108"
+    }
   },
+  "collected_at": "2026-12-19T18:14:18.207622+00:00",
+  "collection_tier": "native",
   "engine_status": {
-    "path": "/Users/example/.longhouse/agent/engine-status.json",
+    "age_seconds": 4,
     "exists": true,
     "fresh": true,
-    "age_seconds": 4,
+    "path": "/Users/example/.longhouse/agent/engine-status.json",
     "payload": {
-      "version": "0.1.0",
-      "daemon_pid": 24653,
-      "last_ship_at": "2026-04-08T01:51:58Z",
-      "spool_pending_count": 0,
-      "spool_dead_count": 0,
-      "parse_error_count_1h": 0,
-      "disk_free_bytes": 37299638272,
-      "is_offline": false,
-      "recent_dead_letters": [],
-      "last_updated": "2026-04-08T01:52:00Z",
-      "shipping_progress": {
-        "pending_work": false,
-        "stalled": false,
-        "seconds_without_progress": 0,
-        "observed_at": "2026-04-08T01:52:00Z"
-      },
       "archive_backlog": {
-        "state": "idle",
         "mode": "trickle",
+        "pending_bytes": 0,
         "pending_ranges": 0,
-        "pending_bytes": 0,
-        "dead_ranges": 0,
-        "dead_bytes": 0
+        "pending_sessions": 0,
+        "state": "complete"
       },
-      "storage_v2_outbox": {
-        "pending_count": 0,
-        "pending_bytes": 0,
-        "blocked_source_count": 0,
-        "blocked_bytes": 0,
-        "byte_limit": 1073741824
-      }
-    },
-    "error": null
+      "daemon_pid": 4242,
+      "disk_free_bytes": 466340388864,
+      "is_offline": false,
+      "last_ship_at": "2026-12-19T18:14:06.099701+00:00",
+      "last_updated": "2026-12-19T18:14:14.002752+00:00",
+      "sessions": [],
+      "shipping_progress": {
+        "observed_at": "2026-12-19T18:14:14.002750+00:00",
+        "pending_work": false,
+        "seconds_without_progress": 0,
+        "stalled": false
+      },
+      "version": "0.1.108"
+    }
   },
-  "outbox": {
-    "path": "/Users/example/.longhouse/agent/outbox",
-    "file_count": 0,
-    "oldest_age_seconds": null
+  "headline": "Longhouse native health is healthy",
+  "health_state": "healthy",
+  "heartbeat_transport": {
+    "evidence_state": "applied",
+    "state": "healthy"
   },
-  "activity_summary": {
-    "path": "/Users/example/.longhouse/agent/longhouse-shipper.db",
-    "exists": true,
-    "error": null,
-    "sessions_today": 14,
-    "sessions_recent": 3,
-    "provider_counts_today": {
-      "claude": 8,
-      "codex": 5,
-      "antigravity": 1
-    },
-    "provider_counts_recent": {
-      "claude": 2,
-      "codex": 1
-    },
-    "recent_touches": [
-      { "provider": "claude", "workspace_label": "zerg", "last_updated": "2026-04-08T01:51:58Z" },
-      { "provider": "codex", "workspace_label": "crims", "last_updated": "2026-04-08T01:49:12Z" },
-      { "provider": "claude", "workspace_label": "aiml-assistants-service", "last_updated": "2026-04-08T01:46:03Z" },
-      { "provider": "antigravity", "workspace_label": "hdr", "last_updated": "2026-04-08T01:34:11Z" }
-    ],
-    "session_recency_bands": [
-      { "label": "0-1m", "session_count": 0 },
-      { "label": "1-5m", "session_count": 0 },
-      { "label": "5-15m", "session_count": 3 },
-      { "label": "15-60m", "session_count": 5 },
-      { "label": "1-6h", "session_count": 2 },
-      { "label": "6h+", "session_count": 4 }
-    ],
-    "latest_activity_at": "2026-04-08T01:51:58Z",
-    "recent_window_minutes": 15
+  "host_link": {
+    "claim": null,
+    "fresh_horizon_secs": 120,
+    "state": "serving"
   },
-  "launch_readiness": {
-    "state": "ready",
-    "headline": "Managed launch configuration looks coherent",
-    "reasons": [],
-    "suggested_actions": [],
-    "stored_url": "https://demo.longhouse.test",
-    "machine_name": "cinder",
-    "service_machine_name": "cinder"
+  "machine_setup": {
+    "configured": true,
+    "device_token_present": true,
+    "machine_name_present": true,
+    "machine_state_present": true,
+    "runtime_url_present": true
   },
+  "managed_sessions": [],
+  "managed_summary": {
+    "attached_count": 0,
+    "degraded_count": 0,
+    "detached_count": 0
+  },
+  "realtime": {
+    "machine_name": "laptop",
+    "runtime_url": "https://example.longhouse.ai",
+    "token_path": "/Users/example/.longhouse/machine/device-token"
+  },
+  "reasons": [],
+  "schema_version": 1,
+  "severity": "green",
+  "suggested_action_ids": [],
+  "suggested_actions": [],
   "transport": {
     "status": "healthy",
     "status_reason": "healthy",

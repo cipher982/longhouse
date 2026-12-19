@@ -1,136 +1,83 @@
 import AppKit
 import LonghouseMenuBarCore
 
+/// Longhouse.app: the control center for this Mac's Longhouse install.
 @MainActor
-private enum HarnessMenuBarLaunchState {
-    static var appDelegate: HarnessMenuBarAppDelegate?
-}
-
-@MainActor
-private final class HarnessMenuBarAppDelegate: NSObject, NSApplicationDelegate {
-    private let config: HarnessRuntimeConfig
-    private let actionSink: SpyHealthActionSink
-    private lazy var store = SnapshotStore(source: config.source)
+private final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let config: AppConfig
+    private let store: StatusStore
+    private let runner: ActionRunner
     private let history = LocalHistoryWindow()
-    private var localItem: NSStatusItem?
+    private var menuBar: MenuBarStatusController?
+    private var statusWindow: StatusWindowController?
 
-    private var menuBarController: MenuBarStatusController?
-    private var statusWindowController: StatusWindowController?
-
-    init(
-        config: HarnessRuntimeConfig,
-        actionSink: SpyHealthActionSink
-    ) {
+    init(config: AppConfig) {
         self.config = config
-        self.actionSink = actionSink
+        store = StatusStore(source: config.source, idleIntervalSeconds: config.idleRefreshSeconds)
+        runner = ActionRunner(effectMode: config.effectMode, logURL: config.actionLogURL, uiURL: config.uiURL)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.accessory)
-
         NotificationCenter.default.addObserver(
-            self, selector: #selector(openHistory), name: LocalHistoryWindow.openRequest, object: nil
+            self, selector: #selector(openHistory), name: ActionRunner.openHistoryNotification, object: nil
         )
-        // Keep health commands, the status cache and the realtime client out
-        // of a clean local launch. Existing machines keep the live panel.
-        if config.showStatusWindowOnLaunch && LocalHistoryWindow.useForFirstLaunch {
-            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-            localItem = item
-            item.button?.image = MenuBarBrandIcon.image()
-            item.button?.toolTip = "Longhouse"
-            let menu = NSMenu()
-            menu.addItem(withTitle: "Search this Mac…", action: #selector(openHistory), keyEquivalent: "").target = self
-            menu.addItem(withTitle: "Connection settings…", action: #selector(openStatus), keyEquivalent: "").target = self
-            menu.addItem(.separator())
-            menu.addItem(withTitle: "Quit Longhouse", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-            item.menu = menu
-            openHistory()
-        } else {
-            startStatus()
+        menuBar = MenuBarStatusController(store: store, runner: runner)
+        statusWindow = StatusWindowController(store: store, runner: runner)
+        store.start()
+
+        if config.showWindowOnLaunch {
+            // A Mac that has never had Longhouse opens on local search: it
+            // shows what Longhouse would sync before asking for an account.
+            if LocalHistoryWindow.useForFirstLaunch {
+                history.show()
+            } else {
+                statusWindow?.showWindow()
+            }
         }
+        Automation.schedule(
+            store: store,
+            runner: runner,
+            actions: config.exerciseActions,
+            quitAfterSeconds: config.quitAfterSeconds,
+            quit: { NSApplication.shared.terminate(nil) }
+        )
     }
 
     @objc private func openHistory() {
         history.show()
     }
 
-    @objc private func openStatus() {
-        if let localItem {
-            NSStatusBar.system.removeStatusItem(localItem)
-            self.localItem = nil
-            startStatus()
-        } else {
-            statusWindowController?.showWindow()
-        }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        statusWindow?.showWindow()
+        return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         history.close()
-    }
-
-    private func startStatus() {
-        statusWindowController = StatusWindowController(
-            store: store,
-            actionSink: actionSink,
-            refreshIntervalSeconds: config.refreshIntervalSeconds
-        )
-        menuBarController = MenuBarStatusController(
-            store: store,
-            actionSink: actionSink,
-            refreshIntervalSeconds: config.refreshIntervalSeconds
-        )
-
-        if config.showStatusWindowOnLaunch {
-            statusWindowController?.showWindow()
-        }
-
-        let toggleProfile = config.toggleProfileLogURL.map {
-            HarnessAutomationCoordinator.ToggleProfileConfiguration(
-                logURL: $0,
-                count: config.toggleProfileCount,
-                intervalMilliseconds: config.toggleProfileIntervalMilliseconds
-            )
-        }
-
-        HarnessAutomationCoordinator.schedule(
-            store: store,
-            actionSink: actionSink,
-            exerciseActions: config.exerciseActions,
-            toggleProfile: toggleProfile,
-            triggerToggle: { [weak self] in
-                self?.menuBarController?.performAutomationToggle()
-            },
-            panelPresented: { [weak self] in
-                self?.menuBarController?.isPanelPresented ?? false
-            },
-            quitAfterSeconds: config.quitAfterSeconds,
-            quit: { NSApplication.shared.terminate(nil) }
-        )
-    }
-
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if localItem != nil { openHistory() } else { statusWindowController?.showWindow() }
-        return true
+        store.stop()
     }
 }
 
-let parsed: HarnessRuntimeConfig
+let config: AppConfig
 do {
-    parsed = try HarnessRuntimeConfig.parse(arguments: Array(CommandLine.arguments.dropFirst()))
+    config = try AppConfig.parse(arguments: Array(CommandLine.arguments.dropFirst()))
 } catch {
-    fputs("LonghouseDesktopMenuBar: \(error.localizedDescription)\n", stderr)
+    fputs("Longhouse: \(error.localizedDescription)\n", stderr)
     exit(2)
 }
 
-let actionSink = SpyHealthActionSink(
-    logURL: parsed.actionLogURL,
-    uiURL: parsed.uiURL,
-    effectMode: parsed.effectMode
-)
-private let delegate = HarnessMenuBarAppDelegate(config: parsed, actionSink: actionSink)
+if config.outputURL != nil {
+    do {
+        print(try SnapshotRenderer.renderOnce(config: config).path)
+        exit(0)
+    } catch {
+        fputs("Longhouse: \(error.localizedDescription)\n", stderr)
+        exit(1)
+    }
+}
 
-HarnessMenuBarLaunchState.appDelegate = delegate
-
+private let delegate = AppDelegate(config: config)
 let app = NSApplication.shared
 app.delegate = delegate
 app.run()

@@ -1,7 +1,7 @@
 //! The local status projection behind engine-status.json and the heartbeat.
 //!
-//! The Machine Agent owns one local projection. The menu bar, `local-health`,
-//! the Runtime Host heartbeat and doctor read it; none rediscovers processes or
+//! The Machine Agent owns one local projection. `local-health` (and through it
+//! the menu bar), the Runtime Host heartbeat and doctor read it; none rediscovers processes or
 //! reinterprets historical state. Rules this file and its callers keep:
 //!
 //! - Publication and the heartbeat snapshot the retained projection and never
@@ -23,9 +23,6 @@
 //! - Claude dead-state reaping runs only from a successful full reconciliation
 //!   with a valid process inventory and keeps its grace period; a slower scan
 //!   cadence must not make it more aggressive.
-//! - The menu bar's `LocalStatusMonitor` fingerprints exclude pulse and
-//!   generated-at churn but include reconciliation state and session or control
-//!   changes, so one-second writes do not rerender the panel.
 //!
 //! Rejected: a new daemon or database to cache the projection, trusting
 //! filesystem events without reconciliation, collapsing provider evidence into

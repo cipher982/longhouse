@@ -93,8 +93,21 @@ enum ISO8601DateFormatters {
 
     static func parse(_ value: String) -> Date? {
         parseCache.date(for: value) {
-            parsers.fractional.date(from: value) ?? parsers.plain.date(from: value)
+            parsers.fractional.date(from: value)
+                ?? parsers.plain.date(from: value)
+                ?? millisecondPrecision(value).flatMap { parsers.fractional.date(from: $0) }
         }
+    }
+
+    /// The engine writes microseconds and Rust's chrono nanoseconds; keep
+    /// three fractional digits so any formatter version reads them.
+    private static func millisecondPrecision(_ value: String) -> String? {
+        guard let dot = value.firstIndex(of: ".") else { return nil }
+        let fractionStart = value.index(after: dot)
+        let fractionEnd = value[fractionStart...].firstIndex { !$0.isNumber } ?? value.endIndex
+        let digits = value[fractionStart..<fractionEnd]
+        guard digits.count > 3 else { return nil }
+        return String(value[..<fractionStart]) + digits.prefix(3) + value[fractionEnd...]
     }
 
     static func actionLogTimestamp(for date: Date) -> String {

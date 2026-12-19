@@ -23,22 +23,12 @@ usage() {
   local fixture_names
   fixture_names="$(find "$PKG_PATH/Fixtures" -maxdepth 1 -name '*.json' -print | sed 's#.*/##' | sed 's#\\.json$##' | sort | sed 's/^/  /')"
   cat <<'EOF'
-Usage:
+Usage (inside the bench VM; from a workstation run make menubar-harness MODE=<mode>):
   scripts/qa/menubar-harness.sh test
-  scripts/qa/menubar-harness.sh snapshot-fixture <fixture-name> [output.png]
-  scripts/qa/menubar-harness.sh snapshot-live [output.png]
-  scripts/qa/menubar-harness.sh raw-snapshot-fixture <fixture-name> [output.png]
-  scripts/qa/menubar-harness.sh raw-snapshot-live [output.png]
-  scripts/qa/menubar-harness.sh compare-appearances <fixture-name>
   scripts/qa/menubar-harness.sh render-fixtures
   scripts/qa/menubar-harness.sh render-trust-states
   scripts/qa/menubar-harness.sh smoke [fixture-name]
   scripts/qa/menubar-harness.sh xcuitest
-  scripts/qa/menubar-harness.sh full
-  scripts/qa/menubar-harness.sh window-fixture <fixture-name>
-  scripts/qa/menubar-harness.sh window-live
-  scripts/qa/menubar-harness.sh menubar-fixture <fixture-name>
-  scripts/qa/menubar-harness.sh menubar-live
 
 Fixtures:
 EOF
@@ -94,19 +84,13 @@ fixture_path() {
   printf '%s\n' "$path"
 }
 
-raw_snapshot_exec() {
-  swift run --package-path "$PKG_PATH" --scratch-path "$BUILD_DIR" LonghouseMenuBarHarnessSnapshot "$@"
-}
-
-capture_fixture_render() {
-  local input_json="$1"
+render_offscreen() {
+  local snapshot_bin="$1"
   local output_png="$2"
-
-  # Capture the actual native material/appearance. The window host freezes
-  # fixture labels to collected_at while keeping producer trust on wall time.
-  local app_bin
-  app_bin="$(build_app_binary)"
-  capture_window_render "$app_bin" "$input_json" "$output_png"
+  shift 2
+  "$snapshot_bin" "$@" --output "$output_png" >/dev/null
+  verify_png_has_visible_content "$output_png"
+  echo "$output_png"
 }
 
 run_owned_swift_product() (
@@ -146,13 +130,14 @@ menubar_exec() {
   run_owned_swift_product LonghouseMenuBarHarnessMenuBar "$@"
 }
 
-build_app_binary() {
+build_product_binary() {
+  local product="$1"
   local build_log="$ARTIFACT_DIR/swift-build.log"
   if ! swift build \
     --package-path "$PKG_PATH" \
     --scratch-path "$BUILD_DIR" \
     --configuration debug \
-    --product LonghouseMenuBarHarnessApp >"$build_log" 2>&1; then
+    --product "$product" >"$build_log" 2>&1; then
     cat "$build_log" >&2
     return 1
   fi
@@ -165,46 +150,12 @@ build_app_binary() {
     cat "$build_log" >&2
     return 1
   fi
-  local binary="$bin_dir/LonghouseMenuBarHarnessApp"
+  local binary="$bin_dir/$product"
   if [[ ! -x "$binary" ]]; then
-    echo "built app binary not found: $binary" >&2
+    echo "built binary not found: $binary" >&2
     return 1
   fi
   printf '%s\n' "$binary"
-}
-
-wait_for_window_id() {
-  local owner_pid="$1"
-  local window_title="$2"
-  local window_id=""
-  local attempt
-  for attempt in $(seq 1 80); do
-    window_id="$(swift - "$owner_pid" "$window_title" <<'SWIFT'
-import Foundation
-import CoreGraphics
-
-let ownerPID = Int(CommandLine.arguments[1]) ?? -1
-let windowTitle = CommandLine.arguments[2]
-let infos = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
-for row in infos {
-    let owner = row[kCGWindowOwnerPID as String] as? Int ?? -1
-    let name = row[kCGWindowName as String] as? String ?? ""
-    if owner == ownerPID && name == windowTitle {
-        print(row[kCGWindowNumber as String] ?? 0)
-        break
-    }
-}
-SWIFT
-)"
-    if [[ -n "$window_id" ]]; then
-      echo "$window_id"
-      return 0
-    fi
-    sleep 0.1
-  done
-
-  echo "Timed out waiting for window '$window_title' owned by PID '$owner_pid'" >&2
-  return 1
 }
 
 verify_png_has_visible_content() {
@@ -312,108 +263,6 @@ stop_owned_process() {
   wait "$pid" >/dev/null 2>&1 || true
 }
 
-capture_window_render() {
-  local app_bin="$1"
-  local input_json="$2"
-  local output_png="$3"
-
-  capture_window_render_args "$app_bin" "$output_png" --input "$input_json"
-}
-
-# Same capture, but the caller supplies the app arguments. Trust-state renders
-# need a live source pointed at a broken health command, which --input cannot
-# express: a fixture always loads, so it can never produce a stale banner.
-capture_window_render_args() (
-  local app_bin="$1"
-  local output_png="$2"
-  shift 2
-  local pid=""
-  local pgid=""
-  local capture_status=0
-  local window_id=""
-
-  cleanup_capture() {
-    if [[ -n "$pid" ]]; then
-      stop_owned_process "$pid" "$pgid"
-      pid=""
-      pgid=""
-    fi
-  }
-  trap cleanup_capture EXIT
-  trap 'cleanup_capture; exit 143' INT TERM
-
-  rm -f "$output_png"
-  if ! start_owned_process "$app_bin" "$@" --quit-after 30 >"$output_png.log" 2>&1; then
-    cat "$output_png.log" >&2
-    return 1
-  fi
-  pid="$OWNED_PID"
-  pgid="$OWNED_PGID"
-
-  if window_id="$(wait_for_window_id "$pid" "Longhouse Desktop")"; then
-    :
-  else
-    capture_status=$?
-  fi
-
-  # The window appears in its booting state. Anything that has to be observed
-  # after the store settles must wait out SnapshotStore.bootGraceSeconds first.
-  if [[ $capture_status -eq 0 && "${CAPTURE_SETTLE_SECONDS:-0}" != "0" ]]; then
-    sleep "$CAPTURE_SETTLE_SECONDS"
-  fi
-
-  if [[ $capture_status -eq 0 ]]; then
-    local attempt
-    for attempt in 1 2 3 4 5; do
-      if screencapture -x -l "$window_id" "$output_png" 2>"$output_png.capture.err"; then
-        capture_status=0
-        break
-      fi
-      capture_status=1
-      sleep 0.4
-    done
-    if [[ $capture_status -ne 0 ]]; then
-      cat "$output_png.capture.err" >&2
-      swift - "$window_id" >&2 <<'SWIFT' || true
-import CoreGraphics
-let id = CGWindowID(CommandLine.arguments[1]) ?? 0
-let rows = CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]] ?? []
-print("window \(id) after 5 capture attempts: \(rows.first.map { "\($0)" } ?? "gone")")
-SWIFT
-    fi
-    rm -f "$output_png.capture.err"
-  fi
-
-  if [[ $capture_status -eq 0 ]]; then
-    if verify_png_has_visible_content "$output_png"; then
-      :
-    else
-      capture_status=$?
-    fi
-  fi
-
-  if [[ $capture_status -ne 0 ]] && ! kill -0 "$pid" 2>/dev/null; then
-    # A window that vanished is usually a crashed app; say so with its report
-    # instead of leaving only screencapture's "could not create image".
-    echo "window host exited before capture: $(basename "$output_png" .png)" >&2
-    cat "$output_png.log" >&2
-    local report
-    report="$(ls -t "$HOME/Library/Logs/DiagnosticReports/"*"$(basename "$app_bin")"* 2>/dev/null | head -1 || true)"
-    if [[ -n "$report" ]]; then
-      echo "crash report: $report" >&2
-      head -c 12000 "$report" >&2
-    fi
-  fi
-
-  cleanup_capture
-  trap - EXIT INT TERM
-  if [[ $capture_status -ne 0 ]]; then
-    return "$capture_status"
-  fi
-
-  echo "$output_png"
-)
-
 xcode_ui_exec() (
   # Generated beside project.yml (the gitignored home for it): XcodeGen writes
   # the local package path (`..`) relative to the project file, so a project
@@ -459,7 +308,7 @@ xcode_ui_exec() (
   return "$command_status"
 )
 
-SMOKE_ACTIONS="refresh,runDoctor,repairInstall,inspectStorageSource,openLogs,openLonghouse,copyDiagnostics"
+SMOKE_ACTIONS="refresh,connect,repair,openStorageSettings,showDetails,openLonghouse,searchHistory,openLogs,copyDiagnostics,revealApp"
 
 verify_action_log() {
   local log_path="$1"
@@ -473,12 +322,15 @@ log_path = Path(sys.argv[1])
 label = sys.argv[2]
 expected = {
     "refresh",
-    "runDoctor",
-    "repairInstall",
-    "inspectStorageSource",
-    "openLogs",
+    "connect",
+    "repair",
+    "openStorageSettings",
+    "showDetails",
     "openLonghouse",
+    "searchHistory",
+    "openLogs",
     "copyDiagnostics",
+    "revealApp",
 }
 
 if not log_path.exists():
@@ -522,105 +374,32 @@ run_smoke_shell() {
   verify_action_log "$log_path" "$label"
 }
 
-
-write_manifest() {
-  python3 - "$ARTIFACT_DIR" <<'PY'
-import json
-import sys
-from datetime import datetime, timezone
-from pathlib import Path
-
-artifact_dir = Path(sys.argv[1])
-pngs = sorted(str(path) for path in artifact_dir.glob("*.png"))
-manifest = {
-    "generated_at": datetime.now(timezone.utc).isoformat(),
-    "artifacts": {
-        "window_smoke_log": str(artifact_dir / "window-smoke-actions.jsonl"),
-        "menubar_smoke_log": str(artifact_dir / "menubar-smoke-actions.jsonl"),
-        "xcuitest_log": str(artifact_dir / "xcuitest.log"),
-        "xcuitest_result_bundle": str(artifact_dir / "LonghouseMenuBarWindowHost.xcresult"),
-    },
-    "png_snapshots": pngs,
-}
-path = artifact_dir / "manifest.json"
-path.write_text(json.dumps(manifest, indent=2) + "\n")
-print(path)
-PY
-}
-
 case "$cmd" in
   test)
     swift test --package-path "$PKG_PATH" --scratch-path "$BUILD_DIR"
     ;;
-  snapshot-fixture)
-    fixture="${1:-}"
-    if [[ -z "$fixture" ]]; then
-      usage
-      exit 2
-    fi
-    fixture_file="$(fixture_path "$fixture")"
-    output="${2:-$ARTIFACT_DIR/${fixture}.png}"
-    capture_fixture_render "$fixture_file" "$output"
-    ;;
-  snapshot-live)
-    output="${1:-$ARTIFACT_DIR/live.png}"
-    tmp_json="$(mktemp "${TMPDIR:-/tmp}/lh-menubar-live.XXXXXX.json")"
-    trap 'rm -f "$tmp_json"' EXIT
-    (cd "$ROOT" && uv run --project server longhouse local-health --json > "$tmp_json")
-    app_bin="$(build_app_binary)"
-    capture_window_render "$app_bin" "$tmp_json" "$output"
-    ;;
-  raw-snapshot-fixture)
-    fixture="${1:-}"
-    if [[ -z "$fixture" ]]; then
-      usage
-      exit 2
-    fi
-    fixture_file="$(fixture_path "$fixture")"
-    output="${2:-$ARTIFACT_DIR/${fixture}.png}"
-    raw_snapshot_exec --input "$fixture_file" --output "$output"
-    echo "$output"
-    ;;
-  raw-snapshot-live)
-    output="${1:-$ARTIFACT_DIR/live.png}"
-    tmp_json="$(mktemp "${TMPDIR:-/tmp}/lh-menubar-live.XXXXXX.json")"
-    trap 'rm -f "$tmp_json"' EXIT
-    (cd "$ROOT" && uv run --project server longhouse local-health --json > "$tmp_json")
-    raw_snapshot_exec --input "$tmp_json" --output "$output"
-    echo "$output"
-    ;;
-  compare-appearances)
-    fixture="${1:-}"
-    if [[ -z "$fixture" ]]; then
-      usage
-      exit 2
-    fi
-    fixture_file="$(fixture_path "$fixture")"
-    for appearance in dark light; do
-      output="$ARTIFACT_DIR/${fixture}-${appearance}.png"
-      raw_snapshot_exec --input "$fixture_file" --output "$output" --appearance "$appearance"
-      echo "$output"
-    done
-    ;;
   render-fixtures)
+    # Offscreen through the Snapshot product, every fixture in both
+    # appearances. The bench runner is a launch daemon outside the logged-in
+    # GUI session, so it cannot open or capture windows.
+    snapshot_bin="$(build_product_binary LonghouseMenuBarHarnessSnapshot)"
     while IFS= read -r fixture_json; do
       fixture_name="$(basename "$fixture_json" .json)"
-      capture_fixture_render "$fixture_json" "$ARTIFACT_DIR/${fixture_name}.png"
+      for appearance in dark light; do
+        render_offscreen "$snapshot_bin" "$ARTIFACT_DIR/${fixture_name}-${appearance}.png" \
+          --input "$fixture_json" --appearance "$appearance"
+      done
     done < <(find "$PKG_PATH/Fixtures" -maxdepth 1 -name '*.json' -print | sort)
     ;;
   render-trust-states)
-    # The banner the panel shows when it cannot read this Mac. Driven by a real
-    # failing producer rather than a fixture, because trust lives in the store:
-    # a fixture always loads and can never produce a stale banner. The store
-    # renders its last-good cache underneath, which is the incident shape --
-    # real-looking content the app must refuse to call current.
-    app_bin="$(build_app_binary)"
-    output="$ARTIFACT_DIR/trust-never-loaded.png"
-    # No --live: an explicit live flag suppresses the status window, and this
-    # capture needs the window on screen.
-    CAPTURE_SETTLE_SECONDS=14 capture_window_render_args "$app_bin" "$output" \
-      --health-exec "$ARTIFACT_DIR/nonexistent-local-health" \
-      --health-arg --json
+    # What the panel says when it cannot read this Mac. Driven by a real
+    # failing command rather than a fixture: a fixture always loads.
+    snapshot_bin="$(build_product_binary LonghouseMenuBarHarnessSnapshot)"
+    for appearance in dark light; do
+      render_offscreen "$snapshot_bin" "$ARTIFACT_DIR/trust-never-loaded-${appearance}.png" \
+        --health-exec "$ARTIFACT_DIR/nonexistent-local-health" --health-arg --json \
+        --appearance "$appearance"
+    done
     ;;
   smoke)
     fixture="${1:-healthy}"
@@ -629,38 +408,6 @@ case "$cmd" in
     ;;
   xcuitest)
     xcode_ui_exec
-    ;;
-  full)
-    "$0" test
-    "$0" render-fixtures
-    "$0" snapshot-live "$ARTIFACT_DIR/live.png"
-    "$0" smoke healthy
-    "$0" xcuitest
-    write_manifest
-    ;;
-  window-fixture)
-    fixture="${1:-}"
-    if [[ -z "$fixture" ]]; then
-      usage
-      exit 2
-    fi
-    fixture_file="$(fixture_path "$fixture")"
-    app_exec --input "$fixture_file" --action-log "$ARTIFACT_DIR/actions.jsonl"
-    ;;
-  window-live)
-    app_exec --live --refresh-seconds 10 --action-log "$ARTIFACT_DIR/actions.jsonl"
-    ;;
-  menubar-fixture)
-    fixture="${1:-}"
-    if [[ -z "$fixture" ]]; then
-      usage
-      exit 2
-    fi
-    fixture_file="$(fixture_path "$fixture")"
-    menubar_exec --input "$fixture_file" --action-log "$ARTIFACT_DIR/actions.jsonl"
-    ;;
-  menubar-live)
-    menubar_exec --live --refresh-seconds 10 --action-log "$ARTIFACT_DIR/actions.jsonl"
     ;;
   *)
     usage

@@ -1,23 +1,17 @@
 import Foundation
 import LonghouseMenuBarCore
 
+/// Renders the panel offscreen to a PNG; needs no window or GUI session.
+///
+/// `--input <fixture.json> --output <panel.png> [--appearance dark|light]`
+/// renders one fixture. `--health-exec <cmd> [--health-arg ...]` instead runs
+/// that command once and renders what the panel shows for its result, which is
+/// how the "can't read this Mac" state is rendered from a failing command.
 @main
 struct LonghouseMenuBarHarnessSnapshot {
     @MainActor
     static func main() throws {
-        let config = try HarnessRuntimeConfig.parse(arguments: Array(CommandLine.arguments.dropFirst()))
-        guard let outputURL = config.outputURL else {
-            throw SnapshotSourceError.invalidArguments("Pass --output <png-path> when rendering a snapshot")
-        }
-
-        let snapshot = try config.source.load()
-        let actionSink = SpyHealthActionSink(logURL: config.actionLogURL, uiURL: config.uiURL)
-        try SnapshotRenderer.renderPNG(
-            snapshot: snapshot,
-            actionSink: actionSink,
-            outputURL: outputURL,
-            appearance: config.renderAppearance
-        )
-        print(outputURL.path)
+        let config = try AppConfig.parse(arguments: Array(CommandLine.arguments.dropFirst()))
+        print(try SnapshotRenderer.renderOnce(config: config).path)
     }
 }

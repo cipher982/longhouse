@@ -6,10 +6,10 @@
 //! refused to a LAN or private address unless the user opted in, and refused
 //! everywhere else.
 //!
-//! One rule, four clients: this module, `server/zerg/services/plaintext_http.py`,
-//! `desktop/.../PlaintextHTTP.swift` and `ios/Sources/Shared/Auth/PlaintextHTTP.swift`.
-//! `schemas/plaintext-http-vectors.json` is the shared case list all four read
-//! in their tests; change the rule there first.
+//! One rule, three clients: this module, `server/zerg/services/plaintext_http.py`
+//! and `ios/Sources/Shared/Auth/PlaintextHTTP.swift`. The macOS app makes no
+//! requests of its own. `schemas/plaintext-http-vectors.json` is the shared
+//! case list all three read in their tests; change the rule there first.
 //!
 //! The rule classifies names by their suffix: `*.ts.net` (MagicDNS) counts as
 //! Tailscale and `*.local` as LAN. A Tailscale class is only half the story:

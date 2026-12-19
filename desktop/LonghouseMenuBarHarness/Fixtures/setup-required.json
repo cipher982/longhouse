@@ -1,49 +1,48 @@
 {
-  "schema_version": 1,
+  "build": null,
+  "collected_at": "2026-12-19T18:14:18.207622+00:00",
   "collection_tier": "native",
-  "collected_at": "2026-09-27T16:40:00+00:00",
+  "engine_status": {
+    "exists": false,
+    "fresh": false,
+    "path": "/Users/example/.longhouse/agent/engine-status.json",
+    "payload": null
+  },
+  "headline": "Longhouse is not set up on this machine",
   "health_state": "setup_required",
-  "severity": "yellow",
-  "headline": "Sign in to connect this machine to Longhouse",
+  "heartbeat_transport": {
+    "evidence_state": "applied",
+    "state": "healthy"
+  },
+  "host_link": null,
+  "machine_setup": {
+    "configured": false,
+    "device_token_present": false,
+    "machine_name_present": false,
+    "machine_state_present": false,
+    "runtime_url_present": false
+  },
+  "managed_sessions": [],
+  "managed_summary": {
+    "attached_count": 0,
+    "degraded_count": 0,
+    "detached_count": 0
+  },
+  "realtime": null,
   "reasons": [
     "machine_setup_required"
+  ],
+  "schema_version": 1,
+  "severity": "yellow",
+  "suggested_action_ids": [
+    "sign_in"
   ],
   "suggested_actions": [
     "Sign in: longhouse auth --url <your-longhouse-url>, then longhouse machine repair --repair-service"
   ],
-  "suggested_action_ids": [
-    "sign_in"
-  ],
-  "engine_status": {
-    "path": "/Users/example/.longhouse/agent/engine-status.json",
-    "exists": false,
-    "fresh": false,
-    "age_seconds": null
-  },
   "transport": {
     "status": "unknown",
     "status_reason": "transport_unavailable",
     "status_summary": "Current shipping evidence is unavailable; last-known transport is not current health."
-  },
-  "heartbeat_transport": {
-    "state": "unknown",
-    "evidence_state": "unknown"
-  },
-  "spool": {
-    "pending_count": null,
-    "dead_count": null
-  },
-  "managed_summary": {},
-  "managed_launch_recovery": {
-    "exhausted_count": 0,
-    "active_count": 0,
-    "scan_error": false
-  },
-  "machine_setup": {
-    "configured": false,
-    "machine_state_present": false,
-    "runtime_url_present": false,
-    "machine_name_present": false,
-    "device_token_present": false
   }
 }
