@@ -103,6 +103,10 @@ struct TimelineSessionList: View {
             let additional = sessions.filter { !visible.contains($0.id) }
             if !additional.isEmpty {
                 searchResultsSection(sessions: additional, search: search)
+            } else {
+                Text("No more matches in history.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
         }
     }

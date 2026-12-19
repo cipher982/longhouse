@@ -848,7 +848,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                                         return target.mechanism == "native_fork" ? "full history" : "summary only"
                                     }()
                                     Button {
-                                        if target.isOrigin || selectedContinuationTargetId == target.deviceId {
+                                        if target.isOrigin || (selectedContinuationTargetId == target.deviceId && target.mechanism == "native_fork") {
                                             onSelectContinuationTarget?(target)
                                         } else if target.providerAvailable {
                                             pendingMachineSwitchTargetId = target.deviceId

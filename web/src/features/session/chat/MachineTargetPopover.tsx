@@ -82,7 +82,7 @@ export function MachineTargetPopover({
       return;
     }
     if (!target.provider_available) return;
-    if (selectedContinuationTarget?.device_id === target.device_id) {
+    if (selectedContinuationTarget?.device_id === target.device_id && target.mechanism === "native_fork") {
       setPendingTargetDeviceId(null);
       setMachinePopoverOpen(false);
       return;
