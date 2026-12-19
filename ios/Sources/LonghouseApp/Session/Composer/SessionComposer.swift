@@ -538,7 +538,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             if stopping { disarmStop() }
         }
         .alert(
-            resolvedPendingMachineSwitchTarget.map { "Fork to \($0.machineName)?" } ?? "",
+            resolvedPendingMachineSwitchTarget.map { $0.mechanism == "native_fork" ? "Continue on \($0.machineName)?" : "Start a new chat with a summary?" } ?? "",
             isPresented: Binding(
                 get: { resolvedPendingMachineSwitchTarget != nil },
                 set: { if !$0 { pendingMachineSwitchTargetId = nil } }
@@ -555,11 +555,14 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         } message: { target in
             let providerLabel = ProviderBrands.displayName(detail.provider)
             let originName = detail.targetMachineName ?? detail.deviceId ?? "the current machine"
-            let modeLabel = target.mechanism == "native_fork" ? "full history" : "handoff brief"
             let runningNote = ["thinking", "executing"].contains(detail.stateFacts.activityState)
-                ? " The original session is still running and this forks its current state."
+                ? " Later replies on \(originName) will stay there."
                 : ""
-            Text("Your next message will start a new linked \(providerLabel) session on \(target.machineName) (\(modeLabel)) in \(target.defaultCwd). The original session on \(originName) stays intact.\(runningNote)")
+            if target.mechanism == "native_fork" {
+                Text("Your next message continues this \(providerLabel) conversation on \(target.machineName) in \(target.defaultCwd) with its full history.\(runningNote)")
+            } else {
+                Text("Full history is unavailable. Your next message starts a new \(providerLabel) chat on \(target.machineName) with a summary. The original stays on \(originName).")
+            }
         }
     }
 
@@ -842,7 +845,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                                         if !target.providerAvailable {
                                             return target.unavailableReason ?? (target.online ? "unavailable" : "asleep")
                                         }
-                                        return target.mechanism == "native_fork" ? "full history" : "handoff brief"
+                                        return target.mechanism == "native_fork" ? "full history" : "summary only"
                                     }()
                                     Button {
                                         if target.isOrigin || selectedContinuationTargetId == target.deviceId {
@@ -972,8 +975,8 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                         } else {
                             Text(
                                 target.mechanism == "native_fork"
-                                    ? "Linked · full history"
-                                    : "Linked · handoff brief"
+                                    ? "Full history"
+                                    : "Summary only"
                             )
                             .font(.caption)
                             .foregroundStyle(.secondary)

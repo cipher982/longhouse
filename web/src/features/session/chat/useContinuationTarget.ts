@@ -63,6 +63,7 @@ export function useContinuationTarget({
 }: UseContinuationTargetOptions) {
   const queryClient = useQueryClient();
   const [selectedTargetDeviceId, setSelectedTargetDeviceId] = useState<string | null>(null);
+  const [allowBrief, setAllowBrief] = useState(false);
   const [selectedTargetLabel, setSelectedTargetLabel] = useState<string>("");
   const [selectedTargetCwd, setSelectedTargetCwd] = useState<string>("");
   const [machinePopoverOpen, setMachinePopoverOpen] = useState(false);
@@ -195,6 +196,7 @@ export function useContinuationTarget({
         return;
       }
       if (!target.provider_available) return;
+      setAllowBrief(target.mechanism === "handoff_brief");
       setSelectedTargetDeviceId(target.device_id);
       setSelectedTargetLabel(target.machine_name);
       setSelectedTargetCwd(target.default_cwd || "~");
@@ -260,6 +262,7 @@ export function useContinuationTarget({
     try {
       const created = await createSessionContinuation(sessionId, {
         target_device_id: targetDeviceId,
+        ...(allowBrief && selectedContinuationTarget.mechanism === "handoff_brief" ? { allow_handoff_brief: true } : {}),
         target_cwd: targetCwd,
         message,
         client_request_id: attempt.id,
@@ -300,6 +303,7 @@ export function useContinuationTarget({
     onContinued,
     queryClient,
     readStoredContinuationAttempt,
+    allowBrief,
     selectedContinuationTarget,
     selectedEffort,
     selectedEffortExplicit,

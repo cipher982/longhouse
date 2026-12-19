@@ -6256,7 +6256,7 @@ describe("SessionChat composer status", () => {
     const banner = screen.getByTestId("session-continuation-banner");
     expect(banner).toHaveTextContent("Continues on workstation");
     expect(banner).toHaveTextContent("/home/example/git/app");
-    expect(banner).toHaveTextContent("handoff brief");
+    expect(banner).toHaveTextContent("new chat with summary");
     expect(screen.getByTestId("session-machine-chip")).toHaveTextContent("workstation");
 
     // User can change folder in the machine popover before sending.
@@ -6272,6 +6272,7 @@ describe("SessionChat composer status", () => {
 
     await waitFor(() => expect(continuedPayloads).toHaveLength(1));
     expect(continuedPayloads[0].body).toMatchObject({
+      allow_handoff_brief: true,
       target_device_id: "workstation",
       target_cwd: "/home/example/git/longhouse",
       message: "Pick up the refactor here",
@@ -6376,7 +6377,7 @@ describe("SessionChat composer status", () => {
     // Relocate to workstation requires explicit confirmation first; Escape cancels confirmation without closing the popover.
     await user.click(screen.getByTestId("session-machine-chip"));
     await user.click(screen.getByTestId("session-machine-option-workstation"));
-    expect(screen.getByTestId("session-machine-confirm")).toHaveTextContent("Fork to workstation?");
+    expect(screen.getByTestId("session-machine-confirm")).toHaveTextContent("Continue on workstation?");
     expect(screen.getByTestId("session-machine-confirm-cancel")).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(screen.queryByTestId("session-machine-confirm")).toBeNull();

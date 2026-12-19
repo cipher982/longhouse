@@ -1783,6 +1783,7 @@ export function previewAgentHandoff(sessionId: string) {
 export interface SessionContinuationCreateRequest {
   target_provider?: string;
   handoff_digest?: string;
+  allow_handoff_brief?: boolean;
   target_device_id: string;
   target_cwd?: string | null;
   message: string;

@@ -36,7 +36,6 @@ final class TimelineUITests: FixtureUITestCase {
         XCTAssertTrue(search.waitToExist(timeout: 10))
         search.tap()
         search.typeText("registry cleanup\n")
-        app.buttons["timeline-search-all"].tap()
         let second = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Managed CLI registry cleanup'")).firstMatch
         XCTAssertTrue(second.waitToExist(timeout: 5))
         capture(app, name: "timeline-search")

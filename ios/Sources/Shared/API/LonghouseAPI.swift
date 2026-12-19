@@ -1279,7 +1279,8 @@ struct LonghouseAPI: Sendable {
             message: message,
             clientRequestId: clientRequestId,
             model: model,
-            effort: nil
+            effort: nil,
+            allowHandoffBrief: false
         )
     }
 
@@ -1290,10 +1291,12 @@ struct LonghouseAPI: Sendable {
         message: String,
         clientRequestId: String,
         model: String?,
-        effort: String?
+        effort: String?,
+        allowHandoffBrief: Bool
     ) async throws -> SessionContinuation {
         try await postContinuation(id: id, targetDeviceId: targetDeviceId, targetCwd: targetCwd,
-                                   message: message, clientRequestId: clientRequestId, model: model, effort: effort)
+                                   message: message, clientRequestId: clientRequestId, model: model, effort: effort,
+                                   allowHandoffBrief: allowHandoffBrief)
     }
 
     func previewAgentHandoff(id: String) async throws -> AgentHandoffPreview {
@@ -1314,7 +1317,7 @@ struct LonghouseAPI: Sendable {
 
     private func postContinuation(
         id: String, targetDeviceId: String, targetCwd: String?, message: String, clientRequestId: String,
-        model: String?, effort: String?, targetProvider: String? = nil, digest: String? = nil
+        model: String?, effort: String?, targetProvider: String? = nil, digest: String? = nil, allowHandoffBrief: Bool = false
     ) async throws -> SessionContinuation {
         var request = URLRequest(url: baseURL.appendingPathComponent("/api/sessions/\(id)/continuations"))
         request.httpMethod = "POST"
@@ -1327,6 +1330,7 @@ struct LonghouseAPI: Sendable {
             "launch_surface": "ios",
         ]
         if let targetProvider { body["target_provider"] = targetProvider }
+        if allowHandoffBrief { body["allow_handoff_brief"] = true }
         if let digest { body["handoff_digest"] = digest }
         if let targetCwd, !targetCwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             body["target_cwd"] = targetCwd

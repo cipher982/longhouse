@@ -115,7 +115,8 @@ protocol SessionWorkspaceClient: Sendable {
         message: String,
         clientRequestId: String,
         model: String?,
-        effort: String?
+        effort: String?,
+        allowHandoffBrief: Bool
     ) async throws -> SessionContinuation
     func postRenderBeacon(_ payload: RenderBeaconReporter.Payload) async
     func postClientDiagnostics(_ payload: ClientDiagnosticsPayload) async
@@ -282,7 +283,8 @@ extension SessionWorkspaceClient {
         message: String,
         clientRequestId: String,
         model: String?,
-        effort: String?
+        effort: String?,
+        allowHandoffBrief: Bool
     ) async throws -> SessionContinuation {
         try await createSessionContinuation(
             id: id,

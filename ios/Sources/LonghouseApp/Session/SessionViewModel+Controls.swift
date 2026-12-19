@@ -82,6 +82,7 @@ extension SessionViewModel {
             return
         }
         guard target.providerAvailable else { return }
+        confirmedSummaryDeviceId = target.mechanism == "handoff_brief" ? target.deviceId : nil
         selectedContinuationTargetId = target.deviceId
         selectedContinuationMachineName = target.machineName
         selectedContinuationCwd = target.defaultCwd.isEmpty ? "~" : target.defaultCwd
@@ -134,7 +135,8 @@ extension SessionViewModel {
                 message: trimmed,
                 clientRequestId: attempt.id,
                 model: model,
-                effort: effort
+                effort: effort,
+                allowHandoffBrief: confirmedSummaryDeviceId == target.deviceId && target.mechanism == "handoff_brief"
             )
             continuationAttempt = nil
             selectedContinuationTargetId = nil

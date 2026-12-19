@@ -164,23 +164,23 @@ export function MachineTargetPopover({
                 id="session-machine-confirm-title"
                 className="session-machine-confirm__title"
               >
-                Fork to {effectivePendingTarget.machine_name}?
+                {effectivePendingTarget.mechanism === "native_fork"
+                  ? `Continue on ${effectivePendingTarget.machine_name}?`
+                  : "Start a new chat with a summary?"}
               </div>
               <p
                 id="session-machine-confirm-copy"
                 className="session-machine-confirm__copy"
               >
-                Your next message will start a new linked {providerDisplayName} session on{" "}
-                <strong>{effectivePendingTarget.machine_name}</strong> (
                 {effectivePendingTarget.mechanism === "native_fork"
-                  ? "full history"
-                  : "handoff brief"}
-                ) in <code>{effectivePendingTarget.default_cwd}</code> (you can change the folder after switching). The original session on{" "}
-                <strong>{targetMachineName || activeMachineName}</strong> stays intact.
+                  ? `Your next message continues this ${providerDisplayName} conversation with its full history`
+                  : `Full history is unavailable. Your next message starts a new ${providerDisplayName} chat with a summary`}
+                {" on "}<strong>{effectivePendingTarget.machine_name}</strong> in <code>{effectivePendingTarget.default_cwd}</code>.
+                The original stays on <strong>{targetMachineName || activeMachineName}</strong>.
               </p>
               {isSessionExecuting ? (
                 <p className="session-machine-confirm__warn">
-                  The original session is still running. This forks its current state.
+                  The original session is still running. Later replies will stay there.
                 </p>
               ) : null}
               <div className="session-machine-confirm__actions">
@@ -229,8 +229,8 @@ export function MachineTargetPopover({
                         : !target.provider_available
                           ? target.unavailable_reason || "Unavailable"
                           : target.mechanism === "native_fork"
-                            ? `Linked session · full history · ${target.default_cwd}`
-                            : `Linked session · handoff brief · ${target.default_cwd}`;
+                            ? `Full history · ${target.default_cwd}`
+                            : `Summary only · ${target.default_cwd}`;
                       return (
                         <button
                           key={target.device_id}

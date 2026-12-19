@@ -428,10 +428,11 @@ struct TimelineView: View {
                 }
             }
             .task(id: normalizedSearch) {
-                // Typing is local. The rows are filtered in the body, so the
-                // only thing a keystroke has to do here is abandon a server
-                // answer that no longer describes what is on screen.
                 viewModel.cancelRemoteSearch()
+                guard !normalizedSearch.isEmpty else { return }
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled, viewModel.searchState == .idle else { return }
+                viewModel.searchRemote(query: normalizedSearch, using: appState)
             }
             .task {
                 await viewModel.load(using: appState)

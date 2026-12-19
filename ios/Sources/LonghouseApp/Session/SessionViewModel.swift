@@ -117,6 +117,7 @@ final class SessionViewModel: ObservableObject {
     @Published var lastCreatedWasContinuation = false
     @Published var continuationTargets: [SessionContinuationTarget] = []
     @Published var selectedContinuationTargetId: String? = nil
+    var confirmedSummaryDeviceId: String?
     @Published var selectedContinuationMachineName: String = ""
     @Published var selectedContinuationCwd: String = ""
     @Published var isContinuing = false

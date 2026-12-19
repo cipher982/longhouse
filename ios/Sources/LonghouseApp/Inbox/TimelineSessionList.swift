@@ -90,7 +90,7 @@ struct TimelineSessionList: View {
             .padding(.vertical, 4)
         case .empty:
             VStack(alignment: .leading, spacing: 10) {
-                Text("No session in your indexed history matches “\(search.query)”.")
+                Text(sessions.isEmpty ? "No session in your indexed history matches “\(search.query)”." : "No more matches in history.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 Button("Try again", action: search.onRetry)
@@ -99,7 +99,11 @@ struct TimelineSessionList: View {
             }
             .padding(.vertical, 4)
         case .loaded(let sessions):
-            searchResultsSection(sessions: sessions, search: search)
+            let visible = Set(self.sessions.map(\.id))
+            let additional = sessions.filter { !visible.contains($0.id) }
+            if !additional.isEmpty {
+                searchResultsSection(sessions: additional, search: search)
+            }
         }
     }
 
@@ -109,7 +113,7 @@ struct TimelineSessionList: View {
         search: TimelineSearchPresentation
     ) -> some View {
         HStack {
-            Text("From all sessions")
+            Text("More from history")
                 .font(.headline.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)

@@ -142,7 +142,7 @@ export function ComposerUnavailableState({
               data-testid={`session-continue-on-${target.device_id}`}
               onClick={() => onSelectTarget(target)}
             >
-              Continue on {target.machine_name}
+              {target.mechanism === "native_fork" ? "Continue on" : "Start with a summary on"} {target.machine_name}
             </Button>
           ))}
           {composerDisabledAction}
@@ -194,7 +194,7 @@ export function ContinuationTargetBanner({
               {" · "}
               {selectedContinuationTarget.mechanism === "native_fork"
                 ? "full history"
-                : "handoff brief"}
+                : "new chat with summary"}
               {modelResetToMachine ? ` · using ${modelResetToMachine}'s default model` : ""}
               {isSessionExecuting ? " · origin running (forks current state)" : ""}
             </>
