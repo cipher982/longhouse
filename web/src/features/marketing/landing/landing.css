@@ -386,7 +386,8 @@
     line-height: 1.6;
     text-wrap: pretty;
   }
-  .sample figure { margin: 0; min-width: 0; user-select: none; }
+  /* Following a moving result can scroll the demo back into view and restart it. */
+  .sample figure { margin: 0; min-width: 0; user-select: none; overflow-anchor: none; }
   .sample-bar {
     display: flex;
     align-items: center;
