@@ -111,7 +111,8 @@ try {
       await page.evaluate(() => document.querySelector(".landing-hero")?.scrollIntoView());
       await page.screenshot({ path: path.join(dir, "fold.png") });
 
-      const demo = page.locator(".landing-hero .hero-demo");
+      const demo = page.locator(".field-recording .hero-demo");
+      await demo.scrollIntoViewIfNeeded();
       const frames = [];
       for (const t of times) {
         await page.evaluate((sec) => (window as any).__heroDemoSeek(sec), t);
@@ -119,7 +120,7 @@ try {
         const file = `t${t.toFixed(2).padStart(5, "0")}.png`;
         await demo.screenshot({ path: path.join(dir, file) });
         const state = await page.evaluate(() => {
-          const demoEl = document.querySelector(".landing-hero .hero-demo")!;
+          const demoEl = document.querySelector(".field-recording .hero-demo")!;
           const origin = demoEl.getBoundingClientRect();
           const box = (el: Element) => {
             const r = el.getBoundingClientRect();

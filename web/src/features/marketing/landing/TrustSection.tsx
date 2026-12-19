@@ -4,6 +4,12 @@ export function TrustSection() {
       <h2>Common questions</h2>
       <div>
         <details>
+          <summary>Can I use Longhouse with just a phone?</summary>
+          <p>You can try the sandbox and read synced sessions in your phone’s browser.
+            To work on your own files, connect a computer or server with your coding agent installed and signed in.
+            Longhouse hosts your workspace. Your agent runs on that machine and uses your provider account.</p>
+        </details>
+        <details>
           <summary>What does Longhouse import?</summary>
           <p>Transcripts can include source code, commands and secrets. The installer defaults to all history.
             Choose “Nothing old” at the terminal prompt to sync only new sessions, or pick a start date.

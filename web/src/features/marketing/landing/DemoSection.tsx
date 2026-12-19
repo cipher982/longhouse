@@ -32,7 +32,7 @@ export function DemoSection() {
             </AfterHydration>
           </div>
         </div>
-        <details onToggle={(event) => {
+        <details id="live-demo" onToggle={(event) => {
           setLive(event.currentTarget.open);
           if (event.currentTarget.open) trackAcquisitionEvent("sandbox_open");
         }}>

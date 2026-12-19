@@ -74,7 +74,7 @@ export function SampleArchive() {
   return (
     <section className="landing-section-inner sample" id="sessions" aria-label="Sample session archive">
       <div className="sample-heading">
-        <h2>Try the archive</h2>
+        <h2>Find an old session</h2>
         <span>4 examples · 3 machines</span>
       </div>
       <div className="sample-book">

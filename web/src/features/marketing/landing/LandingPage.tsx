@@ -60,8 +60,8 @@ export default function LandingPage() {
           <SwarmLogo size={32} /> Longhouse
         </a>
         <nav aria-label="Main">
-          <a href="#sessions">Sessions</a>
-          <a href="#steer-playground">Demo</a>
+          <a href="#try">Demo</a>
+          <a href="#sessions">Search</a>
           <a href="#providers">Providers</a>
           <a href="#pricing">Hosting</a>
           <a href="/docs">Docs</a>
@@ -70,9 +70,9 @@ export default function LandingPage() {
       </header>
       <main className="landing-main">
         <HeroSection />
-        <SampleArchive />
         <MachineSurfaceSection />
         <DemoSection />
+        <SampleArchive />
         <IntegrationsSection />
         <PricingSection />
         <TrustSection />
