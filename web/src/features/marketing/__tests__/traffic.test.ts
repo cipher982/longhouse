@@ -9,7 +9,7 @@ const config = {
 };
 
 const scripts = () => [...document.head.querySelectorAll<HTMLScriptElement>(
-  "script[data-website-id='site'], script[src='/static/traffic.js']",
+  "script[data-website-id='site'], script[src^='/static/traffic.js']",
 )];
 
 afterEach(() => {
@@ -20,6 +20,19 @@ afterEach(() => {
 it("does not load tracking scripts without a configured collector", () => {
   loadPublicAnalytics({ ...config, umamiScriptSrc: "" });
   expect(scripts()).toHaveLength(0);
+});
+
+it("refreshes the shared classifier with the public site build", () => {
+  const meta = document.createElement("meta");
+  meta.name = "longhouse-build-commit";
+  meta.content = "abc123";
+  document.head.append(meta);
+  try {
+    loadPublicAnalytics(config);
+    expect(scripts()[0].getAttribute("src")).toBe("/static/traffic.js?v=abc123");
+  } finally {
+    meta.remove();
+  }
 });
 
 it.each(["owner", "qa", "ci", undefined, "public"])("labels the first view before loading replay for %s", tag => {

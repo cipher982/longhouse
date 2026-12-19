@@ -22,7 +22,9 @@ export function loadPublicAnalytics(config: AnalyticsConfig) {
   // in order so even the first automatic pageview has the right tag.
   const traffic = document.createElement("script");
   traffic.async = false;
-  traffic.src = "/static/traffic.js";
+  // This shared script has a stable path and can stay cached across releases.
+  const build = document.querySelector<HTMLMetaElement>('meta[name="longhouse-build-commit"]')?.content;
+  traffic.src = build ? `/static/traffic.js?v=${encodeURIComponent(build)}` : "/static/traffic.js";
   const tracker = document.createElement("script");
   tracker.async = false;
   tracker.src = umamiScriptSrc;
