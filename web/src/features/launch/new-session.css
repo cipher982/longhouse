@@ -611,6 +611,18 @@ button.launch-machine-row:focus-visible {
   .launch-chip__panel,
   .new-session__chips .model-chip__panel {
     width: 100%;
+    /* Leave the 8px trigger gap and 4px below the app bar. */
+    max-height: min(26rem, calc(var(--launch-menu-room, 34dvh) - 12px));
+    overflow-y: auto;
+  }
+
+  .new-session__chips .model-chip__list {
+    min-height: 7rem;
+  }
+
+  .new-session__chips .model-chip .model-chip__search input,
+  .new-session__chips .model-chip .model-chip__search input:focus {
+    font-size: 16px;
   }
 }
 

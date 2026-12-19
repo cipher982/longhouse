@@ -137,12 +137,34 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
   const chipRefs = useRef([machinePickerRef, providerPickerRef, workspacePickerRef, advancedPickerRef]).current;
   useDismissChips(chipRefs);
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
+  const chipsRef = useRef<HTMLDivElement | null>(null);
 
   const ready = form.launchable.length > 0;
   // Once the composer has shown, it stays: a deploy or a reconnect drops every
   // machine for a few seconds, and swapping the draft out for the empty state
   // looked like the text and images were gone. Start waits instead.
   const [composerShown, setComposerShown] = useState(false);
+  // On phones the menus open above the whole row. The prompt, wrapped
+  // controls and provider sign-in instructions can each move that row.
+  useEffect(() => {
+    const row = chipsRef.current;
+    const pane = row?.closest(".new-session");
+    const content = row?.closest(".new-session__inner");
+    if (!row || !pane || !content || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      const room = row.getBoundingClientRect().top - Math.max(0, pane.getBoundingClientRect().top);
+      row.style.setProperty("--launch-menu-room", `${room}px`);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(pane);
+    observer.observe(content);
+    observer.observe(row);
+    pane.addEventListener("scroll", measure);
+    return () => {
+      observer.disconnect();
+      pane.removeEventListener("scroll", measure);
+    };
+  }, [composerShown]);
   useEffect(() => {
     if (ready) setComposerShown(true);
   }, [ready]);
@@ -288,7 +310,7 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
                 disabled={form.submitting}
               />
             ) : null}
-            <div className="new-session__chips">
+            <div className="new-session__chips" ref={chipsRef}>
               {/* A listbox, not a native <select>: a select cannot show grouped
                   availability with secondary copy. Rows keep separate fields (never
                   name plus blocked_by in one string), control_down reads Offline,
