@@ -1103,23 +1103,6 @@ impl ShipperClient {
         Ok(())
     }
 
-    /// GET a small JSON response with an optional request-level timeout.
-    pub async fn get_json_with_timeout<T: DeserializeOwned>(
-        &self,
-        path_suffix: &str,
-        request_timeout: Option<Duration>,
-    ) -> Result<T> {
-        let url = self.ingest_url.replace("/api/agents/ingest", path_suffix);
-        let mut request = self.client().await?.get(&url);
-        if let Some(request_timeout) = request_timeout {
-            request = request.timeout(request_timeout);
-        }
-        request = crate::request_id::tag(request, &url);
-        let resp = request.send().await.context("GET failed")?;
-        let resp = resp.error_for_status().context("GET returned non-2xx")?;
-        resp.json::<T>().await.context("GET returned invalid JSON")
-    }
-
     /// Negotiate storage-v2 once at process startup. Only a literal 404 means
     /// an older Runtime Host; auth, transport, and server failures are errors.
     pub async fn storage_v2_capabilities(

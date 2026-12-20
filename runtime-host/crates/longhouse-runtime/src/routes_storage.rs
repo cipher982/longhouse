@@ -487,229 +487,23 @@ pub async fn machine_presence_policy_handler(
     if let Err(msg) = resolve_presence_machine_id(&principal, req.headers()) {
         return (StatusCode::BAD_REQUEST, Json(json!({"detail": msg}))).into_response();
     }
-    match state
-        .catalog
-        .call(
-            "machine.presence.policy.v2",
-            json!({"owner_id": principal.owner_id}),
-        )
-        .await
-    {
-        Ok(result) => {
-            let enabled = result.get("enabled").and_then(Value::as_bool) != Some(false);
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "enabled": enabled,
-                    "min_interval_seconds": 60,
-                })),
-            )
-                .into_response()
-        }
-        Err(_) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"detail": "Catalog is unavailable"})),
-        )
-            .into_response(),
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct MachinePresenceIn {
-    state: String,
-    source: Option<String>,
-    idle_seconds: Option<i64>,
-    measured_at: Option<DateTime<Utc>>,
-}
-
-fn bucket_state_from_idle_seconds(idle_seconds: i64) -> &'static str {
-    if idle_seconds >= 10 * 60 {
-        "idle_10m"
-    } else if idle_seconds >= 5 * 60 {
-        "idle_5m"
-    } else {
-        "active"
-    }
-}
-
-fn coarse_idle_seconds(state: &str) -> Option<i64> {
-    match state {
-        "active" => Some(0),
-        "idle_5m" => Some(5 * 60),
-        "idle_10m" => Some(10 * 60),
-        _ => None,
-    }
+    // Previously shipped agents ask before sampling idle time.
+    Json(json!({"enabled":false,"min_interval_seconds":60})).into_response()
 }
 
 pub async fn machine_presence_update_handler(
     State(state): State<AppState>,
     req: Request,
 ) -> Response {
-    let principal = match verify_agents_caller_without_rate_limit(req.headers(), &state).await {
-        Ok(p) => p,
-        Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
-    };
-    if let Some(resp) = check_token_rate_limit(&state, &principal, "lifecycle").await {
-        return resp;
-    }
-    let device_id = match resolve_presence_machine_id(&principal, req.headers()) {
-        Ok(d) => d,
-        Err(msg) => return (StatusCode::BAD_REQUEST, Json(json!({"detail": msg}))).into_response(),
-    };
-    let body_bytes = match axum::body::to_bytes(req.into_body(), 64 * 1024).await {
-        Ok(b) => b,
-        Err(_) => {
-            return (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                Json(json!({"detail": "Request body too large"})),
-            )
-                .into_response();
-        }
-    };
-    let payload: MachinePresenceIn = match serde_json::from_slice(&body_bytes) {
-        Ok(v) => v,
-        Err(err) => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({"detail": format!("invalid presence payload: {err}")})),
-            )
-                .into_response();
-        }
-    };
-    if !matches!(
-        payload.state.as_str(),
-        "active" | "idle_5m" | "idle_10m" | "locked" | "unknown"
-    ) {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"detail": "invalid machine presence state"})),
-        )
-            .into_response();
-    }
-    if let Some(idle) = payload.idle_seconds {
-        if !(0..=86_400).contains(&idle) {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({"detail": "idle_seconds must be between 0 and 86400"})),
-            )
-                .into_response();
-        }
-    }
-    let policy = match state
-        .catalog
-        .call(
-            "machine.presence.policy.v2",
-            json!({"owner_id": principal.owner_id}),
-        )
-        .await
+    if let Err(AgentAuthError::Http(code, body)) = verify_agents_caller(req.headers(), &state).await
     {
-        Ok(v) => v,
-        Err(_) => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"detail": "Catalog is unavailable"})),
-            )
-                .into_response();
-        }
-    };
-    if policy.get("enabled").and_then(Value::as_bool) == Some(false) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({"detail": "Machine presence collection is disabled"})),
-        )
-            .into_response();
+        return (code, Json(body)).into_response();
     }
-
-    let now = Utc::now();
-    let measured_at = payload.measured_at.unwrap_or(now);
-    let eff_state = match payload.idle_seconds {
-        Some(idle) if payload.state != "locked" => bucket_state_from_idle_seconds(idle),
-        _ => payload.state.as_str(),
-    };
-    let coarse_idle = coarse_idle_seconds(eff_state);
-    let source_raw = match payload.source.as_deref() {
-        Some(s) if s.chars().count() > 64 => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({"detail": "source must be at most 64 characters"})),
-            )
-                .into_response();
-        }
-        Some(s) => s.trim(),
-        None => "unknown",
-    };
-    let source: String = if source_raw.is_empty() {
-        "unknown".to_string()
-    } else {
-        source_raw.to_string()
-    };
-
-    match state
-        .catalog
-        .call(
-            "machine.presence.upsert.v2",
-            json!({
-                "owner_id": principal.owner_id,
-                "device_id": device_id,
-                "state": eff_state,
-                "source": source,
-                "idle_seconds": coarse_idle,
-                "measured_at": measured_at.to_rfc3339(),
-                "received_at": now.to_rfc3339(),
-            }),
-        )
-        .await
-    {
-        Ok(res) => match res.get("presence").and_then(Value::as_object) {
-            Some(presence) => {
-                let norm_dt = |k: &str| {
-                    presence
-                        .get(k)
-                        .and_then(Value::as_str)
-                        .and_then(longhouse_catalog_core::time::parse_sqlite_utc)
-                        .map(|dt| {
-                            let s = longhouse_catalog_core::turn_index::format_timestamp_us(
-                                dt.timestamp_micros(),
-                            );
-                            s.strip_suffix("+00:00")
-                                .map(|p| format!("{p}Z"))
-                                .unwrap_or(s)
-                        })
-                };
-                let (Some(m_at), Some(r_at)) = (norm_dt("measured_at"), norm_dt("received_at"))
-                else {
-                    return (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        Json(json!({"detail": "Catalog presence response is invalid"})),
-                    )
-                        .into_response();
-                };
-                (
-                    StatusCode::OK,
-                    Json(json!({
-                        "owner_id": presence.get("owner_id").and_then(Value::as_i64).unwrap_or(principal.owner_id),
-                        "device_id": presence.get("device_id").and_then(Value::as_str).unwrap_or(&device_id),
-                        "state": presence.get("state").and_then(Value::as_str).unwrap_or(eff_state),
-                        "source": presence.get("source").and_then(Value::as_str).unwrap_or(&source),
-                        "idle_seconds": presence.get("idle_seconds").cloned().unwrap_or(Value::Null),
-                        "measured_at": m_at,
-                        "received_at": r_at,
-                    })),
-                )
-                    .into_response()
-            }
-            None => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"detail": "Catalog presence response is invalid"})),
-            )
-                .into_response(),
-        },
-        Err(_) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"detail": "Catalog is unavailable"})),
-        )
-            .into_response(),
-    }
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({"detail":"Machine presence collection is disabled"})),
+    )
+        .into_response()
 }
 
 #[derive(Debug, Deserialize)]

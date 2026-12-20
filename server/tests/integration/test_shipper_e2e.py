@@ -1607,14 +1607,7 @@ def test_connect_daemon_exits_cleanly_on_shutdown_signal(server, tmp_path, sig):
 
 @pytest.mark.timeout(200)
 def test_connect_daemon_timers_reach_runtime_host_and_status_file(server, tmp_path):
-    """Pins the daemon loop's timer arms end to end: the local status file is
-    written, a heartbeat reaches the Runtime Host, and the periodic machine
-    presence POST lands. The production first tick is at
-    MACHINE_PRESENCE_INTERVAL_SECS = 60 s; the CI test engine (built with
-    qa-fault-injection) takes a 1 s interval from
-    LONGHOUSE_QA_MACHINE_PRESENCE_INTERVAL_MS, so the same timer arm fires
-    without the test waiting out a minute. A release engine ignores the
-    variable and still passes inside the 100 s deadline."""
+    """The daemon writes local status and sends a heartbeat to the Runtime Host."""
     # The test token is bound to this machine name; other tests heartbeat as it
     # too, so only rows received after this daemon starts count.
     machine_name = "shipper-e2e"
@@ -1624,15 +1617,11 @@ def test_connect_daemon_timers_reach_runtime_host_and_status_file(server, tmp_pa
         return int(rows[0]["m"]) if rows else 0
 
     heartbeat_baseline = _max_id("live_heartbeat_stamps")
-    # machine_presence is one upserted row per device: wait for it to change.
-    prior_presence = _live_rows(server, "SELECT received_at FROM machine_presence WHERE device_id = ?", (machine_name,))
-    presence_baseline = prior_presence[0]["received_at"] if prior_presence else None
     daemon = _start_connect_daemon(
         server,
         tmp_path,
         project_name="timers-project",
         machine_name=machine_name,
-        extra_env={"LONGHOUSE_QA_MACHINE_PRESENCE_INTERVAL_MS": "1000"},
     )
     proc = daemon["proc"]
     log_dir = daemon["log_dir"]
@@ -1658,18 +1647,6 @@ def test_connect_daemon_timers_reach_runtime_host_and_status_file(server, tmp_pa
                 time.sleep(1)
         assert heartbeat, f"no heartbeat from {machine_name} reached the Runtime Host within 90 s"
         assert heartbeat[0]["version"]
-
-        presence = []
-        deadline = time.monotonic() + 100
-        while not presence and time.monotonic() < deadline:
-            presence = _live_rows(
-                server,
-                "SELECT state FROM machine_presence WHERE device_id = ? AND received_at IS NOT ? LIMIT 1",
-                (machine_name, presence_baseline),
-            )
-            if not presence:
-                time.sleep(1)
-        assert presence, f"no machine presence from {machine_name} reached the Runtime Host within 100 s"
     except Exception as exc:
         daemon_output = _terminate_process(proc)
         raise AssertionError(

@@ -935,7 +935,7 @@ def test_longhouse_runtime_phase3d_worklog_recall_presence_health_sse_control_ws
 
             pol = client.get("/api/agents/machine-presence/policy")
             assert pol.status_code == 200, pol.text
-            assert pol.json()["enabled"] is True
+            assert pol.json()["enabled"] is False
             assert pol.json()["min_interval_seconds"] == 60
 
             upd = client.post(
@@ -943,11 +943,7 @@ def test_longhouse_runtime_phase3d_worklog_recall_presence_health_sse_control_ws
                 headers={"X-Longhouse-Machine-Id": "cinder"},
                 json={"state": "active", "source": "macos_iokit", "idle_seconds": 360},
             )
-            assert upd.status_code == 200, upd.text
-            ujson = upd.json()
-            assert ujson["device_id"] == "cinder"
-            assert ujson["state"] == "idle_5m"
-            assert ujson["idle_seconds"] == 300
+            assert upd.status_code == 403, upd.text
 
             slp = client.post(
                 "/api/agents/machine-sleeps",

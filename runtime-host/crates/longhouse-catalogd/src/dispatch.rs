@@ -1145,27 +1145,6 @@ pub fn dispatch_reader_request(
             store.list_devices(owner_id, include_revoked, deadline_mono_ns)
         }
 
-        "machine.presence.policy.v2" => {
-            let map = match require_exact_keys(
-                &request.params,
-                &["owner_id"],
-                "machine.presence.policy.v2 requires owner_id",
-            ) {
-                Ok(m) => m,
-                Err(e) => return map_validation_err(request.id.clone(), e),
-            };
-            let owner_id = match bounded_int(
-                &map["owner_id"],
-                1,
-                i64::MAX,
-                "owner_id must be a positive integer",
-            ) {
-                Ok(v) => v,
-                Err(e) => return map_validation_err(request.id.clone(), e),
-            };
-            store.read_machine_presence_policy(owner_id, deadline_mono_ns)
-        }
-
         "machine.sleeps.read.v2" => {
             let map = match require_exact_keys(
                 &request.params,

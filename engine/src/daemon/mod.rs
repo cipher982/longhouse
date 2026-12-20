@@ -209,13 +209,6 @@ pub(crate) const MANAGED_FULL_RECONCILIATION_INTERVAL_SECS: u64 = 60;
 /// timer tick. A wake only schedules one coalesced reconciliation; it never
 /// infers that a session ended.
 const WAKE_GAP_THRESHOLD_SECS: u64 = 5;
-const MACHINE_PRESENCE_INTERVAL_SECS: u64 = 60;
-/// Read only by a `qa-fault-injection` engine (every CI test build): the
-/// shipper E2E sets it so it can prove the presence timer arm reaches the
-/// Runtime Host without waiting out the production minute. A release engine
-/// never reads it.
-#[cfg(feature = "qa-fault-injection")]
-const QA_MACHINE_PRESENCE_INTERVAL_MS_ENV: &str = "LONGHOUSE_QA_MACHINE_PRESENCE_INTERVAL_MS";
 const SERVER_HEARTBEAT_INTERVAL_SECS: u64 = 60;
 const FLIGHT_SAMPLE_INTERVAL_SECS: u64 = 5;
 /// Status sends in flight. Sessions are independent; one that keeps failing
@@ -425,11 +418,6 @@ struct HeartbeatPostResult {
 struct PendingTruthHeartbeat {
     payload: heartbeat::HeartbeatPayload,
     signature: String,
-}
-
-struct MachinePresencePostResult {
-    result: Result<bool, String>,
-    task_elapsed_ms: u64,
 }
 
 struct OutboxCollectResult {
@@ -812,7 +800,6 @@ struct DaemonState {
     cursor_drain_idle_until: std::sync::Arc<std::sync::Mutex<Option<Instant>>>,
     unmanaged_binding_refresh_generation: Option<(u64, u64)>,
     unmanaged_binding_refresh_tasks: JoinSet<UnmanagedBindingRefreshResult>,
-    machine_presence_post_tasks: JoinSet<MachinePresencePostResult>,
     host_link_poll_tasks: JoinSet<Result<()>>,
     /// Host serving generation last used to wake server-older blocks.
     server_older_wake_generation: u64,
@@ -886,7 +873,6 @@ struct DaemonState {
     disk_guard: Option<crate::disk_guard::DiskGuard>,
     disk_guard_timer: tokio::time::Interval,
     flight_sample_timer: tokio::time::Interval,
-    machine_presence_timer: tokio::time::Interval,
     managed_full_reconciliation_timer: tokio::time::Interval,
     managed_observation_timer: tokio::time::Interval,
     local_status_timer: tokio::time::Interval,
@@ -1278,8 +1264,6 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
         MANAGED_FULL_RECONCILIATION_INTERVAL_SECS,
     ));
     managed_full_reconciliation_timer.tick().await; // startup scan is already full
-    let mut machine_presence_timer = tokio::time::interval(machine_presence_interval());
-    machine_presence_timer.tick().await; // consume first immediate tick
     let mut flight_sample_timer =
         tokio::time::interval(Duration::from_secs(FLIGHT_SAMPLE_INTERVAL_SECS));
     flight_sample_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1382,7 +1366,6 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
     let host_link_changed = host_link.subscribe();
     let last_serving_generation = 0_u64;
     let host_link_poll_tasks: JoinSet<Result<()>> = JoinSet::new();
-    let machine_presence_post_tasks: JoinSet<MachinePresencePostResult> = JoinSet::new();
     let unmanaged_binding_refresh_tasks: JoinSet<UnmanagedBindingRefreshResult> = JoinSet::new();
     let unmanaged_binding_refresh_generation: Option<(u64, u64)> = None;
     let storage_maintenance_tasks: JoinSet<()> = JoinSet::new();
@@ -1451,7 +1434,6 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
         cursor_drain_idle_until: Default::default(),
         unmanaged_binding_refresh_generation,
         unmanaged_binding_refresh_tasks,
-        machine_presence_post_tasks,
         host_link_poll_tasks,
         server_older_wake_generation: host_link.serving_generation(),
         last_serving_generation,
@@ -1523,7 +1505,6 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
         disk_guard,
         disk_guard_timer,
         flight_sample_timer,
-        machine_presence_timer,
         managed_full_reconciliation_timer,
         managed_observation_timer,
         local_status_timer,
@@ -1761,9 +1742,6 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
                 state.on_heartbeat_post_done(heartbeat_post_result);
             }
 
-            machine_presence_post_result = state.machine_presence_post_tasks.join_next(), if !state.machine_presence_post_tasks.is_empty() => {
-                state.on_machine_presence_post_done(machine_presence_post_result);
-            }
             host_link_poll_result = state.host_link_poll_tasks.join_next(), if !state.host_link_poll_tasks.is_empty() => {
                 state.on_host_link_poll_done(host_link_poll_result);
             }
@@ -1899,10 +1877,6 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
 
             _ = state.managed_observation_timer.tick() => {
                 state.on_managed_observation_tick();
-            }
-
-            _ = state.machine_presence_timer.tick() => {
-                state.on_machine_presence_tick();
             }
 
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(
@@ -2273,34 +2247,6 @@ fn spawn_heartbeat_post(
             sent_evidence_identities: attempt.sent_evidence_identities,
             join_elapsed_ms: join_started.elapsed().as_millis() as u64,
             task_elapsed_ms,
-        }
-    });
-}
-
-fn machine_presence_interval() -> Duration {
-    #[cfg(feature = "qa-fault-injection")]
-    if let Some(millis) = std::env::var(QA_MACHINE_PRESENCE_INTERVAL_MS_ENV)
-        .ok()
-        .and_then(|raw| raw.parse::<u64>().ok())
-        .filter(|millis| *millis > 0)
-    {
-        return Duration::from_millis(millis);
-    }
-    Duration::from_secs(MACHINE_PRESENCE_INTERVAL_SECS)
-}
-
-fn spawn_machine_presence_post(
-    tasks: &mut JoinSet<MachinePresencePostResult>,
-    client: ShipperClient,
-) {
-    tasks.spawn_local(async move {
-        let task_started = Instant::now();
-        let result = crate::machine_presence::send_machine_presence_if_enabled(&client)
-            .await
-            .map_err(|err| err.to_string());
-        MachinePresencePostResult {
-            result,
-            task_elapsed_ms: task_started.elapsed().as_millis() as u64,
         }
     });
 }

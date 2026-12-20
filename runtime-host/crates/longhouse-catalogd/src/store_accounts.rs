@@ -1,4 +1,4 @@
-//! Accounts, device tokens, sign-in sessions, notification presence, machine presence/sleeps, and APNs store methods.
+//! Accounts, device tokens, sign-in sessions, notification presence, machine sleeps, and APNs store methods.
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use longhouse_catalog_core::time::{
@@ -1271,64 +1271,6 @@ impl CatalogWriteStore {
                     "route": route,
                     "session_id": session_id,
                     "last_seen_at": format_python_utc_iso(observed_at),
-                },
-                "commit_seq": commit_seq.to_string(),
-            }))
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn upsert_machine_presence(
-        &mut self,
-        owner_id: i64,
-        device_id: &str,
-        state: &str,
-        source: &str,
-        idle_seconds: Option<i64>,
-        measured_at: DateTime<Utc>,
-        received_at: DateTime<Utc>,
-    ) -> Result<Value, StoreError> {
-        let meas_ts = format_sqlite_naive_utc(measured_at);
-        let recv_ts = format_sqlite_naive_utc(received_at);
-        self.with_write_tx(|conn| {
-            let exists: Option<i64> = conn
-                .query_row(
-                    "SELECT id FROM machine_presence WHERE owner_id = ?1 AND device_id = ?2 LIMIT 1",
-                    params![owner_id, device_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(StoreError::from)?;
-
-            if exists.is_none() {
-                conn.execute(
-                    "INSERT INTO machine_presence \
-                     (owner_id, device_id, state, source, idle_seconds, measured_at, received_at, created_at, updated_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?7)",
-                    params![owner_id, device_id, state, source, idle_seconds, meas_ts, recv_ts],
-                )
-                .map_err(StoreError::from)?;
-            } else {
-                conn.execute(
-                    "UPDATE machine_presence \
-                     SET state = ?1, source = ?2, idle_seconds = ?3, measured_at = ?4, \
-                         received_at = ?5, updated_at = ?5 \
-                     WHERE owner_id = ?6 AND device_id = ?7",
-                    params![state, source, idle_seconds, meas_ts, recv_ts, owner_id, device_id],
-                )
-                .map_err(StoreError::from)?;
-            }
-
-            let commit_seq = Self::advance_commit_seq(conn, received_at)?;
-            Ok(json!({
-                "presence": {
-                    "owner_id": owner_id,
-                    "device_id": device_id,
-                    "state": state,
-                    "source": source,
-                    "idle_seconds": idle_seconds,
-                    "measured_at": format_python_utc_iso(measured_at),
-                    "received_at": format_python_utc_iso(received_at),
                 },
                 "commit_seq": commit_seq.to_string(),
             }))

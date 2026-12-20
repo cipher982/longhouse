@@ -77,7 +77,6 @@ mod input_identity;
 mod launch_label;
 mod local_history;
 mod machine_agent_lock;
-mod machine_presence;
 mod managed_antigravity_scan;
 mod managed_bridge_scan;
 mod managed_claude_scan;

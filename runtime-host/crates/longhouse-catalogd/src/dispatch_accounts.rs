@@ -99,9 +99,6 @@ pub async fn try_dispatch_accounts_request(
         "notification.presence.visible.read.v2" => {
             handle_read_visible_notification_presence(ctx, request, deadline_mono_ns).await
         }
-        "machine.presence.upsert.v2" => {
-            handle_upsert_machine_presence(ctx, request, deadline_mono_ns).await
-        }
         "machine.sleeps.record.v2" => {
             handle_record_machine_sleeps(ctx, request, deadline_mono_ns).await
         }
@@ -1086,103 +1083,6 @@ async fn handle_read_visible_notification_presence(
         Ok(Err(err)) => map_read_err(id, err),
         Err(err) => error_response(id, "internal", err.to_string(), false, None),
     }
-}
-
-async fn handle_upsert_machine_presence(
-    ctx: Arc<WriterContext>,
-    request: &CatalogRpcRequest,
-    deadline_mono_ns: Option<u128>,
-) -> CatalogRpcResponse {
-    let id = request.id.clone();
-    let params = match require_exact_keys(
-        &request.params,
-        &[
-            "device_id",
-            "idle_seconds",
-            "measured_at",
-            "owner_id",
-            "received_at",
-            "source",
-            "state",
-        ],
-        "machine.presence.upsert.v2 has invalid parameters",
-    ) {
-        Ok(p) => p,
-        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
-    };
-    let owner_id = match require_pos_i64(&params["owner_id"], "owner_id") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let state = match params["state"].as_str() {
-        Some(s @ ("active" | "idle_5m" | "idle_10m" | "locked" | "unknown")) => s.to_string(),
-        _ => {
-            return error_response(
-                id,
-                "invalid_request",
-                "machine presence state is invalid",
-                false,
-                None,
-            );
-        }
-    };
-    let idle_seconds = if params["idle_seconds"].is_null() {
-        None
-    } else {
-        match strict_i64(&params["idle_seconds"]) {
-            Some(v) if (0..=86_400).contains(&v) => Some(v),
-            _ => {
-                return error_response(
-                    id,
-                    "invalid_request",
-                    "idle_seconds is invalid",
-                    false,
-                    None,
-                );
-            }
-        }
-    };
-    let device_id = match require_bounded_str(&params["device_id"], "device_id", 255) {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let source = match require_bounded_str(&params["source"], "source", 64) {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let measured_at = match parse_dt(&params["measured_at"], "measured_at") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let received_at = match parse_dt(&params["received_at"], "received_at") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-
-    let result = match ctx
-        .writer
-        .submit(
-            "upsert_machine_presence",
-            WriterLane::Primary,
-            deadline_mono_ns,
-            move |store| {
-                store.upsert_machine_presence(
-                    owner_id,
-                    &device_id,
-                    &state,
-                    &source,
-                    idle_seconds,
-                    measured_at,
-                    received_at,
-                )
-            },
-        )
-        .await
-    {
-        Ok(r) => r,
-        Err(err) => return map_writer_err(id, err),
-    };
-    ok_response(id, result)
 }
 
 async fn handle_record_machine_sleeps(

@@ -76,7 +76,6 @@ paths = [
   "engine/src/control_channel/**",
   "engine/src/*_control.rs",
   "engine/src/heartbeat.rs",
-  "engine/src/machine_presence.rs",
   "engine/src/codex_bridge_ownership.rs",
   "engine/src/permission_gate.rs",
   "engine/src/claude_permission_gate.rs",

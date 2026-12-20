@@ -172,37 +172,6 @@ impl DaemonState {
         }
     }
 
-    pub(super) fn on_machine_presence_post_done(
-        &mut self,
-        machine_presence_post_result: Option<
-            Result<MachinePresencePostResult, tokio::task::JoinError>,
-        >,
-    ) {
-        match machine_presence_post_result {
-            Some(Ok(result)) => match result.result {
-                Ok(true) => {
-                    tracing::debug!(
-                        task_elapsed_ms = result.task_elapsed_ms,
-                        "Machine presence POST sent"
-                    );
-                }
-                Ok(false) => {
-                    tracing::debug!(
-                        task_elapsed_ms = result.task_elapsed_ms,
-                        "Machine presence collection disabled"
-                    );
-                }
-                Err(err) => {
-                    tracing::debug!("Machine presence POST failed: {}", err);
-                }
-            },
-            Some(Err(err)) => {
-                tracing::warn!("Machine presence POST task failed: {}", err);
-            }
-            None => {}
-        }
-    }
-
     pub(super) fn on_host_link_poll_done(
         &mut self,
         host_link_poll_result: Option<Result<Result<()>, tokio::task::JoinError>>,
@@ -255,21 +224,6 @@ impl DaemonState {
             }
             _ => {
                 tracing::debug!("Still offline (health check failed)");
-            }
-        }
-    }
-
-    pub(super) fn on_machine_presence_tick(&mut self) {
-        if !self.offline.is_offline {
-            if self.machine_presence_post_tasks.is_empty() {
-                spawn_machine_presence_post(
-                    &mut self.machine_presence_post_tasks,
-                    self.client.clone(),
-                );
-            } else {
-                tracing::debug!(
-                    "Skipping machine presence POST while previous POST is still in flight"
-                );
             }
         }
     }

@@ -99,39 +99,6 @@ impl CatalogReadStore {
     }
 
     // -------------------------------------------------------------------------
-    // 29. machine.presence.policy.v2
-    // -------------------------------------------------------------------------
-    pub fn read_machine_presence_policy(
-        &self,
-        owner_id: i64,
-        deadline: Option<u128>,
-    ) -> Result<Value, StoreError> {
-        self.with_snapshot(deadline, |conn| {
-            let prefs_opt: Option<Option<String>> = conn
-                .query_row("SELECT prefs FROM users WHERE id = ?1", [owner_id], |row| {
-                    row.get(0)
-                })
-                .optional()?;
-            let prefs_raw = prefs_opt.flatten();
-            let enabled = prefs_raw
-                .as_deref()
-                .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                .and_then(|v| {
-                    v.as_object()
-                        .and_then(|m| m.get("machine_presence_enabled"))
-                        .and_then(Value::as_bool)
-                })
-                .unwrap_or(true);
-            let commit_seq = Self::current_commit_seq(conn)?;
-            Ok(json!({
-                "found": prefs_raw.is_some(),
-                "enabled": enabled,
-                "commit_seq": commit_seq.to_string(),
-            }))
-        })
-    }
-
-    // -------------------------------------------------------------------------
     // 30. machine.sleeps.read.v2
     // -------------------------------------------------------------------------
     pub fn read_machine_sleeps(
