@@ -327,7 +327,7 @@
   :is(.hero-agent,.sample-by):is([data-provider="cursor"], [data-provider="omp"], [data-provider="opencode"]) svg { transform: scale(1.24); }
   .hero-agents:hover { color: var(--ink); }
   .cabin { position: relative; width: 100%; }
-  .cabin img { display: block; width: 100%; height: auto; mix-blend-mode: multiply; filter: contrast(1.035); }
+  .cabin img, .field-windows { display: block; width: 100%; height: auto; mix-blend-mode: multiply; filter: contrast(1.035); }
   .cabin canvas {
     position: absolute;
     pointer-events: none;
@@ -446,7 +446,7 @@
   }
   .field-section { padding-block: 55px; grid-template-columns: 40% 1fr; }
   .field-section h2 { font-size: 38px; font-weight: 540; line-height: 1.06; }
-  .field-windows { display: block; width: 100%; height: auto; margin-top: 32px; }
+  .field-windows { margin-top: 32px; }
   .field-steps h3 { font: 580 20px/1.48 'Inter', sans-serif; letter-spacing: -.03em; margin: 0 0 7px; }
   .field-steps h3:not(:first-child) { margin-top: 29px; }
   .field-steps p { font-size: 17px; color: #46594f; line-height: 1.6; letter-spacing: -.012em; text-wrap: pretty; }

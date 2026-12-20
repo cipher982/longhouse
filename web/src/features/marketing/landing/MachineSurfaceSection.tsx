@@ -8,11 +8,11 @@ export function MachineSurfaceSection() {
         <h2>How it works</h2>
         <img
           className="field-windows"
-          src="/images/landing/cabin-windows.webp"
-          srcSet="/images/landing/cabin-windows.webp 540w, /images/landing/cabin-windows-large.webp 1080w"
+          src="/images/landing/cabin-windows.webp?v=20261219-1"
+          srcSet="/images/landing/cabin-windows.webp?v=20261219-1 540w, /images/landing/cabin-windows-large.webp?v=20261219-1 1170w"
           sizes="(max-width: 760px) 95vw, (max-width: 1244px) 36vw, 448px"
           width="540"
-          height="240"
+          height="225"
           loading="lazy"
           alt="One very long dog stretches across three cabin windows, tail on the left and nose on the right."
         />
