@@ -243,6 +243,8 @@ pub(super) struct CodexPayload {
     /// codex_error_info}`), present when the model request failed for good.
     /// Raw: only its presence decides the turn end here.
     pub(super) error: Option<Box<RawValue>>,
+    /// event_msg/item_completed: raw item payload (`AgentMessage`, etc.).
+    pub(super) item: Option<Box<RawValue>>,
     /// compacted / event_msg: optional compaction notice string (kept raw so
     /// non-string payload.message fields on other event types never fail).
     pub(super) message: Option<Box<RawValue>>,

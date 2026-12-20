@@ -6170,3 +6170,139 @@ fn antigravity_continuation_with_trailing_goal_emits_command_and_goal() {
         "Continue where the previous agent stopped."
     );
 }
+
+#[test]
+fn codex_async_agent_message_emits_durable_assistant_row_without_duplicating_normal_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let lines = [
+        json!({
+            "timestamp": "2026-12-20T04:46:00.000Z",
+            "type": "session_meta",
+            "payload": {"session_id": "019e0000-0000-7000-8000-000000000099", "id": "019e0000-0000-7000-8000-000000000099", "cli_version": "0.174.0"}
+        }),
+        // Normal assistant message: both item_completed and response_item exist.
+        // Only response_item should produce an event.
+        json!({
+            "timestamp": "2026-12-20T04:46:02.118Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "item": {
+                    "type": "AgentMessage",
+                    "id": "msg_normal",
+                    "content": [{"type": "Text", "text": "Normal commentary."}],
+                    "phase": "commentary"
+                }
+            }
+        }),
+        json!({
+            "timestamp": "2026-12-20T04:46:02.122Z",
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "id": "msg_normal",
+                "role": "assistant",
+                "phase": "commentary",
+                "content": [{"type": "output_text", "text": "Normal commentary."}]
+            }
+        }),
+        // request_user_input_async: no response_item/message exists.
+        json!({
+            "timestamp": "2026-12-20T04:46:49.962Z",
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "name": "request_user_input_async",
+                "call_id": "call_q1",
+                "arguments": "{\"questions\":[{\"title\":\"Use broader key?\",\"options\":[\"Expire\",\"Purge\"]}]}"
+            }
+        }),
+        json!({
+            "timestamp": "2026-12-20T04:46:50.023Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "item": {
+                    "type": "AgentMessage",
+                    "id": "call_q1",
+                    "content": [{"type": "Text", "text": "Use broader key?\n- Expire\n- Purge"}],
+                    "phase": "final_answer",
+                    "delivery": "async",
+                    "questions": [{"title": "Use broader key?", "options": ["Expire", "Purge"]}]
+                }
+            }
+        }),
+        json!({
+            "timestamp": "2026-12-20T04:46:50.092Z",
+            "type": "response_item",
+            "payload": {
+                "type": "function_call_output",
+                "call_id": "call_q1",
+                "output": "{\"accepted\":true}"
+            }
+        }),
+        // send_message_to_user_async: no response_item/message exists either.
+        json!({
+            "timestamp": "2026-12-20T04:47:00.000Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "item": {
+                    "type": "AgentMessage",
+                    "id": "call_m1",
+                    "content": [{"type": "Text", "text": "Async status note."}],
+                    "phase": "final_answer",
+                    "delivery": "async"
+                }
+            }
+        }),
+        // User steer sent after the async question.
+        json!({
+            "timestamp": "2026-12-20T04:47:08.792Z",
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "id": "msg_user",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "solve it on your own"}]
+            }
+        }),
+    ]
+    .map(|v| v.to_string());
+    let path = dir.path().join("rollout-async.jsonl");
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+
+    let result = parse_session_file(&path, 0).unwrap();
+    let messages: Vec<_> = result
+        .events
+        .iter()
+        .filter(|e| e.tool_name.is_none() && (e.role == Role::Assistant || e.role == Role::User))
+        .collect();
+    assert_eq!(messages.len(), 4);
+    assert_eq!(
+        messages[0].content_text.as_deref(),
+        Some("Normal commentary.")
+    );
+    assert_eq!(messages[0].raw_type, "codex_assistant");
+    assert_eq!(
+        messages[1].content_text.as_deref(),
+        Some("Use broader key?\n- Expire\n- Purge")
+    );
+    assert_eq!(messages[1].role, Role::Assistant);
+    assert_eq!(messages[1].raw_type, "codex_assistant_async");
+    assert_eq!(messages[1].item.phase, Some(Phase::Final));
+    assert_eq!(
+        messages[1].item.phase_source,
+        Some(crate::pipeline::items::PhaseSource::Native)
+    );
+    assert_eq!(
+        messages[2].content_text.as_deref(),
+        Some("Async status note.")
+    );
+    assert_eq!(messages[2].raw_type, "codex_assistant_async");
+    assert_eq!(
+        messages[3].content_text.as_deref(),
+        Some("solve it on your own")
+    );
+    assert_eq!(messages[3].role, Role::User);
+}

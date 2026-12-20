@@ -2580,7 +2580,8 @@
       "path": "web/src/shared/session/model/liveItems.test.ts",
       "providers": [
         "antigravity",
-        "claude"
+        "claude",
+        "codex"
       ]
     },
     {

@@ -87,8 +87,10 @@
    ],
    "keys": [
     "content",
+    "delivery",
     "id",
     "phase",
+    "questions",
     "type"
    ]
   },

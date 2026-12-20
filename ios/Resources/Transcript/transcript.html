@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-06/Iq0LzJoNKhTGaigIQLv2BvjyvgX7KzChKb8N29gQ='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-AUi0aW0fiPGQTLsLHrKMWarNf/0HEC+Gg1o9ltO/BT0='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -10252,6 +10252,12 @@ summary:has(> .run-dot) {
 		"failed",
 		"dropped"
 	]);
+	/**
+	* Replies that grew from an earlier partial frame keep that frame's start
+	* timestamp in `grow()`, so only a preview that arrived already complete
+	* carries a completion timestamp safe to place ahead of a later saved user row.
+	*/
+	var streamedReplies = /* @__PURE__ */ new WeakSet();
 	/** What an earlier frame of a call says and a later one may leave out: OMP's `tool_execution_end` carries no arguments. */
 	var KEPT_FIELDS = [
 		"tool_name",
@@ -10296,6 +10302,7 @@ summary:has(> .run-dot) {
 			event_id: was.event_id,
 			timestamp: was.timestamp
 		};
+		if (transcriptPreviewKind(was) === "reply" && (!was.is_complete || streamedReplies.has(was))) streamedReplies.add(next);
 		return held.map((item, i) => i === index ? next : item);
 	}
 	/**
@@ -10478,8 +10485,9 @@ summary:has(> .run-dot) {
 			return kind === "reply" || (kind === "thinking" ? thoughts : rows);
 		});
 		if (shown.length === 0) return items;
+		const placesAtTimestamp = (item) => SAVED_AT_START_PROVIDERS.has(provider ?? "") || transcriptPreviewKind(item) === "reply" && item.is_complete === true && !streamedReplies.has(item);
 		const users = [];
-		if (SAVED_AT_START_PROVIDERS.has(provider ?? "")) items.forEach(({ event }, index) => {
+		if (shown.some(placesAtTimestamp)) items.forEach(({ event }, index) => {
 			if (event?.role === "user" && !isLivePreviewEvent(event)) users.push({
 				index,
 				at: at(event.timestamp)
@@ -10488,7 +10496,7 @@ summary:has(> .run-dot) {
 		const before = /* @__PURE__ */ new Map();
 		for (const item of shown) {
 			const stamp = at(item.timestamp);
-			const index = users.find((user) => user.at > stamp)?.index ?? items.length;
+			const index = placesAtTimestamp(item) ? users.find((user) => user.at > stamp)?.index ?? items.length : items.length;
 			let slot = before.get(index);
 			if (!slot) before.set(index, slot = []);
 			for (const event of liveEvents(item, runEnded)) slot.push({

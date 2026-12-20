@@ -60,7 +60,10 @@ pub(crate) mod render;
 // v17: an Antigravity slash command recorded in `<ADDITIONAL_METADATA>` is
 // captured even when appended after a continuation block (`</longhouse_user_message>/goal`),
 // and host rebuilds persist newly parsed provider facts.
-pub(crate) const PARSER_REVISION: &str = "engine-parser-v17";
+// v18: Codex async `AgentMessage` records (`request_user_input_async`,
+// `send_message_to_user_async`) emitted only under `event_msg/item_completed`
+// with `delivery: "async"` are parsed as durable assistant messages.
+pub(crate) const PARSER_REVISION: &str = "engine-parser-v18";
 pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // v7: failed/aborted managed prose remains inspectable as abandoned output,
 // without authorizing it as a committed head reply. Replay historical sources.

@@ -986,6 +986,27 @@ pub(super) fn extract_codex_event_msg(
         ));
         return;
     }
+    if payload_type == "item_completed" {
+        if let Some(raw_item) = payload.item.as_deref() {
+            let raw = raw_item.get();
+            // Async Codex messages (`request_user_input_async`,
+            // `send_message_to_user_async`) write only this item_completed
+            // AgentMessage and no response_item/message; regular AgentMessage
+            // rows already come from response_item.
+            if raw.contains("AgentMessage") && raw.contains("async") {
+                extract_codex_async_agent_message(
+                    raw,
+                    session_id,
+                    msg_uuid,
+                    timestamp,
+                    line_offset,
+                    raw_line,
+                    events,
+                );
+            }
+        }
+        return;
+    }
     if payload_type != "turn_aborted" {
         return;
     }
@@ -1024,6 +1045,68 @@ pub(super) fn extract_codex_event_msg(
         raw_line: Some(raw_line.to_string()),
     });
     pending.suppress_next_turn_aborted_marker = true;
+}
+
+fn extract_codex_async_agent_message(
+    raw_item: &str,
+    session_id: &str,
+    msg_uuid: &str,
+    timestamp: DateTime<Utc>,
+    line_offset: u64,
+    raw_line: &str,
+    events: &mut Vec<ParsedEvent>,
+) {
+    let Ok(item) = serde_json::from_str::<Value>(raw_item) else {
+        return;
+    };
+    if item.get("type").and_then(Value::as_str) != Some("AgentMessage")
+        || item.get("delivery").and_then(Value::as_str) != Some("async")
+    {
+        return;
+    }
+    let text = item
+        .get("content")
+        .and_then(Value::as_array)
+        .map(|parts| {
+            parts
+                .iter()
+                .filter_map(|part| {
+                    let kind = part.get("type").and_then(Value::as_str).unwrap_or("");
+                    if kind == "Text" || kind == "text" {
+                        part.get("text").and_then(Value::as_str)
+                    } else {
+                        None
+                    }
+                })
+                .filter(|s| !s.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    if text.trim().is_empty() {
+        return;
+    }
+    let item_facts = match item.get("phase").and_then(Value::as_str) {
+        Some("commentary") => ItemFacts::phase(Phase::Commentary, PhaseSource::Native),
+        Some("final_answer") => ItemFacts::phase(Phase::Final, PhaseSource::Native),
+        _ => ItemFacts::default(),
+    };
+    events.push(ParsedEvent {
+        item: item_facts,
+        uuid: format!("{msg_uuid}-async-agent-msg"),
+        parent_uuid: None,
+        session_id: session_id.to_string(),
+        timestamp,
+        role: Role::Assistant,
+        content_text: Some(text),
+        tool_name: None,
+        tool_input_json: None,
+        tool_output_text: None,
+        tool_call_id: None,
+        source_offset: line_offset,
+        raw_type: "codex_assistant_async".to_string(),
+        raw_line: Some(raw_line.to_string()),
+    });
 }
 
 /// A raw JSON string field as text; any other shape is absent.

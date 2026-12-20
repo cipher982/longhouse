@@ -2303,7 +2303,8 @@ pub fn live_preview_candidate_from_runtime_event(
     );
     set_turn(&mut cand, thread_id, turn_key, seq);
     cand.provisional_complete = parse_bool_loose(payload.get("turn_completed"))
-        || parse_bool_loose(payload.get("completed"));
+        || parse_bool_loose(payload.get("completed"))
+        || parse_bool_loose(payload.get("item_completed"));
     cand.tool_name = tool_name.clone();
     cand.tool_input_json = if is_tool {
         Some(console_live_tool_input(tool_name.as_deref(), &command))
@@ -3270,5 +3271,43 @@ mod tests {
             .expect("cursor_acp tool preview must publish");
         assert_eq!(acp_preview["kind"], json!("tool"));
         assert_eq!(acp_preview["tool_name"], json!("Search"));
+    }
+
+    #[test]
+    fn codex_bridge_item_completed_marks_preview_complete() {
+        let ev = RuntimeEventInput {
+            runtime_key: "codex:sess-1".to_string(),
+            session_id: Some("sess-1".to_string()),
+            thread_id: Some("thread-1".to_string()),
+            run_id: Some("run-1".to_string()),
+            provider: "codex".to_string(),
+            device_id: Some("dev-1".to_string()),
+            source: "codex_bridge_live".to_string(),
+            kind: "progress_signal".to_string(),
+            phase: None,
+            tool_name: None,
+            occurred_at: Utc::now(),
+            freshness_ms: None,
+            dedupe_key: "console:live:run-1:call_q1:1".to_string(),
+            payload: json!({
+                "progress_kind": "bridge_live_transcript_delta",
+                "turn_id": "turn-1",
+                "item_id": "call_q1",
+                "seq": 1,
+                "item_seq": 1,
+                "delta": "",
+                "live_text": "Use broader key?",
+                "item_completed": true,
+                "turn_completed": false
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        };
+        let (cand, preview) = live_preview_publication_from_runtime_event(&ev, "obs-codex-1")
+            .expect("codex item_completed reply must publish");
+        assert!(cand.provisional_complete);
+        assert_eq!(preview["is_complete"], json!(true));
+        assert_eq!(preview["kind"], json!("reply"));
     }
 }

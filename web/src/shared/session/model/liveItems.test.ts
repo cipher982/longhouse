@@ -78,4 +78,55 @@ describe("a live reply becomes its saved row in place", () => {
     expect(ids).toHaveLength(3);
     expect(new Set(ids).size).toBe(3);
   });
+
+  it("places a reply that arrived already complete above a later saved user message", () => {
+    // Codex async messages (`request_user_input_async`, `send_message_to_user_async`)
+    // emit item/completed with no prior streaming deltas, so their first timestamp is
+    // already final. Even before the durable row lands, a later reply must stay below it.
+    const asyncQuestion = holdLive([], {
+      event_id: 1,
+      text: "Use the broader key?",
+      timestamp: at(5),
+      role: "assistant",
+      event_origin: "live_provisional",
+      is_provisional: true,
+      is_complete: true,
+      kind: "reply",
+    } as never);
+    const answer = user("solve it on your own", 23);
+    expect(texts(drawn([prompt, answer], asyncQuestion, "codex"))).toEqual([
+      "Check the config.",
+      "Use the broader key?",
+      "solve it on your own",
+    ]);
+  });
+
+  it("keeps a streamed reply below a mid-reply steer even after it completes", () => {
+    const partial = holdLive([], {
+      event_id: 1,
+      text: "Working on",
+      timestamp: at(5),
+      role: "assistant",
+      event_origin: "live_provisional",
+      is_provisional: true,
+      is_complete: false,
+      kind: "reply",
+    } as never);
+    const completed = holdLive(partial, {
+      event_id: 2,
+      text: "Working on it now.",
+      timestamp: at(12),
+      role: "assistant",
+      event_origin: "live_provisional",
+      is_provisional: true,
+      is_complete: true,
+      kind: "reply",
+    } as never);
+    const steer = user("Also check docs.", 8);
+    expect(texts(drawn([prompt, steer], completed, "codex"))).toEqual([
+      "Check the config.",
+      "Also check docs.",
+      "Working on it now.",
+    ]);
+  });
 });

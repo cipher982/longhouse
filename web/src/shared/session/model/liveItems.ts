@@ -53,6 +53,12 @@ const LONG_THOUGHT = 1_000;
 const SAME_WORDS = 40;
 /** A call in one of these states never runs again. */
 const FINAL = new Set(["completed", "failed", "dropped"]);
+/**
+ * Replies that grew from an earlier partial frame keep that frame's start
+ * timestamp in `grow()`, so only a preview that arrived already complete
+ * carries a completion timestamp safe to place ahead of a later saved user row.
+ */
+const streamedReplies = new WeakSet<Preview>();
 /** What an earlier frame of a call says and a later one may leave out: OMP's `tool_execution_end` carries no arguments. */
 const KEPT_FIELDS = ["tool_name", "tool_input_json", "tool_intent", "tool_intent_source", "tool_target", "tool_output_text"] as const;
 
@@ -91,6 +97,9 @@ function grow(held: readonly Preview[], index: number, preview: Preview): readon
   }
   const kept = Object.fromEntries(KEPT_FIELDS.flatMap((field) => (preview[field] == null && was[field] != null ? [[field, was[field]]] : [])));
   const next: Preview = { ...preview, ...kept, event_id: was.event_id, timestamp: was.timestamp };
+  if (transcriptPreviewKind(was) === "reply" && (!was.is_complete || streamedReplies.has(was))) {
+    streamedReplies.add(next);
+  }
   return held.map((item, i) => (i === index ? next : item));
 }
 
@@ -315,8 +324,13 @@ export function withLive(
     return kind === "reply" || (kind === "thinking" ? thoughts : rows);
   });
   if (shown.length === 0) return items;
+  const placesAtTimestamp = (item: Preview) =>
+    SAVED_AT_START_PROVIDERS.has(provider ?? "") ||
+    (transcriptPreviewKind(item) === "reply" &&
+      item.is_complete === true &&
+      !streamedReplies.has(item));
   const users: Array<{ index: number; at: number }> = [];
-  if (SAVED_AT_START_PROVIDERS.has(provider ?? "")) {
+  if (shown.some(placesAtTimestamp)) {
     items.forEach(({ event }, index) => {
       if (event?.role === "user" && !isLivePreviewEvent(event)) users.push({ index, at: at(event.timestamp) });
     });
@@ -324,7 +338,9 @@ export function withLive(
   const before = new Map<number, AgentSessionProjectionItem[]>();
   for (const item of shown) {
     const stamp = at(item.timestamp);
-    const index = users.find((user) => user.at > stamp)?.index ?? items.length;
+    const index = placesAtTimestamp(item)
+      ? (users.find((user) => user.at > stamp)?.index ?? items.length)
+      : items.length;
     let slot = before.get(index);
     if (!slot) before.set(index, (slot = []));
     for (const event of liveEvents(item, runEnded)) slot.push({ kind: "event", session_id: sessionId, timestamp: event.timestamp, event });
