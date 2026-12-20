@@ -132,57 +132,14 @@ pub(super) async fn handle_live_transcript_file_events(
             observed_at_ms: event.observed_at_ms,
             latest_observed_at_ms: event.latest_observed_at_ms,
         };
-        if should_defer_fsevent_for_managed_wake(
+        schedule_live_file_change(
+            scheduler,
+            deferred_retries,
             latest_transcript_wake_observed,
-            &session_event,
             provider,
-        ) {
-            let observation = ObservationTrace {
-                source: "fsevent",
-                observed_at_ms: session_event.observed_at_ms,
-                latest_observed_at_ms: Some(
-                    session_event
-                        .latest_observed_at_ms
-                        .max(session_event.observed_at_ms),
-                ),
-                wake_received_at_ms: None,
-                enqueued_at_ms: now_ms(),
-                admitted_at_ms: None,
-                session_id: None,
-                turn_id: None,
-                wake_reason: None,
-                file_len_hint: None,
-            };
-            deferred_retries.insert(
-                session_event.path.clone(),
-                DeferredRetry {
-                    due_at: Instant::now() + MANAGED_WAKE_FSEVENT_FALLBACK_DELAY,
-                    provider,
-                    priority: WorkPriority::Live,
-                    observation,
-                },
-            );
-            tracing::debug!(
-                provider,
-                path = %session_event.path.display(),
-                observed_at_ms = session_event.observed_at_ms,
-                latest_observed_at_ms = session_event.latest_observed_at_ms,
-                delay_ms = MANAGED_WAKE_FSEVENT_FALLBACK_DELAY.as_millis(),
-                "Deferring filesystem live ship because managed wake socket owns this turn"
-            );
-            continue;
-        }
-
-        if retry_admission_open(&session_event.path, deferred_retries) {
-            scheduler.enqueue_observed_window(
-                session_event.path,
-                provider,
-                WorkPriority::Live,
-                "fsevent",
-                session_event.observed_at_ms,
-                session_event.latest_observed_at_ms,
-            );
-        }
+            "fsevent",
+            session_event,
+        );
     }
     WatcherEventOutcome {
         managed_state_changes,
@@ -488,6 +445,67 @@ pub(super) fn persist_cursor_agent_transcript_binding(
             session_id,
             error = %error,
             "Unable to persist Cursor agent-transcript wake binding"
+        );
+    }
+}
+
+/// A hot recheck consumes the changed stat even if no watcher event arrives.
+/// Both paths must leave a job or a retry behind for a final append.
+pub(super) fn schedule_live_file_change(
+    scheduler: &mut PathScheduler,
+    deferred_retries: &mut HashMap<PathBuf, DeferredRetry>,
+    latest_wakes: &HashMap<PathBuf, i64>,
+    provider: &'static str,
+    source: &'static str,
+    event: WatcherEvent,
+) {
+    if should_defer_fsevent_for_managed_wake(latest_wakes, &event, provider) {
+        // A burst of writes must not push the first fallback further out or
+        // replace an existing backoff. The worker reads through the latest EOF.
+        if let Some(retry) = deferred_retries.get_mut(&event.path) {
+            if matches!(retry.observation.source, "fsevent" | "hot_recheck") {
+                let latest = retry
+                    .observation
+                    .latest_observed_at_ms
+                    .get_or_insert(retry.observation.observed_at_ms);
+                *latest = (*latest).max(event.latest_observed_at_ms);
+            }
+            return;
+        }
+        let observation = ObservationTrace {
+            source,
+            observed_at_ms: event.observed_at_ms,
+            latest_observed_at_ms: Some(event.latest_observed_at_ms.max(event.observed_at_ms)),
+            wake_received_at_ms: None,
+            enqueued_at_ms: now_ms(),
+            admitted_at_ms: None,
+            session_id: None,
+            turn_id: None,
+            wake_reason: None,
+            file_len_hint: None,
+        };
+        tracing::debug!(
+            provider, source, path = %event.path.display(),
+            delay_ms = MANAGED_WAKE_FSEVENT_FALLBACK_DELAY.as_millis(),
+            "Deferring filesystem live ship because managed wake socket owns this turn"
+        );
+        deferred_retries.insert(
+            event.path,
+            DeferredRetry {
+                due_at: Instant::now() + MANAGED_WAKE_FSEVENT_FALLBACK_DELAY,
+                provider,
+                priority: WorkPriority::Live,
+                observation,
+            },
+        );
+    } else if retry_admission_open(&event.path, deferred_retries) {
+        scheduler.enqueue_observed_window(
+            event.path,
+            provider,
+            WorkPriority::Live,
+            source,
+            event.observed_at_ms,
+            event.latest_observed_at_ms,
         );
     }
 }

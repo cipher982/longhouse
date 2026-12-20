@@ -1239,36 +1239,21 @@ impl DaemonState {
         let import_scope = crate::config::import_scope();
         let now = now_ms();
         for (path, provider) in moved {
-            // Same admission as a file event: a managed wake that owns this
-            // turn keeps its deferral, and a deferred retry keeps its slot.
-            let as_event = WatcherEvent {
-                path: path.clone(),
-                observed_at_ms: now,
-                latest_observed_at_ms: now,
-            };
-            if !discovery::source_in_import_scope(&import_scope, provider, &path)
-                || should_defer_fsevent_for_managed_wake(
+            if discovery::source_in_import_scope(&import_scope, provider, &path) {
+                tracing::debug!(provider, path = %path.display(), "Hot source moved without a file event reaching it first");
+                schedule_live_file_change(
+                    &mut self.scheduler,
+                    &mut self.deferred_retries,
                     &self.latest_transcript_wake_observed,
-                    &as_event,
                     provider,
-                )
-                || !retry_admission_open(&path, &mut self.deferred_retries)
-            {
-                continue;
+                    "hot_recheck",
+                    WatcherEvent {
+                        path,
+                        observed_at_ms: now,
+                        latest_observed_at_ms: now,
+                    },
+                );
             }
-            tracing::debug!(
-                provider,
-                path = %path.display(),
-                "Hot source moved without a file event reaching it first; scheduling a shipment"
-            );
-            self.scheduler.enqueue_observed_window(
-                path,
-                provider,
-                WorkPriority::Live,
-                "hot_recheck",
-                now,
-                now,
-            );
         }
     }
 }
@@ -1276,6 +1261,82 @@ impl DaemonState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_wake_cannot_hide_the_last_append_from_the_hot_recheck() {
+        use std::io::Write;
+        use std::time::SystemTime;
+        let mut transcript = tempfile::NamedTempFile::new().unwrap();
+        let path = transcript.path().to_path_buf();
+        let mut hot = hot_sources::HotSources::default();
+        hot.note(path.clone(), "codex", SystemTime::now());
+        let wakes = HashMap::from([(path.clone(), now_ms())]);
+
+        // No watcher event or later write follows the completion wake.
+        writeln!(transcript, "{{}}").unwrap();
+        let moved = hot.recheck(SystemTime::now());
+        assert_eq!(moved, [(path.clone(), "codex")]);
+        assert!(hot.recheck(SystemTime::now()).is_empty());
+        let mut scheduler = PathScheduler::new(1);
+        let mut retries = HashMap::new();
+        let now = now_ms();
+        for (path, provider) in moved {
+            schedule_live_file_change(
+                &mut scheduler,
+                &mut retries,
+                &wakes,
+                provider,
+                "hot_recheck",
+                WatcherEvent {
+                    path,
+                    observed_at_ms: now,
+                    latest_observed_at_ms: now,
+                },
+            );
+        }
+        assert!(scheduler.pop_launchable().is_none());
+        let retry = retries
+            .get_mut(&path)
+            .expect("a consumed stat change needs a fallback");
+        assert!(retry.due_at <= Instant::now() + MANAGED_WAKE_FSEVENT_FALLBACK_DELAY);
+        retry.due_at = Instant::now();
+        drain_due_local_retries(&mut scheduler, &mut retries);
+        let job = scheduler.pop_launchable().unwrap();
+        assert_eq!(job.path, path);
+        assert_eq!(job.priority, WorkPriority::Live);
+        assert_eq!(job.observation.source, "hot_recheck");
+        assert!(retries.is_empty());
+    }
+
+    #[test]
+    fn managed_wake_fallback_keeps_its_deadline_during_a_burst_of_file_events() {
+        let mut scheduler = PathScheduler::new(1);
+        let mut retries = HashMap::new();
+        let now = now_ms();
+        let path = PathBuf::from("busy.jsonl");
+        let wakes = HashMap::from([(path.clone(), now)]);
+        let mut deadline = None;
+        for t in [now, now + 10, now + 20] {
+            schedule_live_file_change(
+                &mut scheduler,
+                &mut retries,
+                &wakes,
+                "codex",
+                "fsevent",
+                WatcherEvent {
+                    path: path.clone(),
+                    observed_at_ms: t,
+                    latest_observed_at_ms: t,
+                },
+            );
+            let retry = &retries[&path];
+            assert_eq!(*deadline.get_or_insert(retry.due_at), retry.due_at);
+            assert_eq!(retry.observation.observed_at_ms, now);
+            assert_eq!(retry.observation.latest_observed_at_ms, Some(t));
+        }
+        assert_eq!(retries.len(), 1);
+        assert!(scheduler.pop_launchable().is_none());
+    }
 
     #[test]
     fn a_watcher_that_missed_nothing_holds_the_periodic_walk_to_the_long_cadence() {
