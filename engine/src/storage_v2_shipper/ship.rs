@@ -570,6 +570,7 @@ pub(crate) async fn ship_next_opencode_envelope(
             is_history,
         } => (prepared, is_history),
         OpenCodePreparationOutcome::Current => return Ok(ShipNext::Current),
+        OpenCodePreparationOutcome::RetryAfter(delay) => return Ok(ShipNext::RetryAfter(delay)),
         OpenCodePreparationOutcome::Held(delay) => return Ok(ShipNext::Held(delay)),
     };
     // One SQLite database holds both active and historical OpenCode sessions.

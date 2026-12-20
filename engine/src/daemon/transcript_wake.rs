@@ -492,6 +492,7 @@ pub(super) fn schedule_live_file_change(
         deferred_retries.insert(
             event.path,
             DeferredRetry {
+                session_only: false,
                 due_at: Instant::now() + MANAGED_WAKE_FSEVENT_FALLBACK_DELAY,
                 provider,
                 priority: WorkPriority::Live,

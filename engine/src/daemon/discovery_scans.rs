@@ -32,7 +32,7 @@ pub(super) fn retry_admission_open(
         return true;
     };
     if retry.due_at > Instant::now() {
-        return false;
+        return retry.session_only;
     }
     deferred_retries.remove(path);
     true

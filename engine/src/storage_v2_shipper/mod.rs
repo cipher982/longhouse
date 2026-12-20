@@ -9932,6 +9932,12 @@ mod tests {
             let second = next(&mut conn);
             assert_ne!(second.source_epoch, first.source_epoch);
             acknowledge_prepared(&mut conn, &second);
+            let idle = prepare_next_opencode_envelope_outcome(&mut conn, &capabilities(), &db_path)
+                .unwrap();
+            assert!(
+                matches!(idle, OpenCodePreparationOutcome::RetryAfter(wait) if !wait.is_zero() && wait <= Duration::from_secs(60)),
+                "the deferred upload still needs a wake"
+            );
             assert_eq!(
                 pending_source_envelope::wake_deferred_unblocked(&conn).unwrap(),
                 1

@@ -380,6 +380,7 @@ struct PathTaskResult {
     had_fatal_db_error: bool,
     rerun_priority: Option<WorkPriority>,
     local_retry_after: Option<Duration>,
+    session_only_retry: bool,
     local_retry_priority: Option<WorkPriority>,
     reconciled_to_head: bool,
     settled_stamp: Option<discovery::SourceScanStamp>,
@@ -401,6 +402,8 @@ fn is_cursor_acp_source_job(job: &PathJob) -> bool {
 }
 
 struct DeferredRetry {
+    // A session deadline wakes the shared database but never blocks new work on it.
+    session_only: bool,
     due_at: Instant,
     provider: &'static str,
     priority: WorkPriority,
@@ -5236,6 +5239,7 @@ mod tests {
             (
                 PathBuf::from("/tmp/retry-now.jsonl"),
                 DeferredRetry {
+                    session_only: false,
                     due_at: now - Duration::from_secs(1),
                     provider: "claude",
                     priority: WorkPriority::Live,
@@ -5256,6 +5260,7 @@ mod tests {
             (
                 PathBuf::from("/tmp/retry-later.jsonl"),
                 DeferredRetry {
+                    session_only: false,
                     due_at: now + Duration::from_secs(60),
                     provider: "claude",
                     priority: WorkPriority::Retry,
@@ -5302,6 +5307,7 @@ mod tests {
         let middle = PathBuf::from("/tmp/retry-middle.jsonl");
         let newest = PathBuf::from("/tmp/retry-newest.jsonl");
         let make_retry = |observed_at_ms: i64| DeferredRetry {
+            session_only: false,
             due_at: now - Duration::from_secs(1),
             provider: "claude",
             priority: WorkPriority::Scan,
@@ -6032,6 +6038,28 @@ mod tests {
     }
 
     #[test]
+    fn a_session_retry_preserves_new_database_wakes_and_its_own_deadline() {
+        let path = PathBuf::from("opencode.db");
+        let mut retries = HashMap::from([(
+            path.clone(),
+            DeferredRetry {
+                session_only: true,
+                due_at: Instant::now() + Duration::from_secs(60),
+                provider: "opencode",
+                priority: WorkPriority::Retry,
+                observation: test_observation(),
+            },
+        )]);
+        assert!(retry_admission_open(&path, &mut retries));
+        assert!(retries.contains_key(&path));
+        retries.get_mut(&path).unwrap().due_at = Instant::now();
+        let mut scheduler = PathScheduler::new(4);
+        drain_due_local_retries(&mut scheduler, &mut retries);
+        assert!(scheduler.has_path(&path));
+        assert!(retries.is_empty());
+    }
+
+    #[test]
     fn pending_storage_retry_respects_an_existing_local_backoff() {
         let db = tempfile::NamedTempFile::new().unwrap();
         let transcript = tempfile::NamedTempFile::new().unwrap();
@@ -6064,6 +6092,7 @@ mod tests {
         let mut deferred_retries = HashMap::from([(
             path.clone(),
             DeferredRetry {
+                session_only: false,
                 due_at: Instant::now() + Duration::from_secs(60),
                 provider: "codex",
                 priority: WorkPriority::Retry,

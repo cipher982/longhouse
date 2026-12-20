@@ -102,6 +102,7 @@ async fn ship_path_storage_v2(
                     is_history,
                 } => (prepared, is_history),
                 crate::storage_v2_shipper::OpenCodePreparationOutcome::Current
+                | crate::storage_v2_shipper::OpenCodePreparationOutcome::RetryAfter(_)
                 | crate::storage_v2_shipper::OpenCodePreparationOutcome::Held(_) => {
                     return Ok((events_shipped, false));
                 }

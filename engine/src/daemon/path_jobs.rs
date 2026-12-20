@@ -261,6 +261,7 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
         had_fatal_db_error: false,
         rerun_priority: None,
         local_retry_after: None,
+        session_only_retry: false,
         local_retry_priority: None,
         reconciled_to_head: false,
         settled_stamp,
@@ -429,6 +430,7 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
             return finish_path_task(result, task_started);
         }
         Ok(ShipNext::RetryAfter(delay)) => {
+            result.session_only_retry = is_opencode_database_job(&result.job);
             result.local_retry_priority = Some(WorkPriority::Retry);
             result.local_retry_after = Some(delay);
             return finish_path_task(result, task_started);
@@ -720,7 +722,7 @@ impl DaemonState {
                     let reconciled_to_head = result.reconciled_to_head
                         && result.rerun_priority.is_none()
                         && result.local_retry_after.is_none();
-                    if result.local_retry_after.is_some() {
+                    if result.local_retry_after.is_some() && !result.session_only_retry {
                         self.scheduler.complete_without_rerun(&retry_path);
                     } else {
                         self.scheduler.complete(&retry_path, result.rerun_priority);
@@ -731,6 +733,7 @@ impl DaemonState {
                             retry_path.clone(),
                             DeferredRetry {
                                 due_at: Instant::now() + delay,
+                                session_only: result.session_only_retry,
                                 provider: retry_provider,
                                 priority,
                                 observation: result.job.observation.clone(),

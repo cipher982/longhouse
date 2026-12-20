@@ -142,6 +142,7 @@ pub(crate) enum OpenCodePreparationOutcome {
     },
     Current,
     Held(Duration),
+    RetryAfter(Duration),
 }
 
 /// Walking an OpenCode database reads every session's every message and part.
@@ -156,7 +157,9 @@ pub(crate) fn prepare_next_opencode_envelope(
     Ok(
         match prepare_next_opencode_envelope_outcome(conn, capabilities, db_path)? {
             OpenCodePreparationOutcome::Envelope { prepared, .. } => Some(prepared),
-            OpenCodePreparationOutcome::Current | OpenCodePreparationOutcome::Held(_) => None,
+            OpenCodePreparationOutcome::Current
+            | OpenCodePreparationOutcome::Held(_)
+            | OpenCodePreparationOutcome::RetryAfter(_) => None,
         },
     )
 }
@@ -616,6 +619,13 @@ pub(super) fn walk_opencode_database(
                     is_history,
                 }
             });
+        }
+    }
+    if *waited {
+        if let Some(delay) =
+            pending_source_envelope::next_unblocked_wake_delay_for_path(conn, &canonical_path)?
+        {
+            return Ok(OpenCodePreparationOutcome::RetryAfter(delay));
         }
     }
     Ok(OpenCodePreparationOutcome::Current)
