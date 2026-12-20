@@ -1238,7 +1238,7 @@
   "session_init": {
    "classification": "state:session_init",
    "first_seen_version": "19.5.1",
-   "last_seen_version": "19.5.1",
+   "last_seen_version": "19.8.6",
    "entrypoints": [],
    "keys": [
     "agent",
@@ -1248,6 +1248,7 @@
     "mountedTools",
     "outputSchema",
     "outputSchemaMode",
+    "parentEffortCeiling",
     "parentId",
     "parentToolCallId",
     "perCallModel",
