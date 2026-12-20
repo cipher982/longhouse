@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Print a live transcript row's latency per hop, from the provider's write to browser paint.
+"""Show transcript latency from the provider timestamp to browser paint.
 
-Reads ``transcript_path`` from a Runtime Host's ``GET /api/speed`` (per-minute
-histograms in its speed.db, so the current minute is not in it yet) and prints
-p50, p95 and p99 per hop for the window. How each hop is measured and which
-clock it uses: ``server/zerg/speed/transcript_latency.py``.
+The provider can timestamp a step before writing it to disk. Use
+``seen_to_paint`` for the delay after Longhouse detects the change.
 
-Machine and server hops come from every live envelope; frame and browser hops
-and the two totals only from rows a browser painted while the page was open.
+Reads ``transcript_path`` from ``GET /api/speed``. The runtime keeps recent
+samples in memory. Only rows painted by a browser contribute to browser
+timings and to the two totals.
 
 Auth: this machine's device token (``~/.longhouse/machine/device-token``),
 which a Runtime Host accepts as a bearer, against the runtime URL the machine
@@ -67,8 +66,7 @@ def fmt(value: float | None) -> str:
 def render(report: dict) -> str:
     hops = report.get("transcript_path") or []
     lines = [
-        f"Transcript row latency, window {report.get('window')} "
-        f"({(report.get('ledger') or {}).get('window_minutes', 0)} measured minutes; ms)",
+        f"Transcript row latency in ms, window {report.get('window')}",
         "",
         f"{'hop':<24} {'n':>7} {'p50':>7} {'p95':>7} {'p99':>7}  what",
     ]
@@ -80,9 +78,10 @@ def render(report: dict) -> str:
         )
     lines += [
         "",
-        "p50 needs 2 samples, p95 20, p99 100; '-' means fewer. Percentiles come from log buckets (within about 14 %).",
-        "Hop percentiles do not add up; the two totals are per-row sums of the hops on one row.",
-        "(est) is half of a measured round trip, the method's one cross-clock estimate.",
+        "The provider timestamp can precede the file write. Use seen_to_paint for latency after detection.",
+        "A dash means too few samples. p50 needs 2 samples, p95 needs 20 and p99 needs 100.",
+        "Each total sums the delays for one row before calculating percentiles.",
+        "Upload and frame_to_client each use half a measured round trip.",
     ]
     return "\n".join(lines)
 

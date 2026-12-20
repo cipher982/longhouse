@@ -1,4 +1,4 @@
-//! Transcript latency: a live row's trip from the provider's write to paint.
+//! Transcript latency from the provider's row timestamp to browser paint.
 //!
 //! Every hop is a difference of two stamps from one clock. Three clocks are
 //! involved (the user's machine, this host, the browser) and none is trusted
@@ -9,6 +9,7 @@
 //!   queued the job, started it and sent the POST. The provider's row time is
 //!   the same machine's clock, so `provider_to_seen` is the newest row's
 //!   `order_time_us` subtracted from the engine's newest observation.
+//!   A provider may timestamp a step before it writes the row to disk.
 //! - Machine to host: the engine measures each live POST's round trip minus
 //!   the server's own time (`X-Longhouse-Server-Ms`); the next POST carries it
 //!   as `n=`, and `upload` is half of it.
@@ -48,9 +49,9 @@ const MAX_TRACED_SESSIONS: usize = 512;
 const HOPS: &[(&str, &str, &str, &str)] = &[
     (
         "provider_to_seen",
-        "Provider row to engine saw it",
+        "Provider timestamp to detection",
         "machine",
-        "newest row time to the engine's newest file event",
+        "The provider can timestamp a step before writing it to disk.",
     ),
     (
         "engine_flush",
@@ -126,9 +127,9 @@ const HOPS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "provider_to_paint",
-        "Provider row to paint",
+        "Provider timestamp to paint",
         "linked",
-        "seen to paint plus provider to seen",
+        "Includes time before the provider wrote the row.",
     ),
 ];
 
@@ -468,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn a_painted_row_links_every_hop_from_the_provider_write() {
+    fn a_painted_row_links_every_hop_from_the_provider_timestamp() {
         let lat = TranscriptLatency::default();
         let received = Instant::now();
         lat.note_envelope("s1", &trace(), Some(1000), received);
