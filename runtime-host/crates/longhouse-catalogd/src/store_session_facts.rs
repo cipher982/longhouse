@@ -5,7 +5,7 @@
 //! - `session.shadow_state.read.batch.v2`
 //! - `session.shadow_state.health.v2`
 //!
-//! Also exports `assemble_session_facts` and `read_typed_sessions_heads` for
+//! Also exports `assemble_session_facts` for
 //! timeline, subagents, input claim/activity, local resume, and Codex visibility repair.
 
 use chrono::{DateTime, Duration, Utc};
@@ -68,7 +68,7 @@ pub(crate) fn opt_trunc(raw: Option<&str>, max_bytes: usize) -> Value {
     }
 }
 
-fn in_placeholders(start: usize, count: usize) -> String {
+pub(crate) fn in_placeholders(start: usize, count: usize) -> String {
     (start..start + count)
         .map(|i| format!("?{i}"))
         .collect::<Vec<_>>()
@@ -95,15 +95,12 @@ fn row_bool_int(r: &Row<'_>, idx: usize) -> rusqlite::Result<bool> {
 // Typed state heads (`read_typed_sessions_heads`)
 // =========================================================================
 
-pub(crate) fn read_typed_sessions_heads(
+fn read_typed_sessions_heads(
     conn: &Connection,
     session_ids: &[String],
-) -> Result<(i64, HashMap<String, Vec<Value>>), StoreError> {
-    let commit_seq = CatalogReadStore::current_commit_seq(conn)?;
-    let mut grouped: HashMap<String, Vec<Value>> = session_ids
-        .iter()
-        .map(|s| (s.clone(), Vec::new()))
-        .collect();
+    states_by_sid: &HashMap<String, TypedStateRow>,
+) -> Result<HashMap<String, Vec<Value>>, StoreError> {
+    let mut grouped = HashMap::new();
     let mut unique_ids: Vec<String> = session_ids
         .iter()
         .filter(|s| !s.is_empty())
@@ -112,45 +109,11 @@ pub(crate) fn read_typed_sessions_heads(
         .into_iter()
         .collect();
     unique_ids.sort();
-    if unique_ids.is_empty() {
-        return Ok((commit_seq, grouped));
-    }
-
-    let mut states_by_sid: HashMap<String, TypedStateRow> = HashMap::new();
     let mut resumes_by_sid: HashMap<String, TypedResumeRow> = HashMap::new();
     let mut conns_by_sid: HashMap<String, Vec<TypedConnectionRow>> = HashMap::new();
 
     for chunk in unique_ids.chunks(500) {
         let ph = in_placeholders(1, chunk.len());
-        let st_sql = format!(
-            "SELECT session_id, COALESCE(updated_commit_seq, 0), activity_run_id, \
-                    activity_sources_json, delegation_run_id, delegation_sources_json, \
-                    delegation_edges_json \
-             FROM live_session_state WHERE session_id IN ({ph})"
-        );
-        {
-            let mut stmt = conn.prepare(&st_sql).map_err(StoreError::from)?;
-            let mapped = stmt
-                .query_map(params_from_iter(chunk.iter()), |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        TypedStateRow {
-                            updated_commit_seq: r.get(1)?,
-                            activity_run_id: r.get(2)?,
-                            activity_sources_json: r.get(3)?,
-                            delegation_run_id: r.get(4)?,
-                            delegation_sources_json: r.get(5)?,
-                            delegation_edges_json: r.get(6)?,
-                        },
-                    ))
-                })
-                .map_err(StoreError::from)?;
-            for r in mapped {
-                let (sid, row) = r.map_err(StoreError::from)?;
-                states_by_sid.insert(sid, row);
-            }
-        }
-
         let res_sql = format!(
             "SELECT session_id, contract_state, provider, provider_session_id, cwd, \
                     unavailable_reason, observed_at, valid_until, source, evidence_hash, \
@@ -235,7 +198,7 @@ pub(crate) fn read_typed_sessions_heads(
         );
         grouped.insert(sid.clone(), heads);
     }
-    Ok((commit_seq, grouped))
+    Ok(grouped)
 }
 
 // =========================================================================
@@ -606,27 +569,15 @@ fn load_cards_map(
     Ok(out)
 }
 
-fn first_non_synthetic_usage(rows: Vec<Value>) -> Option<Value> {
-    let mut fallback: Option<Value> = None;
-    for row in rows {
-        let is_synthetic = row
-            .get("payload")
-            .and_then(|p| match p {
-                Value::String(s) => serde_json::from_str::<Value>(s).ok(),
-                Value::Object(_) => Some(p.clone()),
-                _ => None,
-            })
-            .and_then(|v| v.get("model").and_then(Value::as_str).map(str::to_string))
-            .map(|m| m.trim().starts_with('<'))
-            .unwrap_or(false);
-        if !is_synthetic {
-            return Some(row);
-        }
-        if fallback.is_none() {
-            fallback = Some(row);
-        }
-    }
-    fallback
+// The INTEGER PRIMARY KEY (id) is the final, implicit index column.
+// A fixed LIMIT per kind lets SQLite reuse the plan across the entire page.
+fn latest_provider_facts_sql(limit: i64) -> String {
+    format!(
+        "SELECT at, source_epoch, source_position, payload_json, commit_seq
+         FROM session_provider_facts INDEXED BY ix_session_provider_facts_session_kind_latest
+         WHERE session_id = ?1 AND kind = ?2
+         ORDER BY at DESC, source_position DESC, id DESC LIMIT {limit}"
+    )
 }
 
 fn load_latest_provider_facts(
@@ -638,58 +589,52 @@ fn load_latest_provider_facts(
     if session_ids.is_empty() {
         return Ok(by_session);
     }
-    let mut seen: HashSet<&str> = HashSet::new();
-    let mut stmt = conn
-        .prepare_cached(
-            "SELECT kind, at, source_epoch, source_position, payload_json, commit_seq \
-             FROM session_provider_facts INDEXED BY ix_session_provider_facts_session_kind_at \
-             WHERE session_id = ?1 AND kind = ?2 \
-             ORDER BY at DESC, source_position DESC, id DESC LIMIT ?3",
-        )
-        .map_err(StoreError::from)?;
-    for sid in session_ids {
-        if !seen.insert(sid.as_str()) {
-            continue;
-        }
-        for &(kind, limit) in limits {
-            let query_limit = if kind == "step.usage" && limit == 1 {
-                4
-            } else {
-                limit
-            };
-            let mapped = stmt
-                .query_map(params![sid, kind, query_limit], |r| {
-                    let k: String = r.get(0)?;
-                    let at_raw: String = r.get(1)?;
-                    let epoch: String = r.get(2)?;
-                    let pos: i64 = r.get(3)?;
-                    let payload_json: String = r.get(4)?;
-                    let seq: i64 = r.get(5)?;
-                    Ok(json!({
-                        "kind": k,
-                        "at": encode_opt_dt(Some(&at_raw)),
-                        "source_epoch": epoch,
-                        "source_position": pos,
-                        "payload": payload_json,
-                        "commit_seq": seq.to_string(),
-                    }))
-                })
-                .map_err(StoreError::from)?;
-            if kind == "step.usage" && limit == 1 {
-                let mut candidates = Vec::new();
-                for row in mapped {
-                    candidates.push(row.map_err(StoreError::from)?);
+    let mut seen = HashSet::new();
+    let ids: Vec<_> = session_ids
+        .iter()
+        .filter(|s| seen.insert(s.as_str()))
+        .collect();
+    for &(kind, limit) in limits {
+        // The newest four usage events may contain placeholder models.
+        // Take the first real model, or the newest placeholder if all are synthetic.
+        let prefer_real_usage = kind == "step.usage" && limit == 1;
+        let count = if prefer_real_usage { 4 } else { limit };
+        let mut stmt = conn.prepare_cached(&latest_provider_facts_sql(count))?;
+        for &sid in &ids {
+            let mut rows = stmt.query(params![sid, kind])?;
+            let mut usage = None;
+            while let Some(row) = rows.next()? {
+                let payload: String = row.get(3)?;
+                let synthetic = prefer_real_usage
+                    && serde_json::from_str::<Value>(&payload)
+                        .ok()
+                        .is_some_and(|v| {
+                            v["model"]
+                                .as_str()
+                                .is_some_and(|m| m.trim().starts_with('<'))
+                        });
+                if synthetic && usage.is_some() {
+                    continue;
                 }
-                if let Some(chosen) = first_non_synthetic_usage(candidates) {
-                    by_session.entry(sid.clone()).or_default().push(chosen);
+                let fact = json!({
+                    "kind": kind,
+                    "at": encode_opt_dt(Some(&row.get::<_, String>(0)?)),
+                    "source_epoch": row.get::<_, String>(1)?,
+                    "source_position": row.get::<_, i64>(2)?,
+                    "payload": payload,
+                    "commit_seq": row.get::<_, i64>(4)?.to_string(),
+                });
+                if prefer_real_usage {
+                    usage = Some(fact);
+                    if !synthetic {
+                        break;
+                    }
+                } else {
+                    by_session.entry(sid.clone()).or_default().push(fact);
                 }
-            } else {
-                for row in mapped {
-                    by_session
-                        .entry(sid.clone())
-                        .or_default()
-                        .push(row.map_err(StoreError::from)?);
-                }
+            }
+            if let Some(chosen) = usage {
+                by_session.entry(sid.clone()).or_default().push(chosen);
             }
         }
     }
@@ -729,14 +674,28 @@ fn latest_run(r: &Row<'_>, tid: &str) -> rusqlite::Result<Value> {
     }))
 }
 
+pub(crate) struct SessionFields {
+    pub compact: bool,
+    pub include_heads: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct SessionSnapshot {
+    pub facts: Vec<Value>,
+    pub heads: HashMap<String, Vec<Value>>,
+}
+
 pub(crate) fn assemble_session_facts(
     conn: &Connection,
     session_ids: &[String],
     observed_at: DateTime<Utc>,
-    compact: bool,
-) -> Result<Vec<Value>, StoreError> {
+    SessionFields {
+        compact,
+        include_heads,
+    }: SessionFields,
+) -> Result<SessionSnapshot, StoreError> {
     if session_ids.is_empty() {
-        return Ok(Vec::new());
+        return Ok(SessionSnapshot::default());
     }
 
     // 1. Filter tombstoned sessions
@@ -758,7 +717,7 @@ pub(crate) fn assemble_session_facts(
         .cloned()
         .collect();
     if session_ids.is_empty() {
-        return Ok(Vec::new());
+        return Ok(SessionSnapshot::default());
     }
 
     let mut catalogs = load_catalog_map(conn, &session_ids)?;
@@ -1526,28 +1485,42 @@ pub(crate) fn assemble_session_facts(
         }
     }
 
-    // 12. live_session_state runtime_meta & activity_asserted_at
+    // 12. Read state once, without fetching large source blobs for facts-only reads.
     let mut runtime_meta_by_sid: HashMap<String, Value> = HashMap::new();
     let mut activity_asserted_by_sid: HashMap<String, (Option<String>, String)> = HashMap::new();
+    let mut states_by_sid = HashMap::new();
+    let head_columns = if include_heads {
+        ", updated_commit_seq, activity_sources_json, delegation_run_id, \
+           delegation_sources_json, delegation_edges_json"
+    } else {
+        ""
+    };
     for chunk in session_ids.chunks(500) {
         let ph = in_placeholders(1, chunk.len());
         let sql = format!(
-            "SELECT session_id, runtime_meta_json, activity_run_id, activity_asserted_at \
+            "SELECT session_id, runtime_meta_json, activity_run_id, activity_asserted_at {head_columns}
              FROM live_session_state WHERE session_id IN ({ph})"
         );
-        let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
-        let mapped = stmt
-            .query_map(params_from_iter(chunk.iter()), |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    row_opt_str(r, 1)?,
-                    row_opt_str(r, 2)?,
-                    row_opt_str(r, 3)?,
-                ))
-            })
-            .map_err(StoreError::from)?;
-        for r in mapped {
-            let (sid, meta_raw, act_rid, act_ass) = r.map_err(StoreError::from)?;
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query(params_from_iter(chunk.iter()))?;
+        while let Some(r) = rows.next()? {
+            let sid: String = r.get(0)?;
+            let meta_raw = row_opt_str(r, 1)?;
+            let act_rid = row_opt_str(r, 2)?;
+            let act_ass = row_opt_str(r, 3)?;
+            if include_heads {
+                states_by_sid.insert(
+                    sid.clone(),
+                    TypedStateRow {
+                        updated_commit_seq: row_i64_or(r, 4, 0)?,
+                        activity_run_id: act_rid.clone(),
+                        activity_sources_json: r.get(5)?,
+                        delegation_run_id: r.get(6)?,
+                        delegation_sources_json: r.get(7)?,
+                        delegation_edges_json: r.get(8)?,
+                    },
+                );
+            }
             if let Some(ass) = act_ass {
                 activity_asserted_by_sid.insert(sid.clone(), (act_rid, ass));
             }
@@ -1853,7 +1826,12 @@ pub(crate) fn assemble_session_facts(
         assembled.insert(sid, out.len());
         out.push(Value::Object(item));
     }
-    Ok(out)
+    let heads = if include_heads {
+        read_typed_sessions_heads(conn, &session_ids, &states_by_sid)?
+    } else {
+        HashMap::new()
+    };
+    Ok(SessionSnapshot { facts: out, heads })
 }
 
 fn bound_connections(rows: &[Value], observed_at: DateTime<Utc>) -> Vec<Value> {
@@ -2198,8 +2176,16 @@ impl CatalogReadStore {
                     }));
                 }
             }
-            let facts =
-                assemble_session_facts(conn, &[session_id.to_string()], observed_at, false)?;
+            let facts = assemble_session_facts(
+                conn,
+                &[session_id.to_string()],
+                observed_at,
+                SessionFields {
+                    compact: false,
+                    include_heads: false,
+                },
+            )?
+            .facts;
             let found = !facts.is_empty();
             Ok(json!({
                 "commit_seq": commit_seq.to_string(),
@@ -2230,7 +2216,16 @@ impl CatalogReadStore {
             } else {
                 session_ids.to_vec()
             };
-            let facts = assemble_session_facts(conn, &filtered, observed_at, false)?;
+            let facts = assemble_session_facts(
+                conn,
+                &filtered,
+                observed_at,
+                SessionFields {
+                    compact: false,
+                    include_heads: false,
+                },
+            )?
+            .facts;
             let commit_seq = Self::current_commit_seq(conn)?;
             Ok(json!({
                 "commit_seq": commit_seq.to_string(),
@@ -2262,8 +2257,18 @@ impl CatalogReadStore {
                     "heads": [],
                 }));
             }
-            let mut facts =
-                assemble_session_facts(conn, &[session_id.to_string()], observed_at, false)?;
+            let SessionSnapshot {
+                mut facts,
+                heads: mut heads_map,
+            } = assemble_session_facts(
+                conn,
+                &[session_id.to_string()],
+                observed_at,
+                SessionFields {
+                    compact: false,
+                    include_heads: true,
+                },
+            )?;
             if facts.is_empty() {
                 let commit_seq = Self::current_commit_seq(conn)?;
                 return Ok(json!({
@@ -2277,8 +2282,7 @@ impl CatalogReadStore {
                     "heads": [],
                 }));
             }
-            let (commit_seq, mut heads_map) =
-                read_typed_sessions_heads(conn, &[session_id.to_string()])?;
+            let commit_seq = Self::current_commit_seq(conn)?;
             crate::store_timeline::attach_delegation_children(conn, &mut facts, &heads_map)?;
             let fact = facts.into_iter().next().unwrap();
             let provider = fact["catalog"]["provider"]
@@ -2325,8 +2329,19 @@ impl CatalogReadStore {
                     }
                 }
             }
-            let mut facts = assemble_session_facts(conn, &owned_ids, observed_at, false)?;
-            let (commit_seq, mut heads_by_sid) = read_typed_sessions_heads(conn, &owned_ids)?;
+            let SessionSnapshot {
+                mut facts,
+                heads: mut heads_by_sid,
+            } = assemble_session_facts(
+                conn,
+                &owned_ids,
+                observed_at,
+                SessionFields {
+                    compact: false,
+                    include_heads: true,
+                },
+            )?;
+            let commit_seq = Self::current_commit_seq(conn)?;
             crate::store_timeline::attach_delegation_children(conn, &mut facts, &heads_by_sid)?;
             let mut facts_by_id: HashMap<String, Value> = HashMap::new();
             for item in facts {
@@ -2639,6 +2654,135 @@ impl CatalogReadStore {
 mod tests {
     use super::*;
     use rusqlite::StatementStatus;
+
+    #[test]
+    fn state_heads_share_the_facts_snapshot_and_exclude_tombstones() {
+        let dir = std::env::temp_dir().join(format!("lh-snapshot-{}", uuid::Uuid::new_v4()));
+        let db = dir.join("live.db");
+        crate::schema::initialize_catalog_schema(&db).unwrap();
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            r#"UPDATE catalog_meta SET commit_seq = 124 WHERE singleton = 1;
+               INSERT INTO users (id, email) VALUES (71, 'owner@example.invalid');
+               INSERT INTO live_sessions (session_id, owner_id, provider)
+               VALUES ('live', '71', 'test'), ('gone', '71', 'test'), ('other', '72', 'test');
+               INSERT INTO live_session_catalog (session_id, provider, environment, started_at)
+               SELECT session_id, provider, 'production', '2026-01-01' FROM live_sessions;
+               INSERT INTO live_session_state (session_id, updated_at, updated_commit_seq, activity_run_id,
+                   activity_asserted_at, activity_sources_json, runtime_meta_json)
+               SELECT session_id, started_at, 123, 'run', '2026-01-01 01:00:00',
+                      '{"hook":{"kind":"working"}}', '{"custom":"metadata"}' FROM live_session_catalog;
+               INSERT INTO session_tombstones (session_id, deletion_revision, deleted_at, commit_seq)
+               VALUES ('gone', 1, '2026-01-02', 124);"#,
+        ).unwrap();
+        let ids = ["gone".into(), "live".into(), "live".into()];
+        let now = Utc::now();
+        for compact in [true, false] {
+            let plain = assemble_session_facts(
+                &conn,
+                &ids,
+                now,
+                SessionFields {
+                    compact,
+                    include_heads: false,
+                },
+            )
+            .unwrap();
+            let with_heads = assemble_session_facts(
+                &conn,
+                &ids,
+                now,
+                SessionFields {
+                    compact,
+                    include_heads: true,
+                },
+            )
+            .unwrap();
+            assert!(plain.heads.is_empty());
+            assert_eq!(plain.facts, with_heads.facts);
+            assert_eq!(plain.facts.len(), 2);
+            assert_eq!(plain.facts[0], plain.facts[1]);
+            assert_eq!(plain.facts[0]["runtime_meta"]["custom"], "metadata");
+            assert!(plain.facts[0]["activity_asserted_at"].is_string());
+            assert!(!with_heads.heads.contains_key("gone"));
+            let activity = &with_heads.heads["live"][0];
+            assert_eq!(activity["family"], "activity");
+            assert_eq!(activity["value"]["run_id"], "run");
+            assert_eq!(activity["updated_commit_seq"], 123);
+        }
+        drop(conn);
+
+        let store = CatalogReadStore::open_readonly(db).unwrap();
+        let single = store.read_shadow_session_state("live", 71, None).unwrap();
+        let batch = store
+            .read_shadow_sessions_state(&["gone".into(), "other".into(), "live".into()], 71, None)
+            .unwrap();
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(single["commit_seq"], "124");
+        assert_eq!(batch["commit_seq"], single["commit_seq"]);
+        let sessions = &batch["sessions"];
+        for i in 0..2 {
+            assert_eq!(sessions[i]["found"], false);
+            assert_eq!(sessions[i]["heads"], json!([]));
+        }
+        assert_eq!(single["head_count"], 1);
+        assert_eq!(sessions[2]["heads"], single["heads"]);
+        assert_eq!(sessions[2]["legacy_facts"], single["legacy_facts"]);
+    }
+
+    #[test]
+    fn provider_facts_seek_through_ties_and_prefer_real_usage_within_four() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::initialize_catalog_schema_on_conn(&conn).unwrap();
+        conn.execute_batch(
+            r#"WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<500)
+               INSERT INTO session_provider_facts
+                  (session_id, kind, at, source_epoch, source_position, payload_json, commit_seq, created_at)
+               SELECT 's', 'step.usage', '2026-01-01', 'e', i,
+                      CASE WHEN i>497 THEN '{"model":" <placeholder>"}' ELSE '{"model":"real"}' END,
+                      i, '2026-01-01' FROM n ORDER BY i DESC;
+               INSERT INTO session_provider_facts
+                  (session_id, kind, at, source_epoch, source_position, payload_json, commit_seq, created_at)
+               SELECT 's', 'delegation.background', at, source_epoch, source_position, '{}', commit_seq, at
+               FROM session_provider_facts;"#,
+        ).unwrap();
+        let read = || {
+            let mut facts = load_latest_provider_facts(
+                &conn,
+                &["s".into(), "missing".into(), "s".into()],
+                COMPACT_DELEGATION_PROVIDER_FACT_LIMITS,
+            )
+            .unwrap();
+            assert_eq!(facts.len(), 1);
+            facts.remove("s").unwrap()
+        };
+        let facts = read();
+        assert_eq!(facts.len(), 33);
+        assert_eq!(facts[0]["source_position"], 497);
+        assert_eq!(facts[1]["source_position"], 500);
+        assert_eq!(facts[32]["source_position"], 469);
+
+        // Same timestamp and position. Newest id wins and pushes the real
+        // model outside the four-row window.
+        conn.execute_batch(
+            "INSERT INTO session_provider_facts
+                (session_id, kind, at, source_epoch, source_position, payload_json, commit_seq, created_at)
+             SELECT session_id, kind, at, 'new', source_position, payload_json, commit_seq, at
+             FROM session_provider_facts WHERE kind='step.usage' AND source_position=500;"
+        ).unwrap();
+        assert_eq!(read()[0]["source_epoch"], "new");
+
+        let mut stmt = conn.prepare(&latest_provider_facts_sql(4)).unwrap();
+        let mut rows = stmt.query(["s", "step.usage"]).unwrap();
+        for _ in 0..4 {
+            assert!(rows.next().unwrap().is_some());
+        }
+        assert!(rows.next().unwrap().is_none());
+        drop(rows);
+        assert_eq!(stmt.get_status(StatementStatus::Sort), 0);
+        assert_eq!(stmt.get_status(StatementStatus::FullscanStep), 0);
+    }
 
     #[test]
     fn history_lookups_seek_to_the_winner_and_preserve_ties() {

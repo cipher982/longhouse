@@ -18,7 +18,8 @@ use serde_json::{json, Map, Value};
 
 use crate::store::{CatalogReadStore, StoreError};
 use crate::store_session_facts::{
-    assemble_session_facts, read_typed_sessions_heads, AGENT_FORK_SQL, BRANCH_KIND_SQL,
+    assemble_session_facts, in_placeholders, SessionFields, SessionSnapshot, AGENT_FORK_SQL,
+    BRANCH_KIND_SQL,
 };
 use crate::store_session_views::enrich_subagent_child_stats;
 
@@ -395,18 +396,34 @@ fn effective_system_hidden_sql(
     format!("({persisted} OR {evidence})")
 }
 
-/// Mirrors `_attach_delegation_children` for timeline & shadow-state reads when `include_state_heads=true`.
-pub(crate) fn attach_delegation_children(
-    conn: &Connection,
-    facts: &mut [Value],
+struct DelegationChild {
+    tool_call_id: Option<String>,
+    session_id: String,
+    provider_session_id: Option<String>,
+    summary_title: Option<String>,
+    started_at: Option<String>,
+    last_activity_at: Option<String>,
+    ended_at: Option<String>,
+    user_messages: Option<i64>,
+    assistant_messages: Option<i64>,
+    tool_calls: Option<i64>,
+}
+
+struct DelegationRequests {
+    tools: HashMap<String, HashSet<String>>,
+    native_ids: HashMap<String, HashSet<String>>,
+    boundaries: HashSet<String>,
+}
+
+fn delegation_requests(
+    facts: &[Value],
     heads_by_session: &HashMap<String, Vec<Value>>,
-) -> Result<(), StoreError> {
-    if facts.is_empty() {
-        return Ok(());
-    }
+) -> DelegationRequests {
     let mut requested: HashMap<String, HashSet<String>> = HashMap::new();
     let mut native_id_requested: HashMap<String, HashSet<String>> = HashMap::new();
-    let mut fallback_parent_ids: HashSet<String> = HashSet::new();
+    // Keep separately listed open sessions as traversal boundaries, even
+    // when they have no delegation to resolve themselves.
+    let mut boundaries = HashSet::new();
 
     for fact in facts.iter() {
         let Some(sid) = fact
@@ -452,7 +469,7 @@ pub(crate) fn attach_delegation_children(
             .unwrap_or(true)
             && !has_delegation_head
         {
-            fallback_parent_ids.insert(sid.clone());
+            boundaries.insert(sid.clone());
         }
         let Some(rid) = run_id else {
             continue;
@@ -530,32 +547,38 @@ pub(crate) fn attach_delegation_children(
         }
     }
 
-    let mut parent_ids_to_walk: Vec<String> = requested
+    DelegationRequests {
+        tools: requested,
+        native_ids: native_id_requested,
+        boundaries,
+    }
+}
+
+fn delegation_descendants(
+    conn: &Connection,
+    requests: &DelegationRequests,
+) -> Result<HashMap<String, Vec<DelegationChild>>, StoreError> {
+    let mut roots: Vec<_> = requests
+        .tools
         .keys()
-        .chain(native_id_requested.keys())
-        .chain(fallback_parent_ids.iter())
-        .cloned()
-        .collect::<HashSet<_>>()
-        .into_iter()
+        .chain(requests.native_ids.keys())
         .collect();
-    parent_ids_to_walk.sort();
-    if parent_ids_to_walk.is_empty() {
-        return Ok(());
+    roots.sort_unstable();
+    roots.dedup();
+    if roots.is_empty() {
+        return Ok(HashMap::new());
     }
 
     let mut parent_scope: HashMap<String, (String, String, Option<String>)> = HashMap::new();
     {
-        let ph: String = (0..parent_ids_to_walk.len())
-            .map(|i| format!("?{}", i + 1))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let ph = in_placeholders(1, roots.len());
         let sql = format!(
             "SELECT session_id, owner_id, provider, machine_id FROM sessions \
              WHERE session_id IN ({ph})"
         );
         let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
         let rows = stmt
-            .query_map(params_from_iter(parent_ids_to_walk.iter()), |r| {
+            .query_map(params_from_iter(roots), |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, Option<String>>(1)?.unwrap_or_default(),
@@ -569,26 +592,8 @@ pub(crate) fn attach_delegation_children(
             parent_scope.insert(sid, (oid, prov, mid));
         }
     }
-    if parent_scope.is_empty() {
-        return Ok(());
-    }
 
-    struct DescRow {
-        spawn_depth: i64,
-        direct_parent: String,
-        tool_call_id: Option<String>,
-        session_id: String,
-        provider_session_id: Option<String>,
-        summary_title: Option<String>,
-        started_at: Option<String>,
-        last_activity_at: Option<String>,
-        ended_at: Option<String>,
-        user_messages: Option<i64>,
-        assistant_messages: Option<i64>,
-        tool_calls: Option<i64>,
-    }
-
-    let mut descendants_by_root: HashMap<String, Vec<DescRow>> = parent_scope
+    let mut descendants_by_root: HashMap<String, Vec<DelegationChild>> = parent_scope
         .keys()
         .map(|k| (k.clone(), Vec::new()))
         .collect();
@@ -596,31 +601,13 @@ pub(crate) fn attach_delegation_children(
         .keys()
         .map(|k| (k.clone(), k.clone()))
         .collect();
-    let mut visited: HashSet<String> = parent_scope.keys().cloned().collect();
-    let explicit_roots: HashSet<String> = requested
-        .keys()
-        .chain(native_id_requested.keys())
-        .cloned()
-        .collect();
+    let mut visited: HashSet<_> = parent_scope.keys().cloned().collect();
 
-    for depth_idx in 0..6 {
+    for _ in 0..6 {
         if frontier_to_root.is_empty() {
             break;
         }
-        let mut frontier_ids: Vec<String> = frontier_to_root.keys().cloned().collect();
-        frontier_ids.sort();
-        let fallback_only = frontier_ids
-            .iter()
-            .all(|fid| !explicit_roots.contains(&frontier_to_root[fid]));
-        let ph: String = (0..frontier_ids.len())
-            .map(|i| format!("?{}", i + 1))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let ended_clause = if fallback_only {
-            " AND ended_at IS NULL"
-        } else {
-            ""
-        };
+        let ph = in_placeholders(1, frontier_to_root.len());
         let sql = format!(
             "SELECT subagent_parent_session_id, subagent_parent_tool_call_id, session_id, \
                     owner_id, provider, machine_id, provider_session_id, summary_title, \
@@ -632,98 +619,66 @@ pub(crate) fn attach_delegation_children(
              WHERE subagent_parent_session_id IN ({ph}) \
                AND COALESCE(raw_state, '') != 'retired' \
                AND COALESCE(render_state, '') != 'retired' \
-               AND is_subagent = 1{ended_clause}"
+               AND is_subagent = 1"
         );
-        let mut next_frontier: HashMap<String, String> = HashMap::new();
-        {
-            let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
-            let rows = stmt
-                .query_map(params_from_iter(frontier_ids.iter()), |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, Option<String>>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                        r.get::<_, String>(4)?,
-                        r.get::<_, Option<String>>(5)?,
-                        r.get::<_, Option<String>>(6)?,
-                        r.get::<_, Option<String>>(7)?,
-                        r.get::<_, Option<String>>(8)?,
-                        r.get::<_, Option<String>>(9)?,
-                        r.get::<_, Option<String>>(10)?,
-                        r.get::<_, Option<i64>>(11)?,
-                        r.get::<_, Option<i64>>(12)?,
-                        r.get::<_, Option<i64>>(13)?,
-                    ))
-                })
-                .map_err(StoreError::from)?;
-            for r in rows {
-                let (
-                    direct_parent,
-                    tool_call_id,
-                    cid,
-                    oid,
-                    prov,
-                    mid,
-                    psid,
-                    title,
-                    started_at,
-                    last_activity_at,
-                    ended_at,
-                    um,
-                    am,
-                    tc,
-                ) = r.map_err(StoreError::from)?;
-                if visited.contains(&cid) {
-                    continue;
-                }
-                let Some(root_id) = frontier_to_root.get(&direct_parent).cloned() else {
-                    continue;
-                };
-                let Some((scope_oid, scope_prov, scope_mid)) = parent_scope.get(&root_id) else {
-                    continue;
-                };
-                if &oid != scope_oid || &prov != scope_prov || &mid != scope_mid {
-                    continue;
-                }
-                visited.insert(cid.clone());
-                descendants_by_root
-                    .entry(root_id.clone())
-                    .or_default()
-                    .push(DescRow {
-                        spawn_depth: depth_idx + 1,
-                        direct_parent,
-                        tool_call_id,
-                        session_id: cid.clone(),
-                        provider_session_id: psid,
-                        summary_title: title,
-                        started_at,
-                        last_activity_at,
-                        ended_at,
-                        user_messages: um,
-                        assistant_messages: am,
-                        tool_calls: tc,
-                    });
-                next_frontier.insert(cid, root_id);
+        let mut next_frontier = HashMap::new();
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query(params_from_iter(frontier_to_root.keys()))?;
+        while let Some(row) = rows.next()? {
+            let parent: String = row.get(0)?;
+            let child: String = row.get(2)?;
+            if requests.boundaries.contains(&child) || visited.contains(&child) {
+                continue;
             }
+            let Some(root) = frontier_to_root.get(&parent) else {
+                continue;
+            };
+            let scope = (
+                row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+            );
+            if parent_scope.get(root) != Some(&scope) {
+                continue;
+            }
+            visited.insert(child.clone());
+            descendants_by_root
+                .entry(root.clone())
+                .or_default()
+                .push(DelegationChild {
+                    tool_call_id: row.get(1)?,
+                    session_id: child.clone(),
+                    provider_session_id: row.get(6)?,
+                    summary_title: row.get(7)?,
+                    started_at: row.get(8)?,
+                    last_activity_at: row.get(9)?,
+                    ended_at: row.get(10)?,
+                    user_messages: row.get(11)?,
+                    assistant_messages: row.get(12)?,
+                    tool_calls: row.get(13)?,
+                });
+            next_frontier.insert(child, root.clone());
         }
         frontier_to_root = next_frontier;
     }
+    Ok(descendants_by_root)
+}
 
-    let all_child_ids: Vec<String> = descendants_by_root
-        .values()
-        .flat_map(|v| v.iter().map(|r| r.session_id.clone()))
-        .collect();
-    if all_child_ids.is_empty() {
-        return Ok(());
-    }
-
+fn delegation_aliases(
+    conn: &Connection,
+    requests: &DelegationRequests,
+    descendants_by_root: &HashMap<String, Vec<DelegationChild>>,
+) -> Result<HashMap<String, HashSet<String>>, StoreError> {
     let mut aliases_by_child: HashMap<String, HashSet<String>> = HashMap::new();
-    if !native_id_requested.is_empty() {
-        let ph: String = (0..all_child_ids.len())
-            .map(|i| format!("?{}", i + 1))
-            .collect::<Vec<_>>()
-            .join(", ");
+    let alias_ids: Vec<_> = requests
+        .native_ids
+        .keys()
+        .filter_map(|root| descendants_by_root.get(root))
+        .flatten()
+        .map(|row| &row.session_id)
+        .collect();
+    if !alias_ids.is_empty() {
+        let ph = in_placeholders(1, alias_ids.len());
         let sql = format!(
             "SELECT t.session_id, a.alias_value FROM live_session_thread_aliases a \
              JOIN live_session_threads t ON t.id = a.thread_id \
@@ -731,7 +686,7 @@ pub(crate) fn attach_delegation_children(
         );
         let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
         let rows = stmt
-            .query_map(params_from_iter(all_child_ids.iter()), |r| {
+            .query_map(params_from_iter(alias_ids), |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })
             .map_err(StoreError::from)?;
@@ -744,7 +699,59 @@ pub(crate) fn attach_delegation_children(
         }
     }
 
-    let enriched_map = enrich_subagent_child_stats(conn, &all_child_ids, Utc::now())?;
+    Ok(aliases_by_child)
+}
+
+pub(crate) fn attach_delegation_children(
+    conn: &Connection,
+    facts: &mut [Value],
+    heads_by_session: &HashMap<String, Vec<Value>>,
+) -> Result<(), StoreError> {
+    let requests = delegation_requests(facts, heads_by_session);
+    let descendants_by_root = delegation_descendants(conn, &requests)?;
+    if descendants_by_root.values().all(Vec::is_empty) {
+        return Ok(());
+    }
+    let mut aliases_by_child = delegation_aliases(conn, &requests, &descendants_by_root)?;
+
+    // Resolve keys before loading usage, live status and metadata. None
+    // marks a collision permanently, even if a third child shares the key.
+    let mut matches_by_root = HashMap::new();
+    let mut matched_ids = HashSet::new();
+    for (root, rows) in &descendants_by_root {
+        let mut matches: HashMap<String, Option<&DelegationChild>> = HashMap::new();
+        let tools = requests.tools.get(root);
+        let native = requests.native_ids.get(root);
+        for row in rows {
+            let mut record = |key: String| {
+                matches
+                    .entry(key)
+                    .and_modify(|existing| {
+                        if existing.is_some_and(|other| other.session_id != row.session_id) {
+                            *existing = None;
+                        }
+                    })
+                    .or_insert(Some(row));
+            };
+            if let (Some(tools), Some(id)) = (tools, row.tool_call_id.as_deref()) {
+                if tools.contains(id.trim()) {
+                    record(id.trim().to_owned());
+                }
+            }
+            if let Some(native) = native {
+                let mut variants = aliases_by_child.remove(&row.session_id).unwrap_or_default();
+                variants.extend(subagent_native_variants(row.provider_session_id.as_deref()));
+                for id in variants.intersection(native) {
+                    record(format!("native:{id}"));
+                }
+            }
+        }
+        matched_ids.extend(matches.values().flatten().map(|row| row.session_id.clone()));
+        matches_by_root.insert(root.as_str(), matches);
+    }
+
+    let child_ids: Vec<_> = matched_ids.into_iter().collect();
+    let enriched_map = enrich_subagent_child_stats(conn, &child_ids, Utc::now())?;
     let enrichment_keys = [
         "agent_type",
         "description",
@@ -764,121 +771,27 @@ pub(crate) fn attach_delegation_children(
         "duration_ms",
     ];
 
-    let mut fact_idx_by_sid: HashMap<String, usize> = HashMap::new();
-    for (idx, fact) in facts.iter().enumerate() {
-        if let Some(sid) = fact
-            .get("catalog")
-            .and_then(|c| c.get("session_id"))
-            .and_then(Value::as_str)
-        {
-            fact_idx_by_sid.insert(sid.to_string(), idx);
-        }
-    }
-
-    let mut ambiguous: HashSet<(String, String)> = HashSet::new();
-    for (root_id, rows_list) in &descendants_by_root {
-        let Some(&fidx) = fact_idx_by_sid.get(root_id) else {
+    for fact in facts {
+        let Some(root) = fact["catalog"]["session_id"].as_str() else {
             continue;
         };
-        let req_tools = requested.get(root_id);
-        let req_native = native_id_requested.get(root_id);
-        let has_explicit = req_tools.is_some() || req_native.is_some();
-        let is_fallback_root = fallback_parent_ids.contains(root_id);
-        if !has_explicit && !is_fallback_root {
+        let Some(matches) = matches_by_root.remove(root) else {
             continue;
-        }
-        let mut children_map: Map<String, Value> = if has_explicit {
-            facts[fidx]
-                .get("delegation_children")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default()
-        } else {
-            Map::new()
         };
-        let mut active_fallback_children: Vec<Value> = Vec::new();
-
-        for row in rows_list {
-            let mut base_obj = Map::new();
-            base_obj.insert(
-                "session_id".to_string(),
-                Value::String(row.session_id.clone()),
-            );
-            base_obj.insert(
-                "summary_title".to_string(),
-                row.summary_title
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| Value::String(s.to_string()))
-                    .unwrap_or(Value::Null),
-            );
-            base_obj.insert(
-                "started_at".to_string(),
-                encode_sqlite_dt(row.started_at.as_deref()),
-            );
-            base_obj.insert(
-                "last_activity_at".to_string(),
-                encode_sqlite_dt(row.last_activity_at.as_deref()),
-            );
-            base_obj.insert(
-                "ended_at".to_string(),
-                encode_sqlite_dt(row.ended_at.as_deref()),
-            );
-            base_obj.insert(
-                "user_messages".to_string(),
-                row.user_messages.map(Value::from).unwrap_or(Value::Null),
-            );
-            base_obj.insert(
-                "assistant_messages".to_string(),
-                row.assistant_messages
-                    .map(Value::from)
-                    .unwrap_or(Value::Null),
-            );
-            base_obj.insert(
-                "tool_calls".to_string(),
-                row.tool_calls.map(Value::from).unwrap_or(Value::Null),
-            );
-
-            // Fallback active child sessions (parents with no delegation head)
-            if is_fallback_root && row.ended_at.is_none() {
-                if let Some(extra) = enriched_map.get(&row.session_id) {
-                    let is_finished = extra.get("finished").and_then(Value::as_bool) == Some(true);
-                    let live_ok = matches!(
-                        extra.get("live_status").and_then(Value::as_str),
-                        Some("running" | "waiting")
-                    );
-                    if !is_finished && live_ok {
-                        let mut fb = base_obj.clone();
-                        if !row.direct_parent.is_empty() && row.direct_parent != *root_id {
-                            fb.insert(
-                                "parent_agent_id".to_string(),
-                                Value::String(row.direct_parent.clone()),
-                            );
-                        }
-                        fb.insert("spawn_depth".to_string(), Value::from(row.spawn_depth));
-                        for key in enrichment_keys {
-                            if let Some(v) = extra.get(key) {
-                                if !v.is_null() {
-                                    if matches!(key, "parent_agent_id" | "spawn_depth")
-                                        && fb.contains_key(key)
-                                    {
-                                        continue;
-                                    }
-                                    fb.insert(key.to_string(), v.clone());
-                                }
-                            }
-                        }
-                        active_fallback_children.push(Value::Object(fb));
-                    }
-                }
-            }
-
-            if !has_explicit {
-                continue;
-            }
-
-            let mut child_obj = base_obj;
+        let mut children = Map::new();
+        for (key, row) in matches {
+            let Some(row) = row else { continue };
+            let mut child = json!({
+                "session_id": row.session_id,
+                "summary_title": row.summary_title.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                "started_at": encode_sqlite_dt(row.started_at.as_deref()),
+                "last_activity_at": encode_sqlite_dt(row.last_activity_at.as_deref()),
+                "ended_at": encode_sqlite_dt(row.ended_at.as_deref()),
+                "user_messages": row.user_messages,
+                "assistant_messages": row.assistant_messages,
+                "tool_calls": row.tool_calls,
+            });
+            let child_obj = child.as_object_mut().unwrap();
             if let Some(extra) = enriched_map.get(&row.session_id) {
                 for key in enrichment_keys {
                     if let Some(v) = extra.get(key) {
@@ -899,68 +812,10 @@ pub(crate) fn attach_delegation_children(
                     }
                 }
             }
-            let child_val = Value::Object(child_obj);
-
-            if let (Some(tools), Some(tid)) = (
-                req_tools,
-                row.tool_call_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty()),
-            ) {
-                if tools.contains(tid) {
-                    let coord = (root_id.clone(), tid.to_string());
-                    if children_map.contains_key(tid) || ambiguous.contains(&coord) {
-                        children_map.remove(tid);
-                        ambiguous.insert(coord);
-                    } else {
-                        children_map.insert(tid.to_string(), child_val.clone());
-                    }
-                }
-            }
-            if let Some(natives) = req_native {
-                let mut child_variants: HashSet<String> =
-                    subagent_native_variants(row.provider_session_id.as_deref())
-                        .into_iter()
-                        .collect();
-                if let Some(al) = aliases_by_child.get(&row.session_id) {
-                    child_variants.extend(al.iter().cloned());
-                }
-                for mk in child_variants.intersection(natives) {
-                    let nkey = format!("native:{mk}");
-                    let coord = (root_id.clone(), nkey.clone());
-                    if ambiguous.contains(&coord) {
-                        continue;
-                    }
-                    if let Some(existing) = children_map.get(&nkey) {
-                        if existing.get("session_id").and_then(Value::as_str)
-                            != Some(row.session_id.as_str())
-                        {
-                            children_map.remove(&nkey);
-                            ambiguous.insert(coord);
-                        }
-                        continue;
-                    }
-                    children_map.insert(nkey, child_val.clone());
-                }
-            }
+            children.insert(key, child);
         }
-        if let Some(obj) = facts[fidx].as_object_mut() {
-            if has_explicit {
-                obj.insert(
-                    "delegation_children".to_string(),
-                    Value::Object(children_map),
-                );
-            }
-            if !active_fallback_children.is_empty() {
-                obj.insert(
-                    "active_child_sessions".to_string(),
-                    Value::Array(active_fallback_children),
-                );
-            }
-        }
+        fact["delegation_children"] = Value::Object(children);
     }
-
     Ok(())
 }
 
@@ -1468,14 +1323,13 @@ impl CatalogReadStore {
                 }
             };
 
-            let mut facts = assemble_session_facts(conn, &page_ids, observed_at, true)?;
-            let (commit_seq, mut heads_by_session) = if matches!(req.view, TimelineView::Page) {
-                let (seq, heads) = read_typed_sessions_heads(conn, &page_ids)?;
-                attach_delegation_children(conn, &mut facts, &heads)?;
-                (seq, heads)
-            } else {
-                (Self::current_commit_seq(conn)?, HashMap::new())
-            };
+            let include_heads = matches!(req.view, TimelineView::Page);
+            let SessionSnapshot { mut facts, heads: mut heads_by_session } =
+                assemble_session_facts(conn, &page_ids, observed_at, SessionFields { compact: true, include_heads })?;
+            let commit_seq = Self::current_commit_seq(conn)?;
+            if include_heads {
+                attach_delegation_children(conn, &mut facts, &heads_by_session)?;
+            }
 
             let has_real_sessions = total_count == 0
                 || facts.iter().any(|item| {
@@ -1521,5 +1375,90 @@ impl CatalogReadStore {
             response["rows"] = Value::Array(rows_out);
             Ok(response)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unrelated_or_stale_heads_need_no_child_queries() {
+        // No schema: even a parent lookup would fail.
+        let conn = Connection::open_in_memory().unwrap();
+        let mut facts = [
+            json!({"catalog":{"session_id":"a"}}),
+            json!({"catalog":{"session_id":"b"}, "latest_run":{"id":"new"}}),
+        ];
+        let heads = HashMap::from([(
+            "b".into(),
+            vec![json!({
+                "family":"delegation_lifecycle",
+                "value":{"run_id":"old", "item":{"kind":"agent","parent_tool_call_id":"call"}}
+            })],
+        )]);
+        attach_delegation_children(&conn, &mut facts, &heads).unwrap();
+        assert!(facts.iter().all(|f| f.get("delegation_children").is_none()));
+    }
+
+    #[test]
+    fn delegation_matches_only_unambiguous_scoped_descendants() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::initialize_catalog_schema_on_conn(&conn).unwrap();
+        conn.execute_batch(
+            "WITH tree(id, parent, tool, owner, machine) AS (VALUES
+                ('root', NULL, NULL, '1', 'dev'),
+                ('a', 'root', 'dup', '1', 'dev'),
+                ('b', 'root', 'dup', '1', 'dev'),
+                ('c', 'root', 'dup', '1', 'dev'),
+                ('leaf', 'a', 'winner', '1', 'dev'),
+                ('foreign', 'root', 'winner', '2', 'dev'),
+                ('remote', 'root', 'winner', '1', 'other'),
+                ('separate', 'root', 'winner', '1', 'dev'))
+             INSERT INTO sessions (
+                session_id, tenant_id, owner_id, provider, machine_id, environment, project, cwd,
+                render_state, user_messages, started_at, last_activity_at, commit_seq, created_at,
+                updated_at, is_subagent, subagent_parent_session_id, subagent_parent_tool_call_id,
+                provider_session_id, ended_at)
+             SELECT id, 'default', owner, 'test', machine, 'production', 'project', '/', 'ready',
+                    1, '2026-01-01 00:00:00', '2026-01-01', 1, '2026-01-01', '2026-01-01',
+                    parent IS NOT NULL, parent, tool, 'agent-'||id,
+                    CASE WHEN id='leaf' THEN '2026-01-01 00:00:02' END FROM tree;
+             INSERT INTO live_session_threads (id, session_id, provider, created_at, updated_at)
+             VALUES ('t','leaf','test','2026-01-01','2026-01-01');
+             INSERT INTO live_session_thread_aliases
+                (thread_id, provider, alias_kind, alias_value, first_seen_at, last_seen_at)
+             VALUES ('t','test','provider_session_id','agent-alias','2026-01-01','2026-01-01');
+             INSERT INTO session_provider_facts
+                (session_id, kind, at, source_epoch, source_position, payload_json, commit_seq, created_at)
+             VALUES ('leaf','delegation.metadata','2026-01-01','epoch',1,'{\"finished\":true}',1,'2026-01-01');"
+        ).unwrap();
+        let mut facts = [
+            json!({"catalog":{"session_id":"root"},"latest_run":{"id":"run"}}),
+            json!({"catalog":{"session_id":"separate"}}),
+        ];
+        let heads = HashMap::from([(
+            "root".into(),
+            vec![
+                json!({
+                    "family":"delegation", "value":{"run_id":"run","items":[
+                        {"kind":"agent","parent_tool_call_id":"dup"},
+                        {"kind":"agent","parent_tool_call_id":"winner","native_child_id":"leaf"}
+                    ]}
+                }),
+                json!({
+                    "family":"delegation_lifecycle",
+                    "value":{"run_id":"run","item":{"kind":"agent","native_child_id":"alias"}}
+                }),
+            ],
+        )]);
+        attach_delegation_children(&conn, &mut facts, &heads).unwrap();
+        let children = facts[0]["delegation_children"].as_object().unwrap();
+        assert_eq!(children.len(), 3);
+        for key in ["winner", "native:leaf", "native:alias"] {
+            assert_eq!(children[key]["session_id"], "leaf");
+            assert_eq!(children[key]["duration_ms"], 2000);
+            assert_eq!(children[key]["finished"], true);
+        }
     }
 }

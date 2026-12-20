@@ -46,6 +46,7 @@ pub const RETIRED_INDEXES: &[&str] = &[
     "ix_live_session_runs_thread_id",
     "ix_live_console_turns_thread_id",
     "ix_live_console_turns_session_id",
+    "ix_session_provider_facts_session_kind_at",
 ];
 
 pub const RETIRED_TABLES: &[&str] = &[
@@ -2497,8 +2498,8 @@ pub const SCHEMA_INDEXES: &[IndexSpec] = &[
     },
     IndexSpec {
         table: "session_provider_facts",
-        name: "ix_session_provider_facts_session_kind_at",
-        create_sql: r"CREATE INDEX ix_session_provider_facts_session_kind_at ON session_provider_facts (session_id, kind, at)",
+        name: "ix_session_provider_facts_session_kind_latest",
+        create_sql: r"CREATE INDEX ix_session_provider_facts_session_kind_latest ON session_provider_facts (session_id, kind, at, source_position)",
     },
     IndexSpec {
         table: "session_provider_facts",
@@ -4124,6 +4125,8 @@ mod tests {
              DROP INDEX ix_live_console_turns_session_id_first;
              DROP INDEX ix_live_console_turns_thread_id_latest;
              DROP INDEX ix_live_connection_observed_control;
+             DROP INDEX ix_session_provider_facts_session_kind_latest;
+             CREATE INDEX ix_session_provider_facts_session_kind_at ON session_provider_facts (session_id, kind, at);
              CREATE INDEX ix_live_session_runs_thread_id ON live_session_runs (thread_id);
              CREATE INDEX ix_live_console_turns_session_id ON live_console_turns (session_id);
              CREATE INDEX ix_live_console_turns_thread_id ON live_console_turns (thread_id);

@@ -39,7 +39,7 @@ use crate::store_inputs::{
 use crate::store_launch_facts::{
     attach_live_catalog_control_for_launch, upsert_live_launch_readiness, AttachControlArgs,
 };
-use crate::store_session_facts::{assemble_session_facts, read_typed_sessions_heads};
+use crate::store_session_facts::{assemble_session_facts, SessionFields};
 use crate::store_visibility_ws::{
     console_turn_from_row, live_console_turn_dto, ConsoleTurnRow, CONSOLE_TURN_COLS,
 };
@@ -100,12 +100,20 @@ fn project_session_state_from_conn(
     observed_at: DateTime<Utc>,
     compact: bool,
 ) -> Result<Option<(Value, Vec<Value>, SessionStateFacts)>, StoreError> {
-    let snapshots = assemble_session_facts(conn, &[session_id.to_string()], observed_at, compact)?;
-    let Some(snapshot) = snapshots.into_iter().next() else {
+    let mut snapshots = assemble_session_facts(
+        conn,
+        &[session_id.to_string()],
+        observed_at,
+        SessionFields {
+            compact,
+            include_heads: true,
+        },
+    )?;
+    let Some(snapshot) = snapshots.facts.into_iter().next() else {
         return Ok(None);
     };
-    let (commit_seq, mut heads_map) = read_typed_sessions_heads(conn, &[session_id.to_string()])?;
-    let heads = heads_map.remove(session_id).unwrap_or_default();
+    let commit_seq = CatalogReadStore::current_commit_seq(conn)?;
+    let heads = snapshots.heads.remove(session_id).unwrap_or_default();
     let row = json!({
         "facts": snapshot,
         "heads": heads,
