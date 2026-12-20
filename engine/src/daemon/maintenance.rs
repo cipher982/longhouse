@@ -27,7 +27,7 @@ impl DaemonState {
                 self.in_flight.len(),
                 self.scheduler.has_pending_work(),
                 self.deferred_retries.len(),
-                self.offline.is_offline,
+                self.offline.is_offline(),
             );
         }
     }

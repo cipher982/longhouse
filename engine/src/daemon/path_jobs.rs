@@ -256,7 +256,7 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
         job,
         events_shipped: 0,
         bytes_shipped: 0,
-        had_connect_error: false,
+        connect_error_at: None,
         had_fatal_db_error: false,
         rerun_priority: None,
         local_retry_after: None,
@@ -590,7 +590,7 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
                 }
             }
             if crate::shipping::client::is_connect_error(&error) {
-                result.had_connect_error = true;
+                result.connect_error_at = Some(Instant::now());
             }
             if is_import_budget {
                 tracing::debug!(
@@ -825,35 +825,12 @@ impl DaemonState {
                             }
                         }
                     }
-                    if result.had_connect_error {
-                        if self.offline.record_connect_error() {
-                            self.shipping_progress.reset_after_sleep(Instant::now());
-                            tracing::warn!(
-                                threshold = OFFLINE_CONNECT_FAILURE_THRESHOLD,
-                                "Connection error threshold reached while processing {} — entering offline mode",
-                                result.job.path.display()
-                            );
-                        } else {
-                            tracing::warn!(
-                                consecutive_connect_errors =
-                                    self.offline.consecutive_connect_failures,
-                                threshold = OFFLINE_CONNECT_FAILURE_THRESHOLD,
-                                "Connection error while processing {}; keeping local shipping active",
-                                result.job.path.display()
-                            );
-                        }
+                    if result.connect_error_at.is_some() {
+                        self.update_connectivity(result.connect_error_at);
                     } else if result.events_shipped > 0 || result.bytes_shipped > 0 {
                         self.last_ship_at = Some(chrono::Utc::now().to_rfc3339());
                         crate::state::source_inventory::invalidate_recent_epoch_progress();
                         self.settled_scan_cache.invalidate_path(&retry_path);
-                        if let Some(duration) = self.offline.mark_online() {
-                            self.last_runtime_truth_signature = None;
-                            self.settled_scan_cache.invalidate_all();
-                            tracing::info!(
-                                "Back online after {:.0}s — resuming shipping",
-                                duration.as_secs_f64()
-                            );
-                        }
                     }
                     if reconciled_to_head
                         && !self.scheduler.has_path(&retry_path)
@@ -909,7 +886,7 @@ impl DaemonState {
             &mut self.in_flight,
             &self.task_context,
             &mut self.shipping_progress,
-            self.offline.is_offline,
+            self.offline.is_offline(),
             archive_repair_is_paused(config.archive_repair_mode),
             &mut self.hot_sources,
         )

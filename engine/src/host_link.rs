@@ -1,6 +1,7 @@
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,9 @@ pub struct HostLinkStatus {
     /// admission, a serving lifecycle frame or a heartbeat acknowledgement.
     #[serde(default)]
     pub last_serving_at: Option<String>,
+    // Order queued upload failures against host replies without relying on the wall clock.
+    #[serde(skip)]
+    pub last_serving_instant: Option<Instant>,
     pub runtime_epoch: Option<String>,
     /// The edge reports this workspace has no route at all: it was deleted.
     /// Cleared by any serving evidence.
@@ -75,6 +79,7 @@ impl HostLink {
             last_acknowledged_at: None,
             fresh_horizon_secs: None,
             last_serving_at: None,
+            last_serving_instant: None,
             runtime_epoch: None,
             workspace_gone: false,
         };
@@ -231,6 +236,7 @@ impl HostLink {
         status.claim = None;
         status.claim_started_at = None;
         status.last_serving_at = Some(now.to_rfc3339());
+        status.last_serving_instant = Some(Instant::now());
         if status.state != "serving" {
             status.state = "serving".to_string();
             status.since = now.to_rfc3339();

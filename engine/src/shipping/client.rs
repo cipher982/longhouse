@@ -1391,18 +1391,6 @@ impl ShipperClient {
             .await
             .context("storage-v2 source resume response is invalid JSON")
     }
-
-    /// Get the ingest URL (for logging).
-    pub async fn health_check(&self) -> Result<bool> {
-        let health_url = self.ingest_url.replace("/api/agents/ingest", "/api/health");
-        let Ok(client) = self.client().await else {
-            return Ok(false);
-        };
-        match client.get(&health_url).send().await {
-            Ok(resp) => Ok(resp.status().is_success()),
-            Err(_) => Ok(false),
-        }
-    }
 }
 
 /// The edge's answer for a workspace that no longer exists: 404 with the

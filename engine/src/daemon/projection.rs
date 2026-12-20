@@ -543,13 +543,13 @@ impl DaemonState {
                                 serde_json::to_value(self.control_channel_status.snapshot()).ok(),
                                 &self.managed_reconciliation,
                                 &mut self.shipping_progress,
-                                self.offline.is_offline,
+                                self.offline.is_offline(),
                                 &mut self.status_file,
                             );
                             let payload = projection.payload.clone();
                             self.last_status_projection = Some(projection);
                             let signature = runtime_truth_signature(&payload);
-                            if !self.offline.is_offline {
+                            if !self.offline.is_offline() {
                                 if runtime_truth_changed(
                                     self.last_runtime_truth_signature.as_deref(),
                                     &signature,
@@ -569,7 +569,7 @@ impl DaemonState {
                                             .ok(),
                                             &self.managed_reconciliation,
                                             &mut self.shipping_progress,
-                                            self.offline.is_offline,
+                                            self.offline.is_offline(),
                                             &self.host_link,
                                             &mut self.status_file,
                                         );
@@ -625,7 +625,7 @@ impl DaemonState {
                 db_pool: self.task_context.db_pool.clone(),
                 parse_tracker: self.parse_tracker.clone(),
                 ship_stats: self.ship_stats.clone(),
-                is_offline: self.offline.is_offline,
+                is_offline: self.offline.is_offline(),
                 last_ship_at: self.last_ship_at.clone(),
                 machine_id: config.shipper_config.machine_name.clone(),
                 managed: self.last_projected_managed_observations.clone(),
@@ -662,7 +662,7 @@ impl DaemonState {
                 db_pool: self.task_context.db_pool.clone(),
                 parse_tracker: self.parse_tracker.clone(),
                 ship_stats: self.ship_stats.clone(),
-                is_offline: self.offline.is_offline,
+                is_offline: self.offline.is_offline(),
                 last_ship_at: self.last_ship_at.clone(),
                 machine_id: config.shipper_config.machine_name.clone(),
                 managed: self.last_projected_managed_observations.clone(),
@@ -723,7 +723,7 @@ impl DaemonState {
         }
         self.observe_keep_awake();
         self.machine_sleeps
-            .tick(&self.client, self.offline.is_offline);
+            .tick(&self.client, self.offline.is_offline());
         // A new Runtime Host build (a deploy shows up as a new serving
         // generation) is the event that clears "server is older than this
         // engine"; look again now instead of at the next short interval.
@@ -758,13 +758,11 @@ impl DaemonState {
             }
         }
         let host_link_status = self.host_link.snapshot();
-        if matches!(host_link_status.state.as_str(), "updating" | "slow_update")
-            && self.host_link_poll_tasks.len() < 3
-        {
-            let client = self.client.clone();
-            self.host_link_poll_tasks
-                .spawn_local(async move { client.poll_runtime_admission().await });
-        }
+        self.offline.poll_if_needed(
+            &self.client,
+            &host_link_status,
+            &mut self.host_link_poll_tasks,
+        );
         if let Some(projection) = self.last_status_projection.as_mut() {
             projection.set_heartbeat_transport(self.heartbeat_transport.clone());
             projection.set_host_link(host_link_status.clone());
@@ -773,14 +771,14 @@ impl DaemonState {
                 serde_json::to_value(self.control_channel_status.snapshot()).ok(),
                 &self.managed_reconciliation,
                 &mut self.shipping_progress,
-                self.offline.is_offline,
+                self.offline.is_offline(),
                 &mut self.status_file,
             );
         } else {
             heartbeat::refresh_existing_status_pulse(
                 &self.managed_reconciliation,
                 &mut self.shipping_progress,
-                self.offline.is_offline,
+                self.offline.is_offline(),
                 &mut self.status_file,
                 &self.heartbeat_transport,
                 Some(&host_link_status),

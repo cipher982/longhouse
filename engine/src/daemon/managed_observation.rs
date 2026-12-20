@@ -979,7 +979,7 @@ impl DaemonState {
                         db_pool: self.task_context.db_pool.clone(),
                         parse_tracker: self.parse_tracker.clone(),
                         ship_stats: self.ship_stats.clone(),
-                        is_offline: self.offline.is_offline,
+                        is_offline: self.offline.is_offline(),
                         last_ship_at: self.last_ship_at.clone(),
                         machine_id: config.shipper_config.machine_name.clone(),
                         managed: self.last_projected_managed_observations.clone(),
@@ -1016,7 +1016,7 @@ impl DaemonState {
                     heartbeat::refresh_existing_status_pulse(
                         &self.managed_reconciliation,
                         &mut self.shipping_progress,
-                        self.offline.is_offline,
+                        self.offline.is_offline(),
                         &mut self.status_file,
                         &self.heartbeat_transport,
                         Some(&self.host_link.snapshot()),
@@ -1168,7 +1168,7 @@ impl DaemonState {
                     heartbeat::refresh_existing_status_pulse(
                         &self.managed_reconciliation,
                         &mut self.shipping_progress,
-                        self.offline.is_offline,
+                        self.offline.is_offline(),
                         &mut self.status_file,
                         &self.heartbeat_transport,
                         Some(&self.host_link.snapshot()),
@@ -1254,7 +1254,7 @@ impl DaemonState {
                     &self.task_context,
                     &mut self.deferred_retries,
                     &mut self.shipping_progress,
-                    self.offline.is_offline,
+                    self.offline.is_offline(),
                     archive_repair_is_paused(config.archive_repair_mode),
                 );
                 let managed_process_pids = managed_process_pids_from_observations(
@@ -1321,7 +1321,7 @@ impl DaemonState {
                     db_pool: self.task_context.db_pool.clone(),
                     parse_tracker: self.parse_tracker.clone(),
                     ship_stats: self.ship_stats.clone(),
-                    is_offline: self.offline.is_offline,
+                    is_offline: self.offline.is_offline(),
                     last_ship_at: self.last_ship_at.clone(),
                     machine_id: config.shipper_config.machine_name.clone(),
                     managed: self.last_projected_managed_observations.clone(),
@@ -1392,7 +1392,7 @@ impl DaemonState {
                 heartbeat::refresh_existing_status_pulse(
                     &self.managed_reconciliation,
                     &mut self.shipping_progress,
-                    self.offline.is_offline,
+                    self.offline.is_offline(),
                     &mut self.status_file,
                     &self.heartbeat_transport,
                     Some(&self.host_link.snapshot()),

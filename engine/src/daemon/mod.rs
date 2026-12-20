@@ -297,44 +297,55 @@ impl WakeGapDetector {
     }
 }
 
-/// Offline / connectivity state.
+#[derive(Default)]
 struct OfflineState {
-    is_offline: bool,
     offline_since: Option<Instant>,
     consecutive_connect_failures: u32,
+    last_serving: Option<Instant>,
 }
 
 impl OfflineState {
-    fn new() -> Self {
-        Self {
-            is_offline: false,
-            offline_since: None,
-            consecutive_connect_failures: 0,
-        }
+    fn is_offline(&self) -> bool {
+        self.offline_since.is_some()
     }
 
-    fn record_connect_error(&mut self) -> bool {
+    // Path results and host notifications arrive on independent queues. Always
+    // apply the latest success first, then count only failures that came after it.
+    fn update(
+        &mut self,
+        host: &crate::host_link::HostLinkStatus,
+        failed_at: Option<Instant>,
+    ) -> Option<Duration> {
+        let mut recovered = None;
+        if self.last_serving != host.last_serving_instant {
+            self.last_serving = host.last_serving_instant;
+            self.consecutive_connect_failures = 0;
+            recovered = self.offline_since.take().map(|since| since.elapsed());
+        }
+        let Some(failure) = failed_at else {
+            return recovered;
+        };
+        if self.is_offline() || self.last_serving.is_some_and(|success| failure <= success) {
+            return recovered;
+        }
         self.consecutive_connect_failures += 1;
-        if self.consecutive_connect_failures < OFFLINE_CONNECT_FAILURE_THRESHOLD {
-            return false;
+        if self.consecutive_connect_failures == OFFLINE_CONNECT_FAILURE_THRESHOLD {
+            self.offline_since = Some(Instant::now());
         }
-        if self.is_offline {
-            return false;
-        }
-        self.is_offline = true;
-        self.offline_since = Some(Instant::now());
-        true
+        recovered
     }
 
-    fn mark_online(&mut self) -> Option<Duration> {
-        self.consecutive_connect_failures = 0;
-        if self.is_offline {
-            let duration = self.offline_since.map(|t| t.elapsed());
-            self.is_offline = false;
-            self.offline_since = None;
-            duration
-        } else {
-            None
+    fn poll_if_needed(
+        &self,
+        client: &ShipperClient,
+        host: &crate::host_link::HostLinkStatus,
+        tasks: &mut JoinSet<Result<()>>,
+    ) {
+        if tasks.is_empty()
+            && (self.is_offline() || matches!(host.state.as_str(), "updating" | "slow_update"))
+        {
+            let client = client.clone();
+            tasks.spawn(async move { client.poll_runtime_admission().await });
         }
     }
 }
@@ -365,7 +376,7 @@ struct PathTaskResult {
     job: PathJob,
     events_shipped: usize,
     bytes_shipped: u64,
-    had_connect_error: bool,
+    connect_error_at: Option<Instant>,
     had_fatal_db_error: bool,
     rerun_priority: Option<WorkPriority>,
     local_retry_after: Option<Duration>,
@@ -878,7 +889,6 @@ struct DaemonState {
     local_status_timer: tokio::time::Interval,
     heartbeat_timer: tokio::time::Interval,
     prune_timer: tokio::time::Interval,
-    health_timer: tokio::time::Interval,
     failed_ship_retry_timer: tokio::time::Interval,
     failed_ship_retry_needed: bool,
     scope_timer: tokio::time::Interval,
@@ -1213,7 +1223,6 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
     // 8. Main event loop
     let fallback_interval = Duration::from_secs(config.fallback_scan_secs.max(10));
     let failed_ship_retry_interval = Duration::from_secs(config.spool_replay_secs.max(5));
-    let health_check_interval = Duration::from_secs(60);
     let prune_interval = crate::state::recover::DAILY_MAINTENANCE_INTERVAL;
     let heartbeat_interval = Duration::from_secs(SERVER_HEARTBEAT_INTERVAL_SECS);
 
@@ -1235,9 +1244,6 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
 
     let mut failed_ship_retry_timer = tokio::time::interval(failed_ship_retry_interval);
     failed_ship_retry_timer.tick().await; // consume first immediate tick
-
-    let mut health_timer = tokio::time::interval(health_check_interval);
-    health_timer.tick().await; // consume first immediate tick
 
     // Armed from the last completed pass, not from process start: an interval
     // timer that begins counting at startup is reset by every restart, and this
@@ -1302,7 +1308,7 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
     tokio::pin!(startup_reconciliation_timer);
     let startup_reconciliation_pending = !startup_archive_mode.is_paused();
 
-    let offline = OfflineState::new();
+    let offline = OfflineState::default();
     let last_ship_at: Option<String> = None;
     let last_runtime_truth_signature: Option<String> = None;
     let session_snapshot_state = SessionSnapshotState::default();
@@ -1510,7 +1516,6 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
         local_status_timer,
         heartbeat_timer,
         prune_timer,
-        health_timer,
         failed_ship_retry_timer,
         failed_ship_retry_needed: true,
         scope_timer,
@@ -1564,14 +1569,14 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
     }
     loop {
         if state.failed_ship_retry_needed
-            && !state.offline.is_offline
+            && !state.offline.is_offline()
             && !state.scheduler.has_pending_work()
         {
             state.failed_ship_retry_needed = false;
             match queue_failed_shipment_retries_if_idle(
                 &mut state.scheduler,
                 &state.conn,
-                state.offline.is_offline,
+                state.offline.is_offline(),
                 config.archive_repair_mode,
                 &mut state.deferred_retries,
             ) {
@@ -1594,7 +1599,7 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
             &state.task_context,
             &mut state.deferred_retries,
             &mut state.shipping_progress,
-            state.offline.is_offline,
+            state.offline.is_offline(),
             archive_repair_is_paused(config.archive_repair_mode),
         );
 
@@ -1745,8 +1750,8 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
             host_link_poll_result = state.host_link_poll_tasks.join_next(), if !state.host_link_poll_tasks.is_empty() => {
                 state.on_host_link_poll_done(host_link_poll_result);
             }
-            host_link_event = state.host_link_changed.changed() => {
-                state.on_host_link_changed(host_link_event);
+            Ok(()) = state.host_link_changed.changed() => {
+                state.update_connectivity(None);
             }
             _ = state.storage_maintenance_tasks.join_next(), if !state.storage_maintenance_tasks.is_empty() => {}
             _ = state.daily_maintenance_tasks.join_next(), if !state.daily_maintenance_tasks.is_empty() => {}
@@ -1775,17 +1780,12 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
                 state.on_phase_projection_due(&config);
             }
 
-            _ = &mut startup_reconciliation_timer, if state.startup_reconciliation_pending && !state.offline.is_offline => {
+            _ = &mut startup_reconciliation_timer, if state.startup_reconciliation_pending && !state.offline.is_offline() => {
                 if state.on_startup_reconciliation_due(&config) {
                     startup_reconciliation_timer
                         .as_mut()
                         .reset(tokio::time::Instant::now() + STARTUP_RECONCILIATION_RETRY);
                 }
-            }
-
-            // Health check when offline (every 60s)
-            _ = state.health_timer.tick(), if state.offline.is_offline => {
-                state.on_health_tick().await;
             }
 
             // Live transcript lane (primary path): provider file appends enqueue
@@ -1807,19 +1807,19 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
 
             // Periodic reconciliation scan — repair missed file-watch work after
             // restarts, sleeps, or dropped OS notifications.
-            _ = state.fallback_timer.tick(), if !state.offline.is_offline => {
+            _ = state.fallback_timer.tick(), if !state.offline.is_offline() => {
                 state.on_fallback_tick(&config);
             }
 
             // Re-stat recently written sources: repairs a lost file event in
             // seconds instead of a reconciliation interval.
-            _ = state.hot_recheck_timer.tick(), if !state.hot_sources.is_empty() && !state.offline.is_offline => {
+            _ = state.hot_recheck_timer.tick(), if !state.hot_sources.is_empty() && !state.offline.is_offline() => {
                 state.on_hot_recheck_tick();
             }
 
             // Retry lane: storage-v2 pending envelopes. Never the primary live
             // transcript lane.
-            _ = state.failed_ship_retry_timer.tick(), if !state.offline.is_offline => {
+            _ = state.failed_ship_retry_timer.tick(), if !state.offline.is_offline() => {
                 state.on_failed_ship_retry_tick(&config);
                 state.failed_ship_retry_needed = true;
             }

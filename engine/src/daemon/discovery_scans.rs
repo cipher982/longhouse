@@ -1099,7 +1099,7 @@ impl DaemonState {
                                 db_pool: self.task_context.db_pool.clone(),
                                 parse_tracker: self.parse_tracker.clone(),
                                 ship_stats: self.ship_stats.clone(),
-                                is_offline: self.offline.is_offline,
+                                is_offline: self.offline.is_offline(),
                                 last_ship_at: self.last_ship_at.clone(),
                                 machine_id: config.shipper_config.machine_name.clone(),
                                 managed: self.last_projected_managed_observations.clone(),

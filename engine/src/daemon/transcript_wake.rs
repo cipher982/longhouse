@@ -636,7 +636,7 @@ impl DaemonState {
                 &self.task_context,
                 &mut self.deferred_retries,
                 &mut self.shipping_progress,
-                self.offline.is_offline,
+                self.offline.is_offline(),
                 archive_repair_is_paused(config.archive_repair_mode),
             );
         }

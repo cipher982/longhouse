@@ -1,5 +1,5 @@
 //! Daemon loop handlers that talk to the Runtime Host: heartbeats, machine
-//! presence, the host link and the offline health check.
+//! presence and connection recovery.
 
 use super::*;
 
@@ -140,7 +140,7 @@ impl DaemonState {
                     serde_json::to_value(self.control_channel_status.snapshot()).ok(),
                     &self.managed_reconciliation,
                     &mut self.shipping_progress,
-                    self.offline.is_offline,
+                    self.offline.is_offline(),
                     &self.host_link,
                     &mut self.status_file,
                 );
@@ -163,7 +163,7 @@ impl DaemonState {
                     serde_json::to_value(self.control_channel_status.snapshot()).ok(),
                     &self.managed_reconciliation,
                     &mut self.shipping_progress,
-                    self.offline.is_offline,
+                    self.offline.is_offline(),
                     &self.host_link,
                     &mut self.status_file,
                 );
@@ -187,50 +187,50 @@ impl DaemonState {
         }
     }
 
-    pub(super) fn on_host_link_changed(
-        &mut self,
-        host_link_event: Result<(), watch::error::RecvError>,
-    ) {
-        if host_link_event.is_ok() {
-            let serving_generation = self.host_link.serving_generation();
-            if serving_generation > self.last_serving_generation {
-                self.last_serving_generation = serving_generation;
-                let now = Instant::now();
-                for retry in self.deferred_retries.values_mut() {
-                    retry.due_at = now;
-                }
-                self.runtime_outbox_consecutive_failures = 0;
-                self.runtime_outbox_retry_after = None;
-                self.adaptive_limiter.reset_backpressure_cooldown();
-                self.outbox_timer.reset_immediately();
-                self.failed_ship_retry_timer.reset_immediately();
-                self.heartbeat_timer.reset_immediately();
-                self.pending_truth_heartbeat = None;
-            }
+    pub(super) fn update_connectivity(&mut self, failed_at: Option<Instant>) {
+        let was_offline = self.offline.is_offline();
+        let recovered = self
+            .offline
+            .update(&self.host_link_changed.borrow(), failed_at);
+        if !was_offline && self.offline.is_offline() {
+            self.shipping_progress.reset_after_sleep(Instant::now());
+            tracing::warn!(
+                threshold = OFFLINE_CONNECT_FAILURE_THRESHOLD,
+                "Connection error threshold reached, entering offline mode"
+            );
         }
-    }
-
-    pub(super) async fn on_health_tick(&mut self) {
-        match self.client.health_check().await {
-            Ok(true) => {
-                if let Some(duration) = self.offline.mark_online() {
-                    self.shipping_progress.reset_after_sleep(Instant::now());
-                    self.last_runtime_truth_signature = None;
-                    tracing::info!(
-                        "Back online after {:.0}s — resuming shipping",
-                        duration.as_secs_f64()
-                    );
-                }
+        if let Some(duration) = recovered {
+            self.shipping_progress.reset_after_sleep(Instant::now());
+            self.last_runtime_truth_signature = None;
+            self.settled_scan_cache.invalidate_all();
+            tracing::info!(
+                "Back online after {:.0}s, resuming shipping",
+                duration.as_secs_f64()
+            );
+        }
+        let serving_generation = self.host_link.serving_generation();
+        let generation_changed = serving_generation > self.last_serving_generation;
+        if generation_changed {
+            self.last_serving_generation = serving_generation;
+            let now = Instant::now();
+            for retry in self.deferred_retries.values_mut() {
+                retry.due_at = now;
             }
-            _ => {
-                tracing::debug!("Still offline (health check failed)");
-            }
+            self.runtime_outbox_consecutive_failures = 0;
+            self.runtime_outbox_retry_after = None;
+            self.adaptive_limiter.reset_backpressure_cooldown();
+            self.outbox_timer.reset_immediately();
+        }
+        if generation_changed || recovered.is_some() {
+            self.failed_ship_retry_timer.reset_immediately();
+            self.heartbeat_timer.reset_immediately();
+            self.pending_truth_heartbeat = None;
         }
     }
 
     pub(super) fn on_truth_heartbeat_due(&mut self) {
         if let Some(pending) = self.pending_truth_heartbeat.take() {
-            if !self.offline.is_offline
+            if !self.offline.is_offline()
                 && runtime_truth_changed(
                     self.last_runtime_truth_signature.as_deref(),
                     &pending.signature,
@@ -245,7 +245,7 @@ impl DaemonState {
                     serde_json::to_value(self.control_channel_status.snapshot()).ok(),
                     &self.managed_reconciliation,
                     &mut self.shipping_progress,
-                    self.offline.is_offline,
+                    self.offline.is_offline(),
                     &self.host_link,
                     &mut self.status_file,
                 );
@@ -264,53 +264,136 @@ impl DaemonState {
     }
 
     pub(super) fn on_heartbeat_tick(&mut self) {
-        if let Some(projection) = self.last_status_projection.as_mut() {
-            projection.set_heartbeat_transport(self.heartbeat_transport.clone());
-            projection.set_host_link(self.host_link.snapshot());
-            heartbeat::write_status_file(
-                projection,
-                serde_json::to_value(self.control_channel_status.snapshot()).ok(),
-                &self.managed_reconciliation,
-                &mut self.shipping_progress,
-                self.offline.is_offline,
-                &mut self.status_file,
-            );
-            if !self.offline.is_offline {
-                if self.heartbeat_post_tasks.is_empty() {
-                    self.heartbeat_transport
-                        .record_attempt(chrono::Utc::now().to_rfc3339());
-                    projection.set_heartbeat_transport(self.heartbeat_transport.clone());
-                    projection.set_host_link(self.host_link.snapshot());
-                    heartbeat::write_status_file(
-                        projection,
-                        serde_json::to_value(self.control_channel_status.snapshot()).ok(),
-                        &self.managed_reconciliation,
-                        &mut self.shipping_progress,
-                        self.offline.is_offline,
-                        &mut self.status_file,
-                    );
-                    let payload = projection.payload.clone();
-                    let signature = runtime_truth_signature(&payload);
-                    self.last_runtime_truth_signature = Some(signature.clone());
-                    self.pending_truth_heartbeat = None;
-                    spawn_heartbeat_post(
-                        &mut self.heartbeat_post_tasks,
-                        self.client.clone(),
-                        payload,
-                        signature,
-                        "periodic_heartbeat",
-                        &mut self.acknowledged_machine_evidence,
-                    );
-                } else {
-                    tracing::debug!(
-                        "Skipping periodic heartbeat while a heartbeat POST is still in flight"
-                    );
-                }
-            }
-        } else {
+        let Some(projection) = self.last_status_projection.as_mut() else {
             tracing::debug!(
                 "Skipping periodic heartbeat until the startup managed observation scan completes"
             );
+            return;
+        };
+        let offline = self.offline.is_offline();
+        let send = !offline && self.heartbeat_post_tasks.is_empty();
+        if send {
+            self.heartbeat_transport
+                .record_attempt(chrono::Utc::now().to_rfc3339());
         }
+        projection.set_heartbeat_transport(self.heartbeat_transport.clone());
+        projection.set_host_link(self.host_link.snapshot());
+        heartbeat::write_status_file(
+            projection,
+            serde_json::to_value(self.control_channel_status.snapshot()).ok(),
+            &self.managed_reconciliation,
+            &mut self.shipping_progress,
+            offline,
+            &mut self.status_file,
+        );
+        if send {
+            let payload = projection.payload.clone();
+            let signature = runtime_truth_signature(&payload);
+            self.last_runtime_truth_signature = Some(signature.clone());
+            self.pending_truth_heartbeat = None;
+            spawn_heartbeat_post(
+                &mut self.heartbeat_post_tasks,
+                self.client.clone(),
+                payload,
+                signature,
+                "periodic_heartbeat",
+                &mut self.acknowledged_machine_evidence,
+            );
+        } else if !offline {
+            tracing::debug!(
+                "Skipping periodic heartbeat while a heartbeat POST is still in flight"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    #[tokio::test]
+    async fn offline_recovery_requires_open_admission() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = crate::config::ShipperConfig {
+            api_url: format!("http://{}", listener.local_addr().unwrap()),
+            ..Default::default()
+        };
+        let client = ShipperClient::with_compression(
+            &config,
+            crate::pipeline::compressor::CompressionAlgo::Gzip,
+        )
+        .unwrap();
+        let link = client.host_link();
+        link.observe_serving_evidence(Some("same"));
+        let mut changed = link.subscribe();
+        let mut state = OfflineState::default();
+        let mut tasks = JoinSet::new();
+        for _ in 0..OFFLINE_CONNECT_FAILURE_THRESHOLD {
+            state.update(&changed.borrow(), Some(Instant::now()));
+        }
+        assert!(state.is_offline());
+
+        for admission in ["invalid", "draining", "open"] {
+            state.poll_if_needed(&client, &link.snapshot(), &mut tasks);
+            let (socket, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut request = String::new();
+            socket.read_line(&mut request).await.unwrap();
+            assert!(request.starts_with("GET /api/health "));
+            // The next tick can run while the server is still holding the first response.
+            state.poll_if_needed(&client, &link.snapshot(), &mut tasks);
+            assert_eq!(tasks.len(), 1);
+            let body = if admission == "invalid" {
+                "invalid JSON".to_string()
+            } else {
+                serde_json::json!({"runtime": {"epoch": "same", "admission": admission}})
+                    .to_string()
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            let poll = tasks.join_next().await.unwrap().unwrap();
+            assert_eq!(poll.is_err(), admission == "invalid");
+            let recovered = state.update(&changed.borrow_and_update(), None);
+            assert_eq!(recovered.is_some(), admission == "open");
+            assert_eq!(state.is_offline(), admission != "open");
+        }
+        state.poll_if_needed(&client, &link.snapshot(), &mut tasks);
+        assert!(tasks.is_empty());
+    }
+
+    #[test]
+    fn offline_recovery_counts_only_consecutive_failures() {
+        let link = crate::host_link::HostLink::new();
+        let mut state = OfflineState::default();
+        let failed_at = Instant::now();
+        for _ in 0..OFFLINE_CONNECT_FAILURE_THRESHOLD {
+            state.update(&link.snapshot(), Some(failed_at));
+        }
+        assert!(state.is_offline());
+
+        link.record_heartbeat_ack(Some(120));
+        // A new failure beats the queued recovery notification to the daemon.
+        let recovered = state.update(&link.snapshot(), Some(Instant::now()));
+        assert!(recovered.is_some());
+        assert!(!state.is_offline());
+        assert_eq!(state.consecutive_connect_failures, 1);
+        // Neither that delayed notification nor old errors can change the new streak.
+        assert!(state.update(&link.snapshot(), None).is_none());
+        for _ in 0..OFFLINE_CONNECT_FAILURE_THRESHOLD {
+            state.update(&link.snapshot(), Some(failed_at));
+        }
+        link.note_runtime_epoch(Some("new"));
+        state.update(&link.snapshot(), None);
+        assert_eq!(state.consecutive_connect_failures, 1);
+        link.observe_serving_evidence(Some("new"));
+        state.update(&link.snapshot(), None);
+        assert_eq!(state.consecutive_connect_failures, 0);
     }
 }
