@@ -73,7 +73,7 @@ scenarios:
     fault: cross_surface_contract_drift
     deterministic:
       - runtime-host/crates/longhouse-runtime/src/control_dispatch.rs::session_state_contract_manifest_matches_python_fingerprint_exactly
-      - runtime-host/crates/longhouse-runtime/src/routes_streams.rs::timeline_sse_wakes_on_catalog_event_resyncs_on_lag_and_cancels_cleanly
+      - runtime-host/crates/longhouse-runtime/src/routes_streams/timeline/tests.rs::timeline_sse_wakes_on_catalog_event_resyncs_on_lag_and_cancels_cleanly
     live: required
     expect: [same_commit, same_versions, same_primary_and_access_keys]
   - id: F12
