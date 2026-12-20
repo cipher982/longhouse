@@ -125,6 +125,19 @@ final class HTTPOutboxUITests: XCTestCase {
             throw ProofFailure(description: "PhotosPicker selection did not reach the production attachment tray")
         }
 
+        let thumbnail = app.buttons["session-chat-attachment-thumb"]
+        XCTAssertTrue(thumbnail.waitToExist(timeout: 5))
+        thumbnail.tap()
+        let done = app.buttons["session-chat-attachment-preview-done"]
+        XCTAssertTrue(done.waitToExist(timeout: 5))
+        XCTAssertFalse(app.buttons["Remove"].exists)
+        let preview = XCTAttachment(screenshot: app.screenshot())
+        preview.name = "photo-preview"
+        preview.lifetime = .keepAlways
+        add(preview)
+        done.tap()
+        XCTAssertTrue(thumbnail.waitToExist(timeout: 5))
+
         let message = "HTTP outbox proof \(UUID().uuidString)"
         composer.tap()
         composer.typeText(message)

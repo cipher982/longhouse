@@ -966,7 +966,7 @@ struct ModelChip: View {
                         .fill(Ember.signalAttention)
                         .frame(width: 6, height: 6)
                         .accessibilityHidden(true)
-                } else {
+                } else if !showsEffort {
                     Image(systemName: "cpu")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(Ember.textMuted)

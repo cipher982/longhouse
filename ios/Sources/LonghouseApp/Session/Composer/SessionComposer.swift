@@ -911,11 +911,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                             }
                         } label: {
                             HStack(spacing: 5) {
-                                ProviderGlyph(provider: detail.provider, size: 13, variant: .bare)
-                                Text(ProviderBrands.displayName(detail.provider))
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(Ember.textSecondary)
-                                    .lineLimit(1)
+                                ProviderGlyph(provider: detail.provider, size: 15, variant: .bare)
                                 Image(systemName: "chevron.up.chevron.down")
                                     .font(.system(size: 9, weight: .semibold))
                                     .foregroundStyle(.secondary)
@@ -927,6 +923,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                                 Capsule().strokeBorder(Ember.hairline, lineWidth: 1)
                             }
                         }
+                        .accessibilityLabel("Agent, \(ProviderBrands.displayName(detail.provider))")
                         .accessibilityIdentifier("session-agent-chip")
                     }
 

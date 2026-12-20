@@ -2,10 +2,9 @@ import SwiftUI
 import UIKit
 
 /// Full-screen look at an image waiting in the composer tray: pinch or
-/// double-tap to zoom, Done to go back to typing, Remove to drop it.
+/// double-tap to zoom, Done to go back to typing.
 struct AttachmentPreview: View {
     let image: UIImage
-    let onRemove: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -15,22 +14,15 @@ struct AttachmentPreview: View {
                 .ignoresSafeArea()
                 .accessibilityLabel("Attached image")
         }
-        .overlay(alignment: .top) {
-            HStack {
-                Button("Remove", role: .destructive) {
-                    onRemove()
-                    dismiss()
-                }
-                .accessibilityIdentifier("session-chat-attachment-preview-remove")
-                Spacer()
-                Button("Done") { dismiss() }
-                    .fontWeight(.semibold)
-                    .accessibilityIdentifier("session-chat-attachment-preview-done")
-            }
-            .buttonStyle(.bordered)
-            .tint(.white)
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
+        .overlay(alignment: .topLeading) {
+            Button("Done") { dismiss() }
+                .fontWeight(.semibold)
+                .accessibilityIdentifier("session-chat-attachment-preview-done")
+                .buttonStyle(.borderedProminent)
+                .tint(.black.opacity(0.7))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
         }
         .statusBarHidden()
     }

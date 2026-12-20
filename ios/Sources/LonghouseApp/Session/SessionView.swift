@@ -596,6 +596,22 @@ struct SessionView: View {
     // the blurred ghost controls seen in the cold-open transition.
     private var overflowMenu: some View {
         Menu {
+            if let detail = viewModel.detail,
+               let parent = detail.continuedFromSessionId,
+               detail.continuationKind == "continuation" || detail.continuationKind == "fork" {
+                Button {
+                    if let onOpenSession {
+                        onOpenSession(parent)
+                    } else {
+                        branchedSessionRoute = SessionRoute(sessionId: parent, fallbackTitle: detail.displayTitle, fallbackSubtitle: nil)
+                    }
+                } label: {
+                    Label(
+                        detail.continuationKind == "fork" ? "View original session" : "View previous session",
+                        systemImage: "arrow.triangle.branch"
+                    )
+                }
+            }
             if let detail = viewModel.detail, detail.stateFacts.resume.isAvailable {
                 Button {
                     Task {
@@ -971,17 +987,6 @@ struct SessionView: View {
     @ViewBuilder
     private var composer: some View {
         if let detail = viewModel.detail {
-            if let parent = detail.continuedFromSessionId, detail.continuationKind == "continuation" || detail.continuationKind == "fork" {
-                Button(detail.continuationKind == "fork" ? "Forked session · View original" : "Continued from an earlier session") {
-                    if let onOpenSession {
-                        onOpenSession(parent)
-                    } else {
-                        branchedSessionRoute = SessionRoute(sessionId: parent, fallbackTitle: detail.displayTitle, fallbackSubtitle: nil)
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(Ember.gold)
-            }
             let composerUnavailable = !SessionComposerControlState.isVisible(for: detail) && !viewModel.isRelocationSelected
             if handoffTarget != nil && (detail.stateFacts.primary?.key == "provider_error"
                 || detail.stateFacts.primary?.key == "provider_auth_required"
@@ -1159,7 +1164,7 @@ struct SessionView: View {
         }
         .fullScreenCover(item: $previewingAttachment) { item in
             if let image = item.thumbnail {
-                AttachmentPreview(image: image) { attachmentStore.remove(item.id) }
+                AttachmentPreview(image: image)
             }
         }
         .photosPicker(
