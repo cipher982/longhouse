@@ -9,6 +9,8 @@ const media: Record<string, string> = {
 };
 const textFile = /\.(?:md|markdown|txt|log|csv|tsv|jsonl?|xml|svg|css|sql|tsx?|jsx?|mjs|cjs|py|rs|sh|swift|rb|php|java|kt|go|cpp|h|c|cs|toml|ya?ml|ini|diff|patch|html?)$/i;
 const MAX_TEXT = 4 * 1024 * 1024;
+// Self-contained mockups embed assets and need the entire document to render.
+const MAX_HTML_MIB = 100;
 const SNIFF_BYTES = 8 * 1024;
 const BLOB_FOLD_BYTES = 8 * 1024 * 1024;
 const PROGRESS_INTERVAL_MS = 80;
@@ -422,8 +424,12 @@ export async function previewFile(
       return;
     }
 
-    const truncated = blob.size > MAX_TEXT;
-    if (truncated) {
+    const html = ext === "html" || ext === "htm";
+    if (html && blob.size > MAX_HTML_MIB * 1024 * 1024) {
+      body.textContent = `HTML previews are limited to ${MAX_HTML_MIB} MiB. Download the file to open it.`;
+      return;
+    }
+    if (!html && blob.size > MAX_TEXT) {
       const text = await decodeUtf8Slice(blob, MAX_TEXT);
       if (!dialog.open) return;
       if (text === null) {
@@ -445,7 +451,6 @@ export async function previewFile(
 
     const text = await blob.text();
     if (!dialog.open) return;
-    const html = ext === "html" || ext === "htm";
     const renderMarkdown = (ext === "md" || ext === "markdown") && text.length <= 200000 && options?.markdown;
     if (html || renderMarkdown) {
       const toggle = document.createElement("button");

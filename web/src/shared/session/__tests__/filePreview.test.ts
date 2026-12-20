@@ -58,11 +58,32 @@ it("sniffs UTF-8 unknown extensions including split multi-byte boundary at 8 KiB
   expect(document.querySelector("dialog pre")?.textContent).toContain("🚀");
 });
 
-it("previews files over 4 MiB with a truncation banner instead of download-only", async () => {
+it("previews logs over 4 MiB with a truncation banner", async () => {
   const big = "x".repeat(4 * 1024 * 1024 + 128);
   await previewFile("huge.log", "demo", async () => new Blob([big]));
   expect(document.querySelector(".preview-truncated")?.textContent).toContain("Showing first 4.0 MiB");
   expect(document.querySelector("dialog pre")?.textContent?.length).toBe(4 * 1024 * 1024);
+});
+
+it("sends the entire HTML document to the sandbox past the 4 MiB text limit", async () => {
+  const html = "<!--" + "x".repeat(4 * 1024 * 1024) + "--><p>Last element</p>";
+  await previewFile("mock.html", "demo", async () => new Blob([html]));
+  const frame = document.querySelector<HTMLIFrameElement>("dialog iframe")!;
+  expect(frame?.getAttribute("sandbox")).toBe("allow-scripts");
+  const send = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
+  frame.dispatchEvent(new Event("load"));
+  expect(send).toHaveBeenCalledWith(html, "*");
+  expect(document.querySelector(".preview-truncated")).toBeNull();
+  document.querySelector("dialog")!.close();
+});
+
+it("offers only a download for HTML over 100 MiB", async () => {
+  const mib = new Blob(["x".repeat(1024 * 1024)]);
+  const oversized = new Blob([...Array(100).fill(mib), "x"]);
+  await previewFile("mock.HTM", "demo", async () => oversized);
+  expect(document.querySelector("dialog a[download]")?.getAttribute("download")).toBe("mock.HTM");
+  expect(document.querySelector("dialog iframe, dialog pre")).toBeNull();
+  expect(document.querySelector("dialog section")?.textContent).toContain("100 MiB");
 });
 
 it("renders SVG via data URL, keeps downloads octet-stream, and supports Source toggle", async () => {
