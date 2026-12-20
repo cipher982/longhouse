@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-cNI++VxZAvx9QbvvK/hFoVvW5JfAParXq14AdoObnSU='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-06/Iq0LzJoNKhTGaigIQLv2BvjyvgX7KzChKb8N29gQ='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -2320,7 +2320,7 @@ summary:has(> .run-dot) {
 	var DRIVE_PATH = /^[a-z]:[\\/]/i;
 	var ABSOLUTE_PATH = /^(?:\/|~\/|[a-z]:[\\/])/i;
 	var PATH_LIKE_LABEL = /^(?:file:|\/|~\/|[a-z]:[\\/])/i;
-	var HOME_PREFIX = /^\/(?:Users|home)\/[^/\s]+(?=\/|$)/;
+	var HOME_PREFIX = /^\/(?:Users|home)\/(?![Ss][Hh][Aa][Rr][Ee][Dd](?=\/|$))[^/\s]+(?=\/|$)/;
 	var LINE_FRAGMENT = /^L(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?$/i;
 	var BARE_FILE_LINE = /^[^:/?#\s]+:\d+(?:[:-]\d+)?$/;
 	var LINE_SUFFIX = /:(\d+)(?:([:-])(\d+))?$/;
