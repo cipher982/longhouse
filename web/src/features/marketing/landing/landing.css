@@ -436,7 +436,7 @@
   .sample-line mark { background: #f6da97; color: #211f12; border-radius: 2px; box-shadow: 1px 0 #f6da97, -1px 0 #f6da97; }
   .landing-provider-summary { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
 
-  .field-section, .field-intro, .field-recording {
+  .field-section, .field-intro {
     display: grid;
     grid-template-columns: 1fr 1.65fr;
     gap: 6%;
@@ -466,11 +466,15 @@
   .field-steps details[open] { padding-bottom: 0; }
   .field-demos { background: #151b18; color: #f8f5e8; color-scheme: dark; }
   .field-demos .landing-section-inner .landing-section-inner { width: 100%; }
-  .field-recording { align-items: center; padding-bottom: 44px; }
-  .field-recording p { margin-top: 20px; color: #d9ddd6; }
-  .field-recording code { color: #f4c573; background: none; padding: 0; }
-  .field-recording small { display: block; color: #bbbfba; margin-top: 18px; }
-  .landing-hero-stage { min-width: 0; }
+  .field-demos { padding-block: clamp(28px, 4svh, 48px); }
+  .field-recording { width: min(100%, 1000px, max(710px, 122svh)); margin-inline: auto; padding-bottom: 28px; }
+  .field-recording h2 { font-size: clamp(32px, 3.4vw, 46px); text-wrap: balance; }
+  .field-recording > p { margin: 10px 0 22px; font-size: clamp(16px, 1.35vw, 19px); color: #d9ddd6; line-height: 1.42; text-wrap: pretty; }
+  .field-recording > small { display: block; color: #bbbfba; font-size: 13px; margin-top: 10px; }
+  @media (width < 780px) {
+    .field-recording { max-width: 448px; }
+    .field-recording > p { margin-bottom: 16px; }
+  }
   .landing-page details { border-top: 1px solid var(--rule); }
   .field-demos details { border-color: #414e46; }
   .landing-page summary { cursor: pointer; font-weight: 550; padding: 17px 0; list-style: none; }
@@ -540,7 +544,7 @@
     .field-brand img { width: 26px; height: 26px; }
     .landing-footer-cta-buttons { gap: 18px; font-size: 14px; }
     .landing-page .field-action { padding: 12px 18px; }
-    .landing-hero, .field-section, .field-intro, .field-recording, .landing-pricing-grid { grid-template-columns: 100%; gap: 26px; }
+    .landing-hero, .field-section, .field-intro, .landing-pricing-grid { grid-template-columns: 100%; gap: 26px; }
     .landing-hero { padding-block: 33px 22px; gap: 27px; }
     .landing-hero h1 { font-size: clamp(49px, 14.4vw, 70px); margin-bottom: 15px; }
     .hero-pitch p { max-width: 46ch; font-size: 16px; line-height: 1.53; letter-spacing: -.014em; }

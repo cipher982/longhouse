@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HANDOFF, HERO_CHAPTERS, HERO_POSTER_SEC, HERO_SESSIONS } from "@longhouse/video/demo";
+import { HANDOFF, HERO_CHAPTERS, HERO_POSTER_SEC, HERO_SESSIONS, HERO_TIMING, HERO_DURATION_SEC, heroFrame } from "@longhouse/video/demo";
 import { HeroDemo } from "../HeroDemo";
 
 class MockIntersectionObserver {
@@ -29,34 +29,53 @@ describe("HeroDemo", () => {
     vi.unstubAllGlobals();
   });
 
-  it("starts on the agents chapter with one dot per chapter", () => {
-    render(<HeroDemo aria-label="Longhouse demo" />);
-
-    const dots = screen.getAllByRole("button", { name: /^Part / });
-    expect(dots).toHaveLength(HERO_CHAPTERS.length);
-    expect(dots[0]).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText(HERO_CHAPTERS[0].caption)).toBeInTheDocument();
+  it("starts with Claude selected in the phone list, with all three real terminals", () => {
+    const { container } = render(<HeroDemo aria-label="Longhouse demo" />);
+    for (const [index, chapter] of HERO_CHAPTERS.entries()) {
+      expect(screen.getByRole("button", { name: chapter.caption })).toHaveAttribute("aria-pressed", String(index === 0));
+    }
+    expect(container.querySelectorAll(".hero-demo-terminal")).toHaveLength(3);
+    expect(container.querySelector(".hero-stage-terminal")).toHaveAttribute("data-agent", "claude");
   });
 
-  it("seeks to a chapter when its dot is clicked", () => {
-    render(<HeroDemo aria-label="Longhouse demo" />);
-
-    const dots = screen.getAllByRole("button", { name: /^Part / });
-    fireEvent.click(dots[1]);
-
-    expect(dots[1]).toHaveAttribute("aria-pressed", "true");
-    expect(dots[0]).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByText(HERO_CHAPTERS[1].caption)).toBeInTheDocument();
+  it("can pause and switch to the pasted prompt on another machine", () => {
+    const { container } = render(<HeroDemo aria-label="Longhouse demo" />);
+    fireEvent.click(screen.getByRole("button", { name: "Pause recording" }));
+    fireEvent.click(screen.getByRole("button", { name: "Codex on devbox" }));
+    expect(container.querySelector(".hero-stage-terminal")).toHaveAttribute("data-agent", "codex");
+    expect(container.querySelector(".hero-phone-user")).toHaveTextContent(HERO_CHAPTERS[1].prompt);
+    expect(screen.getByRole("button", { name: "Play recording" })).toBeInTheDocument();
   });
 
-  it("freezes on the handoff under reduced motion", () => {
+  it("freezes on a labeled send and allows switching under reduced motion", () => {
     setReducedMotion(true);
+    const { container } = render(<HeroDemo aria-label="Longhouse demo" />);
+    expect(container.querySelector(".hero-phone-user")).toHaveTextContent(HANDOFF.prompt);
+    expect(screen.queryByRole("button", { name: "Pause recording" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "OpenCode on homelab" }));
+    expect(container.querySelector(".hero-phone-user")).toHaveTextContent(HERO_CHAPTERS[2].prompt);
+  });
+});
 
-    render(<HeroDemo aria-label="Longhouse demo" />);
+describe("phone to terminal playback", () => {
+  it.each(HERO_CHAPTERS)("shows the actual $id prompt before its reply", chapter => {
+    const { timeline } = chapter.session;
+    const frame = (sec: number) => heroFrame(chapter.startSec + sec);
+    expect(frame(HERO_TIMING.sendSec - 0.01).replaySec).toBe(chapter.hold);
+    for (const sec of [HERO_TIMING.landSec + 0.01, HERO_POSTER_SEC, HERO_TIMING.playSec - 0.01]) {
+      const state = frame(sec);
+      expect(state.replaySec).toBe(chapter.pasted);
+      const grid = timeline.states.filter(s => s.t <= state.replaySec).at(-1)!;
+      const screenText = grid.rows.flatMap(i => timeline.rowPool[i].map(run => run.text)).join("");
+      expect(screenText.replace(/\s/g, "")).toContain(chapter.prompt.replace(/\s/g, ""));
+      expect(state.reply).toHaveLength(0);
+    }
+    expect(frame(HERO_TIMING.finishSec + 0.01).done).toBe(true);
+    expect(frame(HERO_TIMING.chapterSec - 0.01).list).toBe(1);
+  });
 
-    const dots = screen.getAllByRole("button", { name: /^Part / });
-    expect(dots[2]).toHaveAttribute("aria-pressed", "true");
-    expect(HERO_POSTER_SEC).toBeGreaterThan(HERO_CHAPTERS[2].startSec);
+  it("loops directly back to the opening list", () => {
+    expect(heroFrame(HERO_DURATION_SEC)).toEqual(heroFrame(0));
   });
 });
 

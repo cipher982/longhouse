@@ -18,19 +18,12 @@ export function DemoSection() {
     <section className="field-demos" id="steer-playground">
       <div className="landing-section-inner">
         <div className="field-recording" id="try">
-          <div>
-            <h2>From the terminal to your phone</h2>
-            <p>Run <code>longhouse claude</code> instead of <code>claude</code>.
-              You still type in the same terminal. Open the session on your phone and ask Claude to add a test.
-              You’ll see the reply in both places.</p>
-            <p>The agent uses your existing account and works on the original machine. Keep that machine awake.</p>
-            <small>Recorded terminals with scripted model replies.</small>
-          </div>
-          <div className="landing-hero-stage">
-            <AfterHydration fallback={<HeroDemoFallback />}>
-              <HeroDemo aria-label="Recorded sessions join the timeline, then a phone sends a follow-up to Claude Code" />
-            </AfterHydration>
-          </div>
+          <h2>Send a prompt from your phone</h2>
+          <p>Pick a session in Longhouse. The agent keeps working on your computer.</p>
+          <AfterHydration fallback={<HeroDemoFallback />}>
+            <HeroDemo aria-label="A phone sends prompts to Claude Code on macbook, Codex on devbox and OpenCode on homelab. Each reply appears on both screens." />
+          </AfterHydration>
+          <small>Recorded terminals with scripted replies.</small>
         </div>
         <details id="live-demo" onToggle={(event) => {
           setLive(event.currentTarget.open);

@@ -2414,6 +2414,13 @@
       ]
     },
     {
+      "path": "web/src/features/marketing/hero-demo/__tests__/HeroDemo.test.tsx",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "web/src/features/marketing/landing/SampleArchive.tsx",
       "providers": [
         "antigravity",

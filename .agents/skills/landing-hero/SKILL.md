@@ -14,15 +14,18 @@ so they stay out of public analytics. See `zerg-ui` for CI and campaign checks.
 
 ## What it is
 
-The hero is DOM, not a video. `HeroDemo` (a lazy chunk) runs one looping rAF
-clock over an absolutely positioned stage. Layer rects come from the measured
-width (`heroLayout.ts`), so layers move between layouts. The content is literal
-PTY output from real provider binaries, recorded in a sandbox and replayed as
-styled text. There is one story, identical on every loop:
+The first recording below the fold uses real PTY output from the provider
+binaries with scripted model replies. The lazy `HeroDemo` chunk renders the
+recorded cells in the DOM. One clock drives three phone sends. Claude Code
+gets a follow-up in an existing session. Codex and OpenCode get the first
+prompt in their respective recordings. Each chapter opens the named session,
+types the prompt, sends it and holds the pasted text before playback resumes.
+The same machine and reply must appear on both screens.
 
-1. **agents**: Claude Code, Codex and OpenCode tiles, each on a small task in the same demo repo.
-2. **timeline**: the tiles shrink into rows in the web timeline's grammar (glyph, title = prompt, preview = final reply, mode chip).
-3. **handoff**: the Claude row grows back into its terminal. An iOS-styled screen sends a follow-up, a relay path carries it, and the same recorded Claude session (`claude-handoff`, two turns) does the work while the phone mirrors the replies.
+Desktop keeps all three terminals visible. Narrow screens show the selected
+terminal under the phone. The provider buttons seek to a chapter. While paused
+or under reduced motion, they show the landed prompt. Verify all three providers
+and check the loop boundary, including the phone list.
 
 `video/src/demo/story.ts` is the narrative source. Every visible string derives
 from a recording's meta (prompts) or its fixture (replies), and `HERO_TIMING`
@@ -54,8 +57,8 @@ providers.yml (pinned source, auth mode, sentinels)
 | `video/src/demo/` | `story.ts` (hero narrative), `script.ts` (export lane), `recordings.ts` (typed grid exports) |
 | `video/src/terminal/TerminalGrid.tsx` | grid renderer, shared by both lanes; no Remotion imports |
 | `video/src/compositions/ControlRoom.tsx` | Remotion export composition |
-| `web/src/features/marketing/hero-demo/` | `HeroDemo.tsx` (stage, relay, caption), `heroLayout.ts`, `HeroTimeline.tsx`, `HeroPhone.tsx`, `useDemoClock.ts` (offscreen pause, reduced-motion freeze, `?demoT=` freeze), `ResponsiveTerminal.tsx` |
-| `web/src/features/marketing/landing/HeroSection.tsx` | hero copy and `HeroDemo` mount. The route is prerendered, so static HTML and hydration show `HeroDemoFallback` and `AfterHydration` mounts the lazy `HeroDemo` |
+| `web/src/features/marketing/hero-demo/` | `HeroDemo.tsx` (stage, relay, playback controls), `HeroPhone.tsx`, `useDemoClock.ts` (offscreen pause, reduced-motion freeze, `?demoT=` freeze), `ResponsiveTerminal.tsx` |
+| `web/src/features/marketing/landing/DemoSection.tsx` | recording copy and `HeroDemo` mount. The route is prerendered, so static HTML and hydration show `HeroDemoFallback` and `AfterHydration` mounts the lazy `HeroDemo` |
 | `web/src/features/marketing/landing/SteerPlayground.tsx`, `hero-demo/LiveDemo.tsx` | separate below-the-fold live sandbox where a visitor sends one real instruction. The hero stays the recorded story |
 | `scripts/ui-fixtures/landingShowcase.ts` | curated data for `make landing-screenshots` |
 
@@ -143,7 +146,7 @@ Compile and render:
 
 - **No emulator in any frame path.** Async writes and out-of-order frames cause nondeterminism. Compile offline to a grid timeline and render as a pure lookup. `compile.ts` is deterministic: same cast, same bytes.
 - **`agg` is a visual oracle only.** Its GIF clock drifts about a second.
-- **Derive the steer message and window from the recording.** `compile.ts` stamps the exact prompt from the recorder's meta sidecar plus `promptIdleSec` and `promptTypedSec` into each grid. Consumers call `recordingPrompt(grid)` and `steerWindow(grid)`. To change the message, change the prompt in `providers.yml` and re-record. `HeroDemo.test.tsx` asserts titles are the recorded prompts and the follow-up differs from the finished task.
+- **Derive the steer message and window from the recording.** `compile.ts` stamps the exact prompt from the recorder's meta sidecar plus `promptIdleSec` and `promptTypedSec` into each grid. The landing page uses `recordingTurns(grid)` and `firstShownSec` for the send and reply anchors. To change the message, change the prompt in `providers.yml` and re-record. `HeroDemo.test.tsx` asserts titles are the recorded prompts and the follow-up differs from the finished task.
 - **All web animation derives from the clock's `tSec`**, as pure functions of time. Do not mix in stateful CSS keyframe sequences for anything that must stay in sync with a recording.
 - **The web hero never imports Remotion.** `TerminalGrid` and `demo/*` stay Remotion-free. Remotion is not in the root install, so a stray import fails the web build.
 - **The marketing page never blocks on the API.** `LandingPage` shows its loading gate only when an auth redirect is possible, so `/landing` renders even with `/api` dead.

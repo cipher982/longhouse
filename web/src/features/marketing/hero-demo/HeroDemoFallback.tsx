@@ -21,61 +21,42 @@ const TERMINALS = [
   },
 ] as const;
 
-/**
- * Lightweight first paint for the lazy recorded-terminal bundle.
- *
- * Keep this as plain DOM so a cold visit has a complete hero before the
- * recording data arrives. Its geometry approximates the agents deck closely enough that
- * Suspense can replace it without flashing an empty media frame or shifting
- * the page.
- */
+/** Keep the phone and terminal slots in place while the PTYs load. */
 export function HeroDemoFallback() {
   return (
     <div className="hero-demo hero-demo-fallback" aria-hidden="true">
-      <div className="hero-demo-stage">
-        <div className="hero-demo-beat">
-          <div className="hero-demo-agents">
-            {TERMINALS.map((terminal) => (
-              <div className="hero-demo-agents-tile" key={terminal.title}>
-                <div className="hero-demo-terminal">
-                  <div className="hero-demo-terminal-chrome">
-                    <span className="hero-demo-terminal-dots">
-                      <i /><i /><i />
-                    </span>
-                    <span
-                      className="hero-demo-terminal-title"
-                      style={{ color: terminal.accent }}
-                    >
-                      {terminal.title}
-                    </span>
-                    <span className="hero-demo-terminal-detail">{terminal.detail}</span>
+      <div className="hero-stage">
+        <div className="hero-phone-frame">
+          <div className="hero-phone">
+            <div className="hero-phone-screen">
+              <div className="hero-inbox">
+                <strong>Longhouse</strong>
+                {TERMINALS.map(({ title, detail }, i) => (
+                  <div key={title} className={i === 0 ? "is-selected" : ""}>
+                    <i /><b>{title}</b><span>{detail}</span><small>Ready</small>
                   </div>
-                  <div className="hero-demo-terminal-body">
-                    <div className="hero-demo-terminal-screen hero-demo-fallback-screen">
-                      {terminal.lines.map((line, index) => (
-                        <span
-                          className={index === terminal.lines.length - 1 ? "is-active" : undefined}
-                          key={line}
-                        >
-                          {line}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                </div>
+                ))}
               </div>
-            ))}
+            </div>
           </div>
         </div>
-      </div>
-      <div className="hero-demo-footer">
-        <p className="hero-demo-caption">Your coding agents already run everywhere.</p>
-        <div className="hero-demo-dots">
-          <span className="hero-demo-dot is-active" />
-          <span className="hero-demo-dot" />
-          <span className="hero-demo-dot" />
+        <div className="hero-terminals">
+          {TERMINALS.map(({ title, accent, detail, lines }, i) => (
+            <div key={title} className="hero-take" data-slot={i}>
+              <div className="hero-demo-terminal">
+                <div className="hero-demo-terminal-chrome">
+                  <span className="hero-demo-terminal-title" style={{ color: accent }}>{title}</span>
+                  <span className="hero-demo-terminal-detail">{detail}</span>
+                </div>
+                <div className="hero-demo-fallback-screen">
+                  {lines.map(line => <span key={line}>{line}</span>)}
+                </div>
+              </div>
+            </div>
+          ))}
         </div>
       </div>
+      <div className="hero-demo-footer" />
     </div>
   );
 }

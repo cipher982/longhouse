@@ -17,6 +17,8 @@ export interface DemoClock {
   tSec: number;
   cycle: number;
   playing: boolean;
+  paused: boolean;
+  togglePause: () => void;
   reducedMotion: boolean;
   seek: (tSec: number) => void;
   containerRef: React.RefObject<HTMLDivElement | null>;
@@ -79,7 +81,9 @@ export function useDemoClock(durationSec: number, posterSec: number): DemoClock 
   const cycleRef = useRef(0);
   const [tSec, setTSec] = useState(frozenT ?? 0);
   const [cycle, setCycle] = useState(0);
-  const playing = frozenT === null && !reducedMotion && isInViewport && isDocumentVisible;
+  const [paused, setPaused] = useState(false);
+  const togglePause = () => setPaused(value => !value);
+  const playing = !paused && frozenT === null && !reducedMotion && isInViewport && isDocumentVisible;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -142,7 +146,7 @@ export function useDemoClock(durationSec: number, posterSec: number): DemoClock 
 
   const seek = useCallback(
     (target: number) => {
-      const wrapped = ((target % durationSec) + durationSec) % durationSec;
+      const wrapped = target >= 0 ? target % durationSec : ((target % durationSec) + durationSec) % durationSec;
       clockRef.current = wrapped;
       setTSec(Math.floor(wrapped / TICK) * TICK);
     },
@@ -161,5 +165,5 @@ export function useDemoClock(durationSec: number, posterSec: number): DemoClock 
     };
   }, [frozenT]);
 
-  return { tSec, cycle, playing, reducedMotion, seek, containerRef };
+  return { tSec, cycle, playing, paused, togglePause, reducedMotion, seek, containerRef };
 }

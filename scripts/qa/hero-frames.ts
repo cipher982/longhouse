@@ -86,7 +86,7 @@ const stopFrontend = await ensureFrontend();
 const browser = await chromium.launch();
 const report: Record<string, unknown> = {
   durationSec: HERO_DURATION_SEC,
-  chapters: HERO_CHAPTERS,
+  chapters: HERO_CHAPTERS.map(({ id, startSec, caption }) => ({ id, startSec, caption })),
   viewports: {},
 };
 
@@ -128,7 +128,7 @@ try {
           };
           const layers = [...demoEl.querySelectorAll<HTMLElement>(".hero-stage-item")]
             .map((el) => ({ el, opacity: Number(getComputedStyle(el).opacity) }))
-            .filter((l) => l.opacity > 0.01)
+            .filter((l) => l.opacity > 0.01 && l.el.getBoundingClientRect().width > 0)
             .map(({ el, opacity }) => ({
               class: (el.getAttribute("class") ?? "").replace("hero-stage-item ", ""),
               opacity: Math.round(opacity * 100) / 100,
@@ -136,7 +136,7 @@ try {
               text: (el.innerText ?? el.textContent ?? "").split("\n").map((l) => l.trimEnd()).filter(Boolean),
             }));
           return {
-            caption: demoEl.querySelector(".hero-demo-caption")?.textContent ?? "",
+            caption: demoEl.querySelector('.hero-demo-agent[aria-pressed="true"]')?.getAttribute("aria-label") ?? "",
             demoBox: [origin.x, origin.y, origin.width, origin.height].map(Math.round),
             chapter: (demoEl as HTMLElement).dataset.heroChapter ?? "",
             layers,

@@ -254,37 +254,33 @@ try {
       await hero.scrollIntoViewIfNeeded();
       await page.screenshot({ path: path.join(shotsDir, `${viewport.name}-recording.png`) });
 
-      if (viewport.name !== "wide-short") {
-        const heroTabs = page.locator(".field-recording .hero-demo-dot");
-        await heroTabs.nth(2).click();
-        check(
-          `${viewport.name}: third dot seeks to the handoff`,
-          (await hero.getAttribute("data-hero-chapter")) === "handoff",
-        );
-        // Causality is checked on a frozen frame: in real time the recorded
-        // terminal scrolls the pasted follow-up away within a second.
-        const replaySec = Number(await hero.getAttribute("data-handoff-replay-sec"));
-        const frozen = new URL(page.url());
-        frozen.searchParams.set("demoT", String(replaySec + 0.4));
-        await page.goto(frozen.toString(), { waitUntil: "domcontentloaded" });
-        await page.locator(".field-recording .hero-stage-terminal").waitFor({ timeout: 20000 });
-        await page.waitForTimeout(300);
-        const handoff = await page.evaluate(() => {
-          const bubble = document.querySelector(".field-recording .hero-phone-user")?.textContent ?? "";
-          const terminal = document.querySelector(".field-recording .hero-stage-terminal")?.textContent ?? "";
+      // Paused chapter selection holds the moment the prompt lands. Check
+      // actual PTY text and machine identity, not just the highlighted label.
+      await hero.getByRole("button", { name: "Pause recording" }).click();
+      for (const [agent, machine] of [["Claude Code", "macbook"], ["Codex", "devbox"], ["OpenCode", "homelab"]]) {
+        await hero.getByRole("button", { name: `${agent} on ${machine}` }).click();
+        await page.waitForTimeout(370);
+        const result = await hero.evaluate((el) => {
+          const terminal = el.querySelector(".hero-stage-terminal");
+          const bubble = el.querySelector(".hero-phone-user")?.textContent ?? "";
           const squash = (value) => value.replace(/\s+/g, "");
-          return { bubble, reached: Boolean(bubble) && squash(terminal).includes(squash(bubble)) };
+          return {
+            title: terminal.querySelector(".hero-demo-terminal-title").textContent,
+            target: terminal.querySelector(".hero-demo-terminal-detail").textContent,
+            phone: el.querySelector(".hero-phone-heading").textContent,
+            reached: Boolean(bubble) && squash(terminal.innerText).includes(squash(bubble)),
+            visible: terminal.getBoundingClientRect().width > 0,
+          };
         });
-        check(
-          `${viewport.name}: phone follow-up lands in the recorded terminal`,
-          handoff.reached,
-          handoff.bubble || "no follow-up bubble",
-        );
-        await hero.scrollIntoViewIfNeeded();
-        await page.screenshot({
-          path: path.join(shotsDir, `${viewport.name}-hero-handoff.png`),
-        });
+        check(`${viewport.name}: phone prompt lands in ${agent} on ${machine}`,
+          result.visible && result.reached && result.title === agent && result.target === machine &&
+            result.phone.includes(agent) && result.phone.includes(machine), JSON.stringify(result));
+        if (agent === "Claude Code") {
+          await hero.scrollIntoViewIfNeeded();
+          await page.screenshot({ path: path.join(shotsDir, `${viewport.name}-hero-handoff.png`) });
+        }
       }
+      await hero.getByRole("button", { name: "Play recording" }).click();
 
       await page.getByText("View screenshots of the web app").click();
       await page.getByRole("tab", { name: "Search" }).click();

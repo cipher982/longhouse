@@ -1,15 +1,5 @@
-/**
- * The hero story: one real session, handed off.
- *
- * Three recorded sessions work (Claude Code, Codex, OpenCode), dock into a
- * Longhouse timeline, and then the Claude session takes a follow-up from a
- * phone and does the work in the same recorded PTY.
- *
- * Pure data — no React, no Remotion. Every string a viewer reads comes from
- * a recording's metadata (the prompts it received) or from the fixture that
- * scripted its model turns (the replies it printed). Re-records change the
- * take-coupled numbers HERE and nowhere else.
- */
+/** A phone sends a prompt into each recorded terminal. Phone replies
+ * appear on the same frames as their matching text in the recording. */
 import claudeFixture from "../../scripts/terminal/fixtures/claude-handoff.json";
 import codexFixture from "../../scripts/terminal/fixtures/codex-empty.json";
 import opencodeFixture from "../../scripts/terminal/fixtures/opencode-hints.json";
@@ -132,14 +122,11 @@ export interface HeroSession {
   name: string;
   accent: string;
   machine: string;
-  /** Helm: launched through Longhouse, steerable. Shadow: observed only. */
-  mode: "Helm" | "Shadow";
   timeline: GridTimeline;
   title: string;
   preview: string;
   /** Recording seconds replayed during the agents chapter. */
   window: { startSec: number; endSec: number };
-  ago: string;
 }
 
 const CLAUDE_TURNS = recordingTurns(claudeHandoff);
@@ -153,7 +140,6 @@ export const HERO_SESSIONS: HeroSession[] = [
     name: "Claude Code",
     accent: "#E8875A",
     machine: "macbook",
-    mode: "Helm",
     timeline: claudeHandoff,
     title: CLAUDE_TURNS[0].prompt,
     preview: lastReply(claudeFixture, CLAUDE_FIRST_REPLY_TURNS),
@@ -166,7 +152,6 @@ export const HERO_SESSIONS: HeroSession[] = [
           CLAUDE_TURNS[0].typedSec,
         ) + 0.3,
     },
-    ago: "now",
   },
   {
     id: "codex",
@@ -174,7 +159,6 @@ export const HERO_SESSIONS: HeroSession[] = [
     name: "Codex",
     accent: "#7BC9A8",
     machine: "devbox",
-    mode: "Shadow",
     timeline: codexTile,
     title: recordingTurns(codexTile)[0].prompt,
     preview: lastReply(codexFixture),
@@ -182,7 +166,6 @@ export const HERO_SESSIONS: HeroSession[] = [
       startSec: workStartSec(codexTile, codexFixture),
       endSec: firstShownSec(codexTile, lastReply(codexFixture), 0) + 0.3,
     },
-    ago: "1m ago",
   },
   {
     id: "opencode",
@@ -190,7 +173,6 @@ export const HERO_SESSIONS: HeroSession[] = [
     name: "OpenCode",
     accent: "#6FB7E8",
     machine: "homelab",
-    mode: "Shadow",
     timeline: opencodeTile,
     title: recordingTurns(opencodeTile)[0].prompt,
     preview: lastReply(opencodeFixture),
@@ -198,7 +180,6 @@ export const HERO_SESSIONS: HeroSession[] = [
       startSec: workStartSec(opencodeTile, opencodeFixture),
       endSec: firstShownSec(opencodeTile, lastReply(opencodeFixture), 0) + 0.3,
     },
-    ago: "3m ago",
   },
 ];
 
@@ -237,49 +218,63 @@ export const HANDOFF = {
   project: "demo-repo",
 } as const;
 
-/* ── Schedule (hero seconds) ─────────────────────────────────────────── */
-
+/* Each chapter has the same beats, even though the PTYs run at different speeds.
+ * Hold on the actual posted prompt before the first output scrolls it away. */
 export const HERO_TIMING = {
-  /** Agents chapter: recordings start this long after the loop starts. */
-  replayLeadSec: 0.2,
-  dockStartSec: 4.5,
-  dockDurSec: 1.0,
-  /** Stagger between tiles docking. */
-  dockStaggerSec: 0.1,
-  handoffStartSec: 7.6,
-  handoffInDurSec: 0.55,
-  typeStartSec: 8.5,
-  charsPerSec: 40,
-  /** Send → paste lands: the relay pulse travels phone → terminal. */
-  reactDelaySec: 0.6,
-  /** Result hold after the replay ends, then fade to the loop start. */
-  holdSec: 1.8,
-  loopFadeSec: 0.45,
+  openSec: 0.48,
+  typeSec: 0.72,
+  typedSec: 1.54,
+  sendSec: 1.77,
+  landSec: 2.08,
+  playSec: 2.68,
+  finishSec: 4.49,
+  closeSec: 5.02,
+  chapterSec: 5.5,
 } as const;
 
-export const HANDOFF_SENT_SEC =
-  HERO_TIMING.typeStartSec + HANDOFF.prompt.length / HERO_TIMING.charsPerSec;
+const T = HERO_TIMING;
+function chapter(session: HeroSession, index: number) {
+  const { id, timeline, machine, name } = session;
+  const turn = recordingTurns(timeline).at(-1)!;
+  const fixture = id === "opencode" ? opencodeFixture : codexFixture;
+  const reply: TimedTranscriptItem[] = id === "claude" ? HANDOFF.reply :
+    fixture.turns.flatMap(({ text }) => text ? [{
+      kind: "message" as const, text, shownSec: firstShownSec(timeline, text, turn.typedSec),
+    }] : []);
+  return {
+    id,
+    session,
+    startSec: index * T.chapterSec,
+    caption: `${name} on ${machine}`,
+    prompt: turn.prompt,
+    history: id === "claude" ? HANDOFF.history : [],
+    hold: id === "claude" ? HANDOFF.holdSec : turn.idleSec,
+    pasted: id === "claude" ? HANDOFF.replayStartSec : turn.typedSec,
+    end: id === "claude" ? HANDOFF.replayEndSec : session.window.endSec,
+    reply,
+  };
+}
 
-export const HANDOFF_REPLAY_START_SEC = HANDOFF_SENT_SEC + HERO_TIMING.reactDelaySec;
+export const HERO_CHAPTERS = HERO_SESSIONS.map(chapter);
+export const HERO_DURATION_SEC = HERO_CHAPTERS.length * T.chapterSec;
+export const HERO_POSTER_SEC = T.landSec + 0.2;
 
-export const HERO_DURATION_SEC =
-  HANDOFF_REPLAY_START_SEC +
-  (HANDOFF.replayEndSec - HANDOFF.replayStartSec) +
-  HERO_TIMING.holdSec;
-
-export const HERO_CHAPTERS = [
-  { id: "agents", startSec: 0, caption: "Your coding agents already run everywhere." },
-  {
-    id: "timeline",
-    startSec: HERO_TIMING.dockStartSec + 0.5,
-    caption: "Longhouse puts every session in one timeline.",
-  },
-  {
-    id: "handoff",
-    startSec: HERO_TIMING.handoffStartSec,
-    caption: "Steer the same session from your phone.",
-  },
-] as const;
-
-/** Reduced-motion / poster frame: the follow-up mid-work. */
-export const HERO_POSTER_SEC = HANDOFF_REPLAY_START_SEC + 1.2;
+export function heroFrame(seconds: number) {
+  const t = Math.max(0, seconds) % HERO_DURATION_SEC;
+  const index = Math.floor(t / T.chapterSec);
+  const active = HERO_CHAPTERS[index];
+  const local = t - active.startSec;
+  const progress = (a: number, b: number) => Math.max(0, Math.min(1, (local - a) / (b - a)));
+  const replaySec = local < T.landSec ? active.hold :
+    active.pasted + (active.end - active.pasted) * progress(T.playSec, T.finishSec);
+  const reply = local < T.landSec ? [] : active.reply.filter(item => item.shownSec <= replaySec);
+  return {
+    active, index, replaySec, reply,
+    done: reply.length === active.reply.length,
+    typedChars: Math.round(active.prompt.length * progress(T.typeSec, T.typedSec)),
+    sentAgo: local - T.sendSec,
+    list: 1 - progress(T.openSec, T.typeSec) + progress(T.closeSec, T.chapterSec - 0.18),
+    pulse: progress(T.sendSec, T.landSec),
+    receive: progress(T.sendSec, T.landSec) - progress(T.playSec, T.playSec + 0.46),
+  };
+}
