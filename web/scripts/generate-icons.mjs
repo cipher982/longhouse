@@ -72,7 +72,13 @@ favicon();
 
 const app = plate(master, appBackground, 112);
 png("public/apple-touch-icon.png", app, 180);
-png(`${ios}/AppIcon.appiconset/app-icon-1024.png`, app, 1024);
+const appIcons = `${ios}/AppIcon.appiconset`;
+png(`${appIcons}/app-icon-1024.png`, app, 1024);
+// Compensate for the outline in the wider viewBox so the face stays the same size.
+const outlinedInset = 92;
+png(`${appIcons}/app-icon-dark.png`, plate(dark, null, outlinedInset), 1024);
+const grayscale = dark.replaceAll(ink, "#202020").replaceAll(paper, "#fafafa");
+png(`${appIcons}/app-icon-tinted.png`, plate(grayscale, "#000000", outlinedInset), 1024);
 writeFileSync(`${ios}/LonghouseMascot.imageset/longhouse-mascot.svg`, dark + "\n");
 writeFileSync(`${ios}/LonghouseMicro.imageset/longhouse-micro.svg`, tab + "\n");
 
