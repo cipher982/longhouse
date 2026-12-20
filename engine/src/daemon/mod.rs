@@ -411,7 +411,6 @@ struct DeferredRetry {
 }
 
 struct HeartbeatPostResult {
-    signature: String,
     reason: &'static str,
     result: Result<heartbeat::HeartbeatPostAck, String>,
     metrics: heartbeat::HeartbeatPostMetrics,
@@ -420,9 +419,50 @@ struct HeartbeatPostResult {
     task_elapsed_ms: u64,
 }
 
-struct PendingTruthHeartbeat {
-    payload: heartbeat::HeartbeatPayload,
-    signature: String,
+#[derive(Default)]
+struct HeartbeatSchedule {
+    // A single POST may be in flight. Forget its signature on failure so
+    // the next projection can retry even when the session state is unchanged.
+    last_sent: Option<String>,
+    pending: Option<String>,
+    last_change_at: Option<Instant>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeartbeatTrigger {
+    Projection,
+    ChangeDue,
+    Periodic,
+}
+
+impl HeartbeatSchedule {
+    fn plan(
+        &mut self,
+        trigger: HeartbeatTrigger,
+        payload: &heartbeat::HeartbeatPayload,
+        now: Instant,
+        ready: bool,
+    ) -> Option<&'static str> {
+        if trigger == HeartbeatTrigger::Projection {
+            // Reverting to the in-flight state also cancels a queued change.
+            let signature = runtime_truth_signature(payload);
+            self.pending = (self.last_sent.as_ref() != Some(&signature)).then_some(signature);
+        }
+        if !ready {
+            return None;
+        }
+        if trigger == HeartbeatTrigger::Periodic {
+            self.pending = None;
+            self.last_sent = Some(runtime_truth_signature(payload));
+            return Some("periodic_heartbeat");
+        }
+        if truth_heartbeat_due_at(self.last_change_at, now) > now {
+            return None;
+        }
+        self.last_sent = Some(self.pending.take()?);
+        self.last_change_at = Some(now);
+        Some("runtime_truth_change")
+    }
 }
 
 struct OutboxCollectResult {
@@ -856,10 +896,8 @@ struct DaemonState {
     managed_reconciliation: heartbeat::ProjectionReconciliation,
     heartbeat_transport: heartbeat::HeartbeatTransportStatus,
     last_status_projection: Option<heartbeat::StatusFileProjection>,
-    pending_truth_heartbeat: Option<PendingTruthHeartbeat>,
-    last_truth_heartbeat_at: Option<Instant>,
+    heartbeat_schedule: HeartbeatSchedule,
     session_snapshot_state: SessionSnapshotState,
-    last_runtime_truth_signature: Option<String>,
     last_ship_at: Option<String>,
     offline: OfflineState,
     consecutive_fatal_db_errors: u32,
@@ -1304,10 +1342,7 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
 
     let offline = OfflineState::default();
     let last_ship_at: Option<String> = None;
-    let last_runtime_truth_signature: Option<String> = None;
     let session_snapshot_state = SessionSnapshotState::default();
-    let last_truth_heartbeat_at: Option<Instant> = None;
-    let pending_truth_heartbeat: Option<PendingTruthHeartbeat> = None;
     let last_status_projection: Option<heartbeat::StatusFileProjection> = None;
     let heartbeat_transport = heartbeat::HeartbeatTransportStatus::default();
     let managed_reconciliation =
@@ -1486,10 +1521,8 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
         managed_reconciliation,
         heartbeat_transport,
         last_status_projection,
-        pending_truth_heartbeat,
-        last_truth_heartbeat_at,
+        heartbeat_schedule: HeartbeatSchedule::default(),
         session_snapshot_state,
-        last_runtime_truth_signature,
         last_ship_at,
         offline,
         consecutive_fatal_db_errors: 0,
@@ -1874,13 +1907,14 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
             }
 
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(
-                truth_heartbeat_due_at(state.last_truth_heartbeat_at, Instant::now()),
-            )), if state.pending_truth_heartbeat.is_some() && state.heartbeat_post_tasks.is_empty() => {
-                state.on_truth_heartbeat_due();
+                truth_heartbeat_due_at(state.heartbeat_schedule.last_change_at, Instant::now()),
+            )), if state.heartbeat_schedule.pending.is_some()
+                && state.heartbeat_post_tasks.is_empty() && !state.offline.is_offline() => {
+                state.publish_heartbeat(HeartbeatTrigger::ChangeDue);
             }
             // Periodic server heartbeat
             _ = state.heartbeat_timer.tick() => {
-                state.on_heartbeat_tick();
+                state.publish_heartbeat(HeartbeatTrigger::Periodic);
             }
         }
     }
@@ -2044,9 +2078,6 @@ fn runtime_truth_signature(payload: &heartbeat::HeartbeatPayload) -> String {
     format!("sessions={session_digest}|continuation={continuation_digest}")
 }
 
-fn runtime_truth_changed(previous: Option<&str>, current: &str) -> bool {
-    previous != Some(current)
-}
 const TRUTH_HEARTBEAT_COALESCE_WINDOW: Duration = Duration::from_secs(1);
 
 fn truth_heartbeat_due_at(last_sent: Option<Instant>, now: Instant) -> Instant {
@@ -2146,45 +2177,10 @@ fn maybe_start_unmanaged_binding_refresh(
     true
 }
 
-fn publish_heartbeat_transport_status(
-    heartbeat_transport: &heartbeat::HeartbeatTransportStatus,
-    last_status_projection: &mut Option<heartbeat::StatusFileProjection>,
-    control_channel: Option<serde_json::Value>,
-    managed_reconciliation: &heartbeat::ProjectionReconciliation,
-    shipping_progress: &mut heartbeat::ShippingProgressObservation,
-    is_offline: bool,
-    host_link: &crate::host_link::HostLink,
-    status_file: &mut heartbeat::StatusFileWriter,
-) {
-    let host_link_status = host_link.snapshot();
-    if let Some(projection) = last_status_projection.as_mut() {
-        projection.set_heartbeat_transport(heartbeat_transport.clone());
-        projection.set_host_link(host_link_status);
-        heartbeat::write_status_file(
-            projection,
-            control_channel,
-            managed_reconciliation,
-            shipping_progress,
-            is_offline,
-            status_file,
-        );
-    } else {
-        heartbeat::refresh_existing_status_pulse(
-            managed_reconciliation,
-            shipping_progress,
-            is_offline,
-            status_file,
-            heartbeat_transport,
-            Some(&host_link_status),
-        );
-    }
-}
-
 fn spawn_heartbeat_post(
     tasks: &mut JoinSet<HeartbeatPostResult>,
     client: ShipperClient,
     mut payload: heartbeat::HeartbeatPayload,
-    signature: String,
     reason: &'static str,
     acknowledged: &mut heartbeat::AcknowledgedEvidenceHashes,
 ) {
@@ -2195,7 +2191,6 @@ fn spawn_heartbeat_post(
     ) {
         tasks.spawn_local(async move {
             HeartbeatPostResult {
-                signature,
                 reason,
                 result: Err(error),
                 metrics: heartbeat::HeartbeatPostMetrics::default(),
@@ -2234,7 +2229,6 @@ fn spawn_heartbeat_post(
             }
         };
         HeartbeatPostResult {
-            signature,
             reason,
             result: attempt.result,
             metrics: attempt.metrics,
@@ -4577,11 +4571,70 @@ mod tests {
 
     #[test]
     fn test_initial_runtime_truth_requires_immediate_heartbeat() {
-        assert!(runtime_truth_changed(None, "first-snapshot"));
-        assert!(!runtime_truth_changed(
-            Some("first-snapshot"),
-            "first-snapshot"
-        ));
+        use HeartbeatTrigger::*;
+        let mut schedule = HeartbeatSchedule::default();
+        let payload = empty_heartbeat_payload();
+        let now = Instant::now();
+        assert_eq!(
+            schedule.plan(Projection, &payload, now, true),
+            Some("runtime_truth_change")
+        );
+        assert_eq!(
+            schedule.plan(Projection, &payload, now + Duration::from_secs(2), true),
+            None
+        );
+        assert!(schedule.pending.is_none());
+    }
+
+    #[test]
+    fn heartbeat_coalesces_changes_during_a_slow_post_and_keeps_only_the_latest() {
+        use HeartbeatTrigger::*;
+        let mut schedule = HeartbeatSchedule::default();
+        let mut payload = empty_heartbeat_payload();
+        let now = Instant::now();
+        assert!(schedule.plan(Projection, &payload, now, true).is_some());
+        for digest in ["second", "third"] {
+            payload.sessions_digest = Some(digest.into());
+            assert_eq!(schedule.plan(Projection, &payload, now, false), None);
+        }
+        assert_eq!(schedule.plan(Periodic, &payload, now, false), None);
+        assert_eq!(schedule.plan(ChangeDue, &payload, now, true), None);
+        let later = now + Duration::from_secs(2);
+        assert_eq!(
+            schedule.plan(ChangeDue, &payload, later, true),
+            Some("runtime_truth_change")
+        );
+        assert_eq!(schedule.last_sent, Some(runtime_truth_signature(&payload)));
+        assert_eq!(
+            schedule.plan(ChangeDue, &payload, later + Duration::from_secs(2), true),
+            None
+        );
+    }
+
+    #[test]
+    fn heartbeat_reversion_and_periodic_delivery_cancel_redundant_changes() {
+        use HeartbeatTrigger::*;
+        let mut schedule = HeartbeatSchedule::default();
+        let mut payload = empty_heartbeat_payload();
+        let now = Instant::now();
+        assert!(schedule.plan(Projection, &payload, now, true).is_some());
+        payload.sessions_digest = Some("changed".into());
+        assert_eq!(schedule.plan(Projection, &payload, now, true), None);
+        assert!(schedule.pending.is_some());
+        payload.sessions_digest = None;
+        assert_eq!(schedule.plan(Projection, &payload, now, false), None);
+        assert!(schedule.pending.is_none());
+        payload.sessions_digest = Some("newer".into());
+        assert_eq!(schedule.plan(Projection, &payload, now, false), None);
+        assert_eq!(
+            schedule.plan(Periodic, &payload, now, true),
+            Some("periodic_heartbeat")
+        );
+        assert!(schedule.pending.is_none());
+        assert_eq!(
+            schedule.plan(Projection, &payload, now + Duration::from_secs(2), true),
+            None
+        );
     }
 
     #[test]

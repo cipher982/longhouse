@@ -528,70 +528,11 @@ impl DaemonState {
                                     ),
                                 Instant::now(),
                             );
-                            projection.set_heartbeat_transport(self.heartbeat_transport.clone());
-                            projection.set_host_link(self.host_link.snapshot());
                             projection
                                 .set_runtime_event_outbox(self.latest_runtime_event_outbox.clone());
-                            if let Some(evidence) = projection.payload.machine_evidence.as_ref() {
-                                self.acknowledged_machine_evidence
-                                    .prune_to_current(&evidence.candidate_identities);
-                            } else {
-                                self.acknowledged_machine_evidence.prune_to_current(&[]);
-                            }
-                            heartbeat::write_status_file(
-                                &mut projection,
-                                serde_json::to_value(self.control_channel_status.snapshot()).ok(),
-                                &self.managed_reconciliation,
-                                &mut self.shipping_progress,
-                                self.offline.is_offline(),
-                                &mut self.status_file,
-                            );
-                            let payload = projection.payload.clone();
                             self.last_status_projection = Some(projection);
-                            let signature = runtime_truth_signature(&payload);
-                            if !self.offline.is_offline() {
-                                if runtime_truth_changed(
-                                    self.last_runtime_truth_signature.as_deref(),
-                                    &signature,
-                                ) {
-                                    let now = Instant::now();
-                                    let due =
-                                        truth_heartbeat_due_at(self.last_truth_heartbeat_at, now);
-                                    if self.heartbeat_post_tasks.is_empty() && due <= now {
-                                        self.heartbeat_transport
-                                            .record_attempt(chrono::Utc::now().to_rfc3339());
-                                        publish_heartbeat_transport_status(
-                                            &self.heartbeat_transport,
-                                            &mut self.last_status_projection,
-                                            serde_json::to_value(
-                                                self.control_channel_status.snapshot(),
-                                            )
-                                            .ok(),
-                                            &self.managed_reconciliation,
-                                            &mut self.shipping_progress,
-                                            self.offline.is_offline(),
-                                            &self.host_link,
-                                            &mut self.status_file,
-                                        );
-                                        spawn_heartbeat_post(
-                                            &mut self.heartbeat_post_tasks,
-                                            self.client.clone(),
-                                            payload,
-                                            signature.clone(),
-                                            "runtime_truth_change",
-                                            &mut self.acknowledged_machine_evidence,
-                                        );
-                                        self.last_truth_heartbeat_at = Some(now);
-                                        self.last_runtime_truth_signature = Some(signature);
-                                        self.pending_truth_heartbeat = None;
-                                    } else {
-                                        self.pending_truth_heartbeat =
-                                            Some(PendingTruthHeartbeat { payload, signature });
-                                    }
-                                } else {
-                                    self.pending_truth_heartbeat = None;
-                                }
-                            }
+                            self.prune_acknowledged_evidence();
+                            self.publish_heartbeat(HeartbeatTrigger::Projection);
                         }
                     }
                     Err(error) => {
@@ -763,26 +704,6 @@ impl DaemonState {
             &host_link_status,
             &mut self.host_link_poll_tasks,
         );
-        if let Some(projection) = self.last_status_projection.as_mut() {
-            projection.set_heartbeat_transport(self.heartbeat_transport.clone());
-            projection.set_host_link(host_link_status.clone());
-            heartbeat::write_status_file(
-                projection,
-                serde_json::to_value(self.control_channel_status.snapshot()).ok(),
-                &self.managed_reconciliation,
-                &mut self.shipping_progress,
-                self.offline.is_offline(),
-                &mut self.status_file,
-            );
-        } else {
-            heartbeat::refresh_existing_status_pulse(
-                &self.managed_reconciliation,
-                &mut self.shipping_progress,
-                self.offline.is_offline(),
-                &mut self.status_file,
-                &self.heartbeat_transport,
-                Some(&host_link_status),
-            );
-        }
+        self.publish_local_status(host_link_status);
     }
 }

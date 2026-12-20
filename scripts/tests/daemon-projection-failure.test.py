@@ -278,6 +278,9 @@ def exercise(engine):
             assert failed_health["transport"]["status"] == "healthy", (
                 "heartbeat rejection must not invent an archive shipping failure"
             )
+            # Only the rejection needs a short expiry. Give successful ACKs
+            # room for the normal 60-second interval during the remaining faults.
+            server.machine_fresh_horizon = 120
             server.heartbeat_status = 200
             heartbeat_recovered = wait_for(
                 lambda transport: transport.get("state") == "healthy",
@@ -476,6 +479,9 @@ def exercise(engine):
                 )
                 recovery_health = native_health()
                 recovery_receipt = assert_fresh_native_health(recovery_health)
+                assert "heartbeat_post_failed" not in recovery_health["reasons"], (
+                    recovery_health
+                )
                 assert (
                     "engine_reconciliation_failed" not in recovery_health["reasons"]
                 ), f"native health retained projection-build failure: {recovery_health}"

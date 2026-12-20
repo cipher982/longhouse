@@ -40,16 +40,7 @@ impl DaemonState {
                 }
                 self.acknowledged_machine_evidence
                     .record_send_result(&result.result, &result.sent_evidence_identities);
-                if let Some(evidence) = self
-                    .last_status_projection
-                    .as_ref()
-                    .and_then(|projection| projection.payload.machine_evidence.as_ref())
-                {
-                    self.acknowledged_machine_evidence
-                        .prune_to_current(&evidence.candidate_identities);
-                } else {
-                    self.acknowledged_machine_evidence.prune_to_current(&[]);
-                }
+                self.prune_acknowledged_evidence();
                 match result.result {
                     Ok(ack) => {
                         let evidence_was_refused = self.heartbeat_transport.evidence_refused();
@@ -82,35 +73,13 @@ impl DaemonState {
                         if recovered {
                             tracing::info!("Heartbeat POST recovered");
                         }
-                        self.last_runtime_truth_signature = Some(result.signature.clone());
-                        if self
-                            .pending_truth_heartbeat
-                            .as_ref()
-                            .is_some_and(|pending| pending.signature == result.signature)
-                        {
-                            self.pending_truth_heartbeat = None;
-                        }
                     }
                     Err(err) => {
                         let error = heartbeat::bounded_heartbeat_error(&err);
                         let transitioned = self
                             .heartbeat_transport
                             .record_failure(chrono::Utc::now().to_rfc3339(), &error);
-                        if self
-                            .pending_truth_heartbeat
-                            .as_ref()
-                            .is_some_and(|pending| pending.signature == result.signature)
-                        {
-                            self.pending_truth_heartbeat = None;
-                        }
-                        // The failed send did not deliver this truth: forget it, so the
-                        // next projection retries it (after the 1 s window) instead of
-                        // waiting for the 60 s periodic heartbeat.
-                        if self.last_runtime_truth_signature.as_deref()
-                            == Some(result.signature.as_str())
-                        {
-                            self.last_runtime_truth_signature = None;
-                        }
+                        self.heartbeat_schedule.last_sent = None;
                         if self.host_link.explains_failure(&error) {
                             tracing::debug!(
                                 reason = result.reason,
@@ -134,18 +103,9 @@ impl DaemonState {
                         }
                     }
                 }
-                publish_heartbeat_transport_status(
-                    &self.heartbeat_transport,
-                    &mut self.last_status_projection,
-                    serde_json::to_value(self.control_channel_status.snapshot()).ok(),
-                    &self.managed_reconciliation,
-                    &mut self.shipping_progress,
-                    self.offline.is_offline(),
-                    &self.host_link,
-                    &mut self.status_file,
-                );
             }
             Some(Err(err)) => {
+                self.heartbeat_schedule.last_sent = None;
                 let error = heartbeat::bounded_heartbeat_error(&err.to_string());
                 let transitioned = self
                     .heartbeat_transport
@@ -157,19 +117,20 @@ impl DaemonState {
                 } else {
                     tracing::debug!(error = %error, "Heartbeat POST task remains degraded");
                 }
-                publish_heartbeat_transport_status(
-                    &self.heartbeat_transport,
-                    &mut self.last_status_projection,
-                    serde_json::to_value(self.control_channel_status.snapshot()).ok(),
-                    &self.managed_reconciliation,
-                    &mut self.shipping_progress,
-                    self.offline.is_offline(),
-                    &self.host_link,
-                    &mut self.status_file,
-                );
             }
-            None => {}
+            None => return,
         }
+        self.publish_local_status(self.host_link.snapshot());
+    }
+
+    pub(super) fn prune_acknowledged_evidence(&mut self) {
+        let current = self
+            .last_status_projection
+            .as_ref()
+            .and_then(|projection| projection.payload.machine_evidence.as_ref())
+            .map(|evidence| evidence.candidate_identities.as_ref())
+            .unwrap_or_default();
+        self.acknowledged_machine_evidence.prune_to_current(current);
     }
 
     pub(super) fn on_host_link_poll_done(
@@ -201,7 +162,7 @@ impl DaemonState {
         }
         if let Some(duration) = recovered {
             self.shipping_progress.reset_after_sleep(Instant::now());
-            self.last_runtime_truth_signature = None;
+            self.heartbeat_schedule.last_sent = None;
             self.settled_scan_cache.invalidate_all();
             tracing::info!(
                 "Back online after {:.0}s, resuming shipping",
@@ -224,84 +185,57 @@ impl DaemonState {
         if generation_changed || recovered.is_some() {
             self.failed_ship_retry_timer.reset_immediately();
             self.heartbeat_timer.reset_immediately();
-            self.pending_truth_heartbeat = None;
         }
     }
 
-    pub(super) fn on_truth_heartbeat_due(&mut self) {
-        if let Some(pending) = self.pending_truth_heartbeat.take() {
-            if !self.offline.is_offline()
-                && runtime_truth_changed(
-                    self.last_runtime_truth_signature.as_deref(),
-                    &pending.signature,
-                )
-            {
-                let now = Instant::now();
-                self.heartbeat_transport
-                    .record_attempt(chrono::Utc::now().to_rfc3339());
-                publish_heartbeat_transport_status(
-                    &self.heartbeat_transport,
-                    &mut self.last_status_projection,
-                    serde_json::to_value(self.control_channel_status.snapshot()).ok(),
-                    &self.managed_reconciliation,
-                    &mut self.shipping_progress,
-                    self.offline.is_offline(),
-                    &self.host_link,
-                    &mut self.status_file,
-                );
-                spawn_heartbeat_post(
-                    &mut self.heartbeat_post_tasks,
-                    self.client.clone(),
-                    pending.payload,
-                    pending.signature.clone(),
-                    "runtime_truth_change",
-                    &mut self.acknowledged_machine_evidence,
-                );
-                self.last_truth_heartbeat_at = Some(now);
-                self.last_runtime_truth_signature = Some(pending.signature);
-            }
-        }
-    }
-
-    pub(super) fn on_heartbeat_tick(&mut self) {
-        let Some(projection) = self.last_status_projection.as_mut() else {
-            tracing::debug!(
-                "Skipping periodic heartbeat until the startup managed observation scan completes"
+    pub(super) fn publish_local_status(&mut self, host: crate::host_link::HostLinkStatus) {
+        let offline = self.offline.is_offline();
+        if let Some(projection) = self.last_status_projection.as_mut() {
+            projection.set_heartbeat_transport(self.heartbeat_transport.clone());
+            projection.set_host_link(host);
+            heartbeat::write_status_file(
+                projection,
+                serde_json::to_value(self.control_channel_status.snapshot()).ok(),
+                &self.managed_reconciliation,
+                &mut self.shipping_progress,
+                offline,
+                &mut self.status_file,
             );
+        } else {
+            heartbeat::refresh_existing_status_pulse(
+                &self.managed_reconciliation,
+                &mut self.shipping_progress,
+                offline,
+                &mut self.status_file,
+                &self.heartbeat_transport,
+                Some(&host),
+            );
+        }
+    }
+
+    pub(super) fn publish_heartbeat(&mut self, trigger: HeartbeatTrigger) {
+        let Some(projection) = self.last_status_projection.as_ref() else {
             return;
         };
-        let offline = self.offline.is_offline();
-        let send = !offline && self.heartbeat_post_tasks.is_empty();
-        if send {
+        let reason = self.heartbeat_schedule.plan(
+            trigger,
+            &projection.payload,
+            Instant::now(),
+            !self.offline.is_offline() && self.heartbeat_post_tasks.is_empty(),
+        );
+        if reason.is_some() {
             self.heartbeat_transport
                 .record_attempt(chrono::Utc::now().to_rfc3339());
         }
-        projection.set_heartbeat_transport(self.heartbeat_transport.clone());
-        projection.set_host_link(self.host_link.snapshot());
-        heartbeat::write_status_file(
-            projection,
-            serde_json::to_value(self.control_channel_status.snapshot()).ok(),
-            &self.managed_reconciliation,
-            &mut self.shipping_progress,
-            offline,
-            &mut self.status_file,
-        );
-        if send {
-            let payload = projection.payload.clone();
-            let signature = runtime_truth_signature(&payload);
-            self.last_runtime_truth_signature = Some(signature.clone());
-            self.pending_truth_heartbeat = None;
+        // Refresh local progress before copying the snapshot for an actual POST.
+        self.publish_local_status(self.host_link.snapshot());
+        if let (Some(reason), Some(projection)) = (reason, &self.last_status_projection) {
             spawn_heartbeat_post(
                 &mut self.heartbeat_post_tasks,
                 self.client.clone(),
-                payload,
-                signature,
-                "periodic_heartbeat",
+                projection.payload.clone(),
+                reason,
                 &mut self.acknowledged_machine_evidence,
-            );
-        } else if !offline {
-            tracing::debug!(
-                "Skipping periodic heartbeat while a heartbeat POST is still in flight"
             );
         }
     }
