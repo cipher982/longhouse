@@ -21,8 +21,8 @@ use crate::speed_slos::TIMELINE_PAINT_SECONDS;
 use crate::AppState;
 
 use super::config::{
-    RenderLatencySample, TimelinePaintRecord, MAX_CLIENT_AT_MS, MAX_CLOCK_SKEW_MS, MAX_LATENCY_S,
-    MAX_LIVE_DELIVERY_MS, OPS_BEACON_MAX_BODY_BYTES, WEB_ACTIONS, WEB_VITAL_PAGES,
+    RenderLatencySample, MAX_CLIENT_AT_MS, MAX_CLOCK_SKEW_MS, MAX_LATENCY_S, MAX_LIVE_DELIVERY_MS,
+    OPS_BEACON_MAX_BODY_BYTES, WEB_ACTIONS, WEB_VITAL_PAGES,
 };
 use super::{escape_log_control, percentile_ms, require_admin_caller, require_canary_token};
 
@@ -703,6 +703,7 @@ pub(super) async fn timeline_paint_handler(
         return json_err(StatusCode::TOO_MANY_REQUESTS, "Too many beacons");
     }
 
+    drop(guard);
     let mut accepted = 0usize;
     let paint = |hop: &str, view: &str, ms: f64| {
         state.projectors.record_speed_sample(
@@ -713,26 +714,12 @@ pub(super) async fn timeline_paint_handler(
     };
     for s in batch.samples {
         paint("arrival", &s.view, s.arrival_to_paint_ms);
-        guard.push_timeline_paint(TimelinePaintRecord {
-            at: now,
-            surface: batch.surface.clone(),
-            view: s.view.clone(),
-            hop: "arrival".to_string(),
-            latency_s: s.arrival_to_paint_ms / 1000.0,
-        });
         accepted += 1;
         if let (Some(server_now), Some(painted)) = (s.server_now_ms, s.painted_at_ms) {
             if batch.clock_skew_ms.abs() <= MAX_CLOCK_SKEW_MS {
                 let server_ms = (painted - batch.clock_skew_ms) - server_now;
                 if server_ms >= -500 && (server_ms as f64) <= MAX_LATENCY_S * 1000.0 {
                     paint("server", &s.view, server_ms.max(0) as f64);
-                    guard.push_timeline_paint(TimelinePaintRecord {
-                        at: now,
-                        surface: batch.surface.clone(),
-                        view: s.view,
-                        hop: "server".to_string(),
-                        latency_s: (server_ms.max(0) as f64) / 1000.0,
-                    });
                 }
             }
         }

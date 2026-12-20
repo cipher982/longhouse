@@ -760,6 +760,52 @@ async fn telemetry_ingestion_ring_buffers_canary_selfcheck_and_latency_summary()
 }
 
 #[tokio::test]
+async fn speed_paint_counts_match_the_slo_beyond_a_thousand_samples() {
+    let tenant = open_test_tenant("speed-paint", true, UtilityConfig::default(), None, false);
+    let app = crate::build_router(tenant.state.clone(), false);
+    let samples = vec![json!({"view": "rail", "arrival_to_paint_ms": 20.0}); 100];
+    for _ in 0..11 {
+        let req = Request::post("/api/telemetry/timeline-paint")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({"samples": samples}).to_string()))
+            .unwrap();
+        assert_eq!(send_req(&app, req).await.0, StatusCode::OK);
+    }
+    {
+        let mut telemetry = tenant.state.utility.telemetry.lock().unwrap();
+        let now = std::time::Instant::now();
+        let ttfb = telemetry.web_vitals.entry("TTFB".to_owned()).or_default();
+        ttfb.push_back((now - Duration::from_secs(7200), 900.0));
+        ttfb.push_back((now, 50.0));
+    }
+    for (window, count) in [("1h", 1), ("24h", 2)] {
+        let req = Request::get(format!("/api/speed?window={window}"))
+            .body(Body::empty())
+            .unwrap();
+        let (status, _, body) = send_req(&app, req).await;
+        assert_eq!(status, StatusCode::OK);
+        let snap: Value = serde_json::from_slice(&body).unwrap();
+        let paint = &snap["read_path"][1];
+        let slo = snap["slos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "client_paint")
+            .unwrap();
+        assert_eq!(paint["n"], 1100);
+        assert_eq!(paint["n"], slo["n"]);
+        assert_eq!(paint["p95_ms"], slo["p95_ms"]);
+        let ttfb = snap["web_vitals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == "TTFB")
+            .unwrap();
+        assert_eq!(ttfb["n"], count);
+    }
+}
+
+#[tokio::test]
 async fn speed_slos_count_requests_by_route_template_in_the_selfcheck_and_speed_page() {
     let canary_tok = test_secret(&["canary", "tok", "slos"]);
     let cfg = UtilityConfig {

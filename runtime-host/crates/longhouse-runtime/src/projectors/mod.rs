@@ -83,7 +83,6 @@ pub const PUSH_RING_PER_SESSION: usize = 20;
 const STORE_BINDING_RECHECK_SECS: u64 = 60;
 const RENDER_RECLAIM_MARKER_FILE: &str = ".render-reclaim.json";
 const MAX_TITLE_QUEUE_ENTRIES: usize = 1_024;
-const MAX_LATENCY_SAMPLES_PER_ROUTE: usize = 2_048;
 
 // ---------------------------------------------------------------------------
 // Cancellation helper & Store binding cache
@@ -217,20 +216,6 @@ fn render_order_key_json_array(spec: &RenderObjectSpec, rec: &RenderRecord) -> V
 fn render_preview(text: &str) -> String {
     use longhouse_catalog_core::{heads::truncate_utf8, render_projection::RENDER_PREVIEW_MAX_BYTES};
     truncate_utf8(text, RENDER_PREVIEW_MAX_BYTES)
-}
-
-fn sorted_f64(iter: impl IntoIterator<Item = f64>) -> Vec<f64> {
-    let mut v: Vec<f64> = iter.into_iter().filter(|x| x.is_finite()).collect();
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    v
-}
-
-fn percentile_ms(sorted: &[f64], q: f64, min_samples: usize) -> Option<f64> {
-    if sorted.len() < min_samples || sorted.is_empty() {
-        return None;
-    }
-    let idx = ((sorted.len() - 1) as f64 * q).round() as usize;
-    Some(round2(sorted[idx.min(sorted.len() - 1)]))
 }
 
 fn round1(v: f64) -> f64 {

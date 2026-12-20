@@ -22,7 +22,6 @@ use super::percentile_ms;
 pub(super) const MAX_RENDER_SAMPLES: usize = 2_000;
 pub(super) const MAX_RECENT_RENDER_BEACONS: usize = 500;
 pub(super) const MAX_CLIENT_DIAGNOSTICS: usize = 500;
-pub(super) const MAX_TIMELINE_PAINT_SAMPLES: usize = 1_000;
 pub(super) const MAX_CANARY_SAMPLES: usize = 1_024;
 pub(super) const MAX_WEB_VITAL_SAMPLES_PER_METRIC: usize = 512;
 pub(super) const MAX_FRONTEND_ERRORS: usize = 500;
@@ -549,31 +548,18 @@ pub(super) struct CanarySample {
     pub(super) latency_s: f64,
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct TimelinePaintRecord {
-    #[allow(dead_code)]
-    pub(super) at: Instant,
-    #[allow(dead_code)]
-    pub(super) surface: String,
-    #[allow(dead_code)]
-    pub(super) view: String,
-    pub(super) hop: String,
-    pub(super) latency_s: f64,
-}
-
 #[derive(Default)]
 pub(super) struct TelemetryState {
     pub(super) ip_buckets: HashMap<String, (f64, Instant)>,
     pub(super) render_samples: VecDeque<RenderLatencySample>,
     pub(super) recent_render_beacons: VecDeque<Value>,
     pub(super) client_diagnostics: VecDeque<Value>,
-    pub(super) timeline_paint: VecDeque<TimelinePaintRecord>,
     pub(super) canary_last_obs: HashMap<String, Instant>,
     pub(super) canary_seq_last_seen: HashMap<String, u64>,
     pub(super) canary_observations_total: BTreeMap<(String, String), u64>,
     pub(super) canary_samples: VecDeque<CanarySample>,
     pub(super) render_beacons_total: BTreeMap<(String, String), u64>,
-    pub(super) web_vitals: HashMap<String, VecDeque<f64>>,
+    pub(super) web_vitals: HashMap<String, VecDeque<(Instant, f64)>>,
     pub(super) web_vitals_counts: BTreeMap<(String, String), u64>,
 }
 
@@ -620,13 +606,6 @@ impl TelemetryState {
         self.client_diagnostics.push_back(item);
     }
 
-    pub(super) fn push_timeline_paint(&mut self, item: TimelinePaintRecord) {
-        if self.timeline_paint.len() >= MAX_TIMELINE_PAINT_SAMPLES {
-            self.timeline_paint.pop_front();
-        }
-        self.timeline_paint.push_back(item);
-    }
-
     pub(super) fn record_canary(&mut self, seq: u64, hop: &str, surface: &str, latency_ms: u64, now: Instant) {
         let latency_s = (latency_ms as f64) / 1000.0;
         self.canary_last_obs.insert(hop.to_string(), now);
@@ -658,7 +637,7 @@ impl TelemetryState {
         if q.len() >= MAX_WEB_VITAL_SAMPLES_PER_METRIC {
             q.pop_front();
         }
-        q.push_back(value);
+        q.push_back((Instant::now(), value));
         *self
             .web_vitals_counts
             .entry((name.to_string(), page.to_string()))
@@ -737,7 +716,6 @@ impl TelemetryState {
         self.render_samples.clear();
         self.recent_render_beacons.clear();
         self.client_diagnostics.clear();
-        self.timeline_paint.clear();
         self.canary_last_obs.clear();
         self.canary_seq_last_seen.clear();
         self.canary_observations_total.clear();

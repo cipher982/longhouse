@@ -29,7 +29,7 @@ const METRICS: [&str; 4] = [
 /// The route label of an `/api/` request no route matched.
 pub const UNMATCHED_ROUTE: &str = "unmatched";
 /// The longest window `/api/speed` serves.
-const RETENTION_S: i64 = 7 * 86_400;
+pub(crate) const RETENTION_S: i64 = 7 * 86_400;
 const SELFCHECK_WINDOW_S: i64 = 3_600;
 /// A selfcheck failure needs at least this many samples behind it.
 const SELFCHECK_MIN_SAMPLES: u64 = 20;
@@ -141,17 +141,45 @@ fn parse(text: &str) -> Result<SpeedConfig, String> {
     Ok(config)
 }
 
+// Most route-minutes hit very few bounds. Store only occupied bins for the
+// seven-day history, then merge them into the same histogram used by SLOs.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SparseHistogram(Vec<(u8, u32)>);
+
+fn latency_bucket(ms: f64) -> usize {
+    let seconds = ms.max(0.0) / 1000.0;
+    LATENCY_BUCKETS_SECONDS.partition_point(|&bound| bound < seconds)
+}
+
+impl SparseHistogram {
+    pub(crate) fn observe_ms(&mut self, ms: f64) {
+        const { assert!(LATENCY_BUCKETS_SECONDS.len() <= u8::MAX as usize) }
+        let index = latency_bucket(ms) as u8;
+        if let Some((_, count)) = self.0.iter_mut().find(|(i, _)| *i == index) {
+            *count = count.saturating_add(1);
+        } else {
+            self.0.push((index, 1));
+        }
+    }
+
+    pub(crate) fn merge_into(&self, target: &mut Histogram) {
+        let counts = target.sized();
+        for &(i, count) in &self.0 {
+            counts[i as usize] += u64::from(count);
+        }
+    }
+}
+
 /// Latency counts on the catalog writer's log-spaced bounds, plus one overflow
 /// bucket, so raw samples and catalogd's histograms merge the same way.
 #[derive(Debug, Clone, Default)]
-struct Histogram {
+pub(crate) struct Histogram {
     counts: Vec<u64>,
 }
 
 impl Histogram {
     fn observe_ms(&mut self, ms: f64) {
-        let seconds = ms.max(0.0) / 1000.0;
-        let bucket = LATENCY_BUCKETS_SECONDS.partition_point(|&bound| bound < seconds);
+        let bucket = latency_bucket(ms);
         self.sized()[bucket] += 1;
     }
 
@@ -167,7 +195,7 @@ impl Histogram {
         &mut self.counts
     }
 
-    fn n(&self) -> u64 {
+    pub(crate) fn n(&self) -> u64 {
         self.counts.iter().sum()
     }
 
@@ -200,7 +228,7 @@ impl Histogram {
 
     /// The quantile once at least one sample lies at or above it on average
     /// (n >= 1 / (1 - q): 2 for p50, 20 for p95, 100 for p99).
-    fn reported_ms(&self, q: f64) -> Option<f64> {
+    pub(crate) fn reported_ms(&self, q: f64) -> Option<f64> {
         let needed = (1.0 / (1.0 - q)).round() as u64;
         (self.n() >= needed).then(|| self.quantile_ms(q)).flatten()
     }

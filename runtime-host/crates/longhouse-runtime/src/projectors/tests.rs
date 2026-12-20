@@ -1847,8 +1847,8 @@ async fn render_reclaim_safety_keeps_live_and_fresh_objects_and_deletes_old_orph
 fn speed_ledger_snapshot_and_bounded_rings_enforce_caps() {
     let rt = ProjectorsRuntimeState::new(ProjectorsConfig::default());
 
-    // Overfill latency ring beyond MAX_LATENCY_SAMPLES_PER_ROUTE to verify hard cap.
-    for i in 0..(MAX_LATENCY_SAMPLES_PER_ROUTE + 250) {
+    // Counts and percentiles include the full minute, even on a busy route.
+    for i in 0..2_300 {
         let ms = (i % 100) as f64 + 1.0;
         let status = if i % 50 == 0 { 500 } else { 200 };
         rt.record_request_latency("GET", "/api/timeline/sessions", ms, status);
@@ -1875,6 +1875,7 @@ fn speed_ledger_snapshot_and_bounded_rings_enforce_caps() {
     assert_eq!(snap["event_loop"]["stalls"], 3);
     let route_row = &snap["route_groups"][0]["routes"][0];
     assert_eq!(route_row["route"], "/api/timeline/sessions");
+    assert_eq!(route_row["n"], 2_300);
     let p50 = route_row["p50_ms"].as_f64().unwrap();
     let p95 = route_row["p95_ms"].as_f64().unwrap();
     let p99 = route_row["p99_ms"].as_f64().unwrap();
@@ -1916,10 +1917,13 @@ fn catalog_queue_waits_count_from_the_second_writer_stats_poll() {
         json!({"pid": pid, "runtime_boot_id": "boot", "histograms": {"queue_wait": {"counts": counts}}})
     };
     let queue_wait = |rt: &ProjectorsRuntimeState| {
-        rt.speed_slos(3_600)
-            .into_iter()
+        rt.speed_snapshot()["slos"]
+            .as_array()
+            .unwrap()
+            .iter()
             .find(|r| r["id"] == "catalog_queue_wait")
             .unwrap()
+            .clone()
     };
     rt.record_writer_stats(stats(1, 100)); // the baseline: these waits predate the runtime
     assert_eq!(queue_wait(&rt)["n"], 0);
@@ -2684,4 +2688,74 @@ async fn an_input_anchor_is_the_same_on_every_page() {
     assert_eq!(newest["objects"].as_array().unwrap().len(), 2, "{newest}");
     assert_eq!(newest["input_anchors"], json!(anchors), "{newest}");
     state.lifecycle.cancel.cancel();
+}
+
+#[test]
+fn speed_window_excludes_old_requests_even_when_the_process_stays_up() {
+    let rt = ProjectorsRuntimeState::new(ProjectorsConfig::default());
+    let now = 1_800_000_037;
+    let workspace = "/api/timeline/sessions/{session_id}/workspace";
+    for (age, count) in [(604800, 40), (86400, 30), (3600, 20), (0, 10)] {
+        let ms = if age == 0 { 60.0 } else { 900.0 };
+        let status = if age == 0 { 200 } else { 500 };
+        for _ in 0..count {
+            rt.record_request_at(now - age, "GET", workspace, ms, status);
+        }
+        rt.record_request_at(
+            now - age,
+            "POST",
+            "/api/agents/storage/v2/envelopes",
+            ms,
+            status,
+        );
+        rt.record_lag_at(now - age, ms);
+    }
+    for (window, minutes, requests) in [("1h", 1, 10), ("24h", 2, 30), ("7d", 3, 60)] {
+        let snap = rt.speed_snapshot_at(window, now * 1000);
+        let group = &snap["route_groups"][0];
+        let route = &group["routes"][0];
+        let detail = snap["slos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "session_detail")
+            .unwrap();
+        assert_eq!(route["n"], requests, "{window}");
+        assert_eq!(route["n"], detail["n"]);
+        assert_eq!(route["p95_ms"], detail["p95_ms"]);
+        assert_eq!(group["n"], requests + minutes);
+        assert_eq!(snap["ledger"]["window_minutes"], minutes);
+        assert_eq!(route["rate_per_min"], (requests / minutes) as f64);
+        assert_eq!(snap["write_path"][0]["n"], minutes);
+        assert_eq!(snap["event_loop"]["n"], minutes);
+        assert_eq!(snap["event_loop"]["stalls"], minutes - 1);
+        if window == "1h" {
+            assert_eq!(route["error_pct"], 0.0);
+            assert_eq!(route["total_s"], 0.6);
+            assert_eq!(route["p95_ms"], Value::Null);
+            assert_eq!(snap["exemplars"].as_array().unwrap().len(), 11);
+            assert_eq!(snap["exemplars"][0]["value_ms"], 60.0);
+        }
+    }
+    let idle = rt.speed_snapshot_at("1h", (now + 3600) * 1000);
+    assert_eq!(idle["route_groups"][0]["n"], 0);
+    assert_eq!(idle["ledger"]["window_minutes"], 0);
+    assert_eq!(idle["event_loop"]["n"], 0);
+    assert_eq!(idle["exemplars"], json!([]));
+}
+
+#[test]
+fn speed_rate_uses_every_measured_minute_across_a_restart_free_week() {
+    let rt = ProjectorsRuntimeState::new(ProjectorsConfig::default());
+    let now = 1_800_000_037;
+    for age in (0..=7 * 24 * 60).rev() {
+        rt.record_request_at(now - age * 60, "GET", "/api/timeline/sessions", 70.0, 200);
+    }
+    for (window, minutes) in [("1h", 60), ("24h", 1440), ("7d", 10080)] {
+        let snap = rt.speed_snapshot_at(window, now * 1000);
+        assert_eq!(snap["ledger"]["window_minutes"], minutes);
+        assert_eq!(snap["route_groups"][0]["n"], minutes);
+        assert_eq!(snap["route_groups"][0]["rate_per_min"], 1.0);
+        assert_eq!(snap["exemplars"].as_array().unwrap().len(), 20);
+    }
 }

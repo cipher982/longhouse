@@ -19,7 +19,7 @@ use crate::routes_workspace::{derive_machine_health, DerivedMachineHealth};
 use crate::AppState;
 
 use super::config::ModelApiEntry;
-use super::{percentile_ms, percentile_raw, require_admin_caller, require_single_tenant_cfg};
+use super::{percentile_raw, require_admin_caller, require_single_tenant_cfg};
 
 // ---------------------------------------------------------------------------
 // Section 4: Admin Routes (3)
@@ -800,20 +800,22 @@ pub(super) async fn read_speed_handler(
         }
     }
 
-    let (canary, web_vitals, arrival_paint, server_paint) = {
+    let (canary, web_vitals) = {
         let guard = state
             .utility
             .telemetry
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let canary = guard.canary_selfcheck(900, Instant::now());
+        let now = Instant::now();
+        let canary = guard.canary_selfcheck(900, now);
+        let span = std::time::Duration::from_secs(window_seconds as u64);
         let vitals: Vec<Value> = ["LCP", "INP", "TTFB", "CLS"]
             .iter()
             .map(|&name| {
                 let vals: Vec<f64> = guard
                     .web_vitals
                     .get(name)
-                    .map(|q| q.iter().copied().collect())
+                    .map(|q| q.iter().filter(|(at, _)| now.duration_since(*at) < span).map(|(_, v)| *v).collect())
                     .unwrap_or_default();
                 let decimals = if name == "CLS" { 4 } else { 1 };
                 json!({
@@ -826,33 +828,7 @@ pub(super) async fn read_speed_handler(
                 })
             })
             .collect();
-        let arr: Vec<f64> = guard
-            .timeline_paint
-            .iter()
-            .filter(|r| r.hop == "arrival")
-            .map(|r| r.latency_s)
-            .collect();
-        let srv: Vec<f64> = guard
-            .timeline_paint
-            .iter()
-            .filter(|r| r.hop == "server")
-            .map(|r| r.latency_s)
-            .collect();
-        (canary, vitals, arr, srv)
-    };
-
-    let make_hop = |hop: &str, title: &str, source: &str, vals: &[f64], note: Option<&str>| {
-        json!({
-            "hop": hop,
-            "title": title,
-            "source": source,
-            "n": vals.len(),
-            "p50_ms": if vals.len() >= 2 { Some(percentile_ms(vals, 50.0)) } else { None },
-            "p95_ms": if vals.len() >= 20 { Some(percentile_ms(vals, 95.0)) } else { None },
-            "p99_ms": if vals.len() >= 100 { Some(percentile_ms(vals, 99.0)) } else { None },
-            "diagnostic": false,
-            "note": note,
-        })
+        (canary, vitals)
     };
 
     let writer_obj = writer_stats
@@ -887,23 +863,6 @@ pub(super) async fn read_speed_handler(
     let mut write_path = vec![machine_ship];
     write_path.extend(speed_snap["write_path"].as_array().into_iter().flatten().cloned());
 
-    let read_path = json!([
-        make_hop(
-            "server_paint",
-            "Server write to paint",
-            "timeline_paint_seconds{hop=server}",
-            &server_paint,
-            Some("network and browser, clock skew corrected"),
-        ),
-        make_hop(
-            "arrival_paint",
-            "Arrival to paint",
-            "timeline_paint_seconds{hop=arrival}",
-            &arrival_paint,
-            Some("browser clock only"),
-        ),
-    ]);
-
     let transcript_path = state
         .utility
         .transcript_latency
@@ -916,9 +875,9 @@ pub(super) async fn read_speed_handler(
             "window_seconds": window_seconds,
             "generated_at_ms": now.timestamp_millis(),
             "ledger": speed_snap["ledger"],
-            "slos": state.projectors.speed_slos(window_seconds),
+            "slos": speed_snap["slos"],
             "write_path": write_path,
-            "read_path": read_path,
+            "read_path": speed_snap["read_path"],
             "transcript_path": transcript_path,
             "route_groups": speed_snap["route_groups"],
             // The runtime does not time catalog RPCs by method.

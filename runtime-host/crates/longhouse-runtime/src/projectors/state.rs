@@ -12,14 +12,16 @@ use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 
 use crate::catalog_backend::CatalogBackend;
-use crate::speed_slos::{SloLedger, CATALOG_WRITER_QUEUE_WAIT_SECONDS, STREAM_PUSH_SECONDS};
+use crate::speed_slos::{
+    Histogram, SloLedger, SparseHistogram, CATALOG_WRITER_QUEUE_WAIT_SECONDS, RETENTION_S,
+    STREAM_PUSH_SECONDS,
+};
 
 use super::apns::{ApnsDeliveryOutcome, ApnsPushRequest};
 use super::config::ProjectorsConfig;
 use super::telemetry::compute_storage_totals_from_summary;
 use super::{
-    percentile_ms, round1, round2, round3, sorted_f64, APNS_QUEUE_CAPACITY,
-    MAX_LATENCY_SAMPLES_PER_ROUTE, MAX_TITLE_QUEUE_ENTRIES, PUSH_RING_PER_SESSION,
+    round1, round2, round3, APNS_QUEUE_CAPACITY, MAX_TITLE_QUEUE_ENTRIES, PUSH_RING_PER_SESSION,
     PUSH_RING_SESSIONS,
 };
 
@@ -27,9 +29,7 @@ const TITLE_MAX_CONCURRENCY: usize = 4;
 /// Sessions waiting for the render shadow ahead of its sweep; past this the sweep finds them.
 const MAX_URGENT_SHADOW_SESSIONS: usize = 1_024;
 const MAX_TRACKED_ROUTES: usize = 256;
-const MAX_LAG_SAMPLES: usize = 4_096;
 const MAX_EXEMPLARS: usize = 20;
-const MAX_MINUTE_ROLLUPS: usize = 60;
 const LOOP_STALL_THRESHOLD_MS: f64 = 112.0;
 
 // ---------------------------------------------------------------------------
@@ -53,76 +53,83 @@ impl Drop for TaskCountGuard {
     }
 }
 
-#[derive(Debug, Default)]
-struct RouteLatencyBucket {
-    samples_ms: VecDeque<f64>,
-    total_count: u64,
+#[derive(Debug, Clone, Default)]
+struct RouteLatency<H> {
+    latency: H,
     error_5xx_count: u64,
     total_ms: f64,
 }
 
-impl RouteLatencyBucket {
-    fn record(&mut self, elapsed_ms: f64, status: u16) {
-        let clamped = if elapsed_ms.is_finite() && elapsed_ms >= 0.0 {
-            elapsed_ms
+#[derive(Debug, Clone)]
+struct ExemplarEntry {
+    route: Arc<str>,
+    status: u16,
+    value_ms: f64,
+    minute: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct SpeedMinute {
+    routes: HashMap<Arc<str>, RouteLatency<SparseHistogram>>,
+    lag: SparseHistogram,
+    server_paint: SparseHistogram,
+    arrival_paint: SparseHistogram,
+    stalls: u64,
+    exemplars: Vec<ExemplarEntry>,
+}
+
+impl SpeedMinute {
+    fn record(&mut self, minute: i64, name: Arc<str>, route: &str, elapsed_ms: f64, status: u16) {
+        let ms = if elapsed_ms.is_finite() {
+            elapsed_ms.max(0.0)
         } else {
             0.0
         };
-        if self.samples_ms.len() >= MAX_LATENCY_SAMPLES_PER_ROUTE {
-            self.samples_ms.pop_front();
+        let bucket = self.routes.entry(name.clone()).or_default();
+        bucket.latency.observe_ms(ms);
+        bucket.error_5xx_count += u64::from(status >= 500);
+        bucket.total_ms += ms;
+        // A window's top requests must also be among their own minute's top requests.
+        if ms >= 50.0 {
+            let pos = self.exemplars.partition_point(|e| e.value_ms >= ms);
+            if pos < MAX_EXEMPLARS {
+                self.exemplars.insert(
+                    pos,
+                    ExemplarEntry {
+                        route: if name.as_ref() == route {
+                            name
+                        } else {
+                            Arc::from(route)
+                        },
+                        status,
+                        value_ms: ms,
+                        minute,
+                    },
+                );
+                self.exemplars.truncate(MAX_EXEMPLARS);
+            }
         }
-        self.samples_ms.push_back(clamped);
-        self.total_count = self.total_count.saturating_add(1);
-        if status >= 500 {
-            self.error_5xx_count = self.error_5xx_count.saturating_add(1);
-        }
-        self.total_ms += clamped;
     }
-}
-
-#[derive(Debug, Clone)]
-struct ExemplarEntry {
-    metric: String,
-    labels: BTreeMap<String, String>,
-    value_ms: f64,
-    ref_kind: String,
-    ref_id: String,
-    minute: i64,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct SpeedLedgerState {
-    routes: HashMap<String, RouteLatencyBucket>,
-    event_loop_lags_ms: VecDeque<f64>,
-    event_loop_total_samples: u64,
-    event_loop_stalls: u64,
-    exemplars: Vec<ExemplarEntry>,
-    active_minutes: VecDeque<i64>,
+    minutes: BTreeMap<i64, Arc<SpeedMinute>>,
+    route_names: HashSet<Arc<str>>,
     last_writer_stats: Option<Value>,
     slos: SloLedger,
 }
 
 impl SpeedLedgerState {
-    fn touch_minute(&mut self, now_unix: i64) {
-        let minute = (now_unix / 60) * 60;
-        if self.active_minutes.back().copied() != Some(minute) {
-            if self.active_minutes.len() >= MAX_MINUTE_ROLLUPS {
-                self.active_minutes.pop_front();
-            }
-            self.active_minutes.push_back(minute);
+    fn minute(&mut self, minute: i64) -> &mut SpeedMinute {
+        while self
+            .minutes
+            .first_key_value()
+            .is_some_and(|(&t, _)| t <= minute - RETENTION_S)
+        {
+            self.minutes.pop_first();
         }
-    }
-
-    fn record_exemplar(&mut self, entry: ExemplarEntry) {
-        self.exemplars.push(entry);
-        self.exemplars.sort_by(|a, b| {
-            b.value_ms
-                .partial_cmp(&a.value_ms)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        if self.exemplars.len() > MAX_EXEMPLARS {
-            self.exemplars.truncate(MAX_EXEMPLARS);
-        }
+        Arc::make_mut(self.minutes.entry(minute).or_default())
     }
 }
 
@@ -280,66 +287,56 @@ impl ProjectorsRuntimeState {
 
     /// Record one `/api/` request under its route template (or `UNMATCHED_ROUTE`).
     pub fn record_request_latency(&self, method: &str, route: &str, elapsed_ms: f64, status: u16) {
-        let now_unix = Utc::now().timestamp();
+        self.record_request_at(Utc::now().timestamp(), method, route, elapsed_ms, status);
+    }
+
+    pub(super) fn record_request_at(
+        &self,
+        now_unix: i64,
+        method: &str,
+        route: &str,
+        elapsed_ms: f64,
+        status: u16,
+    ) {
         let minute = (now_unix / 60) * 60;
 
         let mut speed = self.speed.lock().unwrap_or_else(|e| e.into_inner());
-        speed.touch_minute(now_unix);
         speed
             .slos
             .observe_request(now_unix, method, route, status, elapsed_ms);
-        if let Some(bucket) = speed.routes.get_mut(route) {
-            bucket.record(elapsed_ms, status);
-        } else if speed.routes.len() >= MAX_TRACKED_ROUTES {
-            if let Some(bucket) = speed.routes.get_mut("other") {
-                bucket.record(elapsed_ms, status);
-            } else {
-                speed
-                    .routes
-                    .entry("other".to_string())
-                    .or_default()
-                    .record(elapsed_ms, status);
-            }
+        // Share template strings across minutes and cap distinct names per tenant.
+        let key = if speed.route_names.len() >= MAX_TRACKED_ROUTES
+            && !speed.route_names.contains(route)
+        {
+            "other"
         } else {
-            speed
-                .routes
-                .entry(route.to_string())
-                .or_default()
-                .record(elapsed_ms, status);
-        }
-        if elapsed_ms.is_finite() && elapsed_ms >= 50.0 {
-            let mut labels = BTreeMap::new();
-            labels.insert("route".to_string(), route.to_string());
-            labels.insert("status_class".to_string(), format!("{}xx", status / 100));
-            speed.record_exemplar(ExemplarEntry {
-                metric: "http_request_seconds".to_string(),
-                labels,
-                value_ms: round2(elapsed_ms),
-                ref_kind: "route".to_string(),
-                ref_id: route.to_string(),
-                minute,
-            });
-        }
+            route
+        };
+        let name = speed.route_names.get(key).cloned().unwrap_or_else(|| {
+            let name: Arc<str> = Arc::from(key);
+            speed.route_names.insert(name.clone());
+            name
+        });
+        speed
+            .minute(minute)
+            .record(minute, name, route, elapsed_ms, status);
     }
 
     /// Record one Tokio timer wake lag measurement (in milliseconds).
     pub fn record_event_loop_lag_ms(&self, lag_ms: f64) {
+        self.record_lag_at(Utc::now().timestamp(), lag_ms);
+    }
+
+    pub(super) fn record_lag_at(&self, now_unix: i64, lag_ms: f64) {
         let clamped = if lag_ms.is_finite() && lag_ms >= 0.0 {
             lag_ms
         } else {
             0.0
         };
-        let now_unix = Utc::now().timestamp();
         let mut speed = self.speed.lock().unwrap_or_else(|e| e.into_inner());
-        speed.touch_minute(now_unix);
-        if speed.event_loop_lags_ms.len() >= MAX_LAG_SAMPLES {
-            speed.event_loop_lags_ms.pop_front();
-        }
-        speed.event_loop_lags_ms.push_back(clamped);
-        speed.event_loop_total_samples = speed.event_loop_total_samples.saturating_add(1);
-        if clamped >= LOOP_STALL_THRESHOLD_MS {
-            speed.event_loop_stalls = speed.event_loop_stalls.saturating_add(1);
-        }
+        let row = speed.minute(now_unix - now_unix.rem_euclid(60));
+        row.lag.observe_ms(clamped);
+        row.stalls += u64::from(clamped >= LOOP_STALL_THRESHOLD_MS);
     }
 
     /// Count one latency sample toward every speed SLO that takes it.
@@ -347,6 +344,14 @@ impl ProjectorsRuntimeState {
         let now_unix = Utc::now().timestamp();
         let mut speed = self.speed.lock().unwrap_or_else(|e| e.into_inner());
         speed.slos.observe(now_unix, metric, labels, ms);
+        if metric == crate::speed_slos::TIMELINE_PAINT_SECONDS {
+            let row = speed.minute(now_unix - now_unix.rem_euclid(60));
+            if labels.contains(&("hop", "arrival")) {
+                row.arrival_paint.observe_ms(ms);
+            } else if labels.contains(&("hop", "server")) {
+                row.server_paint.observe_ms(ms);
+            }
+        }
     }
 
     /// One SSE frame for `session_id` handed to its stream, `elapsed` after
@@ -394,12 +399,6 @@ impl ProjectorsRuntimeState {
             );
         }
         speed.last_writer_stats = Some(stats);
-    }
-
-    /// Every speed SLO over the last `window_s` seconds (`/api/speed` `slos`).
-    pub fn speed_slos(&self, window_s: i64) -> Vec<Value> {
-        let speed = self.speed.lock().unwrap_or_else(|e| e.into_inner());
-        speed.slos.rows(Utc::now().timestamp(), window_s).0
     }
 
     /// The selfcheck's `speed` verdict over the last hour.
@@ -548,7 +547,7 @@ impl ProjectorsRuntimeState {
 
     /// The in-process half of `GET /api/speed`: the ledger, request routes, the
     /// ingest hop, the event loop, exemplars and catalog writer timings. The
-    /// route adds what it measures elsewhere (browser paint, machine ship, web
+    /// route adds what it measures elsewhere (machine ship, web
     /// vitals, the canary). Default `"1h"` window.
     pub fn speed_snapshot(&self) -> Value {
         self.speed_snapshot_for_window("1h")
@@ -556,49 +555,84 @@ impl ProjectorsRuntimeState {
 
     /// Snapshot matching `GET /api/speed` (`SpeedResponse`) for `"1h"`, `"24h"`, or `"7d"`.
     pub fn speed_snapshot_for_window(&self, window: &str) -> Value {
+        self.speed_snapshot_at(window, Utc::now().timestamp_millis())
+    }
+
+    pub(super) fn speed_snapshot_at(&self, window: &str, now_ms: i64) -> Value {
         let (norm_window, window_seconds): (&str, i64) = match window {
             "24h" => ("24h", 24 * 3_600),
             "7d" => ("7d", 7 * 24 * 3_600),
             _ => ("1h", 3_600),
         };
-        let now = Utc::now();
-        let now_ms = now.timestamp_millis();
         let speed = self.speed.lock().unwrap_or_else(|e| e.into_inner());
 
-        let oldest_minute = speed.active_minutes.front().copied();
-        let newest_minute = speed.active_minutes.back().copied();
-        let minutes = speed.active_minutes.len() as i64;
+        let now = now_ms / 1000;
+        // Take the same cut of the SLO and route ledgers. Merge the histograms
+        // outside the lock so a week-long query does not hold up new requests.
+        // As in SloLedger, one hour covers this minute and the preceding 59.
+        let rows: Vec<_> = speed
+            .minutes
+            .range((now - window_seconds + 1)..=now)
+            .map(|(&minute, row)| (minute, row.clone()))
+            .collect();
+        let slos = speed.slos.rows(now, window_seconds).0;
+        let writer_stats = speed.last_writer_stats.clone();
+        drop(speed);
+
+        let oldest_minute = rows.first().map(|(minute, _)| *minute);
+        let newest_minute = rows.last().map(|(minute, _)| *minute);
+        let minutes = rows.len() as i64;
         let divisor_minutes = minutes.max(1) as f64;
+        let mut routes: HashMap<&str, RouteLatency<Histogram>> = HashMap::new();
+        let mut lag = Histogram::default();
+        let mut stalls = 0;
+        let mut server_paint = Histogram::default();
+        let mut arrival_paint = Histogram::default();
+        let mut slowest: Vec<&ExemplarEntry> = Vec::new();
+        let mut ingest = Histogram::default();
+        for (_, row) in &rows {
+            row.lag.merge_into(&mut lag);
+            row.server_paint.merge_into(&mut server_paint);
+            row.arrival_paint.merge_into(&mut arrival_paint);
+            stalls += row.stalls;
+            slowest.extend(&row.exemplars);
+            for (name, part) in &row.routes {
+                let bucket = routes.entry(name.as_ref()).or_default();
+                part.latency.merge_into(&mut bucket.latency);
+                bucket.error_5xx_count += part.error_5xx_count;
+                bucket.total_ms += part.total_ms;
+                if name.contains("envelopes") || name.as_ref() == "ingest" {
+                    part.latency.merge_into(&mut ingest);
+                }
+            }
+        }
+        let slowest_first =
+            |a: &&ExemplarEntry, b: &&ExemplarEntry| b.value_ms.total_cmp(&a.value_ms);
+        if slowest.len() > MAX_EXEMPLARS {
+            slowest.select_nth_unstable_by(MAX_EXEMPLARS, slowest_first);
+            slowest.truncate(MAX_EXEMPLARS);
+        }
+        slowest.sort_by(slowest_first);
 
         // Build per-route rows sorted busiest-first (capped at 25).
-        let mut all_routes: Vec<Value> = Vec::with_capacity(speed.routes.len());
+        let mut all_routes: Vec<Value> = Vec::with_capacity(routes.len());
         let mut total_req_n: u64 = 0;
         let mut total_req_s: f64 = 0.0;
-        let mut ingest_samples: Vec<f64> = Vec::new();
-        let mut ingest_n: u64 = 0;
 
-        for (route_name, bucket) in &speed.routes {
-            if bucket.total_count == 0 {
-                continue;
-            }
-            let sorted = sorted_f64(bucket.samples_ms.iter().copied());
-            let p50 = percentile_ms(&sorted, 0.50, 2);
-            let p95 = percentile_ms(&sorted, 0.95, 20);
-            let p99 = percentile_ms(&sorted, 0.99, 100);
-            let err_pct =
-                round2(100.0 * (bucket.error_5xx_count as f64) / (bucket.total_count as f64));
+        for (route_name, bucket) in routes {
+            let total_count = bucket.latency.n();
+            let p50 = bucket.latency.reported_ms(0.50);
+            let p95 = bucket.latency.reported_ms(0.95);
+            let p99 = bucket.latency.reported_ms(0.99);
+            let err_pct = round2(100.0 * (bucket.error_5xx_count as f64) / (total_count as f64));
             let total_s = round1(bucket.total_ms / 1000.0);
-            total_req_n = total_req_n.saturating_add(bucket.total_count);
+            total_req_n = total_req_n.saturating_add(total_count);
             total_req_s += bucket.total_ms / 1000.0;
-            if route_name.contains("envelopes") || route_name == "ingest" {
-                ingest_samples.extend(bucket.samples_ms.iter().copied());
-                ingest_n = ingest_n.saturating_add(bucket.total_count);
-            }
             all_routes.push(json!({
                 "route": route_name,
                 "method": "ANY",
-                "n": bucket.total_count,
-                "rate_per_min": round3((bucket.total_count as f64) / divisor_minutes),
+                "n": total_count,
+                "rate_per_min": round3((total_count as f64) / divisor_minutes),
                 "error_pct": err_pct,
                 "p50_ms": p50,
                 "p95_ms": p95,
@@ -614,46 +648,64 @@ impl ProjectorsRuntimeState {
         });
         all_routes.truncate(25);
 
-        let lag_sorted = sorted_f64(speed.event_loop_lags_ms.iter().copied());
         let event_loop = json!({
-            "n": speed.event_loop_total_samples,
-            "p50_ms": percentile_ms(&lag_sorted, 0.50, 2),
-            "p95_ms": percentile_ms(&lag_sorted, 0.95, 20),
-            "p99_ms": percentile_ms(&lag_sorted, 0.99, 100),
-            "stalls": speed.event_loop_stalls,
+            "n": lag.n(),
+            "p50_ms": lag.reported_ms(0.50),
+            "p95_ms": lag.reported_ms(0.95),
+            "p99_ms": lag.reported_ms(0.99),
+            "stalls": stalls,
             "stall_ms": LOOP_STALL_THRESHOLD_MS.round() as i64,
         });
 
-        let exemplars: Vec<Value> = speed
-            .exemplars
-            .iter()
-            .take(MAX_EXEMPLARS)
-            .map(|e| {
-                json!({
-                    "metric": e.metric,
-                    "labels": e.labels,
-                    "value_ms": e.value_ms,
-                    "ref_kind": e.ref_kind,
-                    "ref_id": e.ref_id,
-                    "minute": e.minute,
-                })
+        let exemplars: Vec<Value> = slowest.into_iter().map(|e| {
+            json!({
+                "metric": "http_request_seconds",
+                "labels": {"route": e.route.as_ref(), "status_class": format!("{}xx", e.status/100)},
+                "value_ms": round2(e.value_ms),
+                "ref_kind": "route",
+                "ref_id": e.route.as_ref(),
+                "minute": e.minute,
             })
-            .collect();
+        }).collect();
 
-        let ingest_sorted = sorted_f64(ingest_samples.iter().copied());
-        let write_path = vec![json!({
-            "hop": "ingest_request",
-            "title": "Ingest request",
-            "source": "runtime_http_request_ms",
-            "n": ingest_n,
-            "p50_ms": percentile_ms(&ingest_sorted, 0.50, 2),
-            "p95_ms": percentile_ms(&ingest_sorted, 0.95, 20),
-            "p99_ms": percentile_ms(&ingest_sorted, 0.99, 100),
-            "diagnostic": false,
-            "note": "transcript upload, receive to response",
-        })];
+        let hop = |name: &str, title: &str, source: &str, samples: &Histogram, note: &str| {
+            json!({
+                "hop": name,
+                "title": title,
+                "source": source,
+                "n": samples.n(),
+                "p50_ms": samples.reported_ms(0.50),
+                "p95_ms": samples.reported_ms(0.95),
+                "p99_ms": samples.reported_ms(0.99),
+                "diagnostic": false,
+                "note": note,
+            })
+        };
+        let write_path = [hop(
+            "ingest_request",
+            "Ingest request",
+            "runtime_http_request_ms",
+            &ingest,
+            "transcript upload, receive to response",
+        )];
+        let read_path = [
+            hop(
+                "server_paint",
+                "Server write to paint",
+                "timeline_paint_seconds{hop=server}",
+                &server_paint,
+                "network and browser, clock skew corrected",
+            ),
+            hop(
+                "arrival_paint",
+                "Arrival to paint",
+                "timeline_paint_seconds{hop=arrival}",
+                &arrival_paint,
+                "browser clock only",
+            ),
+        ];
 
-        let catalog_writer = match &speed.last_writer_stats {
+        let catalog_writer = match &writer_stats {
             Some(stats) => {
                 let writer = stats.get("writer").unwrap_or(stats);
                 json!({
@@ -688,6 +740,7 @@ impl ProjectorsRuntimeState {
         };
 
         json!({
+            "slos": slos,
             "window": norm_window,
             "window_seconds": window_seconds,
             "generated_at_ms": now_ms,
@@ -700,6 +753,7 @@ impl ProjectorsRuntimeState {
                 "window_minutes": minutes,
             },
             "write_path": write_path,
+            "read_path": read_path,
             "route_groups": [{
                 "id": "runtime",
                 "title": "Runtime requests",
