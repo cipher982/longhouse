@@ -14,7 +14,7 @@ the paths the commit changed (merge-base of origin/main and the commit, never th
   separation of duties       always: no commit in the push changes the verifier and the code it judges (CI refuses
                              it after the push, and a landed commit cannot be split)
   actionlint                 changed .github/workflows files (it cannot read composite action.yml files)
-  script tests               changed scripts/tests/*.test.py, run directly
+  script tests               changed scripts/tests/*.test.py, using the isolated build for the daemon proof
   backend unit tests         changed tests_lite files plus tests_lite files naming a changed zerg module, at most
                              MAX_TESTS files, through `make test-backend-single` (the isolated runtime). A box
                              without that runtime says so and skips them; it never counts as a pass.
@@ -130,6 +130,10 @@ def build_checks(tree: Path, files: list[str], run_tests: bool, mb: str, sha: st
             checks.append(("actionlint", lambda: ("skip", "actionlint is not installed")))
 
     for script in matching(files, "scripts/tests/*.test.py"):
+        if script == "scripts/tests/daemon-projection-failure.test.py":
+            # The Make target builds the fault-injection binary and supplies --engine.
+            checks.append((script, lambda: result(*run(["make", "test-engine-projection-failure", "ARGS="], tree))))
+            continue
         # No interpreter in front of the path, so uv honors a script's inline
         # (PEP 723) dependencies, such as testflight.test.py's pyjwt.
         cmd = ["uv", "run", "--no-project", "--with", "pyyaml", script]
