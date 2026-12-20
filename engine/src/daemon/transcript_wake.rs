@@ -93,10 +93,15 @@ pub(super) async fn handle_live_transcript_file_events(
     // Read once per batch: the scope is a file a person can change while the
     // daemon runs, and one read is cheaper than a stat per event.
     let import_scope = crate::config::import_scope();
+    watcher.omp_index.refresh(
+        providers,
+        watcher.loss_count(),
+        transcript_events.iter().map(|e| e.path.as_path()),
+    );
     for event in transcript_events {
         transcript_paths.push(event.path.clone());
         let Some((session_path, provider)) =
-            discovery::session_path_for_watcher_event(&event.path, providers)
+            discovery::route_watcher_event(&event.path, providers, &mut watcher.omp_index)
         else {
             tracing::debug!(
                 "Skipping file outside known providers: {}",
@@ -199,13 +204,18 @@ pub(super) fn spawn_transcript_wake_listener(
     );
     Ok(Some(tokio::spawn(async move {
         loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
+            let Ok((stream, _)) = listener.accept().await else {
                 break;
             };
             let tx = tx.clone();
             tokio::spawn(async move {
                 let mut buf = Vec::with_capacity(1024);
-                if stream.read_to_end(&mut buf).await.is_err() {
+                // A wake carries metadata and paths, never the transcript.
+                const MAX_WAKE_BYTES: u64 = 64 * 1024;
+                let mut limited = stream.take(MAX_WAKE_BYTES + 1);
+                if !matches!(tokio::time::timeout(Duration::from_secs(5), limited.read_to_end(&mut buf)).await,
+                    Ok(Ok(n)) if n <= MAX_WAKE_BYTES as usize)
+                {
                     return;
                 }
                 let Ok(mut signal) = serde_json::from_slice::<TranscriptWakeSignal>(&buf) else {

@@ -364,32 +364,27 @@ fn find_omp_file(roots: &[ProviderConfig], native_id: &str) -> Option<PathBuf> {
 
 const MAX_OMP_HEADER_CACHE_ENTRIES: usize = 8192;
 
-static OMP_HEADER_CACHE: LazyLock<Mutex<HashMap<PathBuf, (u64, u64, i128, String)>>> =
+static OMP_HEADER_CACHE: LazyLock<Mutex<HashMap<PathBuf, (SourceScanStamp, String)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn cached_omp_native_id(path: &Path, stamp: Option<SourceScanStamp>) -> Option<String> {
-    let key = stamp
-        .filter(|s| s.at_rest)
-        .map(|s| (s.inode, s.len, s.modified_nanos));
-    if let Some((inode, len, modified_nanos)) = key {
+    let key = stamp.filter(|s| s.at_rest && s.ctime_nanos >= 0);
+    if let Some(key) = key {
         if let Ok(cache) = OMP_HEADER_CACHE.lock() {
-            if let Some((c_ino, c_len, c_mod, native_id)) = cache.get(path) {
-                if *c_ino == inode && *c_len == len && *c_mod == modified_nanos {
-                    return Some(native_id.clone());
+            if let Some((prior, id)) = cache.get(path) {
+                if *prior == key {
+                    return Some(id.clone());
                 }
             }
         }
     }
     let header = crate::omp_session::read_session_header(path).ok()?;
-    if let Some((inode, len, modified_nanos)) = key {
+    if let Some(key) = key {
         if let Ok(mut cache) = OMP_HEADER_CACHE.lock() {
             if cache.len() >= MAX_OMP_HEADER_CACHE_ENTRIES && !cache.contains_key(path) {
                 cache.clear();
             }
-            cache.insert(
-                path.to_path_buf(),
-                (inode, len, modified_nanos, header.native_id.clone()),
-            );
+            cache.insert(path.to_path_buf(), (key, header.native_id.clone()));
         }
     }
     Some(header.native_id)
@@ -811,11 +806,6 @@ fn canonical_path(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn provider_matches_path(provider: &ProviderConfig, path: &Path) -> bool {
-    let mut physical_path = None;
-    provider_matches_path_with_physical(provider, path, &mut physical_path)
-}
-
 fn provider_matches_path_with_physical(
     provider: &ProviderConfig,
     path: &Path,
@@ -951,37 +941,127 @@ fn antigravity_task_log_parent_transcript(path: &Path) -> Option<PathBuf> {
     Some(system_generated.join("logs").join("transcript_full.jsonl"))
 }
 
-fn omp_native_id_conflict(path: &Path, providers: &[ProviderConfig]) -> bool {
-    let Ok(header) = crate::omp_session::read_session_header(path) else {
-        return false;
-    };
-    let candidate = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    providers
-        .iter()
-        .filter(|provider| provider.name == "omp")
-        .flat_map(|provider| {
-            WalkDir::new(&provider.root)
-                .max_depth(DISCOVERY_MAX_DEPTH)
-                .into_iter()
-                .filter_map(Result::ok)
-                .map(|entry| entry.path().to_path_buf())
-        })
-        .filter(|other| {
-            other != path && other.canonicalize().unwrap_or_else(|_| other.clone()) != candidate
-        })
-        .filter(|other| {
-            providers
-                .iter()
-                .find(|provider| provider.name == "omp" && provider_matches_path(provider, other))
-                .is_some()
-        })
-        .filter_map(|other| crate::omp_session::read_session_header(&other).ok())
-        .any(|other| other.native_id == header.native_id)
+/// Owned by the watcher. Index every changed source before routing any
+/// event in the batch, so two new files with one id cannot race each other.
+#[derive(Default)]
+pub(crate) struct OmpWatcherIndex {
+    paths: HashMap<String, BTreeSet<PathBuf>>,
+    directories: Vec<(PathBuf, SystemTime)>,
+    scanned: Option<(u64, Instant)>,
 }
 
+impl OmpWatcherIndex {
+    fn native_id(path: &Path, providers: &[ProviderConfig]) -> Option<String> {
+        if path.extension()? != "jsonl"
+            || path
+                .components()
+                .any(|c| c.as_os_str() == crate::fork_staging::FORK_STAGE_DIR_NAME)
+        {
+            return None;
+        }
+        providers.iter().filter(|p| p.name == "omp").find_map(|p| {
+            let root = if path.starts_with(&p.root) {
+                Cow::Borrowed(p.root.as_path())
+            } else {
+                Cow::Owned(canonical_path(&p.root))
+            };
+            crate::omp_session::session_path_header(&root, path).map(|header| header.native_id)
+        })
+    }
+
+    fn observe(&mut self, path: &Path, providers: &[ProviderConfig]) {
+        if let Some(id) = Self::native_id(path, providers) {
+            self.paths
+                .entry(id)
+                .or_default()
+                .insert(canonical_path(path));
+        }
+    }
+
+    pub(crate) fn refresh<'a>(
+        &mut self,
+        providers: &[ProviderConfig],
+        losses: u64,
+        paths: impl Iterator<Item = &'a Path>,
+    ) {
+        let mut changed = paths
+            .filter(|path| {
+                path.extension().is_some_and(|e| e == "jsonl")
+                    && providers
+                        .iter()
+                        .any(|p| p.name == "omp" && path.starts_with(&p.root))
+            })
+            .peekable();
+        if changed.peek().is_none() {
+            return;
+        }
+        // Reconcile missed events and reclaim abandoned names even on
+        // backends that silently coalesce notifications.
+        if !self.scanned.is_some_and(|(prior, at)| {
+            prior == losses && at.elapsed() < std::time::Duration::from_secs(300)
+        }) || self.directories.iter().any(|(dir, prior)| {
+            std::fs::metadata(dir)
+                .and_then(|m| m.modified())
+                .ok()
+                .as_ref()
+                != Some(prior)
+        }) {
+            self.paths.clear();
+            self.directories.clear();
+            for root in providers.iter().filter(|p| p.name == "omp") {
+                for entry in WalkDir::new(&root.root)
+                    .max_depth(DISCOVERY_MAX_DEPTH)
+                    .into_iter()
+                    .filter_map(Result::ok)
+                {
+                    // Recheck directory timestamps on the next batch. An append
+                    // leaves them alone, a missed sibling creation does not.
+                    if entry.file_type().is_dir() {
+                        if let Ok(stamp) =
+                            std::fs::metadata(entry.path()).and_then(|m| m.modified())
+                        {
+                            self.directories.push((entry.into_path(), stamp));
+                        }
+                    } else if entry.file_type().is_file() {
+                        self.observe(entry.path(), providers);
+                    }
+                }
+            }
+            self.scanned = Some((losses, Instant::now()));
+        }
+        for path in changed {
+            self.observe(path, providers);
+        }
+    }
+
+    fn unique(&mut self, path: &Path, providers: &[ProviderConfig]) -> bool {
+        let Some(id) = Self::native_id(path, providers) else {
+            return false;
+        };
+        // A header can finish materializing between batch refresh and routing.
+        let candidate = canonical_path(path);
+        let paths = self.paths.entry(id.clone()).or_default();
+        paths.insert(candidate.clone());
+        !paths.iter().any(|other| {
+            other != &candidate && Self::native_id(other, providers).as_ref() == Some(&id)
+        })
+    }
+}
+
+#[cfg(test)]
 pub fn session_path_for_watcher_event(
-    path: &std::path::Path,
+    path: &Path,
     providers: &[ProviderConfig],
+) -> Option<(PathBuf, &'static str)> {
+    let mut index = OmpWatcherIndex::default();
+    index.refresh(providers, 0, std::iter::once(path));
+    route_watcher_event(path, providers, &mut index)
+}
+
+pub(crate) fn route_watcher_event(
+    path: &Path,
+    providers: &[ProviderConfig],
+    index: &mut OmpWatcherIndex,
 ) -> Option<(PathBuf, &'static str)> {
     if ambiguous_provider_path(path, providers) {
         return None;
@@ -997,8 +1077,7 @@ pub fn session_path_for_watcher_event(
             continue;
         }
         if provider.name == "omp" {
-            if is_provider_session_file(provider, path) && !omp_native_id_conflict(path, providers)
-            {
+            if index.unique(path, providers) {
                 return Some((path.to_path_buf(), provider.name));
             }
             continue;
@@ -1034,7 +1113,7 @@ pub fn session_path_for_watcher_event(
     }
     if let Ok(physical) = path.canonicalize() {
         if physical != path {
-            return session_path_for_watcher_event(&physical, providers);
+            return route_watcher_event(&physical, providers, index);
         }
     }
     None
@@ -1945,6 +2024,37 @@ mod tests {
             },
         ];
         assert!(discover_all_files(&providers).is_empty());
+        let first = first_bucket.join("first.jsonl");
+        let second = second_bucket.join("second.jsonl");
+        let mut index = OmpWatcherIndex::default();
+        index.refresh(&providers, 0, std::iter::once(first.as_path()));
+        assert!(!index.unique(&first, &providers));
+        std::fs::remove_file(&second).unwrap();
+        index.refresh(&providers, 0, std::iter::once(first.as_path()));
+        assert!(index.unique(&first, &providers));
+        let built = index.scanned;
+        index.refresh(&providers, 0, std::iter::once(first.as_path()));
+        assert_eq!(index.scanned, built);
+        std::fs::write(&second, record).unwrap();
+        // Simulate the timestamp change even on coarse-grained filesystems.
+        for (path, stamp) in &mut index.directories {
+            if path == &second_bucket {
+                *stamp = UNIX_EPOCH;
+            }
+        }
+        index.refresh(&providers, 0, std::iter::once(first.as_path()));
+        assert!(!index.unique(&first, &providers));
+        let late = first_bucket.join("late.jsonl");
+        std::fs::write(&late, "").unwrap();
+        index.refresh(&providers, 0, std::iter::once(late.as_path()));
+        std::fs::write(
+            &late,
+            br#"{"type":"session","id":"late","cwd":"/workspace"}"#,
+        )
+        .unwrap();
+        assert!(route_watcher_event(&late, &providers, &mut index).is_some());
+        index.refresh(&providers, 1, std::iter::once(first.as_path()));
+        assert!(!index.unique(&first, &providers));
     }
 
     #[test]

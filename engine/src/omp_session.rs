@@ -399,6 +399,10 @@ fn is_archive_root_source(root: &Path, path: &Path) -> bool {
 /// timestamp/id suffix is authoritative only for that tree; arbitrary exact
 /// resume paths are validated by `read_session_header` alone.
 pub fn is_session_path(root: &Path, path: &Path) -> bool {
+    session_path_header(root, path).is_some()
+}
+
+pub(crate) fn session_path_header(root: &Path, path: &Path) -> Option<OmpSessionHeader> {
     let parent = path.parent();
     let direct_source = parent == Some(root);
     // One level down is either an encoded-cwd bucket, a launch scope, or an
@@ -411,30 +415,23 @@ pub fn is_session_path(root: &Path, path: &Path) -> bool {
         && parent.is_some_and(is_cwd_bucket);
     if path.extension().and_then(|value| value.to_str()) != Some("jsonl") || !path.starts_with(root)
     {
-        return false;
+        return None;
     }
-    let Ok(metadata) = fs::symlink_metadata(path) else {
-        return false;
-    };
-    if !metadata.file_type().is_file() {
-        return false;
-    }
-    let Ok(header) = read_session_header(path) else {
-        return false;
-    };
+    let header = read_session_header(path).ok()?;
     if !direct_source
         && !bucket_source
         && !launch_bucket_source
         && !nested_session_has_authoritative_parent(root, path, &header)
     {
-        return false;
+        return None;
     }
     // OMP accepts arbitrary explicit resume filenames. The timestamp/id suffix
     // is only an additional check for generated direct-child archive names;
     // nested task artifacts are accepted only through their header edge.
     let generated_name = direct_source || one_level_down || launch_bucket_source;
-    !generated_name
-        || native_filename_id(path).is_none_or(|filename_id| filename_id == header.native_id)
+    (!generated_name
+        || native_filename_id(path).is_none_or(|filename_id| filename_id == header.native_id))
+    .then_some(header)
 }
 /// Whether a provider-reported JSONL path is scoped to this exact OMP
 /// directory. It also accepts OMP's single cwd-bucket layer before the file
@@ -679,7 +676,8 @@ pub fn verify_exact_session_file(
     let mut session_headers = 0_u32;
     loop {
         line.clear();
-        let bytes = reader.read_line(&mut line)?;
+        let bytes =
+            std::io::Read::take(&mut reader, MAX_RECORD_BYTES as u64 + 1).read_line(&mut line)?;
         if bytes == 0 {
             break;
         }
@@ -864,6 +862,7 @@ pub fn reserve_source_for_thread(
 fn bind_discovered_source_with_state(
     conn: &rusqlite::Connection,
     path: &Path,
+    header: &OmpSessionHeader,
     claims: &[impl std::borrow::Borrow<crate::turn_claims::TurnClaim>],
     cached_state_ownership: Option<SourceOwnership>,
 ) -> Result<(SourceOwnership, Option<SourceOwnership>)> {
@@ -876,9 +875,6 @@ fn bind_discovered_source_with_state(
             "OMP source is already owned by provider {provider}"
         );
     }
-    let Some(header) = read_session_header(&path).ok() else {
-        return Ok((SourceOwnership::Pending, None));
-    };
     if let Some((_, _, Some(existing_native_id))) = existing.as_ref() {
         anyhow::ensure!(
             existing_native_id == &header.native_id,
@@ -989,14 +985,24 @@ pub(crate) fn bind_discovered_source(
     let metadata = fs::symlink_metadata(path)
         .ok()
         .filter(|metadata| metadata.file_type().is_file());
+    // Use the exact header we bound for the cache key, even if the file
+    // changes while the managed-state lookup runs.
+    let Ok(header) = read_session_header(path) else {
+        return Ok(SourceOwnership::Pending);
+    };
     let generation = discovered_source_cache::generation();
     if let Some(metadata) = metadata.as_ref() {
         if let Some((state_ownership, claims)) =
-            discovered_source_cache::lookup(path, metadata, generation)
+            discovered_source_cache::lookup(path, metadata, &header, generation)
         {
             if discovered_source_cache::generation() == generation {
-                let cached =
-                    bind_discovered_source_with_state(conn, path, &claims, Some(state_ownership));
+                let cached = bind_discovered_source_with_state(
+                    conn,
+                    path,
+                    &header,
+                    &claims,
+                    Some(state_ownership),
+                );
                 if discovered_source_cache::generation() == generation {
                     return cached.map(|(ownership, _)| ownership);
                 }
@@ -1006,9 +1012,16 @@ pub(crate) fn bind_discovered_source(
 
     let claims = crate::turn_claims::default_registry()?.list_all_shared()?;
     let (ownership, state_ownership) =
-        bind_discovered_source_with_state(conn, path, &claims, None)?;
+        bind_discovered_source_with_state(conn, path, &header, &claims, None)?;
     if let (Some(metadata), Some(state_ownership)) = (metadata.as_ref(), state_ownership.as_ref()) {
-        discovered_source_cache::store(path, metadata, generation, state_ownership, &claims);
+        discovered_source_cache::store(
+            path,
+            metadata,
+            header,
+            generation,
+            state_ownership,
+            &claims,
+        );
     }
     Ok(ownership)
 }
@@ -1073,7 +1086,7 @@ mod discovered_source_cache {
         stored_at: std::time::Instant,
         device: u64,
         inode: u64,
-        len: u64,
+        header: super::OmpSessionHeader,
         source_ownership: SourceOwnership,
         claims: Arc<Vec<Arc<TurnClaim>>>,
     }
@@ -1103,29 +1116,30 @@ mod discovered_source_cache {
     pub(super) fn lookup(
         path: &Path,
         metadata: &std::fs::Metadata,
+        header: &super::OmpSessionHeader,
         generation: u64,
     ) -> Option<(SourceOwnership, Arc<Vec<Arc<TurnClaim>>>)> {
         if !cfg!(unix) {
             return None;
         }
         let (device, inode) = identity(metadata);
-        let mut cache = CACHE.lock().ok()?;
-        let entry = cache.as_mut()?.get_mut(path)?;
+        let cache = CACHE.lock().ok()?;
+        let entry = cache.as_ref()?.get(path)?;
         if entry.generation != generation
             || entry.stored_at.elapsed() > MAX_AGE
             || entry.device != device
             || entry.inode != inode
-            || metadata.len() < entry.len
+            || &entry.header != header
         {
             return None;
         }
-        entry.len = metadata.len();
         Some((entry.source_ownership.clone(), Arc::clone(&entry.claims)))
     }
 
     pub(super) fn store(
         path: &Path,
         metadata: &std::fs::Metadata,
+        header: super::OmpSessionHeader,
         generation: u64,
         source_ownership: &SourceOwnership,
         claims: &Arc<Vec<Arc<TurnClaim>>>,
@@ -1151,7 +1165,7 @@ mod discovered_source_cache {
                 stored_at: std::time::Instant::now(),
                 device,
                 inode,
-                len: metadata.len(),
+                header,
                 source_ownership: source_ownership.clone(),
                 claims: Arc::clone(claims),
             },
@@ -1166,22 +1180,61 @@ mod discovered_source_cache {
         fn managed_state_change_invalidates_cached_ownership_for_same_source() {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("session.jsonl");
-            std::fs::write(&path, b"unchanged source").unwrap();
+            std::fs::write(
+                &path,
+                br#"{"type":"session","id":"same","cwd":"/workspace"}"#,
+            )
+            .unwrap();
             let metadata = std::fs::symlink_metadata(&path).unwrap();
             let generation_before = generation();
             let ownership =
                 SourceOwnership::Managed("11111111-2222-3333-4444-555555555555".to_string());
             let claims = Arc::new(Vec::new());
 
-            store(&path, &metadata, generation_before, &ownership, &claims);
+            let header = super::super::read_session_header(&path).unwrap();
+            store(
+                &path,
+                &metadata,
+                header.clone(),
+                generation_before,
+                &ownership,
+                &claims,
+            );
             assert_eq!(
-                lookup(&path, &metadata, generation_before).map(|(value, _)| value),
-                Some(ownership)
+                lookup(&path, &metadata, &header, generation_before).map(|(value, _)| value),
+                Some(ownership.clone())
             );
 
+            std::fs::write(
+                &path,
+                br#"{"type":"session","id":"diff","cwd":"/workspace"}"#,
+            )
+            .unwrap();
+            // A delayed store after the rewrite cannot bind the old owner to the new id.
+            store(
+                &path,
+                &metadata,
+                header.clone(),
+                generation_before,
+                &ownership,
+                &claims,
+            );
+            let changed = super::super::read_session_header(&path).unwrap();
+            assert!(lookup(
+                &path,
+                &path.metadata().unwrap(),
+                &changed,
+                generation_before
+            )
+            .is_none());
+            std::fs::write(
+                &path,
+                br#"{"type":"session","id":"same","cwd":"/workspace"}"#,
+            )
+            .unwrap();
             invalidate();
             assert!(
-                lookup(&path, &metadata, generation()).is_none(),
+                lookup(&path, &metadata, &header, generation()).is_none(),
                 "cache invalidated"
             );
         }
@@ -1221,7 +1274,7 @@ mod tests {
     }
 
     #[test]
-    fn cached_header_follows_replacement_and_in_place_rewrite() {
+    fn header_follows_replacement_and_in_place_rewrite() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.jsonl");
         std::fs::write(&path, format!("{}\n", session_line("first"))).unwrap();
@@ -1242,7 +1295,11 @@ mod tests {
         std::fs::rename(&replacement, &path).unwrap();
         assert_eq!(read_session_header(&path).unwrap().native_id, "second");
 
-        // Rewritten in place, shorter: same inode, but it shrank.
+        // An in-place replacement may be equal in size or larger between reads.
+        for id in ["abcdef", "longer-id"] {
+            std::fs::write(&path, format!("{}\n", session_line(id))).unwrap();
+            assert_eq!(read_session_header(&path).unwrap().native_id, id);
+        }
         std::fs::write(&path, format!("{}\n", session_line("t"))).unwrap();
         assert_eq!(read_session_header(&path).unwrap().native_id, "t");
     }

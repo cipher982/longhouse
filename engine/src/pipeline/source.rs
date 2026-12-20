@@ -187,7 +187,7 @@ impl SourceBytes for FileSource<'_> {
     }
 
     fn omp_header(&self) -> Result<crate::pipeline::omp_header::OmpSessionHeader> {
-        // The cached file read: header lookups run on every transcript write.
+        // A same-size rewrite can change the native identity.
         crate::pipeline::omp_header::read_session_header(self.path)
     }
 }

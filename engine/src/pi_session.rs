@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -105,7 +105,7 @@ pub fn read_session_header_id(path: &Path) -> Result<String> {
 
     let file = File::open(&path)
         .with_context(|| format!("opening Pi session file: {}", path.display()))?;
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::new(file.take(MAX_HEADER_SCAN_BYTES + 1));
     let mut line = String::new();
     let mut scanned = 0_u64;
     loop {

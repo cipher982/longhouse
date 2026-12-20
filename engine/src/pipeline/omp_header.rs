@@ -34,84 +34,20 @@ pub fn read_session_header(path: &Path) -> Result<OmpSessionHeader> {
     if !metadata.file_type().is_file() {
         bail!("OMP source is not a regular file: {}", path.display());
     }
-    if let Some(header) = header_cache::lookup(path, &metadata) {
-        return Ok(header);
-    }
-    let header = read_session_header_uncached(path)?;
-    header_cache::store(path, &metadata, &header);
-    Ok(header)
-}
-
-/// Session headers by file identity. Every transcript write event asks for
-/// the header of the file it touched, and the open+read was ~6% of the
-/// engine's busy samples with six live sessions in the steady-state soak. An
-/// appended session file keeps its header; a file replaced by rename has a new
-/// inode, and one rewritten in place shrinks first, so either reads afresh.
-mod header_cache {
-    use std::collections::HashMap;
-    use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
-
-    use super::OmpSessionHeader;
-
-    const MAX_ENTRIES: usize = 4096;
-
-    struct Entry {
-        device: u64,
-        inode: u64,
-        len: u64,
-        header: OmpSessionHeader,
-    }
-
-    static CACHE: Mutex<Option<HashMap<PathBuf, Entry>>> = Mutex::new(None);
-
+    let mut options = File::options();
+    options.read(true);
     #[cfg(unix)]
-    fn identity(metadata: &std::fs::Metadata) -> (u64, u64) {
-        use std::os::unix::fs::MetadataExt;
-        (metadata.dev(), metadata.ino())
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-
-    #[cfg(not(unix))]
-    fn identity(_metadata: &std::fs::Metadata) -> (u64, u64) {
-        (0, 0)
+    let file = options
+        .open(path)
+        .with_context(|| format!("opening OMP source: {}", path.display()))?;
+    if !file.metadata()?.is_file() {
+        bail!("OMP source is not a regular file: {}", path.display());
     }
-
-    pub(super) fn lookup(path: &Path, metadata: &std::fs::Metadata) -> Option<OmpSessionHeader> {
-        if !cfg!(unix) {
-            return None;
-        }
-        let (device, inode) = identity(metadata);
-        let mut cache = CACHE.lock().ok()?;
-        let entry = cache.as_mut()?.get_mut(path)?;
-        if entry.device != device || entry.inode != inode || metadata.len() < entry.len {
-            return None;
-        }
-        entry.len = metadata.len();
-        Some(entry.header.clone())
-    }
-
-    pub(super) fn store(path: &Path, metadata: &std::fs::Metadata, header: &OmpSessionHeader) {
-        if !cfg!(unix) {
-            return;
-        }
-        let (device, inode) = identity(metadata);
-        let Ok(mut cache) = CACHE.lock() else {
-            return;
-        };
-        let cache = cache.get_or_insert_with(HashMap::new);
-        if cache.len() >= MAX_ENTRIES && !cache.contains_key(path) {
-            cache.clear();
-        }
-        cache.insert(
-            path.to_path_buf(),
-            Entry {
-                device,
-                inode,
-                len: metadata.len(),
-                header: header.clone(),
-            },
-        );
-    }
+    read_session_header_from(file, path)
 }
 
 /// Header failure that may resolve while OMP finishes flushing its first record.
@@ -135,12 +71,6 @@ pub(crate) fn is_transient_header_error(error: &anyhow::Error) -> bool {
     })
 }
 
-fn read_session_header_uncached(path: &Path) -> Result<OmpSessionHeader> {
-    let file =
-        File::open(path).with_context(|| format!("opening OMP source: {}", path.display()))?;
-    read_session_header_from(file, path)
-}
-
 /// Read the session header from transcript bytes. `label` names the source in
 /// errors; it is never opened.
 pub fn read_session_header_from(
@@ -148,7 +78,7 @@ pub fn read_session_header_from(
     label: &Path,
 ) -> Result<OmpSessionHeader> {
     let path = label;
-    let mut reader = BufReader::new(source);
+    let mut reader = BufReader::new(source.take(MAX_HEADER_SCAN_BYTES + 1));
     let mut line = String::new();
     let mut scanned = 0_u64;
     loop {
@@ -238,4 +168,17 @@ pub fn deterministic_session_id(native_id: &str) -> String {
         format!("longhouse:omp:{native_id}").as_bytes(),
     )
     .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unterminated_header_stops_at_budget_plus_one() {
+        use std::io::Read;
+        let mut input = std::io::repeat(b'a').take(super::MAX_HEADER_SCAN_BYTES * 2);
+        assert!(
+            super::read_session_header_from(&mut input, std::path::Path::new("sample")).is_err()
+        );
+        assert_eq!(input.limit(), super::MAX_HEADER_SCAN_BYTES - 1);
+    }
 }

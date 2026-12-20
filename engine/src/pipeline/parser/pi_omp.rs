@@ -68,9 +68,11 @@ pub(super) fn scan_pi_session_header(source: &dyn SourceBytes) -> Option<Scanned
     None
 }
 
-pub(super) fn scan_omp_session_header(source: &dyn SourceBytes) -> Option<ScannedPiSessionHeader> {
-    let header = source.omp_header().ok()?;
-    Some(ScannedPiSessionHeader {
+pub(super) fn scan_omp_session_header(
+    source: &dyn SourceBytes,
+) -> anyhow::Result<ScannedPiSessionHeader> {
+    let header = source.omp_header()?;
+    Ok(ScannedPiSessionHeader {
         session_id: header.native_id,
         cwd: Some(header.cwd),
         timestamp: header.timestamp,

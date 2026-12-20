@@ -186,6 +186,7 @@ fn spawn_new_directory_lister(
 
 /// File watcher that delivers batches of changed session file paths.
 pub struct SessionWatcher {
+    pub(crate) omp_index: crate::discovery::OmpWatcherIndex,
     // Must stay alive — dropping stops the watcher.
     _watcher: RecommendedWatcher,
     rx: mpsc::Receiver<WatcherEvent>,
@@ -282,6 +283,7 @@ impl SessionWatcher {
         }
 
         Ok(Self {
+            omp_index: Default::default(),
             _watcher: watcher,
             rx,
             losses,
@@ -334,6 +336,7 @@ impl SessionWatcher {
                     let mut provider = candidates.swap_remove(index);
                     provider.root = root;
                     tracing::info!(provider = provider.name, path = %provider.root.display(), "Enrolled new provider transcript root");
+                    self.omp_index = Default::default();
                     providers.push(provider);
                     added = true;
                 }

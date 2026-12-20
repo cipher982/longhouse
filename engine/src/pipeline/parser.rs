@@ -406,20 +406,8 @@ fn parse_source_clocked(
         Some("pi") => Some(NativeFlavor::Pi),
         _ => None,
     };
-    if native_flavor == Some(NativeFlavor::Omp) {
-        // Do not let an incomplete OMP file acquire a filename-derived
-        // Longhouse identity. The shipper repeats this fence before enqueueing.
-        source.omp_header()?;
-    }
     let is_gemini = identity.format == SourceFormat::JsonDocument;
-
-    // The location's session id (Antigravity brain id, UUID stem, or a UUID
-    // derived from the full path) unless OMP's header names one.
-    let mut session_id = if native_flavor == Some(NativeFlavor::Omp) {
-        crate::pipeline::omp_header::deterministic_session_id(&source.omp_header()?.native_id)
-    } else {
-        identity.location_session_id.clone()
-    };
+    let mut session_id = identity.location_session_id.clone();
 
     // Incremental parses can start after the initial session_meta line.
     // Recover canonical Codex session ID (and fork lineage) from the header
@@ -430,7 +418,8 @@ fn parse_source_clocked(
         None
     };
     let scanned_pi_header = match native_flavor {
-        Some(NativeFlavor::Omp) => scan_omp_session_header(source),
+        // An incomplete OMP file must never acquire a filename-derived id.
+        Some(NativeFlavor::Omp) => Some(scan_omp_session_header(source)?),
         _ => scan_pi_session_header(source),
     };
     if let Some(scanned) = scanned_pi_header.as_ref() {
