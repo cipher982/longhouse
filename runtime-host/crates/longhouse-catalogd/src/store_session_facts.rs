@@ -696,6 +696,39 @@ fn load_latest_provider_facts(
     Ok(by_session)
 }
 
+// Seek by thread/session and time, breaking ties only within the
+// winning timestamp. Return one row even for a long Console history.
+const LATEST_TURN: &str = "SELECT model, effort, created_at FROM live_console_turns
+    WHERE thread_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1";
+
+const LATEST_RUN: &str = "SELECT id, provider, host_id, boot_id, pid, process_start_time,
+        cwd, launch_origin, started_at, ended_at, exit_status
+    FROM live_session_runs WHERE thread_id = ?1
+    ORDER BY started_at DESC, (ended_at IS NULL) DESC, id DESC LIMIT 1";
+
+const FIRST_USER_PROMPT: &str = "SELECT substr(r.text, 1, 500)
+    FROM live_console_turns ct JOIN live_session_input_receipts r ON r.id = ct.receipt_id
+    WHERE ct.session_id = ?1 AND COALESCE(ct.origin, 'user') = 'user'
+      AND length(trim(r.text)) > 0
+    ORDER BY ct.created_at, ct.id LIMIT 1";
+
+fn latest_run(r: &Row<'_>, tid: &str) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "id": r.get::<_, String>(0)?,
+        "thread_id": tid,
+        "provider": opt_trunc(row_opt_str(r, 1)?.as_deref(), 64),
+        "host_id": opt_trunc(row_opt_str(r, 2)?.as_deref(), 255),
+        "boot_id": opt_trunc(row_opt_str(r, 3)?.as_deref(), 64),
+        "pid": row_opt_i64(r, 4)?,
+        "process_start_time": row_opt_i64(r, 5)?,
+        "cwd": opt_trunc(row_opt_str(r, 6)?.as_deref(), 512),
+        "launch_origin": opt_trunc(row_opt_str(r, 7)?.as_deref(), 32),
+        "started_at": encode_opt_dt(row_opt_str(r, 8)?.as_deref()),
+        "ended_at": encode_opt_dt(row_opt_str(r, 9)?.as_deref()),
+        "exit_status": opt_trunc(row_opt_str(r, 10)?.as_deref(), 64),
+    }))
+}
+
 pub(crate) fn assemble_session_facts(
     conn: &Connection,
     session_ids: &[String],
@@ -1188,112 +1221,43 @@ pub(crate) fn assemble_session_facts(
         }
     }
     let mut primary_by_sid: HashMap<String, Value> = HashMap::new();
-    let mut primary_tids: Vec<String> = Vec::new();
-    for (sid, rows) in threads_by_sid {
-        let req_ptid = catalogs
+    for (sid, mut rows) in threads_by_sid {
+        let requested = catalogs
             .get(&sid)
             .and_then(|c| c.get("primary_thread_id"))
-            .and_then(|v| v.as_str());
-        let chosen = req_ptid
-            .and_then(|ptid| rows.iter().find(|r| r["id"].as_str() == Some(ptid)))
-            .or_else(|| rows.iter().find(|r| r["is_primary"].as_i64() == Some(1)))
-            .or_else(|| rows.first())
-            .cloned();
-        if let Some(c) = chosen {
-            if let Some(tid) = c.get("id").and_then(Value::as_str) {
-                primary_tids.push(tid.to_string());
-            }
-            primary_by_sid.insert(sid, c);
-        }
-    }
-    if !primary_tids.is_empty() {
-        // Single batch lookup for the newest Console turn per primary thread
-        // (avoids 3 correlated subqueries per thread row).
-        let mut latest_by_tid: HashMap<String, (Option<String>, Option<String>, Option<String>)> =
-            HashMap::new();
-        for chunk in primary_tids.chunks(500) {
-            let ph = in_placeholders(1, chunk.len());
-            let sql = format!(
-                "SELECT thread_id, model, effort, created_at \
-                 FROM live_console_turns \
-                 WHERE thread_id IN ({ph}) \
-                 ORDER BY thread_id ASC, created_at DESC, id DESC"
-            );
-            let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
-            let rows = stmt
-                .query_map(params_from_iter(chunk.iter()), |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        row_opt_str(r, 1)?,
-                        row_opt_str(r, 2)?,
-                        row_opt_str(r, 3)?,
-                    ))
-                })
-                .map_err(StoreError::from)?;
-            for r in rows {
-                let (tid, model, effort, created_at) = r.map_err(StoreError::from)?;
-                latest_by_tid
-                    .entry(tid)
-                    .or_insert((model, effort, created_at));
-            }
-        }
-        for val in primary_by_sid.values_mut() {
-            let tid_opt = val.get("id").and_then(Value::as_str).map(str::to_string);
-            if let Some(tid) = tid_opt {
-                if let Some((model, effort, created_at)) = latest_by_tid.get(&tid) {
-                    if let Some(obj) = val.as_object_mut() {
-                        obj.insert("latest_turn_model".to_string(), json!(model));
-                        obj.insert("latest_turn_effort".to_string(), json!(effort));
-                        obj.insert(
-                            "latest_turn_created_at".to_string(),
-                            encode_opt_dt(created_at.as_deref()),
-                        );
-                    }
-                }
-            }
-        }
+            .and_then(Value::as_str);
+        // Each group contains at least one row, ordered by creation time.
+        let index = requested
+            .and_then(|id| rows.iter().position(|row| row["id"] == id))
+            .or_else(|| rows.iter().position(|row| row["is_primary"] == 1))
+            .unwrap_or(0);
+        primary_by_sid.insert(sid, rows.swap_remove(index));
     }
 
-    // 8. Latest run per thread & connections per run
-    let thread_ids: Vec<String> = primary_by_sid
-        .values()
-        .filter_map(|t| t["id"].as_str().map(str::to_string))
-        .collect();
-    let mut latest_run_by_tid: HashMap<String, Value> = HashMap::new();
-    for chunk in thread_ids.chunks(500) {
-        let ph = in_placeholders(1, chunk.len());
-        let sql = format!(
-            "SELECT id, thread_id, provider, host_id, boot_id, pid, process_start_time, \
-                    cwd, launch_origin, started_at, ended_at, exit_status \
-             FROM live_session_runs WHERE thread_id IN ({ph}) \
-             ORDER BY started_at DESC, CASE WHEN ended_at IS NULL THEN 0 ELSE 1 END ASC, id DESC"
-        );
-        let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
-        let mapped = stmt
-            .query_map(params_from_iter(chunk.iter()), |r| {
-                let tid: String = r.get(1)?;
-                Ok((
-                    tid.clone(),
-                    json!({
-                        "id": r.get::<_, String>(0)?,
-                        "thread_id": tid,
-                        "provider": opt_trunc(row_opt_str(r, 2)?.as_deref(), 64),
-                        "host_id": opt_trunc(row_opt_str(r, 3)?.as_deref(), 255),
-                        "boot_id": opt_trunc(row_opt_str(r, 4)?.as_deref(), 64),
-                        "pid": row_opt_i64(r, 5)?,
-                        "process_start_time": row_opt_i64(r, 6)?,
-                        "cwd": opt_trunc(row_opt_str(r, 7)?.as_deref(), 512),
-                        "launch_origin": opt_trunc(row_opt_str(r, 8)?.as_deref(), 32),
-                        "started_at": encode_opt_dt(row_opt_str(r, 9)?.as_deref()),
-                        "ended_at": encode_opt_dt(row_opt_str(r, 10)?.as_deref()),
-                        "exit_status": opt_trunc(row_opt_str(r, 11)?.as_deref(), 64),
-                    }),
-                ))
-            })
-            .map_err(StoreError::from)?;
-        for r in mapped {
-            let (tid, v) = r.map_err(StoreError::from)?;
-            latest_run_by_tid.entry(tid).or_insert(v);
+    // 8. Latest turn, run and connections for each chosen thread
+    let mut latest_run_by_tid = HashMap::new();
+    let mut thread_ids = Vec::with_capacity(primary_by_sid.len());
+    if !primary_by_sid.is_empty() {
+        let mut turns = conn.prepare_cached(LATEST_TURN)?;
+        let mut runs = conn.prepare_cached(LATEST_RUN)?;
+        for thread in primary_by_sid.values_mut() {
+            let Some(tid) = thread["id"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            let turn = turns
+                .query_row([&tid], |r| {
+                    Ok((row_opt_str(r, 0)?, row_opt_str(r, 1)?, row_opt_str(r, 2)?))
+                })
+                .optional()?;
+            if let Some((model, effort, created_at)) = turn {
+                thread["latest_turn_model"] = json!(model);
+                thread["latest_turn_effort"] = json!(effort);
+                thread["latest_turn_created_at"] = encode_opt_dt(created_at.as_deref());
+            }
+            if let Some(run) = runs.query_row([&tid], |r| latest_run(r, &tid)).optional()? {
+                latest_run_by_tid.insert(tid.clone(), run);
+            }
+            thread_ids.push(tid);
         }
     }
 
@@ -1419,27 +1383,10 @@ pub(crate) fn assemble_session_facts(
         .cloned()
         .collect();
     let mut console_prompt_by_sid: HashMap<String, String> = HashMap::new();
-    for chunk in console_sids.chunks(500) {
-        let ph = in_placeholders(1, chunk.len());
-        let sql = format!(
-            "SELECT session_id, console_prompt_preview FROM ( \
-                SELECT ct.session_id, substr(r.text, 1, 500) AS console_prompt_preview, \
-                       ROW_NUMBER() OVER (PARTITION BY ct.session_id ORDER BY ct.created_at ASC, ct.id ASC) AS rn \
-                FROM live_console_turns ct \
-                JOIN live_session_input_receipts r ON r.id = ct.receipt_id \
-                WHERE ct.session_id IN ({ph}) \
-                  AND COALESCE(ct.origin, 'user') = 'user' \
-                  AND length(trim(r.text)) > 0 \
-             ) WHERE rn = 1"
-        );
-        let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
-        let mapped = stmt
-            .query_map(params_from_iter(chunk.iter()), |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
-            })
-            .map_err(StoreError::from)?;
-        for r in mapped {
-            let (sid, prompt) = r.map_err(StoreError::from)?;
+    if !console_sids.is_empty() {
+        let mut prompts = conn.prepare_cached(FIRST_USER_PROMPT)?;
+        for sid in console_sids {
+            let prompt: Option<String> = prompts.query_row([&sid], |r| r.get(0)).optional()?;
             if let Some(p) = prompt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 console_prompt_by_sid.insert(sid, truncate_utf8(p, 2_000));
             }
@@ -2685,5 +2632,69 @@ impl CatalogReadStore {
                 },
             }))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::StatementStatus;
+
+    #[test]
+    fn history_lookups_seek_to_the_winner_and_preserve_ties() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::initialize_catalog_schema_on_conn(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO live_session_runs (id, thread_id, provider, started_at, ended_at)
+             VALUES ('z', 't', 'test', '2030-01-01', '2030-01-02'),
+                    ('b', 't', 'test', '2030-01-01', NULL),
+                    ('a', 't', 'test', '2030-01-01', NULL);
+             INSERT INTO live_session_input_receipts (id, owner_id, session_id, provider, intent, status, text)
+             VALUES ('a', 1, 's', 'test', 'send', 'done', 'automation'),
+                    ('b', 1, 's', 'test', 'send', 'done', '  '),
+                    ('c', 1, 's', 'test', 'send', 'done', 'first'),
+                    ('d', 1, 's', 'test', 'send', 'done', 'second');
+             INSERT INTO live_console_turns
+               (id, session_id, thread_id, receipt_id, origin, state, provider, device_id, cwd, model, created_at, updated_at)
+             SELECT id, session_id, 't', id, CASE WHEN id = 'a' THEN 'wake' END, 'completed',
+                    provider, 'dev', '/', id, '2020-01-01', '2020-01-01'
+             FROM live_session_input_receipts;",
+        ).unwrap();
+
+        let check = |sql, key, expected| {
+            let mut stmt = conn.prepare(sql).unwrap();
+            let value: String = stmt.query_row([key], |r| r.get(0)).unwrap();
+            assert_eq!(value, expected);
+            stmt.get_status(StatementStatus::VmStep)
+        };
+        let lookup = || {
+            [
+                check(LATEST_RUN, "t", "b"),
+                check(LATEST_TURN, "t", "d"),
+                check(FIRST_USER_PROMPT, "s", "first"),
+            ]
+        };
+        let before = lookup();
+        // Insert history between the first prompt and the newest run.
+        // Use another thread for the prompt history and another session
+        // for the turn history so each winner stays unchanged.
+        conn.execute_batch(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<500)
+             INSERT INTO live_session_runs (id, thread_id, provider, started_at)
+             SELECT i, 't', 'test', datetime('2025-01-01', '+'||i||' seconds') FROM n;
+             INSERT INTO live_console_turns
+               (id, session_id, thread_id, receipt_id, state, provider, device_id, cwd, created_at, updated_at)
+             SELECT id, 'other', 't', id, 'completed', provider, 'dev', '/', datetime(started_at, '-10 years'), started_at
+             FROM live_session_runs WHERE id NOT IN ('a','b','z')
+             UNION ALL
+             SELECT 'p'||id, 's', 'other', 'p'||id, 'completed', provider, 'dev', '/', started_at, started_at
+             FROM live_session_runs;",
+        ).unwrap();
+        for (index, (short, long)) in before.into_iter().zip(lookup()).enumerate() {
+            assert!(
+                long < 2 * short,
+                "lookup {index} grew from {short} to {long} VM steps"
+            );
+        }
     }
 }

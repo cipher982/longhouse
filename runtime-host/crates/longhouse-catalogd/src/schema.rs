@@ -27,7 +27,8 @@ pub const CONSOLE_DONE_GENERATION: &str = "console-done-v1";
 pub const CONSOLE_RUN_ORIGIN_GENERATION: &str = "console-run-origin-v1";
 pub const RECEIPT_ORIGIN_GENERATION: &str = "receipt-origin-v1";
 
-/// Single-column `retired_at` indexes that stay dropped: a planner trap.
+/// Indexes removed after installing all current declarations.
+/// The single-column retired_at indexes are a planner trap.
 ///
 /// 80% of raw and render object rows are retired and the planner statistics put
 /// about 32 rows behind each value, so SQLite used these indexes for
@@ -37,9 +38,14 @@ pub const RECEIPT_ORIGIN_GENERATION: &str = "receipt-origin-v1";
 /// retired rows by time. A session-scoped catalog query must cost what the
 /// session costs. Dropping them is not a schema version bump: an older binary
 /// that rolls back recreates them itself.
-pub const RETIRED_AT_TRAP_INDEXES: &[&str] = &[
+pub const RETIRED_INDEXES: &[&str] = &[
     "ix_raw_objects_retired_at",
     "ix_render_objects_retired_at",
+    // Replaced by ordered indexes with the same leading columns. Install
+    // replacements first so interrupted upgrades keep indexed lookups.
+    "ix_live_session_runs_thread_id",
+    "ix_live_console_turns_thread_id",
+    "ix_live_console_turns_session_id",
 ];
 
 pub const RETIRED_TABLES: &[&str] = &[
@@ -1597,8 +1603,8 @@ pub const SCHEMA_INDEXES: &[IndexSpec] = &[
     },
     IndexSpec {
         table: "live_session_runs",
-        name: "ix_live_session_runs_thread_id",
-        create_sql: r"CREATE INDEX ix_live_session_runs_thread_id ON live_session_runs (thread_id)",
+        name: "ix_live_session_runs_thread_id_latest",
+        create_sql: r"CREATE INDEX ix_live_session_runs_thread_id_latest ON live_session_runs (thread_id, started_at)",
     },
     IndexSpec {
         table: "live_session_runs",
@@ -1619,6 +1625,13 @@ pub const SCHEMA_INDEXES: &[IndexSpec] = &[
         table: "live_session_connections",
         name: "ux_live_connection_adapter_identity",
         create_sql: r"CREATE UNIQUE INDEX ux_live_connection_adapter_identity ON live_session_connections (adapter_connection_id) WHERE adapter_connection_id IS NOT NULL",
+    },
+    // A live state read considers only control observations that have
+    // not been released. Historical runs can greatly outnumber them.
+    IndexSpec {
+        table: "live_session_connections",
+        name: "ix_live_connection_observed_control",
+        create_sql: r"CREATE INDEX ix_live_connection_observed_control ON live_session_connections (run_id) WHERE released_at IS NULL AND control_observed_at IS NOT NULL",
     },
     IndexSpec {
         table: "live_session_connections",
@@ -2020,10 +2033,12 @@ pub const SCHEMA_INDEXES: &[IndexSpec] = &[
         name: "ux_live_console_turn_one_owner",
         create_sql: r"CREATE UNIQUE INDEX ux_live_console_turn_one_owner ON live_console_turns (thread_id) WHERE state IN ('starting', 'active', 'draining')",
     },
+    // Include the tie-breaker here. Otherwise SQLite may read through
+    // later receipt-less turns looking for the next matching timestamp.
     IndexSpec {
         table: "live_console_turns",
-        name: "ix_live_console_turns_session_id",
-        create_sql: r"CREATE INDEX ix_live_console_turns_session_id ON live_console_turns (session_id)",
+        name: "ix_live_console_turns_session_id_first",
+        create_sql: r"CREATE INDEX ix_live_console_turns_session_id_first ON live_console_turns (session_id, created_at, id)",
     },
     IndexSpec {
         table: "live_console_turns",
@@ -2037,8 +2052,8 @@ pub const SCHEMA_INDEXES: &[IndexSpec] = &[
     },
     IndexSpec {
         table: "live_console_turns",
-        name: "ix_live_console_turns_thread_id",
-        create_sql: r"CREATE INDEX ix_live_console_turns_thread_id ON live_console_turns (thread_id)",
+        name: "ix_live_console_turns_thread_id_latest",
+        create_sql: r"CREATE INDEX ix_live_console_turns_thread_id_latest ON live_console_turns (thread_id, created_at)",
     },
     IndexSpec {
         table: "live_session_input_attachments",
@@ -2781,7 +2796,7 @@ pub fn initialize_catalog_schema_on_conn(
         retire_abandoned_console_turns(conn)?;
         mirror_user_hides_from_catalog(conn)?;
         create_missing_declared_indexes(conn)?;
-        drop_retired_at_trap_indexes(conn)?;
+        drop_retired_indexes(conn)?;
         drop_retired_tables(conn)?;
         drop_retired_fact_reducer_tables(conn)?;
 
@@ -3457,14 +3472,14 @@ fn migrate_v4_drop_loop_mode_columns(tx: &Connection) -> Result<(), StoreError> 
     Ok(())
 }
 
-fn drop_retired_at_trap_indexes(conn: &Connection) -> Result<(), StoreError> {
+fn drop_retired_indexes(conn: &Connection) -> Result<(), StoreError> {
     let mut stmt = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'index'")?;
     let existing: HashSet<String> = stmt
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<Result<HashSet<_>, _>>()?;
     drop(stmt);
 
-    let to_drop: Vec<&str> = RETIRED_AT_TRAP_INDEXES
+    let to_drop: Vec<&str> = RETIRED_INDEXES
         .iter()
         .copied()
         .filter(|name| existing.contains(*name))
@@ -4003,11 +4018,11 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn declared_indexes_never_recreate_the_retired_at_planner_trap() {
+    fn declared_indexes_never_recreate_retired_indexes() {
         for spec in SCHEMA_INDEXES {
             assert!(
-                !RETIRED_AT_TRAP_INDEXES.contains(&spec.name),
-                "{} is a dropped planner trap",
+                !RETIRED_INDEXES.contains(&spec.name),
+                "{} is a retired index",
                 spec.name
             );
         }
@@ -4098,6 +4113,41 @@ mod tests {
             fence.initial_catalog_id.as_deref(),
             Some(init.catalog_id.as_str())
         );
+    }
+
+    #[test]
+    fn reopening_a_catalog_replaces_the_history_indexes_without_rewriting_runs() {
+        let conn = Connection::open_in_memory().unwrap();
+        initialize_catalog_schema_on_conn(&conn).unwrap();
+        conn.execute_batch(
+            "DROP INDEX ix_live_session_runs_thread_id_latest;
+             DROP INDEX ix_live_console_turns_session_id_first;
+             DROP INDEX ix_live_console_turns_thread_id_latest;
+             DROP INDEX ix_live_connection_observed_control;
+             CREATE INDEX ix_live_session_runs_thread_id ON live_session_runs (thread_id);
+             CREATE INDEX ix_live_console_turns_session_id ON live_console_turns (session_id);
+             CREATE INDEX ix_live_console_turns_thread_id ON live_console_turns (thread_id);
+             INSERT INTO live_session_runs (id, thread_id, provider, started_at)
+             VALUES ('run', 'thread', 'test', '2026-01-01');",
+        )
+        .unwrap();
+        initialize_catalog_schema_on_conn(&conn).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'index'")
+            .unwrap();
+        let names = stmt
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<HashSet<String>, _>>()
+            .unwrap();
+        assert!(RETIRED_INDEXES.iter().all(|name| !names.contains(*name)));
+        assert!(SCHEMA_INDEXES
+            .iter()
+            .all(|index| names.contains(index.name)));
+        let id: String = conn
+            .query_row("SELECT id FROM live_session_runs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(id, "run");
     }
 
     #[test]
