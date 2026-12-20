@@ -1325,7 +1325,7 @@ impl CatalogReadStore {
 
             let include_heads = matches!(req.view, TimelineView::Page);
             let SessionSnapshot { mut facts, heads: mut heads_by_session } =
-                assemble_session_facts(conn, &page_ids, observed_at, SessionFields { compact: true, include_heads })?;
+                assemble_session_facts(conn, &page_ids, observed_at, SessionFields { required_owner: None, compact: true, include_heads })?;
             let commit_seq = Self::current_commit_seq(conn)?;
             if include_heads {
                 attach_delegation_children(conn, &mut facts, &heads_by_session)?;

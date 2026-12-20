@@ -20,104 +20,56 @@ const DIRECTED_INPUT_SELECT_COLS: &str = "\
     id, owner_id, source_session_id, target_session_id, body, reply_to_id, \
     client_request_id, input_receipt_id, created_at";
 
+// Keep owner IDs as text through authorization. A non-null live or storage
+// owner is authoritative even when it isn't a canonical numeric user id.
+// COALESCE skips launch history and outbox JSON when an earlier source wins.
+const SESSION_OWNERS: &str = "
+    SELECT req.value, COALESCE(
+        (SELECT owner_id FROM live_sessions WHERE session_id = req.value),
+        (SELECT owner_id FROM sessions WHERE session_id = req.value),
+        (SELECT min(owner_id) FROM (
+            SELECT DISTINCT owner_id FROM live_session_launch_attempts
+            WHERE session_id = req.value AND typeof(owner_id) IN ('integer','text')
+              AND owner_id != '' LIMIT 2
+        ) HAVING count(*) = 1),
+        CASE WHEN (SELECT origin_kind FROM live_session_catalog WHERE session_id = req.value) = 'console'
+            THEN (SELECT json_extract(payload_json, '$.session.owner_id')
+                  FROM live_archive_outbox
+                  WHERE idempotency_key = 'console_session_create.v1:' || req.value)
+        END
+    )
+    FROM json_each(?1) req";
+
+pub(crate) fn resolve_session_owners(
+    conn: &Connection,
+    session_ids: &[String],
+) -> Result<HashMap<String, String>, StoreError> {
+    let ids = serde_json::to_string(session_ids).map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    let mut stmt = conn.prepare_cached(SESSION_OWNERS)?;
+    let mut rows = stmt.query([ids])?;
+    let mut owners = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let owner = match row.get_ref(1)? {
+            rusqlite::types::ValueRef::Integer(id) => id.to_string(),
+            rusqlite::types::ValueRef::Text(text) => String::from_utf8_lossy(text).into_owned(),
+            _ => continue,
+        };
+        owners.insert(row.get(0)?, owner);
+    }
+    Ok(owners)
+}
+
 pub fn resolve_session_owner_id(
     conn: &Connection,
     session_id: &str,
 ) -> Result<Option<String>, StoreError> {
-    if let Some(owner) = conn
-        .query_row(
-            "SELECT owner_id FROM live_sessions WHERE session_id = ?1 LIMIT 1",
-            [session_id],
-            |r| {
-                let v = r.get_ref(0)?;
-                Ok(match v {
-                    rusqlite::types::ValueRef::Integer(i) => Some(i.to_string()),
-                    rusqlite::types::ValueRef::Text(t) => {
-                        Some(String::from_utf8_lossy(t).into_owned())
-                    }
-                    _ => None,
-                })
-            },
-        )
-        .optional()
-        .map_err(StoreError::from)?
-        .flatten()
-    {
-        return Ok(Some(owner));
-    }
+    Ok(resolve_session_owners(conn, &[session_id.to_owned()])?.remove(session_id))
+}
 
-    if let Some(owner) = conn
-        .query_row(
-            "SELECT owner_id FROM sessions WHERE session_id = ?1 LIMIT 1",
-            [session_id],
-            |r| r.get::<_, Option<String>>(0),
-        )
-        .optional()
-        .map_err(StoreError::from)?
-        .flatten()
-    {
-        return Ok(Some(owner));
-    }
-
-    let mut stmt = conn
-        .prepare(
-            "SELECT DISTINCT owner_id FROM live_session_launch_attempts \
-             WHERE session_id = ?1 AND owner_id IS NOT NULL",
-        )
-        .map_err(StoreError::from)?;
-    let launch_owners: Vec<String> = stmt
-        .query_map([session_id], |r| {
-            let v = r.get_ref(0)?;
-            Ok(match v {
-                rusqlite::types::ValueRef::Integer(i) => i.to_string(),
-                rusqlite::types::ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned(),
-                _ => String::new(),
-            })
-        })
-        .map_err(StoreError::from)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(StoreError::from)?
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect();
-    if launch_owners.len() == 1 {
-        return Ok(Some(launch_owners[0].clone()));
-    }
-
-    let origin: Option<String> = conn
-        .query_row(
-            "SELECT origin_kind FROM live_session_catalog WHERE session_id = ?1 LIMIT 1",
-            [session_id],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(StoreError::from)?
-        .flatten();
-    if origin.as_deref() != Some("console") {
-        return Ok(None);
-    }
-
-    let key = format!("console_session_create.v1:{session_id}");
-    let outbox_owner: Option<String> = conn
-        .query_row(
-            "SELECT json_extract(payload_json, '$.session.owner_id') \
-             FROM live_archive_outbox WHERE idempotency_key = ?1 LIMIT 1",
-            [key],
-            |r| {
-                let v = r.get_ref(0)?;
-                Ok(match v {
-                    rusqlite::types::ValueRef::Integer(i) => Some(i.to_string()),
-                    rusqlite::types::ValueRef::Text(t) => {
-                        Some(String::from_utf8_lossy(t).into_owned())
-                    }
-                    _ => None,
-                })
-            },
-        )
-        .optional()
-        .map_err(StoreError::from)?
-        .flatten();
-    Ok(outbox_owner)
+pub(crate) fn owner_is_active(conn: &Connection, owner_id: i64) -> Result<bool, StoreError> {
+    Ok(conn
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM users WHERE id = ?1 AND is_active = 1)")?
+        .query_row([owner_id], |r| r.get(0))?)
 }
 
 pub fn session_explicitly_belongs_to_owner(
@@ -125,18 +77,8 @@ pub fn session_explicitly_belongs_to_owner(
     session_id: &str,
     owner_id: i64,
 ) -> Result<bool, StoreError> {
-    let exists: Option<i64> = conn
-        .query_row(
-            "SELECT id FROM users WHERE id = ?1 AND is_active = 1 LIMIT 1",
-            [owner_id],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(StoreError::from)?;
-    if exists.is_none() {
-        return Ok(false);
-    }
-    Ok(resolve_session_owner_id(conn, session_id)?.as_deref() == Some(&owner_id.to_string()))
+    Ok(owner_is_active(conn, owner_id)?
+        && resolve_session_owner_id(conn, session_id)?.as_deref() == Some(&owner_id.to_string()))
 }
 
 fn input_receipt_dto(row: &Row<'_>) -> rusqlite::Result<Value> {

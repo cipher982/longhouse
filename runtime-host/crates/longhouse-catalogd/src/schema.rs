@@ -47,6 +47,7 @@ pub const RETIRED_INDEXES: &[&str] = &[
     "ix_live_console_turns_thread_id",
     "ix_live_console_turns_session_id",
     "ix_session_provider_facts_session_kind_at",
+    "ix_live_thread_aliases_thread_kind",
 ];
 
 pub const RETIRED_TABLES: &[&str] = &[
@@ -1587,8 +1588,8 @@ pub const SCHEMA_INDEXES: &[IndexSpec] = &[
     },
     IndexSpec {
         table: "live_session_thread_aliases",
-        name: "ix_live_thread_aliases_thread_kind",
-        create_sql: r"CREATE INDEX ix_live_thread_aliases_thread_kind ON live_session_thread_aliases (thread_id, alias_kind)",
+        name: "ix_live_thread_aliases_latest",
+        create_sql: r"CREATE INDEX ix_live_thread_aliases_latest ON live_session_thread_aliases (thread_id, alias_kind, last_seen_at)",
     },
     IndexSpec {
         table: "live_session_thread_aliases",
@@ -1606,6 +1607,11 @@ pub const SCHEMA_INDEXES: &[IndexSpec] = &[
         table: "live_session_runs",
         name: "ix_live_session_runs_thread_id_latest",
         create_sql: r"CREATE INDEX ix_live_session_runs_thread_id_latest ON live_session_runs (thread_id, started_at)",
+    },
+    IndexSpec {
+        table: "live_session_runs",
+        name: "ix_live_session_runs_open_thread",
+        create_sql: r"CREATE INDEX ix_live_session_runs_open_thread ON live_session_runs (thread_id) WHERE ended_at IS NULL",
     },
     IndexSpec {
         table: "live_session_runs",
@@ -4125,6 +4131,9 @@ mod tests {
              DROP INDEX ix_live_console_turns_session_id_first;
              DROP INDEX ix_live_console_turns_thread_id_latest;
              DROP INDEX ix_live_connection_observed_control;
+             DROP INDEX ix_live_session_runs_open_thread;
+             DROP INDEX ix_live_thread_aliases_latest;
+             CREATE INDEX ix_live_thread_aliases_thread_kind ON live_session_thread_aliases (thread_id, alias_kind);
              DROP INDEX ix_session_provider_facts_session_kind_latest;
              CREATE INDEX ix_session_provider_facts_session_kind_at ON session_provider_facts (session_id, kind, at);
              CREATE INDEX ix_live_session_runs_thread_id ON live_session_runs (thread_id);

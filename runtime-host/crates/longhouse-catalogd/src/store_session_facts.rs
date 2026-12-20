@@ -25,7 +25,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
 use crate::store::{CatalogReadStore, StoreError};
-use crate::store_directed_prefs::{resolve_session_owner_id, session_explicitly_belongs_to_owner};
+use crate::store_directed_prefs::{owner_is_active, resolve_session_owners};
 
 const MACHINE_ENROLLMENT_LIMIT: i64 = 128;
 const MAX_CONTINUATION_CHAIN_DEPTH: usize = 64;
@@ -358,7 +358,6 @@ fn load_catalog_map(
 }
 
 struct StorageRowInfo {
-    owner_id: Option<i64>,
     commit_seq: i64,
     transcript_revision: i64,
     current_render_generation: Option<String>,
@@ -376,7 +375,7 @@ fn load_storage_map(
         // Early agent forks kept the inherited title only on their launch
         // row. Recover that snapshot until storage has its own title.
         let sql = format!(
-            "SELECT s.session_id, s.owner_id, s.provider, s.environment, s.machine_id, s.project, s.cwd, \
+            "SELECT s.session_id, s.provider, s.environment, s.machine_id, s.project, s.cwd, \
                     s.git_repo, s.git_branch, s.started_at, s.ended_at, s.last_activity_at, \
                     s.user_messages, s.assistant_messages, s.tool_calls, \
                     COALESCE(catalog.summary_title, s.summary_title), \
@@ -398,48 +397,46 @@ fn load_storage_map(
         let mapped = stmt
             .query_map(params_from_iter(chunk.iter()), |r| {
                 let sid: String = r.get(0)?;
-                let owner_raw: Option<String> = r.get(1)?;
-                let owner_id = owner_raw.as_deref().and_then(|s| s.parse::<i64>().ok());
-                let provider = row_opt_str(r, 2)?.unwrap_or_default();
-                let environment = row_opt_str(r, 3)?.unwrap_or_default();
-                let machine_id = row_opt_str(r, 4)?.unwrap_or_default();
-                let project = row_opt_str(r, 5)?;
-                let cwd = row_opt_str(r, 6)?;
-                let git_repo = row_opt_str(r, 7)?;
-                let git_branch = row_opt_str(r, 8)?;
-                let started_at = encode_opt_dt(row_opt_str(r, 9)?.as_deref());
-                let ended_at = encode_opt_dt(row_opt_str(r, 10)?.as_deref());
-                let last_activity_at = encode_opt_dt(row_opt_str(r, 11)?.as_deref());
-                let user_messages = row_i64_or(r, 12, 0)?;
-                let assistant_messages = row_i64_or(r, 13, 0)?;
-                let tool_calls = row_i64_or(r, 14, 0)?;
-                let summary_title = row_opt_str(r, 15)?;
-                let anchor_title_raw = row_opt_str(r, 16)?;
+                let provider = row_opt_str(r, 1)?.unwrap_or_default();
+                let environment = row_opt_str(r, 2)?.unwrap_or_default();
+                let machine_id = row_opt_str(r, 3)?.unwrap_or_default();
+                let project = row_opt_str(r, 4)?;
+                let cwd = row_opt_str(r, 5)?;
+                let git_repo = row_opt_str(r, 6)?;
+                let git_branch = row_opt_str(r, 7)?;
+                let started_at = encode_opt_dt(row_opt_str(r, 8)?.as_deref());
+                let ended_at = encode_opt_dt(row_opt_str(r, 9)?.as_deref());
+                let last_activity_at = encode_opt_dt(row_opt_str(r, 10)?.as_deref());
+                let user_messages = row_i64_or(r, 11, 0)?;
+                let assistant_messages = row_i64_or(r, 12, 0)?;
+                let tool_calls = row_i64_or(r, 13, 0)?;
+                let summary_title = row_opt_str(r, 14)?;
+                let anchor_title_raw = row_opt_str(r, 15)?;
                 let ai_title = anchor_title_raw
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
                 let anchor_title_source = if ai_title.is_some() {
-                    row_opt_str(r, 17)?
+                    row_opt_str(r, 16)?
                 } else {
                     None
                 };
-                let title_retry_at = encode_opt_dt(row_opt_str(r, 18)?.as_deref());
-                let title_last_error = row_opt_str(r, 19)?;
-                let first_preview = row_opt_str(r, 20)?;
-                let transcript_revision = row_i64_or(r, 21, 0)?;
-                let last_user_input_at = encode_opt_dt(row_opt_str(r, 22)?.as_deref());
-                let turn_state = row_opt_str(r, 23)?;
-                let notification_muted = row_bool_int(r, 24)?;
-                let origin_kind = row_opt_str(r, 25)?;
-                let hidden = row_i64_or(r, 26, 0)?;
-                let user_hidden = row_i64_or(r, 27, 0)?;
-                let user_hidden_at = encode_opt_dt(row_opt_str(r, 28)?.as_deref());
-                let launch_actor = row_opt_str(r, 29)?;
-                let launch_surface = row_opt_str(r, 30)?;
-                let render_state = row_opt_str(r, 31)?;
-                let current_render_generation = row_opt_str(r, 32)?;
-                let commit_seq = r.get::<_, i64>(33)?;
+                let title_retry_at = encode_opt_dt(row_opt_str(r, 17)?.as_deref());
+                let title_last_error = row_opt_str(r, 18)?;
+                let first_preview = row_opt_str(r, 19)?;
+                let transcript_revision = row_i64_or(r, 20, 0)?;
+                let last_user_input_at = encode_opt_dt(row_opt_str(r, 21)?.as_deref());
+                let turn_state = row_opt_str(r, 22)?;
+                let notification_muted = row_bool_int(r, 23)?;
+                let origin_kind = row_opt_str(r, 24)?;
+                let hidden = row_i64_or(r, 25, 0)?;
+                let user_hidden = row_i64_or(r, 26, 0)?;
+                let user_hidden_at = encode_opt_dt(row_opt_str(r, 27)?.as_deref());
+                let launch_actor = row_opt_str(r, 28)?;
+                let launch_surface = row_opt_str(r, 29)?;
+                let render_state = row_opt_str(r, 30)?;
+                let current_render_generation = row_opt_str(r, 31)?;
+                let commit_seq = r.get::<_, i64>(32)?;
 
                 let mut m = Map::new();
                 m.insert("session_id".into(), json!(sid));
@@ -511,7 +508,6 @@ fn load_storage_map(
                 Ok((
                     sid,
                     StorageRowInfo {
-                        owner_id,
                         commit_seq,
                         transcript_revision,
                         current_render_generation,
@@ -657,6 +653,52 @@ const FIRST_USER_PROMPT: &str = "SELECT substr(r.text, 1, 500)
       AND length(trim(r.text)) > 0
     ORDER BY ct.created_at, ct.id LIMIT 1";
 
+// The alias id is the implicit rowid, so a reverse index walk breaks ties.
+// Keep those two seeks inside one statement per page. Compact reads skip
+// the historical connection check altogether.
+const THREAD_RESUME: &str = "
+    SELECT req.value,
+        (SELECT alias_value FROM live_session_thread_aliases
+         WHERE thread_id = req.value AND alias_kind = 'provider_session_id'
+         ORDER BY last_seen_at DESC, id DESC LIMIT 1),
+        (SELECT alias_value FROM live_session_thread_aliases
+         WHERE thread_id = req.value AND alias_kind = 'source_path'
+         ORDER BY last_seen_at DESC, id DESC LIMIT 1),
+        CASE WHEN ?2 THEN EXISTS (
+            SELECT 1 FROM live_session_runs r WHERE r.thread_id = req.value
+            AND EXISTS (SELECT 1 FROM live_session_connections c WHERE c.run_id = r.id)
+        ) ELSE 0 END
+    FROM json_each(?1) req";
+
+struct ThreadResume {
+    provider_session_id: Option<String>,
+    source_path: Option<String>,
+    ever_managed: bool,
+}
+
+fn load_thread_resume(
+    conn: &Connection,
+    thread_ids: &[String],
+    compact: bool,
+) -> Result<HashMap<String, ThreadResume>, StoreError> {
+    if thread_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids = serde_json::to_string(thread_ids).map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    let mut stmt = conn.prepare_cached(THREAD_RESUME)?;
+    let rows = stmt.query_map(params![ids, !compact], |row| {
+        Ok((
+            row.get(0)?,
+            ThreadResume {
+                provider_session_id: row.get(1)?,
+                source_path: row.get(2)?,
+                ever_managed: row.get(3)?,
+            },
+        ))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 fn latest_run(r: &Row<'_>, tid: &str) -> rusqlite::Result<Value> {
     Ok(json!({
         "id": r.get::<_, String>(0)?,
@@ -675,6 +717,7 @@ fn latest_run(r: &Row<'_>, tid: &str) -> rusqlite::Result<Value> {
 }
 
 pub(crate) struct SessionFields {
+    pub required_owner: Option<i64>,
     pub compact: bool,
     pub include_heads: bool,
 }
@@ -690,12 +733,19 @@ pub(crate) fn assemble_session_facts(
     session_ids: &[String],
     observed_at: DateTime<Utc>,
     SessionFields {
+        required_owner,
         compact,
         include_heads,
     }: SessionFields,
 ) -> Result<SessionSnapshot, StoreError> {
     if session_ids.is_empty() {
         return Ok(SessionSnapshot::default());
+    }
+
+    if let Some(owner) = required_owner {
+        if !owner_is_active(conn, owner)? {
+            return Ok(SessionSnapshot::default());
+        }
     }
 
     // 1. Filter tombstoned sessions
@@ -711,7 +761,7 @@ pub(crate) fn assemble_session_facts(
             tombstoned.insert(r.map_err(StoreError::from)?);
         }
     }
-    let session_ids: Vec<String> = session_ids
+    let mut session_ids: Vec<String> = session_ids
         .iter()
         .filter(|s| !tombstoned.contains(s.as_str()))
         .cloned()
@@ -720,99 +770,19 @@ pub(crate) fn assemble_session_facts(
         return Ok(SessionSnapshot::default());
     }
 
+    // 2. Authorize before loading any session content. Reuse the same
+    // owner for the returned facts and retain the requested order and repeats.
+    let owner_by_session = resolve_session_owners(conn, &session_ids)?;
+    if let Some(owner) = required_owner {
+        let expected = owner.to_string();
+        session_ids.retain(|sid| owner_by_session.get(sid) == Some(&expected));
+        if session_ids.is_empty() {
+            return Ok(SessionSnapshot::default());
+        }
+    }
     let mut catalogs = load_catalog_map(conn, &session_ids)?;
     let mut cards = load_cards_map(conn, &session_ids)?;
     let storage_rows = load_storage_map(conn, &session_ids)?;
-
-    // 2. Resolve owner_id per session
-    let mut owner_by_session: HashMap<String, i64> = HashMap::new();
-    for chunk in session_ids.chunks(500) {
-        let ph = in_placeholders(1, chunk.len());
-        let sql = format!(
-            "SELECT session_id, owner_id FROM live_sessions \
-             WHERE session_id IN ({ph}) AND owner_id IS NOT NULL"
-        );
-        let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
-        let mapped = stmt
-            .query_map(params_from_iter(chunk.iter()), |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })
-            .map_err(StoreError::from)?;
-        for r in mapped {
-            let (sid, oid_str) = r.map_err(StoreError::from)?;
-            if let Ok(oid) = oid_str.parse::<i64>() {
-                owner_by_session.insert(sid, oid);
-            }
-        }
-    }
-    for (sid, info) in &storage_rows {
-        if let Some(oid) = info.owner_id {
-            owner_by_session.entry(sid.clone()).or_insert(oid);
-        }
-    }
-    let missing_launch_owners: Vec<String> = catalogs
-        .keys()
-        .filter(|sid| !owner_by_session.contains_key(*sid))
-        .cloned()
-        .collect();
-    if !missing_launch_owners.is_empty() {
-        let mut launch_owners: HashMap<String, HashSet<i64>> = HashMap::new();
-        for chunk in missing_launch_owners.chunks(500) {
-            let ph = in_placeholders(1, chunk.len());
-            let sql = format!(
-                "SELECT session_id, owner_id FROM live_session_launch_attempts \
-                 WHERE session_id IN ({ph}) AND owner_id IS NOT NULL"
-            );
-            let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
-            let mapped = stmt
-                .query_map(params_from_iter(chunk.iter()), |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-                })
-                .map_err(StoreError::from)?;
-            for r in mapped {
-                let (sid, oid) = r.map_err(StoreError::from)?;
-                launch_owners.entry(sid).or_default().insert(oid);
-            }
-        }
-        for (sid, oids) in launch_owners {
-            if oids.len() == 1 {
-                owner_by_session
-                    .entry(sid)
-                    .or_insert(*oids.iter().next().unwrap());
-            }
-        }
-    }
-    let missing_console_owners: Vec<String> = catalogs
-        .iter()
-        .filter(|(sid, cat)| {
-            !owner_by_session.contains_key(*sid)
-                && cat.get("origin_kind").and_then(|v| v.as_str()) == Some("console")
-        })
-        .map(|(sid, _)| format!("console_session_create.v1:{sid}"))
-        .collect();
-    if !missing_console_owners.is_empty() {
-        for chunk in missing_console_owners.chunks(500) {
-            let ph = in_placeholders(1, chunk.len());
-            let sql = format!(
-                "SELECT idempotency_key, json_extract(payload_json, '$.session.owner_id') \
-                 FROM live_archive_outbox WHERE idempotency_key IN ({ph})"
-            );
-            let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
-            let mapped = stmt
-                .query_map(params_from_iter(chunk.iter()), |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
-                })
-                .map_err(StoreError::from)?;
-            for r in mapped {
-                let (key, oid) = r.map_err(StoreError::from)?;
-                if let (Some(oid), Some(sid)) =
-                    (oid, key.strip_prefix("console_session_create.v1:"))
-                {
-                    owner_by_session.insert(sid.to_string(), oid);
-                }
-            }
-        }
-    }
 
     // 3. Merge storage overlay onto live_session_catalog + cards
     const OVERLAY_FIELDS: &[&str] = &[
@@ -1441,49 +1411,8 @@ pub(crate) fn assemble_session_facts(
         }
     }
 
-    // 11. Thread aliases & ever_managed_threads
-    let mut provider_alias_by_tid: HashMap<String, String> = HashMap::new();
-    let mut source_alias_by_tid: HashMap<String, String> = HashMap::new();
-    let mut ever_managed_tids: HashSet<String> = HashSet::new();
-    for chunk in thread_ids.chunks(500) {
-        let ph = in_placeholders(1, chunk.len());
-        let al_sql = format!(
-            "SELECT thread_id, alias_kind, alias_value FROM live_session_thread_aliases \
-             WHERE thread_id IN ({ph}) ORDER BY last_seen_at DESC, id DESC"
-        );
-        let mut stmt = conn.prepare(&al_sql).map_err(StoreError::from)?;
-        let mapped = stmt
-            .query_map(params_from_iter(chunk.iter()), |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(StoreError::from)?;
-        for r in mapped {
-            let (tid, kind, val) = r.map_err(StoreError::from)?;
-            if kind == "provider_session_id" {
-                provider_alias_by_tid.entry(tid).or_insert(val);
-            } else if kind == "source_path" {
-                source_alias_by_tid.entry(tid).or_insert(val);
-            }
-        }
-        if !compact {
-            let em_sql = format!(
-                "SELECT DISTINCT r.thread_id FROM live_session_runs r \
-                 JOIN live_session_connections c ON c.run_id = r.id \
-                 WHERE r.thread_id IN ({ph})"
-            );
-            let mut stmt = conn.prepare(&em_sql).map_err(StoreError::from)?;
-            let mapped = stmt
-                .query_map(params_from_iter(chunk.iter()), |r| r.get::<_, String>(0))
-                .map_err(StoreError::from)?;
-            for r in mapped {
-                ever_managed_tids.insert(r.map_err(StoreError::from)?);
-            }
-        }
-    }
+    // 11. Latest thread aliases and evidence of managed execution
+    let resume_by_tid = load_thread_resume(conn, &thread_ids, compact)?;
 
     // 12. Read state once, without fetching large source blobs for facts-only reads.
     let mut runtime_meta_by_sid: HashMap<String, Value> = HashMap::new();
@@ -1688,20 +1617,26 @@ pub(crate) fn assemble_session_facts(
         let mut all_pf = provider_facts_by_sid.remove(sid).unwrap_or_default();
         all_pf.extend(runtime_failure_facts(rmeta));
 
+        let thread_resume = tid.and_then(|t| resume_by_tid.get(t));
         let resume_val = if let Some(target) = shadow_targets.get(sid) {
             target.facts()
-        } else if let Some(t) = tid {
+        } else if let Some(resume) = thread_resume {
             json!({
-                "provider_session_id": provider_alias_by_tid.get(t).map(|s| truncate_utf8(s, 512)),
-                "source_path": source_alias_by_tid.get(t).map(|s| truncate_utf8(s, 4096)),
-                "ever_managed": if !compact { ever_managed_tids.contains(t) } else { false },
+                "provider_session_id": resume.provider_session_id.as_deref().map(|s| truncate_utf8(s, 512)),
+                "source_path": resume.source_path.as_deref().map(|s| truncate_utf8(s, 4096)),
+                "ever_managed": resume.ever_managed,
             })
         } else {
             Value::Null
         };
 
         let mut item = Map::new();
-        item.insert("owner_id".into(), json!(owner_by_session.get(sid).copied()));
+        item.insert(
+            "owner_id".into(),
+            json!(owner_by_session
+                .get(sid)
+                .and_then(|owner| owner.parse::<i64>().ok())),
+        );
         // The catalog table describes an execution. The UI also needs the
         // conversation it belongs to, including the successor of a stale link.
         let heartbeat = heartbeat_by_device
@@ -1815,7 +1750,8 @@ pub(crate) fn assemble_session_facts(
         item.insert(
             "provider_alias".into(),
             if !compact {
-                tid.and_then(|t| provider_alias_by_tid.get(t))
+                thread_resume
+                    .and_then(|r| r.provider_session_id.as_deref())
                     .map(|s| Value::String(truncate_utf8(s, 512)))
                     .unwrap_or(Value::Null)
             } else {
@@ -2166,21 +2102,12 @@ impl CatalogReadStore {
         let observed_at = Utc::now();
         self.with_snapshot(deadline_mono_ns, |conn| {
             let commit_seq = Self::current_commit_seq(conn)?;
-            if let Some(oid) = owner_id {
-                if !session_explicitly_belongs_to_owner(conn, session_id, oid)? {
-                    return Ok(json!({
-                        "commit_seq": commit_seq.to_string(),
-                        "observed_at": format_python_utc_iso(observed_at),
-                        "found": false,
-                        "facts": Value::Null,
-                    }));
-                }
-            }
             let facts = assemble_session_facts(
                 conn,
                 &[session_id.to_string()],
                 observed_at,
                 SessionFields {
+                    required_owner: owner_id,
                     compact: false,
                     include_heads: false,
                 },
@@ -2205,22 +2132,12 @@ impl CatalogReadStore {
     ) -> Result<Value, StoreError> {
         let observed_at = Utc::now();
         self.with_snapshot(deadline_mono_ns, |conn| {
-            let filtered: Vec<String> = if let Some(oid) = owner_id {
-                let mut out = Vec::new();
-                for sid in session_ids {
-                    if session_explicitly_belongs_to_owner(conn, sid, oid)? {
-                        out.push(sid.clone());
-                    }
-                }
-                out
-            } else {
-                session_ids.to_vec()
-            };
             let facts = assemble_session_facts(
                 conn,
-                &filtered,
+                session_ids,
                 observed_at,
                 SessionFields {
+                    required_owner: owner_id,
                     compact: false,
                     include_heads: false,
                 },
@@ -2244,19 +2161,6 @@ impl CatalogReadStore {
     ) -> Result<Value, StoreError> {
         let observed_at = Utc::now();
         self.with_snapshot(deadline_mono_ns, |conn| {
-            if !session_explicitly_belongs_to_owner(conn, session_id, owner_id)? {
-                let commit_seq = Self::current_commit_seq(conn)?;
-                return Ok(json!({
-                    "commit_seq": commit_seq.to_string(),
-                    "observed_at": format_python_utc_iso(observed_at),
-                    "found": false,
-                    "provider": Value::Null,
-                    "head_count": 0,
-                    "heads_truncated": false,
-                    "legacy_facts": Value::Null,
-                    "heads": [],
-                }));
-            }
             let SessionSnapshot {
                 mut facts,
                 heads: mut heads_map,
@@ -2265,6 +2169,7 @@ impl CatalogReadStore {
                 &[session_id.to_string()],
                 observed_at,
                 SessionFields {
+                    required_owner: Some(owner_id),
                     compact: false,
                     include_heads: true,
                 },
@@ -2312,31 +2217,15 @@ impl CatalogReadStore {
     ) -> Result<Value, StoreError> {
         let observed_at = Utc::now();
         self.with_snapshot(deadline_mono_ns, |conn| {
-            let owner_exists: Option<i64> = conn
-                .query_row(
-                    "SELECT id FROM users WHERE id = ?1 AND is_active = 1 LIMIT 1",
-                    params![owner_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(StoreError::from)?;
-            let oid_str = owner_id.to_string();
-            let mut owned_ids = Vec::new();
-            if owner_exists.is_some() {
-                for sid in session_ids {
-                    if resolve_session_owner_id(conn, sid)?.as_deref() == Some(oid_str.as_str()) {
-                        owned_ids.push(sid.clone());
-                    }
-                }
-            }
             let SessionSnapshot {
                 mut facts,
                 heads: mut heads_by_sid,
             } = assemble_session_facts(
                 conn,
-                &owned_ids,
+                session_ids,
                 observed_at,
                 SessionFields {
+                    required_owner: Some(owner_id),
                     compact: false,
                     include_heads: true,
                 },
@@ -2683,6 +2572,7 @@ mod tests {
                 &ids,
                 now,
                 SessionFields {
+                    required_owner: None,
                     compact,
                     include_heads: false,
                 },
@@ -2693,6 +2583,7 @@ mod tests {
                 &ids,
                 now,
                 SessionFields {
+                    required_owner: None,
                     compact,
                     include_heads: true,
                 },
@@ -2729,6 +2620,119 @@ mod tests {
         assert_eq!(single["head_count"], 1);
         assert_eq!(sessions[2]["heads"], single["heads"]);
         assert_eq!(sessions[2]["legacy_facts"], single["legacy_facts"]);
+    }
+
+    #[test]
+    fn ownership_uses_the_first_authoritative_source_and_exact_active_user() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::initialize_catalog_schema_on_conn(&conn).unwrap();
+        conn.execute_batch(
+            r#"INSERT INTO users (id, email, is_active)
+               VALUES (71, 'owner@example.invalid', 1), (72, 'inactive@example.invalid', 0);
+               INSERT INTO live_sessions (session_id, owner_id, provider)
+               VALUES ('live','71','test'), ('blank','','test'), ('padded','071','test'),
+                      ('inactive','72','test'), ('storage',NULL,'test');
+               INSERT INTO sessions (session_id, tenant_id, owner_id, provider, machine_id,
+                   started_at, last_activity_at, commit_seq, created_at, updated_at)
+               SELECT session_id, 'default', CASE WHEN session_id='live' THEN '72' ELSE '71' END,
+                      'test', 'device', '2026-01-01', '2026-01-01', 1, '2026-01-01', '2026-01-01'
+               FROM live_sessions;
+               INSERT INTO live_session_catalog (session_id, provider, environment, started_at, origin_kind)
+               VALUES ('launch','test','production','2026-01-01','console'),
+                      ('ambiguous','test','production','2026-01-01','terminal'),
+                      ('outbox','test','production','2026-01-01','console');
+               WITH launches(sid, owner) AS (VALUES ('storage',72),('launch',71),('launch',71),
+                   ('ambiguous',71),('ambiguous',72),('outbox',71),('outbox',72))
+               INSERT INTO live_session_launch_attempts (session_id, owner_id, provider, created_at, updated_at)
+               SELECT sid, owner, 'test', '2026-01-01', '2026-01-01' FROM launches;
+               INSERT INTO live_archive_outbox (idempotency_key, kind, payload_json) VALUES
+                 ('console_session_create.v1:launch','test','invalid'),
+                 ('console_session_create.v1:ambiguous','test','{"session":{"owner_id":71}}'),
+                 ('console_session_create.v1:outbox','test','{"session":{"owner_id":"71"}}');"#,
+        ).unwrap();
+        let ids = [
+            "launch",
+            "inactive",
+            "missing",
+            "ambiguous",
+            "outbox",
+            "blank",
+            "padded",
+            "storage",
+            "live",
+            "launch",
+        ]
+        .map(str::to_owned);
+        let read = |owner| {
+            assemble_session_facts(
+                &conn,
+                &ids,
+                Utc::now(),
+                SessionFields {
+                    required_owner: Some(owner),
+                    compact: false,
+                    include_heads: true,
+                },
+            )
+            .unwrap()
+        };
+        let snapshot = read(71);
+        let found: Vec<_> = snapshot
+            .facts
+            .iter()
+            .map(|f| {
+                assert_eq!(f["owner_id"], 71);
+                f["catalog"]["session_id"].as_str().unwrap()
+            })
+            .collect();
+        assert_eq!(found, ["launch", "outbox", "storage", "live", "launch"]);
+        for id in &ids {
+            let allowed =
+                crate::store_directed_prefs::session_explicitly_belongs_to_owner(&conn, id, 71)
+                    .unwrap();
+            assert_eq!(allowed, found.contains(&id.as_str()), "{id}");
+            assert_eq!(snapshot.heads.contains_key(id), allowed);
+        }
+        let inactive = read(72);
+        assert!(inactive.facts.is_empty() && inactive.heads.is_empty());
+    }
+
+    #[test]
+    fn resume_aliases_seek_by_kind_and_keep_ties_and_prior_connections() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::initialize_catalog_schema_on_conn(&conn).unwrap();
+        conn.execute_batch(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<500)
+             INSERT INTO live_session_thread_aliases
+                (thread_id, provider, alias_kind, alias_value, first_seen_at, last_seen_at)
+             SELECT 't','test','provider_session_id','native'||i,'2026-01-01','2026-01-01' FROM n;
+             INSERT INTO live_session_thread_aliases
+                (thread_id, provider, alias_kind, alias_value, first_seen_at, last_seen_at)
+             VALUES ('t','test','source_path','latest','2026-01-01','2026-02-01'),
+                    ('t','test','source_path','old','2026-01-01','2026-01-01');
+             INSERT INTO live_session_runs (id, thread_id, provider, started_at)
+             VALUES ('old','t','test','2026-01-01'), ('new','t','test','2026-02-01');
+             INSERT INTO live_session_connections
+                (run_id, control_plane, acquisition_kind, acquired_at, released_at)
+             VALUES ('old','test','test','2026-01-01','2026-01-02');",
+        )
+        .unwrap();
+        for compact in [true, false] {
+            let resume = load_thread_resume(&conn, &["t".into(), "other".into()], compact).unwrap();
+            assert_eq!(
+                resume["t"].provider_session_id.as_deref(),
+                Some("native500")
+            );
+            assert_eq!(resume["t"].source_path.as_deref(), Some("latest"));
+            assert_eq!(resume["t"].ever_managed, !compact);
+            assert!(resume["other"].provider_session_id.is_none());
+            assert!(!resume["other"].ever_managed);
+        }
+        let mut stmt = conn.prepare(THREAD_RESUME).unwrap();
+        stmt.query_row(params![r#"["t"]"#, true], |_| Ok(()))
+            .unwrap();
+        assert_eq!(stmt.get_status(StatementStatus::Sort), 0);
+        assert_eq!(stmt.get_status(StatementStatus::FullscanStep), 0);
     }
 
     #[test]

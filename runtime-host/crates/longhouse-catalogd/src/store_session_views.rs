@@ -105,6 +105,7 @@ fn project_session_state_from_conn(
         &[session_id.to_string()],
         observed_at,
         SessionFields {
+            required_owner: None,
             compact,
             include_heads: true,
         },
@@ -447,6 +448,12 @@ fn expire_stale_receipts_for_session(
     }
     Ok(swept + rows_to_expire.len())
 }
+
+const OPEN_THREAD_RUNS: &str = "SELECT id FROM live_session_runs
+    WHERE thread_id = ?1 AND ended_at IS NULL";
+
+const LAST_THREAD_ORIGIN: &str = "SELECT launch_origin FROM live_session_runs
+    WHERE thread_id = ?1 ORDER BY started_at DESC, id DESC LIMIT 1";
 
 fn retire_orphaned_open_run(
     conn: &Connection,
@@ -2295,24 +2302,30 @@ impl CatalogWriteStore {
                 }
             }
 
-            // 4. Refuse Helm resume while a parked Console invocation owns pending background work
-            let latest_thread_run: Option<(Option<String>, Option<String>)> = conn
-                .query_row(
-                    "SELECT ended_at, launch_origin FROM live_session_runs \
-                     WHERE thread_id = ?1 \
-                     ORDER BY (ended_at IS NULL) DESC, started_at DESC, id DESC LIMIT 1",
-                    params![thread_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(StoreError::from)?;
-            if let Some((Some(_), ref lo)) = latest_thread_run {
-                let is_console_origin = lo.as_deref() == Some("console_turn")
-                    || eff_origin
-                        .as_deref()
-                        .map(|s| s.eq_ignore_ascii_case("console"))
-                        .unwrap_or(false);
-                if is_console_origin {
+            // 4. Check every open run before retiring any orphan. An older
+            // live run still owns the session even if another run ended later.
+            let open_runs = conn
+                .prepare_cached(OPEN_THREAD_RUNS)?
+                .query_map([&thread_id], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for id in &open_runs {
+                if open_run_holds_live_ownership(conn, id, &thread_id, observed_at)? {
+                    return rollback_and_return(
+                        conn,
+                        json!({"conflict": "managed session already has a current run"}),
+                    );
+                }
+            }
+
+            // 5. Only a thread with no open runs can be a parked Console invocation.
+            if open_runs.is_empty() {
+                let last_origin: Option<String> = conn
+                    .query_row(LAST_THREAD_ORIGIN, [&thread_id], |row| row.get(0))
+                    .optional()?;
+                if last_origin.is_some_and(|origin| {
+                    origin == "console_turn"
+                        || eff_origin.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("console"))
+                }) {
                     if let Some((_, _, projected_now)) =
                         project_session_state_from_conn(conn, &session_id, observed_at, false)?
                     {
@@ -2331,25 +2344,8 @@ impl CatalogWriteStore {
                     }
                 }
             }
-
-            // 5. Open run check / orphan retirement
-            let open_run_id: Option<String> = conn
-                .query_row(
-                    "SELECT id FROM live_session_runs \
-                     WHERE thread_id = ?1 AND ended_at IS NULL LIMIT 1",
-                    params![thread_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(StoreError::from)?;
-            if let Some(orid) = open_run_id {
-                if open_run_holds_live_ownership(conn, &orid, &thread_id, observed_at)? {
-                    return rollback_and_return(
-                        conn,
-                        json!({"conflict": "managed session already has a current run"}),
-                    );
-                }
-                retire_orphaned_open_run(conn, &orid, observed_at)?;
+            for id in open_runs {
+                retire_orphaned_open_run(conn, &id, observed_at)?;
             }
 
             // 6. Settle stale delivering Helm receipts.
@@ -2809,5 +2805,78 @@ impl CatalogWriteStore {
                 "commit_seq": commit_seq.to_string(),
             }))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::StatementStatus;
+
+    #[test]
+    fn resume_checks_every_open_run_before_retiring_orphans() {
+        let store = CatalogWriteStore::open(std::path::Path::new(":memory:"), None).unwrap();
+        let conn = &store.conn;
+        crate::schema::initialize_catalog_schema_on_conn(conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO live_session_catalog
+                (session_id, provider, environment, device_id, cwd, primary_thread_id, started_at)
+             VALUES ('s', 'codex', 'production', 'dev', '/', 't', '2026-01-01');
+             INSERT INTO live_session_threads (id, session_id, provider, created_at, updated_at)
+             VALUES ('t','s','codex','2026-01-01','2026-01-01');
+             INSERT INTO live_session_thread_aliases
+                (thread_id, provider, alias_kind, alias_value, first_seen_at, last_seen_at)
+             VALUES ('t','codex','provider_session_id','native','2026-01-01','2026-01-01');
+             INSERT INTO live_session_launch_attempts
+                (session_id, owner_id, provider, created_at, updated_at)
+             VALUES ('s',71,'codex','2026-01-01','2026-01-01');
+             INSERT INTO live_session_runs (id, thread_id, provider, started_at)
+             VALUES ('stale','t','codex','2026-01-01'), ('active','t','codex','2026-01-02');
+             INSERT INTO live_session_connections
+                (run_id, control_plane, acquisition_kind, acquired_at, last_health_at)
+             VALUES ('active','test','test','2026-01-02','2026-02-01 00:00:00');",
+        )
+        .unwrap();
+        let count_open = || {
+            let mut stmt = conn.prepare(OPEN_THREAD_RUNS).unwrap();
+            let ids = stmt
+                .query_map(["t"], |r| r.get::<_, String>(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            (ids.len(), stmt.get_status(StatementStatus::VmStep))
+        };
+        let before = count_open();
+        conn.execute_batch(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<500)
+             INSERT INTO live_session_runs (id, thread_id, provider, started_at, ended_at)
+             SELECT i, 't', 'codex', datetime('2026-01-05', '+'||i||' seconds'), '2026-01-06' FROM n;"
+        ).unwrap();
+        assert_eq!(count_open(), before);
+        let request = json!({
+            "session_id":"s", "resume_attempt_id":"attempt", "provider":"codex",
+            "provider_thread_id":"native", "owner_id":71, "device_id":"dev", "cwd":"/",
+            "started_at":"2026-02-01 00:00:01"
+        });
+        let resume = || {
+            store
+                .resume_local_launch(request.as_object().unwrap())
+                .unwrap()
+        };
+        assert_eq!(
+            resume()["conflict"],
+            "managed session already has a current run"
+        );
+        assert_eq!(count_open().0, 2);
+        conn.execute(
+            "UPDATE live_session_connections SET released_at='2026-02-01'",
+            [],
+        )
+        .unwrap();
+        let result = resume();
+        assert_eq!(result["created"], true, "{result}");
+        assert_eq!(count_open().0, 1);
+        assert_eq!(resume()["exact_replay"], true);
+        assert_eq!(count_open().0, 1);
     }
 }
