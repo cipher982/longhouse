@@ -125,6 +125,336 @@ fn valid_session_id(session_id: String) -> std::result::Result<String, CommandEr
     })
 }
 
+async fn execute_turn_steer(
+    payload: &Value,
+    session_id: &str,
+    config: &ShipperConfig,
+) -> std::result::Result<Value, CommandError> {
+    let run_id = payload_required_string(payload, "run_id")?;
+    let provider = payload_required_string(payload, "provider")?;
+    let attachments = crate::codex_attachments::parse_attachments(payload)
+        .map_err(CommandError::command_failed)?;
+    let text = crate::input_attachments::text_or_attachments(payload, "text", &attachments)
+        .map_err(|error| CommandError {
+            code: "invalid_command".to_string(),
+            message: error.to_string(),
+        })?;
+    if let Some(command) = crate::slash_input::command(&text) {
+        // Codex runs some commands inside a running turn, as its
+        // terminal does (`/goal clear`): the request its terminal
+        // sends goes over the turn's own connection. Any other
+        // command waits for the turn to end.
+        if provider == "codex" && attachments.is_empty() {
+            admit_owner_text(&provider, "console", &text, 0)?;
+            match crate::codex_slash::route("", &command) {
+                crate::codex_slash::CodexSlash::Refuse(reason) => {
+                    return Err(CommandError {
+                        code: crate::slash_input::REFUSED_CODE.to_string(),
+                        message: reason,
+                    });
+                }
+                crate::codex_slash::CodexSlash::Request {
+                    turn: Some(false), ..
+                } => {}
+                _ => {
+                    return Err(CommandError {
+                        code: "turn_active".to_string(),
+                        message: format!(
+                            "/{} may start a turn of its own; it runs when the current turn ends",
+                            command.name
+                        ),
+                    });
+                }
+            }
+            crate::codex_exec::run_codex_console_command(&run_id, command.clone())
+                .await
+                .map_err(|code| CommandError {
+                    message: format!(
+                        "Codex Console turn {run_id} did not run /{}: {code}",
+                        command.name
+                    ),
+                    code,
+                })?;
+            let mut result = json!({
+                "provider": provider,
+                "transport": CODEX_EXEC_ADAPTER,
+                "run_id": run_id,
+                "steered": true,
+                "outcome": "command",
+            });
+            crate::slash_input::mark_result(&mut result, &command, false);
+            return Ok(result);
+        }
+        return Err(CommandError {
+            code: "turn_active".to_string(),
+            message: format!(
+                "/{} runs when the current turn ends; it was not sent into the running turn",
+                command.name
+            ),
+        });
+    }
+    // A `//` literal the provider would run as a command is refused.
+    let text = admit_owner_text(&provider, "console", &text, 0)?;
+    let text = crate::slash_input::message_text(&text);
+    let delivery = crate::input_attachments::attachment_delivery(&provider, "console");
+    if !attachments.is_empty() && delivery.is_none() {
+        return Err(CommandError {
+            code: "attachments_unsupported".to_string(),
+            message: format!("provider={provider} does not accept Console steer image attachments"),
+        });
+    }
+    if crate::qa_fault::console_steer_noop() {
+        crate::qa_fault::record_fired_named(
+            "console_steer_noop",
+            session_id,
+            json!({"run_id": run_id, "provider": provider}),
+        );
+        return Ok(json!({
+            "provider": provider,
+            "transport": "qa_fault_noop",
+            "run_id": run_id,
+            "steered": true,
+        }));
+    }
+    // Stage before steering, the way Console turn start does. The files
+    // live until the run settles, because the provider may read them
+    // after the steer is accepted.
+    let (staging_dir, staged) = turn_start::stage_console_attachments(
+        config,
+        session_id,
+        Path::new(""),
+        &uuid::Uuid::new_v4().to_string(),
+        &attachments,
+    )
+    .await?;
+    let (text, image_paths) = console_steer_input(text, delivery, &staged);
+    let steered = async {
+        let (transport, outcome) = match provider.as_str() {
+            "codex" => {
+                crate::codex_exec::steer_codex_console_turn(&run_id, &text, &image_paths)
+                    .await
+                    .map_err(|reason| CommandError {
+                        code: reason.clone(),
+                        message: format!(
+                            "Codex Console turn {run_id} did not take the steer: {reason}"
+                        ),
+                    })?;
+                (CODEX_EXEC_ADAPTER, ConsoleSteerOutcome::Steered)
+            }
+            "claude" => {
+                crate::claude_print::steer_claude_print_turn(
+                    &run_id,
+                    session_id,
+                    &text,
+                    payload_optional_string(payload, "client_request_id").as_deref(),
+                )
+                .await
+                .map_err(|reason| CommandError {
+                    code: if reason == "turn_not_steerable" {
+                        reason.clone()
+                    } else {
+                        "steer_failed".to_string()
+                    },
+                    message: format!(
+                        "Claude Console turn {run_id} did not take the steer: {reason}"
+                    ),
+                })?;
+                (CLAUDE_PRINT_ADAPTER, ConsoleSteerOutcome::Steered)
+            }
+            "pi" => {
+                crate::console_adapter::steer_once_started(&run_id, || {
+                    crate::pi_print::steer_pi_print_turn(&run_id, session_id, &text, &image_paths)
+                })
+                .await
+                .map_err(|reason| CommandError {
+                    code: reason.clone(),
+                    message: format!("Pi Console turn {run_id} did not take the steer: {reason}"),
+                })?;
+                (PI_PRINT_ADAPTER, ConsoleSteerOutcome::Steered)
+            }
+            "omp" => {
+                crate::console_adapter::steer_once_started(&run_id, || {
+                    crate::omp_print::steer_omp_print_turn(&run_id, session_id, &text, &image_paths)
+                })
+                .await
+                .map_err(|reason| CommandError {
+                    code: reason.clone(),
+                    message: format!("OMP Console turn {run_id} did not take the steer: {reason}"),
+                })?;
+                (OMP_PRINT_ADAPTER, ConsoleSteerOutcome::Steered)
+            }
+            "cursor" => {
+                crate::console_adapter::steer_once_started(&run_id, || {
+                    crate::cursor_acp::steer_cursor_acp_turn(
+                        &run_id,
+                        session_id,
+                        &text,
+                        &image_paths,
+                    )
+                })
+                .await
+                .map_err(|reason| CommandError {
+                    code: reason.clone(),
+                    message: format!(
+                        "Cursor Console turn {run_id} did not take the steer: {reason}"
+                    ),
+                })?;
+                (
+                    crate::cursor_acp::CURSOR_ACP_ADAPTER,
+                    ConsoleSteerOutcome::Steered,
+                )
+            }
+            "antigravity" => {
+                crate::console_adapter::steer_once_started(&run_id, || {
+                    crate::antigravity_acp::steer_antigravity_acp_turn(
+                        &run_id,
+                        session_id,
+                        &text,
+                        &image_paths,
+                    )
+                })
+                .await
+                .map_err(|reason| CommandError {
+                    code: reason.clone(),
+                    message: format!(
+                        "Antigravity Console turn {run_id} did not take the steer: {reason}"
+                    ),
+                })?;
+                (ANTIGRAVITY_ACP_ADAPTER, ConsoleSteerOutcome::Steered)
+            }
+            "opencode" => {
+                let outcome = crate::opencode_run::steer_opencode_console_turn(
+                    &run_id,
+                    session_id,
+                    &text,
+                    &image_paths,
+                )
+                .await
+                .map_err(|reason| CommandError {
+                    code: reason.clone(),
+                    message: format!(
+                        "OpenCode Console turn {run_id} did not take the steer: {reason}"
+                    ),
+                })?;
+                (OPENCODE_RUN_ADAPTER, outcome)
+            }
+            _ => {
+                return Err(CommandError {
+                    code: "provider_unsupported".to_string(),
+                    message: format!("provider={provider} has no Console steer adapter"),
+                });
+            }
+        };
+        Ok::<_, CommandError>((transport, outcome))
+    }
+    .await;
+    // Cleanup waits for the run to settle in every case: an unknown
+    // outcome may still have delivered the images.
+    if let Some(dir) = staging_dir {
+        crate::input_attachments::schedule_console_cleanup(dir, run_id.clone());
+    }
+    let (transport, outcome) = steered?;
+    // `steered` is false when the text started a new turn instead of
+    // entering the running one; `outcome` says which.
+    Ok(json!({
+        "provider": provider,
+        "transport": transport,
+        "run_id": run_id,
+        "steered": outcome == ConsoleSteerOutcome::Steered,
+        "outcome": outcome.as_str(),
+    }))
+}
+
+async fn execute_turn_interrupt(
+    payload: &Value,
+    session_id: &str,
+) -> std::result::Result<Value, CommandError> {
+    let run_id = payload_required_string(payload, "run_id")?;
+    let provider = payload_required_string(payload, "provider")?;
+    let turn_id = payload_required_string(payload, "turn_id")?;
+    let thread_id = payload_required_string(payload, "thread_id")?;
+    let transport = match provider.as_str() {
+        "codex" => {
+            crate::codex_exec::interrupt_codex_console_turn(&run_id)
+                .await
+                .map_err(|reason| CommandError {
+                    code: reason.clone(),
+                    message: format!("Codex Console turn {run_id} was not interrupted: {reason}"),
+                })?;
+            CODEX_EXEC_ADAPTER
+        }
+        "cursor" => {
+            let is_acp = crate::turn_claims::default_registry()
+                .ok()
+                .and_then(|registry| registry.read(&run_id).ok())
+                .and_then(|claim| claim.adapter)
+                .as_deref()
+                == Some(crate::cursor_acp::CURSOR_ACP_ADAPTER);
+            if is_acp {
+                crate::cursor_acp::interrupt_cursor_acp_turn(
+                    &run_id, session_id, &thread_id, &turn_id,
+                )
+                .await
+                .map_err(CommandError::command_failed)?;
+                crate::cursor_acp::CURSOR_ACP_ADAPTER
+            } else {
+                crate::cursor_print::interrupt_cursor_print_turn(
+                    &run_id, session_id, &thread_id, &turn_id,
+                )
+                .map_err(CommandError::command_failed)?;
+                CURSOR_PRINT_ADAPTER
+            }
+        }
+        "opencode" => {
+            crate::opencode_run::interrupt_opencode_run_turn(
+                &run_id, session_id, &thread_id, &turn_id,
+            )
+            .await
+            .map_err(CommandError::command_failed)?;
+            OPENCODE_RUN_ADAPTER
+        }
+        "claude" => {
+            crate::claude_print::interrupt_claude_print_turn(
+                &run_id, session_id, &thread_id, &turn_id,
+            )
+            .map_err(CommandError::command_failed)?;
+            CLAUDE_PRINT_ADAPTER
+        }
+        "pi" => {
+            crate::pi_print::interrupt_pi_print_turn(&run_id, session_id, &thread_id, &turn_id)
+                .await
+                .map_err(CommandError::command_failed)?;
+            PI_PRINT_ADAPTER
+        }
+        "omp" => {
+            crate::omp_print::interrupt_omp_print_turn(&run_id, session_id, &thread_id, &turn_id)
+                .await
+                .map_err(CommandError::command_failed)?;
+            OMP_PRINT_ADAPTER
+        }
+        "antigravity" => {
+            crate::antigravity_acp::interrupt_antigravity_acp_turn(
+                &run_id, session_id, &thread_id, &turn_id,
+            )
+            .await
+            .map_err(CommandError::command_failed)?;
+            ANTIGRAVITY_ACP_ADAPTER
+        }
+        _ => {
+            return Err(CommandError {
+                code: "provider_unsupported".to_string(),
+                message: format!("provider={provider} has no turn-scoped interrupt adapter"),
+            });
+        }
+    };
+    Ok(json!({
+        "provider": provider,
+        "transport": transport,
+        "run_id": run_id,
+        "interrupt_requested": true,
+    }))
+}
+
 pub(super) async fn execute_command(
     frame: &Value,
     config: &ShipperConfig,
@@ -184,373 +514,8 @@ pub(super) async fn execute_command(
             execute_invocation_close(frame, &payload, &session_id, config).await
         }
         COMMAND_TURN_START => execute_turn_start(frame, &payload, &session_id, config).await,
-        COMMAND_TURN_STEER => {
-            let run_id = payload_required_string(&payload, "run_id")?;
-            let provider = payload_required_string(&payload, "provider")?;
-            let attachments = crate::codex_attachments::parse_attachments(&payload)
-                .map_err(CommandError::command_failed)?;
-            let text =
-                crate::input_attachments::text_or_attachments(&payload, "text", &attachments)
-                    .map_err(|error| CommandError {
-                        code: "invalid_command".to_string(),
-                        message: error.to_string(),
-                    })?;
-            if let Some(command) = crate::slash_input::command(&text) {
-                // Codex runs some commands inside a running turn, as its
-                // terminal does (`/goal clear`): the request its terminal
-                // sends goes over the turn's own connection. Any other
-                // command waits for the turn to end.
-                if provider == "codex" && attachments.is_empty() {
-                    admit_owner_text(&provider, "console", &text, 0)?;
-                    match crate::codex_slash::route("", &command) {
-                        crate::codex_slash::CodexSlash::Refuse(reason) => {
-                            return Err(CommandError {
-                                code: crate::slash_input::REFUSED_CODE.to_string(),
-                                message: reason,
-                            });
-                        }
-                        crate::codex_slash::CodexSlash::Request {
-                            turn: Some(false), ..
-                        } => {}
-                        _ => {
-                            return Err(CommandError {
-                                code: "turn_active".to_string(),
-                                message: format!(
-                                    "/{} may start a turn of its own; it runs when the current turn ends",
-                                    command.name
-                                ),
-                            });
-                        }
-                    }
-                    crate::codex_exec::run_codex_console_command(&run_id, command.clone())
-                        .await
-                        .map_err(|code| CommandError {
-                            message: format!(
-                                "Codex Console turn {run_id} did not run /{}: {code}",
-                                command.name
-                            ),
-                            code,
-                        })?;
-                    let mut result = json!({
-                        "provider": provider,
-                        "transport": CODEX_EXEC_ADAPTER,
-                        "run_id": run_id,
-                        "steered": true,
-                        "outcome": "command",
-                    });
-                    crate::slash_input::mark_result(&mut result, &command, false);
-                    return Ok(result);
-                }
-                return Err(CommandError {
-                    code: "turn_active".to_string(),
-                    message: format!(
-                        "/{} runs when the current turn ends; it was not sent into the running turn",
-                        command.name
-                    ),
-                });
-            }
-            // A `//` literal the provider would run as a command is refused.
-            let text = admit_owner_text(&provider, "console", &text, 0)?;
-            let text = crate::slash_input::message_text(&text);
-            let delivery = crate::input_attachments::attachment_delivery(&provider, "console");
-            if !attachments.is_empty() && delivery.is_none() {
-                return Err(CommandError {
-                    code: "attachments_unsupported".to_string(),
-                    message: format!(
-                        "provider={provider} does not accept Console steer image attachments"
-                    ),
-                });
-            }
-            if crate::qa_fault::console_steer_noop() {
-                crate::qa_fault::record_fired_named(
-                    "console_steer_noop",
-                    &session_id,
-                    json!({"run_id": run_id, "provider": provider}),
-                );
-                return Ok(json!({
-                    "provider": provider,
-                    "transport": "qa_fault_noop",
-                    "run_id": run_id,
-                    "steered": true,
-                }));
-            }
-            // Stage before steering, the way Console turn start does. The files
-            // live until the run settles, because the provider may read them
-            // after the steer is accepted.
-            let (staging_dir, staged) = turn_start::stage_console_attachments(
-                config,
-                &session_id,
-                Path::new(""),
-                &uuid::Uuid::new_v4().to_string(),
-                &attachments,
-            )
-            .await?;
-            let (text, image_paths) = console_steer_input(text, delivery, &staged);
-            let steered = async {
-                let (transport, outcome) = match provider.as_str() {
-                    "codex" => {
-                        crate::codex_exec::steer_codex_console_turn(&run_id, &text, &image_paths)
-                            .await
-                            .map_err(|reason| CommandError {
-                                code: reason.clone(),
-                                message: format!(
-                                    "Codex Console turn {run_id} did not take the steer: {reason}"
-                                ),
-                            })?;
-                        (CODEX_EXEC_ADAPTER, ConsoleSteerOutcome::Steered)
-                    }
-                    "claude" => {
-                        crate::claude_print::steer_claude_print_turn(
-                            &run_id,
-                            &session_id,
-                            &text,
-                            payload_optional_string(&payload, "client_request_id").as_deref(),
-                        )
-                        .await
-                        .map_err(|reason| CommandError {
-                            code: if reason == "turn_not_steerable" {
-                                reason.clone()
-                            } else {
-                                "steer_failed".to_string()
-                            },
-                            message: format!(
-                                "Claude Console turn {run_id} did not take the steer: {reason}"
-                            ),
-                        })?;
-                        (CLAUDE_PRINT_ADAPTER, ConsoleSteerOutcome::Steered)
-                    }
-                    "pi" => {
-                        crate::console_adapter::steer_once_started(&run_id, || {
-                            crate::pi_print::steer_pi_print_turn(
-                                &run_id,
-                                &session_id,
-                                &text,
-                                &image_paths,
-                            )
-                        })
-                        .await
-                        .map_err(|reason| CommandError {
-                            code: reason.clone(),
-                            message: format!(
-                                "Pi Console turn {run_id} did not take the steer: {reason}"
-                            ),
-                        })?;
-                        (PI_PRINT_ADAPTER, ConsoleSteerOutcome::Steered)
-                    }
-                    "omp" => {
-                        crate::console_adapter::steer_once_started(&run_id, || {
-                            crate::omp_print::steer_omp_print_turn(
-                                &run_id,
-                                &session_id,
-                                &text,
-                                &image_paths,
-                            )
-                        })
-                        .await
-                        .map_err(|reason| CommandError {
-                            code: reason.clone(),
-                            message: format!(
-                                "OMP Console turn {run_id} did not take the steer: {reason}"
-                            ),
-                        })?;
-                        (OMP_PRINT_ADAPTER, ConsoleSteerOutcome::Steered)
-                    }
-                    "cursor" => {
-                        crate::console_adapter::steer_once_started(&run_id, || {
-                            crate::cursor_acp::steer_cursor_acp_turn(
-                                &run_id,
-                                &session_id,
-                                &text,
-                                &image_paths,
-                            )
-                        })
-                        .await
-                        .map_err(|reason| CommandError {
-                            code: reason.clone(),
-                            message: format!(
-                                "Cursor Console turn {run_id} did not take the steer: {reason}"
-                            ),
-                        })?;
-                        (
-                            crate::cursor_acp::CURSOR_ACP_ADAPTER,
-                            ConsoleSteerOutcome::Steered,
-                        )
-                    }
-                    "antigravity" => {
-                        crate::console_adapter::steer_once_started(&run_id, || {
-                            crate::antigravity_acp::steer_antigravity_acp_turn(
-                                &run_id,
-                                &session_id,
-                                &text,
-                                &image_paths,
-                            )
-                        })
-                        .await
-                        .map_err(|reason| CommandError {
-                            code: reason.clone(),
-                            message: format!(
-                                "Antigravity Console turn {run_id} did not take the steer: {reason}"
-                            ),
-                        })?;
-                        (ANTIGRAVITY_ACP_ADAPTER, ConsoleSteerOutcome::Steered)
-                    }
-                    "opencode" => {
-                        let outcome = crate::opencode_run::steer_opencode_console_turn(
-                            &run_id,
-                            &session_id,
-                            &text,
-                            &image_paths,
-                        )
-                        .await
-                        .map_err(|reason| CommandError {
-                            code: reason.clone(),
-                            message: format!(
-                                "OpenCode Console turn {run_id} did not take the steer: {reason}"
-                            ),
-                        })?;
-                        (OPENCODE_RUN_ADAPTER, outcome)
-                    }
-                    _ => {
-                        return Err(CommandError {
-                            code: "provider_unsupported".to_string(),
-                            message: format!("provider={provider} has no Console steer adapter"),
-                        });
-                    }
-                };
-                Ok::<_, CommandError>((transport, outcome))
-            }
-            .await;
-            // Cleanup waits for the run to settle in every case: an unknown
-            // outcome may still have delivered the images.
-            if let Some(dir) = staging_dir {
-                crate::input_attachments::schedule_console_cleanup(dir, run_id.clone());
-            }
-            let (transport, outcome) = steered?;
-            // `steered` is false when the text started a new turn instead of
-            // entering the running one; `outcome` says which.
-            Ok(json!({
-                "provider": provider,
-                "transport": transport,
-                "run_id": run_id,
-                "steered": outcome == ConsoleSteerOutcome::Steered,
-                "outcome": outcome.as_str(),
-            }))
-        }
-        COMMAND_TURN_INTERRUPT => {
-            let run_id = payload_required_string(&payload, "run_id")?;
-            let provider = payload_required_string(&payload, "provider")?;
-            let turn_id = payload_required_string(&payload, "turn_id")?;
-            let thread_id = payload_required_string(&payload, "thread_id")?;
-            let transport = match provider.as_str() {
-                "codex" => {
-                    crate::codex_exec::interrupt_codex_console_turn(&run_id)
-                        .await
-                        .map_err(|reason| CommandError {
-                            code: reason.clone(),
-                            message: format!(
-                                "Codex Console turn {run_id} was not interrupted: {reason}"
-                            ),
-                        })?;
-                    CODEX_EXEC_ADAPTER
-                }
-                "cursor" => {
-                    let is_acp = crate::turn_claims::default_registry()
-                        .ok()
-                        .and_then(|registry| registry.read(&run_id).ok())
-                        .and_then(|claim| claim.adapter)
-                        .as_deref()
-                        == Some(crate::cursor_acp::CURSOR_ACP_ADAPTER);
-                    if is_acp {
-                        crate::cursor_acp::interrupt_cursor_acp_turn(
-                            &run_id,
-                            &session_id,
-                            &thread_id,
-                            &turn_id,
-                        )
-                        .await
-                        .map_err(CommandError::command_failed)?;
-                        crate::cursor_acp::CURSOR_ACP_ADAPTER
-                    } else {
-                        crate::cursor_print::interrupt_cursor_print_turn(
-                            &run_id,
-                            &session_id,
-                            &thread_id,
-                            &turn_id,
-                        )
-                        .map_err(CommandError::command_failed)?;
-                        CURSOR_PRINT_ADAPTER
-                    }
-                }
-                "opencode" => {
-                    crate::opencode_run::interrupt_opencode_run_turn(
-                        &run_id,
-                        &session_id,
-                        &thread_id,
-                        &turn_id,
-                    )
-                    .await
-                    .map_err(CommandError::command_failed)?;
-                    OPENCODE_RUN_ADAPTER
-                }
-                "claude" => {
-                    crate::claude_print::interrupt_claude_print_turn(
-                        &run_id,
-                        &session_id,
-                        &thread_id,
-                        &turn_id,
-                    )
-                    .map_err(CommandError::command_failed)?;
-                    CLAUDE_PRINT_ADAPTER
-                }
-                "pi" => {
-                    crate::pi_print::interrupt_pi_print_turn(
-                        &run_id,
-                        &session_id,
-                        &thread_id,
-                        &turn_id,
-                    )
-                    .await
-                    .map_err(CommandError::command_failed)?;
-                    PI_PRINT_ADAPTER
-                }
-                "omp" => {
-                    crate::omp_print::interrupt_omp_print_turn(
-                        &run_id,
-                        &session_id,
-                        &thread_id,
-                        &turn_id,
-                    )
-                    .await
-                    .map_err(CommandError::command_failed)?;
-                    OMP_PRINT_ADAPTER
-                }
-                "antigravity" => {
-                    crate::antigravity_acp::interrupt_antigravity_acp_turn(
-                        &run_id,
-                        &session_id,
-                        &thread_id,
-                        &turn_id,
-                    )
-                    .await
-                    .map_err(CommandError::command_failed)?;
-                    ANTIGRAVITY_ACP_ADAPTER
-                }
-                _ => {
-                    return Err(CommandError {
-                        code: "provider_unsupported".to_string(),
-                        message: format!(
-                            "provider={provider} has no turn-scoped interrupt adapter"
-                        ),
-                    });
-                }
-            };
-            Ok(json!({
-                "provider": provider,
-                "transport": transport,
-                "run_id": run_id,
-                "interrupt_requested": true,
-            }))
-        }
+        COMMAND_TURN_STEER => execute_turn_steer(&payload, &session_id, config).await,
+        COMMAND_TURN_INTERRUPT => execute_turn_interrupt(&payload, &session_id).await,
         COMMAND_SEND_TEXT => {
             let provider = payload_optional_string(&payload, "provider")
                 .unwrap_or_else(|| DEFAULT_COMMAND_PROVIDER.to_string());
