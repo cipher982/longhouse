@@ -387,15 +387,6 @@ struct PathTaskResult {
     processing_elapsed: Duration,
 }
 
-enum PathStorageV2ShipResult {
-    Shipped(crate::storage_v2_shipper::StorageV2ShipOutcome),
-    Current,
-    WaitingOnClaim,
-    /// Held for a bounded claim window; retry after this long.
-    Held(Duration),
-    Continue,
-}
-
 fn is_opencode_database_job(job: &PathJob) -> bool {
     job.provider == "opencode" && crate::opencode_db::is_opencode_database_path(&job.path)
 }

@@ -264,7 +264,14 @@ pub(super) fn walk_opencode_database(
                 "{path_text}\0opencode-session\0{}",
                 candidate.provider_session_id
             ));
-            if pending_source_envelope::source_is_blocked(conn, "opencode", &opaque_source_id)? {
+            // One session waiting for a retry must not hold up the other sessions
+            // in this database. The retry timer revisits it when it becomes due.
+            if pending_source_envelope::source_retry_is_deferred(
+                conn,
+                "opencode",
+                &opaque_source_id,
+            )? {
+                *waited = true;
                 continue;
             }
             if let Some(pending) = load_pending_for_source(conn, "opencode", &opaque_source_id)? {

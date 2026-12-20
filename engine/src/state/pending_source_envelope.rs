@@ -992,14 +992,31 @@ pub fn next_unblocked_wake_delay_for_path(
         )
         .optional()?
         .flatten();
-    let Some(wake_at) = wake_at else {
-        return Ok(None);
-    };
-    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(&wake_at) else {
-        return Ok(None);
-    };
-    let remaining = parsed.with_timezone(&Utc).signed_duration_since(Utc::now());
-    Ok(remaining.to_std().ok())
+    Ok(remaining_delay(wake_at))
+}
+
+/// Check the exact envelope. A provider database can hold several sessions
+/// with independent retry times at the same path.
+pub fn retry_delay_for_epoch(
+    conn: &Connection,
+    source_epoch: Uuid,
+) -> Result<Option<std::time::Duration>> {
+    let wake_at = conn
+        .prepare_cached(
+            "SELECT wake_at FROM pending_source_envelope
+         WHERE source_epoch = ?1 AND blocked_at IS NULL AND wake_at > ?2",
+        )?
+        .query_row(
+            params![source_epoch.to_string(), sortable_wake_at(&Utc::now())],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(remaining_delay(wake_at))
+}
+
+fn remaining_delay(wake_at: Option<String>) -> Option<std::time::Duration> {
+    let parsed = chrono::DateTime::parse_from_rfc3339(&wake_at?).ok()?;
+    parsed.signed_duration_since(Utc::now()).to_std().ok()
 }
 
 /// Make every deferred unblocked row due now. Called when the Runtime Host's build
@@ -1037,8 +1054,7 @@ pub fn wake_server_older_blocks(conn: &Connection) -> Result<usize> {
 /// at ~7 requests a second for hours, each one a manifest 404 and a 409 that
 /// could not change. The gate belongs where the network attempt is made.
 ///
-/// A row that is not blocked is never deferred: an ordinary pending envelope
-/// retries on the caller's own schedule.
+/// Ordinary transport failures use the separate retry delay for the epoch.
 pub fn reexamination_is_deferred(conn: &Connection, source_epoch: Uuid) -> Result<bool> {
     conn.query_row(
         "SELECT blocked_at IS NOT NULL AND wake_at > ?2
@@ -1051,15 +1067,15 @@ pub fn reexamination_is_deferred(conn: &Connection, source_epoch: Uuid) -> Resul
     .context("checking storage-v2 blocked source backoff")
 }
 
-/// The same question for a source, as the scheduler asks it: about the row the
-/// shipper would pick up next.
-pub fn source_reexamination_is_deferred(
+/// Match the oldest intent selected by `load_for_source`. Both transient
+/// failures and quarantines are eligible again once their deadline passes.
+pub fn source_retry_is_deferred(
     conn: &Connection,
     provider: &str,
     opaque_source_id: &str,
 ) -> Result<bool> {
     conn.prepare_cached(
-        "SELECT pending.blocked_at IS NOT NULL AND pending.wake_at > ?3
+        "SELECT pending.wake_at > ?3
          FROM pending_source_envelope AS pending
          JOIN source_epoch_registry AS epoch
            ON epoch.source_epoch = pending.source_epoch
@@ -1074,26 +1090,6 @@ pub fn source_reexamination_is_deferred(
     .optional()
     .map(|deferred| deferred.unwrap_or(false))
     .context("checking storage-v2 source backoff")
-}
-
-pub fn source_is_blocked(
-    conn: &Connection,
-    provider: &str,
-    opaque_source_id: &str,
-) -> Result<bool> {
-    conn.query_row(
-        "SELECT EXISTS(
-            SELECT 1
-            FROM pending_source_envelope AS pending
-            JOIN source_epoch_registry AS epoch
-              ON epoch.source_epoch = pending.source_epoch
-            WHERE epoch.provider = ?1 AND epoch.opaque_source_id = ?2
-              AND pending.blocked_at IS NOT NULL
-         )",
-        params![provider, opaque_source_id],
-        |row| row.get(0),
-    )
-    .context("checking blocked storage-v2 source")
 }
 
 pub fn snapshot(conn: &Connection) -> Result<StorageV2OutboxSnapshot> {
@@ -2924,6 +2920,28 @@ mod tests {
             1,
             "host serving-generation change wakes deferred unblocked rows immediately"
         );
+    }
+
+    #[test]
+    fn a_shared_database_can_have_due_and_deferred_envelopes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let stalled = Uuid::new_v4();
+        let due = Uuid::new_v4();
+        for epoch in [stalled, due] {
+            register_epoch(&conn, epoch, "opencode");
+            let mut row = candidate(epoch, "/tmp/shared.db");
+            if epoch == due {
+                row.envelope_id = "b".repeat(64);
+            }
+            persist_or_load(&mut conn, &row).unwrap();
+        }
+        super::defer_transient_retry(&conn, stalled, chrono::Duration::seconds(60)).unwrap();
+        assert_eq!(retry_paths(&conn).unwrap().len(), 1);
+        assert!(super::retry_delay_for_epoch(&conn, due).unwrap().is_none());
+        assert!(super::retry_delay_for_epoch(&conn, stalled)
+            .unwrap()
+            .is_some());
     }
 
     #[test]

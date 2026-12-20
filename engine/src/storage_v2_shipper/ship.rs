@@ -26,21 +26,11 @@ pub(crate) async fn ship_next_envelope(
         )
         .await?
         {
-            FileShipNext::Shipped(outcome) => Some(outcome),
-            FileShipNext::Current | FileShipNext::Held(_) => None,
+            ShipNext::Shipped(outcome) => Some(outcome),
+            ShipNext::Current | ShipNext::Held(_) => None,
+            other => anyhow::bail!("unexpected file ship result: {other:?}"),
         },
     )
-}
-
-/// What one ship attempt of a file source did.
-pub(crate) enum FileShipNext {
-    Shipped(StorageV2ShipOutcome),
-    /// Nothing new to send.
-    Current,
-    /// Held back for a bounded claim window that closes after this long.
-    /// Not current: the bytes are still unshipped, and nothing but a retry
-    /// will look at them again if the file goes quiet.
-    Held(Duration),
 }
 
 pub(crate) async fn ship_next_envelope_or_hold(
@@ -52,7 +42,7 @@ pub(crate) async fn ship_next_envelope_or_hold(
     session_id_override: Option<&str>,
     lane: &str,
     request_timeout: Duration,
-) -> Result<FileShipNext> {
+) -> Result<ShipNext> {
     // Imported history waits once the Runtime Host has said the tenant's import
     // budget is spent, and only when it has bytes to send: a finished source is
     // current, not held.
@@ -61,7 +51,7 @@ pub(crate) async fn ship_next_envelope_or_hold(
     let client = if history {
         if let Some(wait) = crate::import_history::hold_remaining() {
             if history_has_unshipped_bytes(conn, provider, path) {
-                return Ok(FileShipNext::Held(wait));
+                return Ok(ShipNext::Held(wait));
             }
         }
         history_client = client.for_history_import();
@@ -94,11 +84,9 @@ pub(crate) async fn ship_next_envelope_or_hold(
         ))?
     };
     let Some(prepared) = prepared else {
-        return Ok(hold.map_or(FileShipNext::Current, FileShipNext::Held));
+        return Ok(hold.map_or(ShipNext::Current, ShipNext::Held));
     };
-    ship_prepared_envelope(conn, client, capabilities, prepared, lane, request_timeout)
-        .await
-        .map(FileShipNext::Shipped)
+    ship_when_due(conn, client, capabilities, prepared, lane, request_timeout).await
 }
 
 /// Whether a history source still has bytes to send. Handles both plain files
@@ -176,6 +164,26 @@ fn cursor_acp_has_unshipped_bytes(conn: &Connection, path: &Path) -> bool {
         Ok(None) => metadata.len() > 0,
         Err(_) => true,
     }
+}
+
+/// A live wake or discovery scan can reach the same pending request before
+/// the retry timer, including after a restart. Gate all automatic sends here.
+async fn ship_when_due(
+    conn: &mut Connection,
+    client: &ShipperClient,
+    capabilities: &StorageV2Capabilities,
+    prepared: PreparedStorageV2Envelope,
+    lane: &str,
+    request_timeout: Duration,
+) -> Result<ShipNext> {
+    if let Some(delay) =
+        pending_source_envelope::retry_delay_for_epoch(conn, prepared.source_epoch)?
+    {
+        return Ok(ShipNext::RetryAfter(delay));
+    }
+    ship_prepared_envelope(conn, client, capabilities, prepared, lane, request_timeout)
+        .await
+        .map(ShipNext::Shipped)
 }
 
 pub(crate) async fn ship_prepared_envelope(
@@ -551,7 +559,7 @@ pub(crate) async fn ship_next_opencode_envelope(
     db_path: &Path,
     lane: &str,
     request_timeout: Duration,
-) -> Result<FileShipNext> {
+) -> Result<ShipNext> {
     let (prepared, is_history) = match preparation_result(prepare_next_opencode_envelope_outcome(
         conn,
         capabilities,
@@ -561,8 +569,8 @@ pub(crate) async fn ship_next_opencode_envelope(
             prepared,
             is_history,
         } => (prepared, is_history),
-        OpenCodePreparationOutcome::Current => return Ok(FileShipNext::Current),
-        OpenCodePreparationOutcome::Held(delay) => return Ok(FileShipNext::Held(delay)),
+        OpenCodePreparationOutcome::Current => return Ok(ShipNext::Current),
+        OpenCodePreparationOutcome::Held(delay) => return Ok(ShipNext::Held(delay)),
     };
     // One SQLite database holds both active and historical OpenCode sessions.
     // A live wake on the DB must never smuggle a stale history candidate past
@@ -574,7 +582,7 @@ pub(crate) async fn ship_next_opencode_envelope(
     } else {
         (client, lane)
     };
-    ship_prepared_envelope(
+    ship_when_due(
         conn,
         effective_client,
         capabilities,
@@ -583,7 +591,6 @@ pub(crate) async fn ship_next_opencode_envelope(
         request_timeout,
     )
     .await
-    .map(FileShipNext::Shipped)
 }
 
 pub(crate) async fn ship_next_cursor_envelope(
@@ -593,7 +600,7 @@ pub(crate) async fn ship_next_cursor_envelope(
     db_path: &Path,
     lane: &str,
     request_timeout: Duration,
-) -> Result<CursorStorageV2ShipResult> {
+) -> Result<ShipNext> {
     let history = crate::import_history::is_wal_db_history(lane, db_path);
     let history_client;
     let client = if history {
@@ -604,7 +611,7 @@ pub(crate) async fn ship_next_cursor_envelope(
             let settled =
                 cursor_store_is_settled(conn, &path_text, store_stamp.as_deref()).unwrap_or(false);
             if !settled {
-                return Ok(CursorStorageV2ShipResult::Held(wait));
+                return Ok(ShipNext::Held(wait));
             }
         }
         history_client = client.for_history_import();
@@ -643,19 +650,17 @@ pub(crate) async fn ship_next_cursor_envelope(
                     )
                     .await?
                     {
-                        Ok(CursorStorageV2ShipResult::Continue)
+                        Ok(ShipNext::Continue)
                     } else {
-                        Ok(CursorStorageV2ShipResult::Current)
+                        Ok(ShipNext::Current)
                     };
                 }
             }
-            ship_prepared_envelope(conn, client, capabilities, prepared, lane, request_timeout)
-                .await
-                .map(CursorStorageV2ShipResult::Shipped)
+            ship_when_due(conn, client, capabilities, prepared, lane, request_timeout).await
         }
-        CursorPreparationOutcome::Current => Ok(CursorStorageV2ShipResult::Current),
-        CursorPreparationOutcome::WaitingOnClaim => Ok(CursorStorageV2ShipResult::WaitingOnClaim),
-        CursorPreparationOutcome::Continue => Ok(CursorStorageV2ShipResult::Continue),
+        CursorPreparationOutcome::Current => Ok(ShipNext::Current),
+        CursorPreparationOutcome::WaitingOnClaim => Ok(ShipNext::WaitingOnClaim),
+        CursorPreparationOutcome::Continue => Ok(ShipNext::Continue),
     }
 }
 
@@ -666,13 +671,13 @@ pub(crate) async fn ship_next_cursor_acp_envelope(
     path: &Path,
     lane: &str,
     request_timeout: Duration,
-) -> Result<FileShipNext> {
+) -> Result<ShipNext> {
     let history = crate::import_history::is_history(lane, path);
     let history_client;
     let client = if history {
         if let Some(wait) = crate::import_history::hold_remaining() {
             if cursor_acp_has_unshipped_bytes(conn, path) {
-                return Ok(FileShipNext::Held(wait));
+                return Ok(ShipNext::Held(wait));
             }
         }
         history_client = client.for_history_import();
@@ -685,9 +690,7 @@ pub(crate) async fn ship_next_cursor_acp_envelope(
         preparation_result(prepare_next_cursor_acp_envelope(conn, capabilities, path))?
     };
     let Some(prepared) = prepared else {
-        return Ok(FileShipNext::Current);
+        return Ok(ShipNext::Current);
     };
-    ship_prepared_envelope(conn, client, capabilities, prepared, lane, request_timeout)
-        .await
-        .map(FileShipNext::Shipped)
+    ship_when_due(conn, client, capabilities, prepared, lane, request_timeout).await
 }

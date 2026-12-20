@@ -127,11 +127,14 @@ fn outcome_name(outcome: &CursorPreparationOutcome) -> &'static str {
 }
 
 #[derive(Debug)]
-pub(crate) enum CursorStorageV2ShipResult {
+pub(crate) enum ShipNext {
     Shipped(StorageV2ShipOutcome),
     Current,
     WaitingOnClaim,
+    /// Waiting for a claim window or import budget.
     Held(Duration),
+    /// A previous send failed. Keep the durable envelope until its next attempt.
+    RetryAfter(Duration),
     Continue,
 }
 
@@ -3545,7 +3548,7 @@ mod tests {
                 )
                 .await
                 .unwrap(),
-                CursorStorageV2ShipResult::Current
+                ShipNext::Current
             ));
         }
         // A restart is new evidence: the row is due and the recovery runs.
@@ -3651,7 +3654,7 @@ mod tests {
             )
             .await
             .unwrap(),
-            CursorStorageV2ShipResult::Continue
+            ShipNext::Continue
         ));
         server.await.unwrap();
         let repaired = pending_source_envelope::load_for_epoch(&conn, prepared.source_epoch)
@@ -5719,6 +5722,32 @@ mod tests {
                     .map(|value| value.is_some())
                     .map_err(|e| format!("{e:#}")),
             );
+            if outcomes.last().unwrap().is_err() {
+                // Even a new worker after restart must respect the persisted retry time.
+                drop(conn);
+                conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+                let early = ship_next_envelope_or_hold(
+                    &mut conn,
+                    &client,
+                    &capabilities(),
+                    &path,
+                    "claude",
+                    None,
+                    "live",
+                    Duration::from_secs(1),
+                )
+                .await;
+                assert_eq!(
+                    bodies.lock().unwrap().len(),
+                    outcomes.len(),
+                    "early retry hit the wire"
+                );
+                assert!(matches!(early, Ok(ShipNext::RetryAfter(wait)) if !wait.is_zero()));
+                assert_eq!(
+                    pending_source_envelope::wake_deferred_unblocked(&conn).unwrap(),
+                    1
+                );
+            }
             if done {
                 break;
             }
@@ -5731,7 +5760,7 @@ mod tests {
         assert_eq!(outcomes[2], Ok(true));
         assert_eq!(outcomes[3], Ok(false));
         let observed = bodies.lock().unwrap();
-        assert!(observed.len() >= 3, "{}", observed.len());
+        assert_eq!(observed.len(), 3);
         assert!(
             observed.iter().all(|body| body == &observed[0]),
             "every retry must be the byte-identical envelope so the host commits it once"
@@ -5816,6 +5845,29 @@ mod tests {
         fs::write(
             &path,
             [first_line.as_slice(), second_line.as_slice()].concat(),
+        )
+        .unwrap();
+
+        let early = ship_next_envelope_or_hold(
+            &mut conn,
+            &client,
+            &capabilities(),
+            &path,
+            "claude",
+            None,
+            "live",
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(
+            bodies.lock().unwrap().len(),
+            1,
+            "appending bypassed backoff"
+        );
+        assert!(matches!(early, Ok(ShipNext::RetryAfter(wait)) if !wait.is_zero()));
+        conn.execute(
+            "UPDATE pending_source_envelope SET wake_at = '1970-01-01T00:00:00.000000000Z'",
+            [],
         )
         .unwrap();
 
@@ -9817,6 +9869,78 @@ mod tests {
     }
 
     #[test]
+    fn opencode_reexamines_a_quarantined_session_once_due() {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let dir = tempfile::tempdir().unwrap();
+        with_opencode_state_root(&dir.path().join("state-root"), || {
+            let db_path = dir.path().join("opencode.db");
+            create_opencode_db(&db_path);
+            let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+            let next = |conn: &mut Connection| {
+                prepare_next_opencode_envelope(conn, &capabilities(), &db_path).unwrap()
+            };
+            let first = next(&mut conn).unwrap();
+            pending_source_envelope::quarantine(
+                &conn,
+                first.source_epoch,
+                "source_epoch_conflict",
+                "test",
+            )
+            .unwrap();
+            assert!(next(&mut conn).is_none());
+            assert_eq!(
+                pending_source_envelope::wake_blocked_for_new_engine(&conn).unwrap(),
+                1
+            );
+            assert_eq!(
+                pending_source_envelope::retry_paths(&conn).unwrap().len(),
+                1
+            );
+            let due = next(&mut conn).expect("retry scheduler and database scan must agree");
+            assert_eq!(
+                due.envelope.expected_envelope_id,
+                first.envelope.expected_envelope_id
+            );
+        });
+    }
+
+    #[test]
+    fn opencode_skips_a_deferred_session_to_ship_its_neighbor() {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let dir = tempfile::tempdir().unwrap();
+        with_opencode_state_root(&dir.path().join("state-root"), || {
+            let db_path = dir.path().join("opencode.db");
+            create_opencode_db(&db_path);
+            add_opencode_session(
+                &db_path,
+                "ses-recent",
+                chrono::Utc::now().timestamp_millis(),
+            );
+            let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+            let next = |conn: &mut Connection| {
+                prepare_next_opencode_envelope(conn, &capabilities(), &db_path)
+                    .unwrap()
+                    .unwrap()
+            };
+            let first = next(&mut conn);
+            pending_source_envelope::defer_transient_retry(
+                &conn,
+                first.source_epoch,
+                chrono::Duration::seconds(60),
+            )
+            .unwrap();
+            let second = next(&mut conn);
+            assert_ne!(second.source_epoch, first.source_epoch);
+            acknowledge_prepared(&mut conn, &second);
+            assert_eq!(
+                pending_source_envelope::wake_deferred_unblocked(&conn).unwrap(),
+                1
+            );
+            assert_eq!(next(&mut conn).source_epoch, first.source_epoch);
+        });
+    }
+
+    #[test]
     fn an_opencode_database_with_an_envelope_waiting_is_not_called_settled() {
         let _guard = crate::console_adapter::agent_state_guard();
         let dir = tempfile::tempdir().unwrap();
@@ -11447,7 +11571,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(matches!(held, FileShipNext::Held(_)));
+        assert!(matches!(held, ShipNext::Held(_)));
 
         // Once the uncompressed identity has been fully shipped, `.jsonl.zst`
         // (and its plain alias) must report Current, not Held.
@@ -11480,7 +11604,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(matches!(current, FileShipNext::Current));
+        assert!(matches!(current, ShipNext::Current));
     }
 
     async fn spawn_accepting_envelope_server(
@@ -11589,7 +11713,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(matches!(first, FileShipNext::Shipped(_)));
+        assert!(matches!(first, ShipNext::Shipped(_)));
 
         let second = ship_next_opencode_envelope(
             &mut conn,
@@ -11601,7 +11725,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(matches!(second, FileShipNext::Held(_)));
+        assert!(matches!(second, ShipNext::Held(_)));
         let rest_rows: i64 = conn
             .query_row("SELECT COUNT(*) FROM opencode_database_rest", [], |row| {
                 row.get(0)
@@ -11625,7 +11749,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(matches!(third, FileShipNext::Shipped(_)));
+        assert!(matches!(third, ShipNext::Shipped(_)));
 
         let requests = server.await.unwrap();
         assert_eq!(requests.len(), 2);
@@ -11760,7 +11884,7 @@ mod tests {
         .await
         .unwrap();
         assert!(
-            matches!(outcome, CursorStorageV2ShipResult::Held(_)),
+            matches!(outcome, ShipNext::Held(_)),
             "unsettled old Cursor store must return Held without opening store.db: {outcome:?}"
         );
     }
@@ -11800,7 +11924,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(matches!(held, FileShipNext::Held(_)));
+        assert!(matches!(held, ShipNext::Held(_)));
 
         crate::import_history::clear_hold();
         let shipped = ship_next_cursor_acp_envelope(
@@ -11813,7 +11937,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(matches!(shipped, FileShipNext::Shipped(_)));
+        assert!(matches!(shipped, ShipNext::Shipped(_)));
         let requests = server.await.unwrap();
         assert_eq!(requests.len(), 1);
         assert!(requests[0].0.contains("x-longhouse-import: history\r\n"));

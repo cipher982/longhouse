@@ -810,7 +810,7 @@ pub(super) fn reconcile_target_for(
     // every tick re-loads its whole request body to be told "blocked" (and,
     // before the shipper honoured the backoff, re-asked the host). It is due
     // again when its backoff elapses or a restart wakes it.
-    if crate::state::pending_source_envelope::source_reexamination_is_deferred(
+    if crate::state::pending_source_envelope::source_retry_is_deferred(
         conn,
         provider,
         &crate::storage_v2_shipper::opaque_source_id(&binding.path),

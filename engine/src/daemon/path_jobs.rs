@@ -1,6 +1,7 @@
 //! Per-path shipping jobs: retries, ready-work pumping and `run_path_job`.
 
 use super::*;
+use crate::storage_v2_shipper::ShipNext;
 
 pub(super) fn queue_storage_v2_pending_retry_paths(
     scheduler: &mut PathScheduler,
@@ -345,15 +346,6 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
             timeout,
         )
         .await
-        .map(|outcome| match outcome {
-            crate::storage_v2_shipper::FileShipNext::Shipped(outcome) => {
-                PathStorageV2ShipResult::Shipped(outcome)
-            }
-            crate::storage_v2_shipper::FileShipNext::Current => PathStorageV2ShipResult::Current,
-            crate::storage_v2_shipper::FileShipNext::Held(delay) => {
-                PathStorageV2ShipResult::Held(delay)
-            }
-        })
     } else if is_cursor_database_job(&result.job) {
         crate::storage_v2_shipper::ship_next_cursor_envelope(
             &mut conn,
@@ -364,23 +356,6 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
             timeout,
         )
         .await
-        .map(|outcome| match outcome {
-            crate::storage_v2_shipper::CursorStorageV2ShipResult::Shipped(outcome) => {
-                PathStorageV2ShipResult::Shipped(outcome)
-            }
-            crate::storage_v2_shipper::CursorStorageV2ShipResult::Current => {
-                PathStorageV2ShipResult::Current
-            }
-            crate::storage_v2_shipper::CursorStorageV2ShipResult::WaitingOnClaim => {
-                PathStorageV2ShipResult::WaitingOnClaim
-            }
-            crate::storage_v2_shipper::CursorStorageV2ShipResult::Held(delay) => {
-                PathStorageV2ShipResult::Held(delay)
-            }
-            crate::storage_v2_shipper::CursorStorageV2ShipResult::Continue => {
-                PathStorageV2ShipResult::Continue
-            }
-        })
     } else if is_cursor_acp_source_job(&result.job) {
         crate::storage_v2_shipper::ship_next_cursor_acp_envelope(
             &mut conn,
@@ -391,15 +366,6 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
             timeout,
         )
         .await
-        .map(|outcome| match outcome {
-            crate::storage_v2_shipper::FileShipNext::Shipped(outcome) => {
-                PathStorageV2ShipResult::Shipped(outcome)
-            }
-            crate::storage_v2_shipper::FileShipNext::Current => PathStorageV2ShipResult::Current,
-            crate::storage_v2_shipper::FileShipNext::Held(delay) => {
-                PathStorageV2ShipResult::Held(delay)
-            }
-        })
     } else {
         crate::storage_v2_shipper::ship_next_envelope_or_hold(
             &mut conn,
@@ -412,18 +378,9 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
             timeout,
         )
         .await
-        .map(|outcome| match outcome {
-            crate::storage_v2_shipper::FileShipNext::Shipped(outcome) => {
-                PathStorageV2ShipResult::Shipped(outcome)
-            }
-            crate::storage_v2_shipper::FileShipNext::Current => PathStorageV2ShipResult::Current,
-            crate::storage_v2_shipper::FileShipNext::Held(delay) => {
-                PathStorageV2ShipResult::Held(delay)
-            }
-        })
     };
     match ship_result {
-        Ok(PathStorageV2ShipResult::Shipped(outcome)) => {
+        Ok(ShipNext::Shipped(outcome)) => {
             let latency_ms = ship_started.elapsed().as_millis() as u64;
             task_context.ship_stats.record_with_lane_detail_and_stages(
                 stats_lane,
@@ -465,13 +422,18 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
                 "Shipped storage-v2 source envelope"
             );
         }
-        Ok(PathStorageV2ShipResult::Current) => {
+        Ok(ShipNext::Current) => {
             result.reconciled_to_head = true;
         }
-        Ok(PathStorageV2ShipResult::WaitingOnClaim) => {
+        Ok(ShipNext::WaitingOnClaim) => {
             return finish_path_task(result, task_started);
         }
-        Ok(PathStorageV2ShipResult::Held(delay)) => {
+        Ok(ShipNext::RetryAfter(delay)) => {
+            result.local_retry_priority = Some(WorkPriority::Retry);
+            result.local_retry_after = Some(delay);
+            return finish_path_task(result, task_started);
+        }
+        Ok(ShipNext::Held(delay)) => {
             // Come back when the claim window or import budget hold closes.
             // OpenCode's DB only returns Held for historical candidates after
             // recent/live ones have been processed, so defer it on Scan rather
@@ -488,7 +450,7 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
             result.local_retry_after = Some(delay);
             return finish_path_task(result, task_started);
         }
-        Ok(PathStorageV2ShipResult::Continue) => {
+        Ok(ShipNext::Continue) => {
             result.rerun_priority = Some(result.job.priority);
         }
         Err(error) => {
@@ -640,6 +602,11 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
                 })
                 .unwrap_or_else(|| {
                     let base = local_retry_delay(result.job.priority);
+                    // OpenCode enforces the longer per-session delay in its walk.
+                    // Keep the shared database available for other sessions.
+                    if is_opencode_database_job(&result.job) {
+                        return base;
+                    }
                     crate::state::pending_source_envelope::next_unblocked_wake_delay_for_path(
                         &conn,
                         &result.job.path,
