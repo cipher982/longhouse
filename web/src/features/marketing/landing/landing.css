@@ -446,6 +446,7 @@
   }
   .field-section { padding-block: 55px; grid-template-columns: 40% 1fr; }
   .field-section h2 { font-size: 38px; font-weight: 540; line-height: 1.06; }
+  .field-windows { display: block; width: 100%; height: auto; margin-top: 32px; }
   .field-steps h3 { font: 580 20px/1.48 'Inter', sans-serif; letter-spacing: -.03em; margin: 0 0 7px; }
   .field-steps h3:not(:first-child) { margin-top: 29px; }
   .field-steps p { font-size: 17px; color: #46594f; line-height: 1.6; letter-spacing: -.012em; text-wrap: pretty; }
@@ -551,6 +552,7 @@
     .field-actions { margin-top: 21px; gap: 22px; }
     .field-section { padding-block: 32px 40px; gap: 22px; }
     .field-section h2 { font-size: 30px; }
+    .field-windows { margin-top: 18px; }
     .landing-page .hero-agents { gap: 14px; font-size: clamp(12px, 3.46vw, 15px); }
     .hero-agent-row { gap: clamp(10px, 3.3vw, 20px); }
     .cabin { max-width: 550px; justify-self: center; }

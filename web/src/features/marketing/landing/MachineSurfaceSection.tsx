@@ -4,7 +4,19 @@ import { trackAcquisitionEvent } from "../analytics";
 export function MachineSurfaceSection() {
   return (
     <section className="landing-section-inner field-section" id="execution">
-      <h2>How it works</h2>
+      <div>
+        <h2>How it works</h2>
+        <img
+          className="field-windows"
+          src="/images/landing/cabin-windows.webp"
+          srcSet="/images/landing/cabin-windows.webp 540w, /images/landing/cabin-windows-large.webp 1080w"
+          sizes="(max-width: 760px) 95vw, (max-width: 1244px) 36vw, 448px"
+          width="540"
+          height="240"
+          loading="lazy"
+          alt="One very long dog stretches across three cabin windows, tail on the left and nose on the right."
+        />
+      </div>
       <div className="field-steps">
         <h3>On your computer</h3>
         <p>After setup, start your agent in the project folder.</p>
