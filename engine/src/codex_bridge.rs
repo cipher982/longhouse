@@ -944,6 +944,20 @@ async fn handle_ipc_connection(
 #[cfg(unix)]
 const MAX_IPC_REQUEST_BYTES: usize = 1024 * 1024;
 
+#[cfg(unix)]
+async fn read_ipc_response(stream: tokio::net::UnixStream) -> Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    stream
+        .take(MAX_IPC_REQUEST_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .await?;
+    anyhow::ensure!(
+        buf.len() <= MAX_IPC_REQUEST_BYTES,
+        "IPC response exceeds size limit"
+    );
+    Ok(buf)
+}
+
 /// Read one newline-terminated (or EOF-terminated) IPC request.
 #[cfg(unix)]
 async fn read_ipc_request(stream: &mut tokio::net::UnixStream) -> Result<Vec<u8>> {
@@ -2658,6 +2672,16 @@ pub async fn cmd_codex_bridge_send(config: BridgeSendConfig) -> Result<BridgeSen
     let sock_path = ipc_socket_path(&paths.state_file);
     #[cfg(unix)]
     if sock_path.exists() {
+        let rollout_cursor = state
+            .thread_path
+            .as_deref()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map(|meta| {
+                (
+                    crate::state::file_identity::identity_from_metadata(&meta),
+                    meta.len(),
+                )
+            });
         match send_via_ipc(&sock_path, &config.text, &thread_id, &config.attachments).await {
             Ok(mut summary) => {
                 // Name the row the message became, once Codex writes it.
@@ -2665,9 +2689,13 @@ pub async fn cmd_codex_bridge_send(config: BridgeSendConfig) -> Result<BridgeSen
                     state.thread_path.as_deref(),
                     summary.client_user_message_id.as_deref(),
                 ) {
-                    summary.transcript_event_id =
-                        await_rollout_user_row(Path::new(rollout), client_id, ROLLOUT_ROW_WAIT)
-                            .await;
+                    summary.transcript_event_id = await_rollout_user_row(
+                        Path::new(rollout),
+                        client_id,
+                        rollout_cursor,
+                        ROLLOUT_ROW_WAIT,
+                    )
+                    .await;
                 }
                 return Ok(summary);
             }
@@ -2802,8 +2830,7 @@ async fn send_via_ipc_inner(
     stream.write_all(&request).await?;
     stream.shutdown().await?;
 
-    let mut response_buf = Vec::new();
-    stream.read_to_end(&mut response_buf).await?;
+    let response_buf = read_ipc_response(stream).await?;
     let response: Value = serde_json::from_slice(&response_buf).context("parsing IPC response")?;
 
     if response.get("ok").and_then(Value::as_bool) != Some(true) {
@@ -2856,20 +2883,45 @@ const ROLLOUT_ROW_WAIT: Duration = Duration::from_secs(2);
 /// The most of a rollout one look reads, from its end.
 const ROLLOUT_SCAN_BYTES: u64 = 8 * 1024 * 1024;
 
-/// Wait up to `wait` for [`rollout_user_row`].
-async fn await_rollout_user_row(rollout: &Path, client_id: &str, wait: Duration) -> Option<String> {
+/// Wait for the new user row without rescanning unchanged rollout bytes.
+async fn await_rollout_user_row(
+    rollout: &Path,
+    client_id: &str,
+    cursor: Option<(Option<String>, u64)>,
+    wait: Duration,
+) -> Option<String> {
     let deadline = tokio::time::Instant::now() + wait;
+    let mut previous = None;
     loop {
-        let (path, id) = (rollout.to_path_buf(), client_id.to_string());
-        if let Some(row) = tokio::task::spawn_blocking(move || rollout_user_row(&path, &id))
-            .await
-            .ok()
-            .flatten()
-        {
-            return Some(row);
+        if let Ok(meta) = tokio::fs::metadata(rollout).await {
+            let identity = crate::state::file_identity::identity_from_metadata(&meta);
+            let start = cursor
+                .as_ref()
+                .filter(|(id, _)| *id == identity)
+                .map(|(_, len)| *len);
+            let stamp = (identity, meta.len(), meta.modified().ok());
+            if previous.as_ref() != Some(&stamp) {
+                let (path, id) = (rollout.to_path_buf(), client_id.to_string());
+                if let Some(row) =
+                    tokio::task::spawn_blocking(move || rollout_user_row_from(&path, &id, start))
+                        .await
+                        .ok()
+                        .flatten()
+                {
+                    return Some(row);
+                }
+                previous = Some(stamp);
+            }
         }
         if tokio::time::Instant::now() >= deadline {
-            return None;
+            // Truncation followed by growth can preserve both the inode and
+            // the old length. Pay for one tail scan only if the fast path missed.
+            cursor?;
+            let (path, id) = (rollout.to_path_buf(), client_id.to_string());
+            return tokio::task::spawn_blocking(move || rollout_user_row_from(&path, &id, None))
+                .await
+                .ok()
+                .flatten();
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -2881,12 +2933,12 @@ async fn await_rollout_user_row(rollout: &Path, client_id: &str, wait: Duration)
 /// gives a rollout line with no id of its own exactly that event id (its byte
 /// offset), so the row is named before it is shipped. Only whole lines count:
 /// Codex may be writing the next one.
+#[cfg(test)]
 pub(crate) fn rollout_user_row(rollout: &Path, client_id: &str) -> Option<String> {
     rollout_user_row_from(rollout, client_id, None)
 }
 
-/// Console knows the pre-send cursor. Read forward from there even when
-/// the reply has since grown beyond the tail scanned by Helm.
+/// Read forward from the pre-send cursor, falling back to the tail on truncation.
 pub(crate) fn rollout_user_row_from(
     rollout: &Path,
     client_id: &str,
@@ -2896,6 +2948,7 @@ pub(crate) fn rollout_user_row_from(
 
     let mut file = std::fs::File::open(rollout).ok()?;
     let len = file.metadata().ok()?.len();
+    let cursor = cursor.filter(|pos| *pos <= len);
     let mut at = cursor.unwrap_or_else(|| len.saturating_sub(ROLLOUT_SCAN_BYTES));
     if at >= len {
         return None;
@@ -3003,8 +3056,7 @@ async fn send_via_ipc_steer_inner(
     stream.write_all(&request).await?;
     stream.shutdown().await?;
 
-    let mut response_buf = Vec::new();
-    stream.read_to_end(&mut response_buf).await?;
+    let response_buf = read_ipc_response(stream).await?;
     let response: Value =
         serde_json::from_slice(&response_buf).context("parsing IPC steer response")?;
 
@@ -3065,8 +3117,7 @@ async fn send_via_ipc_pause_response_inner(
     stream.write_all(&request).await?;
     stream.shutdown().await?;
 
-    let mut response_buf = Vec::new();
-    stream.read_to_end(&mut response_buf).await?;
+    let response_buf = read_ipc_response(stream).await?;
     let response: Value =
         serde_json::from_slice(&response_buf).context("parsing IPC pause response")?;
 
@@ -3153,8 +3204,7 @@ async fn stop_via_ipc_inner(
     stream.write_all(&request).await?;
     stream.shutdown().await?;
 
-    let mut response_buf = Vec::new();
-    stream.read_to_end(&mut response_buf).await?;
+    let response_buf = read_ipc_response(stream).await?;
     parse_stop_ipc_response(&response_buf)
 }
 
@@ -3759,7 +3809,17 @@ pub fn write_bridge_state_file(path: &Path, state: &BridgeStateFile) -> Result<(
 }
 
 fn read_state_file(path: &Path) -> Result<BridgeStateFile> {
-    let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    const MAX_STATE_BYTES: u64 = 8 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    let file = fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(file, MAX_STATE_BYTES + 1),
+        &mut bytes,
+    )?;
+    anyhow::ensure!(
+        bytes.len() as u64 <= MAX_STATE_BYTES,
+        "bridge state exceeds size limit"
+    );
     let state = serde_json::from_slice::<BridgeStateFile>(&bytes)
         .with_context(|| format!("parsing {}", path.display()))?;
     Ok(state)
@@ -3822,9 +3882,19 @@ pub fn validate_codex_bridge_attached(
     Ok(())
 }
 
+fn read_tail(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(limit)))?;
+    let mut bytes = Vec::new();
+    file.take(limit).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 fn read_log_tail(path: &Path, max_chars: usize) -> String {
-    let text = fs::read_to_string(path).unwrap_or_default();
-    truncate_tail_chars(&text, max_chars)
+    let bytes = read_tail(path, (max_chars as u64).saturating_mul(4)).unwrap_or_default();
+    truncate_tail_chars(&String::from_utf8_lossy(&bytes), max_chars)
 }
 
 /// Codex's only config surface is `-c key=value`, which lands in the
@@ -6321,9 +6391,10 @@ fn fallback_live_transcript_item_id(context: &BridgeContext) -> String {
 }
 
 fn latest_assistant_text_from_rollout(path: &Path) -> Option<String> {
-    let contents = fs::read_to_string(path).ok()?;
-    for line in contents.lines().rev() {
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
+    // This is a preview only. Archive ingestion still reads every record.
+    let contents = read_tail(path, ROLLOUT_SCAN_BYTES).ok()?;
+    for line in contents.rsplit(|byte| *byte == b'\n') {
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
         if let Some(text) = assistant_text_from_rollout_event(&value) {
@@ -7881,6 +7952,25 @@ mod tests {
             .unwrap();
             assert_eq!(rollout_user_row(&rollout, "mine"), expected);
         }
+        // A pre-send cursor past EOF means the rollout was truncated.
+        std::fs::write(&rollout, &written).unwrap();
+        assert_eq!(
+            rollout_user_row_from(&rollout, "mine", Some(u64::MAX)),
+            Some(format!("line-{}", offsets[4]))
+        );
+        // A rewrite can regrow past the old cursor before the first poll.
+        let old = written.len() - 1;
+        let identity =
+            crate::state::file_identity::identity_from_metadata(&rollout.metadata().unwrap());
+        let row = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(await_rollout_user_row(
+                &rollout,
+                "mine",
+                Some((identity, old as u64)),
+                Duration::ZERO,
+            ));
+        assert_eq!(row, Some(format!("line-{}", offsets[4])));
         // A half-written event line is not read.
         std::fs::write(&rollout, &written[..written.len() - 3]).unwrap();
         assert_eq!(rollout_user_row(&rollout, "mine"), None);
@@ -9183,6 +9273,23 @@ mod tests {
                 &json!({"item": {"id": "tool-1", "type": "commandExecution"}})
             ),
             None
+        );
+    }
+
+    #[test]
+    fn preview_reads_a_bounded_tail_even_after_invalid_utf8() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("thread.jsonl");
+        let mut bytes = vec![0xff; ROLLOUT_SCAN_BYTES as usize + 1];
+        bytes.extend_from_slice(b"\n");
+        bytes.extend_from_slice(
+            br#"{"type":"event_msg","payload":{"type":"agent_message","message":"recent"}}"#,
+        );
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(read_tail(&path, 8).unwrap().len(), 8);
+        assert_eq!(
+            latest_assistant_text_from_rollout(&path).as_deref(),
+            Some("recent")
         );
     }
 
