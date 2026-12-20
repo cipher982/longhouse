@@ -9,7 +9,7 @@ const master = readFileSync("branding/longhouse-logo-master.svg", "utf8").trim()
 const micro = readFileSync("branding/longhouse-micro.svg", "utf8").trim();
 const ink = "#142722";
 const paper = "#fffaf0";
-const sun = "#efbb60";
+const appBackground = "#f9f6e9";
 
 function svg(viewBox, content) {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}">${content}</svg>`;
@@ -70,14 +70,14 @@ execFileSync("cwebp", ["-quiet", "-lossless", "-metadata", "none", "public/longh
 for (const size of [16, 32]) png(`public/favicon-${size}.png`, plate(tab, null, 0), size);
 favicon();
 
-const app = plate(master, sun, 112);
+const app = plate(master, appBackground, 112);
 png("public/apple-touch-icon.png", app, 180);
 png(`${ios}/AppIcon.appiconset/app-icon-1024.png`, app, 1024);
 writeFileSync(`${ios}/LonghouseMascot.imageset/longhouse-mascot.svg`, dark + "\n");
 writeFileSync(`${ios}/LonghouseMicro.imageset/longhouse-micro.svg`, tab + "\n");
 
 // macOS packages this transparent, rounded tile into AppIcon.icns.
-png("public/favicon-512.png", plate(plate(master, sun, 112, 224), null, 100), 512);
+png("public/favicon-512.png", plate(plate(master, appBackground, 112, 224), null, 100), 512);
 const mask = inner(micro).replaceAll(ink, "white").replaceAll(paper, "black");
 const stencil = svg("0 0 16 16", `<mask id="mark" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">${mask}</mask><rect width="16" height="16" fill="#000" mask="url(#mark)"/>`);
 png(`${desktop}/LonghouseMenuIcon.png`, stencil, 36);
