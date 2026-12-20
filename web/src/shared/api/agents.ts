@@ -847,6 +847,14 @@ export interface TimelineSessionRemoveEvent {
   server_now_ms?: number;
 }
 
+export interface TimelineSessionDelta {
+  removed: Pick<TimelineSessionRemoveEvent, "thread_id" | "session_id">[];
+  upserts: TimelineSessionCard[];
+  total?: number;
+  has_real_sessions?: boolean;
+  server_now_ms?: number;
+}
+
 export interface TimelineSessionStreamConnected {
   stream_epoch?: string;
   runtime_epoch?: string;
@@ -861,6 +869,7 @@ export interface TimelineSessionStreamHandlers {
   onReconnected?: () => void;
   onHeartbeat?: (timestamp: string) => void;
   onHostLifecycle?: (data: HostLifecycle) => void;
+  onDelta?: (event: TimelineSessionDelta) => void;
   onSessionUpsert?: (event: TimelineSessionUpsertEvent) => void;
   onSessionRemove?: (event: TimelineSessionRemoveEvent) => void;
   onError?: (error: Event) => void;
@@ -1058,6 +1067,7 @@ export function connectTimelineSessionsStream(
   options: TimelineSessionStreamOptions = {},
 ): () => void {
   const params = buildTimelineSessionsParams(filters);
+  if (handlers.onSnapshot && handlers.onDelta) params.set("batch_changes", "true");
   if (handlers.onSnapshot) params.set("snapshot", "true");
   else if (options.skipInitialReplay) {
     params.set("skip_initial_replay", "true");
@@ -1103,6 +1113,19 @@ export function connectTimelineSessionsStream(
       const data = parseStreamEventData<TimelineSessionsListResponse>(event);
       if (Array.isArray(data?.sessions)) handlers.onSnapshot?.(data);
       else handlers.onError?.(event);
+    });
+
+    eventSource.addEventListener("timeline_delta", (event: MessageEvent) => {
+      const data = parseStreamEventData<TimelineSessionDelta>(event);
+      if (!Array.isArray(data?.removed) || !Array.isArray(data.upserts)) {
+        handlers.onError?.(event);
+        return;
+      }
+      dispatchTimelineStreamEvent("timeline_delta", {
+        removed: data.removed.length,
+        upserts: data.upserts.length,
+      });
+      handlers.onDelta?.(data);
     });
 
     eventSource.addEventListener("session_upsert", (event: MessageEvent) => {

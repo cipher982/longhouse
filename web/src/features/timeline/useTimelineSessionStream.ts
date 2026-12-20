@@ -7,8 +7,7 @@ import {
   getTimelineCardAnchor,
   type TimelineSessionCard,
   type TimelineSessionsListResponse,
-  type TimelineSessionRemoveEvent,
-  type TimelineSessionUpsertEvent,
+  type TimelineSessionDelta,
 } from "@/shared/api/agents";
 import {
   noteTimelineFrameArrival,
@@ -16,8 +15,14 @@ import {
   type TimelinePaintView,
 } from "./timelinePaintBeacon";
 
+// Query data is immutable. An unchanged row keeps its parsed sort key.
+const anchors = new WeakMap<TimelineSessionCard, number>();
 function sessionAnchorMillis(card: TimelineSessionCard): number {
-  return new Date(getTimelineCardAnchor(card)).getTime();
+  const cached = anchors.get(card);
+  if (cached !== undefined) return cached;
+  const ms = Date.parse(getTimelineCardAnchor(card));
+  anchors.set(card, ms);
+  return ms;
 }
 
 function sessionCommitSeq(card: TimelineSessionCard): number {
@@ -25,62 +30,46 @@ function sessionCommitSeq(card: TimelineSessionCard): number {
   return typeof seq === "number" && Number.isFinite(seq) ? seq : 0;
 }
 
-function sortSessionsByAnchor(sessions: TimelineSessionCard[]): TimelineSessionCard[] {
-  // Precompute timestamps once per card (Schwartzian transform) instead of
-  // calling `new Date(...)` O(N log N) times inside the sort comparator.
-  return sessions
-    .map((card) => ({ card, anchorMs: sessionAnchorMillis(card) }))
-    .sort((a, b) => b.anchorMs - a.anchorMs)
-    .map((entry) => entry.card);
-}
-
-function upsertTimelineSession(
+function patchTimeline(
   current: TimelineSessionsListResponse,
-  event: TimelineSessionUpsertEvent,
+  delta: TimelineSessionDelta,
   limit: number | undefined,
 ): TimelineSessionsListResponse {
-  const existing = current.sessions.find((session) => session.thread_id === event.session.thread_id);
-  if (existing) {
-    const existingSeq = sessionCommitSeq(existing);
-    const incomingSeq = sessionCommitSeq(event.session);
-    // Rows never step backwards by commit_seq (matches iOS TimelineRowRevision).
-    if (existingSeq > 0 && incomingSeq > 0 && incomingSeq < existingSeq) {
-      return current;
+  // Each server diff lists a thread at most once. Remove departed rows
+  // and replace changed ones before applying the history limit once.
+  const removed = new Set(delta.removed.map((row) => row.thread_id));
+  const incoming = new Map(delta.upserts.map((card) => [card.thread_id, card]));
+  const kept = current.sessions.filter((card) => {
+    if (removed.has(card.thread_id)) return false;
+    const update = incoming.get(card.thread_id);
+    if (!update) return true;
+    const seq = sessionCommitSeq(update);
+    if (seq > 0 && seq < sessionCommitSeq(card)) {
+      incoming.delete(card.thread_id);
+      return true;
     }
+    return false;
+  });
+  if (!incoming.size && !removed.size) return current;
+
+  // Single upserts used to prepend, so later updates win equal-anchor ties.
+  let sessions = [...incoming.values()].reverse().concat(kept);
+  const total = delta.total ?? current.total + sessions.length - current.sessions.length;
+  if (incoming.size) {
+    sessions.sort((a, b) => sessionAnchorMillis(b) - sessionAnchorMillis(a));
+    const pinned: TimelineSessionCard[] = [];
+    const history: TimelineSessionCard[] = [];
+    for (const card of sessions) {
+      (isOnShelf(card) ? pinned : history).push(card);
+    }
+    // Quiet open work must survive even if it alone exceeds the limit.
+    const room = limit === undefined ? history.length : Math.max(0, limit - pinned.length);
+    sessions = pinned.concat(history.slice(0, room));
   }
-  const sessions = sortSessionsByAnchor([
-    event.session,
-    ...current.sessions.filter((session) => session.thread_id !== event.session.thread_id),
-  ]);
-  // The cap is history's, never the Open section's. The server admits every
-  // open session (including Console sessions not yet marked Done) by predicate,
-  // so dropping whichever row has the oldest anchor would drop quiet open work.
-  const pinned = sessions.filter((session) => isOnShelf(session));
-  const rest = sessions.filter((session) => !isOnShelf(session));
-  const next = [...pinned, ...(typeof limit === "number" ? rest.slice(0, Math.max(0, limit - pinned.length)) : rest)];
-  // A frame from a targeted read carries no total. A row this list did not
-  // hold is one more session; keeping the old total showed "Showing 5 of 4
-  // sessions" (2026-12-09).
-  const total = event.total ?? current.total + (existing ? 0 : 1);
-
   return {
-    sessions: next,
-    total: Math.max(total, next.length),
-    has_real_sessions: event.has_real_sessions ?? current.has_real_sessions,
-  };
-}
-
-function removeTimelineSession(
-  current: TimelineSessionsListResponse,
-  event: TimelineSessionRemoveEvent,
-): TimelineSessionsListResponse {
-  const sessions = current.sessions.filter((session) => session.thread_id !== event.thread_id);
-  const removed = sessions.length < current.sessions.length;
-  const total = event.total ?? Math.max(0, current.total - (removed ? 1 : 0));
-  return {
-    total: Math.max(total, sessions.length),
-    has_real_sessions: event.has_real_sessions ?? current.has_real_sessions,
     sessions,
+    total: Math.max(total, sessions.length),
+    has_real_sessions: delta.has_real_sessions ?? current.has_real_sessions,
   };
 }
 
@@ -106,13 +95,21 @@ export function useTimelineSessionStream(
     }
 
     const queryKey = ["agent-sessions", filters] as const;
-    // Patch the cached list; true when the list the view renders changed.
     // Structural sharing keeps the old reference for a frame that changes
     // nothing, and that frame must not wait as a paint for some later commit.
-    const applyToList = (patch: (current: TimelineSessionsListResponse) => TimelineSessionsListResponse): boolean => {
+    const applyToList = (delta: TimelineSessionDelta) => {
+      if (disposed) return;
       const before = queryClient.getQueryData<TimelineSessionsListResponse>(queryKey);
-      if (!before) return false;
-      return queryClient.setQueryData<TimelineSessionsListResponse>(queryKey, (current) => (current ? patch(current) : current)) !== before;
+      if (!before) return;
+      const next = patchTimeline(before, delta, filters.limit);
+      if (next === before) return;
+      const changed = queryClient.setQueryData(queryKey, next) !== before;
+      if (paintView && changed) {
+        noteTimelineFrameArrival(paintView, {
+          sessionId: delta.removed[0]?.session_id ?? delta.upserts[0]?.head.id ?? null,
+          serverNowMs: delta.server_now_ms,
+        });
+      }
     };
 
     // Headers and heartbeats do not establish a baseline. Bound the wait
@@ -149,20 +146,9 @@ export function useTimelineSessionStream(
           queryClient.setQueryData(queryKey, snapshot);
           setStatus({ filters, live: true });
         },
-        onSessionUpsert: (event) => {
-          if (disposed) return;
-          const changed = applyToList((current) => upsertTimelineSession(current, event, filters.limit));
-          if (paintView && changed) {
-            noteTimelineFrameArrival(paintView, { sessionId: event.session.head.id, serverNowMs: event.server_now_ms });
-          }
-        },
-        onSessionRemove: (event) => {
-          if (disposed) return;
-          const changed = applyToList((current) => removeTimelineSession(current, event));
-          if (paintView && changed) {
-            noteTimelineFrameArrival(paintView, { sessionId: event.session_id ?? null, serverNowMs: event.server_now_ms });
-          }
-        },
+        onDelta: applyToList,
+        onSessionUpsert: (event) => applyToList({ ...event, removed: [], upserts: [event.session] }),
+        onSessionRemove: (event) => applyToList({ ...event, removed: [event], upserts: [] }),
       },
     );
     return () => {

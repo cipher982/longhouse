@@ -16522,6 +16522,10 @@ export interface operations {
                 sort?: string | null;
                 /** @description Context projection mode: forensic|active_context */
                 context_mode?: string;
+                /** @description Start with a complete timeline_snapshot instead of individual rows. */
+                snapshot?: boolean;
+                /** @description With snapshot enabled, send multi-row changes in one timeline_delta with removed rows, upserts and page totals. */
+                batch_changes?: boolean;
                 /** @description When true, subscribe without immediately replaying the already-fresh default timeline snapshot. */
                 skip_initial_replay?: boolean;
             };

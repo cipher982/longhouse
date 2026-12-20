@@ -57,6 +57,50 @@ describe("useTimelineSessionStream", () => {
     vi.unstubAllGlobals();
   });
 
+  it("applies 25 updates and a removal in one cache write without rolling back a newer card", () => {
+    resetTimelinePaintBeaconForTest();
+    const filters = { limit: 50 };
+    const { queryClient } = renderStream(filters, { enabled: true, paintView: "timeline" });
+    const source = MockEventSource.instances[0];
+    expect(source.url).toContain("batch_changes=true");
+    const receive = source.addEventListener.mock.calls.find(([name]) => name === "timeline_delta")![1];
+    const key = ["agent-sessions", filters];
+    const card = (id: number, seq: number, open = false) => ({
+      thread_id: String(id),
+      head: {
+        id: String(id),
+        started_at: new Date(1_800_000_000_000 + id * 1000).toISOString(),
+        session_state: {
+          working_set: open ? "open" : "history",
+          disposition: { state: "open" },
+          commit_seq: seq,
+        },
+      },
+    }) as unknown as TimelineSessionCard;
+    const newer = card(1, 10, true);
+    const untouched = card(0, 1);
+    queryClient.setQueryData(key, {
+      sessions: [newer, card(26, 2), untouched], total: 3, has_real_sessions: true,
+    });
+    const writes = vi.spyOn(queryClient, "setQueryData");
+    const upserts = Array.from({ length: 25 }, (_, i) => card(i + 1, 9));
+    const delta = {
+      removed: [{ thread_id: "26", session_id: "26" }],
+      upserts, total: 30, has_real_sessions: true,
+    };
+    act(() => receive({ data: JSON.stringify(delta) }));
+    expect(writes).toHaveBeenCalledTimes(1);
+    const updated = queryClient.getQueryData<TimelineSessionsListResponse>(key)!;
+    expect(updated.total).toBe(30);
+    expect(updated.sessions.map((c) => c.thread_id)).toEqual([
+      "1", ...Array.from({ length: 24 }, (_, i) => String(25 - i)), "0",
+    ]);
+    expect(updated.sessions[0]).toBe(newer);
+    expect(updated.sessions.at(-1)).toBe(untouched);
+    expect(pendingTimelineArrivalsForTest("timeline")).toBe(1);
+    resetTimelinePaintBeaconForTest();
+  });
+
   it("replaces stale rows even on an empty reconnect snapshot", () => {
     const filters = { limit: 50 };
     const { queryClient } = renderStream(filters, { enabled: true });

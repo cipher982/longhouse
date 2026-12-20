@@ -28615,6 +28615,30 @@
             }
           },
           {
+            "description": "Start with a complete timeline_snapshot instead of individual rows.",
+            "in": "query",
+            "name": "snapshot",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Start with a complete timeline_snapshot instead of individual rows.",
+              "title": "Snapshot",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "With snapshot enabled, send multi-row changes in one timeline_delta with removed rows, upserts and page totals.",
+            "in": "query",
+            "name": "batch_changes",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "With snapshot enabled, send multi-row changes in one timeline_delta with removed rows, upserts and page totals.",
+              "title": "Batch Changes",
+              "type": "boolean"
+            }
+          },
+          {
             "description": "When true, subscribe without immediately replaying the already-fresh default timeline snapshot.",
             "in": "query",
             "name": "skip_initial_replay",
