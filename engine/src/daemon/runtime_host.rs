@@ -162,7 +162,6 @@ impl DaemonState {
         }
         if let Some(duration) = recovered {
             self.shipping_progress.reset_after_sleep(Instant::now());
-            self.heartbeat_schedule.last_sent = None;
             self.settled_scan_cache.invalidate_all();
             tracing::info!(
                 "Back online after {:.0}s, resuming shipping",
@@ -184,6 +183,8 @@ impl DaemonState {
         }
         if generation_changed || recovered.is_some() {
             self.failed_ship_retry_timer.reset_immediately();
+            // A periodic send bypasses deduplication. Keep the signature of
+            // any POST still in flight until we know that it failed.
             self.heartbeat_timer.reset_immediately();
         }
     }

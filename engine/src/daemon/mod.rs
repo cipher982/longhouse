@@ -4570,7 +4570,7 @@ mod tests {
     }
 
     #[test]
-    fn test_initial_runtime_truth_requires_immediate_heartbeat() {
+    fn reconnect_tick_during_initial_post_does_not_repeat_unchanged_state() {
         use HeartbeatTrigger::*;
         let mut schedule = HeartbeatSchedule::default();
         let payload = empty_heartbeat_payload();
@@ -4579,6 +4579,7 @@ mod tests {
             schedule.plan(Projection, &payload, now, true),
             Some("runtime_truth_change")
         );
+        assert_eq!(schedule.plan(Periodic, &payload, now, false), None);
         assert_eq!(
             schedule.plan(Projection, &payload, now + Duration::from_secs(2), true),
             None
