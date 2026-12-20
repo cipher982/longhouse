@@ -143,6 +143,17 @@ describe("useMachineDirectoryStream", () => {
     expect(api.listMachines).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["session_remove", "session_upsert"])("refreshes when the first event closes an existing session (%s)", async (event) => {
+    renderProbe();
+    await waitFor(() => expect(api.listMachineSummaries).toHaveBeenCalledTimes(1));
+    const stream = MockEventSource.instances.find((source) => source.url.includes("/timeline/sessions/stream"));
+    if (!stream) throw new Error("expected the session list stream");
+    act(() => stream.emit(event, event === "session_remove" ? { thread_id: "s1" } : {
+      session: { thread_id: "s1", head: { id: "s1", session_state: { working_set: "closed" } } },
+    }));
+    await waitFor(() => expect(api.listMachineSummaries).toHaveBeenCalledTimes(2), { timeout: 3000 });
+  });
+
   it("refreshes summaries when a session enters or leaves Live now, not on other card changes", async () => {
     renderProbe();
     expect(await screen.findByText("cinder: offline")).toBeTruthy();

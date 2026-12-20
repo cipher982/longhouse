@@ -300,14 +300,14 @@ export function useSessionWorkspace(
         return false;
       }
       const currentSession = query.state.data?.session;
-      // Keep re-asking after a failed refresh so a brief outage heals itself.
+      if (currentSession && !shouldRefreshWorkspaceSession(currentSession)) {
+        return false;
+      }
+      // Recover an initial read or a live session after a brief outage.
       if (query.state.error) {
         return WORKSPACE_FALLBACK_REFRESH_MS;
       }
       if (!currentSession) {
-        return false;
-      }
-      if (!shouldRefreshWorkspaceSession(currentSession)) {
         return false;
       }
 
@@ -384,39 +384,9 @@ export function useSessionWorkspace(
       return;
     }
 
-    // Only the header: once the transcript pages are held this is a
-    // header-only read (useAgentSessionWorkspace headerRefresh). The rail's
-    // session list keeps its own refresh (30 s poll); reading it on every wake
-    // was an 800 ms catalog scan per update. Before this, every stream wake
-    // re-read a 200-row transcript page (~230 KB) the page then discarded: an
-    // open tab on an active turn made 25 full reads at 2.2 s median in a minute,
-    // against 126 header reads at 0.23 s now. The stream stays a carrier of
-    // coordinates; pushing state or header fields over it was rejected.
-    const baseRefreshQueryKeys = [["agent-session-workspace", sessionId]] as const;
-    // Read beside the transcript whenever it is read. The paged transcript
-    // itself is refreshed by refreshAgentSessionProjectionTail, never
-    // invalidated: an invalidation would drop the pages above the tail.
+    // Header and worker reads coalesce independently. Transcript pages
+    // stay in the cache when either refreshes.
     const transcriptRefreshQueryKeys = [["session-subagents", sessionId]] as const;
-    // Two independent coalescing lanes. Every wake refreshes the workspace
-    // snapshot; the transcript lane runs only when the server reports a newer
-    // transcript. Each lane runs one round at a time and queues at most one
-    // more, so a burst of wakes costs two reads, and neither lane waits for the
-    // other (stranger run F6).
-    const base: { inFlight: boolean; queued: boolean; lastStartedAt: number; timer: number | null } = {
-      inFlight: false,
-      queued: false,
-      lastStartedAt: Number.NEGATIVE_INFINITY,
-      timer: null,
-    };
-    // Workers this session spawned, read when one of them commits. Its own
-    // lane, coalesced like the base one: a fan-out of busy workers wakes this
-    // page once per worker write.
-    const workers: { inFlight: boolean; queued: boolean; lastStartedAt: number; timer: number | null } = {
-      inFlight: false,
-      queued: false,
-      lastStartedAt: Number.NEGATIVE_INFINITY,
-      timer: null,
-    };
     const transcript = {
       inFlight: false,
       queued: false,
@@ -553,60 +523,39 @@ export function useSessionWorkspace(
       }, STREAM_FRAME_FRESHNESS_MS);
     };
 
-    const runBase = () => {
-      if (base.inFlight || base.timer !== null) {
-        base.queued = base.queued || base.inFlight;
-        return;
-      }
-      // Wakes inside the interval collapse into one refresh at its end.
-      const wait = base.lastStartedAt + BASE_REFRESH_MIN_INTERVAL_MS - Date.now();
-      if (wait > 0) {
-        base.timer = window.setTimeout(() => {
-          base.timer = null;
-          if (!disposed) runBase();
-        }, wait);
-        return;
-      }
-      base.inFlight = true;
-      base.lastStartedAt = Date.now();
-      void Promise.all(
-        baseRefreshQueryKeys.map((queryKey) =>
-          queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false }),
-        ),
-      ).finally(() => {
-        base.inFlight = false;
-        if (disposed || !base.queued) return;
-        base.queued = false;
-        runBase();
-      });
-    };
-
-    const runWorkers = () => {
-      if (workers.inFlight || workers.timer !== null) {
-        workers.queued = workers.queued || workers.inFlight;
-        return;
-      }
-      const wait = workers.lastStartedAt + BASE_REFRESH_MIN_INTERVAL_MS - Date.now();
-      if (wait > 0) {
-        workers.timer = window.setTimeout(() => {
-          workers.timer = null;
-          if (!disposed) runWorkers();
-        }, wait);
-        return;
-      }
-      workers.inFlight = true;
-      workers.lastStartedAt = Date.now();
-      void Promise.all(
-        transcriptRefreshQueryKeys.map((queryKey) =>
-          queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false }),
-        ),
-      ).finally(() => {
-        workers.inFlight = false;
-        if (disposed || !workers.queued) return;
-        workers.queued = false;
-        runWorkers();
-      });
-    };
+    function refreshLane(queryKey: readonly ["agent-session-workspace" | "session-subagents", string]) {
+      let lastStartedAt = Number.NEGATIVE_INFINITY;
+      let inFlight = false;
+      let queued = false;
+      let timer: number | null = null;
+      const run = () => {
+        if (disposed || timer !== null) return;
+        if (inFlight) {
+          queued = true;
+          return;
+        }
+        const wait = lastStartedAt + BASE_REFRESH_MIN_INTERVAL_MS - Date.now();
+        if (wait > 0) {
+          timer = window.setTimeout(() => {
+            timer = null;
+            run();
+          }, wait);
+          return;
+        }
+        inFlight = true;
+        lastStartedAt = Date.now();
+        void Promise.resolve(queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false })).finally(() => {
+          inFlight = false;
+          if (queued) {
+            queued = false;
+            run();
+          }
+        });
+      };
+      return { run, cancel: () => { if (timer !== null) window.clearTimeout(timer); } };
+    }
+    const base = refreshLane(["agent-session-workspace", sessionId]);
+    const workers = refreshLane(transcriptRefreshQueryKeys[0]);
 
     // A frame marked "follows" is trailed by a projection_delta frame with the
     // newest rows. The transcript waits for a pushed delta that reaches the
@@ -946,8 +895,8 @@ export function useSessionWorkspace(
           // Frames were lost: the snapshot is re-read, and the transcript
           // follows the revision the next frame reports. A lost frame may
           // have been a worker's commit, which no later frame repeats.
-          runBase();
-          runWorkers();
+          base.run();
+          workers.run();
         },
         onWorkspaceChanged: (data) => {
           recordServerClockSkew(data?.server_now_ms);
@@ -1036,18 +985,22 @@ export function useSessionWorkspace(
           // A worker this session spawned committed. The parent's own
           // transcript is often silent while it waits on its workers, so the
           // transcript lane never reads the subagent list again; read it here.
-          if (data.change_kind === "ingest_dependency") runWorkers();
+          if (data.change_kind === "ingest_dependency") workers.run();
           if (data.state_delta === "follows") {
             // Wait briefly for the pushed `state_delta` frame before falling
             // back to an HTTP `/workspace` refetch.
             if (stateDeltaWaitTimer === null) {
               stateDeltaWaitTimer = window.setTimeout(() => {
                 stateDeltaWaitTimer = null;
-                if (!disposed) runBase();
+                if (!disposed) base.run();
               }, PUSHED_DELTA_WAIT_MS);
             }
           } else {
-            runBase();
+            if (stateDeltaWaitTimer !== null) {
+              window.clearTimeout(stateDeltaWaitTimer);
+              stateDeltaWaitTimer = null;
+            }
+            base.run();
           }
           const readingBefore = transcript.inFlight;
           // An ingest wake may carry the commit's rows: applied here, the
@@ -1175,12 +1128,8 @@ export function useSessionWorkspace(
         projectionDelta: true,
         wakeRows: true,
         includeState: true,
-        // Skip the stream's initial invalidation only once this page holds a
-        // workspace read of its own: a cache seed alone is stale paint, and
-        // skipping on it once hid the event behind a notification. The server
-        // does not yet compare the fingerprint below, so this ordering is the
-        // guard. `replay_gap` always means "refresh the durable tail".
-        skipInitial: workspaceReady,
+        // Skip only when the server confirms this read still matches.
+        skipInitial: workspaceReady && !!knownWorkspaceFingerprintRef.current,
         knownWorkspaceFingerprint: knownWorkspaceFingerprintRef.current,
         ...(streamEpochRef.current
           ? { streamEpoch: streamEpochRef.current }
@@ -1197,8 +1146,8 @@ export function useSessionWorkspace(
       if (freshnessTimer !== null) window.clearTimeout(freshnessTimer);
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       if (stateDeltaWaitTimer !== null) window.clearTimeout(stateDeltaWaitTimer);
-      if (base.timer !== null) window.clearTimeout(base.timer);
-      if (workers.timer !== null) window.clearTimeout(workers.timer);
+      base.cancel();
+      workers.cancel();
       stopWaitingForDelta();
       stopGapWait();
       cleanup();

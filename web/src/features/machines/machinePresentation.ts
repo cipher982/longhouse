@@ -89,23 +89,22 @@ export function providerTotals(activity: Pick<MachineActivity, "daily"> | null |
 export function machineAgents(
   machine: MachineDirectoryEntry,
   activity: Pick<MachineActivity, "daily"> | null | undefined,
-): Array<{ provider: string; unavailable: boolean }> {
+): Array<{ provider: string; reason?: string }> {
   const usage = new Map(providerTotals(activity));
   const byUsage = (a: string, b: string) => (usage.get(b) ?? 0) - (usage.get(a) ?? 0) || a.localeCompare(b);
   const launchable = machine.launch.providers.map((option) => option.provider).sort(byUsage);
   const unavailable = (machine.launch.unavailable_providers ?? [])
-    .filter((item) => item.reason === "not_authenticated")
-    .map((item) => item.provider)
-    .filter((provider) => !launchable.includes(provider))
-    .sort(byUsage);
+    .filter((item) => !launchable.includes(item.provider))
+    .map(({ provider, reason }) => ({ provider, reason }))
+    .sort((a, b) => byUsage(a.provider, b.provider));
   // Only a disconnected machine, which reports no agents at all, falls back to
   // what it ran; a connected one shows exactly what it reports.
   if (!machine.online) {
-    return [...usage.keys()].map((provider) => ({ provider, unavailable: false }));
+    return [...usage.keys()].map((provider) => ({ provider }));
   }
   return [
-    ...launchable.map((provider) => ({ provider, unavailable: false })),
-    ...unavailable.map((provider) => ({ provider, unavailable: true })),
+    ...launchable.map((provider) => ({ provider })),
+    ...unavailable,
   ];
 }
 

@@ -119,23 +119,32 @@ function useSummaryRefreshOnLiveChange() {
         void queryClient.invalidateQueries({ queryKey: MACHINE_SUMMARIES_QUERY_KEY });
       }, SUMMARY_REFRESH_COALESCE_MS);
     };
+    let connected = false;
     const disconnect = connectTimelineSessionsStream(
       LIVE_SUMMARY_FILTERS,
       {
+        onConnected: () => {
+          if (connected) {
+            seen.clear();
+            refreshSoon();
+          }
+          connected = true;
+        },
         onSessionUpsert: ({ session }) => {
           const next = liveSignature(session);
           const previous = seen.get(session.thread_id);
           seen.set(session.thread_id, next);
-          if (previous !== undefined && previous !== next) refreshSoon();
-          else if (previous === undefined && session.head?.session_state?.working_set === "open") refreshSoon();
+          // The summary may already include a running session we have
+          // never seen on this stream. Its first change can be a close.
+          if (previous !== next) refreshSoon();
         },
         onSessionRemove: ({ thread_id }) => {
-          if (seen.get(thread_id)?.startsWith("open|")) refreshSoon();
+          const previous = seen.get(thread_id);
+          if (previous === undefined || previous.startsWith("open|")) refreshSoon();
           seen.delete(thread_id);
         },
       },
-      // No replay: the summaries query just read the same state. A card first
-      // seen live after that is one refresh, then only real changes count.
+      // A reconnect can miss the last change of a session, even a removal.
       { skipInitialReplay: true },
     );
     return () => {

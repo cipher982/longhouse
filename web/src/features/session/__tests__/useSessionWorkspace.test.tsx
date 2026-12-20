@@ -343,6 +343,8 @@ describe("useSessionWorkspace", () => {
 
     expect(interval()({ state: { data: { session: inactiveSession } } })).toBe(false);
 
+    expect(interval()({ state: { data: { session: inactiveSession }, error: new Error("offline") } })).toBe(false);
+
     // The connected-Console reconciliation path must not revive the poll.
     act(() => handlers?.onConnected?.());
     expect(interval()({ state: { data: { session: inactiveSession } } })).toBe(false);

@@ -29,11 +29,11 @@ function Agents({ summary }: { summary: MachineSummary }) {
   const shown = agents.slice(0, AGENTS_SHOWN);
   return (
     <div className="machine-agents">
-      {shown.map(({ provider, unavailable }) => (
+      {shown.map(({ provider, reason }) => (
         <span
           key={provider}
-          className={unavailable ? "machine-agent machine-agent--unavailable" : "machine-agent"}
-          title={unavailable ? `${getProviderLabel(provider)} (signed out)` : getProviderLabel(provider)}
+          className={reason ? "machine-agent machine-agent--unavailable" : "machine-agent"}
+          title={reason ? `${getProviderLabel(provider)} (${reason === "cli_missing" ? "not installed" : "signed out"})` : getProviderLabel(provider)}
         >
           <ProviderGlyph provider={provider} size={17} variant="bare" />
         </span>

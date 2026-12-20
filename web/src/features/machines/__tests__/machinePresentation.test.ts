@@ -26,21 +26,25 @@ function machine(overrides: Partial<MachineDirectoryEntry> = {}): MachineDirecto
 const offline = { online: false, control_channel_status: "disconnected" as const, launch: { providers: [], blocked_by: "control_down" as const } };
 
 describe("machineAgents", () => {
-  it("orders launchable agents by use and appends signed-out ones dimmed", () => {
+  it("orders launchable agents by use and keeps the reason for unavailable ones", () => {
     const agents = machineAgents(
       machine({
         launch: {
           providers: [{ provider: "claude" }, { provider: "omp" }],
           blocked_by: null,
-          unavailable_providers: [{ provider: "codex", reason: "not_authenticated", remediation: null }],
+          unavailable_providers: [
+            { provider: "codex", reason: "not_authenticated", remediation: null },
+            { provider: "pi", reason: "cli_missing", remediation: null },
+          ],
         },
       }),
       { daily: [{ date: "2026-10-03", total: 5, by_provider: { omp: 4, claude: 1 } }] },
     );
     expect(agents).toEqual([
-      { provider: "omp", unavailable: false },
-      { provider: "claude", unavailable: false },
-      { provider: "codex", unavailable: true },
+      { provider: "omp" },
+      { provider: "claude" },
+      { provider: "codex", reason: "not_authenticated" },
+      { provider: "pi", reason: "cli_missing" },
     ]);
   });
 
@@ -48,7 +52,7 @@ describe("machineAgents", () => {
     const agents = machineAgents(machine(offline), {
       daily: [{ date: "2026-10-01", total: 2, by_provider: { opencode: 2 } }],
     });
-    expect(agents).toEqual([{ provider: "opencode", unavailable: false }]);
+    expect(agents).toEqual([{ provider: "opencode" }]);
   });
 
   it("never lends a connected machine the agents it used to run", () => {
