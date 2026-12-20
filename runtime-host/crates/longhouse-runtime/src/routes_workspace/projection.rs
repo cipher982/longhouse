@@ -1726,62 +1726,107 @@ pub(super) fn attach_session_headers(resp: &mut Response, resolved: &ResolvedSes
     }
 }
 
-/// The workspace revision a client holds with its snapshot: a stable fingerprint
-/// of session id, newest durable event, catalog `commit_seq` and runtime version
-/// (identical reads give identical fingerprints). Any new viewport-visible state
-/// must move one of these inputs or be added here, or a client comparing
-/// revisions can skip a change. The pause-request, managed-control and live
-/// preview slots in the JSON are null or zero here and stay out of the hash, so
-/// they only move the fingerprint through `commit_seq`; the stream's own builder
-/// (`build_workspace_revision_json` in `routes_streams.rs`) hashes the pending
-/// interaction id explicitly. A pause request once failed to move the signature
-/// and a stale cached tail hid the question.
-/// A durable monotonic workspace cursor would be cleaner than a fingerprint but
-/// is a larger runtime contract; the fingerprint was the pragmatic primitive.
 pub(super) fn build_workspace_revision(
     resolved: &ResolvedSession,
     latest_event_id: Option<&str>,
     thread_session_count: usize,
 ) -> Value {
-    let runtime_version = resolved
-        .legacy_facts
-        .pointer("/runtime_state/runtime_version")
-        .and_then(|v| v.as_i64())
+    let mut revision = workspace_revision_for_state(
+        &resolved.effective_session_id,
+        resolved.commit_seq,
+        &resolved.legacy_facts,
+        &resolved.session_state,
+        resolved.last_activity_at.as_deref(),
+    );
+    revision["latest_event_id"] = latest_event_id.map(Value::from).unwrap_or(json!(0));
+    revision["thread_session_count"] = json!(thread_session_count);
+    revision
+}
+
+pub(crate) fn workspace_transcript_revision(facts: &Value) -> Option<i64> {
+    ["transcript_coordinates", "card", "catalog"]
+        .into_iter()
+        .filter_map(|section| i64_field(&facts[section], "transcript_revision"))
+        .max()
+}
+
+/// Both the HTTP read and stream attach need the same inputs, even when
+/// the read omitted the transcript page. Pause changes count independently.
+pub(crate) fn workspace_revision_for_state(
+    session_id: &str,
+    commit_seq: i64,
+    legacy_facts: &Value,
+    state: &SessionStateFacts,
+    last_activity_at: Option<&str>,
+) -> Value {
+    let transcript_revision = workspace_transcript_revision(legacy_facts);
+    let runtime_version = legacy_facts
+        .pointer("/runtime/runtime_version")
+        .or_else(|| legacy_facts.pointer("/runtime_state/runtime_version"))
+        .and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok()))
         .unwrap_or(0);
-    let latest_session_updated_at = resolved
-        .legacy_facts
+    let latest_session_updated_at = legacy_facts
         .pointer("/catalog/updated_at")
         .and_then(|v| parse_dt(v, true))
         .map(format_utc)
-        .or_else(|| resolved.last_activity_at.clone());
-    let latest_runtime_signal_at = resolved.session_state.activity.observed_at.clone();
+        .or_else(|| last_activity_at.map(String::from));
+    let latest_runtime_signal_at = state.activity.observed_at.clone();
+    let pause_interaction = legacy_facts
+        .get("pending_interaction")
+        .filter(|v| str_field(v, "status") == Some("pending"));
+    let pause_request_count = if pause_interaction.is_some() { 1 } else { 0 };
+    let pause_request_fingerprint = pause_interaction
+        .and_then(|p| str_field(p, "id"))
+        .map(String::from);
 
     let mut hasher = Sha256::new();
-    hasher.update(resolved.effective_session_id.as_bytes());
+    hasher.update(session_id.as_bytes());
     hasher.update(b"|");
-    hasher.update(latest_event_id.unwrap_or("").as_bytes());
+    hasher.update(
+        transcript_revision
+            .unwrap_or(state.transcript.transcript_revision)
+            .to_string()
+            .as_bytes(),
+    );
     hasher.update(b"|");
-    hasher.update(resolved.commit_seq.to_string().as_bytes());
+    hasher.update(commit_seq.to_string().as_bytes());
     hasher.update(b"|");
     hasher.update(runtime_version.to_string().as_bytes());
+    if let Some(ref pfp) = pause_request_fingerprint {
+        hasher.update(b"|");
+        hasher.update(pfp.as_bytes());
+    }
+    // A machine can disconnect between the HTTP read and stream attach
+    // without a catalog commit. Include live controls, excluding read times.
+    if let Some(control) = legacy_facts.get("console_control") {
+        hasher.update(b"|console|");
+        hasher.update(control.to_string().as_bytes());
+    }
+    if let Some(control) = &state.control {
+        hasher.update(b"|control|");
+        let mut stable = control.clone();
+        stable.observed_at = None;
+        stable.valid_until = None;
+        hasher.update(serde_json::to_vec(&stable).expect("serializable session control"));
+    }
     let fp = hex_encode(&hasher.finalize())[..16].to_string();
 
     json!({
-        "latest_event_id": latest_event_id.map(Value::from).unwrap_or(json!(0)),
+        "latest_event_id": 0,
         "latest_session_updated_at": latest_session_updated_at,
         "latest_runtime_signal_at": latest_runtime_signal_at,
         "runtime_version_sum": runtime_version,
-        "pause_request_count": 0,
-        "pause_request_fingerprint": Value::Null,
-        "managed_control_count": if resolved.session_state.control.is_some() { 1 } else { 0 },
+        "pause_request_count": pause_request_count,
+        "pause_request_fingerprint": pause_request_fingerprint,
+        "managed_control_count": if state.control.is_some() { 1 } else { 0 },
         "managed_control_fingerprint": Value::Null,
         "live_preview_updated_at": Value::Null,
-        "thread_session_count": thread_session_count,
+        "thread_session_count": 1,
         "fingerprint": fp,
     })
 }
 
-pub(super) fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut s = String::with_capacity(bytes.len() * 2);
     for &b in bytes {

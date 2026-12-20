@@ -4494,20 +4494,9 @@ pub async fn create_agent_console_session_handler(
         );
     }
 
-    let capability = format!("{provider}.turn_start");
-    let capable = state
-        .control_registry
-        .get_machine(owner_id, device_id)
-        .await
-        .is_some_and(|m| m.supports.iter().any(|s| s == &capability));
-    if !capable {
-        return json_err(
-            StatusCode::CONFLICT,
-            json!({
-                "code": "adapter_unavailable",
-                "message": format!("Machine Agent does not advertise {capability}"),
-            }),
-        );
+    let machine = state.control_registry.get_machine(owner_id, device_id).await;
+    if let Err(response) = crate::control_channel::check_console_launch(machine.as_ref(), &provider) {
+        return response;
     }
 
     let effort = match resolve_console_effort(&provider, body.effort.as_deref()) {
@@ -4920,6 +4909,40 @@ mod tests {
             lock_b.try_lock().is_ok(),
             "different sessions must not serialize against each other"
         );
+    }
+
+    #[tokio::test]
+    async fn a_blocked_console_launch_can_only_replay_the_original_request() {
+        let tmp = std::env::temp_dir().join(format!("longhouse-replay-{}", Uuid::new_v4()));
+        let tenant = make_test_tenant(&tmp, "replay-test");
+        let state = tenant.app_state();
+        state.catalog.call(
+            "auth.single_tenant.ensure.v2",
+            json!({"email":"owner@example.com", "provider":"test", "provider_user_id":null}),
+        ).await.unwrap();
+        let mut request = json!({"session": {
+            "session_id": Uuid::new_v4().to_string(),
+            "thread_id": Uuid::new_v4().to_string(),
+            "owner_id": 1, "provider": "omp", "device_id": "dev",
+            "cwd": "/tmp", "started_at": Utc::now().to_rfc3339(),
+            "replay_only": true,
+        }});
+        let method = "session.console.create.v2";
+        let blocked = state.catalog.call(method, request.clone()).await.unwrap();
+        assert_eq!(blocked["created"], false);
+        request["session"]["replay_only"] = json!(false);
+        let first = state.catalog.call(method, request.clone()).await.unwrap();
+        assert_eq!(first["created"], true);
+        request["session"]["replay_only"] = json!(true);
+        let replay = state.catalog.call(method, request.clone()).await.unwrap();
+        assert_eq!(replay["exact_replay"], true);
+        assert_eq!(replay["created"], false);
+        request["session"]["owner_id"] = json!(2);
+        let other = state.catalog.call(method, request).await.unwrap();
+        assert_eq!(other["exact_replay"], false);
+        drop(state);
+        drop(tenant);
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[tokio::test]

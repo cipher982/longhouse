@@ -30,7 +30,8 @@
 //! 3. `control_channel.rs`: make `SseStreamGuard` and `SseStreamLimiter::try_acquire` `pub`.
 //! 4. `route_inventory.rs`: add the 5 routes to `native_rust_routes()`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use crate::routes_workspace::fetch_machines_directory_body;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -63,7 +64,8 @@ use crate::http_util::{bool_field, json_err, str_field};
 use crate::routes_auth::{authenticate_user, credential_revoked, presented_credential};
 use crate::routes_workspace::projection::{
     build_runtime_display_json, build_session_capabilities_json, connected_machines_map_for_facts,
-    inject_console_control_facts, project_session_hud_json, timeline_card,
+    hex_encode, inject_console_control_facts, project_session_hud_json, timeline_card,
+    workspace_revision_for_state, workspace_transcript_revision,
 };
 use crate::transcript_render::strip_noise;
 use crate::AppState;
@@ -852,17 +854,7 @@ async fn lookup_owned_session(
         .pointer("/legacy_facts/catalog/provider")
         .and_then(Value::as_str)
         .map(String::from);
-    let transcript_revision = [
-        snap.pointer("/legacy_facts/transcript_coordinates/transcript_revision")
-            .and_then(parse_i64_value),
-        snap.pointer("/legacy_facts/card/transcript_revision")
-            .and_then(parse_i64_value),
-        snap.pointer("/legacy_facts/catalog/transcript_revision")
-            .and_then(parse_i64_value),
-    ]
-    .into_iter()
-    .flatten()
-    .max();
+    let transcript_revision = workspace_transcript_revision(&snap["legacy_facts"]);
 
     Ok(Some(OwnedSessionSnapshot {
         effective_session_id: effective_id,
@@ -1277,78 +1269,6 @@ fn build_session_json(
     Value::Object(out)
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        s.push(HEX[(b >> 4) as usize] as char);
-        s.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    s
-}
-
-/// Stream-side workspace revision. It hashes the pending interaction id so a
-/// pause request moves the fingerprint even when nothing else does (a pause
-/// request once did not, and a cached tail hid the question). Keep it aligned
-/// with `build_workspace_revision` in `routes_workspace/projection.rs`.
-fn build_workspace_revision_json(
-    snap: &OwnedSessionSnapshot,
-    legacy_facts: &Value,
-    proj: &longhouse_core::state_projector::ProjectedCatalogSession,
-) -> Value {
-    let runtime_version = legacy_facts
-        .pointer("/runtime/runtime_version")
-        .or_else(|| legacy_facts.pointer("/runtime_state/runtime_version"))
-        .and_then(parse_i64_value)
-        .unwrap_or(0);
-    let latest_session_updated_at = legacy_facts
-        .pointer("/catalog/updated_at")
-        .and_then(|v| parse_dt(v, true))
-        .map(format_utc)
-        .or_else(|| proj.last_activity_at.clone());
-    let latest_runtime_signal_at = proj.session_state.activity.observed_at.clone();
-    let pause_interaction = legacy_facts
-        .get("pending_interaction")
-        .filter(|v| str_field(v, "status") == Some("pending"));
-    let pause_request_count = if pause_interaction.is_some() { 1 } else { 0 };
-    let pause_request_fingerprint = pause_interaction
-        .and_then(|p| str_field(p, "id"))
-        .map(String::from);
-
-    let mut hasher = Sha256::new();
-    hasher.update(snap.effective_session_id.as_bytes());
-    hasher.update(b"|");
-    hasher.update(
-        snap.transcript_revision
-            .unwrap_or(proj.session_state.transcript.transcript_revision)
-            .to_string()
-            .as_bytes(),
-    );
-    hasher.update(b"|");
-    hasher.update(snap.commit_seq.to_string().as_bytes());
-    hasher.update(b"|");
-    hasher.update(runtime_version.to_string().as_bytes());
-    if let Some(ref pfp) = pause_request_fingerprint {
-        hasher.update(b"|");
-        hasher.update(pfp.as_bytes());
-    }
-    let fp = hex_encode(&hasher.finalize())[..16].to_string();
-
-    json!({
-        "latest_event_id": 0,
-        "latest_session_updated_at": latest_session_updated_at,
-        "latest_runtime_signal_at": latest_runtime_signal_at,
-        "runtime_version_sum": runtime_version,
-        "pause_request_count": pause_request_count,
-        "pause_request_fingerprint": pause_request_fingerprint,
-        "managed_control_count": if proj.session_state.control.is_some() { 1 } else { 0 },
-        "managed_control_fingerprint": Value::Null,
-        "live_preview_updated_at": Value::Null,
-        "thread_session_count": 1,
-        "fingerprint": fp,
-    })
-}
-
 struct Sha256Writer<'a>(&'a mut Sha256);
 
 impl std::io::Write for Sha256Writer<'_> {
@@ -1392,7 +1312,13 @@ fn project_owned_session_state_delta_with_sig(snap: &OwnedSessionSnapshot) -> (S
         &proj,
         &snap.observed_at,
     );
-    let workspace_revision = build_workspace_revision_json(snap, &legacy_facts, &proj);
+    let workspace_revision = workspace_revision_for_state(
+        &snap.effective_session_id,
+        snap.commit_seq,
+        &legacy_facts,
+        &proj.session_state,
+        proj.last_activity_at.as_deref(),
+    );
     let transcript_revision = snap
         .transcript_revision
         .unwrap_or(proj.session_state.transcript.transcript_revision);
@@ -1501,23 +1427,19 @@ fn parse_timeline_resume_seq(last_event_id: Option<&str>, stream_epoch: &str) ->
     seq_str.parse::<i64>().ok().filter(|&s| s >= 0)
 }
 
-// Retain the comparison key once per row. Consume the card after sending it.
-/// What decides whether a card changed. Cards are built from one catalog
-/// snapshot, and its commit_seq and read time land in every card (as
-/// `head.runtime_version` and the session state's stamps); left in, any commit
-/// anywhere would resend every card on the rail.
-fn timeline_card_diff_key(mut normalized: Value) -> Value {
-    if let Some(head) = normalized
-        .pointer_mut("/head")
-        .and_then(Value::as_object_mut)
-    {
-        head.remove("runtime_version");
-        if let Some(ss) = head.get_mut("session_state").and_then(Value::as_object_mut) {
-            ss.remove("commit_seq");
-            ss.remove("observed_at");
+/// Catalog read stamps move on every snapshot. Align only these three
+/// fields in the previous card, which will be replaced after this comparison.
+fn same_timeline_card(previous: &mut Value, current: &Value) -> bool {
+    for path in [
+        "/head/runtime_version",
+        "/head/session_state/commit_seq",
+        "/head/session_state/observed_at",
+    ] {
+        if let (Some(old), Some(new)) = (previous.pointer_mut(path), current.pointer(path)) {
+            old.clone_from(new);
         }
     }
-    normalized
+    previous == current
 }
 
 struct TimelineSnapshot {
@@ -1550,7 +1472,7 @@ async fn fetch_timeline_snapshot(
         "owner_id": owner_id,
         "include_state_heads": true,
     });
-    let snap = state
+    let mut snap = state
         .catalog
         .call("session.timeline.list.v2", rpc_params)
         .await
@@ -1562,7 +1484,11 @@ async fn fetch_timeline_snapshot(
     let observed_at = str_field(&snap, "observed_at")
         .map(String::from)
         .unwrap_or_else(|| format_utc(Utc::now()));
-    let rows = snap["rows"].as_array().ok_or("invalid timeline rows")?;
+    let rows = snap
+        .get_mut("rows")
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
+        .ok_or("invalid timeline rows")?;
     let total = snap
         .get("total")
         .and_then(parse_i64_value)
@@ -1793,7 +1719,7 @@ fn build_timeline_sessions_sse_stream(
                         return;
                     }
                 }
-                previous.insert(thread_id, (sid, timeline_card_diff_key(card)));
+                previous.insert(thread_id, (sid, card));
             }
         }
 
@@ -1932,9 +1858,9 @@ fn build_timeline_sessions_sse_stream(
                 last_commit_seq = snap.commit_seq;
                 let ev_id = format!("{stream_epoch}:{last_commit_seq}");
 
-                let mut current_threads: HashSet<String> = HashSet::with_capacity(snap.cards.len());
+                let mut current_threads = HashSet::with_capacity(snap.cards.len());
                 for (tid, _, _) in &snap.cards {
-                    current_threads.insert(tid.clone());
+                    current_threads.insert(tid);
                 }
 
                 // Emit removals for threads no longer in the window.
@@ -1966,10 +1892,10 @@ fn build_timeline_sessions_sse_stream(
 
                 // Emit upserts for new or modified cards (or all cards on lag resync when changed).
                 for (tid, sid, card) in snap.cards {
-                    let next_key = timeline_card_diff_key(card.clone());
-                    let changed =
-                        force_resync || previous.get(&tid).map(|(_, old)| old) != Some(&next_key);
-                    if changed {
+                    let unchanged = previous
+                        .get_mut(&tid)
+                        .is_some_and(|(_, old)| same_timeline_card(old, &card));
+                    if force_resync || !unchanged {
                         let ev = Event::default()
                             .event("session_upsert")
                             .id(ev_id.clone())
@@ -1991,7 +1917,7 @@ fn build_timeline_sessions_sse_stream(
                                 .record_stream_push("timeline", &sid, at.elapsed());
                         }
                     }
-                    previous.insert(tid, (sid, next_key));
+                    previous.insert(tid, (sid, card));
                 }
             } else {
                 // A missed wake must not leave a healthy-looking heartbeat forever.
@@ -2006,188 +1932,6 @@ fn build_timeline_sessions_sse_stream(
 // ---------------------------------------------------------------------------
 // 2. GET /api/timeline/machines/stream
 // ---------------------------------------------------------------------------
-
-fn derive_operations_by_provider(supports: &[String]) -> BTreeMap<String, Vec<String>> {
-    let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for cap in supports {
-        if let Some((provider, op)) = cap.split_once('.') {
-            let p = provider.trim().to_ascii_lowercase();
-            let o = op.trim().to_string();
-            if !p.is_empty() && !o.is_empty() {
-                let entry = map.entry(p).or_default();
-                if !entry.contains(&o) {
-                    entry.push(o);
-                }
-            }
-        }
-    }
-    for ops in map.values_mut() {
-        ops.sort();
-    }
-    map
-}
-
-fn build_machine_directory_entry(
-    device_id: &str,
-    enrollment: Option<&Value>,
-    connected: Option<&ConnectedMachine>,
-) -> Value {
-    let machine_name = connected
-        .map(|c| c.machine_name.as_str())
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            enrollment
-                .and_then(|e| str_field(e, "machine_name").or_else(|| str_field(e, "device_name")))
-        })
-        .unwrap_or(device_id);
-    let last_seen_at = connected.map(|c| c.connected_at.clone()).or_else(|| {
-        enrollment
-            .and_then(|e| normalize_iso_dt(e.get("last_used_at").or_else(|| e.get("last_seen_at"))))
-    });
-
-    if let Some(conn) = connected {
-        let ops_by_provider = derive_operations_by_provider(&conn.supports);
-        let launch_providers: Vec<Value> = ops_by_provider
-            .iter()
-            .filter(|(_, ops)| ops.iter().any(|o| o == "turn_start"))
-            .map(|(p, _)| json!({"provider": p}))
-            .collect();
-        let default_provider = if ops_by_provider
-            .get("codex")
-            .is_some_and(|ops| ops.iter().any(|o| o == "turn_start"))
-        {
-            Some("codex".to_string())
-        } else {
-            launch_providers
-                .first()
-                .and_then(|v| v.get("provider"))
-                .and_then(Value::as_str)
-                .map(String::from)
-        };
-        let (blocked_by, status_tone, status_label) = if !launch_providers.is_empty() {
-            (Value::Null, "live", "Ready")
-        } else if conn.supports.is_empty() {
-            (
-                json!("no_launch_support"),
-                "attention",
-                "Can't start sessions",
-            )
-        } else {
-            (json!("no_launch_support"), "live", "Online")
-        };
-        json!({
-            "device_id": device_id,
-            "machine_name": machine_name,
-            "online": true,
-            "control_channel_status": "connected",
-            "supports": conn.supports,
-            "control_operations_by_provider": ops_by_provider,
-            "last_seen_at": last_seen_at,
-            "engine_build": conn.engine_build,
-            "connected_since": conn.connected_at,
-            "provider_readiness": {},
-            "launch": {
-                "blocked_by": blocked_by,
-                "providers": launch_providers,
-                "default_provider": default_provider,
-                "unavailable_providers": [],
-            },
-            "status": {
-                "tone": status_tone,
-                "label": status_label,
-                "hint": Value::Null,
-                "quiet": false,
-            },
-        })
-    } else {
-        json!({
-            "device_id": device_id,
-            "machine_name": machine_name,
-            "online": false,
-            "control_channel_status": "disconnected",
-            "supports": [],
-            "control_operations_by_provider": {},
-            "last_seen_at": last_seen_at,
-            "engine_build": Value::Null,
-            "connected_since": Value::Null,
-            "provider_readiness": {},
-            "launch": {
-                "blocked_by": "control_down",
-                "providers": [],
-                "default_provider": Value::Null,
-                "unavailable_providers": [],
-            },
-            "status": {
-                "tone": "off",
-                "label": "Offline",
-                "hint": Value::Null,
-                "quiet": false,
-            },
-        })
-    }
-}
-
-async fn fetch_machines_directory_body(
-    state: &AppState,
-    owner_id: i64,
-) -> Result<(Value, i64), String> {
-    let enrolled_resp = state
-        .catalog
-        .call(
-            "machine.enrollment.list.v2",
-            json!({
-                "owner_id": owner_id,
-                "include_tokenless": false,
-            }),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-    let commit_seq = enrolled_resp
-        .get("commit_seq")
-        .and_then(parse_i64_value)
-        .unwrap_or(0);
-    let enrollments = enrolled_resp
-        .get("enrollments")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-
-    let connected_list = state.control_registry.list_for_owner(owner_id).await;
-    let mut connected_by_id: HashMap<String, ConnectedMachine> = HashMap::new();
-    for c in connected_list {
-        connected_by_id.insert(c.device_id.clone(), c);
-    }
-
-    let mut enrolled_by_id: HashMap<String, Value> = HashMap::new();
-    let mut all_ids: HashSet<String> = HashSet::new();
-    for enr in enrollments {
-        if let Some(did) = str_field(&enr, "device_id") {
-            all_ids.insert(did.to_string());
-            enrolled_by_id.insert(did.to_string(), enr);
-        }
-    }
-    for did in connected_by_id.keys() {
-        all_ids.insert(did.clone());
-    }
-
-    let mut machines: Vec<Value> = all_ids
-        .into_iter()
-        .map(|did| {
-            build_machine_directory_entry(&did, enrolled_by_id.get(&did), connected_by_id.get(&did))
-        })
-        .collect();
-    machines.sort_by(|a, b| {
-        let an = str_field(a, "machine_name")
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let bn = str_field(b, "machine_name")
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        an.cmp(&bn)
-    });
-
-    Ok((json!({ "machines": machines }), commit_seq))
-}
 
 /// Signature matching `machines_directory_stream.py:_signature` (ignores `last_seen_at`).
 fn machines_directory_signature(body: &Value) -> String {
@@ -2264,6 +2008,7 @@ fn build_machines_sse_stream(
         let mut last_commit_seq: i64 = -1;
         let mut sent_sig: Option<String> = None;
         let mut owed = true;
+        let mut readiness = state.control_registry.subscribe_readiness();
         let mut retry_tick = tokio::time::interval(Duration::from_secs(1));
         retry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         retry_tick.tick().await;
@@ -2306,6 +2051,13 @@ fn build_machines_sse_stream(
                     }
                 }
                 _ = tx.closed() => break,
+                change = readiness.recv() => {
+                    match change {
+                        Ok(owner) => owed |= owner==owner_id,
+                        Err(broadcast::error::RecvError::Lagged(_)) => owed=true,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
                 conn_ev = connect_rx.recv() => {
                     match conn_ev {
                         Ok((ev_owner, _device_id, _connected)) => {
@@ -2400,15 +2152,9 @@ fn build_machines_sse_stream(
 /// not move when a pause request appeared.
 #[derive(Debug, Deserialize, Clone, Default)]
 pub struct WorkspaceStreamQuery {
-    /// Skips the initial `workspace_changed`. Honored whenever the stream epoch
-    /// matches; a mismatched epoch forces the initial invalidation.
+    /// Request to skip the initial refresh on a matching epoch and revision.
     pub skip_initial: Option<bool>,
-    /// Web sends this with `skip_initial`, but the server does not compare it
-    /// today: only `stream_epoch` gates `skip_initial`. The intended rule (skip
-    /// only when the fingerprint matches the revision read at connect, before any
-    /// wait) is not enforced, so a client's own REST read must precede the
-    /// attach.
-    #[allow(dead_code)]
+    /// Required to skip the initial refresh. A stale or absent revision forces a read.
     pub known_workspace_fingerprint: Option<String>,
     pub stream_epoch: Option<String>,
     #[allow(dead_code)]
@@ -2679,7 +2425,15 @@ fn build_workspace_sse_stream(
         // or runtime write that changed none of them needs no read or push.
         let mut last_receipts_sig: Option<String> = None;
         let mut transcript_revision = initial_snap.transcript_revision;
-        let (mut last_state_sig, _) = project_owned_session_state_delta_with_sig(&initial_snap);
+        let (mut last_state_sig, initial_delta) =
+            project_owned_session_state_delta_with_sig(&initial_snap);
+        let matches_read = query
+            .known_workspace_fingerprint
+            .as_deref()
+            .is_some_and(|known| {
+                initial_delta["workspace_revision"]["fingerprint"].as_str() == Some(known)
+            });
+        drop(initial_delta);
         let mut pubsub_seq: i64 = last_event_id.unwrap_or(0);
 
         // 1. Emit `connected` + `host_lifecycle`. A stream serving input rows
@@ -2717,10 +2471,7 @@ fn build_workspace_sse_stream(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .is_some_and(|e| e != stream_epoch);
-        let mut skip_initial = query.skip_initial.unwrap_or(false);
-        if skip_initial && epoch_mismatch {
-            skip_initial = false;
-        }
+        let skip_initial = query.skip_initial.unwrap_or(false) && !epoch_mismatch && matches_read;
         if epoch_mismatch {
             let gap = Event::default()
                 .event("replay_gap")
@@ -4429,14 +4180,11 @@ mod tests {
                 },
             })
         };
-        assert_eq!(
-            super::timeline_card_diff_key(card(10, "idle")),
-            super::timeline_card_diff_key(card(11, "idle"))
-        );
-        assert_ne!(
-            super::timeline_card_diff_key(card(10, "idle")),
-            super::timeline_card_diff_key(card(11, "running"))
-        );
+        assert!(same_timeline_card(&mut card(10, "idle"), &card(11, "idle")));
+        assert!(!same_timeline_card(
+            &mut card(10, "idle"),
+            &card(11, "running")
+        ));
     }
     use std::path::Path;
     use std::sync::Arc;
@@ -5420,21 +5168,7 @@ mod tests {
         let first_str = format!("{first:?}");
         assert!(first_str.contains("machines"));
 
-        // Enroll a machine in catalog and wake via ControlRegistry connect event.
-        let _ = state
-            .catalog
-            .call(
-                "machine.presence.upsert.v2",
-                json!({
-                    "owner_id": 1,
-                    "device_id": "cinder-test",
-                    "machine_name": "Cinder Test",
-                    "online": true,
-                }),
-            )
-            .await;
-        // Also overflow the tiny 2-slot catalog bus so Lagged triggers a full resync even if
-        // the enrollment table didn't change the signature before connect_rx fired.
+        // Wake the subscriber and overflow its two-slot bus to force a resync.
         let _ = conn_tx.send((1, "cinder-test".to_string(), true));
         for seq in 10..=15 {
             bus.publish(CatalogChangeEvent {
@@ -5663,6 +5397,20 @@ mod tests {
             }),
         };
 
+        let mut live = base_snap(Value::Null);
+        let facts = &mut live.raw_snapshot["legacy_facts"];
+        facts["transcript_coordinates"] = Value::Null;
+        facts["catalog"]["transcript_revision"] = Value::Null;
+        assert_eq!(workspace_transcript_revision(facts), Some(17));
+        facts["console_control"] = json!({"machine_online": true});
+        let online = project_owned_session_state_delta(&live);
+        live.raw_snapshot["legacy_facts"]["console_control"]["machine_online"] = json!(false);
+        let offline = project_owned_session_state_delta(&live);
+        assert_ne!(
+            online["workspace_revision"]["fingerprint"],
+            offline["workspace_revision"]["fingerprint"]
+        );
+
         // 1. Pending AskUserQuestion interaction
         let pending_snap = base_snap(json!({
             "id": pause_id,
@@ -5791,7 +5539,7 @@ mod tests {
             },
         });
         let card = crate::routes_workspace::build_timeline_card_from_catalog_row(
-            &row,
+            row,
             10,
             "2026-12-14T20:00:00Z",
             &HashMap::new(),
@@ -5856,6 +5604,8 @@ mod tests {
         let wake = CatalogWakeSource::from_event_stream(bus.subscribe());
         let guard = state.sse_limiter.try_acquire(1).unwrap();
         let query = WorkspaceStreamQuery {
+            known_workspace_fingerprint: project_owned_session_state_delta(&before)
+                ["workspace_revision"]["fingerprint"].as_str().map(str::to_owned),
             skip_initial: Some(true),
             projection_delta: Some(true),
             ..Default::default()
@@ -5978,6 +5728,8 @@ mod tests {
         let wake = CatalogWakeSource::from_event_stream(bus.subscribe());
         let guard = state.sse_limiter.try_acquire(1).unwrap();
         let query = WorkspaceStreamQuery {
+            known_workspace_fingerprint: project_owned_session_state_delta(&before)
+                ["workspace_revision"]["fingerprint"].as_str().map(str::to_owned),
             skip_initial: Some(true),
             projection_delta: Some(true),
             inputs: Some("rows".into()),
@@ -6089,8 +5841,42 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        let fingerprint = project_owned_session_state_delta(&initial_snap)["workspace_revision"]
+            ["fingerprint"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        for known_workspace_fingerprint in [None, Some("outdated".into())] {
+            let mut stale = Box::pin(build_workspace_sse_stream(
+                state.clone(),
+                1,
+                lookup_owned_session(&state, &sid, 1)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                WorkspaceStreamQuery {
+                    skip_initial: Some(true),
+                    known_workspace_fingerprint,
+                    ..Default::default()
+                },
+                None,
+                CatalogWakeSource::from_event_stream(bus.subscribe()),
+                state.control_registry.subscribe_connect_events(),
+                state.preview_hub.subscribe(),
+                state.sse_limiter.try_acquire(1).unwrap(),
+            ));
+            for expected in ["connected", "host_lifecycle", "workspace_changed"] {
+                let event = tokio::time::timeout(Duration::from_secs(2), stale.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                assert!(format!("{event:?}").contains(expected));
+            }
+        }
         let guard = state.sse_limiter.try_acquire(1).unwrap();
         let query = WorkspaceStreamQuery {
+            known_workspace_fingerprint: Some(fingerprint),
             skip_initial: Some(true),
             projection_delta: Some(true),
             include_state: Some(true),

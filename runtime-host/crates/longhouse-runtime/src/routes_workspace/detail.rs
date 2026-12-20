@@ -36,7 +36,7 @@ use super::machines::is_known_effort;
 use super::prepared_page::PageRequest;
 use super::projection::{
     attach_session_headers, build_machine_session_response, build_session_response_json,
-    build_workspace_revision, load_machine_sleeps, load_session_hud_extras,
+    build_workspace_revision, workspace_transcript_revision, load_machine_sleeps, load_session_hud_extras,
     input_origins_unavailable, input_receipts_unavailable, load_session_input_receipts,
     load_session_input_receipts_at,
     project_session_hud_json,
@@ -331,7 +331,10 @@ async fn session_workspace_impl(
         .pointer("/catalog/thread_root_session_id")
         .and_then(Value::as_str)
         .unwrap_or(&resolved.effective_session_id);
-    let transcript_rev = Some(resolved.session_state.transcript.transcript_revision);
+    let transcript_rev = Some(
+        workspace_transcript_revision(&resolved.legacy_facts)
+            .unwrap_or(resolved.session_state.transcript.transcript_revision),
+    );
 
     let (projection_json, latest_event_id, control_only, turn_ends) = if include_projection {
         let rows = requested_input_rows(query.inputs.as_deref(), &input_receipts);

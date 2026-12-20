@@ -168,6 +168,11 @@ pub fn classify_mutation(
     params: &Value,
     result: &Value,
 ) -> Option<CatalogChangeEvent> {
+    // Presence beacons only feed notification delivery. Opening a tab
+    // must not rebuild every timeline and machine directory.
+    if method == "notification.presence.upsert.v2" {
+        return None;
+    }
     if is_non_mutating_method(method) {
         return None;
     }
@@ -308,7 +313,6 @@ fn classify_method_kind(method: &str) -> CatalogEventKind {
         | "interaction.repair.expire.v2" => CatalogEventKind::InteractionUpdated,
 
         "machine.heartbeat.apply.v2"
-        | "machine.presence.upsert.v2"
         | "machine.sleeps.record.v2"
         | "catalogd.device.automation.set.v2"
         | "control.command.prepare.v2"
@@ -554,6 +558,16 @@ mod tests {
             device_id: None,
         });
         assert_eq!(delivered, 0);
+    }
+
+    #[test]
+    fn notification_beacons_do_not_wake_session_readers() {
+        assert!(classify_mutation(
+            "notification.presence.upsert.v2",
+            &json!({"owner_id":1}),
+            &json!({"commit_seq":"50"})
+        )
+        .is_none());
     }
 
     #[test]

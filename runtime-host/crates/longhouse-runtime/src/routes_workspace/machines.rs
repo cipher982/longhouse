@@ -514,7 +514,7 @@ pub(super) fn derive_operations_by_provider(supports: &[String]) -> BTreeMap<Str
 /// - Disposable QA, CI, benchmark and smoke identities must revoke their
 ///   credentials when done (benchmark credentials once leaked as durable
 ///   machines because their producer skipped revocation).
-pub(super) fn build_machine_directory_entry(
+pub(crate) fn build_machine_directory_entry(
     device_id: &str,
     enrollment: Option<&Value>,
     connected: Option<&ConnectedMachine>,
@@ -537,32 +537,43 @@ pub(super) fn build_machine_directory_entry(
         supports.sort();
         supports.dedup();
         let ops_by_provider = derive_operations_by_provider(&supports);
-        let launch_providers: Vec<Value> = ops_by_provider
+        let mut launch_providers = Vec::new();
+        let mut unavailable = Vec::new();
+        let mut providers = conn.console_providers();
+        // With no launch adapter, say what is missing. On a working machine,
+        // avoid listing every CLI the owner never installed.
+        let no_adapter = providers.is_empty();
+        if let Some(readiness) = conn.provider_readiness.as_object() {
+            for provider in readiness.keys() {
+                let Some(reason) = conn.launch_blocker(provider) else { continue };
+                if (no_adapter || reason == "not_authenticated")
+                    && crate::routes_session_chat::provider_supports_console(provider)
+                {
+                    providers.insert(provider.as_str());
+                }
+            }
+        }
+        for provider in providers {
+            if let Some(reason) = conn.launch_blocker(provider) {
+                unavailable.push(json!({"provider":provider,"reason":reason,
+                    "remediation":conn.provider_readiness[provider]["remediation"]}));
+            } else {
+                launch_providers.push(json!({"provider": provider}));
+            }
+        }
+        let default_provider = launch_providers
             .iter()
-            .filter(|(_, ops)| ops.iter().any(|o| o == "turn_start"))
-            .map(|(p, _)| json!({"provider": p}))
-            .collect();
-        let default_provider = if ops_by_provider
-            .get("codex")
-            .is_some_and(|ops| ops.iter().any(|o| o == "turn_start"))
-        {
-            Some("codex".to_string())
-        } else {
-            launch_providers
-                .first()
-                .and_then(|v| v.get("provider"))
-                .and_then(Value::as_str)
-                .map(String::from)
-        };
-        // Intended contract, not built here yet: a provider whose engine
-        // readiness is `not_authenticated` or `cli_missing` would be listed in
-        // `launch.unavailable_providers` (with the engine's remediation) instead
-        // of `launch.providers`, `blocked_by` would be `providers_not_ready` when
-        // none is ready, and Console create would refuse it with 409
-        // `provider_not_ready`. This builder always sends empty readiness and
-        // unavailable lists; only `provider_available` below reads readiness.
+            .find(|p| p["provider"] == "codex")
+            .or_else(|| launch_providers.first())
+            .and_then(|p| p["provider"].as_str());
         let (blocked_by, status_tone, status_label) = if !launch_providers.is_empty() {
             (Value::Null, "live", "Ready")
+        } else if !unavailable.is_empty() {
+            (
+                json!("providers_not_ready"),
+                "attention",
+                "Providers unavailable",
+            )
         } else if supports.is_empty() {
             (
                 json!("no_launch_support"),
@@ -582,12 +593,12 @@ pub(super) fn build_machine_directory_entry(
             "last_seen_at": last_seen_at,
             "engine_build": conn.engine_build,
             "connected_since": conn.connected_at,
-            "provider_readiness": {},
+            "provider_readiness": conn.provider_readiness,
             "launch": {
                 "blocked_by": blocked_by,
                 "providers": launch_providers,
                 "default_provider": default_provider,
-                "unavailable_providers": [],
+                "unavailable_providers": unavailable,
             },
             "status": {
                 "tone": status_tone,
@@ -625,29 +636,33 @@ pub(super) fn build_machine_directory_entry(
 }
 
 async fn machines_directory_impl(state: AppState, owner_id: i64) -> Response {
-    let enrollments = match state
+    match fetch_machines_directory_body(&state, owner_id).await {
+        Ok((body, _)) => Json(body).into_response(),
+        Err(err) => json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("catalogd enrolled machines read failed: {err}"),
+        ),
+    }
+}
+
+pub(crate) async fn fetch_machines_directory_body(
+    state: &AppState,
+    owner_id: i64,
+) -> Result<(Value, i64), String> {
+    let mut result = state
         .catalog
         .call(
             "machine.enrollment.list.v2",
-            json!({
-                "owner_id": owner_id,
-                "include_tokenless": false,
-            }),
+            json!({"owner_id":owner_id,"include_tokenless":false}),
         )
         .await
-    {
-        Ok(v) => v
-            .get("enrollments")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default(),
-        Err(err) => {
-            return json_err(
-                StatusCode::SERVICE_UNAVAILABLE,
-                format!("catalogd enrolled machines read failed: {err}"),
-            );
-        }
-    };
+        .map_err(|e| e.to_string())?;
+    let commit_seq = i64_field(&result, "commit_seq").unwrap_or(0);
+    let enrollments = result
+        .get_mut("enrollments")
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
+        .unwrap_or_default();
 
     let connected_list = state.control_registry.list_for_owner(owner_id).await;
     let mut connected_by_id: HashMap<String, ConnectedMachine> = HashMap::new();
@@ -712,7 +727,7 @@ async fn machines_directory_impl(state: AppState, owner_id: i64) -> Response {
                 ad.cmp(bd)
             })
     });
-    (StatusCode::OK, Json(json!({ "machines": machines }))).into_response()
+    Ok((json!({ "machines": machines }), commit_seq))
 }
 
 pub async fn timeline_machines_handler(State(state): State<AppState>, req: Request) -> Response {
@@ -997,7 +1012,7 @@ async fn machines_summary_impl(
 
         let mut live_sessions: Vec<Value> = Vec::new();
         for chunk in open_ids.chunks(20) {
-            if let Ok(batch) = state
+            let Ok(batch) = state
                 .catalog
                 .call(
                     "session.read.batch.v2",
@@ -1007,36 +1022,40 @@ async fn machines_summary_impl(
                     }),
                 )
                 .await
+            else {
+                return json_err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Could not read live sessions",
+                );
+            };
+            let b_seq = i64_field(&batch, "commit_seq").unwrap_or(0);
+            let b_obs = str_field(&batch, "observed_at")
+                .map(String::from)
+                .unwrap_or_else(|| format_utc(observed_at));
+            for row in batch
+                .get("sessions")
+                .or_else(|| batch.get("rows"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
             {
-                let b_seq = i64_field(&batch, "commit_seq").unwrap_or(0);
-                let b_obs = str_field(&batch, "observed_at")
-                    .map(String::from)
-                    .unwrap_or_else(|| format_utc(observed_at));
-                for row in batch
-                    .get("sessions")
-                    .or_else(|| batch.get("rows"))
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    let proj = project_catalog_session_facts(row, b_seq, &b_obs);
-                    if proj.session_state.working_set == "open" {
-                        let cat = row.pointer("/facts/catalog").unwrap_or(&Value::Null);
-                        let card = row.pointer("/facts/card").unwrap_or(&Value::Null);
-                        let sid = str_field(cat, "session_id").unwrap_or("");
-                        let title = str_field(card, "summary_title")
-                            .or_else(|| str_field(cat, "anchor_title"))
-                            .or_else(|| str_field(cat, "summary_title"))
-                            .unwrap_or("");
-                        live_sessions.push(json!({
-                            "session_id": sid,
-                            "title": title,
-                            "project": str_field(cat, "project"),
-                            "provider": str_field(cat, "provider"),
-                            "last_activity_at": proj.last_activity_at,
-                            "activity_state": proj.session_state.activity.state,
-                        }));
-                    }
+                let proj = project_catalog_session_facts(row, b_seq, &b_obs);
+                if proj.session_state.working_set == "open" {
+                    let cat = row.pointer("/facts/catalog").unwrap_or(&Value::Null);
+                    let card = row.pointer("/facts/card").unwrap_or(&Value::Null);
+                    let sid = str_field(cat, "session_id").unwrap_or("");
+                    let title = str_field(card, "summary_title")
+                        .or_else(|| str_field(cat, "anchor_title"))
+                        .or_else(|| str_field(cat, "summary_title"))
+                        .unwrap_or("");
+                    live_sessions.push(json!({
+                        "session_id": sid,
+                        "title": title,
+                        "project": str_field(cat, "project"),
+                        "provider": str_field(cat, "provider"),
+                        "last_activity_at": proj.last_activity_at,
+                        "activity_state": proj.session_state.activity.state,
+                    }));
                 }
             }
         }
@@ -1815,20 +1834,15 @@ fn provider_supported_on_machine(
     let Some(info) = own_info else {
         return false;
     };
+    if info.launch_blocker(provider).is_some() {
+        return false;
+    }
     if info
         .provider_models
         .as_object()
         .is_some_and(|m| m.contains_key(provider))
     {
         return true;
-    }
-    let readiness = info
-        .provider_readiness
-        .get(provider)
-        .and_then(|v| v.get("state"))
-        .and_then(Value::as_str);
-    if matches!(readiness, Some("not_authenticated" | "cli_missing")) {
-        return false;
     }
     if !info.supports.is_empty() {
         let prefix = format!("{provider}.");

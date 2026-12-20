@@ -9,6 +9,9 @@ mod detail;
 pub(crate) use detail::read_session_projection;
 mod import;
 mod machines;
+#[cfg(test)]
+pub(crate) use machines::build_machine_directory_entry;
+pub(crate) use machines::fetch_machines_directory_body;
 pub(crate) mod projection;
 mod prepared_page;
 mod render_cache;

@@ -1206,17 +1206,11 @@ async fn session_has_raw_archive(state: &AppState, session_id: &str, owner_id: i
             .is_some_and(|arr| !arr.is_empty())
 }
 
-fn launchable_providers_from_supports(supports: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for cap in supports {
-        if let Some(prov) = cap.strip_suffix(".turn_start") {
-            let norm = prov.trim().to_ascii_lowercase();
-            if provider_supports_console(&norm) && !out.contains(&norm) {
-                out.push(norm);
-            }
-        }
-    }
-    out
+fn launchable_providers(machine: &crate::control_channel::ConnectedMachine) -> Vec<String> {
+    machine.console_providers().into_iter()
+        .filter(|p| machine.launch_blocker(p).is_none())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// `GET /api/sessions/{session_id}/continuation-targets`
@@ -1303,7 +1297,7 @@ pub async fn list_continuation_targets_handler(
             .unwrap_or_else(|| did.clone());
 
         let launchable = conn_opt
-            .map(|m| launchable_providers_from_supports(&m.supports))
+            .map(|m| launchable_providers(m))
             .unwrap_or_default();
         let provider_available = online && launchable.iter().any(|p| p == &parent.provider);
         let unavailable_reason: Option<String> = if !online {
@@ -1697,15 +1691,10 @@ pub async fn create_session_continuation_handler(
         );
     };
 
-    let cap = format!("{target_provider}.turn_start");
-    if !target_machine.supports.iter().any(|s| s == &cap) {
-        return json_err(
-            StatusCode::CONFLICT,
-            json!({
-                "code": "adapter_unavailable",
-                "message": format!("{} does not support {target_provider} Console turns", target_machine.machine_name),
-            }),
-        );
+    if let Err(response) =
+        crate::control_channel::check_console_launch(Some(&target_machine), &target_provider)
+    {
+        return response;
     }
 
     let resolved_cwd = if let Some(ec) = explicit_cwd {

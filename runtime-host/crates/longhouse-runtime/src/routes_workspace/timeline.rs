@@ -73,7 +73,7 @@ pub struct TimelineSessionsQuery {
 }
 
 pub(crate) fn build_timeline_card_from_catalog_row(
-    row: &Value,
+    mut row: Value,
     commit_seq: i64,
     observed_at: &str,
     connected_by_id: &HashMap<String, ConnectedMachine>,
@@ -81,18 +81,17 @@ pub(crate) fn build_timeline_card_from_catalog_row(
 ) -> Option<Value> {
     // Inject into one owned projection, then move its facts into the
     // response. Re-serializing a whole facts tree per card is expensive.
-    let mut projection = row.clone();
-    if projection.get("facts").is_none() {
-        let legacy = projection.get_mut("legacy_facts")?.take();
-        projection["facts"] = legacy;
+    if row.get("facts").is_none() {
+        let legacy = row.get_mut("legacy_facts")?.take();
+        row["facts"] = legacy;
     }
-    let facts = projection.get_mut("facts")?;
+    let facts = row.get_mut("facts")?;
     if !facts.is_object() {
         return None;
     }
     inject_console_control_facts(facts, connected_by_id);
-    let proj = project_catalog_session_facts(&projection, commit_seq, observed_at);
-    let facts = projection["facts"].take();
+    let proj = project_catalog_session_facts(&row, commit_seq, observed_at);
+    let facts = row["facts"].take();
     let sid = facts
         .pointer("/catalog/session_id")
         .and_then(Value::as_str)
@@ -107,7 +106,7 @@ pub(crate) fn build_timeline_card_from_catalog_row(
         .to_string();
     let lineage = &facts["continuation_lineage"];
     let continuation_count = i64_field(lineage, "continuation_count")
-        .or_else(|| i64_field(row, "continuation_count")).unwrap_or(1).max(1);
+        .or_else(|| i64_field(&row, "continuation_count")).unwrap_or(1).max(1);
     let started_origin = str_field(lineage, "root_origin_label").map(String::from);
 
     let provider = facts.pointer("/catalog/provider").and_then(Value::as_str);
@@ -398,7 +397,7 @@ async fn timeline_sessions_search_impl(
             }
             let match_meta = hit.as_ref();
             let Some(card) = build_timeline_card_from_catalog_row(
-                item,
+                item.clone(),
                 commit_seq,
                 &observed_at,
                 &connected_by_id,
@@ -578,7 +577,7 @@ pub async fn timeline_sessions_handler(
         "owner_id": owner_id,
         "include_state_heads": true,
     });
-    let snapshot = match state
+    let mut snapshot = match state
         .catalog
         .call("session.timeline.list.v2", rpc_params)
         .await
@@ -596,11 +595,12 @@ pub async fn timeline_sessions_handler(
     let observed_at = str_field(&snapshot, "observed_at")
         .map(String::from)
         .unwrap_or_else(|| format_utc(Utc::now()));
-    let empty = Vec::new();
     let raw_rows = snapshot
-        .get("rows")
-        .and_then(Value::as_array)
-        .unwrap_or(&empty);
+        .get_mut("rows")
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
+        .unwrap_or_default();
+    let row_count = raw_rows.len();
 
     let connected_list = state.control_registry.list_for_owner(owner_id).await;
     let connected_by_id: HashMap<String, ConnectedMachine> = connected_list
@@ -640,8 +640,8 @@ pub async fn timeline_sessions_handler(
         StatusCode::OK,
         Json(json!({
             "sessions": projected_cards,
-            "total": snapshot.get("total").unwrap_or(&json!(raw_rows.len())),
-            "has_real_sessions": snapshot.get("has_real_sessions").unwrap_or(&json!(!raw_rows.is_empty())),
+            "total": snapshot.get("total").unwrap_or(&json!(row_count)),
+            "has_real_sessions": snapshot.get("has_real_sessions").unwrap_or(&json!(row_count > 0)),
             "lanes": [],
             "degraded": [],
             "coverage": Value::Null,

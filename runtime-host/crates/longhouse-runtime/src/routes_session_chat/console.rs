@@ -97,15 +97,12 @@ pub async fn create_console_session_handler(
         }
     }
 
-    let capability = format!("{provider}.turn_start");
-    if !machine_supports_capability(&state, caller.owner_id, device_id, &capability).await {
-        return json_err(
-            StatusCode::CONFLICT,
-            json!({
-                "code": "adapter_unavailable",
-                "message": format!("Machine Agent does not advertise {capability}"),
-            }),
-        );
+    let machine = state.control_registry.get_machine(caller.owner_id, device_id).await;
+    let blocked = crate::control_channel::check_console_launch(machine.as_ref(), &provider).err();
+    if body.session_id.is_none() || body.thread_id.is_none() {
+        if let Some(response) = blocked {
+            return response;
+        }
     }
 
     let effort = match resolve_console_effort(&provider, body.effort.as_deref()) {
@@ -141,10 +138,7 @@ pub async fn create_console_session_handler(
         provider_config.insert("effort".to_string(), json!(e));
     }
 
-    let machine_name = state
-        .control_registry
-        .get_machine(caller.owner_id, device_id)
-        .await
+    let machine_name = machine
         .map(|m| m.machine_name)
         .unwrap_or_else(|| device_id.to_string());
 
@@ -171,6 +165,7 @@ pub async fn create_console_session_handler(
             json!({
                 "session": {
                     "session_id": session_id,
+                    "replay_only": blocked.is_some(),
                     "thread_id": thread_id,
                     "owner_id": caller.owner_id,
                     "provider": provider,
@@ -199,6 +194,11 @@ pub async fn create_console_session_handler(
         }
     };
 
+    if let Some(response) = blocked {
+        if res.get("exact_replay") != Some(&Value::Bool(true)) {
+            return response;
+        }
+    }
     if res.get("idempotency_conflict").and_then(Value::as_bool) == Some(true) {
         return json_err(
             StatusCode::CONFLICT,

@@ -137,6 +137,54 @@ pub struct ConnectedMachine {
     tx: mpsc::Sender<ControlOutbound>,
 }
 
+impl ConnectedMachine {
+    pub(crate) fn console_providers(&self) -> std::collections::BTreeSet<&str> {
+        self.supports.iter()
+            .filter_map(|cap| cap.strip_suffix(".turn_start"))
+            .filter(|p| *p == p.trim().to_ascii_lowercase()
+                && crate::routes_session_chat::provider_supports_console(p))
+            .collect()
+    }
+
+    // Missing or unknown readiness is inconclusive. Only a positive failure
+    // blocks a new launch. Historical auth_failed clears on a successful turn,
+    // so it must allow retry. Existing sessions keep their control path.
+    pub(crate) fn launch_blocker(&self, provider: &str) -> Option<&str> {
+        self.provider_readiness
+            .get(provider)?
+            .get("state")?
+            .as_str()
+            .filter(|s| matches!(*s, "not_authenticated" | "cli_missing"))
+    }
+}
+
+pub(crate) fn check_console_launch(
+    machine: Option<&ConnectedMachine>,
+    provider: &str,
+) -> Result<(), Response> {
+    let capability = format!("{provider}.turn_start");
+    if let Some(m) = machine {
+        if let Some(reason) = m.launch_blocker(provider) {
+            return Err(crate::http_util::json_err(
+                StatusCode::CONFLICT,
+                json!({
+                    "code": "provider_not_ready", "reason":reason,
+                    "message": m.provider_readiness[provider]["remediation"].as_str().unwrap_or("Provider is unavailable on this machine"),
+                }),
+            ));
+        }
+        if m.console_providers().contains(provider) {
+            return Ok(());
+        }
+    }
+    Err(crate::http_util::json_err(
+        StatusCode::CONFLICT,
+        json!({
+            "code":"adapter_unavailable", "message": format!("Machine Agent does not advertise {capability}"),
+        }),
+    ))
+}
+
 #[derive(Debug)]
 pub enum ControlReply {
     Json(Value),
@@ -154,6 +202,8 @@ pub struct ControlRegistry {
     pending_commands: std::sync::Mutex<PendingCommandMap>,
     /// Broadcasts `(owner_id, device_id, connected)` on machine connect/disconnect.
     connect_events: broadcast::Sender<(i64, String, bool)>,
+    // Readiness changes refresh pickers without replaying reconnect recovery.
+    readiness_events: broadcast::Sender<i64>,
 }
 
 impl Default for ControlRegistry {
@@ -163,6 +213,7 @@ impl Default for ControlRegistry {
             channels: RwLock::new(HashMap::new()),
             pending_commands: std::sync::Mutex::new(HashMap::new()),
             connect_events,
+            readiness_events: broadcast::channel(256).0,
         }
     }
 }
@@ -297,6 +348,49 @@ impl ControlRegistry {
             .await
             .get(&(owner_id, device_id.to_string()))
             .cloned()
+    }
+
+    async fn update_readiness(
+        &self,
+        owner_id: i64,
+        device_id: &str,
+        connection_id: &str,
+        mut frame: Value,
+    ) {
+        let (Some(supports), true, true) = (
+            frame["supports"].as_array(),
+            frame["provider_readiness"].is_object(),
+            frame["provider_models"].is_object(),
+        ) else {
+            return;
+        };
+        let Some(supports) = supports
+            .iter()
+            .map(|cap| cap.as_str().map(String::from))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return;
+        };
+        let mut guard = self.channels.write().await;
+        let Some(machine) = guard.get_mut(&(owner_id, device_id.to_owned())) else {
+            return;
+        };
+        if machine.connection_id != connection_id {
+            return;
+        }
+        let changed = machine.supports != supports
+            || machine.provider_readiness != frame["provider_readiness"];
+        machine.supports = supports;
+        machine.provider_models = frame["provider_models"].take();
+        machine.provider_readiness = frame["provider_readiness"].take();
+        drop(guard);
+        if changed {
+            let _ = self.readiness_events.send(owner_id);
+        }
+    }
+
+    pub fn subscribe_readiness(&self) -> broadcast::Receiver<i64> {
+        self.readiness_events.subscribe()
     }
 
     pub async fn update_provider_models(
@@ -744,6 +838,9 @@ async fn handle_control_socket(
                             let message_type =
                                 val.get("type").and_then(Value::as_str).map(String::from);
                             match message_type.as_deref() {
+                                Some("readiness_update") => {
+                                    state.control_registry.update_readiness(owner_id, &device_id, &conn_id, val).await;
+                                }
                                 Some("heartbeat") => {
                                     let ack = json!({
                                         "type": "heartbeat_ack",
@@ -1479,5 +1576,59 @@ mod late_command_result_tests {
         assert!(late_command_result_message(&indeterminate).is_none());
         let other = json!({"command_id": "op-1", "ok": true, "result": {}});
         assert!(late_command_result_message(&other).is_some());
+    }
+}
+
+#[cfg(test)]
+mod readiness_tests {
+    use super::*;
+    #[tokio::test]
+    async fn current_connection_alone_can_change_launch_readiness() {
+        let registry = ControlRegistry::default();
+        let (id, _rx) = registry
+            .register(
+                1,
+                "dev".into(),
+                "demo".into(),
+                None,
+                vec!["claude.turn_start".into()],
+                json!({}),
+                json!({"claude":{"state":"not_authenticated","remediation":"Sign in"}}),
+                false,
+            )
+            .await
+            .unwrap();
+        let mut changes = registry.subscribe_readiness();
+        let mut connections = registry.subscribe_connect_events();
+        let entry = |machine: &ConnectedMachine| {
+            crate::routes_workspace::build_machine_directory_entry("dev", None, Some(machine))
+        };
+        let update = json!({"provider_readiness":{"claude":{"state":"ready"}},"supports":["claude.turn_start"],"provider_models":{}});
+        registry
+            .update_readiness(1, "dev", "stale", update.clone())
+            .await;
+        assert!(changes.try_recv().is_err());
+        let before = entry(&registry.get_machine(1, "dev").await.unwrap());
+        assert_eq!(before["launch"]["blocked_by"], "providers_not_ready");
+        assert_eq!(before["launch"]["providers"], json!([]));
+        assert_eq!(
+            before["launch"]["unavailable_providers"][0]["remediation"],
+            "Sign in"
+        );
+        registry.update_readiness(1, "dev", &id, update).await;
+        assert_eq!(changes.try_recv().unwrap(), 1);
+        assert!(connections.try_recv().is_err());
+        let after = entry(&registry.get_machine(1, "dev").await.unwrap());
+        assert_eq!(after["launch"]["default_provider"], "claude");
+        assert_eq!(after["provider_readiness"]["claude"]["state"], "ready");
+        let mut machine = registry.get_machine(1, "dev").await.unwrap();
+        assert!(check_console_launch(Some(&machine), "claude").is_ok());
+        machine.supports = vec!["CLAUDE.turn_start".into()];
+        assert!(check_console_launch(Some(&machine), "claude").is_err());
+        assert_eq!(entry(&machine)["launch"]["providers"], json!([]));
+        machine.supports.clear();
+        machine.provider_readiness = json!({"claude":{"state":"cli_missing"}});
+        assert_eq!(entry(&machine)["launch"]["unavailable_providers"][0]["reason"], "cli_missing");
+        assert!(check_console_launch(Some(&machine), "claude").is_err());
     }
 }

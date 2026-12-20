@@ -362,7 +362,8 @@ impl CatalogWriteStore {
                 let exact = ex_th.as_deref().unwrap_or("") == thread_id
                     && ex_prov == provider
                     && ex_dev.as_deref().unwrap_or("") == device_id
-                    && ex_cwd.as_deref().unwrap_or("") == cwd;
+                    && ex_cwd.as_deref().unwrap_or("") == cwd
+                    && session_explicitly_belongs_to_owner(conn, session_id, data["owner_id"].as_i64().unwrap_or(0))?;
                 let cseq = Self::current_commit_seq(conn)?;
                 return Ok(json!({
                     "created": false,
@@ -374,8 +375,14 @@ impl CatalogWriteStore {
                 }));
             }
 
+            // Check the original identity and the launch gate atomically.
+            // Retrying an accepted request never needs a new provider launch.
+            if data.get("replay_only").and_then(Value::as_bool) == Some(true) {
+                return Ok(json!({"created": false, "exact_replay": false}));
+            }
             create_live_console_session_shell(conn, data, started_at)?;
             let mut outbox_map = data.clone();
+            outbox_map.remove("replay_only");
             outbox_map.insert(
                 "started_at".to_string(),
                 Value::String(format_python_utc_iso(started_at)),
