@@ -18,6 +18,40 @@ export function isInputItem(item: ProjectionItem): boolean {
   return item.kind === "input";
 }
 
+export function projectionItemKey(item: ProjectionItem): string {
+  if (item.kind === "event" && item.event) return `event:${item.event.id}`;
+  if (item.kind === "action" && item.action) return `action:${item.action.id}`;
+  if (item.kind === "input" && item.input) return `input:${inputItemIdentity(item.input)}`;
+  return `seam:${item.session_id}:${item.timestamp}`;
+}
+
+/**
+ * Read pages oldest first. An updated event or action keeps its first slot.
+ * Inputs can move when a turn starts, so leave their positions intact for
+ * settleInputItems to pick the last one and discard echoed inputs.
+ */
+export function mergeProjectionPages(pages: readonly Pick<AgentSessionProjectionResponse, "items">[]): ProjectionItem[] {
+  const rows: ProjectionItem[] = [];
+  const positions = new Map<string, number>();
+  for (const page of pages) {
+    for (const item of page.items) {
+      if (isInputItem(item)) {
+        rows.push(item);
+        continue;
+      }
+      const key = projectionItemKey(item);
+      const at = positions.get(key);
+      if (at === undefined) {
+        positions.set(key, rows.length);
+        rows.push(item);
+      } else {
+        rows[at] = item;
+      }
+    }
+  }
+  return rows;
+}
+
 const TERMINAL_TURN_STATES = new Set(["completed", "failed", "cancelled"]);
 
 /**

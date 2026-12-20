@@ -41,6 +41,7 @@ import {
   inputsSeqOf,
   inputMayMove,
   isInputItem,
+  projectionItemKey,
   settleInputItems,
 } from "./projectionInputs";
 
@@ -323,13 +324,6 @@ type ProjectionInfiniteKey = [
   string,
   { limit: number; branch_mode: "head" | "all" },
 ];
-
-function projectionItemKey(item: AgentSessionProjectionResponse["items"][number]): string {
-  if (item.kind === "event" && item.event) return `event:${item.event.id}`;
-  if (item.kind === "action" && item.action) return `action:${item.action.id}`;
-  if (item.kind === "input" && item.input) return `input:${inputItemIdentity(item.input)}`;
-  return `seam:${item.session_id}:${item.timestamp}`;
-}
 
 /**
  * Rows that slid out of the tail window the page keeps while the reader has

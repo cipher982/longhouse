@@ -27,6 +27,7 @@ import {
   useAgentSessionProjectionInfinite,
   useAgentSessionWorkspace,
 } from "@/shared/api/useAgentSessions";
+import { mergeProjectionPages } from "@/shared/api/projectionInputs";
 import { splitInputRows } from "@/shared/session/model/inputRows";
 import { useDocumentVisible } from "@/shared/hooks/useDocumentVisible";
 import { useWindowActivity } from "@/shared/hooks/useWindowActivity";
@@ -151,47 +152,6 @@ interface PendingStateRenderBeacon {
   serverFanoutAtMs: number | null;
   clientReceivedAtMs: number | null;
   pubsubSeq: number | null;
-}
-
-function getProjectionItemKey(item: AgentSessionProjectionItem): string {
-  if (item.kind === "event" && item.event) {
-    return `event:${item.event.id}`;
-  }
-  if (item.kind === "action" && item.action) {
-    return `action:${item.action.id}`;
-  }
-  return `seam:${item.session_id}:${item.timestamp}`;
-}
-
-/**
- * One row per key, where it first appears, carrying its newest copy: pages are
- * oldest first and the tail is read most recently, so a later copy of a row
- * (a tool call that finished) wins over an older page's. Input rows are left
- * where each copy stands: the server moves an input (to where its turn
- * started), so the newest copy's place wins (settleInputItems).
- */
-function mergeProjectionItems(items: AgentSessionProjectionItem[]): AgentSessionProjectionItem[] {
-  const newest = new Map<string, AgentSessionProjectionItem>();
-  let rows = 0;
-  for (const item of items) {
-    if (item.kind === "input") continue;
-    rows += 1;
-    newest.set(getProjectionItemKey(item), item);
-  }
-  if (newest.size === rows) return items;
-  const merged: AgentSessionProjectionItem[] = [];
-  for (const item of items) {
-    if (item.kind === "input") {
-      merged.push(item);
-      continue;
-    }
-    const key = getProjectionItemKey(item);
-    const latest = newest.get(key);
-    if (!latest) continue;
-    merged.push(latest);
-    newest.delete(key);
-  }
-  return merged;
 }
 
 function shouldRefreshWorkspaceSession(
@@ -1253,7 +1213,7 @@ export function useSessionWorkspace(
     inputRows,
     order: transcriptOrder,
   } = useMemo(
-    () => splitInputRows(mergeProjectionItems(sortedProjectionPages.flatMap((page) => page.items))),
+    () => splitInputRows(mergeProjectionPages(sortedProjectionPages)),
     [sortedProjectionPages],
   );
 
