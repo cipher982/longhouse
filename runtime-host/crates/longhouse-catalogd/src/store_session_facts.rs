@@ -9,13 +9,11 @@
 //! timeline, subagents, input claim/activity, local resume, and Codex visibility repair.
 
 use chrono::{DateTime, Duration, Utc};
-use longhouse_catalog_core::control::bounded_pause_projection;
 use longhouse_catalog_core::heads::{
     heads_from_typed_state, runtime_failure_facts, storage_card_compat_row, truncate_utf8,
     TypedConnectionRow, TypedResumeRow, TypedStateRow, COMPACT_DELEGATION_PROVIDER_FACT_LIMITS,
-    CONTROL_LEASE_TTL_SECS, LATEST_PROVIDER_FACT_LIMITS, MAX_HEADS_PER_FAMILY,
-    SESSION_CONNECTION_LIMIT, SHADOW_STATE_HEALTH_SAMPLE_LIMIT, SHADOW_STATE_HEALTH_WINDOW_SECS,
-    SLEEP_ERROR_AFTER_WAKE_SECS,
+    LATEST_PROVIDER_FACT_LIMITS, MAX_HEADS_PER_FAMILY, SHADOW_STATE_HEALTH_SAMPLE_LIMIT,
+    SHADOW_STATE_HEALTH_WINDOW_SECS, SLEEP_ERROR_AFTER_WAKE_SECS,
 };
 use longhouse_catalog_core::time::{
     format_python_utc_iso, format_sqlite_naive_utc, parse_sqlite_utc,
@@ -26,6 +24,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::store::{CatalogReadStore, StoreError};
 use crate::store_directed_prefs::{owner_is_active, resolve_session_owners};
+
+mod current;
 
 const MACHINE_ENROLLMENT_LIMIT: i64 = 128;
 const MAX_CONTINUATION_CHAIN_DEPTH: usize = 64;
@@ -832,6 +832,9 @@ pub(crate) fn assemble_session_facts(
         cards.insert(sid.clone(), info.card_compat.clone());
     }
 
+    let ids_json =
+        serde_json::to_string(&session_ids).map_err(|e| StoreError::Sqlite(e.to_string()))?;
+
     // 4. Raw transcript heads & render revisions
     let mut raw_transcript_by_sid: HashMap<String, (Option<i64>, Option<String>)> = HashMap::new();
     {
@@ -839,7 +842,6 @@ pub(crate) fn assemble_session_facts(
         // indexed plan. A scope built as a UNION ALL of ~160 literal SELECTs was
         // re-parsed per statement (~25 ms each vs ~2.5 ms) and the writer hold
         // delayed user sends.
-        let ids_json = serde_json::to_string(&session_ids).unwrap_or_else(|_| "[]".into());
         let mut stmt = conn
             .prepare_cached(
                 "SELECT j.value AS session_id, \
@@ -894,71 +896,9 @@ pub(crate) fn assemble_session_facts(
     }
 
     // 5. Runtime state, readiness, pending interactions
-    let mut runtime_by_sid: HashMap<String, Value> = HashMap::new();
-    for chunk in session_ids.chunks(500) {
-        let ph = in_placeholders(1, chunk.len());
-        let sql = format!(
-            "SELECT runtime_key, session_id, thread_id, run_id, provider, device_id, phase, \
-                    phase_source, active_tool, phase_started_at, execution_started_at, \
-                    last_runtime_signal_at, last_progress_at, last_live_at, last_asserted_at, \
-                    timeline_anchor_at, freshness_expires_at, terminal_state, terminal_reason, \
-                    terminal_source, terminal_at, pending_interaction_id, pending_interaction_kind, \
-                    pending_interaction_opened_at, pending_interaction_updated_at, \
-                    pending_interaction_projection_json, pending_interaction_can_respond, \
-                    runtime_version, updated_at \
-             FROM live_runtime_state WHERE session_id IN ({ph}) \
-             ORDER BY updated_at DESC, runtime_version DESC, runtime_key DESC"
-        );
-        let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
-        let mapped = stmt
-            .query_map(params_from_iter(chunk.iter()), |r| {
-                let sid: String = r.get(1)?;
-                let proj_raw = row_opt_str(r, 25)?;
-                let bounded_proj = proj_raw
-                    .as_deref()
-                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                    .and_then(|v| bounded_pause_projection(&v, compact))
-                    .unwrap_or(Value::Null);
-                let val = json!({
-                    "runtime_key": opt_trunc(row_opt_str(r, 0)?.as_deref(), 255),
-                    "session_id": sid,
-                    "thread_id": row_opt_str(r, 2)?,
-                    "run_id": row_opt_str(r, 3)?,
-                    "provider": opt_trunc(row_opt_str(r, 4)?.as_deref(), 64),
-                    "device_id": opt_trunc(row_opt_str(r, 5)?.as_deref(), 255),
-                    "phase": opt_trunc(row_opt_str(r, 6)?.as_deref(), 32),
-                    "phase_source": opt_trunc(row_opt_str(r, 7)?.as_deref(), 32),
-                    "active_tool": opt_trunc(row_opt_str(r, 8)?.as_deref(), 128),
-                    "phase_started_at": encode_opt_dt(row_opt_str(r, 9)?.as_deref()),
-                    "execution_started_at": encode_opt_dt(row_opt_str(r, 10)?.as_deref()),
-                    "last_runtime_signal_at": encode_opt_dt(row_opt_str(r, 11)?.as_deref()),
-                    "last_progress_at": encode_opt_dt(row_opt_str(r, 12)?.as_deref()),
-                    "last_live_at": encode_opt_dt(row_opt_str(r, 13)?.as_deref()),
-                    "last_asserted_at": encode_opt_dt(row_opt_str(r, 14)?.as_deref()),
-                    "timeline_anchor_at": encode_opt_dt(row_opt_str(r, 15)?.as_deref()),
-                    "freshness_expires_at": encode_opt_dt(row_opt_str(r, 16)?.as_deref()),
-                    "terminal_state": opt_trunc(row_opt_str(r, 17)?.as_deref(), 32),
-                    "terminal_reason": opt_trunc(row_opt_str(r, 18)?.as_deref(), 64),
-                    "terminal_source": opt_trunc(row_opt_str(r, 19)?.as_deref(), 64),
-                    "terminal_at": encode_opt_dt(row_opt_str(r, 20)?.as_deref()),
-                    "pending_interaction_id": opt_trunc(row_opt_str(r, 21)?.as_deref(), 255),
-                    "pending_interaction_kind": opt_trunc(row_opt_str(r, 22)?.as_deref(), 32),
-                    "pending_interaction_opened_at": encode_opt_dt(row_opt_str(r, 23)?.as_deref()),
-                    "pending_interaction_updated_at": encode_opt_dt(row_opt_str(r, 24)?.as_deref()),
-                    "pending_interaction_projection_json": bounded_proj,
-                    "pending_interaction_can_respond": row_i64_or(r, 26, 0)?,
-                    "runtime_version": row_i64_or(r, 27, 0)?,
-                    "updated_at": encode_opt_dt(row_opt_str(r, 28)?.as_deref()),
-                });
-                Ok((sid, val))
-            })
-            .map_err(StoreError::from)?;
-        for r in mapped {
-            let (sid, v) = r.map_err(StoreError::from)?;
-            runtime_by_sid.entry(sid).or_insert(v);
-        }
-    }
-
+    let mut runtime_by_sid = current::runtime_state(conn, &ids_json, compact)?;
+    let mut pending_interaction_by_sid =
+        current::pending_interactions(conn, &ids_json, &format_sqlite_naive_utc(observed_at))?;
     let mut readiness_by_sid: HashMap<String, Value> = HashMap::new();
     for chunk in session_ids.chunks(500) {
         let ph = in_placeholders(1, chunk.len());
@@ -1005,68 +945,6 @@ pub(crate) fn assemble_session_facts(
         }
     }
 
-    let mut pending_interaction_by_sid: HashMap<String, Value> = HashMap::new();
-    let obs_str = format_sqlite_naive_utc(observed_at);
-    for chunk in session_ids.chunks(500) {
-        let ph = in_placeholders(2, chunk.len());
-        let sql = format!(
-            "SELECT id, session_id, runtime_key, run_id, provider, request_key, \
-                    provider_request_id, source, reply_transport, kind, status, can_respond, \
-                    projection_json, response_payload_json, response_text, occurred_at, \
-                    last_seen_at, resolved_at, expires_at \
-             FROM live_interaction_requests \
-             WHERE session_id IN ({ph}) AND status = 'pending' \
-               AND (expires_at IS NULL OR expires_at > ?1) \
-             ORDER BY last_seen_at DESC, occurred_at DESC, id DESC"
-        );
-        let mut pvec: Vec<String> = Vec::with_capacity(chunk.len() + 1);
-        pvec.push(obs_str.clone());
-        pvec.extend(chunk.iter().cloned());
-        let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
-        let mapped = stmt
-            .query_map(params_from_iter(pvec.iter()), |r| {
-                let sid: String = r.get(1)?;
-                let proj_raw = row_opt_str(r, 12)?;
-                let proj = proj_raw
-                    .as_deref()
-                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                    .and_then(|v| bounded_pause_projection(&v, false))
-                    .unwrap_or(Value::Null);
-                let resp_payload = row_opt_str(r, 13)?
-                    .as_deref()
-                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                    .filter(|v| v.is_object())
-                    .unwrap_or(Value::Null);
-                let val = json!({
-                    "id": r.get::<_, String>(0)?,
-                    "session_id": sid,
-                    "runtime_key": r.get::<_, String>(2)?,
-                    "run_id": row_opt_str(r, 3)?,
-                    "provider": r.get::<_, String>(4)?,
-                    "request_key": r.get::<_, String>(5)?,
-                    "provider_request_id": row_opt_str(r, 6)?,
-                    "source": row_opt_str(r, 7)?,
-                    "reply_transport": row_opt_str(r, 8)?,
-                    "kind": r.get::<_, String>(9)?,
-                    "status": r.get::<_, String>(10)?,
-                    "can_respond": row_bool_int(r, 11)?,
-                    "projection": proj,
-                    "response_payload": resp_payload,
-                    "response_text": row_opt_str(r, 14)?,
-                    "occurred_at": encode_opt_dt(row_opt_str(r, 15)?.as_deref()),
-                    "last_seen_at": encode_opt_dt(row_opt_str(r, 16)?.as_deref()),
-                    "resolved_at": encode_opt_dt(row_opt_str(r, 17)?.as_deref()),
-                    "expires_at": encode_opt_dt(row_opt_str(r, 18)?.as_deref()),
-                });
-                Ok((sid, val))
-            })
-            .map_err(StoreError::from)?;
-        for r in mapped {
-            let (sid, v) = r.map_err(StoreError::from)?;
-            pending_interaction_by_sid.entry(sid).or_insert(v);
-        }
-    }
-
     // 6. Latest heartbeat per device
     let mut device_ids: Vec<String> = catalogs
         .values()
@@ -1103,65 +981,7 @@ pub(crate) fn assemble_session_facts(
     }
 
     // 7. Primary thread per session
-    let mut threads_by_sid: HashMap<String, Vec<Value>> = HashMap::new();
-    for chunk in session_ids.chunks(500) {
-        let ph = in_placeholders(1, chunk.len());
-        let sql = format!(
-            "SELECT id, session_id, provider, device_id, cwd, provider_config_json, \
-                    parent_thread_id, parent_session_id, parent_event_id, {BRANCH_KIND_SQL}, \
-                    origin_kind, hidden_from_default_timeline, is_primary, created_at, updated_at, \
-                    config_updated_at \
-             FROM live_session_threads t WHERE session_id IN ({ph}) \
-             ORDER BY created_at ASC, id ASC"
-        );
-        let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
-        let mapped = stmt
-            .query_map(params_from_iter(chunk.iter()), |r| {
-                let sid: String = r.get(1)?;
-                Ok((
-                    sid.clone(),
-                    json!({
-                        "id": r.get::<_, String>(0)?,
-                        "session_id": sid,
-                        "provider": row_opt_str(r, 2)?,
-                        "device_id": row_opt_str(r, 3)?,
-                        "cwd": row_opt_str(r, 4)?,
-                        "provider_config_json": row_opt_str(r, 5)?,
-                        "parent_thread_id": row_opt_str(r, 6)?,
-                        "parent_session_id": row_opt_str(r, 7)?,
-                        "parent_event_id": row_opt_str(r, 8)?,
-                        "branch_kind": row_opt_str(r, 9)?,
-                        "origin_kind": row_opt_str(r, 10)?,
-                        "hidden_from_default_timeline": row_i64_or(r, 11, 0)?,
-                        "is_primary": row_i64_or(r, 12, 0)?,
-                        "created_at": encode_opt_dt(row_opt_str(r, 13)?.as_deref()),
-                        "updated_at": encode_opt_dt(row_opt_str(r, 14)?.as_deref()),
-                        "latest_turn_model": Value::Null,
-                        "latest_turn_effort": Value::Null,
-                        "latest_turn_created_at": Value::Null,
-                        "config_updated_at": encode_opt_dt(row_opt_str(r, 15)?.as_deref()),
-                    }),
-                ))
-            })
-            .map_err(StoreError::from)?;
-        for r in mapped {
-            let (sid, v) = r.map_err(StoreError::from)?;
-            threads_by_sid.entry(sid).or_default().push(v);
-        }
-    }
-    let mut primary_by_sid: HashMap<String, Value> = HashMap::new();
-    for (sid, mut rows) in threads_by_sid {
-        let requested = catalogs
-            .get(&sid)
-            .and_then(|c| c.get("primary_thread_id"))
-            .and_then(Value::as_str);
-        // Each group contains at least one row, ordered by creation time.
-        let index = requested
-            .and_then(|id| rows.iter().position(|row| row["id"] == id))
-            .or_else(|| rows.iter().position(|row| row["is_primary"] == 1))
-            .unwrap_or(0);
-        primary_by_sid.insert(sid, rows.swap_remove(index));
-    }
+    let mut primary_by_sid = current::primary_threads(conn, &ids_json)?;
 
     // 8. Latest turn, run and connections for each chosen thread
     let mut latest_run_by_tid = HashMap::new();
@@ -1194,99 +1014,10 @@ pub(crate) fn assemble_session_facts(
         .values()
         .filter_map(|r| r["id"].as_str().map(str::to_string))
         .collect();
-    let mut connections_by_run: HashMap<String, Vec<Value>> = HashMap::new();
-    for chunk in run_ids.chunks(500) {
-        let ph = in_placeholders(1, chunk.len());
-        let sql = format!(
-            "SELECT id, run_id, adapter_connection_id, lease_generation, control_plane, \
-                    acquisition_kind, state, device_id, can_send_input, can_interrupt, \
-                    can_terminate, can_tail_output, can_resume, acquired_at, released_at, \
-                    last_health_at \
-             FROM live_session_connections WHERE run_id IN ({ph}) \
-             ORDER BY acquired_at ASC, id ASC"
-        );
-        let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
-        let mapped = stmt
-            .query_map(params_from_iter(chunk.iter()), |r| {
-                let rid: String = r.get(1)?;
-                Ok((
-                    rid.clone(),
-                    json!({
-                        "id": r.get::<_, i64>(0)?,
-                        "run_id": rid,
-                        "adapter_connection_id": row_opt_str(r, 2)?,
-                        "lease_generation": row_opt_str(r, 3)?,
-                        "control_plane": opt_trunc(row_opt_str(r, 4)?.as_deref(), 64),
-                        "acquisition_kind": opt_trunc(row_opt_str(r, 5)?.as_deref(), 32),
-                        "state": opt_trunc(row_opt_str(r, 6)?.as_deref(), 32),
-                        "device_id": opt_trunc(row_opt_str(r, 7)?.as_deref(), 255),
-                        "can_send_input": row_i64_or(r, 8, 0)?,
-                        "can_interrupt": row_i64_or(r, 9, 0)?,
-                        "can_terminate": row_i64_or(r, 10, 0)?,
-                        "can_tail_output": row_i64_or(r, 11, 0)?,
-                        "can_resume": row_i64_or(r, 12, 0)?,
-                        "acquired_at": encode_opt_dt(row_opt_str(r, 13)?.as_deref()),
-                        "released_at": encode_opt_dt(row_opt_str(r, 14)?.as_deref()),
-                        "last_health_at": encode_opt_dt(row_opt_str(r, 15)?.as_deref()),
-                    }),
-                ))
-            })
-            .map_err(StoreError::from)?;
-        for r in mapped {
-            let (rid, v) = r.map_err(StoreError::from)?;
-            connections_by_run.entry(rid).or_default().push(v);
-        }
-    }
+    let mut connections_by_run = current::connections(conn, &run_ids, observed_at)?;
 
     // 9. Active console turns & console prompt preview
-    let mut console_turn_by_sid: HashMap<String, Value> = HashMap::new();
-    let turn_rank = |st: &str| match st {
-        "queued" => 1,
-        "starting" => 2,
-        "active" => 3,
-        "draining" => 4,
-        _ => 0,
-    };
-    for chunk in session_ids.chunks(500) {
-        let ph = in_placeholders(1, chunk.len());
-        let sql = format!(
-            "SELECT id, session_id, thread_id, run_id, state, origin, created_at, updated_at \
-             FROM live_console_turns \
-             WHERE session_id IN ({ph}) AND state IN ('queued', 'starting', 'active', 'draining') \
-             ORDER BY created_at ASC, id ASC"
-        );
-        let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
-        let mapped = stmt
-            .query_map(params_from_iter(chunk.iter()), |r| {
-                let sid: String = r.get(1)?;
-                let st: String = r.get(4)?;
-                Ok((
-                    sid.clone(),
-                    st.clone(),
-                    json!({
-                        "id": r.get::<_, String>(0)?,
-                        "session_id": sid,
-                        "thread_id": r.get::<_, String>(2)?,
-                        "run_id": row_opt_str(r, 3)?,
-                        "state": st,
-                        "origin": row_opt_str(r, 5)?,
-                        "created_at": encode_opt_dt(row_opt_str(r, 6)?.as_deref()),
-                        "updated_at": encode_opt_dt(row_opt_str(r, 7)?.as_deref()),
-                    }),
-                ))
-            })
-            .map_err(StoreError::from)?;
-        for r in mapped {
-            let (sid, st, val) = r.map_err(StoreError::from)?;
-            let replace = console_turn_by_sid
-                .get(&sid)
-                .and_then(|c| c["state"].as_str())
-                .map_or(true, |cur| turn_rank(&st) > turn_rank(cur));
-            if replace {
-                console_turn_by_sid.insert(sid, val);
-            }
-        }
-    }
+    let mut console_turn_by_sid = current::console_turns(conn, &ids_json)?;
 
     let console_sids: Vec<String> = session_ids
         .iter()
@@ -1477,9 +1208,7 @@ pub(crate) fn assemble_session_facts(
                 cat.get("ended_at").map_or(true, Value::is_null)
                     || lr.map_or(false, |r| r["ended_at"].is_null())
                     || lr.and_then(|r| r["launch_origin"].as_str()) == Some("console_turn")
-                    || rid.map_or(false, |r| {
-                        connections_by_run.get(r).map_or(false, |c| !c.is_empty())
-                    })
+                    || rid.is_some_and(|r| connections_by_run.contains_key(r))
             })
             .cloned()
             .collect();
@@ -1600,9 +1329,9 @@ pub(crate) fn assemble_session_facts(
         };
 
         let bounded_conns = rid
-            .and_then(|r| connections_by_run.get(r))
-            .map(|list| bound_connections(list, observed_at))
-            .unwrap_or_default();
+            .and_then(|r| connections_by_run.remove(r))
+            .into_iter()
+            .collect();
 
         let dev_key = cat.get("device_id").and_then(|v| v.as_str()).unwrap_or("");
         let rmeta = runtime_meta_by_sid.get(sid);
@@ -1768,52 +1497,6 @@ pub(crate) fn assemble_session_facts(
         HashMap::new()
     };
     Ok(SessionSnapshot { facts: out, heads })
-}
-
-fn bound_connections(rows: &[Value], observed_at: DateTime<Utc>) -> Vec<Value> {
-    let mut ranked: Vec<((i32, usize, i64, i64), &Value)> = rows
-        .iter()
-        .map(|r| {
-            let mut st = r["state"].as_str().unwrap_or("");
-            let last_health = r["last_health_at"].as_str().and_then(parse_sqlite_utc);
-            if matches!(st, "attached" | "degraded") {
-                let stale = last_health.map_or(true, |lh| {
-                    observed_at - lh > Duration::seconds(CONTROL_LEASE_TTL_SECS)
-                });
-                if stale {
-                    st = "detached";
-                }
-            }
-            let sp = match st {
-                "attached" => 5,
-                "degraded" => 4,
-                "detached" => 3,
-                "released" => 2,
-                "ended" => 1,
-                _ => 0,
-            };
-            let caps = [
-                "can_send_input",
-                "can_interrupt",
-                "can_terminate",
-                "can_tail_output",
-            ]
-            .iter()
-            .filter(|k| r[**k].as_i64().unwrap_or(0) != 0)
-            .count();
-            let lh_us = last_health
-                .map(|dt| dt.timestamp_micros())
-                .unwrap_or(i64::MIN);
-            let id = r["id"].as_i64().unwrap_or(0);
-            ((sp, caps, lh_us, id), r)
-        })
-        .collect();
-    ranked.sort_by(|a, b| b.0.cmp(&a.0));
-    ranked
-        .into_iter()
-        .take(SESSION_CONNECTION_LIMIT)
-        .map(|(_, v)| v.clone())
-        .collect()
 }
 
 fn resolve_continuation_lineages(

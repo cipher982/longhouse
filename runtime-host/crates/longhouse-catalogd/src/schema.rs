@@ -2047,6 +2047,13 @@ pub const SCHEMA_INDEXES: &[IndexSpec] = &[
         name: "ix_live_console_turns_session_id_first",
         create_sql: r"CREATE INDEX ix_live_console_turns_session_id_first ON live_console_turns (session_id, created_at, id)",
     },
+    // Session state only needs outstanding turns. Completed history can be
+    // large even when there is no active Console work on the page.
+    IndexSpec {
+        table: "live_console_turns",
+        name: "ix_live_console_turns_outstanding",
+        create_sql: r"CREATE INDEX ix_live_console_turns_outstanding ON live_console_turns (session_id) WHERE state IN ('queued', 'starting', 'active', 'draining')",
+    },
     IndexSpec {
         table: "live_console_turns",
         name: "ix_live_console_turns_created_at",
@@ -4129,6 +4136,7 @@ mod tests {
         conn.execute_batch(
             "DROP INDEX ix_live_session_runs_thread_id_latest;
              DROP INDEX ix_live_console_turns_session_id_first;
+             DROP INDEX ix_live_console_turns_outstanding;
              DROP INDEX ix_live_console_turns_thread_id_latest;
              DROP INDEX ix_live_connection_observed_control;
              DROP INDEX ix_live_session_runs_open_thread;
