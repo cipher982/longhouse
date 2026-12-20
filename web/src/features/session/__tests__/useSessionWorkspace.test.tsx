@@ -36,7 +36,7 @@ const queryClientMocks = vi.hoisted(() => ({
   invalidateQueries: vi.fn(),
   setQueriesData: vi.fn(),
   getQueryData: vi.fn(() => undefined),
-  isFetching: vi.fn((): number => 0),
+  isFetching: vi.fn<({ queryKey }: { queryKey: readonly string[] }) => number>(() => 0),
   getQueryCache: vi.fn(
     (): { subscribe: (listener: () => void) => () => void } => ({ subscribe: () => () => {} }),
   ),
@@ -924,10 +924,16 @@ describe("useSessionWorkspace", () => {
       expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(3);
     }, 10_000);
 
-    it("refreshes a busy subagent list once more without holding up the transcript", async () => {
+    it.each([
+      { during: "initial load", loading: true, revisions: [11] },
+      { during: "stream refresh", loading: false, revisions: [11, 12, 13] },
+    ])("refreshes a busy subagent list once more after changes during $during", async ({ loading, revisions }) => {
       vi.useFakeTimers();
       try {
         const handlers = capture();
+        queryClientMocks.isFetching.mockImplementation(({ queryKey }) =>
+          loading && queryKey[0] === "session-subagents" ? 1 : 0,
+        );
         let finish!: () => void;
         const pending = new Promise<void>((resolve) => { finish = resolve; });
         const readWorkers = vi.fn().mockReturnValueOnce(pending).mockResolvedValue(undefined);
@@ -938,18 +944,20 @@ describe("useSessionWorkspace", () => {
           held = (held ?? 0) + 1;
           return true;
         });
-        for (const revision of [11, 12, 13]) {
+        for (const revision of revisions) {
           act(() => handlers()?.onWorkspaceChanged?.(ingest(revision)));
           await flush();
         }
-        expect(held).toBe(13);
+        expect(held).toBe(revisions.at(-1));
         expect(readWorkers).toHaveBeenCalledTimes(1);
         await act(async () => {
+          queryClientMocks.isFetching.mockReturnValue(0);
           finish();
           await vi.advanceTimersByTimeAsync(2_000);
         });
         expect(readWorkers).toHaveBeenCalledTimes(2);
       } finally {
+        queryClientMocks.isFetching.mockReset();
         vi.useRealTimers();
       }
     });

@@ -500,19 +500,18 @@ export function useSessionWorkspace(
           return;
         }
         inFlight = true;
+        // The initial load or a focus refetch may already be reading.
+        // cancelRefetch: false joins it, so the change still needs a read.
+        queued = queryClient.isFetching({ queryKey, type: "active" }) > 0;
         lastStartedAt = Date.now();
         void Promise.resolve(queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false })).finally(() => {
           inFlight = false;
-          if (queued) {
-            queued = false;
-            run();
-          }
+          if (queued) run();
         });
       };
       return { run, cancel: () => { if (timer !== null) window.clearTimeout(timer); } };
     }
-    // Header and worker reads coalesce independently. Invalidating with
-    // cancelRefetch disabled during a read would only join that older read.
+    // Header and worker reads coalesce independently.
     const base = refreshLane(["agent-session-workspace", sessionId]);
     const workers = refreshLane(["session-subagents", sessionId]);
 
