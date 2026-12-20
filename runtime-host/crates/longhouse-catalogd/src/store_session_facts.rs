@@ -1613,7 +1613,7 @@ pub(crate) fn assemble_session_facts(
     }
 
     // 13. Provider facts (full vs compact)
-    let provider_facts_by_sid = if !compact {
+    let mut provider_facts_by_sid = if !compact {
         load_latest_provider_facts(conn, &session_ids, LATEST_PROVIDER_FACT_LIMITS)?
     } else {
         let open_compact: Vec<String> = session_ids
@@ -1694,7 +1694,7 @@ pub(crate) fn assemble_session_facts(
     }
 
     // 15. Continuation lineages (zero work on fast path when no session is part of a chain)
-    let lineages_by_sid = resolve_continuation_lineages(
+    let mut lineages_by_sid = resolve_continuation_lineages(
         conn,
         &session_ids,
         &primary_by_sid,
@@ -1716,9 +1716,16 @@ pub(crate) fn assemble_session_facts(
     let shadow_targets = crate::store_shadow_resume::shadow_targets(conn, &imported, observed_at)?;
 
     // 16. Assemble final per-session fact dicts
-    let mut out = Vec::with_capacity(session_ids.len());
+    let mut out: Vec<Value> = Vec::with_capacity(session_ids.len());
+    // Most pages have unique ids. Move per-session objects once, preserving
+    // order and duplicates for callers that requested them.
+    let mut assembled = HashMap::<&str, usize>::new();
     for sid in &session_ids {
-        let Some(cat) = catalogs.get(sid) else {
+        if let Some(&index) = assembled.get(sid.as_str()) {
+            out.push(out[index].clone());
+            continue;
+        }
+        let Some(cat) = catalogs.remove(sid) else {
             continue;
         };
         let primary_thread = primary_by_sid.get(sid);
@@ -1758,7 +1765,7 @@ pub(crate) fn assemble_session_facts(
             }
         });
 
-        let mut all_pf = provider_facts_by_sid.get(sid).cloned().unwrap_or_default();
+        let mut all_pf = provider_facts_by_sid.remove(sid).unwrap_or_default();
         all_pf.extend(runtime_failure_facts(rmeta));
 
         let resume_val = if let Some(target) = shadow_targets.get(sid) {
@@ -1777,7 +1784,11 @@ pub(crate) fn assemble_session_facts(
         item.insert("owner_id".into(), json!(owner_by_session.get(sid).copied()));
         // The catalog table describes an execution. The UI also needs the
         // conversation it belongs to, including the successor of a stale link.
-        let mut catalog = cat.clone();
+        let heartbeat = heartbeat_by_device
+            .get(dev_key)
+            .cloned()
+            .unwrap_or(Value::Null);
+        let mut catalog = cat;
         if let Some(thread) = primary_thread {
             if matches!(thread["branch_kind"].as_str(), Some("continuation" | "fork")) {
                 catalog.insert("continued_from_session_id".into(), thread["parent_session_id"].clone());
@@ -1815,34 +1826,27 @@ pub(crate) fn assemble_session_facts(
         item.insert("catalog".into(), Value::Object(catalog));
         item.insert(
             "card".into(),
-            cards.get(sid).cloned().unwrap_or(Value::Null),
+            cards.remove(sid).unwrap_or(Value::Null),
         );
         item.insert(
             "continuation_lineage".into(),
-            lineages_by_sid.get(sid).cloned().unwrap_or(Value::Null),
+            lineages_by_sid.remove(sid).unwrap_or(Value::Null),
         );
         item.insert("transcript_coordinates".into(), transcript_coords);
         item.insert(
             "runtime".into(),
-            runtime_by_sid.get(sid).cloned().unwrap_or(Value::Null),
+            runtime_by_sid.remove(sid).unwrap_or(Value::Null),
         );
         item.insert(
             "pending_interaction".into(),
             pending_interaction_by_sid
-                .get(sid)
-                .cloned()
+                .remove(sid)
                 .unwrap_or(Value::Null),
         );
-        item.insert(
-            "machine_heartbeat".into(),
-            heartbeat_by_device
-                .get(dev_key)
-                .cloned()
-                .unwrap_or(Value::Null),
-        );
+        item.insert("machine_heartbeat".into(), heartbeat);
         item.insert(
             "readiness".into(),
-            readiness_by_sid.get(sid).cloned().unwrap_or(Value::Null),
+            readiness_by_sid.remove(sid).unwrap_or(Value::Null),
         );
         item.insert(
             "primary_thread".into(),
@@ -1856,16 +1860,18 @@ pub(crate) fn assemble_session_facts(
         item.insert(
             "console_prompt_preview".into(),
             console_prompt_by_sid
-                .get(sid)
-                .cloned()
+                .remove(sid)
                 .map(Value::String)
                 .unwrap_or(Value::Null),
         );
         item.insert(
             "latest_console_turn".into(),
-            console_turn_by_sid.get(sid).cloned().unwrap_or(Value::Null),
+            console_turn_by_sid.remove(sid).unwrap_or(Value::Null),
         );
-        item.insert("runtime_meta".into(), rmeta.cloned().unwrap_or(Value::Null));
+        item.insert(
+            "runtime_meta".into(),
+            runtime_meta_by_sid.remove(sid).unwrap_or(Value::Null),
+        );
         item.insert(
             "activity_asserted_at".into(),
             asserted.unwrap_or(Value::Null),
@@ -1873,18 +1879,18 @@ pub(crate) fn assemble_session_facts(
         if !compact {
             item.insert(
                 "control_leases".into(),
-                Value::Array(control_leases_by_sid.get(sid).cloned().unwrap_or_default()),
+                Value::Array(control_leases_by_sid.remove(sid).unwrap_or_default()),
             );
             item.insert(
                 "live_preview".into(),
-                live_preview_by_sid.get(sid).cloned().unwrap_or(Value::Null),
+                live_preview_by_sid.remove(sid).unwrap_or(Value::Null),
             );
             item.insert("provider_facts".into(), Value::Array(all_pf));
         } else if !all_pf.is_empty() {
             item.insert("provider_facts".into(), Value::Array(all_pf));
         }
-        if let Some(sleeps) = sleeps_by_sid.get(sid) {
-            item.insert("machine_sleeps".into(), Value::Array(sleeps.clone()));
+        if let Some(sleeps) = sleeps_by_sid.remove(sid) {
+            item.insert("machine_sleeps".into(), Value::Array(sleeps));
         }
         item.insert(
             "provider_alias".into(),
@@ -1897,6 +1903,7 @@ pub(crate) fn assemble_session_facts(
             },
         );
         item.insert("resume".into(), resume_val);
+        assembled.insert(sid, out.len());
         out.push(Value::Object(item));
     }
     Ok(out)
@@ -2372,7 +2379,7 @@ impl CatalogReadStore {
                 }
             }
             let mut facts = assemble_session_facts(conn, &owned_ids, observed_at, false)?;
-            let (commit_seq, heads_by_sid) = read_typed_sessions_heads(conn, &owned_ids)?;
+            let (commit_seq, mut heads_by_sid) = read_typed_sessions_heads(conn, &owned_ids)?;
             crate::store_timeline::attach_delegation_children(conn, &mut facts, &heads_by_sid)?;
             let mut facts_by_id: HashMap<String, Value> = HashMap::new();
             for item in facts {
@@ -2380,29 +2387,34 @@ impl CatalogReadStore {
                     facts_by_id.insert(sid.to_string(), item);
                 }
             }
+            // The batch RPC validates unique ids. Move each owned result
+            // into the caller's order, including placeholders for missing ids.
             let mut sessions = Vec::with_capacity(session_ids.len());
             for sid in session_ids {
-                let sf = facts_by_id.get(sid);
-                let heads = heads_by_sid.get(sid).cloned().unwrap_or_default();
+                let sf = facts_by_id.remove(sid);
+                let heads = heads_by_sid.remove(sid).unwrap_or_default();
                 let provider = sf
+                    .as_ref()
                     .and_then(|f| f["catalog"]["provider"].as_str())
                     .map(|s| s.trim().to_ascii_lowercase())
                     .filter(|s| !s.is_empty());
-                sessions.push(json!({
+                let mut entry = json!({
                     "session_id": sid,
                     "found": sf.is_some(),
                     "provider": provider,
                     "head_count": heads.len(),
                     "heads_truncated": false,
-                    "legacy_facts": sf.cloned().unwrap_or(Value::Null),
-                    "heads": heads,
-                }));
+                });
+                entry["legacy_facts"] = sf.unwrap_or(Value::Null);
+                entry["heads"] = Value::Array(heads);
+                sessions.push(entry);
             }
-            Ok(json!({
+            let mut response = json!({
                 "commit_seq": commit_seq.to_string(),
                 "observed_at": format_python_utc_iso(observed_at),
-                "sessions": sessions,
-            }))
+            });
+            response["sessions"] = Value::Array(sessions);
+            Ok(response)
         })
     }
 

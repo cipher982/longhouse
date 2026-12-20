@@ -1469,13 +1469,14 @@ impl CatalogReadStore {
                 })
                 .collect();
 
-            Ok(json!({
+            let mut response = json!({
                 "commit_seq": commit_seq.to_string(),
                 "observed_at": observed_iso,
-                "rows": rows_out,
                 "total": total_count,
                 "has_real_sessions": has_real_sessions,
-            }))
+            });
+            response["rows"] = Value::Array(rows_out);
+            Ok(response)
         })
     }
 }

@@ -1057,6 +1057,10 @@ pub fn project_turn_ends_by_event(
     page_is_tail: bool,
     provider: Option<&str>,
 ) -> HashMap<String, Value> {
+    // Header-only views have no event to attach a turn end to.
+    if events.is_empty() {
+        return HashMap::new();
+    }
     let sealed = sealed_pending_by_position(facts);
     struct OrderedEv<'a> {
         ts: DateTime<Utc>,

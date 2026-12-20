@@ -128,14 +128,14 @@ pub(crate) fn build_timeline_card_from_catalog_row(
     let goal = project_goal(provider_facts);
 
     let resolved = ResolvedSession {
-        effective_session_id: sid.clone(),
+        effective_session_id: sid,
         commit_seq,
         observed_at: observed_at.to_string(),
         snapshot: Value::Null,
         legacy_facts: facts,
         session_state: proj.session_state,
         last_activity_at: proj.last_activity_at,
-        timeline_anchor_at: proj.timeline_anchor_at.clone(),
+        timeline_anchor_at: proj.timeline_anchor_at,
     };
     let head = build_session_response_json(
         &resolved,
@@ -166,12 +166,12 @@ pub(crate) fn build_timeline_card_from_catalog_row(
     Some(card)
 }
 
-fn card_timestamp_key(card: &Value, field: &str) -> String {
-    card.pointer(&format!("/head/{field}"))
-        .and_then(Value::as_str)
-        .or_else(|| card.pointer("/head/started_at").and_then(Value::as_str))
+fn card_timestamp_key<'a>(card: &'a Value, field: &str) -> &'a str {
+    let head = &card["head"];
+    head[field]
+        .as_str()
+        .or_else(|| head["started_at"].as_str())
         .unwrap_or("")
-        .to_string()
 }
 
 fn sort_timeline_cards(cards: &mut [Value], sort_mode: &str) {
@@ -180,14 +180,14 @@ fn sort_timeline_cards(cards: &mut [Value], sort_mode: &str) {
             cards.sort_by(|a, b| {
                 let ta = card_timestamp_key(a, "started_at");
                 let tb = card_timestamp_key(b, "started_at");
-                tb.cmp(&ta)
+                tb.cmp(ta)
             });
         }
         "last_activity_at" | "recency" => {
             cards.sort_by(|a, b| {
                 let ta = card_timestamp_key(a, "last_activity_at");
                 let tb = card_timestamp_key(b, "last_activity_at");
-                tb.cmp(&ta)
+                tb.cmp(ta)
             });
         }
         "balanced" => {
@@ -203,11 +203,33 @@ fn sort_timeline_cards(cards: &mut [Value], sort_mode: &str) {
                 sb.total_cmp(&sa).then_with(|| {
                     let ta = card_timestamp_key(a, "last_activity_at");
                     let tb = card_timestamp_key(b, "last_activity_at");
-                    tb.cmp(&ta)
+                    tb.cmp(ta)
                 })
             });
         }
         _ => {}
+    }
+}
+
+// Inserting the owned array directly avoids serializing every nested card
+// into another Value before Axum encodes the response.
+fn sessions_response(mut body: Value, sessions: Vec<Value>) -> Json<Value> {
+    body["sessions"] = Value::Array(sessions);
+    Json(body)
+}
+
+fn collect_search_sessions(mut batch: Value, by_id: &mut HashMap<String, Value>) {
+    for item in batch
+        .get_mut("sessions")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if item["found"] == true {
+            if let Some(id) = str_field(item, "session_id") {
+                by_id.insert(id.to_owned(), item.take());
+            }
+        }
     }
 }
 
@@ -282,15 +304,9 @@ async fn timeline_sessions_search_impl(
         }));
     }
 
-    let raw_results = search_resp
-        .get("results")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-
     let mut ordered_ids: Vec<String> = Vec::new();
     let mut match_by_sid: HashMap<String, SearchMatchMeta> = HashMap::new();
-    for row in &raw_results {
+    for row in search_resp["results"].as_array().into_iter().flatten() {
         let Some(sid) = str_field(row, "session_id") else {
             continue;
         };
@@ -350,54 +366,65 @@ async fn timeline_sessions_search_impl(
             .map(String::from)
             .unwrap_or_else(|| format_utc(Utc::now()));
         let mut by_sid: HashMap<String, Value> = HashMap::new();
-        for item in batch
-            .get("sessions")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if item.get("found").and_then(Value::as_bool) != Some(true) {
-                continue;
-            }
-            if let Some(sid) = str_field(item, "session_id") {
-                by_sid.insert(sid.to_string(), item.clone());
-            }
-        }
+        collect_search_sessions(batch, &mut by_sid);
         // Search indexes immutable segments. Open the latest continuation
         // of each matching segment, retaining independent sibling branches.
         // A machine-filtered search intentionally stays on that machine.
         let mut destinations = HashMap::new();
         if query.device_id.is_none() {
             for (sid, item) in &by_sid {
-                if let Some(head) = item.pointer("/legacy_facts/continuation_lineage/head_session_id").and_then(Value::as_str) {
+                if let Some(head) = item
+                    .pointer("/legacy_facts/continuation_lineage/head_session_id")
+                    .and_then(Value::as_str)
+                {
                     destinations.insert(sid.clone(), head.to_owned());
                 }
             }
-            let missing: Vec<_> = destinations.values().filter(|id|!by_sid.contains_key(*id)).cloned().collect::<HashSet<_>>().into_iter().collect();
+            let missing: Vec<_> = destinations
+                .values()
+                .filter(|id| !by_sid.contains_key(*id))
+                .cloned()
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
             if !missing.is_empty() {
-                let batch = match state.catalog.read_shadow_state_batch(owner_id, &missing).await {
+                let batch = match state
+                    .catalog
+                    .read_shadow_state_batch(owner_id, &missing)
+                    .await
+                {
                     Ok(v) => v,
-                    Err(err) => return json_err(StatusCode::SERVICE_UNAVAILABLE, format!("catalogd continuation read failed: {err}")),
-                };
-                for item in batch["sessions"].as_array().into_iter().flatten() {
-                    if let Some(id) = str_field(item, "session_id").filter(|_| item["found"] == true) {
-                        by_sid.insert(id.to_owned(), item.clone());
+                    Err(err) => {
+                        return json_err(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            format!("catalogd continuation read failed: {err}"),
+                        )
                     }
-                }
+                };
+                collect_search_sessions(batch, &mut by_sid);
             }
+            // Resolve missing heads before consuming any rows. Later hits
+            // for a consumed head must still deduplicate to that head.
+            destinations.retain(|_, head| by_sid.contains_key(head));
         }
         for sid in chunk {
-            let destination = destinations.get(sid).filter(|id|by_sid.contains_key(*id)).unwrap_or(sid);
-            if !seen_heads.insert(destination.clone()) {continue;}
-            let Some(item) = by_sid.get(destination) else {continue;};
-            let mut hit = match_by_sid.get(sid).cloned();
+            let destination = destinations.get(sid).unwrap_or(sid);
+            if !seen_heads.insert(destination.clone()) {
+                continue;
+            }
+            let Some(item) = by_sid.remove(destination) else {
+                continue;
+            };
+            let mut hit = match_by_sid.remove(sid);
             if destination != sid {
                 // Event anchors are local to the segment that produced them.
-                if let Some(meta) = hit.as_mut() { meta.match_event_id = None; }
+                if let Some(meta) = hit.as_mut() {
+                    meta.match_event_id = None;
+                }
             }
             let match_meta = hit.as_ref();
             let Some(card) = build_timeline_card_from_catalog_row(
-                item.clone(),
+                item,
                 commit_seq,
                 &observed_at,
                 &connected_by_id,
@@ -464,14 +491,16 @@ async fn timeline_sessions_search_impl(
 
     let mut resp = (
         StatusCode::OK,
-        Json(json!({
-            "sessions": page,
-            "total": total,
-            "has_real_sessions": has_real_sessions,
-            "lanes": ["lexical"],
-            "degraded": degraded,
-            "coverage": coverage,
-        })),
+        sessions_response(
+            json!({
+                "total": total,
+                "has_real_sessions": has_real_sessions,
+                "lanes": ["lexical"],
+                "degraded": degraded,
+                "coverage": coverage,
+            }),
+            page,
+        ),
     )
         .into_response();
     resp.headers_mut().insert(
@@ -638,14 +667,13 @@ pub async fn timeline_sessions_handler(
 
     let mut resp = (
         StatusCode::OK,
-        Json(json!({
-            "sessions": projected_cards,
+        sessions_response(json!({
             "total": snapshot.get("total").unwrap_or(&json!(row_count)),
             "has_real_sessions": snapshot.get("has_real_sessions").unwrap_or(&json!(row_count > 0)),
             "lanes": [],
             "degraded": [],
             "coverage": Value::Null,
-        })),
+        }), projected_cards),
     )
         .into_response();
     resp.headers_mut().insert(
@@ -676,7 +704,7 @@ pub async fn agents_sessions_wall_handler(
         limit.min(200)
     };
 
-    let snapshot = match state
+    let mut snapshot = match state
         .catalog
         .call(
             "session.timeline.list.v2",
@@ -726,11 +754,14 @@ pub async fn agents_sessions_wall_handler(
 
     let mut sessions = Vec::new();
     for row in snapshot
-        .get("rows")
-        .and_then(Value::as_array)
+        .get_mut("rows")
+        .and_then(Value::as_array_mut)
         .into_iter()
         .flatten()
     {
+        if let Some(facts) = row.get_mut("facts") {
+            inject_console_control_facts(facts, &connected_by_id);
+        }
         let catalog = row.pointer("/facts/catalog").unwrap_or(&Value::Null);
         let card = row.pointer("/facts/card").unwrap_or(&Value::Null);
         let Some(sid) = str_field(catalog, "session_id") else {
@@ -745,18 +776,7 @@ pub async fn agents_sessions_wall_handler(
                 continue;
             }
         }
-        let mut live_facts = row
-            .get("facts")
-            .or_else(|| row.get("legacy_facts"))
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        inject_console_control_facts(&mut live_facts, &connected_by_id);
-        let proj_row = json!({
-            "facts": &live_facts,
-            "heads_truncated": row.get("heads_truncated").cloned().unwrap_or(json!(false)),
-            "heads": row.get("heads").cloned().unwrap_or(json!([])),
-        });
-        let proj = project_catalog_session_facts(&proj_row, commit_seq, &observed_at);
+        let proj = project_catalog_session_facts(row, commit_seq, &observed_at);
         let ss = &proj.session_state;
         let presence_state = match ss.activity.state.as_str() {
             "thinking" => Some("thinking"),
@@ -806,10 +826,12 @@ pub async fn agents_sessions_wall_handler(
 
     (
         StatusCode::OK,
-        Json(json!({
-            "sessions": sessions,
-            "total": sessions.len(),
-        })),
+        sessions_response(
+            json!({
+                "total": sessions.len(),
+            }),
+            sessions,
+        ),
     )
         .into_response()
 }
