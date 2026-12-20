@@ -2150,6 +2150,7 @@ pub fn build_file_sandbox_response() -> Response {
         addEventListener("message", function receive(e) {
           if (e.source !== parent || typeof e.data !== "string") return;
           removeEventListener("message", receive);
+          parent.postMessage({ type: "longhouse-sandbox-ack" }, "*");
           document.open();
           document.write(e.data);
           document.close();

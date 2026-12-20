@@ -3,9 +3,9 @@ import { fetchWithAuth } from "@/shared/auth/authFetch";
 import { createRoot } from "react-dom/client";
 import { SyntaxHighlighter, emberPrismTheme, resolveHighlightLanguage } from "./syntaxHighlighter";
 import { useParams } from "react-router";
-import { FilePreviewError, previewFile } from "../../shared/session/filePreview";
+import { FilePreviewError, parsePreviewError, previewFile, readPreviewStream, type PreviewProgress } from "../../shared/session/filePreview";
 import "../../shared/session/filePreview.css";
-import { Children, isValidElement, memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { Children, createContext, isValidElement, memo, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -19,6 +19,8 @@ import { useImageLightbox } from "@/shared/ui/ImageLightbox";
 import { renderMathContent } from "@/shared/math/render";
 import { extractMath, remarkMath } from "@/shared/math/markdownMath";
 import "@/shared/math/math.css";
+
+export const FilePreviewSessionContext = createContext<string | undefined>(undefined);
 
 function extractNodeText(node: ReactNode): string {
   if (typeof node === "string") return node;
@@ -213,30 +215,12 @@ function MarkdownImage({ src, alt }: { src: string; alt: string }) {
   );
 }
 
-async function parsePreviewError(response: Response): Promise<FilePreviewError> {
-  try {
-    const body = await response.json();
-    const detail = body?.detail;
-    if (detail && typeof detail === "object") {
-      const message = typeof detail.message === "string" && detail.message.trim() ? detail.message.trim() : "";
-      const code = typeof detail.code === "string" ? detail.code : undefined;
-      if (message) return new FilePreviewError(message, code);
-    }
-    if (typeof detail === "string" && detail.trim()) {
-      return new FilePreviewError(detail.trim());
-    }
-  } catch {
-    // Non-JSON response body; fall back to status-based message below.
-  }
-  if (response.status === 503) return new FilePreviewError("Source machine is offline or timed out.");
-  if (response.status === 429) return new FilePreviewError("Too many file previews right now. Wait a moment and try again.");
-  if (response.status === 403) return new FilePreviewError("Not allowed to preview files from that machine.");
-  if (response.status === 404) return new FilePreviewError("This file is unavailable on the session machine.");
-  if (response.status === 424) return new FilePreviewError("File transfer failed. Try again.");
-  return new FilePreviewError("Couldn’t open this file.");
-}
-
-async function loadPreview(session: string, path: string, signal: AbortSignal) {
+async function loadPreview(
+  session: string,
+  path: string,
+  signal: AbortSignal,
+  onProgress?: PreviewProgress,
+) {
   const response = await fetchWithAuth(
     buildUrl(`/timeline/sessions/${encodeURIComponent(session)}/preview-file`),
     { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path }), signal },
@@ -245,17 +229,7 @@ async function loadPreview(session: string, path: string, signal: AbortSignal) {
   if (response.headers.get("content-type") !== "application/octet-stream") {
     throw new FilePreviewError("Unexpected response while opening this file.");
   }
-  let blob: Blob;
-  try {
-    blob = await response.blob();
-  } catch {
-    throw new FilePreviewError("Download was interrupted before the full file arrived. Try again.");
-  }
-  const length = response.headers.get("content-length");
-  if (length && Number(length) !== blob.size) {
-    throw new FilePreviewError("Download was interrupted before the full file arrived. Try again.");
-  }
-  return blob;
+  return readPreviewStream(response, onProgress);
 }
 
 function markdownFile(body: HTMLElement, text: string) {
@@ -289,20 +263,25 @@ function highlightFile(body: HTMLElement, text: string, path: string, [first, la
 }
 
 function FileRef({ display, title, raw, inline }: { display: string; title: string; raw: string; inline?: boolean }) {
-  const [blob, setImage] = useState<Blob>();
-  const [image, setUrl] = useState<string>();
+  const [image, setImage] = useState<string>();
   useEffect(() => {
-    if (!blob) return;
-    const src = URL.createObjectURL(blob);
-    setUrl(src);
-    return () => URL.revokeObjectURL(src);
-  }, [blob]);
-  const { sessionId } = useParams();
+    if (!image) return;
+    return () => URL.revokeObjectURL(image);
+  }, [image]);
+  const handleInlineImage = inline
+    ? (blob: Blob) => {
+        const nextUrl = URL.createObjectURL(blob);
+        setImage(nextUrl);
+      }
+    : undefined;
+  const contextSessionId = useContext(FilePreviewSessionContext);
+  const { sessionId: routeSessionId } = useParams();
+  const targetSessionId = contextSessionId ?? routeSessionId ?? "";
   return (
     <button type="button" className="tl-file-ref" title={title} onClick={(event) => {
       event.preventDefault();
       event.stopPropagation();
-      void previewFile(raw, sessionId ?? "", loadPreview, { inlineImage: inline ? setImage : undefined, highlight: highlightFile, markdown: markdownFile });
+      void previewFile(raw, targetSessionId, loadPreview, { inlineImage: handleInlineImage, highlight: highlightFile, markdown: markdownFile });
     }}>
       {image ? <img className="tl-md-image" src={image} alt={display} /> : display}
     </button>

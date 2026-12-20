@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
-import { MarkdownBody } from "../MarkdownBody";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { FilePreviewSessionContext, MarkdownBody } from "../MarkdownBody";
 
 afterEach(cleanup);
 
@@ -105,6 +105,31 @@ describe("MarkdownBody images", () => {
     const { container } = render(<MarkdownBody content={"![c](https://x.io/c.png)"} />);
     fireEvent.click(container.querySelector("img.tl-md-image")!, { metaKey: true });
     expect(screen.queryByTestId("image-lightbox")).toBeNull();
+  });
+
+  it("uses FilePreviewSessionContext when clicking a file ref outside the session route", () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ detail: { code: "file_unavailable", message: "missing" } }), {
+        status: 404,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    Object.assign(HTMLDialogElement.prototype, {
+      showModal() { this.setAttribute("open", ""); },
+      close() { this.removeAttribute("open"); this.onclose?.(new Event("close")); },
+    });
+    const { container } = render(
+      <FilePreviewSessionContext.Provider value="switcher-session-123">
+        <MarkdownBody content="[plan.md](/Users/alice/Drop/plan.md)" />
+      </FilePreviewSessionContext.Provider>,
+    );
+    fireEvent.click(container.querySelector(".tl-file-ref")!);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [input] = fetchSpy.mock.calls[0];
+    const url = input instanceof Request ? input.url : String(input);
+    expect(url).toContain("/timeline/sessions/switcher-session-123/preview-file");
+    document.querySelector("dialog")?.remove();
+    fetchSpy.mockRestore();
   });
 
   it("opens from the keyboard", () => {

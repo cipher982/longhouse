@@ -27,7 +27,7 @@ const ANY_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const DRIVE_PATH = /^[a-z]:[\\/]/i;
 const ABSOLUTE_PATH = /^(?:\/|~\/|[a-z]:[\\/])/i;
 const PATH_LIKE_LABEL = /^(?:file:|\/|~\/|[a-z]:[\\/])/i;
-const HOME_PREFIX = /^\/(?:Users|home)\/[^/\s]+(?=\/|$)/;
+const HOME_PREFIX = /^\/(?:Users|home)\/(?![Ss][Hh][Aa][Rr][Ee][Dd](?=\/|$))[^/\s]+(?=\/|$)/;
 const LINE_FRAGMENT = /^L(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?$/i;
 // `app.py:12` or `Makefile:42-50` looks like a scheme to ANY_SCHEME; it is a file and a line.
 const BARE_FILE_LINE = /^[^:/?#\s]+:\d+(?:[:-]\d+)?$/;

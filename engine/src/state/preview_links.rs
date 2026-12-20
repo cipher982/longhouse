@@ -43,7 +43,12 @@ fn links(parsed: &ParseResult) -> impl Iterator<Item = String> + '_ {
         .iter()
         .filter(|e| e.role == Role::Assistant && e.tool_name.is_none() && e.tool_call_id.is_none())
         .filter_map(|e| e.content_text.as_deref())
-        .filter(|text| text.contains('[') || text.contains("```"))
+        .filter(|text| {
+            text.contains('[')
+                || text.contains("```")
+                || text.contains("~~~")
+                || text.contains("file:")
+        })
         .flat_map(|text| {
             Parser::new(text).filter_map(|event| match event {
                 Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
@@ -231,4 +236,36 @@ fn preview_links_require_local_assistant_evidence() {
     assert_eq!(check("different", "docs/plan.md"), None);
     crate::state::deleted_session::record(&db, "indexed", "host", "deleted").unwrap();
     assert_eq!(check("indexed", "docs/plan.md"), None);
+
+    // Autolinks and tilde fences are indexed alongside markdown links.
+    let alt_source = dir
+        .path()
+        .join("rollout-2026-02-15T17-07-10-019c638d-ea04-7983-a845-d0b68a77fa63.jsonl");
+    let alt_rows = [
+        serde_json::json!({
+            "timestamp": "2026-02-15T17:07:10Z",
+            "type": "session_meta",
+            "payload": {"id": "019c638d-ea04-7983-a845-d0b68a77fa63", "cwd": cwd, "originator": "codex_exec"}
+        })
+        .to_string(),
+        serde_json::json!({
+            "timestamp": "2026-02-15T17:07:11Z",
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "content": [{
+                    "type": "output_text",
+                    "text": "<file:///home/demo/Drop/auto.txt>\n~~~1:3:src/tilde.rs\nfn x() {}\n~~~\n"
+                }]
+            }
+        })
+        .to_string(),
+    ];
+    std::fs::write(&alt_source, alt_rows.join("\n") + "\n").unwrap();
+    let parsed_alt =
+        parser::parse_session_file_with_provider(&alt_source, 0, Some("codex")).unwrap();
+    observe_with_home(&db, home, "alt", &parsed_alt);
+    assert_eq!(check("alt", "~/Drop/auto.txt").as_deref(), Some(cwd));
+    assert_eq!(check("alt", "src/tilde.rs").as_deref(), Some(cwd));
 }

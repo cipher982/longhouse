@@ -1402,21 +1402,47 @@ pub struct DecodedInlineFile {
 
 /// Validate a file path requested for `POST /api/timeline/sessions/{session_id}/preview-file`.
 ///
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewPathError {
+    Empty,
+    TooLong,
+    ControlChars,
+    Traversal,
+}
+
+impl PreviewPathError {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Traversal => "not_previewable",
+            Self::Empty | Self::TooLong | Self::ControlChars => "invalid_path",
+        }
+    }
+
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Empty => "path must not be empty",
+            Self::TooLong => "path exceeds 4096 byte limit",
+            Self::ControlChars => "path contains disallowed control characters",
+            Self::Traversal => "Paths containing '..' cannot be previewed.",
+        }
+    }
+}
+
 /// Rejects empty paths, oversized paths (> 4096 bytes), NUL / control characters, and
 /// parent-directory traversal segments (`..`).
-pub fn validate_preview_file_path(raw: &str) -> Result<String, &'static str> {
+pub fn validate_preview_file_path(raw: &str) -> Result<String, PreviewPathError> {
     if raw.is_empty() || raw.trim().is_empty() {
-        return Err("path must not be empty");
+        return Err(PreviewPathError::Empty);
     }
     if raw.len() > FILE_PREVIEW_MAX_PATH_LEN {
-        return Err("path exceeds 4096 byte limit");
+        return Err(PreviewPathError::TooLong);
     }
     if raw.bytes().any(|b| b == 0 || b < 0x20 || b == 0x7f) {
-        return Err("path contains disallowed control characters");
+        return Err(PreviewPathError::ControlChars);
     }
     for segment in raw.split(['/', '\\']) {
         if segment == ".." {
-            return Err("path traversal segments ('..') are not allowed");
+            return Err(PreviewPathError::Traversal);
         }
     }
     Ok(raw.to_string())
@@ -2789,6 +2815,28 @@ struct PreviewFileRequest {
     path: String,
 }
 
+fn is_json_content_type(headers: &HeaderMap) -> bool {
+    let Some(raw) = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let media_type = raw.split(';').next().unwrap_or("").trim();
+    media_type.eq_ignore_ascii_case("application/json")
+}
+
+fn viewer_err_response(reason: &'static str) -> (StatusCode, &'static str) {
+    if reason == "viewer_stalled" {
+        (
+            StatusCode::REQUEST_TIMEOUT,
+            "Viewer stopped reading preview.",
+        )
+    } else {
+        (StatusCode::CONFLICT, "Viewer closed preview.")
+    }
+}
+
 fn preview_err(status: StatusCode, code: &'static str, message: &'static str) -> Response {
     json_err(status, json!({"code": code, "message": message}))
 }
@@ -2837,6 +2885,13 @@ pub async fn preview_session_file_handler(
             );
         }
     };
+    if !is_json_content_type(req.headers()) {
+        return preview_err(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_content_type",
+            "Preview requests must use application/json.",
+        );
+    }
     if let Err(retry_after) = state.console_dispatcher.file_preview_limiter.check(
         caller.owner_id,
         FILE_PREVIEW_RATE_LIMIT,
@@ -2863,7 +2918,7 @@ pub async fn preview_session_file_handler(
     };
     let clean_path = match validate_preview_file_path(&body.path) {
         Ok(p) => p,
-        Err(reason) => return json_err(StatusCode::UNPROCESSABLE_ENTITY, reason),
+        Err(err) => return preview_err(StatusCode::UNPROCESSABLE_ENTITY, err.code(), err.message()),
     };
 
     let snapshot = match state
@@ -3003,6 +3058,16 @@ pub async fn preview_session_file_handler(
                         "file_too_large",
                         "This file exceeds the 256 MiB preview limit.",
                     ),
+                    "policy_rejected" => preview_err(
+                        StatusCode::FORBIDDEN,
+                        "not_previewable",
+                        "This file cannot be previewed because it is outside allowed folders, hidden, a hardlink, or restricted by policy.",
+                    ),
+                    "changed" => preview_err(
+                        StatusCode::CONFLICT,
+                        "file_changed",
+                        "The file changed while it was being read. Try again.",
+                    ),
                     _ => preview_err(
                         StatusCode::NOT_FOUND,
                         "file_unavailable",
@@ -3105,6 +3170,28 @@ pub async fn preview_session_file_handler(
 
             // Hold back the final chunk until StreamEvent::Done confirms every
             // segment finished with exact byte count and unchanged metadata.
+            fn handle_stream_event(
+                ev: Option<StreamEvent>,
+                pending: &mut Option<Vec<u8>>,
+                guard: &mut TicketGuard,
+            ) -> (Option<Result<Vec<u8>, std::io::Error>>, bool) {
+                match ev {
+                    Some(StreamEvent::Chunk(next)) => (pending.replace(next).map(Ok), false),
+                    Some(StreamEvent::Done) => {
+                        guard.completed = true;
+                        (pending.take().map(Ok), true)
+                    }
+                    Some(StreamEvent::Failed(_)) | None => {
+                        // Never emit `pending` so the client cannot accept a torn file.
+                        let _ = pending.take();
+                        (
+                            Some(Err(std::io::Error::other("File transfer interrupted"))),
+                            true,
+                        )
+                    }
+                }
+            }
+
             let stream_state = (rx, meta_rx, Some(first_chunk), ticket_guard, false);
             let body_stream = futures_util::stream::unfold(
                 stream_state,
@@ -3116,67 +3203,16 @@ pub async fn preview_session_file_handler(
                     tokio::pin!(idle);
                     loop {
                         tokio::select! {
-                            ev = rx.recv() => match ev {
-                                Some(StreamEvent::Chunk(next)) => {
-                                    let emit = pending.replace(next);
-                                    return emit.map(|bytes| {
-                                        (
-                                            Ok::<Vec<u8>, std::io::Error>(bytes),
-                                            (rx, meta_rx, pending, guard, false),
-                                        )
-                                    });
-                                }
-                                Some(StreamEvent::Done) => {
-                                    guard.completed = true;
-                                    let last = pending.take();
-                                    return last.map(|bytes| {
-                                        (
-                                            Ok::<Vec<u8>, std::io::Error>(bytes),
-                                            (rx, meta_rx, None, guard, true),
-                                        )
-                                    });
-                                }
-                                Some(StreamEvent::Failed(_)) | None => {
-                                    // Never emit `pending` so the client cannot accept a torn file.
-                                    let _ = pending.take();
-                                    return Some((
-                                        Err(std::io::Error::other("File transfer interrupted")),
-                                        (rx, meta_rx, None, guard, true),
-                                    ));
-                                }
-                            },
+                            ev = rx.recv() => {
+                                let (out, done) = handle_stream_event(ev, &mut pending, &mut guard);
+                                return out.map(|item| (item, (rx, meta_rx, pending, guard, done)));
+                            }
                             changed = meta_rx.changed() => {
                                 // Only fail if `Done` is not already buffered in `rx`.
                                 if changed.is_err() || *meta_rx.borrow() == SlotMeta::Cancelled {
-                                    if let Ok(ev) = rx.try_recv() {
-                                        match ev {
-                                            StreamEvent::Chunk(next) => {
-                                                let emit = pending.replace(next);
-                                                return emit.map(|bytes| {
-                                                    (
-                                                        Ok::<Vec<u8>, std::io::Error>(bytes),
-                                                        (rx, meta_rx, pending, guard, false),
-                                                    )
-                                                });
-                                            }
-                                            StreamEvent::Done => {
-                                                guard.completed = true;
-                                                let last = pending.take();
-                                                return last.map(|bytes| {
-                                                    (
-                                                        Ok::<Vec<u8>, std::io::Error>(bytes),
-                                                        (rx, meta_rx, None, guard, true),
-                                                    )
-                                                });
-                                            }
-                                            StreamEvent::Failed(_) => {}
-                                        }
-                                    }
-                                    let _ = pending.take();
-                                    return Some((
-                                        Err(std::io::Error::other("File transfer interrupted")),
-                                        (rx, meta_rx, None, guard, true),
-                                    ));
+                                    let ev = rx.try_recv().ok();
+                                    let (out, done) = handle_stream_event(ev, &mut pending, &mut guard);
+                                    return out.map(|item| (item, (rx, meta_rx, pending, guard, done)));
                                 }
                             }
                             _ = &mut idle => {
@@ -3252,6 +3288,16 @@ async fn send_stream_event(slot: &PreviewStreamSlot, event: StreamEvent) -> Resu
         Ok(Err(_)) => Err("viewer_closed"),
         Err(_) => Err("viewer_stalled"),
     }
+}
+
+async fn fail_viewer_send(
+    state: &AppState,
+    ticket: &str,
+    slot: &PreviewStreamSlot,
+    reason: &'static str,
+) -> Response {
+    let (status, message) = viewer_err_response(reason);
+    fail_segment(state, ticket, slot, reason, status, message).await
 }
 
 pub async fn put_preview_stream_handler(
@@ -3530,23 +3576,7 @@ pub async fn put_preview_stream_handler(
                             )
                             .await
                             {
-                                return fail_segment(
-                                    &state,
-                                    &ticket,
-                                    &slot,
-                                    reason,
-                                    if reason == "viewer_stalled" {
-                                        StatusCode::REQUEST_TIMEOUT
-                                    } else {
-                                        StatusCode::CONFLICT
-                                    },
-                                    if reason == "viewer_stalled" {
-                                        "Viewer stopped reading preview."
-                                    } else {
-                                        "Viewer closed preview."
-                                    },
-                                )
-                                .await;
+                                return fail_viewer_send(&state, &ticket, &slot, reason).await;
                             }
                         }
                         if read_now == 0 && written == 0 {
@@ -3581,23 +3611,7 @@ pub async fn put_preview_stream_handler(
                     if let Err(reason) =
                         send_stream_event(&slot, StreamEvent::Chunk(chunk.to_vec())).await
                     {
-                        return fail_segment(
-                            &state,
-                            &ticket,
-                            &slot,
-                            reason,
-                            if reason == "viewer_stalled" {
-                                StatusCode::REQUEST_TIMEOUT
-                            } else {
-                                StatusCode::CONFLICT
-                            },
-                            if reason == "viewer_stalled" {
-                                "Viewer stopped reading preview."
-                            } else {
-                                "Viewer closed preview."
-                            },
-                        )
-                        .await;
+                        return fail_viewer_send(&state, &ticket, &slot, reason).await;
                     }
                 }
             }
@@ -3682,23 +3696,7 @@ pub async fn put_preview_stream_handler(
             .await;
         }
         if let Err(reason) = send_stream_event(&slot, StreamEvent::Done).await {
-            return fail_segment(
-                &state,
-                &ticket,
-                &slot,
-                reason,
-                if reason == "viewer_stalled" {
-                    StatusCode::REQUEST_TIMEOUT
-                } else {
-                    StatusCode::CONFLICT
-                },
-                if reason == "viewer_stalled" {
-                    "Viewer stopped reading preview."
-                } else {
-                    "Viewer closed preview."
-                },
-            )
-            .await;
+            return fail_viewer_send(&state, &ticket, &slot, reason).await;
         }
         seg_guard.disarmed = true;
         state.console_dispatcher.preview_streams.remove(&ticket);
@@ -6724,6 +6722,84 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
         let err_json: Value = resp.json().await.unwrap();
         assert_eq!(err_json["detail"]["code"], "file_too_large");
+
+        // 5. Content-Type enforcement: missing and text/plain -> 415; charset parameter allowed.
+        let r_missing = http
+            .post(&preview_url)
+            .body(r#"{"path":"~/Drop/a.txt"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_missing.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        let missing_json: Value = r_missing.json().await.unwrap();
+        assert_eq!(missing_json["detail"]["code"], "unsupported_content_type");
+
+        let r_plain = http
+            .post(&preview_url)
+            .header("content-type", "text/plain")
+            .body(r#"{"path":"~/Drop/a.txt"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_plain.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+        // 6. Traversal segment '..' -> 422 structured not_previewable.
+        let r_dotdot = http
+            .post(&preview_url)
+            .header("content-type", "application/json; charset=utf-8")
+            .body(r#"{"path":"~/Drop/../.ssh/id_ed25519"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_dotdot.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let dotdot_json: Value = r_dotdot.json().await.unwrap();
+        assert_eq!(dotdot_json["detail"]["code"], "not_previewable");
+
+        // 7. Engine policy_rejected -> 403 not_previewable, changed -> 409 file_changed.
+        for (engine_code, expected_status, expected_code) in [
+            ("policy_rejected", StatusCode::FORBIDDEN, "not_previewable"),
+            ("changed", StatusCode::CONFLICT, "file_changed"),
+        ] {
+            let post = tokio::spawn({
+                let http = http.clone();
+                let preview_url = preview_url.clone();
+                async move {
+                    http.post(&preview_url)
+                        .header("content-type", "application/json; charset=utf-8")
+                        .json(&json!({"path": "~/Drop/check.txt"}))
+                        .send()
+                        .await
+                        .unwrap()
+                }
+            });
+            let frame: Value = loop {
+                match ws.next().await.unwrap().unwrap() {
+                    WsMsg::Text(txt) => {
+                        let v: Value = serde_json::from_str(&txt).unwrap();
+                        if v["type"] == "command" {
+                            break v;
+                        }
+                    }
+                    _ => continue,
+                }
+            };
+            ws.send(WsMsg::Text(
+                json!({
+                    "type": "command_result",
+                    "command_id": frame["command_id"],
+                    "ok": false,
+                    "error": { "code": engine_code, "message": engine_code },
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+            let resp = post.await.unwrap();
+            assert_eq!(resp.status(), expected_status);
+            let err_json: Value = resp.json().await.unwrap();
+            assert_eq!(err_json["detail"]["code"], expected_code);
+        }
 
         server_handle.abort();
         drop(app);

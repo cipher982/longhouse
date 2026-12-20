@@ -29545,6 +29545,36 @@
             },
             "description": "Successful Response"
           },
+          "403": {
+            "content": {
+              "application/json": {}
+            },
+            "description": "Preview forbidden or rejected by policy"
+          },
+          "404": {
+            "content": {
+              "application/json": {}
+            },
+            "description": "File unavailable on the session machine"
+          },
+          "409": {
+            "content": {
+              "application/json": {}
+            },
+            "description": "File changed while being read"
+          },
+          "413": {
+            "content": {
+              "application/json": {}
+            },
+            "description": "File exceeds the 256 MiB preview limit"
+          },
+          "415": {
+            "content": {
+              "application/json": {}
+            },
+            "description": "Request Content-Type must be application/json"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -29554,6 +29584,24 @@
               }
             },
             "description": "Validation Error"
+          },
+          "424": {
+            "content": {
+              "application/json": {}
+            },
+            "description": "Machine Agent upgrade required or transfer failed"
+          },
+          "429": {
+            "content": {
+              "application/json": {}
+            },
+            "description": "Rate limited or too many active transfers"
+          },
+          "503": {
+            "content": {
+              "application/json": {}
+            },
+            "description": "Source machine offline or timed out"
           }
         },
         "summary": "Preview Session File",

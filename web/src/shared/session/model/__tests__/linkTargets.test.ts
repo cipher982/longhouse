@@ -4,6 +4,7 @@ import {
   codeSpanWebUrl,
   parseCodeCitation,
   parseFileTarget,
+  shortenHome,
   shortenHomeCodePath,
 } from "../linkTargets";
 
@@ -65,8 +66,11 @@ describe("codeSpanWebUrl", () => {
 });
 
 describe("helpers", () => {
-  it("shortens only a whole home path", () => {
+  it("shortens only a whole home path and preserves /Users/Shared", () => {
     expect(shortenHomeCodePath("/Users/a/git/x")).toBe("~/git/x");
+    expect(shortenHomeCodePath("/Users/Shared/x")).toBeNull();
+    expect(shortenHome("/Users/Shared/x")).toBe("/Users/Shared/x");
+    expect(shortenHome("/Users/shared/x")).toBe("/Users/shared/x");
     expect(shortenHomeCodePath("/opt/x")).toBeNull();
     expect(shortenHomeCodePath("ls /Users/a")).toBeNull();
   });

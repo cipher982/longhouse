@@ -22,6 +22,7 @@ use tokio_tungstenite::tungstenite::Message;
 use uuid::Uuid;
 
 pub(super) const MAX_CONCURRENT_TRANSFERS: usize = 8;
+pub(super) const MAX_CONCURRENT_PREPARES: usize = 16;
 pub(super) const FILE_LIMIT: u64 = 256 * 1024 * 1024;
 pub(super) const INLINE_MAX_BYTES: u64 = 256 * 1024;
 pub(super) const SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
@@ -36,6 +37,74 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(130);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
+
+/// Shared across control-channel reconnects so reconnecting cannot bypass caps.
+pub(super) fn stream_permits() -> &'static Arc<tokio::sync::Semaphore> {
+    static PERMITS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+    PERMITS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_TRANSFERS)))
+}
+
+/// Separate pool so streaming uploads and prepare/inline work do not share
+/// slots. Note that 16 hung blocking syscalls (e.g. stalled NFS/FUSE) still
+/// occupy the prepare pool until the OS returns.
+pub(super) fn prepare_permits() -> &'static Arc<tokio::sync::Semaphore> {
+    static PERMITS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+    PERMITS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PREPARES)))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    size: u64,
+    modified: SystemTime,
+    ctime: i64,
+    ctime_nsec: i64,
+}
+
+impl FileStamp {
+    fn from_meta(meta: &std::fs::Metadata) -> Option<Self> {
+        Some(Self {
+            size: meta.len(),
+            modified: meta.modified().ok()?,
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+        })
+    }
+
+    fn matches(&self, meta: &std::fs::Metadata) -> bool {
+        meta.len() == self.size
+            && meta.nlink() == 1
+            && meta.modified().ok() == Some(self.modified)
+            && meta.ctime() == self.ctime
+            && meta.ctime_nsec() == self.ctime_nsec
+    }
+}
+
+/// Allow exact `~/.local/state/hatch/runs/hatch_<id>/result.txt` so Hatch
+/// review links written by an assistant preview without opening `.local`.
+fn is_hatch_result_path(relative: &Path) -> bool {
+    let parts: Vec<&str> = relative
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(os) => os.to_str(),
+            _ => None,
+        })
+        .collect();
+    if parts.len() != 6 || relative.components().count() != 6 {
+        return false;
+    }
+    let id = parts[4];
+    parts[0] == ".local"
+        && parts[1] == "state"
+        && parts[2] == "hatch"
+        && parts[3] == "runs"
+        && parts[5] == "result.txt"
+        && id.starts_with("hatch_")
+        && id.len() > "hatch_".len()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+        && !id.contains("..")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpenError {
@@ -128,7 +197,8 @@ fn open(home: &Path, cwd: &Path, path: &str) -> Result<File, OpenError> {
     let project = cwd.strip_prefix(home).ok();
     let in_project =
         project.is_some_and(|p| p.components().next().is_some()) && target.starts_with(cwd);
-    if !(relative.starts_with("Drop") || in_project) {
+    let hatch_result = is_hatch_result_path(relative);
+    if !(relative.starts_with("Drop") || in_project || hatch_result) {
         return Err(OpenError::PolicyRejected);
     }
     if matches!(
@@ -150,33 +220,51 @@ fn open(home: &Path, cwd: &Path, path: &str) -> Result<File, OpenError> {
             | "gpg"
             | "asc"
             | "der"
+            | "p8"
+            | "tfstate"
     ) {
         return Err(OpenError::PolicyRejected);
     }
-    let mut file = File::open(home).map_err(|_| OpenError::OpenFailed)?;
-    let mut parts = relative.components().peekable();
-    while let Some(part) = parts.next() {
+    // Run all lexical policy checks before opening any directory descriptor so
+    // name rejections do not depend on whether parent directories exist.
+    let mut names: Vec<std::ffi::CString> = Vec::new();
+    for (idx, part) in relative.components().enumerate() {
         let Component::Normal(name) = part else {
             return Err(OpenError::PolicyRejected);
         };
         let name = name.to_str().ok_or(OpenError::PolicyRejected)?;
         let lower = name.to_ascii_lowercase();
-        if name.starts_with('.')
+        let allow_dot_local = hatch_result && idx == 0 && name == ".local";
+        if (name.starts_with('.') && !allow_dot_local)
             || matches!(
                 lower.as_str(),
-                "library" | "appdata" | "id_rsa" | "id_ed25519" | "id_dsa" | "id_ecdsa"
+                "library"
+                    | "appdata"
+                    | "id_rsa"
+                    | "id_ed25519"
+                    | "id_dsa"
+                    | "id_ecdsa"
+                    | "kubeconfig"
+                    | "env.production"
             )
             || lower.starts_with("id_rsa.")
             || lower.starts_with("id_ed25519.")
+            || (lower.starts_with("id_") && lower.ends_with("_sk"))
+            || (lower.starts_with("service-account") && lower.ends_with(".json"))
+            || lower.contains(".tfstate.")
             || ["credential", "secret", "token", "password", "private_key"]
                 .iter()
                 .any(|key| lower.contains(key))
         {
             return Err(OpenError::PolicyRejected);
         }
-        let name = std::ffi::CString::new(name).map_err(|_| OpenError::PolicyRejected)?;
+        names.push(std::ffi::CString::new(name).map_err(|_| OpenError::PolicyRejected)?);
+    }
+    let mut file = File::open(home).map_err(|_| OpenError::OpenFailed)?;
+    let last_idx = names.len().saturating_sub(1);
+    for (idx, name) in names.iter().enumerate() {
         let mut flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-        if parts.peek().is_some() {
+        if idx < last_idx {
             flags |= libc::O_DIRECTORY;
         }
         // SAFETY: live directory fd and NUL-terminated single component.
@@ -205,13 +293,27 @@ fn open(home: &Path, cwd: &Path, path: &str) -> Result<File, OpenError> {
     Ok(file)
 }
 
-fn verify_unchanged(file: &File, expected_size: u64, expected_modified: SystemTime) -> bool {
-    let Ok(meta) = file.metadata() else {
-        return false;
-    };
-    meta.len() == expected_size
-        && meta.nlink() == 1
-        && meta.modified().ok() == Some(expected_modified)
+fn verify_unchanged(file: &File, stamp: FileStamp) -> bool {
+    file.metadata().is_ok_and(|meta| stamp.matches(&meta))
+}
+
+fn read_checked_at(
+    file: &File,
+    buf: &mut [u8],
+    offset: u64,
+    stamp: FileStamp,
+) -> Result<(), &'static str> {
+    if file.read_exact_at(buf, offset).is_err() {
+        return Err(if verify_unchanged(file, stamp) {
+            "read_failed"
+        } else {
+            "changed_during_read"
+        });
+    }
+    if !verify_unchanged(file, stamp) {
+        return Err("changed_during_read");
+    }
+    Ok(())
 }
 
 fn encode_inline_frame(id: Uuid, size: u64, bytes: &[u8]) -> Vec<u8> {
@@ -223,28 +325,16 @@ fn encode_inline_frame(id: Uuid, size: u64, bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-fn read_inline(file: &File, size: u64, modified: SystemTime) -> Result<Vec<u8>, &'static str> {
-    let total = usize::try_from(size).map_err(|_| "too_large")?;
+fn read_inline(file: &File, stamp: FileStamp) -> Result<Vec<u8>, &'static str> {
+    let total = usize::try_from(stamp.size).map_err(|_| "too_large")?;
     let mut out = vec![0u8; total];
     let mut offset = 0usize;
     while offset < total {
         let end = (offset + READ_CHUNK_BYTES).min(total);
-        if file
-            .read_exact_at(&mut out[offset..end], offset as u64)
-            .is_err()
-        {
-            return Err(if verify_unchanged(file, size, modified) {
-                "read_failed"
-            } else {
-                "changed_during_read"
-            });
-        }
-        if !verify_unchanged(file, size, modified) {
-            return Err("changed_during_read");
-        }
+        read_checked_at(file, &mut out[offset..end], offset as u64, stamp)?;
         offset = end;
     }
-    if total == 0 && !verify_unchanged(file, size, modified) {
+    if total == 0 && !verify_unchanged(file, stamp) {
         return Err("changed_during_read");
     }
     Ok(out)
@@ -264,8 +354,7 @@ pub(super) struct UploadJob {
     api_url: String,
     api_token: String,
     file: Arc<File>,
-    size: u64,
-    modified: SystemTime,
+    stamp: FileStamp,
     segment_bytes: u64,
     compress: bool,
     started_at: Instant,
@@ -279,7 +368,7 @@ impl UploadJob {
                 tracing::info!(
                     session_id = %self.session,
                     outcome = "ok",
-                    raw_bytes = self.size,
+                    raw_bytes = self.stamp.size,
                     wire_bytes,
                     compressed = self.compress,
                     segments,
@@ -292,7 +381,7 @@ impl UploadJob {
                     session_id = %self.session,
                     outcome = "failed",
                     reason,
-                    raw_bytes = self.size,
+                    raw_bytes = self.stamp.size,
                     wire_bytes,
                     compressed = self.compress,
                     segments,
@@ -315,8 +404,8 @@ impl UploadJob {
         let mut offset = 0u64;
         let mut segment = 0u32;
         let mut total_wire = 0u64;
-        while offset < self.size {
-            let seg_len = (self.size - offset).min(self.segment_bytes);
+        while offset < self.stamp.size {
+            let seg_len = (self.stamp.size - offset).min(self.segment_bytes);
             let url = format!(
                 "{base}/api/agents/preview-streams/{}/{segment}",
                 self.ticket
@@ -326,8 +415,7 @@ impl UploadJob {
                 &url,
                 &self.api_token,
                 self.file.clone(),
-                self.size,
-                self.modified,
+                self.stamp,
                 offset,
                 seg_len,
                 self.compress,
@@ -406,8 +494,7 @@ impl Write for ChannelWriter {
 
 fn stream_segment_blocking(
     file: &File,
-    total_size: u64,
-    modified: SystemTime,
+    stamp: FileStamp,
     offset: u64,
     seg_len: u64,
     compress: bool,
@@ -427,18 +514,9 @@ fn stream_segment_blocking(
             .map_err(|_| "zstd_init_failed")?;
         while read_pos < end {
             let take = (end - read_pos).min(READ_CHUNK_BYTES as u64) as usize;
-            if file.read_exact_at(&mut scratch[..take], read_pos).is_err() {
-                let reason = if verify_unchanged(file, total_size, modified) {
-                    "read_failed"
-                } else {
-                    "changed_during_read"
-                };
+            if let Err(reason) = read_checked_at(file, &mut scratch[..take], read_pos, stamp) {
                 let _ = tx.blocking_send(Err(std::io::Error::other(reason)));
                 return Err(reason);
-            }
-            if !verify_unchanged(file, total_size, modified) {
-                let _ = tx.blocking_send(Err(std::io::Error::other("changed_during_read")));
-                return Err("changed_during_read");
             }
             if encoder.write_all(&scratch[..take]).is_err() {
                 return Err("upload_aborted");
@@ -453,18 +531,9 @@ fn stream_segment_blocking(
     } else {
         while read_pos < end {
             let take = (end - read_pos).min(READ_CHUNK_BYTES as u64) as usize;
-            if file.read_exact_at(&mut scratch[..take], read_pos).is_err() {
-                let reason = if verify_unchanged(file, total_size, modified) {
-                    "read_failed"
-                } else {
-                    "changed_during_read"
-                };
+            if let Err(reason) = read_checked_at(file, &mut scratch[..take], read_pos, stamp) {
                 let _ = tx.blocking_send(Err(std::io::Error::other(reason)));
                 return Err(reason);
-            }
-            if !verify_unchanged(file, total_size, modified) {
-                let _ = tx.blocking_send(Err(std::io::Error::other("changed_during_read")));
-                return Err("changed_during_read");
             }
             if tx.blocking_send(Ok(scratch[..take].to_vec())).is_err() {
                 return Err("upload_aborted");
@@ -481,8 +550,7 @@ async fn upload_segment(
     url: &str,
     api_token: &str,
     file: Arc<File>,
-    total_size: u64,
-    modified: SystemTime,
+    stamp: FileStamp,
     offset: u64,
     seg_len: u64,
     compress: bool,
@@ -494,16 +562,7 @@ async fn upload_segment(
     let last_progress_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let progress_stream = last_progress_ms.clone();
     let reader_handle = tokio::task::spawn_blocking(move || {
-        stream_segment_blocking(
-            &file,
-            total_size,
-            modified,
-            offset,
-            seg_len,
-            compress,
-            tx,
-            wire_reader,
-        )
+        stream_segment_blocking(&file, stamp, offset, seg_len, compress, tx, wire_reader)
     });
 
     let (eof_tx, eof_rx) = oneshot::channel::<()>();
@@ -739,10 +798,10 @@ fn prepare_file_stream_with_home(
                 reason = err.reason(),
                 "Session file preview"
             );
-            let code = if err == OpenError::TooLarge {
-                "too_large"
-            } else {
-                "unavailable"
+            let code = match err {
+                OpenError::TooLarge => "too_large",
+                OpenError::PolicyRejected | OpenError::Hardlink => "policy_rejected",
+                _ => "unavailable",
             };
             return (command_error_msg(raw_cid, code, "File unavailable"), None);
         }
@@ -759,7 +818,7 @@ fn prepare_file_stream_with_home(
             None,
         );
     };
-    let Ok(modified) = meta.modified() else {
+    let Some(stamp) = FileStamp::from_meta(&meta) else {
         tracing::info!(
             session_id = %session,
             outcome = "rejected",
@@ -771,7 +830,7 @@ fn prepare_file_stream_with_home(
             None,
         );
     };
-    let size = meta.len();
+    let size = stamp.size;
     if size > FILE_LIMIT {
         tracing::info!(
             session_id = %session,
@@ -786,7 +845,7 @@ fn prepare_file_stream_with_home(
     }
 
     if size <= inline_max {
-        return match read_inline(&file, size, modified) {
+        return match read_inline(&file, stamp) {
             Ok(bytes) => {
                 tracing::info!(
                     session_id = %session,
@@ -811,10 +870,12 @@ fn prepare_file_stream_with_home(
                     elapsed_ms = started_at.elapsed().as_millis() as u64,
                     "Session file preview"
                 );
-                (
-                    command_error_msg(raw_cid, "unavailable", "File unavailable"),
-                    None,
-                )
+                let code = if reason == "changed_during_read" {
+                    "changed"
+                } else {
+                    "unavailable"
+                };
+                (command_error_msg(raw_cid, code, "File unavailable"), None)
             }
         };
     }
@@ -864,8 +925,7 @@ fn prepare_file_stream_with_home(
         api_url: api_url.to_owned(),
         api_token: api_token.to_owned(),
         file: Arc::new(file),
-        size,
-        modified,
+        stamp,
         segment_bytes,
         compress: should_compress_path(path),
         started_at,
@@ -960,8 +1020,8 @@ mod tests {
         let data = vec![b'a'; 70 * 1024];
         std::fs::write(&path, &data).unwrap();
         let file = File::open(&path).unwrap();
-        let modified = file.metadata().unwrap().modified().unwrap();
-        let got = read_inline(&file, data.len() as u64, modified).unwrap();
+        let stamp = FileStamp::from_meta(&file.metadata().unwrap()).unwrap();
+        let got = read_inline(&file, stamp).unwrap();
         assert_eq!(got, data);
 
         let id = Uuid::new_v4();
@@ -975,9 +1035,61 @@ mod tests {
 
         std::fs::write(&path, b"changed").unwrap();
         assert_eq!(
-            read_inline(&file, data.len() as u64, modified).unwrap_err(),
+            read_inline(&file, stamp).unwrap_err(),
             "changed_during_read"
         );
+    }
+
+    #[test]
+    fn hatch_result_allowlist_and_sensitive_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let cwd = home.join("git/demo");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let run_dir = home.join(".local/state/hatch/runs/hatch_20261219T000000Z_abc123");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        std::fs::write(run_dir.join("result.txt"), b"review ok").unwrap();
+        std::fs::write(run_dir.join("request.txt"), b"no").unwrap();
+        std::fs::write(run_dir.join("stdout.jsonl"), b"no").unwrap();
+        let nested = run_dir.join("sub");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("result.txt"), b"no").unwrap();
+
+        let ok_path = run_dir.join("result.txt");
+        assert!(open(home, &cwd, ok_path.to_str().unwrap()).is_ok());
+        assert_eq!(
+            open(home, &cwd, run_dir.join("request.txt").to_str().unwrap()).unwrap_err(),
+            OpenError::PolicyRejected
+        );
+        assert_eq!(
+            open(home, &cwd, run_dir.join("stdout.jsonl").to_str().unwrap()).unwrap_err(),
+            OpenError::PolicyRejected
+        );
+        assert_eq!(
+            open(home, &cwd, nested.join("result.txt").to_str().unwrap()).unwrap_err(),
+            OpenError::PolicyRejected
+        );
+        std::fs::write(home.join(".local/other.txt"), b"no").unwrap();
+        assert_eq!(
+            open(home, &cwd, home.join(".local/other.txt").to_str().unwrap()).unwrap_err(),
+            OpenError::PolicyRejected
+        );
+        for name in [
+            "service-account-prod.json",
+            "terraform.tfstate",
+            "terraform.tfstate.backup",
+            "AuthKey_ABC123.p8",
+            "kubeconfig",
+            "id_ed25519_sk",
+            "env.production",
+        ] {
+            std::fs::write(cwd.join(name), b"no").unwrap();
+            assert_eq!(
+                open(home, &cwd, name).unwrap_err(),
+                OpenError::PolicyRejected,
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -988,21 +1100,12 @@ mod tests {
         let data_len = data.len() as u64;
         std::fs::write(&path, data.as_bytes()).unwrap();
         let file = File::open(&path).unwrap();
-        let modified = file.metadata().unwrap().modified().unwrap();
+        let stamp = FileStamp::from_meta(&file.metadata().unwrap()).unwrap();
         let (tx, mut rx) = mpsc::channel(64);
         let wire = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let wire_reader = wire.clone();
         let handle = std::thread::spawn(move || {
-            stream_segment_blocking(
-                &file,
-                data_len,
-                modified,
-                0,
-                data_len,
-                true,
-                tx,
-                wire_reader,
-            )
+            stream_segment_blocking(&file, stamp, 0, data_len, true, tx, wire_reader)
         });
         let mut compressed = Vec::new();
         while let Some(chunk) = rx.blocking_recv() {
@@ -1021,122 +1124,142 @@ mod tests {
     async fn spawn_put_collector() -> (
         String,
         tokio::sync::mpsc::UnboundedReceiver<(String, Vec<(String, String)>, Vec<u8>)>,
+        Arc<std::sync::atomic::AtomicUsize>,
     ) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let accepts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let accepts_bg = accepts.clone();
         tokio::spawn(async move {
             loop {
                 let Ok((mut sock, _)) = listener.accept().await else {
                     break;
                 };
+                accepts_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let tx = tx.clone();
                 tokio::spawn(async move {
                     let mut buf = Vec::new();
                     let mut tmp = [0u8; 8192];
-                    let header_end = loop {
-                        let Ok(n) = sock.read(&mut tmp).await else {
-                            return;
-                        };
-                        if n == 0 {
-                            return;
-                        }
-                        buf.extend_from_slice(&tmp[..n]);
-                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                            break pos;
-                        }
-                    };
-                    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
-                    let mut lines = head.split("\r\n");
-                    let req_line = lines.next().unwrap_or("");
-                    let path = req_line.split_whitespace().nth(1).unwrap_or("").to_string();
-                    let mut headers = Vec::new();
-                    let mut content_length: Option<usize> = None;
-                    let mut chunked = false;
-                    for line in lines {
-                        if let Some((k, v)) = line.split_once(':') {
-                            let kl = k.trim().to_ascii_lowercase();
-                            let vl = v.trim().to_string();
-                            if kl == "content-length" {
-                                content_length = vl.parse().ok();
-                            } else if kl == "transfer-encoding"
-                                && vl.to_ascii_lowercase().contains("chunked")
-                            {
-                                chunked = true;
+                    loop {
+                        let header_end = loop {
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break pos;
                             }
-                            headers.push((kl, vl));
-                        }
-                    }
-                    let mut rest = buf[header_end + 4..].to_vec();
-                    let body = if chunked {
-                        let mut out = Vec::new();
-                        let mut cursor = 0usize;
-                        loop {
-                            let line_end = loop {
-                                if let Some(pos) =
-                                    rest[cursor..].windows(2).position(|w| w == b"\r\n")
-                                {
-                                    break cursor + pos;
-                                }
-                                let Ok(n) = sock.read(&mut tmp).await else {
-                                    return;
-                                };
-                                if n == 0 {
-                                    return;
-                                }
-                                rest.extend_from_slice(&tmp[..n]);
-                            };
-                            let size_str =
-                                std::str::from_utf8(&rest[cursor..line_end]).unwrap().trim();
-                            let chunk_size =
-                                usize::from_str_radix(size_str.split(';').next().unwrap(), 16)
-                                    .unwrap();
-                            cursor = line_end + 2;
-                            if chunk_size == 0 {
-                                break out;
-                            }
-                            while rest.len() < cursor + chunk_size + 2 {
-                                let Ok(n) = sock.read(&mut tmp).await else {
-                                    return;
-                                };
-                                if n == 0 {
-                                    return;
-                                }
-                                rest.extend_from_slice(&tmp[..n]);
-                            }
-                            out.extend_from_slice(&rest[cursor..cursor + chunk_size]);
-                            cursor += chunk_size + 2;
-                        }
-                    } else {
-                        let need = content_length.unwrap_or(0);
-                        while rest.len() < need {
                             let Ok(n) = sock.read(&mut tmp).await else {
                                 return;
                             };
                             if n == 0 {
                                 return;
                             }
-                            rest.extend_from_slice(&tmp[..n]);
+                            buf.extend_from_slice(&tmp[..n]);
+                        };
+                        let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                        let mut lines = head.split("\r\n");
+                        let req_line = lines.next().unwrap_or("");
+                        let path = req_line.split_whitespace().nth(1).unwrap_or("").to_string();
+                        let mut headers = Vec::new();
+                        let mut content_length: Option<usize> = None;
+                        let mut chunked = false;
+                        for line in lines {
+                            if let Some((k, v)) = line.split_once(':') {
+                                let kl = k.trim().to_ascii_lowercase();
+                                let vl = v.trim().to_string();
+                                if kl == "content-length" {
+                                    content_length = vl.parse().ok();
+                                } else if kl == "transfer-encoding"
+                                    && vl.to_ascii_lowercase().contains("chunked")
+                                {
+                                    chunked = true;
+                                }
+                                headers.push((kl, vl));
+                            }
                         }
-                        rest.truncate(need);
-                        rest
-                    };
-                    let _ = tx.send((path, headers.clone(), body));
-                    // Simulate WAN latency after the final byte so Content-Length
-                    // body_stream drop races with the watchdog before 200 OK arrives.
-                    if !headers.iter().any(|(k, _)| k == "content-encoding") {
-                        tokio::time::sleep(Duration::from_millis(150)).await;
+                        let mut rest = buf[header_end + 4..].to_vec();
+                        let (body, leftover) = if chunked {
+                            let mut out = Vec::new();
+                            let mut cursor = 0usize;
+                            loop {
+                                let line_end = loop {
+                                    if let Some(pos) =
+                                        rest[cursor..].windows(2).position(|w| w == b"\r\n")
+                                    {
+                                        break cursor + pos;
+                                    }
+                                    let Ok(n) = sock.read(&mut tmp).await else {
+                                        return;
+                                    };
+                                    if n == 0 {
+                                        return;
+                                    }
+                                    rest.extend_from_slice(&tmp[..n]);
+                                };
+                                let size_str =
+                                    std::str::from_utf8(&rest[cursor..line_end]).unwrap().trim();
+                                let chunk_size =
+                                    usize::from_str_radix(size_str.split(';').next().unwrap(), 16)
+                                        .unwrap();
+                                cursor = line_end + 2;
+                                if chunk_size == 0 {
+                                    while rest.len() < cursor + 2 {
+                                        let Ok(n) = sock.read(&mut tmp).await else {
+                                            return;
+                                        };
+                                        if n == 0 {
+                                            return;
+                                        }
+                                        rest.extend_from_slice(&tmp[..n]);
+                                    }
+                                    break (out, rest[cursor + 2..].to_vec());
+                                }
+                                while rest.len() < cursor + chunk_size + 2 {
+                                    let Ok(n) = sock.read(&mut tmp).await else {
+                                        return;
+                                    };
+                                    if n == 0 {
+                                        return;
+                                    }
+                                    rest.extend_from_slice(&tmp[..n]);
+                                }
+                                out.extend_from_slice(&rest[cursor..cursor + chunk_size]);
+                                cursor += chunk_size + 2;
+                            }
+                        } else {
+                            let need = content_length.unwrap_or(0);
+                            while rest.len() < need {
+                                let Ok(n) = sock.read(&mut tmp).await else {
+                                    return;
+                                };
+                                if n == 0 {
+                                    return;
+                                }
+                                rest.extend_from_slice(&tmp[..n]);
+                            }
+                            let leftover = rest.split_off(need);
+                            (rest, leftover)
+                        };
+                        buf = leftover;
+                        let _ = tx.send((path, headers.clone(), body));
+                        // Simulate WAN latency after the final byte so Content-Length
+                        // body_stream drop races with the watchdog before 200 OK arrives.
+                        if !headers.iter().any(|(k, _)| k == "content-encoding") {
+                            tokio::time::sleep(Duration::from_millis(150)).await;
+                        }
+                        if sock
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n",
+                            )
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
                     }
-                    let _ = sock
-                        .write_all(
-                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                        )
-                        .await;
                 });
             }
         });
-        (format!("http://{addr}"), rx)
+        (format!("http://{addr}"), rx, accepts)
     }
 
     #[tokio::test]
@@ -1205,7 +1328,7 @@ mod tests {
         crate::state::preview_links::observe_with_home(&conn, home, &session, &parsed);
         drop(conn);
 
-        let (api_url, mut rx) = spawn_put_collector().await;
+        let (api_url, mut rx, accepts) = spawn_put_collector().await;
         let permits = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_TRANSFERS));
 
         let make_frame = |path: &Path, seg_bytes: u64, with_sid: bool| {
@@ -1302,6 +1425,7 @@ mod tests {
         assert_eq!(body, bin_data);
 
         // Multi-segment HTML (256 KiB segments -> 3 PUT requests /0, /1, /2)
+        let before_multi = accepts.load(std::sync::atomic::Ordering::SeqCst);
         let (_, job) = prepare_file_stream_with_home(
             &make_frame(&html_path, 256 * 1024, true),
             &db_path,
@@ -1321,6 +1445,11 @@ mod tests {
             reassembled.extend_from_slice(&zstd::stream::decode_all(body.as_slice()).unwrap());
         }
         assert_eq!(reassembled, html_data.as_bytes());
+        assert_eq!(
+            accepts.load(std::sync::atomic::Ordering::SeqCst),
+            before_multi,
+            "multi-segment PUTs should reuse the pooled keep-alive connection"
+        );
 
         // Missing session_id rejected
         let (msg, job) = prepare_file_stream_with_home(
@@ -1358,21 +1487,12 @@ mod tests {
         let data = vec![b'm'; 200 * 1024];
         std::fs::write(&path, &data).unwrap();
         let file = File::open(&path).unwrap();
-        let modified = file.metadata().unwrap().modified().unwrap();
+        let stamp = FileStamp::from_meta(&file.metadata().unwrap()).unwrap();
         // Modify file in place with identical length before reading chunk 0.
         std::fs::write(&path, vec![b'x'; 200 * 1024]).unwrap();
         let (tx, mut rx) = mpsc::channel(16);
         let wire = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let res = stream_segment_blocking(
-            &file,
-            data.len() as u64,
-            modified,
-            0,
-            data.len() as u64,
-            true,
-            tx,
-            wire,
-        );
+        let res = stream_segment_blocking(&file, stamp, 0, data.len() as u64, true, tx, wire);
         // Same-second mtime could match on coarse FS; force truncation if still matching.
         if let Err(err) = res {
             assert_eq!(err, "changed_during_read");
@@ -1387,16 +1507,8 @@ mod tests {
             std::fs::write(&path, b"short").unwrap();
             let (tx2, _rx2) = mpsc::channel(16);
             let wire2 = Arc::new(std::sync::atomic::AtomicU64::new(0));
-            let res2 = stream_segment_blocking(
-                &file,
-                data.len() as u64,
-                modified,
-                0,
-                data.len() as u64,
-                false,
-                tx2,
-                wire2,
-            );
+            let res2 =
+                stream_segment_blocking(&file, stamp, 0, data.len() as u64, false, tx2, wire2);
             assert_eq!(res2.unwrap_err(), "changed_during_read");
         }
     }

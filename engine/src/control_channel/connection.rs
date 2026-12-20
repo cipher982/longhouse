@@ -392,10 +392,9 @@ pub(super) async fn run_once(
         Reply(String, Message, bool),
         Done(String),
     }
-    let file_permits = Arc::new(tokio::sync::Semaphore::new(
-        preview::MAX_CONCURRENT_TRANSFERS,
-    ));
-    let (file_tx, mut file_rx) = mpsc::channel::<FileEvent>(16);
+    let prepare_permits = preview::prepare_permits().clone();
+    let stream_permits = preview::stream_permits().clone();
+    let (file_tx, mut file_rx) = mpsc::channel::<FileEvent>(24);
     let (command_result_tx, mut command_result_rx) = mpsc::unbounded_channel::<(String, Value)>();
     let (live_preview_tx, mut live_preview_rx) =
         mpsc::channel::<String>(super::live_previews::LIVE_PREVIEW_QUEUE_CAPACITY);
@@ -516,44 +515,59 @@ pub(super) async fn run_once(
                         tracing::debug!(command_id, "Ignoring duplicate in-flight session.file_stream");
                         continue;
                     }
-                    let Ok(permit) = file_permits.clone().try_acquire_owned() else {
+                    let Ok(prepare_permit) = prepare_permits.clone().try_acquire_owned() else {
                         let error = command_error(&command_id, "busy", "Transfer busy");
                         send_control_message(&mut stream, Message::Text(error.to_string().into()), "busy", status).await?;
                         continue;
                     };
                     in_flight_commands.insert(command_id.clone());
                     let tx = file_tx.clone();
+                    let stream_permits = stream_permits.clone();
                     let db = crate::state::db::resolve_db_path(config.db_path.as_deref());
                     let api_url = config.api_url.clone();
                     let api_token = config.api_token.clone();
                     tokio::spawn(async move {
                         let cid = command_id.clone();
-                        let prepared = tokio::task::spawn_blocking(move || {
-                            let Ok(db_path) = db else {
-                                return (
-                                    Message::Text(command_error(&cid, "unavailable", "File unavailable").to_string().into()),
-                                    None,
-                                );
-                            };
-                            preview::prepare_file_stream(&frame, &db_path, &api_url, api_token.as_deref())
-                        })
+                        let prepared = tokio::time::timeout(
+                            Duration::from_secs(12),
+                            tokio::task::spawn_blocking(move || {
+                                let _prepare_permit = prepare_permit;
+                                let Ok(db_path) = db else {
+                                    return (
+                                        Message::Text(command_error(&cid, "unavailable", "File unavailable").to_string().into()),
+                                        None,
+                                    );
+                                };
+                                preview::prepare_file_stream(&frame, &db_path, &api_url, api_token.as_deref())
+                            }),
+                        )
                         .await;
                         match prepared {
-                            Ok((reply, Some(upload))) => {
+                            Ok(Ok((reply, Some(upload)))) => {
+                                let Ok(stream_permit) = stream_permits.try_acquire_owned() else {
+                                    let err = command_error(&command_id, "busy", "Transfer busy");
+                                    let _ = tx
+                                        .send(FileEvent::Reply(
+                                            command_id,
+                                            Message::Text(err.to_string().into()),
+                                            false,
+                                        ))
+                                        .await;
+                                    return;
+                                };
                                 if tx
                                     .send(FileEvent::Reply(command_id.clone(), reply, true))
                                     .await
                                     .is_ok()
                                 {
-                                    upload.run(permit).await;
+                                    upload.run(stream_permit).await;
                                 }
                                 let _ = tx.send(FileEvent::Done(command_id)).await;
                             }
-                            Ok((reply, None)) => {
+                            Ok(Ok((reply, None))) => {
                                 let _ = tx.send(FileEvent::Reply(command_id, reply, false)).await;
-                                drop(permit);
                             }
-                            Err(_) => {
+                            Ok(Err(_)) | Err(_) => {
                                 let err = command_error(&command_id, "unavailable", "File unavailable");
                                 let _ = tx
                                     .send(FileEvent::Reply(
@@ -562,7 +576,6 @@ pub(super) async fn run_once(
                                         false,
                                     ))
                                     .await;
-                                drop(permit);
                             }
                         }
                     });

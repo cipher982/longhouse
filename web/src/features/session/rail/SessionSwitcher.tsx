@@ -17,7 +17,12 @@ import {
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import ReactMarkdown from "react-markdown";
-import { MARKDOWN_INLINE_COMPONENTS, MARKDOWN_PLUGINS, markdownUrlTransform } from "../MarkdownBody";
+import {
+  FilePreviewSessionContext,
+  MARKDOWN_INLINE_COMPONENTS,
+  MARKDOWN_PLUGINS,
+  markdownUrlTransform,
+} from "../MarkdownBody";
 import type {
   AgentSessionFilters,
   AgentSessionWorkspaceResponse,
@@ -130,7 +135,9 @@ function SwitcherPreview({ row }: { row: SwitcherRow }) {
     <div className="session-switcher__ask">
       <span>{askIsNewer ? "Newest ask, no reply yet" : "Last ask"}</span>
       <div className="session-switcher__md">
-        <PreviewMarkdown text={ask} />
+        <FilePreviewSessionContext.Provider value={row.id}>
+          <PreviewMarkdown text={ask} />
+        </FilePreviewSessionContext.Provider>
       </div>
     </div>
   ) : null;
@@ -151,7 +158,9 @@ function SwitcherPreview({ row }: { row: SwitcherRow }) {
         <>
           {askIsNewer ? <p className="session-switcher__label">Earlier reply</p> : null}
           <div className="session-switcher__reply session-switcher__md" data-testid="session-switcher-reply">
-            <PreviewMarkdown text={reply} />
+            <FilePreviewSessionContext.Provider value={row.id}>
+              <PreviewMarkdown text={reply} />
+            </FilePreviewSessionContext.Provider>
           </div>
         </>
       ) : loading ? (
