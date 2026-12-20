@@ -1563,6 +1563,13 @@
       ]
     },
     {
+      "path": "scripts/qa/ios_http_outbox_fixture.py",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "scripts/qa/opencode-console-product-e2e.py",
       "providers": [
         "cursor",

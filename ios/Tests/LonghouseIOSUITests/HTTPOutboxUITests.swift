@@ -99,6 +99,7 @@ final class HTTPOutboxUITests: XCTestCase {
         XCTAssertTrue(actions.waitToExist(timeout: Self.timeout), "real composer action menu did not load")
 
         _ = try await waitForState(configuration, timeout: Self.timeout) { $0.archiveReads > 0 }
+        XCTAssertTrue(app.buttons["session-agent-chip"].waitToExist(timeout: 5))
         let archiveFrame = XCTAttachment(screenshot: app.screenshot())
         archiveFrame.name = "http-outbox-archive-after-thumbnail-failure"
         archiveFrame.lifetime = .keepAlways
@@ -155,7 +156,8 @@ final class HTTPOutboxUITests: XCTestCase {
         let firstPost = try XCTUnwrap(retryState.posts.first)
         XCTAssertEqual(firstPost.text, message)
         XCTAssertEqual(firstPost.intent, "auto")
-        XCTAssertEqual(firstPost.model, "gpt-5.6-luna")
+        // The saved model hydrates the chip. Only a manual choice sends an override.
+        XCTAssertEqual(firstPost.model, "")
         XCTAssertGreaterThan(firstPost.attachmentBytes, 0)
         XCTAssertEqual(firstPost.mimeType, "image/jpeg")
         XCTAssertFalse(firstPost.clientRequestId.isEmpty)
@@ -243,7 +245,7 @@ final class HTTPOutboxUITests: XCTestCase {
         XCTAssertEqual(finalState.posts.count, 2)
         XCTAssertEqual(finalPost.clientRequestId, firstPost.clientRequestId)
         XCTAssertEqual(retriedPost.clientRequestId, firstPost.clientRequestId)
-        XCTAssertEqual(finalPost.model, "gpt-5.6-luna")
+        XCTAssertEqual(finalPost.model, firstPost.model)
         XCTAssertEqual(retriedPost.model, finalPost.model)
         XCTAssertEqual(finalPost.attachmentSha256, firstPost.attachmentSha256)
         XCTAssertEqual(retriedPost.attachmentSha256, firstPost.attachmentSha256)
@@ -271,7 +273,7 @@ final class HTTPOutboxUITests: XCTestCase {
             "receipt_enabled_after_relaunch": finalState.receiptEnabled,
             "receipt_status": servedReceipt.status,
             "retried_request_id": retriedPost.clientRequestId,
-            "selected_model": finalPost.model,
+            "model_override": finalPost.model,
             "turn_state": servedReceipt.turn.state,
             "receipt_disposition": servedReceipt.disposition,
         ]

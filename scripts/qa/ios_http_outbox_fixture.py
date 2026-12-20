@@ -209,6 +209,23 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 state = {}
             self.send_json(200, state)
             return
+        if path == f"/api/sessions/{self.proof.session_id}/continuation-targets":
+            if not self.require_auth():
+                return
+            origin = {
+                "device_id": "proof-device",
+                "machine_name": "studio",
+                "online": True,
+                "is_origin": True,
+                "mechanism": "native_fork",
+                "default_cwd": "/tmp/ios-http-proof",
+                "workspaces": [],
+                "provider_available": True,
+                "other_providers": ["claude"],
+            }
+            remote = {**origin, "device_id": "remote", "machine_name": "remote", "is_origin": False, "other_providers": []}
+            self.send_json(200, {"provider": "codex", "targets": [origin, remote]})
+            return
         if path == "/api/timeline/sessions":
             if not self.require_auth():
                 return
