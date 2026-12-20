@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use longhouse_catalog_core::turn_index::{
-    build_turns, infers_branches_from_parent_links, primary_source, rank_timeline_filters,
+    build_turns, infers_branches_from_parent_links, primary_source,
 };
 use longhouse_core::state_projector::project_catalog_session_facts;
 
@@ -89,51 +89,25 @@ pub async fn timeline_filters_handler(
     }
     let include_hidden = query.include_hidden.unwrap_or(false);
 
-    let mut all_rows: Vec<Value> = Vec::new();
-    for offset in [0_i64, 100, 200] {
-        let rpc_params = json!({
-            "project": Value::Null,
-            "provider": Value::Null,
-            "environment": Value::Null,
-            "include_test": include_hidden,
-            "hide_autonomous": !include_hidden,
-            "include_automation": include_hidden,
-            "include_hidden": include_hidden,
-            "device_id": Value::Null,
-            "days_back": days_back,
-            "limit": 100,
-            "offset": offset,
-            "owner_id": owner_id,
-            "include_state_heads": true,
-        });
-        let snapshot = match state
-            .catalog
-            .call("session.timeline.list.v2", rpc_params)
-            .await
-        {
-            Ok(v) => v,
-            Err(err) => {
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({"detail": format!("catalogd filters read failed: {err}")})),
-                )
-                    .into_response();
-            }
-        };
-        let total = snapshot.get("total").and_then(Value::as_i64).unwrap_or(0);
-        let page_rows = snapshot
-            .get("rows")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let count = page_rows.len() as i64;
-        all_rows.extend(page_rows);
-        if count == 0 || offset + count >= total {
-            break;
+    let params = json!({
+        "owner_id": owner_id,
+        "days_back": days_back,
+        "include_hidden": include_hidden,
+    });
+    let payload = match state
+        .catalog
+        .call("session.timeline.filters.read.v2", params)
+        .await
+    {
+        Ok(value) => value,
+        Err(err) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"detail": format!("catalogd filters read failed: {err}")})),
+            )
+                .into_response();
         }
-    }
-
-    let payload = rank_timeline_filters(&all_rows);
+    };
     let mut resp = (StatusCode::OK, Json(payload)).into_response();
     resp.headers_mut().insert(
         header::CACHE_CONTROL,

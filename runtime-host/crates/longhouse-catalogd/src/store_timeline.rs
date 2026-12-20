@@ -1,7 +1,5 @@
-//! Store implementation for Slice 2b-W8j-c (3 pure-read RPCs sharing `list_session_timeline`):
-//! - `session.timeline.list.v2`
-//! - `session.titles.search.v2`
-//! - `machine.activity.summary.v2`
+//! SQLite timeline candidate selection and projections for pages, filters,
+//! title search and machine activity.
 
 use std::collections::{HashMap, HashSet};
 
@@ -27,6 +25,15 @@ use crate::store_session_views::enrich_subagent_child_stats;
 const CONSOLE_TURN_FRESHNESS_SECS: i64 = 30 * 60;
 
 #[derive(Debug, Clone)]
+pub enum TimelineView {
+    LegacyPage,
+    Page,
+    Filters,
+    Titles(String),
+    MachineActivity { utc_offset_minutes: i32 },
+}
+
+#[derive(Debug, Clone)]
 pub struct TimelineRequest {
     pub project: Option<String>,
     pub provider: Option<String>,
@@ -40,10 +47,7 @@ pub struct TimelineRequest {
     pub limit: i64,
     pub offset: i64,
     pub owner_id: Option<i64>,
-    pub include_state_heads: bool,
-    pub title_query: Option<String>,
-    pub machine_activity: bool,
-    pub utc_offset_minutes: i32,
+    pub view: TimelineView,
     pub session_ids: Option<Vec<String>>,
 }
 
@@ -960,6 +964,50 @@ pub(crate) fn attach_delegation_children(
     Ok(())
 }
 
+// Rank the same window as the first three 100-row pages in one snapshot.
+// Keep the catalog/storage precedence from assemble_session_facts: storage
+// owns activity, live identity wins even when the device is unknown, and a
+// missing project falls back to storage. Never hydrate transcripts or heads.
+fn timeline_filters(
+    conn: &Connection,
+    candidates_sql: &str,
+    b: &mut SqlBuilder,
+    limit: i64,
+) -> Result<Value, StoreError> {
+    use crate::store_session_facts::opt_trunc;
+    let limit = b.bind_int(limit);
+    let sql = format!(
+        "WITH page AS (
+            SELECT session_id, open_now, order_at FROM ({candidates_sql})
+            ORDER BY open_now DESC, order_at DESC, session_id DESC LIMIT {limit}
+         )
+         SELECT COALESCE(c.project, s.project), COALESCE(c.provider, s.provider),
+                CASE WHEN c.session_id IS NULL THEN s.machine_id ELSE c.device_id END,
+                CASE WHEN s.session_id IS NULL THEN c.last_activity_at ELSE s.last_activity_at END,
+                COALESCE(c.started_at, s.started_at)
+         FROM page p
+         LEFT JOIN live_session_catalog c ON c.session_id = p.session_id
+         LEFT JOIN sessions s ON s.session_id = p.session_id
+         WHERE NOT EXISTS (SELECT 1 FROM session_tombstones t WHERE t.session_id = p.session_id)
+         ORDER BY p.open_now DESC, p.order_at DESC, p.session_id DESC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(b.params.iter()), |row| {
+        let text = |i: usize| row.get::<_, Option<String>>(i);
+        Ok(json!({"facts": {"catalog": {
+            "project": opt_trunc(text(0)?.as_deref(), 255),
+            "provider": opt_trunc(text(1)?.as_deref(), 64),
+            "device_id": opt_trunc(text(2)?.as_deref(), 255),
+            "last_activity_at": encode_sqlite_dt(text(3)?.as_deref()),
+            "started_at": encode_sqlite_dt(text(4)?.as_deref()),
+        }}}))
+    })?;
+    let rows = rows.collect::<Result<Vec<_>, _>>()?;
+    Ok(longhouse_catalog_core::turn_index::rank_timeline_filters(
+        &rows,
+    ))
+}
+
 impl CatalogReadStore {
     /// Mirrors `SessionsMixin.list_session_timeline`.
     pub fn list_session_timeline(
@@ -973,7 +1021,7 @@ impl CatalogReadStore {
         let mut since: Option<DateTime<Utc>> =
             req.days_back.map(|d| observed_at - Duration::days(d));
         let mut machine_window_start: Option<DateTime<Utc>> = None;
-        if req.machine_activity {
+        if let TimelineView::MachineActivity { utc_offset_minutes } = req.view {
             let days_back = req.days_back.ok_or_else(|| {
                 StoreError::Sqlite("machine activity requires days_back and owner_id".to_string())
             })?;
@@ -982,7 +1030,7 @@ impl CatalogReadStore {
                     "machine activity requires days_back and owner_id".to_string(),
                 ));
             }
-            let offset = Duration::minutes(i64::from(req.utc_offset_minutes));
+            let offset = Duration::minutes(i64::from(utc_offset_minutes));
             let local_first_day =
                 (observed_at + offset).date_naive() - Duration::days(days_back - 1);
             let local_midnight_utc =
@@ -991,19 +1039,18 @@ impl CatalogReadStore {
             since = Some(local_midnight_utc);
         }
 
-        let title_terms: Vec<String> = match req.title_query.as_deref() {
-            Some(q) => {
+        let title_terms: Vec<String> = match &req.view {
+            TimelineView::Titles(q) => {
                 let terms = extract_title_terms(q);
                 if terms.is_empty() {
                     return Ok(json!({"matches": []}));
                 }
                 terms
             }
-            None => Vec::new(),
+            _ => Vec::new(),
         };
 
-        let owner_scoped =
-            req.include_state_heads || req.title_query.is_some() || req.machine_activity;
+        let owner_scoped = !matches!(req.view, TimelineView::LegacyPage);
         if owner_scoped && req.owner_id.is_none() {
             return Err(StoreError::Sqlite(
                 "canonical timeline projection requires owner_id".to_string(),
@@ -1014,14 +1061,6 @@ impl CatalogReadStore {
             ((sids.len().max(1)) as i64, 0i64)
         } else {
             (req.limit, req.offset)
-        };
-
-        let mode = if req.title_query.is_some() {
-            "title"
-        } else if req.machine_activity {
-            "machine"
-        } else {
-            "page"
         };
 
         self.with_snapshot(deadline_mono_ns, |conn| {
@@ -1081,7 +1120,7 @@ impl CatalogReadStore {
                     .to_string(),
             );
 
-            if mode != "machine" {
+            if !matches!(req.view, TimelineView::MachineActivity { .. }) {
                 let is_head = |source: &str| format!(
                     "NOT EXISTS (SELECT 1 FROM live_session_threads t \
                        WHERE t.parent_session_id = {source}.session_id \
@@ -1264,7 +1303,7 @@ impl CatalogReadStore {
                     NULLIF(storage.summary_title, ''), storage.first_user_message_preview, '')"
             );
 
-            if mode == "title" {
+            if matches!(req.view, TimelineView::Titles(_)) {
                 for term in &title_terms {
                     let pat = escape_like_contains(term);
                     let p1 = b.bind_text(pat.clone());
@@ -1311,7 +1350,7 @@ impl CatalogReadStore {
                 sw = storage_where.join(" AND "),
             );
 
-            if mode == "title" {
+            if matches!(req.view, TimelineView::Titles(_)) {
                 let lim_p = b.bind_int(eff_limit);
                 let sql = format!(
                     "SELECT session_id, title, project, provider, device_id, environment, started_at, user_messages \
@@ -1344,7 +1383,7 @@ impl CatalogReadStore {
                 return Ok(json!({"matches": matches}));
             }
 
-            if mode == "machine" {
+            if let TimelineView::MachineActivity { utc_offset_minutes } = req.view {
                 let win_start = machine_window_start.unwrap();
                 let sql = format!(
                     "SELECT session_id, device_id, order_at, title, project, provider, started_at, open_now \
@@ -1376,13 +1415,17 @@ impl CatalogReadStore {
                 let machines = summarize_machine_activity_rows(
                     &act_rows,
                     win_start,
-                    req.utc_offset_minutes,
+                    utc_offset_minutes,
                 );
                 return Ok(json!({
                     "observed_at": observed_iso,
                     "window_start": format_python_utc_iso(win_start),
                     "machines": machines,
                 }));
+            }
+
+            if matches!(req.view, TimelineView::Filters) {
+                return timeline_filters(conn, &candidates_sql, &mut b, eff_limit);
             }
 
             // Page mode
@@ -1426,12 +1469,13 @@ impl CatalogReadStore {
             };
 
             let mut facts = assemble_session_facts(conn, &page_ids, observed_at, true)?;
-            let mut heads_by_session: HashMap<String, Vec<Value>> = HashMap::new();
-            if req.include_state_heads {
-                let (_hcseq, grouped) = read_typed_sessions_heads(conn, &page_ids)?;
-                heads_by_session = grouped;
-                attach_delegation_children(conn, &mut facts, &heads_by_session)?;
-            }
+            let (commit_seq, mut heads_by_session) = if matches!(req.view, TimelineView::Page) {
+                let (seq, heads) = read_typed_sessions_heads(conn, &page_ids)?;
+                attach_delegation_children(conn, &mut facts, &heads)?;
+                (seq, heads)
+            } else {
+                (Self::current_commit_seq(conn)?, HashMap::new())
+            };
 
             let has_real_sessions = total_count == 0
                 || facts.iter().any(|item| {
@@ -1442,7 +1486,6 @@ impl CatalogReadStore {
                         != "demo-mac"
                 });
 
-            let commit_seq = Self::current_commit_seq(conn)?;
             let rows_out: Vec<Value> = facts
                 .into_iter()
                 .map(|item| {
@@ -1460,7 +1503,7 @@ impl CatalogReadStore {
                     let mut row = Map::new();
                     row.insert("thread_id".to_string(), thread_id);
                     row.insert("facts".to_string(), item);
-                    if req.include_state_heads {
+                    if matches!(req.view, TimelineView::Page) {
                         let heads = heads_by_session.remove(&sid).unwrap_or_default();
                         row.insert("heads_truncated".to_string(), Value::Bool(false));
                         row.insert("heads".to_string(), Value::Array(heads));

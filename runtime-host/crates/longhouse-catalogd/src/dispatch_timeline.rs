@@ -1,7 +1,5 @@
-//! RPC dispatchers for Slice 2b-W8j-c (3 pure-read RPCs):
-//! - `session.titles.search.v2` (reader + writer)
-//! - `machine.activity.summary.v2` (reader + writer)
-//! - `session.timeline.list.v2` (writer concurrent WAL read pool)
+//! Timeline and filter reads share the concurrent WAL read pool.
+//! Title searches and machine summaries also run on the reader.
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
@@ -13,7 +11,7 @@ use serde_json::{Map, Value};
 use crate::dispatch::{error_response, ok_response};
 use crate::dispatch_writer::{map_read_err, WriterContext};
 use crate::store::CatalogReadStore;
-use crate::store_timeline::TimelineRequest;
+use crate::store_timeline::{TimelineRequest, TimelineView};
 
 fn optional_bounded_str(
     params: &Map<String, Value>,
@@ -39,7 +37,7 @@ fn require_bool_field(params: &Map<String, Value>, field: &str, default: Option<
     }
 }
 
-/// Dispatch the 2 reader-routed W8j-c RPCs (`session.titles.search.v2`, `machine.activity.summary.v2`).
+/// Dispatch title searches and machine summaries.
 pub fn try_dispatch_timeline_reader(
     store: &CatalogReadStore,
     request: &CatalogRpcRequest,
@@ -53,17 +51,19 @@ pub fn try_dispatch_timeline_reader(
     }
 }
 
-/// Dispatch `session.timeline.list.v2` on the writer's concurrent WAL read pool.
+/// Timeline pages and filter choices share the concurrent WAL read pool.
 pub async fn try_dispatch_timeline_writer(
     ctx: Arc<WriterContext>,
     request: &CatalogRpcRequest,
     deadline_mono_ns: Option<u128>,
 ) -> Option<CatalogRpcResponse> {
-    if request.method != "session.timeline.list.v2" {
-        return None;
-    }
+    let parsed = match request.method.as_str() {
+        "session.timeline.list.v2" => parse_list_session_timeline(&request.params),
+        "session.timeline.filters.read.v2" => parse_timeline_filters(&request.params),
+        _ => return None,
+    };
     let id = request.id.clone();
-    let req = match parse_list_session_timeline(&request.params) {
+    let req = match parsed {
         Ok(r) => r,
         Err(msg) => return Some(error_response(id, "invalid_request", msg, false, None)),
     };
@@ -203,10 +203,7 @@ fn handle_search_session_titles(
         limit,
         offset: 0,
         owner_id: Some(owner_id),
-        include_state_heads: false,
-        title_query: Some(query),
-        machine_activity: false,
-        utc_offset_minutes: 0,
+        view: TimelineView::Titles(query),
         session_ids: None,
     };
     match store.list_session_timeline(&req, deadline_mono_ns) {
@@ -292,16 +289,49 @@ fn handle_summarize_machine_activity(
         limit: 1,
         offset: 0,
         owner_id: Some(owner_id),
-        include_state_heads: false,
-        title_query: None,
-        machine_activity: true,
-        utc_offset_minutes: utc_offset as i32,
+        view: TimelineView::MachineActivity {
+            utc_offset_minutes: utc_offset as i32,
+        },
         session_ids: None,
     };
     match store.list_session_timeline(&req, deadline_mono_ns) {
         Ok(res) => ok_response(id, res),
         Err(e) => map_read_err(id, e),
     }
+}
+
+fn parse_timeline_filters(raw: &Value) -> Result<TimelineRequest, String> {
+    let params = raw
+        .as_object()
+        .filter(|p| p.len() == 3)
+        .ok_or("expected owner_id, days_back and include_hidden")?;
+    let owner_id = params
+        .get("owner_id")
+        .and_then(strict_i64)
+        .filter(|&n| n > 0)
+        .ok_or("owner_id must be a positive integer")?;
+    let days_back = params
+        .get("days_back")
+        .and_then(strict_i64)
+        .filter(|n| (1..=3650).contains(n))
+        .ok_or("days_back must be between 1 and 3650")?;
+    let include_hidden = require_bool_field(params, "include_hidden", None)?;
+    Ok(TimelineRequest {
+        view: TimelineView::Filters,
+        owner_id: Some(owner_id),
+        days_back: Some(days_back),
+        include_hidden,
+        include_test: include_hidden,
+        hide_autonomous: !include_hidden,
+        include_automation: include_hidden,
+        project: None,
+        provider: None,
+        device_id: None,
+        environment: None,
+        limit: 300,
+        offset: 0,
+        session_ids: None,
+    })
 }
 
 fn parse_list_session_timeline(raw: &Value) -> Result<TimelineRequest, String> {
@@ -423,10 +453,11 @@ fn parse_list_session_timeline(raw: &Value) -> Result<TimelineRequest, String> {
         limit,
         offset,
         owner_id,
-        include_state_heads,
-        title_query: None,
-        machine_activity: false,
-        utc_offset_minutes: 0,
+        view: if include_state_heads {
+            TimelineView::Page
+        } else {
+            TimelineView::LegacyPage
+        },
         session_ids,
     })
 }

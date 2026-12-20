@@ -61,7 +61,7 @@ fn encode_opt_dt(raw: Option<&str>) -> Value {
     }
 }
 
-fn opt_trunc(raw: Option<&str>, max_bytes: usize) -> Value {
+pub(crate) fn opt_trunc(raw: Option<&str>, max_bytes: usize) -> Value {
     match raw {
         Some(s) => Value::String(truncate_utf8(s, max_bytes)),
         None => Value::Null,

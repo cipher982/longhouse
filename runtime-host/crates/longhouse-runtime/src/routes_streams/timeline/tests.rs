@@ -149,6 +149,85 @@ async fn timeline_read_survives_the_first_waiter_disconnecting() {
 }
 
 #[tokio::test]
+async fn timeline_filters_match_visible_catalog_facts_without_hydrating_pages() {
+    let tmp = std::env::temp_dir().join(format!("timeline-filters-{}", Uuid::new_v4()));
+    let (_tenant, state, db) = make_tenant(
+        &tmp,
+        "filters",
+        AuthConfig {
+            auth_disabled: true,
+            jwt_secret: None,
+            default_owner_id: 1,
+            control_plane_auth: false,
+        },
+        None,
+    );
+    for (owner, provider, project) in [
+        (1, "claude", "storage"),
+        (1, "codex", "mixed"),
+        (1, "claude", "legacy"),
+        (1, "omp", "hidden"),
+        (2, "omp", "foreign"),
+    ] {
+        seed_session(&db, owner, &Uuid::new_v4().to_string(), provider, project);
+    }
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "DELETE FROM live_session_catalog WHERE project = 'storage';
+         DELETE FROM sessions WHERE project = 'legacy';
+         UPDATE live_session_catalog SET project = 'live', device_id = NULL WHERE project = 'mixed';
+         UPDATE sessions SET machine_id = 'storage-only' WHERE project = 'mixed';
+         UPDATE sessions SET user_hidden_from_timeline = 1 WHERE project = 'hidden';",
+        )
+        .unwrap();
+
+    for hidden in [false, true] {
+        let menu = state
+            .catalog
+            .call(
+                "session.timeline.filters.read.v2",
+                json!({
+                    "owner_id": 1, "days_back": 14, "include_hidden": hidden,
+                }),
+            )
+            .await
+            .unwrap();
+        let page = state.catalog.call("session.timeline.list.v2", json!({
+            "owner_id": 1, "include_state_heads": true, "days_back": 14,
+            "project": null, "device_id": null, "provider": null, "environment": null,
+            "include_test": hidden, "hide_autonomous": !hidden, "include_automation": hidden,
+            "include_hidden": hidden, "limit": 100, "offset": 0,
+        })).await.unwrap();
+        let rows = page["rows"].as_array().unwrap();
+        assert_eq!(
+            menu,
+            longhouse_catalog_core::turn_index::rank_timeline_filters(rows)
+        );
+        let projects = menu["projects"].as_array().unwrap();
+        for name in ["live", "storage", "legacy"] {
+            assert!(projects.contains(&json!(name)));
+        }
+        assert_eq!(projects.contains(&json!("hidden")), hidden);
+        assert!(!projects.contains(&json!("foreign")));
+        assert_eq!(menu["machines"], json!(["dev-a"]));
+    }
+    assert!(state
+        .catalog
+        .call(
+            "session.timeline.filters.read.v2",
+            json!({
+                "days_back": 14, "include_hidden": true,
+            })
+        )
+        .await
+        .is_err());
+    state.lifecycle.cancel.cancel();
+    drop(_tenant);
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[tokio::test]
 async fn timeline_batch_hydration_preserves_order_and_owner_boundaries() {
     let tmp = std::env::temp_dir().join(format!("timeline-hydrate-{}", Uuid::new_v4()));
     let (_tenant, state, db) = make_tenant(
