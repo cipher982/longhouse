@@ -2,7 +2,7 @@ import { trackAcquisitionEvent, useLandingAnalytics } from "../analytics";
 import { Navigate, useLocation } from "react-router";
 import { useAuth } from "@/features/auth/auth";
 import { config } from "@/shared/lib/config";
-import { SwarmLogo } from "@/shared/ui/SwarmLogo";
+import { LonghouseLogo } from "@/shared/ui/LonghouseLogo";
 import { SampleArchive } from "./SampleArchive";
 import { usePublicPageScroll } from "../usePublicPageScroll";
 import { useRootUiEffects } from "../useRootUiEffects";
@@ -44,7 +44,7 @@ export default function LandingPage() {
   if (isLoading && redirectPossible) {
     return (
       <div className="landing-loading">
-        <SwarmLogo size={64} className="landing-loading-logo" />
+        <LonghouseLogo size={64} className="landing-loading-logo" />
       </div>
     );
   }
@@ -57,7 +57,7 @@ export default function LandingPage() {
     <div className="landing-page">
       <header className="field-header landing-section-inner">
         <a className="field-brand" href="/">
-          <SwarmLogo size={31} />
+          <LonghouseLogo size={31} />
         </a>
         <nav aria-label="Main">
           <a href={SELF_HOST_GUIDE_PATH} onClick={() => trackAcquisitionEvent("self_host_cta_click", {

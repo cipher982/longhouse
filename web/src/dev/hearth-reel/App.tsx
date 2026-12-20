@@ -15,7 +15,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TimelineInbox } from "@/features/timeline/TimelineInbox";
 import { Sparkline } from "@/shared/instruments/Sparkline";
 import { Button, Input, PageShell } from "@/shared/ui";
-import { SwarmLogo } from "@/shared/ui/SwarmLogo";
+import { LonghouseLogo } from "@/shared/ui/LonghouseLogo";
 import { DURATION, WARMUP, cardsAt } from "./scene";
 import "@/app/styles/app.css";
 import "@/app/styles/layout.css";
@@ -39,7 +39,7 @@ function Header() {
       <div className="header-left">
         <div className="header-brand">
           <a href="/timeline" className="brand-link" onClick={(e) => e.preventDefault()}>
-            <SwarmLogo size={24} className="brand-logo" />
+            <LonghouseLogo size={24} className="brand-logo" />
             <h1>Longhouse</h1>
           </a>
         </div>

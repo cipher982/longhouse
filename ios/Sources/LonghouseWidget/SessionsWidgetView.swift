@@ -18,7 +18,7 @@ struct SessionsWidgetView: View {
     private var smallView: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 5) {
-                Image("LonghouseMascot")
+                Image("LonghouseMicro")
                     .resizable()
                     .scaledToFit()
                     .frame(width: 14, height: 14)
@@ -61,7 +61,7 @@ struct SessionsWidgetView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 HStack(spacing: 5) {
-                    Image("LonghouseMascot")
+                    Image("LonghouseMicro")
                         .resizable()
                         .scaledToFit()
                         .frame(width: 14, height: 14)

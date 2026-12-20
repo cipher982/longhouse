@@ -110,7 +110,7 @@ describe("AmbientSessionAttentionCue", () => {
     document.head.querySelectorAll('link[rel="icon"]').forEach((link) => link.remove());
     const icon = document.createElement("link");
     icon.rel = "icon";
-    icon.href = "/favicon-32.png?v=3";
+    icon.href = "/favicon-32.png?v=build123";
     document.head.appendChild(icon);
     setAppBadge.mockClear();
     clearAppBadge.mockClear();
@@ -149,7 +149,7 @@ describe("AmbientSessionAttentionCue", () => {
     await waitFor(() => {
       expect(document.title).toBe("● Blocked · Longhouse");
       expect(setAppBadge).toHaveBeenLastCalledWith(1);
-      expect(document.querySelector('link[rel="icon"]')?.getAttribute("href")).toContain("attention=1");
+      expect(document.querySelector('link[rel="icon"]')?.getAttribute("href")).toContain("favicon-32.png?v=build123&attention=1");
     });
 
     act(() => {
@@ -168,7 +168,7 @@ describe("AmbientSessionAttentionCue", () => {
     await waitFor(() => {
       expect(document.title).toBe("Session b · Longhouse");
       expect(clearAppBadge).toHaveBeenCalled();
-      expect(document.querySelector('link[rel="icon"]')?.getAttribute("href")).not.toContain("attention=1");
+      expect(document.querySelector('link[rel="icon"]')?.getAttribute("href")).toMatch(/favicon-32\.png\?v=build123$/);
     });
     expect(fetchAgentSessionsMock).not.toHaveBeenCalled();
   });

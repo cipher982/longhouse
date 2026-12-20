@@ -68,7 +68,7 @@ try {
   for (const file of ["inter-latin", "fraunces-latin", "jetbrains-mono-regular"]) {
     copyFileSync(resolve(video, "../web/public/fonts/" + file + ".woff2"), join(assets, file + ".woff2"));
   }
-  copyFileSync(resolve(video, "../web/branding/longhouse-logo-master.svg"), join(assets, "mark.svg"));
+  copyFileSync(resolve(video, "../web/branding/longhouse-logo-dark.svg"), join(assets, "mark.svg"));
   copyFileSync(resolve(video, "../web/public/images/landing/longhouse.webp"), join(assets, "cabin.webp"));
   const publicDir = "--public-dir=" + assets;
   function run(...args: string[]) {

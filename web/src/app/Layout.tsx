@@ -19,7 +19,7 @@ import { useEscapeKey } from "@/shared/hooks/useEscapeKey";
 import { useWebClientPresence } from "./useWebClientPresence";
 import { useConfirm } from "@/shared/ui/confirm";
 import { MACHINE_RECONCILIATION_MS, useMachineDirectory, useMachineDirectoryStream } from "@/features/machines/useMachines";
-import { SwarmLogo } from "@/shared/ui/SwarmLogo";
+import { LonghouseLogo } from "@/shared/ui/LonghouseLogo";
 import "./styles/layout.css";
 import { XIcon } from "@/shared/ui/icons";
 import { getNavItems, isNavItemActive } from "./navigation/navItems";
@@ -204,7 +204,7 @@ function WelcomeHeader({
 
         <div className="header-brand">
           <a href="/timeline" className="brand-link" onClick={(e) => { e.preventDefault(); navigate('/timeline'); }}>
-            <SwarmLogo size={24} className="brand-logo" />
+            <LonghouseLogo size={24} className="brand-logo" />
             <h1>Longhouse</h1>
           </a>
         </div>
@@ -293,7 +293,7 @@ function WelcomeHeader({
     >
       <div className="mobile-nav-header">
         <div className="mobile-nav-brand">
-          <SwarmLogo size={24} />
+          <LonghouseLogo size={24} />
           <span>Longhouse</span>
         </div>
         <button

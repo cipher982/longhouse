@@ -1,5 +1,5 @@
 import { Link } from "react-router";
-import { SwarmLogo } from "@/shared/ui/SwarmLogo";
+import { LonghouseLogo } from "@/shared/ui/LonghouseLogo";
 import { trackAcquisitionEvent } from "../analytics";
 import {
   IOS_TESTFLIGHT_URL,
@@ -75,7 +75,7 @@ export function FooterCTA() {
 
         <div className="landing-footer-links">
           <a href="/" className="landing-footer-brand">
-            <SwarmLogo size={32} />
+            <LonghouseLogo size={32} />
             <span className="landing-footer-name">Longhouse</span>
           </a>
 

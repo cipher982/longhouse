@@ -16,10 +16,11 @@ const html = `<!doctype html><html><head><meta charset="utf-8"/>
   body { margin: 0; color: #182d26; background: #f9f7ee; text-align: center; }
   h1 { font: 590 124px/1 Fraunces; letter-spacing: -.023em; margin: 40px 0 22px; }
   p { margin: 0; font: 440 34px/1.3 Inter; letter-spacing: -.02em; }
-  img { width: 920px; margin-top: 6px; mix-blend-mode: multiply; }
+  h1 img { width: 106px; height: 106px; margin-right: 22px; vertical-align: -.08em; }
+  body > img { width: 920px; margin-top: 6px; mix-blend-mode: multiply; }
 </style></head>
 <body>
-  <h1>Longhouse</h1>
+  <h1><img src="${data("branding/longhouse-logo-master.svg", "image/svg+xml")}" alt="">Longhouse</h1>
   <p>Search your coding sessions across agents and machines.</p>
   <img src="${data("public/images/landing/longhouse.webp", "image/webp")}" alt="">
 </body></html>`;

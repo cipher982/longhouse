@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { SwarmLogo } from "@/shared/ui/SwarmLogo";
+import { LonghouseLogo } from "@/shared/ui/LonghouseLogo";
 import { Button } from "@/shared/ui/Button";
 
 export type LandingNavLink = {
@@ -54,7 +54,7 @@ export function LandingHeader({ onSignIn, onGetStarted, navLinks = DEFAULT_NAV_L
       <div className="landing-header-inner">
         {/* Logo + Wordmark */}
         <a href="/" className="landing-header-brand">
-          <SwarmLogo size={32} className="landing-header-logo" />
+          <LonghouseLogo size={32} className="landing-header-logo" />
           <span className="landing-header-wordmark">Longhouse</span>
         </a>
 

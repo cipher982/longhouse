@@ -61,9 +61,13 @@ function setFaviconAttention(active: boolean) {
   }
   const links = document.querySelectorAll<HTMLLinkElement>('link[rel="icon"]');
   for (const link of links) {
-    const href = link.getAttribute("href") ?? "";
-    const base = href.split("?")[0];
-    link.href = active ? `${base}?v=3&attention=1` : `${base}?v=3`;
+    const url = new URL(link.href);
+    if (active) {
+      url.searchParams.set("attention", "1");
+    } else {
+      url.searchParams.delete("attention");
+    }
+    if (link.href !== url.href) link.href = url.href;
   }
 }
 

@@ -5,7 +5,7 @@ import { config } from '@/shared/lib/config';
 import { clearLogoutIntent, hasLogoutIntent, useAuth, useAuthMethods } from './auth';
 import { Button, Input } from '@/shared/ui';
 import { useReadinessFlag } from '@/shared/lib/readiness-contract';
-import { SwarmLogo } from '@/shared/ui/SwarmLogo';
+import { LonghouseLogo } from '@/shared/ui/LonghouseLogo';
 import './login.css';
 
 /**
@@ -169,7 +169,7 @@ export default function LoginPage() {
     <div className="login-page">
       <main className="login-card">
         <div className="login-brand">
-          <SwarmLogo size={44} />
+          <LonghouseLogo size={44} />
           <span className="login-wordmark">Longhouse</span>
         </div>
         {errorMessage ? (

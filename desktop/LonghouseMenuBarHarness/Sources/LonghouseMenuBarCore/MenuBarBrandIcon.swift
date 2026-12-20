@@ -7,22 +7,24 @@ public enum MenuBarBrandIcon {
         Image(nsImage: panelBaseImage(for: tone))
     }
 
-    public static let statusItemBaseImage: NSImage = {
-        guard let url = LonghouseResourceLocator.url(forResource: "LonghouseMenuIcon", withExtension: "png"),
+    private static func statusImage(named resource: String, template: Bool) -> NSImage {
+        guard let url = LonghouseResourceLocator.url(forResource: resource, withExtension: "png"),
               let image = NSImage(contentsOf: url) else {
             return NSImage(systemSymbolName: "circle.dotted", accessibilityDescription: "Longhouse") ?? NSImage()
         }
 
         image.size = NSSize(width: 18, height: 18)
+        image.isTemplate = template
         return image
-    }()
+    }
+
+    private static let stencil = statusImage(named: "LonghouseMenuIcon", template: true)
+    // AppKit would tint the dot too. The outlined face stays legible on both menu bar colors.
+    private static let outlined = statusImage(named: "LonghouseMenuAttentionIcon", template: false)
 
     public static func image(attentionColor: NSColor? = nil) -> NSImage {
-        let image = statusItemBaseImage.copy() as? NSImage ?? statusItemBaseImage
-        guard let attentionColor else {
-            image.isTemplate = false
-            return image
-        }
+        guard let attentionColor else { return stencil }
+        let image = outlined
 
         let rendered = NSImage(size: image.size)
         rendered.lockFocus()

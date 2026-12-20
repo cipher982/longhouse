@@ -1,5 +1,5 @@
 import { Link, NavLink, Outlet, useLocation } from "react-router";
-import { SwarmLogo } from "@/shared/ui/SwarmLogo";
+import { LonghouseLogo } from "@/shared/ui/LonghouseLogo";
 import { usePublicPageScroll } from "../usePublicPageScroll";
 import "./docs.css";
 
@@ -38,7 +38,7 @@ export default function DocsLayout() {
       <header className="docs-header">
         <div className="docs-header-inner">
           <Link to="/" className="docs-brand">
-            <SwarmLogo size={24} />
+            <LonghouseLogo size={24} />
             <span className="docs-brand-name">Longhouse</span>
             <span className="docs-brand-sep">/</span>
             <span className="docs-brand-section">Docs</span>

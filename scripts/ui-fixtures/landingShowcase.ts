@@ -302,6 +302,8 @@ export function buildLandingSessionFixture(): ReturnType<typeof buildSessionDeta
     origin_label: "macbook",
     home_label: "macbook",
     device_id: "device-macbook",
+    recap: null,
+    usage_latest: null,
     summary_title: "Add an empty-shelf test and rerun the suite",
     anchor_title: "Add an empty-shelf test and rerun the suite",
     timeline_title: "Add an empty-shelf test and rerun the suite",
@@ -325,6 +327,12 @@ export function buildLandingSessionFixture(): ReturnType<typeof buildSessionDeta
     },
     session_state: withServedSignal({
       ...(fixture.session.session_state as Record<string, unknown>),
+      delegation: { state: "none", count: 0, kinds: {}, items: [], recent_items: [] },
+      turn: {
+        started_at: at(2),
+        active_call_count: 1,
+        lead_call: { tool_call_id: "bash-2", tool: "Bash", status: "Running a command", headline: "Rerun inventory tests", started_at: at(0.4) },
+      },
       activity: {
         state: "executing",
         raw_kind: "running",

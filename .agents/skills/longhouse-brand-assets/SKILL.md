@@ -20,7 +20,7 @@ Use this when touching logo or icon files, render scripts, or per-surface deriva
 | Master logo art | `web/branding/longhouse-logo-master.svg` |
 | Menu bar status item (monochrome, edge to edge) | `desktop/LonghouseMenuBarHarness/Sources/LonghouseMenuBarCore/Resources/LonghouseMenuIcon.png` |
 | Panel severity icons | same folder: `LonghousePanelIconGreen.png`, `...Yellow.png`, `...Red.png`, `...Gray.png` |
-| Render scripts | `web/scripts/render-menubar-icon.mjs`, `web/scripts/generate-icons.sh` |
+| Render scripts | `web/scripts/generate-icons.mjs`, `web/scripts/generate-icons.sh` |
 
 ## Two different menu bar surfaces
 
@@ -31,34 +31,15 @@ Use this when touching logo or icon files, render scripts, or per-surface deriva
 
 ## Rendering
 
-- Keep the master detailed. Do not flatten tonal variants into one fill unless the surface wants a stencil.
-- Pass any padding explicitly to the render script.
-- An SVG `viewBox` does not say whether the exported PNG is visually tight. Trim rendered alpha first, so the derivative starts from real painted bounds.
+Edit the full woodcut in `web/branding/longhouse-logo-master.svg` and the small drawing in `web/branding/longhouse-micro.svg`. Keep the silhouette as the first path in each. The renderer uses it to add a light outline for dark backgrounds.
 
-```bash
-node web/scripts/render-menubar-icon.mjs <master.svg> <output.png> <width> <height> [tone] [paddingRatio]
+Run `bash web/scripts/generate-icons.sh` with Bun, librsvg and libwebp installed. It writes the public logo, avatar, favicon, home screen icons, widget, Mac menu and panel images. The Mac packager builds AppIcon.icns from favicon-512.png. The menu stencil uses the small drawing with transparent cutouts. The attention image keeps the outline so the colored dot can render without template tinting.
 
-# zero-padding, source-style
-node web/scripts/render-menubar-icon.mjs web/branding/longhouse-logo-master.svg /tmp/agents/icon.png 36 36 menu 0
-# panel output with an explicit inset
-node web/scripts/render-menubar-icon.mjs web/branding/longhouse-logo-master.svg /tmp/agents/panel-green.png 72 72 green 0.08
-```
+Refresh the social card with `bun scripts/generate/generate-og-image.mjs`. Refresh product screenshots with `make landing-screenshots` and bump their image versions. Check both the full and small drawings on light and dark backgrounds.
 
 ## Check
 
-1. Regenerate only the assets you changed.
-2. Look at the PNGs, not just the code or SVG. A transparent PNG over an arbitrary viewer background misleads, so composite it onto a dark background yourself. Washed-out or blobby output may be tonal remapping or viewer compositing, so find out which before changing the art.
-3. Measure alpha bounds:
-
-```bash
-magick desktop/LonghouseMenuBarHarness/Sources/LonghouseMenuBarCore/Resources/LonghouseMenuIcon.png -trim -format 'trimmed=%wx%h%O\n' info:
-python3 -c "from PIL import Image; i=Image.open('desktop/LonghouseMenuBarHarness/Sources/LonghouseMenuBarCore/Resources/LonghouseMenuIcon.png').convert('RGBA'); print(i.size, i.getchannel('A').getbbox())"
-```
-
-4. Run the harness for the affected surface (dispatched to the wisp runner, so commit and push first): `make menubar-harness MODE=test`.
-5. For the installed macOS app, refresh it: `make dogfood-refresh HERE=1` (this working tree, before it lands). The refresh restarts the app.
-
-## Guardrails
-
-- Keep a regression test on the status item source icon. The current one asserts `LonghouseMenuIcon.png` reaches every edge of the bitmap.
-- Do not overwrite `LonghouseMenuIcon.png` from the generic derivative generator unless that is the explicit task.
+1. Regenerate twice and check that the second run leaves the files unchanged.
+2. Check the public pages, docs, account pages and app navigation at actual size.
+3. After landing, run `make menubar-harness MODE=test`. Its Swift test checks that the menu stencil reaches every edge of the 36 px bitmap.
+4. Refresh the installed Mac app with `make dogfood-refresh` and deploy the iPhone build with `make phone-deploy`.

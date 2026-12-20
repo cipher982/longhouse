@@ -1,5 +1,5 @@
 import { Link } from "react-router";
-import { SwarmLogo } from "@/shared/ui/SwarmLogo";
+import { LonghouseLogo } from "@/shared/ui/LonghouseLogo";
 import { usePageMeta } from "@/shared/hooks/usePageMeta";
 import { usePublicPageScroll } from "../usePublicPageScroll";
 import { SIGNUP_URL } from "../landing/links";
@@ -24,7 +24,7 @@ export default function NotFoundPage() {
       <header className="info-page-header">
         <div className="info-page-header-inner">
           <Link to="/" className="info-page-brand">
-            <SwarmLogo size={28} />
+            <LonghouseLogo size={28} />
             <span className="info-page-brand-name">Longhouse</span>
           </Link>
         </div>

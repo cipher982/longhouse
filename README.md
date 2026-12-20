@@ -1,4 +1,4 @@
-# Longhouse
+# <img src="web/branding/longhouse-logo-dark.svg" width="42" alt=""> Longhouse
 
 **Remote control for your coding agents.**
 

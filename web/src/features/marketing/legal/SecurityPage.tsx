@@ -1,5 +1,5 @@
 import { Link } from "react-router";
-import { SwarmLogo } from "@/shared/ui/SwarmLogo";
+import { LonghouseLogo } from "@/shared/ui/LonghouseLogo";
 import { ShieldIcon, LockIcon, TrashIcon, KeyIcon } from "@/shared/ui/icons";
 import { usePageMeta } from "@/shared/hooks/usePageMeta";
 import { usePublicPageScroll } from "../usePublicPageScroll";
@@ -26,7 +26,7 @@ export default function SecurityPage() {
             Back to Home
           </Link>
           <Link to="/" className="info-page-brand">
-            <SwarmLogo size={28} />
+            <LonghouseLogo size={28} />
             <span className="info-page-brand-name">Longhouse</span>
           </Link>
         </div>
