@@ -911,13 +911,13 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                             }
                         } label: {
                             HStack(spacing: 5) {
-                                ProviderGlyph(provider: detail.provider, size: 15, variant: .bare)
+                                ProviderGlyph(provider: detail.provider, size: 19, variant: .chip)
                                 Image(systemName: "chevron.up.chevron.down")
                                     .font(.system(size: 9, weight: .semibold))
                                     .foregroundStyle(.secondary)
                             }
                             .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
+                            .padding(.vertical, 2)
                             .background(Ember.well, in: Capsule())
                             .overlay {
                                 Capsule().strokeBorder(Ember.hairline, lineWidth: 1)

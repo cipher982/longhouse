@@ -118,6 +118,7 @@ final class HTTPOutboxUITests: XCTestCase {
 
         let attach = app.buttons["session-chat-attach"]
         XCTAssertTrue(attach.waitToExist(timeout: 5), "real attachment action is not available")
+        XCTAssertTrue(waitUntilHittable(attach, timeout: 5))
         attach.tap()
         try chooseSeededPhoto(in: app)
 
