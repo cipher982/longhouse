@@ -481,6 +481,9 @@ impl SearchBackend {
                     });
                     if let Some(ev_id) = item.search_event_id {
                         rpc_params["search_event_id"] = json!(ev_id);
+                        if let Some(query) = item.preview_query {
+                            rpc_params["preview_query"] = json!(query);
+                        }
                     } else if let Some(us) = item.start_order_time_us {
                         rpc_params["start_order_time_us"] = json!(us);
                     }

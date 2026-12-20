@@ -215,6 +215,28 @@ impl RenderHydrator {
         }
     }
 
+    pub(crate) fn recall_preview(
+        &mut self,
+        digest: &str,
+        ordinal: usize,
+        query: &str,
+    ) -> Option<String> {
+        let records = self.read_object(digest)?;
+        let record = records.get(ordinal)?;
+        // Match only the redacted fields and byte ranges used by the index.
+        let tool = longhouse_search_core::budget::fts_tool_text(
+            record.tool_input_text.as_deref(),
+            record.tool_output_text.as_deref(),
+        );
+        longhouse_search_core::excerpt::recall_excerpt(
+            &[
+                record.content_text.as_deref().unwrap_or_default(),
+                tool.as_deref().unwrap_or_default(),
+            ],
+            query,
+        )
+    }
+
     fn read_object(&mut self, digest: &str) -> Option<Records> {
         if let Some((records, _)) = self.entries.get(digest) {
             return Some(Arc::clone(records));
@@ -323,6 +345,33 @@ mod tests {
         assert!(RenderHydrator::new(root.clone())
             .read_object(&digest)
             .is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recall_preview_reads_only_indexed_tool_text_from_the_selected_record() {
+        let root = std::env::temp_dir().join(format!("searchd-preview-{}", uuid::Uuid::new_v4()));
+        let digest = store_object(
+            &root,
+            json!({
+                "content_text": "status update",
+                "tool_input_json": {"command": "check_input", "ignored": "private_field"},
+                "tool_output_text": format!("{}found_output {}unindexed_suffix", "x ".repeat(1200), " ".repeat(8192))
+            }),
+        );
+        let mut cache = RenderHydrator::new(root.clone());
+        let preview = cache.recall_preview(&digest, 0, "found_output").unwrap();
+        assert!(preview.contains("found_output"));
+        assert!(preview.len() <= longhouse_search_core::recall::RECALL_SEARCH_SNIPPET_BYTES);
+        assert!(cache
+            .recall_preview(&digest, 0, "check_input")
+            .unwrap()
+            .contains("check_input"));
+        assert!(cache.recall_preview(&digest, 0, "private_field").is_none());
+        assert!(cache
+            .recall_preview(&digest, 0, "unindexed_suffix")
+            .is_none());
+        assert!(cache.recall_preview(&digest, 1, "found_output").is_none());
         fs::remove_dir_all(root).unwrap();
     }
 

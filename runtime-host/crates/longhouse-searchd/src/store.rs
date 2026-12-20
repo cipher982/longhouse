@@ -1637,9 +1637,52 @@ impl SearchStore {
         before_turns: usize,
         after_turns: usize,
         max_content_bytes: usize,
+        preview_query: Option<&str>,
         deadline_mono_ns: u64,
     ) -> Result<Value, StoreError> {
         let _guard = DeadlineGuard::arm(&self.conn, deadline_mono_ns);
+        // A lexical card previews the matching record itself, including tool hits.
+        // Only the final ranked lexical hits pay for an object read. Expansion
+        // and semantic hits still use the ordinary conversation window below.
+        if let (Some(key), Some(query), 0, 0) =
+            (search_event_id, preview_query, before_turns, after_turns)
+        {
+            let sql = format!(
+                "SELECT o.object_id, e.record_ordinal, e.role, e.tool_name, s.event_count
+                 FROM events e
+                 CROSS JOIN sessions s ON s.sid = e.sid
+                 CROSS JOIN objects o ON {EVENT_IS_PUBLISHED}
+                 WHERE e.key = ?1 AND s.session_id = ?2 AND s.generation_id = ?3 AND s.owner_id = ?4
+                   AND {SEARCHABLE_INTERACTION_SQL}"
+            );
+            let hit = self
+                .conn
+                .prepare_cached(&sql)?
+                .query_row(params![key, session_id, generation_id, owner_id], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, usize>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, i64>(4)?,
+                    ))
+                })
+                .optional()
+                .map_err(StoreError::from_sqlite)?;
+            let Some((object, ordinal, role, tool_name, total)) = hit else {
+                return Ok(
+                    json!({"evidence_status":"unavailable","evidence_reason":"hit_not_published","context":[]}),
+                );
+            };
+            let snippet = self.hydrator.recall_preview(&object, ordinal, query);
+            return Ok(json!({
+                "anchor_event_id": key,
+                "total_events": total,
+                "context": [{"search_event_id": key, "content_text": snippet, "role": role, "tool_name": tool_name}],
+                "evidence_status": if snippet.is_some() { "complete" } else { "unavailable" },
+                "evidence_reason": if snippet.is_some() { None } else { Some("search_evidence_unavailable") }
+            }));
+        }
         let clean_pred = format!("e.role IN ('user', 'assistant') AND e.tool_name IS NULL AND {SEARCHABLE_INTERACTION_SQL}");
 
         let target: Option<(i64, i64, i64)> = if let Some(ev_id) = search_event_id {

@@ -1517,9 +1517,11 @@ async fn hydrate_recall_matches_batch(
     state: &AppState,
     owner_id: i64,
     matches: &mut [RecallMatch],
+    query: &str,
     timeout: Duration,
 ) {
     let owner_str = owner_id.to_string();
+    let lexical_query = recall_lexical_query(query);
     let mut batch_indices: Vec<usize> = Vec::with_capacity(matches.len());
     let mut batch_items: Vec<RecallContextBatchItem> = Vec::with_capacity(matches.len());
 
@@ -1549,6 +1551,7 @@ async fn hydrate_recall_matches_batch(
             before_turns: 0,
             after_turns: 0,
             max_content_bytes: RECALL_SEARCH_SNIPPET_BYTES,
+            preview_query: search_event_id.map(|_| lexical_query.clone()),
         });
     }
 
@@ -1746,7 +1749,14 @@ async fn execute_recall_for_owner(
     // Hydrate after fusion in a single batch so every surviving card carries bounded anchor evidence.
     let hydrate_started = Instant::now();
     let hydrate_timeout = remaining_budget(handler_started);
-    hydrate_recall_matches_batch(state, owner_id, &mut matches, hydrate_timeout).await;
+    hydrate_recall_matches_batch(
+        state,
+        owner_id,
+        &mut matches,
+        &params.query,
+        hydrate_timeout,
+    )
+    .await;
     let hydrate_ms = hydrate_started.elapsed().as_secs_f64() * 1000.0;
 
     finalize_recall_evidence(&mut matches);
@@ -2357,7 +2367,10 @@ mod tests {
             sid_lex,
             gid,
             "alpha-project",
-            "How do I configure wireguard tunnel routing?",
+            &format!(
+                "{}How do I configure wireguard tunnel routing?",
+                "earlier details. ".repeat(400)
+            ),
             "Set AllowedIPs in wg0.conf and reload systemd.",
             Some(&unit_basis_vec(ACTIVE_EMBEDDING_DIMS, 7)),
         )
@@ -2432,6 +2445,57 @@ mod tests {
                 .await;
         assert_eq!(st_tl, StatusCode::OK, "body_tl={body_tl}");
         assert_eq!(body_tl["lanes"], json!(["lexical"]));
+        // The search result previews the actual hit even beyond the expansion cap.
+        let card = &body_tl["results"][0];
+        assert_eq!(card["session_id"], sid_lex);
+        let snippet = card["snippet"].as_str().unwrap();
+        assert!(
+            snippet.contains("wireguard"),
+            "preview lost the match: {snippet}"
+        );
+        assert!(snippet.len() <= RECALL_SEARCH_SNIPPET_BYTES);
+        let lexical_ref = card["ref"].as_str().unwrap();
+        // The socket backend dispatches the same preview through search.context.v2.
+        let event = decode_recall_ref(lexical_ref)
+            .unwrap()
+            .search_event_id
+            .unwrap();
+        for (owner, session, generation, allowed) in [
+            ("1", sid_lex, gid, true),
+            ("2", sid_lex, gid, false),
+            ("1", sid_dense, gid, false),
+            ("1", sid_lex, "cccccccc-cccc-4ccc-8ccc-cccccccccccc", false),
+        ] {
+            let preview = tenant_a
+                .app_state()
+                .search
+                .call(
+                    "search.context.v2",
+                    json!({
+                        "owner_id": owner, "session_id": session, "generation_id": generation,
+                        "search_event_id": event, "preview_query": "wireguard",
+                        "max_content_bytes": RECALL_SEARCH_SNIPPET_BYTES,
+                    }),
+                )
+                .await
+                .unwrap();
+            if allowed {
+                assert_eq!(preview["context"][0]["content_text"], snippet);
+            } else {
+                assert_eq!(preview["context"], json!([]));
+                assert_eq!(preview["evidence_status"], "unavailable");
+            }
+        }
+        let (status, _, expanded) = get_json_with_headers(
+            &router_a,
+            &format!("/api/timeline/recall/context?ref={lexical_ref}&before=0&after=0"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(expanded["session_id"], sid_lex);
+        assert_eq!(expanded["turns"][0]["role"], "user");
+        assert_eq!(expanded["turns"][0]["is_match"], true);
+        assert_eq!(expanded["turns"][0]["content_text_truncated"], true);
 
         let (st_ctx, _, body_ctx) = get_json_with_headers(
             &router_a,

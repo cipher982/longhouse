@@ -75,9 +75,119 @@ pub fn query_excerpt(value: &str, query: &str, limit: usize) -> Option<String> {
     Some(format!("{prefix}{collapsed}{suffix}"))
 }
 
+/// Find the most query terms that fit on a recall card. Work on the original
+/// render text before clipping. Only matching offsets in one card need tracking,
+/// even for a multi-megabyte turn.
+pub fn recall_excerpt(fields: &[&str], query: &str) -> Option<String> {
+    use crate::recall::RECALL_SEARCH_SNIPPET_BYTES;
+    use std::collections::HashMap;
+
+    // Reserve room for both ellipses and rounding a UTF-8 boundary.
+    let budget = RECALL_SEARCH_SNIPPET_BYTES - "…  …".len();
+    let query = query.trim().trim_matches(['"', '\'']);
+    if query.is_empty() {
+        return None;
+    }
+    // A substring inside a longer token (e.g. "port" in "report") need
+    // not be the FTS hit. Prefer a literal at token boundaries in either field.
+    if query.len() <= budget {
+        for &text in fields {
+            for (start, _) in text.match_indices(query) {
+                let end = start + query.len();
+                if !text[..start].ends_with(char::is_alphanumeric)
+                    && !text[end..].starts_with(char::is_alphanumeric)
+                {
+                    return Some(card_window(text, start, end, budget));
+                }
+            }
+        }
+    }
+    let terms: HashSet<_> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(fold_token)
+        .collect();
+    let mut best = None;
+    let mut best_count = 0;
+    let mut ascii = String::new();
+    for &text in fields {
+        let mut latest = HashMap::new();
+        let mut start = 0;
+        for (end, ch) in text.char_indices().chain([(text.len(), ' ')]) {
+            if ch.is_alphanumeric() {
+                continue;
+            }
+            let word = &text[start..end];
+            let pos = start;
+            start = end + ch.len_utf8();
+            if word.is_empty() || word.len() > budget {
+                continue;
+            }
+            let folded;
+            let key = if word.is_ascii() {
+                ascii.clear();
+                ascii.push_str(word);
+                ascii.make_ascii_lowercase();
+                ascii.as_str()
+            } else {
+                folded = fold_token(word);
+                folded.as_str()
+            };
+            let Some(term) = terms.get(key) else {
+                continue;
+            };
+            latest.insert(term, pos);
+            latest.retain(|_, at| end - *at <= budget);
+            if latest.len() > best_count {
+                best_count = latest.len();
+                let first = *latest.values().min().unwrap();
+                if best_count == terms.len() {
+                    return Some(card_window(text, first, end, budget));
+                }
+                best = Some((text, first, end));
+            }
+        }
+    }
+    best.map(|(text, start, end)| card_window(text, start, end, budget))
+}
+
+fn card_window(text: &str, start: usize, end: usize, budget: usize) -> String {
+    if text.len() <= budget {
+        return text.to_owned();
+    }
+    let padding = (budget - (end - start)) / 2;
+    let mut left = start.saturating_sub(padding).min(text.len() - budget);
+    while !text.is_char_boundary(left) {
+        left += 1;
+    }
+    let mut right = (left + budget).min(text.len());
+    while !text.is_char_boundary(right) {
+        right -= 1;
+    }
+    let prefix = if left > 0 { "… " } else { "" };
+    let suffix = if right < text.len() { " …" } else { "" };
+    format!("{prefix}{}{suffix}", &text[left..right])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recall_cards_keep_the_hit_and_utf8_boundaries_in_long_fields() {
+        let text = format!("{}FEATURE_FLAG{}", "🧭".repeat(5000), "好".repeat(500));
+        let snippet = recall_excerpt(&["unrelated", &text], "FEATURE_FLAG").unwrap();
+        assert!(snippet.contains("FEATURE_FLAG"));
+        assert!(snippet.starts_with('…') && snippet.ends_with('…'));
+        assert!(snippet.len() <= crate::recall::RECALL_SEARCH_SNIPPET_BYTES);
+        let snippet = recall_excerpt(&["flag", "Café: flag"], "cafe FLAG").unwrap();
+        assert_eq!(snippet, "Café: flag");
+        assert_eq!(
+            recall_excerpt(&["report", "PORT 8443"], "port").unwrap(),
+            "PORT 8443"
+        );
+        assert_eq!(recall_excerpt(&["no evidence"], "missing"), None);
+    }
 
     #[test]
     fn folds_diacritics_and_case() {

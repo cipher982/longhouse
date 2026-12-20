@@ -42,6 +42,7 @@ pub struct RecallContextBatchItem {
     pub before_turns: usize,
     pub after_turns: usize,
     pub max_content_bytes: usize,
+    pub preview_query: Option<String>,
 }
 
 impl SearchDaemonState {
@@ -291,6 +292,7 @@ impl SearchDaemonState {
                             item.before_turns,
                             item.after_turns,
                             item.max_content_bytes,
+                            item.preview_query.as_deref(),
                             deadline_ns,
                         )
                         .map_err(RpcDispatchError::from);
@@ -777,6 +779,10 @@ impl SearchDaemonState {
                     .get("after_turns")
                     .and_then(Value::as_u64)
                     .unwrap_or(0) as usize;
+                let preview_query = params
+                    .get("preview_query")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
                 let max_content_bytes = params
                     .get("max_content_bytes")
                     .and_then(Value::as_u64)
@@ -792,6 +798,7 @@ impl SearchDaemonState {
                             before_turns,
                             after_turns,
                             max_content_bytes,
+                            preview_query.as_deref(),
                             deadline_ns,
                         )
                     })
