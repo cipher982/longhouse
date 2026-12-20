@@ -46,6 +46,18 @@ describe("Timeline session stream", () => {
     vi.unstubAllGlobals();
   });
 
+  it("rejects a whole timeline change if any removal or upsert is malformed", () => {
+    const onError = vi.fn();
+    const onDelta = vi.fn();
+    const disconnect = connectTimelineSessionsStream({}, { onSnapshot: vi.fn(), onDelta, onError });
+    const source = MockEventSource.instances[0];
+    source.emit("timeline_delta", { removed: [null], upserts: [] });
+    source.emit("timeline_delta", { removed: [{ thread_id: "older" }], upserts: [{ thread_id: "new" }] });
+    expect(onDelta).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(2);
+    disconnect();
+  });
+
   it("connects with cookie auth and routes session upsert events", () => {
     const onSessionUpsert = vi.fn();
     const onTimelineStreamEvent = vi.fn();
@@ -68,6 +80,7 @@ describe("Timeline session stream", () => {
     expect(MockEventSource.instances[0].url).toContain("limit=50");
     expect(MockEventSource.instances[0].url).toContain("hide_autonomous=false");
     expect(MockEventSource.instances[0].url).toContain("skip_initial_replay=true");
+    expect(MockEventSource.instances[0].url).not.toContain("batch_changes");
     expect(MockEventSource.instances[0].url).toContain("worker=17");
     expect(MockEventSource.instances[0].options).toEqual({ withCredentials: true });
 

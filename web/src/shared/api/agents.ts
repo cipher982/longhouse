@@ -1117,7 +1117,17 @@ export function connectTimelineSessionsStream(
 
     eventSource.addEventListener("timeline_delta", (event: MessageEvent) => {
       const data = parseStreamEventData<TimelineSessionDelta>(event);
-      if (!Array.isArray(data?.removed) || !Array.isArray(data.upserts)) {
+      // Reject the entire change if a row is malformed so the view can
+      // recover without first applying a partial removal.
+      if (
+        !Array.isArray(data?.removed) ||
+        !Array.isArray(data.upserts) ||
+        !data.removed.every((row) => typeof row?.thread_id === "string" && row.thread_id.length > 0) ||
+        !data.upserts.every((card) =>
+          typeof card?.thread_id === "string" && card.thread_id.length > 0 &&
+          typeof card.head?.id === "string" && card.head.id.length > 0 && card.head.session_state,
+        )
+      ) {
         handlers.onError?.(event);
         return;
       }
