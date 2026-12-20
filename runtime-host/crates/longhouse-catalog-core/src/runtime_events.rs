@@ -3274,7 +3274,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_bridge_item_completed_marks_preview_complete() {
+    fn codex_console_item_completed_marks_preview_complete() {
         let ev = RuntimeEventInput {
             runtime_key: "codex:sess-1".to_string(),
             session_id: Some("sess-1".to_string()),

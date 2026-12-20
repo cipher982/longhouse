@@ -78,7 +78,7 @@ export function decodePayload(base64: string): TranscriptPayload {
 /// The live preview native sends along with the saved rows. A reply is held
 /// until its saved row is drawn; a call or thought in progress is the dock's
 /// and never adds a row.
-function withoutLiveWork(items: AgentSessionProjectionItem[]): AgentSessionProjectionItem[] {
+function withoutLiveWork(items: AgentSessionProjectionItem[], provider?: string | null): AgentSessionProjectionItem[] {
   const saved = items.filter((item) => !isLivePreviewEvent(item.event));
   const live = items.find((item) => isLivePreviewEvent(item.event) && !item.event?.tool_name && item.event?.role === "assistant");
   const sessionId = items[items.length - 1]?.session_id ?? "";
@@ -104,7 +104,7 @@ function withoutLiveWork(items: AgentSessionProjectionItem[]): AgentSessionProje
     saved,
   );
   heldLive = { sessionId, held };
-  return withLive(saved, held, sessionId, { rows: false });
+  return withLive(saved, held, sessionId, { rows: false, provider });
 }
 
 /// Native sends served events and its own state; the shared model builds the
@@ -112,7 +112,7 @@ function withoutLiveWork(items: AgentSessionProjectionItem[]): AgentSessionProje
 function presentProjection(projection: TranscriptProjection): TranscriptItem[] {
   const lite = projection.liteBodies;
   return presentTranscript({
-    items: withoutLiveWork(projection.items),
+    items: withoutLiveWork(projection.items, projection.provider),
     subagents: projection.subagents,
     serverUrl: projection.serverUrl ? "lh-media://server" : undefined,
     provider: projection.provider,

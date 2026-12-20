@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-AUi0aW0fiPGQTLsLHrKMWarNf/0HEC+Gg1o9ltO/BT0='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-/lqomcEOAStpQuKA47f7eDYYjIbvThD5WQtfkGOu9bo='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -10252,12 +10252,6 @@ summary:has(> .run-dot) {
 		"failed",
 		"dropped"
 	]);
-	/**
-	* Replies that grew from an earlier partial frame keep that frame's start
-	* timestamp in `grow()`, so only a preview that arrived already complete
-	* carries a completion timestamp safe to place ahead of a later saved user row.
-	*/
-	var streamedReplies = /* @__PURE__ */ new WeakSet();
 	/** What an earlier frame of a call says and a later one may leave out: OMP's `tool_execution_end` carries no arguments. */
 	var KEPT_FIELDS = [
 		"tool_name",
@@ -10294,15 +10288,19 @@ summary:has(> .run-dot) {
 	function grow(held, index, preview) {
 		const was = held[index];
 		if (isCall(was) && FINAL.has(was.tool_call_state ?? "") && !FINAL.has(preview.tool_call_state ?? "")) return held;
-		if (was.text === preview.text && was.tool_call_state === preview.tool_call_state && was.tool_output_text === preview.tool_output_text) return held;
+		const isReply = transcriptPreviewKind(was) === "reply";
+		const isComplete = preview.is_complete === true || was.is_complete === true;
+		const completedAt = isReply ? was.completed_at ?? (preview.is_complete === true ? preview.timestamp ?? void 0 : void 0) : void 0;
+		if (was.text === preview.text && was.tool_call_state === preview.tool_call_state && was.tool_output_text === preview.tool_output_text && was.is_complete === isComplete && was.completed_at === completedAt) return held;
 		const kept = Object.fromEntries(KEPT_FIELDS.flatMap((field) => preview[field] == null && was[field] != null ? [[field, was[field]]] : []));
 		const next = {
 			...preview,
 			...kept,
 			event_id: was.event_id,
-			timestamp: was.timestamp
+			timestamp: was.timestamp,
+			is_complete: isComplete,
+			...completedAt ? { completed_at: completedAt } : {}
 		};
-		if (transcriptPreviewKind(was) === "reply" && (!was.is_complete || streamedReplies.has(was))) streamedReplies.add(next);
 		return held.map((item, i) => i === index ? next : item);
 	}
 	/**
@@ -10316,7 +10314,10 @@ summary:has(> .run-dot) {
 		if (kind === "reply") {
 			if (!squash(preview.text)) return held;
 			const index = held.findIndex((item) => transcriptPreviewKind(item) === "reply" && sameReply(item, preview));
-			if (index < 0) return [...held, preview];
+			if (index < 0) return [...held, preview.is_complete === true ? {
+				...preview,
+				completed_at: preview.timestamp
+			} : preview];
 			const [was, now] = [squash(held[index].text), squash(preview.text)];
 			return now.length < was.length && was.startsWith(now) ? held : grow(held, index, preview);
 		}
@@ -10485,9 +10486,13 @@ summary:has(> .run-dot) {
 			return kind === "reply" || (kind === "thinking" ? thoughts : rows);
 		});
 		if (shown.length === 0) return items;
-		const placesAtTimestamp = (item) => SAVED_AT_START_PROVIDERS.has(provider ?? "") || transcriptPreviewKind(item) === "reply" && item.is_complete === true && !streamedReplies.has(item);
+		const anchorAt = (item) => {
+			if (SAVED_AT_START_PROVIDERS.has(provider ?? "")) return at(item.timestamp);
+			if (provider !== "omp" && transcriptPreviewKind(item) === "reply" && item.is_complete === true) return at(item.completed_at ?? item.timestamp);
+			return null;
+		};
 		const users = [];
-		if (shown.some(placesAtTimestamp)) items.forEach(({ event }, index) => {
+		if (shown.some((item) => anchorAt(item) !== null)) items.forEach(({ event }, index) => {
 			if (event?.role === "user" && !isLivePreviewEvent(event)) users.push({
 				index,
 				at: at(event.timestamp)
@@ -10495,8 +10500,8 @@ summary:has(> .run-dot) {
 		});
 		const before = /* @__PURE__ */ new Map();
 		for (const item of shown) {
-			const stamp = at(item.timestamp);
-			const index = placesAtTimestamp(item) ? users.find((user) => user.at > stamp)?.index ?? items.length : items.length;
+			const stamp = anchorAt(item);
+			const index = stamp !== null ? users.find((user) => user.at > stamp)?.index ?? items.length : items.length;
 			let slot = before.get(index);
 			if (!slot) before.set(index, slot = []);
 			for (const event of liveEvents(item, runEnded)) slot.push({
@@ -11803,7 +11808,7 @@ summary:has(> .run-dot) {
 		const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
 		return JSON.parse(new TextDecoder().decode(bytes));
 	}
-	function withoutLiveWork(items) {
+	function withoutLiveWork(items, provider) {
 		const saved = items.filter((item) => !isLivePreviewEvent(item.event));
 		const live = items.find((item) => isLivePreviewEvent(item.event) && !item.event?.tool_name && item.event?.role === "assistant");
 		const sessionId = items[items.length - 1]?.session_id ?? "";
@@ -11824,12 +11829,15 @@ summary:has(> .run-dot) {
 			sessionId,
 			held
 		};
-		return withLive(saved, held, sessionId, { rows: false });
+		return withLive(saved, held, sessionId, {
+			rows: false,
+			provider
+		});
 	}
 	function presentProjection(projection) {
 		const lite = projection.liteBodies;
 		return presentTranscript({
-			items: withoutLiveWork(projection.items),
+			items: withoutLiveWork(projection.items, projection.provider),
 			subagents: projection.subagents,
 			serverUrl: projection.serverUrl ? "lh-media://server" : void 0,
 			provider: projection.provider,

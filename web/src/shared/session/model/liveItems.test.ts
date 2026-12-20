@@ -101,7 +101,7 @@ describe("a live reply becomes its saved row in place", () => {
     ]);
   });
 
-  it("keeps a streamed reply below a mid-reply steer even after it completes", () => {
+  it("keeps a streamed reply below a mid-reply steer and above a reply sent after it completes", () => {
     const partial = holdLive([], {
       event_id: 1,
       text: "Working on",
@@ -112,8 +112,19 @@ describe("a live reply becomes its saved row in place", () => {
       is_complete: false,
       kind: "reply",
     } as never);
-    const completed = holdLive(partial, {
+    // Final frame repeats the exact same text while flipping is_complete=true (Codex item/completed).
+    const grown = holdLive(partial, {
       event_id: 2,
+      text: "Working on it now.",
+      timestamp: at(10),
+      role: "assistant",
+      event_origin: "live_provisional",
+      is_provisional: true,
+      is_complete: false,
+      kind: "reply",
+    } as never);
+    const completed = holdLive(grown, {
+      event_id: 3,
       text: "Working on it now.",
       timestamp: at(12),
       role: "assistant",
@@ -122,11 +133,51 @@ describe("a live reply becomes its saved row in place", () => {
       is_complete: true,
       kind: "reply",
     } as never);
+    expect(completed[0]?.is_complete).toBe(true);
     const steer = user("Also check docs.", 8);
     expect(texts(drawn([prompt, steer], completed, "codex"))).toEqual([
       "Check the config.",
       "Also check docs.",
       "Working on it now.",
     ]);
+    const followUp = user("Now ship it.", 15);
+    expect(texts(drawn([prompt, steer, followUp], completed, "codex"))).toEqual([
+      "Check the config.",
+      "Also check docs.",
+      "Working on it now.",
+      "Now ship it.",
+    ]);
+    // OMP over Cursor flushes the whole turn at turn end, so OMP stays at the tail.
+    expect(texts(drawn([prompt, steer, followUp], completed, "omp"))).toEqual([
+      "Check the config.",
+      "Also check docs.",
+      "Now ship it.",
+      "Working on it now.",
+    ]);
+  });
+
+  it("ignores a stale incomplete frame after a reply has already completed", () => {
+    const completed = holdLive([], {
+      event_id: 1,
+      text: "All done.",
+      timestamp: at(5),
+      role: "assistant",
+      event_origin: "live_provisional",
+      is_provisional: true,
+      is_complete: true,
+      kind: "reply",
+    } as never);
+    const stale = holdLive(completed, {
+      event_id: 1,
+      text: "All done.",
+      timestamp: at(5),
+      role: "assistant",
+      event_origin: "live_provisional",
+      is_provisional: true,
+      is_complete: false,
+      kind: "reply",
+    } as never);
+    expect(stale).toBe(completed);
+    expect(stale[0]?.is_complete).toBe(true);
   });
 });

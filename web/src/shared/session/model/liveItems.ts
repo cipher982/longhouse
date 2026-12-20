@@ -54,11 +54,11 @@ const SAME_WORDS = 40;
 /** A call in one of these states never runs again. */
 const FINAL = new Set(["completed", "failed", "dropped"]);
 /**
- * Replies that grew from an earlier partial frame keep that frame's start
- * timestamp in `grow()`, so only a preview that arrived already complete
- * carries a completion timestamp safe to place ahead of a later saved user row.
+ * Page-only copy of a held preview. `timestamp` stays the first frame's time
+ * (row keys and `sameReply` depend on it); `completed_at` records the first
+ * frame that marked a reply complete so it can sit ahead of later user rows.
  */
-const streamedReplies = new WeakSet<Preview>();
+type HeldPreview = Preview & { completed_at?: string };
 /** What an earlier frame of a call says and a later one may leave out: OMP's `tool_execution_end` carries no arguments. */
 const KEPT_FIELDS = ["tool_name", "tool_input_json", "tool_intent", "tool_intent_source", "tool_target", "tool_output_text"] as const;
 
@@ -89,17 +89,32 @@ function sameThought(held: Preview, next: Preview): boolean {
  * seen, and what an earlier frame said that this one leaves out. A finished
  * call never runs again: a frame saying so is older than the one held.
  */
-function grow(held: readonly Preview[], index: number, preview: Preview): readonly Preview[] {
+function grow(held: readonly HeldPreview[], index: number, preview: Preview): readonly HeldPreview[] {
   const was = held[index];
   if (isCall(was) && FINAL.has(was.tool_call_state ?? "") && !FINAL.has(preview.tool_call_state ?? "")) return held;
-  if (was.text === preview.text && was.tool_call_state === preview.tool_call_state && was.tool_output_text === preview.tool_output_text) {
+  const isReply = transcriptPreviewKind(was) === "reply";
+  const isComplete = preview.is_complete === true || was.is_complete === true;
+  const completedAt = isReply
+    ? (was.completed_at ?? (preview.is_complete === true ? (preview.timestamp ?? undefined) : undefined))
+    : undefined;
+  if (
+    was.text === preview.text &&
+    was.tool_call_state === preview.tool_call_state &&
+    was.tool_output_text === preview.tool_output_text &&
+    was.is_complete === isComplete &&
+    was.completed_at === completedAt
+  ) {
     return held;
   }
   const kept = Object.fromEntries(KEPT_FIELDS.flatMap((field) => (preview[field] == null && was[field] != null ? [[field, was[field]]] : [])));
-  const next: Preview = { ...preview, ...kept, event_id: was.event_id, timestamp: was.timestamp };
-  if (transcriptPreviewKind(was) === "reply" && (!was.is_complete || streamedReplies.has(was))) {
-    streamedReplies.add(next);
-  }
+  const next: HeldPreview = {
+    ...preview,
+    ...kept,
+    event_id: was.event_id,
+    timestamp: was.timestamp,
+    is_complete: isComplete,
+    ...(completedAt ? { completed_at: completedAt } : {}),
+  };
   return held.map((item, i) => (i === index ? next : item));
 }
 
@@ -109,16 +124,18 @@ function grow(held: readonly Preview[], index: number, preview: Preview): readon
  * work window, and `rows` holds live tool/subagent calls.
  */
 export function holdLive(
-  held: readonly Preview[],
+  held: readonly HeldPreview[],
   preview: Preview | null | undefined,
   { rows = true, thoughts = rows }: { rows?: boolean; thoughts?: boolean } = {},
-): readonly Preview[] {
+): readonly HeldPreview[] {
   if (!preview || preview.is_stale || !preview.timestamp) return held;
   const kind = transcriptPreviewKind(preview);
   if (kind === "reply") {
     if (!squash(preview.text)) return held;
     const index = held.findIndex((item) => transcriptPreviewKind(item) === "reply" && sameReply(item, preview));
-    if (index < 0) return [...held, preview];
+    if (index < 0) {
+      return [...held, preview.is_complete === true ? { ...preview, completed_at: preview.timestamp } : preview];
+    }
     // Reply text only grows: a shorter start of the held text is an older frame
     // (a read that started before the newest frame and landed after it).
     const [was, now] = [squash(held[index].text), squash(preview.text)];
@@ -315,7 +332,7 @@ function liveEvents(item: Preview, runEnded: boolean): AgentEvent[] {
  */
 export function withLive(
   items: AgentSessionProjectionItem[],
-  held: readonly Preview[],
+  held: readonly HeldPreview[],
   sessionId: string,
   { rows, thoughts = rows, runEnded = false, provider }: { rows: boolean; thoughts?: boolean; runEnded?: boolean; provider?: string | null },
 ): AgentSessionProjectionItem[] {
@@ -324,21 +341,26 @@ export function withLive(
     return kind === "reply" || (kind === "thinking" ? thoughts : rows);
   });
   if (shown.length === 0) return items;
-  const placesAtTimestamp = (item: Preview) =>
-    SAVED_AT_START_PROVIDERS.has(provider ?? "") ||
-    (transcriptPreviewKind(item) === "reply" &&
-      item.is_complete === true &&
-      !streamedReplies.has(item));
+  // OpenCode and Antigravity stamp saved replies at start; other providers
+  // stamp at write/completion (except OMP over Cursor, which flushes the whole
+  // turn at turn end, so OMP replies stay at the tail).
+  const anchorAt = (item: HeldPreview): number | null => {
+    if (SAVED_AT_START_PROVIDERS.has(provider ?? "")) return at(item.timestamp);
+    if (provider !== "omp" && transcriptPreviewKind(item) === "reply" && item.is_complete === true) {
+      return at(item.completed_at ?? item.timestamp);
+    }
+    return null;
+  };
   const users: Array<{ index: number; at: number }> = [];
-  if (shown.some(placesAtTimestamp)) {
+  if (shown.some((item) => anchorAt(item) !== null)) {
     items.forEach(({ event }, index) => {
       if (event?.role === "user" && !isLivePreviewEvent(event)) users.push({ index, at: at(event.timestamp) });
     });
   }
   const before = new Map<number, AgentSessionProjectionItem[]>();
   for (const item of shown) {
-    const stamp = at(item.timestamp);
-    const index = placesAtTimestamp(item)
+    const stamp = anchorAt(item);
+    const index = stamp !== null
       ? (users.find((user) => user.at > stamp)?.index ?? items.length)
       : items.length;
     let slot = before.get(index);

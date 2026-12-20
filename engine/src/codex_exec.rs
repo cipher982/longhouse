@@ -766,13 +766,26 @@ impl AppServerProjection {
                     .cloned()
                     .or_else(|| json_string(params, &["item", "text"]))
                     .or_else(|| {
-                        params
+                        let parts: Vec<&str> = params
                             .get("item")?
                             .get("content")?
                             .as_array()?
                             .iter()
-                            .find_map(|part| part.get("text").and_then(Value::as_str))
-                            .map(str::to_string)
+                            .filter_map(|part| {
+                                let kind = part.get("type").and_then(Value::as_str).unwrap_or("");
+                                if kind.is_empty()
+                                    || kind == "Text"
+                                    || kind == "text"
+                                    || kind == "output_text"
+                                {
+                                    part.get("text").and_then(Value::as_str)
+                                } else {
+                                    None
+                                }
+                            })
+                            .filter(|s| !s.trim().is_empty())
+                            .collect();
+                        (!parts.is_empty()).then(|| parts.join("\n"))
                     });
                 let Some(text) = text else {
                     self.item_text.remove(&item_id);
@@ -6091,6 +6104,37 @@ for line in sys.stdin:
                 ..
             }]
         ));
+    }
+
+    #[test]
+    fn completed_agent_message_joins_all_text_parts() {
+        let mut projection = AppServerProjection::default();
+        let projected = projection.apply(&json!({
+            "method": "item/completed",
+            "params": {
+                "item": {
+                    "id": "call_q1",
+                    "type": "agentMessage",
+                    "delivery": "async",
+                    "content": [
+                        {"type": "Text", "text": "Line one."},
+                        {"type": "Text", "text": "   "},
+                        {"type": "text", "text": "Line two."}
+                    ]
+                }
+            }
+        }));
+        assert_eq!(
+            projected,
+            vec![ProjectedAppServerEvent::AssistantItem {
+                item_id: "call_q1".to_string(),
+                item_seq: 1,
+                seq: 1,
+                delta: String::new(),
+                text: "Line one.\nLine two.".to_string(),
+                completed: true,
+            }]
+        );
     }
 
     #[test]
