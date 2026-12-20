@@ -5173,7 +5173,7 @@ mod tests {
         let started = Instant::now();
         let mut child = tokio::process::Command::new("sh")
             .arg("-c")
-            .arg(r#"sleep 0.4; printf '{"type":"ready"}\n' > "$0"; sleep 30"#)
+            .arg(r#"sleep 0.4; printf '{"type":"ready"}\n' > "$0"; exec sleep 30"#)
             .arg(&stdout_path)
             .kill_on_drop(true)
             .spawn()
