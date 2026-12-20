@@ -1480,10 +1480,11 @@ export interface SessionSubagentsResponse {
  */
 export async function fetchSessionSubagents(
   sessionId: string,
+  signal?: AbortSignal,
 ): Promise<SessionSubagentsResponse> {
   return request<SessionSubagentsResponse>(
     `${TIMELINE_SESSIONS_PREFIX}/${sessionId}/subagents`,
-    { method: "GET" },
+    { method: "GET", signal: withReadDeadline(signal) },
   );
 }
 

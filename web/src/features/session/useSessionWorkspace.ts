@@ -344,9 +344,6 @@ export function useSessionWorkspace(
       return;
     }
 
-    // Header and worker reads coalesce independently. Transcript pages
-    // stay in the cache when either refreshes.
-    const transcriptRefreshQueryKeys = [["session-subagents", sessionId]] as const;
     const transcript = {
       inFlight: false,
       queued: false,
@@ -514,8 +511,10 @@ export function useSessionWorkspace(
       };
       return { run, cancel: () => { if (timer !== null) window.clearTimeout(timer); } };
     }
+    // Header and worker reads coalesce independently. Invalidating with
+    // cancelRefetch disabled during a read would only join that older read.
     const base = refreshLane(["agent-session-workspace", sessionId]);
-    const workers = refreshLane(transcriptRefreshQueryKeys[0]);
+    const workers = refreshLane(["session-subagents", sessionId]);
 
     // A frame marked "follows" is trailed by a projection_delta frame with the
     // newest rows. The transcript waits for a pushed delta that reaches the
@@ -615,9 +614,7 @@ export function useSessionWorkspace(
         latestReported = Math.max(latestReported, rows.transcript_revision);
         noteTranscriptDelta(sessionId, rows.transcript_revision, "wake");
         if (drainWaitingRows()) runTranscript();
-        for (const queryKey of transcriptRefreshQueryKeys) {
-          void queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false });
-        }
+        workers.run();
         if (transcript.retirePreview && !transcript.inFlight) retireReplyPreview();
         // The once-a-minute full read that corrects drift no longer holds
         // these rows back: it runs after them.
@@ -654,9 +651,7 @@ export function useSessionWorkspace(
       // The subagent list is read beside the transcript, not as part of the
       // round: the round holds pushed rows that wait on it, and that read has
       // no deadline of its own.
-      for (const queryKey of transcriptRefreshQueryKeys) {
-        void queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false });
-      }
+      workers.run();
       void refreshAgentSessionProjectionTail(queryClient, sessionId, { whole })
         .catch(() => false)
         .then((tailRead) => {
@@ -1021,9 +1016,7 @@ export function useSessionWorkspace(
           // the held transcript reaches what the frames reported.
           if (deltaWait !== null && !behind(awaitedRevision)) {
             stopWaitingForDelta();
-            for (const queryKey of transcriptRefreshQueryKeys) {
-              void queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false });
-            }
+            workers.run();
             if (transcript.retirePreview && !transcript.inFlight) retireReplyPreview();
           }
         },
@@ -1328,7 +1321,7 @@ export function useSessionWorkspace(
   // spawned them rather than listed as separate sessions.
   const { data: subagentsData } = useQuery({
     queryKey: ["session-subagents", sessionId],
-    queryFn: () => fetchSessionSubagents(sessionId as string),
+    queryFn: ({ signal }) => fetchSessionSubagents(sessionId as string, signal),
     enabled: Boolean(sessionId),
     staleTime: 60_000,
   });

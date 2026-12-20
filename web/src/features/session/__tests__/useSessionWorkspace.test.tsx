@@ -924,27 +924,34 @@ describe("useSessionWorkspace", () => {
       expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(3);
     }, 10_000);
 
-    it("does not hold the transcript round for the subagent list", async () => {
-      const handlers = capture();
-      // The subagent list read hangs (it has no deadline of its own).
-      queryClientMocks.invalidateQueries.mockImplementation((filters?: unknown) => {
-        const key = (filters as { queryKey?: unknown[] } | undefined)?.queryKey;
-        return key?.[0] === "session-subagents" ? new Promise(() => {}) : Promise.resolve();
-      });
-      agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementation(() => {
-        held = Math.max(held ?? 0, 11);
-        return Promise.resolve(true);
-      });
-      act(() => handlers()?.onWorkspaceChanged?.(ingest(11)));
-      await flush();
-      agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementation(() => {
-        held = 12;
-        return Promise.resolve(true);
-      });
-      act(() => handlers()?.onWorkspaceChanged?.(ingest(12)));
-      await flush();
-      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
-      expect(held).toBe(12);
+    it("refreshes a busy subagent list once more without holding up the transcript", async () => {
+      vi.useFakeTimers();
+      try {
+        const handlers = capture();
+        let finish!: () => void;
+        const pending = new Promise<void>((resolve) => { finish = resolve; });
+        const readWorkers = vi.fn().mockReturnValueOnce(pending).mockResolvedValue(undefined);
+        queryClientMocks.invalidateQueries.mockImplementation(({ queryKey }) =>
+          queryKey[0] === "session-subagents" ? readWorkers() : Promise.resolve(),
+        );
+        agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementation(async () => {
+          held = (held ?? 0) + 1;
+          return true;
+        });
+        for (const revision of [11, 12, 13]) {
+          act(() => handlers()?.onWorkspaceChanged?.(ingest(revision)));
+          await flush();
+        }
+        expect(held).toBe(13);
+        expect(readWorkers).toHaveBeenCalledTimes(1);
+        await act(async () => {
+          finish();
+          await vi.advanceTimersByTimeAsync(2_000);
+        });
+        expect(readWorkers).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("recovers from a hung read on the next newer report", async () => {

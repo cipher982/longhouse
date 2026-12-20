@@ -12,6 +12,7 @@ import {
   fetchAgentSessions,
   fetchAgentSessionProjection,
   fetchAgentSessionWorkspace,
+  fetchSessionSubagents,
   respondToPauseRequest,
 } from "../agents";
 
@@ -90,6 +91,26 @@ describe("live session fetches", () => {
     expect(signal.aborted).toBe(false);
     caller.abort();
     expect(signal.aborted).toBe(true);
+  });
+
+  it("lets a deadline or session change release a pending worker read", async () => {
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    try {
+      const caller = new AbortController();
+      await fetchSessionSubagents("session-1", caller.signal);
+      const first = baseMocks.request.mock.calls[0][1].signal as AbortSignal;
+      caller.abort();
+      expect(first.aborted).toBe(true);
+
+      await fetchSessionSubagents("session-1", new AbortController().signal);
+      const second = baseMocks.request.mock.calls[1][1].signal as AbortSignal;
+      expect(second.aborted).toBe(false);
+      deadline.abort();
+      expect(second.aborted).toBe(true);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it("requests a fresh Resume terminal handoff", async () => {
