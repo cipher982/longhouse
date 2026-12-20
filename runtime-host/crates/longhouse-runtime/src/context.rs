@@ -637,6 +637,7 @@ impl TenantContext {
             session_chat: Arc::new(SessionChatRuntimeState::default()),
             preview_hub: Arc::new(crate::live_preview::LivePreviewHub::new()),
             client_ws_hub: Arc::new(ClientWsHub::with_config(config.client_ws_hub)),
+            timeline_reads: Arc::default(),
             sse_limiter: Arc::new(SseStreamLimiter::default()),
             http,
             health_caches: Arc::new(HealthCaches::default()),

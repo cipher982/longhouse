@@ -34,7 +34,7 @@ use crate::routes_workspace::fetch_machines_directory_body;
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -45,6 +45,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::Utc;
+use futures_util::future::{BoxFuture, FutureExt, Shared};
 use futures_util::stream::{Stream, StreamExt};
 use longhouse_catalogd::events::{
     CatalogChangeEvent, CatalogEventKind, CatalogEventStream, CatalogStreamItem, CatalogTryRecv,
@@ -1427,19 +1428,24 @@ fn parse_timeline_resume_seq(last_event_id: Option<&str>, stream_epoch: &str) ->
     seq_str.parse::<i64>().ok().filter(|&s| s >= 0)
 }
 
-/// Catalog read stamps move on every snapshot. Align only these three
-/// fields in the previous card, which will be replaced after this comparison.
-fn same_timeline_card(previous: &mut Value, current: &Value) -> bool {
-    for path in [
-        "/head/runtime_version",
-        "/head/session_state/commit_seq",
-        "/head/session_state/observed_at",
-    ] {
-        if let (Some(old), Some(new)) = (previous.pointer_mut(path), current.pointer(path)) {
-            old.clone_from(new);
-        }
+/// Compare immutable cards without treating catalog read stamps as changes.
+/// A missing field (including a stamp) is still a change.
+fn same_timeline_card(previous: &Value, current: &Value) -> bool {
+    fn same(a: &Value, b: &Value, depth: u8) -> bool {
+        let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else {
+            return a == b;
+        };
+        a.len() == b.len()
+            && a.iter().all(|(key, old)| {
+                let Some(new) = b.get(key) else { return false };
+                match (depth, key.as_str()) {
+                    (0, "head") | (1, "session_state") => same(old, new, depth + 1),
+                    (1, "runtime_version") | (2, "commit_seq" | "observed_at") => true,
+                    _ => old == new,
+                }
+            })
     }
-    previous == current
+    same(previous, current, 0)
 }
 
 struct TimelineSnapshot {
@@ -1447,7 +1453,129 @@ struct TimelineSnapshot {
     total: i64,
     has_real_sessions: bool,
     cards: Vec<(String, String, Value)>,
+    by_thread: std::collections::BTreeMap<String, usize>,
 }
+
+impl TimelineSnapshot {
+    fn frame(&self, ev_id: &str, stream_epoch: &str) -> Event {
+        // Encode the borrowed cards directly. json! would construct a
+        // second owned copy of every nested session before encoding.
+        #[derive(serde::Serialize)]
+        struct Frame<'a> {
+            sessions: Vec<&'a Value>,
+            total: i64,
+            has_real_sessions: bool,
+            commit_seq: i64,
+            stream_epoch: &'a str,
+            server_now_ms: i64,
+        }
+        let frame = Frame {
+            sessions: self.cards.iter().map(|(_, _, card)| card).collect(),
+            total: self.total,
+            has_real_sessions: self.has_real_sessions,
+            commit_seq: self.commit_seq,
+            stream_epoch,
+            server_now_ms: now_ms(),
+        };
+        Event::default()
+            .event("timeline_snapshot")
+            .id(ev_id)
+            .json_data(frame)
+            .expect("timeline frame contains only JSON values")
+    }
+
+    fn upsert(&self, id: &str, card: &Value) -> Event {
+        #[derive(serde::Serialize)]
+        struct Frame<'a> {
+            session: &'a Value,
+            server_now_ms: i64,
+            total: i64,
+            has_real_sessions: bool,
+        }
+        Event::default()
+            .event("session_upsert")
+            .id(id)
+            .json_data(Frame {
+                session: card,
+                server_now_ms: now_ms(),
+                total: self.total,
+                has_real_sessions: self.has_real_sessions,
+            })
+            .expect("timeline frame contains only JSON values")
+    }
+}
+
+/// One batch per normalized catalog request, including owner and page, scoped
+/// to this tenant. Each stream subscribes first and keeps its own wake queue.
+/// Only join before the read starts: a later client could have missed a commit
+/// or machine disconnect that happened during the read.
+#[derive(Default)]
+pub struct TimelineReads {
+    pending: Mutex<Vec<Weak<TimelineBatch>>>,
+    #[cfg(test)]
+    joined: std::sync::OnceLock<tokio::sync::Barrier>,
+    #[cfg(test)]
+    reads: AtomicU64,
+    #[cfg(test)]
+    cards: AtomicU64,
+}
+
+type TimelineRead = Shared<BoxFuture<'static, Result<Arc<TimelineSnapshot>, String>>>;
+
+struct TimelineBatch {
+    params: Value,
+    deadline: tokio::time::Instant,
+    snapshot: std::sync::OnceLock<TimelineRead>,
+}
+
+impl TimelineReads {
+    fn join(&self, params: Value, delay: Duration) -> Arc<TimelineBatch> {
+        // Bounded by the tenant's SSE stream limit. Weak entries keep no
+        // snapshot alive and disappear even if all waiting streams cancel.
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let deadline = tokio::time::Instant::now() + delay;
+        pending.retain(|w| w.strong_count() != 0);
+        for batch in pending.iter().filter_map(Weak::upgrade) {
+            if batch.deadline <= deadline && batch.params == params {
+                return batch;
+            }
+        }
+        let batch = Arc::new(TimelineBatch {
+            params,
+            deadline,
+            snapshot: std::sync::OnceLock::new(),
+        });
+        pending.push(Arc::downgrade(&batch));
+        batch
+    }
+
+    // Every waiter drives the same future. If the first disconnects during
+    // the catalog call, another continues it. The last disconnect drops it.
+    fn start(
+        &self,
+        batch: &Arc<TimelineBatch>,
+        read: impl FnOnce() -> TimelineRead,
+    ) -> TimelineRead {
+        batch
+            .snapshot
+            .get_or_init(|| {
+                self.seal(batch);
+                read()
+            })
+            .clone()
+    }
+
+    fn seal(&self, batch: &Arc<TimelineBatch>) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|w| w.as_ptr() != Arc::as_ptr(batch));
+    }
+}
+
+// Give concurrent attachments a short opportunity to join without making
+// the first paint wait through the full change-event debounce.
+const TIMELINE_ATTACH_MS: u64 = 2;
 
 async fn fetch_timeline_snapshot(
     state: &AppState,
@@ -1456,7 +1584,8 @@ async fn fetch_timeline_snapshot(
     days_back: i64,
     limit: i64,
     offset: i64,
-) -> Result<TimelineSnapshot, String> {
+    delay_ms: u64,
+) -> Result<Arc<TimelineSnapshot>, String> {
     let rpc_params = json!({
         "project": params.project,
         "provider": params.provider,
@@ -1472,6 +1601,37 @@ async fn fetch_timeline_snapshot(
         "owner_id": owner_id,
         "include_state_heads": true,
     });
+    let batch = state
+        .timeline_reads
+        .join(rpc_params, Duration::from_millis(delay_ms));
+    #[cfg(test)]
+    if let Some(barrier) = state.timeline_reads.joined.get() {
+        barrier.wait().await;
+    }
+    tokio::time::sleep_until(batch.deadline).await;
+    state
+        .timeline_reads
+        .start(&batch, || {
+            let state = state.clone();
+            let params = batch.params.clone();
+            async move {
+                read_timeline_snapshot(&state, owner_id, params)
+                    .await
+                    .map(Arc::new)
+            }
+            .boxed()
+            .shared()
+        })
+        .await
+}
+
+async fn read_timeline_snapshot(
+    state: &AppState,
+    owner_id: i64,
+    rpc_params: Value,
+) -> Result<TimelineSnapshot, String> {
+    #[cfg(test)]
+    state.timeline_reads.reads.fetch_add(1, Ordering::Relaxed);
     let mut snap = state
         .catalog
         .call("session.timeline.list.v2", rpc_params)
@@ -1517,9 +1677,17 @@ async fn fetch_timeline_snapshot(
         .ok_or("invalid timeline card")?;
         let tid = card["thread_id"].as_str().ok_or("missing thread id")?;
         let sid = card["head"]["id"].as_str().ok_or("missing session id")?;
+        #[cfg(test)]
+        state.timeline_reads.cards.fetch_add(1, Ordering::Relaxed);
         cards.push((tid.to_owned(), sid.to_owned(), card));
     }
+    let by_thread = cards
+        .iter()
+        .enumerate()
+        .map(|(i, (tid, _, _))| (tid.clone(), i))
+        .collect();
     Ok(TimelineSnapshot {
+        by_thread,
         commit_seq,
         total,
         has_real_sessions,
@@ -1655,42 +1823,33 @@ fn build_timeline_sessions_sse_stream(
 
         // The watch was subscribed before this read. A reconnect replaces the
         // entire window, even when empty or when Last-Event-ID is present.
-        let mut previous = HashMap::new();
-        let mut last_commit_seq;
-        {
-            let Ok(snap) =
-                fetch_timeline_snapshot(&state, owner_id, &query, days_back, limit, offset).await
-            else {
+        let fetch = |delay| {
+            fetch_timeline_snapshot(&state, owner_id, &query, days_back, limit, offset, delay)
+        };
+        let lifecycle = || {
+            Event::default()
+                .event("host_lifecycle")
+                .data(state.admission.host_lifecycle_frame().to_string())
+        };
+        let mut previous = {
+            let result = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => None,
+                _ = drain_rx.changed() => None,
+                _ = tx.closed() => return,
+                result = fetch(TIMELINE_ATTACH_MS) => Some(result),
+            };
+            let Some(result) = result else {
+                let _ = tx.try_send(Ok(lifecycle()));
+                return;
+            };
+            let Ok(snap) = result else {
                 tracing::warn!(owner_id, "timeline bootstrap failed, closing stream");
                 return;
             };
-            last_commit_seq = snap.commit_seq;
-            let ev_id = format!("{stream_epoch}:{last_commit_seq}");
+            let ev_id = format!("{stream_epoch}:{}", snap.commit_seq);
             if query.snapshot {
-                // Encode the borrowed cards directly. json! would construct a
-                // second owned copy of every nested session before encoding.
-                #[derive(serde::Serialize)]
-                struct Frame<'a> {
-                    sessions: Vec<&'a Value>,
-                    total: i64,
-                    has_real_sessions: bool,
-                    commit_seq: i64,
-                    stream_epoch: &'a str,
-                    server_now_ms: i64,
-                }
-                let frame = Frame {
-                    sessions: snap.cards.iter().map(|(_, _, card)| card).collect(),
-                    total: snap.total,
-                    has_real_sessions: snap.has_real_sessions,
-                    commit_seq: snap.commit_seq,
-                    stream_epoch: &stream_epoch,
-                    server_now_ms: now_ms(),
-                };
-                let ev = Event::default()
-                    .event("timeline_snapshot")
-                    .id(ev_id.clone())
-                    .json_data(frame)
-                    .expect("timeline frame contains only JSON values");
+                let ev = snap.frame(&ev_id, &stream_epoch);
                 if tx.send(Ok(ev)).await.is_err() {
                     return;
                 }
@@ -1701,27 +1860,15 @@ fn build_timeline_sessions_sse_stream(
                     || (last_event_id.is_some()
                         && parse_timeline_resume_seq(last_event_id.as_deref(), &stream_epoch)
                             .is_none()));
-            for (thread_id, sid, card) in snap.cards {
-                if replay_initial {
-                    let ev = Event::default()
-                        .event("session_upsert")
-                        .id(ev_id.clone())
-                        .data(
-                            json!({
-                                "session": card,
-                                "server_now_ms": now_ms(),
-                                "total": snap.total,
-                                "has_real_sessions": snap.has_real_sessions,
-                            })
-                            .to_string(),
-                        );
-                    if tx.send(Ok(ev)).await.is_err() {
+            if replay_initial {
+                for (_, _, card) in &snap.cards {
+                    if tx.send(Ok(snap.upsert(&ev_id, card))).await.is_err() {
                         return;
                     }
                 }
-                previous.insert(thread_id, (sid, card));
             }
-        }
+            snap
+        };
 
         // 3. Event-driven loop with 50ms burst debounce, lag resync, 30s heartbeat,
         //    and instant exit on TenantCancel / RuntimeAdmission drain.
@@ -1730,6 +1877,8 @@ fn build_timeline_sessions_sse_stream(
         heartbeat.tick().await; // consume initial immediate tick
 
         loop {
+            let last_commit_seq = previous.commit_seq;
+            let mut required_seq = last_commit_seq;
             if tx.is_closed() || !state.admission.is_open() || cancel.is_cancelled() {
                 break;
             }
@@ -1741,22 +1890,12 @@ fn build_timeline_sessions_sse_stream(
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => {
-                    let _ = tx.send(Ok(
-                        Event::default()
-                            .event("host_lifecycle")
-                            .data(state.admission.host_lifecycle_frame().to_string()),
-                    )).await;
+                    let _ = tx.try_send(Ok(lifecycle()));
                     break;
                 }
                 _ = drain_rx.changed() => {
-                    if *drain_rx.borrow() {
-                        let _ = tx.send(Ok(
-                            Event::default()
-                                .event("host_lifecycle")
-                                .data(state.admission.host_lifecycle_frame().to_string()),
-                        )).await;
-                        break;
-                    }
+                    let _ = tx.try_send(Ok(lifecycle()));
+                    break;
                 }
                 _ = tx.closed() => break,
                 _ = heartbeat.tick() => {
@@ -1793,7 +1932,7 @@ fn build_timeline_sessions_sse_stream(
                     match sig {
                         WakeSignal::Event(ev) => {
                             if timeline_event_relevant(&ev, owner_id) && ev.commit_seq > last_commit_seq {
-
+                                required_seq = ev.commit_seq;
                                 should_refresh = true;
                             }
                         }
@@ -1814,73 +1953,64 @@ fn build_timeline_sessions_sse_stream(
             if !should_refresh {
                 continue;
             }
-            // Frames after a wake are push-timed from it. A fallback tick or a
-            // lag resync is not a push.
-            let woke_at = (!from_fallback && !force_resync).then(Instant::now);
-
-            // Debounce briefly (50ms) on normal in-process wakes to coalesce burst commits,
-            // while remaining immediately responsive to cancel/drain.
-            if !force_resync && matches!(wake, CatalogWakeSource::InProcess(_)) {
-                let debounce = tokio::time::sleep(Duration::from_millis(TIMELINE_DEBOUNCE_MS));
-                tokio::pin!(debounce);
-                tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => {
-                        let _ = tx.send(Ok(
-                            Event::default()
-                                .event("host_lifecycle")
-                                .data(state.admission.host_lifecycle_frame().to_string()),
-                        )).await;
-                        break;
-                    }
-                    _ = drain_rx.changed() => {
-                        if *drain_rx.borrow() {
-                            let _ = tx.send(Ok(
-                                Event::default()
-                                    .event("host_lifecycle")
-                                    .data(state.admission.host_lifecycle_frame().to_string()),
-                            )).await;
-                            break;
-                        }
-                    }
-                    _ = tx.closed() => break,
-                    _ = &mut debounce => {}
+            // Drain before joining. Never discard events after the shared read
+            // starts, even if another subscriber finished its projection first.
+            let (more, lagged) = wake.try_drain_all();
+            for ev in more {
+                if timeline_event_relevant(&ev, owner_id) {
+                    required_seq = required_seq.max(ev.commit_seq);
                 }
             }
-            let (_, lagged) = wake.try_drain_all();
             force_resync |= lagged.is_some();
-            if let Ok(snap) =
-                fetch_timeline_snapshot(&state, owner_id, &query, days_back, limit, offset).await
-            {
+            let woke_at = (!from_fallback && !force_resync).then(Instant::now);
+            let delay = if force_resync || from_fallback {
+                TIMELINE_ATTACH_MS
+            } else {
+                TIMELINE_DEBOUNCE_MS
+            };
+            let result = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => None,
+                _ = drain_rx.changed() => None,
+                _ = tx.closed() => break,
+                result = fetch(delay) => Some(result),
+            };
+            let Some(result) = result else {
+                let _ = tx.try_send(Ok(lifecycle()));
+                break;
+            };
+            if let Ok(snap) = result {
+                // A stale read must not silently consume a wake. Reconnect to
+                // replace the window, just as for a failed catalog read.
+                if snap.commit_seq < required_seq {
+                    tracing::warn!(
+                        owner_id,
+                        required_seq,
+                        got = snap.commit_seq,
+                        "timeline read behind wake"
+                    );
+                    return;
+                }
                 if from_fallback && !force_resync && snap.commit_seq <= last_commit_seq {
                     continue;
                 }
-                last_commit_seq = snap.commit_seq;
-                let ev_id = format!("{stream_epoch}:{last_commit_seq}");
+                let ev_id = format!("{stream_epoch}:{}", snap.commit_seq);
 
-                let mut current_threads = HashSet::with_capacity(snap.cards.len());
-                for (tid, _, _) in &snap.cards {
-                    current_threads.insert(tid);
-                }
-
-                // Emit removals for threads no longer in the window.
-                let mut removed_tids: Vec<String> = previous
-                    .keys()
-                    .filter(|tid| !current_threads.contains(*tid))
-                    .cloned()
-                    .collect();
-                removed_tids.sort();
-                for tid in removed_tids {
-                    let old_sid = previous.remove(&tid).map(|(s, _)| s);
-                    let mut payload = json!({
+                let mut metadata_changed = snap.total != previous.total
+                    || snap.has_real_sessions != previous.has_real_sessions;
+                // The shared index also preserves sorted removal order.
+                for (tid, index) in &previous.by_thread {
+                    if snap.by_thread.contains_key(tid) {
+                        continue;
+                    }
+                    metadata_changed = false;
+                    let payload = json!({
                         "thread_id": tid,
+                        "session_id": previous.cards[*index].1,
                         "server_now_ms": now_ms(),
                         "total": snap.total,
                         "has_real_sessions": snap.has_real_sessions,
                     });
-                    if let Some(sid) = old_sid {
-                        payload["session_id"] = json!(sid);
-                    }
                     let ev = Event::default()
                         .event("session_remove")
                         .id(ev_id.clone())
@@ -1890,35 +2020,41 @@ fn build_timeline_sessions_sse_stream(
                     }
                 }
 
-                // Emit upserts for new or modified cards (or all cards on lag resync when changed).
-                for (tid, sid, card) in snap.cards {
-                    let unchanged = previous
-                        .get_mut(&tid)
-                        .is_some_and(|(_, old)| same_timeline_card(old, &card));
-                    if force_resync || !unchanged {
-                        let ev = Event::default()
-                            .event("session_upsert")
-                            .id(ev_id.clone())
-                            .data(
-                                json!({
-                                    "session": card,
-                                    "server_now_ms": now_ms(),
-                                    "total": snap.total,
-                                    "has_real_sessions": snap.has_real_sessions,
-                                })
-                                .to_string(),
-                            );
-                        if tx.send(Ok(ev)).await.is_err() {
+                for (tid, sid, card) in &snap.cards {
+                    if !force_resync
+                        && previous
+                            .by_thread
+                            .get(tid)
+                            .is_some_and(|i| same_timeline_card(&previous.cards[*i].2, card))
+                    {
+                        continue;
+                    }
+                    metadata_changed = false;
+                    if tx.send(Ok(snap.upsert(&ev_id, card))).await.is_err() {
+                        return;
+                    }
+                    if let Some(at) = woke_at {
+                        state
+                            .projectors
+                            .record_stream_push("timeline", sid, at.elapsed());
+                    }
+                }
+                // A change outside the visible page can affect just the total.
+                if metadata_changed {
+                    if let Some((_, _, card)) = snap.cards.first() {
+                        if tx.send(Ok(snap.upsert(&ev_id, card))).await.is_err() {
                             return;
                         }
-                        if let Some(at) = woke_at {
-                            state
-                                .projectors
-                                .record_stream_push("timeline", &sid, at.elapsed());
-                        }
+                    } else if query.snapshot
+                        && tx
+                            .send(Ok(snap.frame(&ev_id, &stream_epoch)))
+                            .await
+                            .is_err()
+                    {
+                        return;
                     }
-                    previous.insert(tid, (sid, card));
                 }
+                previous = snap;
             } else {
                 // A missed wake must not leave a healthy-looking heartbeat forever.
                 tracing::warn!(owner_id, "timeline resync failed, closing stream");
@@ -4180,14 +4316,16 @@ mod tests {
                 },
             })
         };
-        assert!(same_timeline_card(&mut card(10, "idle"), &card(11, "idle")));
+        assert!(same_timeline_card(&card(10, "idle"), &card(11, "idle")));
+        let mut missing = card(11, "idle");
+        missing["head"]["session_state"].as_object_mut().unwrap().remove("commit_seq");
+        assert!(!same_timeline_card(&card(10, "idle"), &missing));
         assert!(!same_timeline_card(
-            &mut card(10, "idle"),
+            &card(10, "idle"),
             &card(11, "running")
         ));
     }
     use std::path::Path;
-    use std::sync::Arc;
 
     use axum::body::Body;
     use axum::http::{Method, Request as HttpRequest};
@@ -4529,6 +4667,312 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn timeline_batches_isolate_owners_filters_pages_and_late_arrivals() {
+        let reads = TimelineReads::default();
+        let params = json!({"owner_id":1,"limit":20,"offset":0,"provider":"codex"});
+        let delay = Duration::from_secs(60);
+        let batch = reads.join(params.clone(), delay);
+        let follower = reads.join(params.clone(), delay);
+        assert!(Arc::ptr_eq(&batch, &follower));
+        for (key, val) in [
+            ("owner_id", json!(2)),
+            ("provider", json!("omp")),
+            ("offset", json!(20)),
+            ("limit", json!(50)),
+        ] {
+            let mut other = params.clone();
+            other[key] = val;
+            assert!(!Arc::ptr_eq(&batch, &reads.join(other, delay)));
+        }
+        drop(batch);
+        assert!(Arc::ptr_eq(&follower, &reads.join(params.clone(), delay)));
+        drop(follower);
+        let started = reads.join(params.clone(), delay);
+        reads.seal(&started);
+        assert!(!Arc::ptr_eq(&started, &reads.join(params, delay)));
+    }
+
+    #[tokio::test]
+    async fn timeline_read_survives_the_first_waiter_disconnecting() {
+        let reads = TimelineReads::default();
+        let batch = reads.join(json!({"owner_id":1}), Duration::ZERO);
+        let (finish, done) = tokio::sync::oneshot::channel::<()>();
+        let mut first = reads.start(&batch, || {
+            async move {
+                done.await.unwrap();
+                Err("shared result".to_string())
+            }
+            .boxed()
+            .shared()
+        });
+        assert!(futures_util::poll!(&mut first).is_pending());
+        drop(first);
+        let next = reads.start(&batch, || panic!("read restarted"));
+        finish.send(()).unwrap();
+        assert_eq!(next.await.err().as_deref(), Some("shared result"));
+    }
+
+    #[tokio::test]
+    async fn timeline_batch_hydration_preserves_order_and_owner_boundaries() {
+        let tmp = std::env::temp_dir().join(format!("timeline-hydrate-{}", Uuid::new_v4()));
+        let (_tenant, state, db) = make_tenant(
+            &tmp,
+            "lookup",
+            AuthConfig {
+                auth_disabled: true,
+                jwt_secret: None,
+                default_owner_id: 1,
+                control_plane_auth: false,
+            },
+            None,
+        );
+        let ids: Vec<_> = (0..4).map(|_| Uuid::new_v4().to_string()).collect();
+        seed_session(&db, 1, &ids[3], "omp", "last");
+        seed_session(&db, 2, &ids[1], "claude", "other");
+        seed_session(&db, 1, &ids[0], "codex", "first");
+        let result = state
+            .catalog
+            .read_shadow_state_batch(1, &ids)
+            .await
+            .unwrap();
+        let sessions = result["sessions"].as_array().unwrap();
+        assert_eq!(sessions.len(), 4);
+        for (i, row) in sessions.iter().enumerate() {
+            assert_eq!(row["session_id"], ids[i]);
+            if i == 1 || i == 2 {
+                assert_eq!(row["found"], false);
+                assert_eq!(row["heads"], json!([]));
+                assert!(row["legacy_facts"].is_null());
+            } else {
+                assert_eq!(row["legacy_facts"]["catalog"]["session_id"], ids[i]);
+                assert_eq!(row["head_count"], row["heads"].as_array().unwrap().len());
+            }
+        }
+        state.lifecycle.cancel.cancel();
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn timeline_snapshot_updates_the_total_even_on_an_empty_page() {
+        let tmp = std::env::temp_dir().join(format!("timeline-total-{}", Uuid::new_v4()));
+        let (_tenant, state, db) = make_tenant(
+            &tmp,
+            "totals",
+            AuthConfig {
+                auth_disabled: true,
+                jwt_secret: None,
+                default_owner_id: 1,
+                control_plane_auth: false,
+            },
+            None,
+        );
+        let bus = CatalogEventBus::new(8);
+        let mut stream = Box::pin(build_timeline_sessions_sse_stream(
+            state.clone(),
+            1,
+            serde_json::from_value(json!({"snapshot":true})).unwrap(),
+            14,
+            20,
+            20,
+            None,
+            CatalogWakeSource::from_event_stream(bus.subscribe()),
+            state.control_registry.subscribe_connect_events(),
+            state.sse_limiter.try_acquire(1).unwrap(),
+        ));
+        for _ in 0..3 {
+            let _ = tokio::time::timeout(Duration::from_secs(2), stream.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+        }
+        let sid = Uuid::new_v4().to_string();
+        seed_session(&db, 1, &sid, "codex", "added");
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute("UPDATE catalog_meta SET commit_seq = 50", [])
+            .unwrap();
+        bus.publish(CatalogChangeEvent {
+            commit_seq: 50,
+            kind: CatalogEventKind::SessionUpdated,
+            owner_id: Some(1),
+            session_id: Some(sid.clone()),
+            device_id: None,
+        });
+        let ev = tokio::time::timeout(Duration::from_secs(2), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let text = format!("{ev:?}");
+        assert!(
+            text.contains("timeline_snapshot") && !text.contains(&sid),
+            "{text}"
+        );
+        assert!(text.contains(r#"\"total\":1"#), "{text}");
+        state.lifecycle.cancel.cancel();
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn concurrent_timeline_subscribers_share_bootstrap_and_burst() {
+        let tmp = std::env::temp_dir().join(format!("timeline-batch-{}", Uuid::new_v4()));
+        let (_tenant, state, db) = make_tenant(
+            &tmp,
+            "batch",
+            AuthConfig {
+                auth_disabled: true,
+                jwt_secret: None,
+                default_owner_id: 1,
+                control_plane_auth: false,
+            },
+            None,
+        );
+        // Hold the read until all eight requests have joined, independent
+        // of scheduler delays in CI.
+        state
+            .timeline_reads
+            .joined
+            .set(tokio::sync::Barrier::new(8))
+            .unwrap();
+        for _ in 0..25 {
+            seed_session(&db, 1, &Uuid::new_v4().to_string(), "claude", "shared");
+        }
+        let bus = CatalogEventBus::new(64);
+        let mut streams = Vec::new();
+        let started = Instant::now();
+        for _ in 0..8 {
+            let query = serde_json::from_value(json!({"snapshot":true})).unwrap();
+            streams.push(Box::pin(build_timeline_sessions_sse_stream(
+                state.clone(),
+                1,
+                query,
+                14,
+                40,
+                0,
+                None,
+                CatalogWakeSource::from_event_stream(bus.subscribe()),
+                state.control_registry.subscribe_connect_events(),
+                state.sse_limiter.try_acquire(1).unwrap(),
+            )));
+        }
+        for stream in &mut streams {
+            for expected in ["connected", "host_lifecycle", "timeline_snapshot"] {
+                let ev = tokio::time::timeout(Duration::from_secs(5), stream.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                assert!(format!("{ev:?}").contains(expected));
+            }
+        }
+        let counts = || {
+            (
+                state.timeline_reads.reads.load(Ordering::Relaxed),
+                state.timeline_reads.cards.load(Ordering::Relaxed),
+            )
+        };
+        let initial = counts();
+        eprintln!(
+            "8 clients, bootstrap: {initial:?} in {:?}",
+            started.elapsed()
+        );
+        let sid = Uuid::new_v4().to_string();
+        seed_session(&db, 1, &sid, "codex", "added");
+        let started = Instant::now();
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute("UPDATE catalog_meta SET commit_seq = 59", [])
+            .unwrap();
+        for commit_seq in 50..60 {
+            bus.publish(CatalogChangeEvent {
+                commit_seq,
+                kind: CatalogEventKind::SessionUpdated,
+                owner_id: Some(1),
+                session_id: Some(sid.clone()),
+                device_id: None,
+            });
+        }
+        for stream in &mut streams {
+            let ev = tokio::time::timeout(Duration::from_secs(5), stream.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let text = format!("{ev:?}");
+            assert!(
+                text.contains("session_upsert") && text.contains(&sid),
+                "{text}"
+            );
+        }
+        let total = counts();
+        let elapsed = started.elapsed();
+
+        // A hide removes the same thread from every independently held window.
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        for table in ["sessions", "live_timeline_cards", "live_session_catalog"] {
+            conn.execute(
+                &format!("UPDATE {table} SET user_hidden_from_timeline = 1 WHERE session_id = ?1"),
+                [&sid],
+            )
+            .unwrap();
+        }
+        conn.execute("UPDATE catalog_meta SET commit_seq = 60", [])
+            .unwrap();
+        drop(conn);
+        bus.publish(CatalogChangeEvent {
+            commit_seq: 60,
+            kind: CatalogEventKind::SessionUpdated,
+            owner_id: Some(1),
+            session_id: Some(sid.clone()),
+            device_id: None,
+        });
+        for stream in &mut streams {
+            let ev = tokio::time::timeout(Duration::from_secs(5), stream.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let text = format!("{ev:?}");
+            assert!(
+                text.contains("session_remove") && text.contains(&sid),
+                "{text}"
+            );
+        }
+        // A delivered event newer than the snapshot cannot be acknowledged
+        // with an unchanged heartbeat, even if the first event was covered.
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute("UPDATE catalog_meta SET commit_seq = 61", [])
+            .unwrap();
+        for commit_seq in [61, 62] {
+            bus.publish(CatalogChangeEvent {
+                commit_seq,
+                kind: CatalogEventKind::SessionUpdated,
+                owner_id: Some(1),
+                session_id: Some(sid.clone()),
+                device_id: None,
+            });
+        }
+        for stream in &mut streams {
+            assert!(tokio::time::timeout(Duration::from_secs(2), stream.next())
+                .await
+                .unwrap()
+                .is_none());
+        }
+        eprintln!(
+            "8 clients, burst: {:?} in {:?}",
+            (total.0 - initial.0, total.1 - initial.1),
+            elapsed
+        );
+        state.lifecycle.cancel.cancel();
+        drop(streams);
+        let _ = std::fs::remove_dir_all(tmp);
+        assert_eq!(initial, (1, 25));
+        assert_eq!(total, (2, 51));
+    }
+
+    #[tokio::test]
     async fn timeline_sse_wakes_on_catalog_event_resyncs_on_lag_and_cancels_cleanly() {
         let tmp =
             std::env::temp_dir().join(format!("longhouse-streams-tl-{}", Uuid::new_v4().simple()));
@@ -4604,6 +5048,8 @@ mod tests {
         // Bump commit_seq in DB meta so snapshot seq advances past initial seq.
         {
             let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute("UPDATE catalog_meta SET commit_seq = 50", [])
+                .unwrap();
             conn.execute(
                 "UPDATE sessions SET commit_seq = 50 WHERE session_id = ?1",
                 [&sid2],
@@ -4635,6 +5081,10 @@ mod tests {
         // 3. Overflow the 2-slot bus to trigger CatalogStreamItem::Lagged -> authoritative resync!
         let sid3 = Uuid::new_v4().to_string();
         seed_session(&db_path, 1, &sid3, "claude", "proj-lag-resync");
+        rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .execute("UPDATE catalog_meta SET commit_seq = 66", [])
+            .unwrap();
         for seq in 60..=66 {
             bus.publish(CatalogChangeEvent {
                 commit_seq: seq,

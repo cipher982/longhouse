@@ -93,6 +93,7 @@ pub struct AppState {
     pub session_chat: Arc<routes_session_chat::SessionChatRuntimeState>,
     pub preview_hub: Arc<live_preview::LivePreviewHub>,
     pub client_ws_hub: Arc<routes_streams::ClientWsHub>,
+    pub timeline_reads: Arc<routes_streams::TimelineReads>,
     pub sse_limiter: Arc<control_channel::SseStreamLimiter>,
     pub http: reqwest::Client,
     pub health_caches: Arc<routes_health::HealthCaches>,
