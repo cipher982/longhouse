@@ -142,7 +142,10 @@ export default defineConfig(({ mode }) => {
       dedupe: ["react", "react-dom", "react/jsx-runtime", "react/jsx-dev-runtime"],
     },
     server: {
-      host: "0.0.0.0",
+      // Loopback only: the dev proxy above adds this machine's device token, so
+      // anyone who can open the port acts as you. To view it from another
+      // machine, forward the port over SSH.
+      host: "127.0.0.1",
       port: frontendPort,
       // Disable browser caching in dev — stale modules cause ghost UI bugs
       headers: {
