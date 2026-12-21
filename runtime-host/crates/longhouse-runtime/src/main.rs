@@ -314,7 +314,8 @@ pub(crate) fn build_router(state: AppState, enforce_local_host: bool) -> Router 
         .merge(routes_workspace::router())
         .merge(routes_frontend::frontend_routes())
         .fallback(routes_frontend::spa_fallback_handler)
-        .layer(axum::middleware::from_fn(auth::probe_read_only));
+        .layer(axum::middleware::from_fn(auth::probe_read_only))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), auth::same_origin_writes));
     if state.utility.config.funnel_facts_enabled {
         router = router.layer(axum::middleware::from_fn_with_state(
             state.utility.funnel.clone(), funnel::observe,

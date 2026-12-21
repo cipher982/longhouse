@@ -46,7 +46,7 @@ describe("fetchWithAuth", () => {
     expect(replaceSpy).not.toHaveBeenCalled();
   });
 
-  it("sends cookies and the auth header on writes only", async () => {
+  it("sends cookies on reads and writes", async () => {
     const fetchMock = vi.mocked(fetch).mockImplementation(async () => new Response(null, { status: 200 }));
     const replaceSpy = vi.spyOn(loginRedirect, "replaceWithLoginUrl").mockImplementation(() => {});
 
@@ -56,9 +56,7 @@ describe("fetchWithAuth", () => {
     const write = fetchMock.mock.calls[0]?.[0] as Request;
     const read = fetchMock.mock.calls[1]?.[0] as Request;
     expect(write.credentials).toBe("include");
-    expect(write.headers.get("X-Longhouse-Auth")).toBe("1");
     expect(read.credentials).toBe("include");
-    expect(read.headers.has("X-Longhouse-Auth")).toBe(false);
     expect(replaceSpy).not.toHaveBeenCalled();
   });
 });

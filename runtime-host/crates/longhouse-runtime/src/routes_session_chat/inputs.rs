@@ -17,8 +17,8 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::http_util::{json_err, peer_from_extensions, str_field};
-use crate::routes_auth::{authenticate_user, reject_cross_origin_form_post};
+use crate::http_util::{json_err, str_field};
+use crate::routes_auth::authenticate_user;
 use crate::transcript_render::{input_origins_by_event, served_event_id};
 use crate::AppState;
 
@@ -1723,17 +1723,11 @@ pub async fn create_session_input_multipart_handler(
     AxumPath(session_id): AxumPath<String>,
     req: Request,
 ) -> Response {
-    let peer = peer_from_extensions(req.extensions());
     let headers = req.headers().clone();
     let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    if let Err(resp) =
-        reject_cross_origin_form_post(&headers, peer, &state.auth, &state.auth_runtime.config)
-    {
-        return resp;
-    }
 
     let body = match axum::body::to_bytes(req.into_body(), MAX_MULTIPART_BODY_BYTES).await {
         Ok(b) => b,

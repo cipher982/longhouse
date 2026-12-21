@@ -17,9 +17,9 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::agent_auth::{verify_agents_caller, AgentAuthError};
-use crate::http_util::{json_err, peer_from_extensions};
+use crate::http_util::json_err;
 use crate::object_store::sha256_hex;
-use crate::routes_auth::{authenticate_user, reject_cross_origin_form_post};
+use crate::routes_auth::authenticate_user;
 use crate::routes_ingest::media_safety_headers;
 use crate::AppState;
 
@@ -306,17 +306,11 @@ pub(super) async fn upload_bug_report_handler(
     State(state): State<AppState>,
     req: Request,
 ) -> Response {
-    let peer = peer_from_extensions(req.extensions());
     let headers = req.headers().clone();
     let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    if let Err(resp) =
-        reject_cross_origin_form_post(&headers, peer, &state.auth, &state.auth_runtime.config)
-    {
-        return resp;
-    }
 
     let ct = headers
         .get(header::CONTENT_TYPE)

@@ -967,8 +967,8 @@ fn is_trusted_origin(
     !is_hosted(auth, cfg) || origin_same_host(origin, headers)
 }
 
-/// Mirror `zerg.dependencies.form_post_origin.reject_cross_origin_form_post`.
-pub fn reject_cross_origin_form_post(
+/// Refuse a browser request from another origin (`auth::same_origin_writes`).
+pub fn reject_cross_origin(
     headers: &HeaderMap,
     peer: Option<SocketAddr>,
     auth: &AuthConfig,
@@ -1006,43 +1006,6 @@ pub fn reject_cross_origin_form_post(
             return Err((
                 StatusCode::FORBIDDEN,
                 Json(json!({"detail": "cross-origin request rejected"})),
-            )
-                .into_response());
-        }
-    }
-    Ok(())
-}
-
-/// Mirror `zerg.dependencies.form_post_origin.require_browser_auth_header`.
-pub fn require_browser_auth_header(
-    headers: &HeaderMap,
-    peer: Option<SocketAddr>,
-    auth: &AuthConfig,
-    cfg: &AuthRuntimeConfig,
-) -> Result<(), Response> {
-    reject_cross_origin_form_post(headers, peer, auth, cfg)?;
-    let is_browser = [
-        "origin",
-        "sec-fetch-site",
-        "sec-fetch-mode",
-        "sec-fetch-dest",
-    ]
-    .iter()
-    .any(|h| {
-        headers
-            .get(*h)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|s| !s.is_empty())
-    });
-    if is_browser {
-        let marker = headers
-            .get("x-longhouse-auth")
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim);
-        if marker != Some("1") {
-            return Err((
-                StatusCode::FORBIDDEN,
-                Json(json!({"detail": "browser auth marker required"})),
             )
                 .into_response());
         }
@@ -2239,9 +2202,6 @@ pub async fn password_login_handler(
 ) -> Response {
     let peer = peer_from_extensions(&ext);
     let cfg = &state.auth_runtime.config;
-    if let Err(resp) = reject_cross_origin_form_post(&headers, peer, &state.auth, cfg) {
-        return resp;
-    }
     if is_hosted(&state.auth, cfg) {
         return (
             StatusCode::GONE,
@@ -2330,9 +2290,6 @@ pub async fn google_sign_in_handler(
         state.auth.auth_disabled,
     ) {
         return rate_limited_response(ra);
-    }
-    if let Err(resp) = reject_cross_origin_form_post(&headers, peer, &state.auth, cfg) {
-        return resp;
     }
     if is_hosted(&state.auth, cfg) {
         return (
@@ -2470,9 +2427,6 @@ pub async fn logout_handler(
 ) -> Response {
     let peer = peer_from_extensions(&ext);
     let cfg = &state.auth_runtime.config;
-    if let Err(resp) = require_browser_auth_header(&headers, peer, &state.auth, cfg) {
-        return resp;
-    }
     let secure = request_cookie_secure(&headers, peer, &state.auth, cfg);
     let token = presented_credential(&headers)
         .filter(|t| t.starts_with(SESSION_TOKEN_PREFIX) || t.starts_with(PROBE_TOKEN_PREFIX));
@@ -2890,9 +2844,6 @@ pub async fn accept_native_handoff_handler(
 ) -> Response {
     let peer = peer_from_extensions(&ext);
     let cfg = &state.auth_runtime.config;
-    if let Err(resp) = reject_cross_origin_form_post(&headers, peer, &state.auth, cfg) {
-        return resp;
-    }
     if body.code.is_empty()
         || body.code.len() > 256
         || body.tenant_state.is_empty()
@@ -3197,55 +3148,6 @@ mod tests {
             auth_disabled: true,
         };
         assert!(require_recent_login(&dev_caller, "create a device token").is_ok());
-    }
-
-    #[test]
-    fn browser_auth_header_and_cross_origin_guard_enforce_same_origin() {
-        let cfg = AuthConfig {
-            auth_disabled: false,
-            jwt_secret: Some("sec".into()),
-            default_owner_id: 1,
-            control_plane_auth: false,
-        };
-        let rt_cfg = AuthRuntimeConfig::default();
-
-        // Non-browser client (no Origin/Sec-Fetch-*) passes.
-        assert!(require_browser_auth_header(&HeaderMap::new(), None, &cfg, &rt_cfg).is_ok());
-
-        // Same-origin browser request WITHOUT X-Longhouse-Auth: 1 is rejected with 403.
-        let mut h = HeaderMap::new();
-        h.insert(header::HOST, HeaderValue::from_static("tenant.example.com"));
-        h.insert(
-            header::ORIGIN,
-            HeaderValue::from_static("http://tenant.example.com"),
-        );
-        h.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
-        assert_eq!(
-            require_browser_auth_header(&h, None, &cfg, &rt_cfg)
-                .unwrap_err()
-                .status(),
-            StatusCode::FORBIDDEN
-        );
-
-        // Adding X-Longhouse-Auth: 1 allows same-origin browser request.
-        h.insert("x-longhouse-auth", HeaderValue::from_static("1"));
-        assert!(require_browser_auth_header(&h, None, &cfg, &rt_cfg).is_ok());
-
-        // Cross-origin request is rejected even with X-Longhouse-Auth: 1.
-        let mut cross = HeaderMap::new();
-        cross.insert(header::HOST, HeaderValue::from_static("tenant.example.com"));
-        cross.insert(
-            header::ORIGIN,
-            HeaderValue::from_static("https://evil.example.com"),
-        );
-        cross.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
-        cross.insert("x-longhouse-auth", HeaderValue::from_static("1"));
-        assert_eq!(
-            require_browser_auth_header(&cross, None, &cfg, &rt_cfg)
-                .unwrap_err()
-                .status(),
-            StatusCode::FORBIDDEN
-        );
     }
 
     #[test]

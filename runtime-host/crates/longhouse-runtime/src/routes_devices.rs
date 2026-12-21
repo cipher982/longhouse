@@ -26,10 +26,9 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::http_util::peer_from_extensions;
 use crate::routes_auth::{
     authenticate_user, constant_time_eq, random_urlsafe_token, rate_limited_response,
-    refuse_device_credential, reject_cross_origin_form_post, require_recent_login, sha256_hex,
+    refuse_device_credential, require_recent_login, sha256_hex,
     DEVICE_TOKEN_TOUCH_INTERVAL_SECONDS,
 };
 use crate::AppState;
@@ -1510,17 +1509,11 @@ pub async fn upload_current_user_avatar_handler(
     State(state): State<AppState>,
     req: Request,
 ) -> Response {
-    let peer = peer_from_extensions(req.extensions());
     let headers = req.headers().clone();
     let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    if let Err(resp) =
-        reject_cross_origin_form_post(&headers, peer, &state.auth, &state.auth_runtime.config)
-    {
-        return resp;
-    }
 
     let Some(ct) = headers
         .get(header::CONTENT_TYPE)

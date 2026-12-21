@@ -148,7 +148,6 @@ async function loginWithGoogle(idToken: string): Promise<TokenData> {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'X-Longhouse-Auth': '1',
     },
     credentials: 'include', // Required for cookie to be set
     body: JSON.stringify({ id_token: idToken }),
@@ -167,7 +166,6 @@ async function loginWithPassword(password: string): Promise<TokenData> {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'X-Longhouse-Auth': '1',
     },
     credentials: 'include',
     body: JSON.stringify({ password }),
@@ -210,7 +208,6 @@ async function logoutFromServer(everywhere: boolean): Promise<boolean> {
     const response = await fetchAuth(`${config.apiBaseUrl}/auth/logout${suffix}`, {
       method: 'POST',
       credentials: 'include', // Required to clear the cookie
-      headers: { 'X-Longhouse-Auth': '1' },
     });
     if (response.headers.has(SIGNED_OUT_HEADER)) setLogoutIntent();
     // The server clears this browser's cookies even when it could not revoke the

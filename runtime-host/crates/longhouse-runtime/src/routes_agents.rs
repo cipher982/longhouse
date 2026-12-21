@@ -1157,6 +1157,71 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
+    #[tokio::test]
+    async fn no_write_is_taken_from_another_site() {
+        for auth_disabled in [false, true] {
+            let (tenant, _tmp) = setup_hardening_tenant(true).await;
+            let mut state = tenant.app_state();
+            state.auth.auth_disabled = auth_disabled;
+            let app = build_router(state, false);
+            let send = |method: String, path: String, headers: &[(&'static str, &'static str)]| {
+                let mut request = HttpRequest::builder()
+                    .method(method.as_str())
+                    .uri(path.replace(['{', '}'], ""))
+                    .header("host", "tenant.example.com")
+                    .header(header::CONTENT_TYPE, "text/plain");
+                for (name, value) in headers {
+                    request = request.header(*name, *value);
+                }
+                let app = app.clone();
+                async move {
+                    let response = app
+                        .oneshot(request.body(Body::empty()).unwrap())
+                        .await
+                        .unwrap();
+                    let status = response.status();
+                    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+                        .await
+                        .unwrap();
+                    status == StatusCode::FORBIDDEN
+                        && String::from_utf8_lossy(&body).contains("cross-origin request rejected")
+                }
+            };
+            for route in crate::route_inventory::native_rust_routes().all_routes() {
+                if matches!(route.method.as_str(), "GET" | "HEAD" | "WS") {
+                    continue;
+                }
+                let name = format!("{} {}", route.method, route.path);
+                for foreign in [
+                    [
+                        ("origin", "https://evil.example.org"),
+                        ("sec-fetch-site", "cross-site"),
+                    ],
+                    [
+                        ("origin", "https://sibling.example.com"),
+                        ("sec-fetch-site", "same-site"),
+                    ],
+                    [("origin", "null"), ("sec-fetch-mode", "no-cors")],
+                ] {
+                    let refused = send(route.method.clone(), route.path.clone(), &foreign).await;
+                    assert!(refused, "{name} took a write from {foreign:?}");
+                }
+                let own = [
+                    ("origin", "http://tenant.example.com"),
+                    ("sec-fetch-site", "same-origin"),
+                ];
+                assert!(
+                    !send(route.method.clone(), route.path.clone(), &own).await,
+                    "{name}"
+                );
+                assert!(
+                    !send(route.method, route.path, &[]).await,
+                    "{name} needs no Origin"
+                );
+            }
+        }
+    }
+
     /// State-changing routes that send no machine a command and start no turn, so
     /// `MachineScope` does not apply. Every other route in the inventory must refuse another
     /// machine's device token, so a new route is refused or gets a line here saying why not.

@@ -16,9 +16,6 @@ export async function fetchWithAuth(input: RequestInfo | URL, init?: RequestInit
       : new URL(input instanceof URL ? input.href : input, window.location.origin),
     { credentials: "include", ...init },
   );
-  if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method) && !request.headers.has("X-Longhouse-Auth")) {
-    request.headers.set("X-Longhouse-Auth", "1");
-  }
   const response = await fetch(request);
 
   // Match the pathname so a return_to value containing "/auth/" cannot matter.

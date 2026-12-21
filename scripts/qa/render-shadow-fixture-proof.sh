@@ -77,7 +77,7 @@ cleanup() {
     for session_id in "${SESSION_IDS[@]}"; do
       [[ -n "$session_id" ]] || continue
       curl -sS --fail -o /dev/null --max-time 60 -X DELETE \
-        -H "Cookie: ${cookie_name}=${owner_session}" -H "X-Longhouse-Auth: 1" \
+        -H "Cookie: ${cookie_name}=${owner_session}" \
         "${API_URL}/api/user-data/sessions/${session_id}" || echo "Warning: could not delete session ${session_id}" >&2
     done
   fi
