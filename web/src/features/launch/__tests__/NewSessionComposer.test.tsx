@@ -1144,6 +1144,7 @@ describe("NewSessionComposer", () => {
     const modelChip = screen.getByTestId("launch-model-select");
     await user.click(modelChip.querySelector("summary")!);
     await user.click(await screen.findByRole("option", { name: /opus 5\.5/i }));
+    await user.click(within(await screen.findByTestId("launch-effort-select")).getByRole("button", { name: "Done" }));
 
     // Switch to cube-ws -> Claude + opus 5.5 stay selected, and longhouse matches by git_repo.
     const machineChip = screen.getByTestId("launch-machine-select");

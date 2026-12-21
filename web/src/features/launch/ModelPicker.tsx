@@ -4,7 +4,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
@@ -23,6 +22,7 @@ import {
   clearModelEffort,
   CONSOLE_EFFORT_LEVELS,
   effortSignalBars,
+  formatCompactEffortLabel,
   formatEffortLabel,
   readModelEffort,
   rememberModelEffort,
@@ -126,6 +126,10 @@ export default function ModelPicker({
     result?: MachineModelProbeResponse;
     error?: string;
   } | null>(null);
+
+  // Local slider preview while dragging so pointer scrubs commit once on release.
+  const [dragSliderIndex, setDragSliderIndex] = useState<number | null>(null);
+  const isPointerDraggingRef = useRef(false);
 
   useDismissModal(isModelOpen, detailsRef, modalRef, () => {
     setQuery("");
@@ -330,10 +334,60 @@ export default function ModelPicker({
   const effortTriggerLabel = activeEffort ? formatEffortLabel(activeEffort) : "default";
   const explicitEffort = effort?.trim().toLowerCase() || null;
   const hasExplicitEffort = Boolean(explicitEffort && activeEfforts.includes(explicitEffort));
-  const sliderValue = activeEffort ?? effectiveDefaultEffort ?? activeEfforts[0] ?? null;
-  const sliderIndex = sliderValue ? Math.max(0, activeEfforts.indexOf(sliderValue)) : 0;
+  const defaultEffortIndex =
+    !isVariantSelection && effectiveDefaultEffort && activeEfforts.includes(effectiveDefaultEffort)
+      ? activeEfforts.indexOf(effectiveDefaultEffort)
+      : -1;
+  const isEffortLevelActive = (level: string) =>
+    isVariantSelection
+      ? level === activeEffort
+      : hasExplicitEffort
+        ? level === activeEffort
+        : level === effectiveDefaultEffort;
+  const resolvedSliderIndex: number | null = (() => {
+    const candidate = isVariantSelection
+      ? activeEffort
+      : hasExplicitEffort
+        ? activeEffort
+        : effectiveDefaultEffort;
+    if (!candidate) return null;
+    const idx = activeEfforts.indexOf(candidate);
+    return idx >= 0 ? idx : null;
+  })();
+  const displayedSliderIndex = dragSliderIndex ?? resolvedSliderIndex;
+  const sliderRangeValue = displayedSliderIndex ?? 0;
   const sliderPercent =
-    activeEfforts.length > 1 ? Math.round((sliderIndex / (activeEfforts.length - 1)) * 100) : 0;
+    displayedSliderIndex !== null && activeEfforts.length > 1
+      ? (displayedSliderIndex / (activeEfforts.length - 1)) * 100
+      : 0;
+  const sliderValueText =
+    displayedSliderIndex !== null
+      ? formatEffortLabel(activeEfforts[displayedSliderIndex])
+      : "default";
+  const useCompactTicks = activeEfforts.length >= 7;
+  const sliderStops =
+    activeEfforts.length >= 3
+      ? activeEfforts.map((level, index) => {
+          const pct = (index / (activeEfforts.length - 1)) * 100;
+          const fullLabel = formatEffortLabel(level);
+          const isDefaultStop = !isVariantSelection && hasExplicitEffort && index === defaultEffortIndex;
+          const isPassed = displayedSliderIndex !== null && index < displayedSliderIndex;
+          const isActive =
+            dragSliderIndex !== null ? index === dragSliderIndex : isEffortLevelActive(level);
+          return {
+            level,
+            index,
+            pct,
+            left: `calc(8px + (100% - 16px) * ${index} / ${activeEfforts.length - 1})`,
+            fullLabel,
+            displayLabel: useCompactTicks ? formatCompactEffortLabel(level) : fullLabel,
+            isDefaultStop,
+            isPassed,
+            isActive,
+            isModelDefault: !isVariantSelection && index === defaultEffortIndex,
+          };
+        })
+      : [];
 
   const closeModelModal = () => {
     setQuery("");
@@ -544,13 +598,28 @@ export default function ModelPicker({
     }
   };
 
+  // Reset any in-progress slider preview when the active model or catalog changes.
+  useEffect(() => {
+    setDragSliderIndex(null);
+    isPointerDraggingRef.current = false;
+  }, [selectedModel, provider]);
+
+  const rowHasReasoning = (row: MachineModel) => {
+    if (!onEffortChange) return false;
+    if (row.efforts?.length) return true;
+    if (row.effort_variants && Object.keys(row.effort_variants).length > 0) return true;
+    return harnessFallbackEfforts.length > 0;
+  };
+
   const pickOption = (option: Option) => {
     if (option.kind === "default") {
       applyModelAndEffort("");
     } else if (option.kind === "custom") {
       applyModelAndEffort(option.model);
     } else {
-      applyModelAndEffort(option.row.model, option.row, undefined, false);
+      // Keep the modal open only when the picked row actually renders a
+      // reasoning footer with Done, so rows without efforts never strand the user.
+      applyModelAndEffort(option.row.model, option.row, undefined, rowHasReasoning(option.row));
     }
   };
 
@@ -1052,14 +1121,10 @@ export default function ModelPicker({
                 Done
               </button>
             </div>
-            {activeEfforts.length <= 5 ? (
+            {activeEfforts.length <= 2 ? (
               <div className="model-chip__effort-segments" role="group" aria-label="Reasoning effort">
                 {activeEfforts.map((level) => {
-                  const activeLevel = isVariantSelection
-                    ? level === activeEffort
-                    : hasExplicitEffort
-                      ? level === activeEffort
-                      : level === effectiveDefaultEffort;
+                  const activeLevel = isEffortLevelActive(level);
                   return (
                     <button
                       key={level}
@@ -1075,35 +1140,84 @@ export default function ModelPicker({
               </div>
             ) : (
               <div className="model-chip__slider-wrap">
-                <input
-                  type="range"
-                  min={0}
-                  max={activeEfforts.length - 1}
-                  step={1}
-                  value={sliderIndex}
-                  onChange={(event) => {
-                    const level = activeEfforts[Number(event.target.value)];
-                    if (level) handleEffortSelect(level);
-                  }}
-                  className="model-chip__slider"
-                  style={{ "--slider-progress": `${sliderPercent}%` } as CSSProperties}
-                  aria-label={`Reasoning effort for ${baseChipLabel}`}
-                  aria-valuetext={formatEffortLabel(sliderValue)}
-                  data-testid={`${testId}-slider`}
-                />
-                <div className="model-chip__ticks" aria-hidden="true">
-                  {activeEfforts.map((level) => {
-                    const activeLevel = isVariantSelection
-                      ? level === activeEffort
-                      : hasExplicitEffort
-                        ? level === activeEffort
-                        : level === effectiveDefaultEffort;
-                    return (
-                      <span key={level} className={activeLevel ? "is-active" : undefined}>
-                        {formatEffortLabel(level)}
-                      </span>
-                    );
-                  })}
+                <div className="model-chip__detent-track-box">
+                  <div className="model-chip__detent-rail" aria-hidden="true">
+                    <div
+                      className="model-chip__detent-fill"
+                      style={{ width: `${sliderPercent}%` }}
+                    />
+                    {sliderStops.map((stop) => (
+                      <span
+                        key={stop.level}
+                        className={`model-chip__detent-dot${stop.isPassed ? " is-passed" : ""}${stop.isDefaultStop ? " is-default" : ""}`}
+                        style={{ left: `${stop.pct}%` }}
+                      />
+                    ))}
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={activeEfforts.length - 1}
+                    step={1}
+                    value={sliderRangeValue}
+                    onPointerDown={() => {
+                      isPointerDraggingRef.current = true;
+                    }}
+                    onPointerUp={(event) => {
+                      if (!isPointerDraggingRef.current) return;
+                      isPointerDraggingRef.current = false;
+                      const nextIdx = dragSliderIndex ?? Number((event.target as HTMLInputElement).value);
+                      setDragSliderIndex(null);
+                      const level = activeEfforts[nextIdx];
+                      if (level) handleEffortSelect(level);
+                    }}
+                    onPointerCancel={() => {
+                      isPointerDraggingRef.current = false;
+                      setDragSliderIndex(null);
+                    }}
+                    onBlur={() => {
+                      if (!isPointerDraggingRef.current) return;
+                      isPointerDraggingRef.current = false;
+                      const pending = dragSliderIndex;
+                      setDragSliderIndex(null);
+                      if (pending !== null && activeEfforts[pending]) {
+                        handleEffortSelect(activeEfforts[pending]);
+                      }
+                    }}
+                    onChange={(event) => {
+                      const nextIdx = Number(event.target.value);
+                      if (isPointerDraggingRef.current) {
+                        setDragSliderIndex(nextIdx);
+                        return;
+                      }
+                      const level = activeEfforts[nextIdx];
+                      if (level) handleEffortSelect(level);
+                    }}
+                    className={`model-chip__slider${displayedSliderIndex === null ? " is-unset" : ""}`}
+                    aria-label={`Reasoning effort for ${baseChipLabel}`}
+                    aria-valuetext={sliderValueText}
+                    data-testid={`${testId}-slider`}
+                  />
+                </div>
+                <div className="model-chip__ticks" role="presentation">
+                  {sliderStops.map((stop) => (
+                    <button
+                      key={stop.level}
+                      type="button"
+                      tabIndex={-1}
+                      aria-label={stop.fullLabel}
+                      aria-pressed={stop.isActive}
+                      title={stop.isModelDefault ? `${stop.fullLabel} (model default)` : stop.fullLabel}
+                      className={`model-chip__tick-btn${stop.isActive ? " is-active" : ""}${stop.isDefaultStop ? " is-default" : ""}`}
+                      style={{ left: stop.left }}
+                      onClick={() => {
+                        setDragSliderIndex(null);
+                        handleEffortSelect(stop.level);
+                      }}
+                    >
+                      {stop.displayLabel}
+                    </button>
+                  ))}
                 </div>
               </div>
             )}

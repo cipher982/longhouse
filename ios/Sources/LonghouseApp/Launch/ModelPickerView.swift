@@ -327,6 +327,203 @@ struct EffortSignalBars: View {
     }
 }
 
+/// Pure stop geometry for `ReasoningDetentSlider`, shared by the view and unit tests.
+enum ReasoningDetentMath {
+    static let thumbDiameter: CGFloat = 18
+    static var thumbRadius: CGFloat { thumbDiameter / 2 }
+
+    static func fraction(index: Int, count: Int) -> CGFloat {
+        guard count > 1 else { return 0 }
+        return CGFloat(min(max(index, 0), count - 1)) / CGFloat(count - 1)
+    }
+
+    static func stopX(index: Int, count: Int, width: CGFloat, thumbDiameter: CGFloat = Self.thumbDiameter) -> CGFloat {
+        let usable = max(0, width - thumbDiameter)
+        return (thumbDiameter / 2) + usable * fraction(index: index, count: count)
+    }
+
+    static func nearestIndex(x: CGFloat, count: Int, width: CGFloat, thumbDiameter: CGFloat = Self.thumbDiameter) -> Int {
+        guard count > 1 else { return 0 }
+        let usable = max(1, width - thumbDiameter)
+        let raw = ((x - thumbDiameter / 2) / usable) * CGFloat(count - 1)
+        return min(max(Int(raw.rounded()), 0), count - 1)
+    }
+}
+
+/// Stepped Ember detent slider shared by dark and light themes: thumb center,
+/// track dots, and tappable labels all resolve from the same stop geometry.
+struct ReasoningDetentSlider: View {
+    let levels: [String]
+    /// Nil when neither an explicit effort nor a known model default is set.
+    let selectedIndex: Int?
+    /// Index of the model's default effort when the user has overridden it; nil otherwise.
+    let defaultIndex: Int?
+    let onSelect: (Int) -> Void
+
+    @GestureState private var isDragging = false
+    @State private var dragPreviewIndex: Int?
+    @State private var hapticTick = 0
+
+    private let thumbDiameter = ReasoningDetentMath.thumbDiameter
+    private var thumbRadius: CGFloat { ReasoningDetentMath.thumbRadius }
+    private let trackHeight: CGFloat = 6
+
+    private var displayedIndex: Int? { dragPreviewIndex ?? selectedIndex }
+    private var displayPositionIndex: Int { displayedIndex ?? 0 }
+
+    var body: some View {
+        let activeLevel = displayedIndex.flatMap { levels.indices.contains($0) ? levels[$0] : nil }
+        let isUnset = displayedIndex == nil
+        VStack(spacing: 2) {
+            GeometryReader { geo in
+                let width = geo.size.width
+                let usable = max(0, width - thumbDiameter)
+                let fillWidth = isUnset ? 0 : usable * ReasoningDetentMath.fraction(index: displayPositionIndex, count: levels.count)
+                let thumbX = ReasoningDetentMath.stopX(index: displayPositionIndex, count: levels.count, width: width, thumbDiameter: thumbDiameter)
+                let railStart = thumbRadius - trackHeight / 2
+                let railWidth = max(trackHeight, usable + trackHeight)
+                let activeFillWidth = isUnset ? 0 : max(trackHeight, fillWidth + trackHeight)
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Ember.well)
+                        .overlay {
+                            Capsule().strokeBorder(Ember.hairline, lineWidth: 1)
+                        }
+                        .frame(width: railWidth, height: trackHeight)
+                        .position(x: width / 2, y: geo.size.height / 2)
+
+                    if activeFillWidth > 0 {
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [Ember.brass.opacity(0.75), Ember.goldFill],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: activeFillWidth, height: trackHeight)
+                            .position(x: railStart + activeFillWidth / 2, y: geo.size.height / 2)
+                    }
+
+                    ForEach(Array(levels.enumerated()), id: \.offset) { index, _ in
+                        let isDefault = defaultIndex == index
+                        let isPassed = !isUnset && index < displayPositionIndex
+                        Circle()
+                            .fill(isDefault ? Ember.card : (isPassed ? Ember.page.opacity(0.55) : Ember.textMuted.opacity(0.36)))
+                            .overlay {
+                                if isDefault {
+                                    Circle().strokeBorder(Ember.gold.opacity(0.85), lineWidth: 1.5)
+                                }
+                            }
+                            .frame(width: isDefault ? 10 : 5, height: isDefault ? 10 : 5)
+                            .position(x: ReasoningDetentMath.stopX(index: index, count: levels.count, width: width, thumbDiameter: thumbDiameter), y: geo.size.height / 2)
+                    }
+
+                    Circle()
+                        .fill(isUnset ? Ember.card : Ember.goldFill)
+                        .overlay {
+                            Circle().strokeBorder(isUnset ? Ember.textMuted : Ember.card, lineWidth: 2.5)
+                        }
+                        .overlay {
+                            Circle().strokeBorder(
+                                isUnset ? Ember.textMuted.opacity(0.5) : Ember.gold.opacity(isDragging ? 0.95 : 0.65),
+                                lineWidth: 1
+                            )
+                        }
+                        .shadow(color: .black.opacity(isUnset ? 0.18 : 0.32), radius: isDragging ? 5 : 3, y: 1.5)
+                        .frame(width: thumbDiameter, height: thumbDiameter)
+                        .scaleEffect(isDragging ? 1.1 : 1.0)
+                        .animation(.easeOut(duration: 0.12), value: isDragging)
+                        .position(x: thumbX, y: geo.size.height / 2)
+                }
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .updating($isDragging) { _, state, _ in
+                            state = true
+                        }
+                        .onChanged { value in
+                            let next = ReasoningDetentMath.nearestIndex(x: value.location.x, count: levels.count, width: width, thumbDiameter: thumbDiameter)
+                            if dragPreviewIndex != next {
+                                dragPreviewIndex = next
+                                hapticTick += 1
+                            }
+                        }
+                        .onEnded { value in
+                            let next = ReasoningDetentMath.nearestIndex(x: value.location.x, count: levels.count, width: width, thumbDiameter: thumbDiameter)
+                            dragPreviewIndex = nil
+                            onSelect(next)
+                        }
+                )
+                .onChange(of: isDragging) { _, active in
+                    if !active {
+                        dragPreviewIndex = nil
+                    }
+                }
+            }
+            .frame(height: 30)
+            .sensoryFeedback(.selection, trigger: hapticTick)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Reasoning effort")
+            .accessibilityValue(activeLevel.map(ModelEffortStyle.formatLabel) ?? "default")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment:
+                    let next = displayedIndex.map { min($0 + 1, levels.count - 1) } ?? 0
+                    hapticTick += 1
+                    onSelect(next)
+                case .decrement:
+                    let next = displayedIndex.map { max($0 - 1, 0) } ?? 0
+                    hapticTick += 1
+                    onSelect(next)
+                @unknown default:
+                    break
+                }
+            }
+            .accessibilityIdentifier("launch-model-effort-slider")
+
+            GeometryReader { geo in
+                let width = geo.size.width
+                ZStack(alignment: .topLeading) {
+                    ForEach(Array(levels.enumerated()), id: \.offset) { index, level in
+                        let isActive = displayedIndex == index
+                        let isDefault = defaultIndex == index
+                        let labelText = ModelEffortStyle.formatLabel(level)
+                        Button {
+                            dragPreviewIndex = nil
+                            hapticTick += 1
+                            onSelect(index)
+                        } label: {
+                            VStack(spacing: 2) {
+                                Text(labelText)
+                                    .font(levels.count >= 7 ? .caption2.weight(isActive ? .semibold : .regular) : .caption.weight(isActive ? .semibold : .regular))
+                                    .foregroundStyle(isActive ? Ember.gold : Ember.textMuted)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                                    .fixedSize()
+                                Circle()
+                                    .fill(Ember.gold.opacity(isDefault ? 0.75 : 0))
+                                    .frame(width: 3, height: 3)
+                            }
+                            .frame(minWidth: 36, minHeight: 38, alignment: .top)
+                            .padding(.top, 4)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .position(x: ReasoningDetentMath.stopX(index: index, count: levels.count, width: width, thumbDiameter: thumbDiameter), y: 19)
+                        .accessibilityLabel(isDefault ? "\(labelText), model default" : labelText)
+                        .accessibilityIdentifier("launch-model-effort-\(level)")
+                        .accessibilityAddTraits(isActive ? .isSelected : [])
+                    }
+                }
+            }
+            .frame(height: 38)
+        }
+        .padding(.horizontal, 6)
+    }
+}
+
 /// The one model picker: the launch sheet pushes it, a session presents it
 /// in a sheet. Rows come from the server in order; this view holds no
 /// provider knowledge.
@@ -416,9 +613,9 @@ struct ModelPickerView: View {
         }
         return choices.defaultEffort
     }
-    private var reasoningIndex: Int {
-        let value = activeEffort ?? effectiveDefaultEffort ?? activeEfforts.first
-        return value.flatMap { activeEfforts.firstIndex(of: $0) } ?? 0
+    private var reasoningSelectedIndex: Int? {
+        let candidate = (isVariantSelection || hasExplicitEffort) ? activeEffort : effectiveDefaultEffort
+        return candidate.flatMap { activeEfforts.firstIndex(of: $0) }
     }
     private var showsReasoning: Bool {
         onSelectWithEffort != nil && !activeEfforts.isEmpty
@@ -522,7 +719,7 @@ struct ModelPickerView: View {
                     .accessibilityAddTraits(hasExplicitEffort ? [] : .isSelected)
                 }
             }
-            if count <= 3 {
+            if count <= 2 {
                 HStack(spacing: 6) {
                     ForEach(activeEfforts, id: \.self) { level in
                         let isActive = isReasoningLevelActive(level)
@@ -548,41 +745,17 @@ struct ModelPickerView: View {
                     }
                 }
             } else {
-                Slider(
-                    value: Binding(
-                        get: { Double(reasoningIndex) },
-                        set: { raw in
-                            let index = min(max(Int(raw.rounded()), 0), count - 1)
-                            if index != reasoningIndex {
-                                applyEffort(activeEfforts[index])
-                            }
-                        }
-                    ),
-                    in: 0...Double(max(1, count - 1)),
-                    step: 1
-                )
-                .tint(Ember.gold)
-                .accessibilityLabel("Reasoning effort")
-                .accessibilityValue(ModelEffortStyle.formatLabel(activeEffort ?? effectiveDefaultEffort ?? activeEfforts[reasoningIndex]))
-                .accessibilityIdentifier("launch-model-effort-slider")
-                HStack(spacing: 2) {
-                    ForEach(Array(activeEfforts.enumerated()), id: \.offset) { index, level in
-                        let isActive = isReasoningLevelActive(level)
-                        Button {
-                            applyEffort(level)
-                        } label: {
-                            Text(ModelEffortStyle.formatLabel(level))
-                                .font(.system(size: 10, weight: isActive ? .semibold : .regular))
-                                .foregroundStyle(isActive ? Ember.gold : Ember.textMuted)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                                .frame(maxWidth: .infinity, alignment: index == 0 ? .leading : (index == count - 1 ? .trailing : .center))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("launch-model-effort-\(level)")
-                        .accessibilityAddTraits(isActive ? .isSelected : [])
+                ReasoningDetentSlider(
+                    levels: activeEfforts,
+                    selectedIndex: reasoningSelectedIndex,
+                    defaultIndex: (!isVariantSelection && hasExplicitEffort)
+                        ? effectiveDefaultEffort.flatMap { activeEfforts.firstIndex(of: $0) }
+                        : nil,
+                    onSelect: { index in
+                        guard activeEfforts.indices.contains(index) else { return }
+                        applyEffort(activeEfforts[index])
                     }
-                }
+                )
             }
             HStack(spacing: 8) {
                 Text(currentLabel)

@@ -204,6 +204,15 @@
   .model-modal {
     animation: none;
   }
+
+  .model-chip__done-btn,
+  .model-chip__detent-fill,
+  .model-chip__detent-dot,
+  .model-chip__slider::-webkit-slider-thumb,
+  .model-chip__slider::-moz-range-thumb,
+  .model-chip__tick-btn {
+    transition: none;
+  }
 }
 
 .model-chip__header {
@@ -929,18 +938,20 @@
   flex: none;
   height: 26px;
   padding: 0 12px;
-  border: 0;
+  border: 1px solid rgba(233, 185, 73, 0.55);
   border-radius: 7px;
-  background: var(--color-brand-primary);
-  color: var(--color-text-inverse);
+  background: rgba(233, 185, 73, 0.16);
+  color: var(--color-brand-primary);
   font: inherit;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  transition: background-color 0.12s, border-color 0.12s;
 }
 
 .model-chip__done-btn:hover {
-  background: var(--color-brand-primary-hover);
+  background: rgba(233, 185, 73, 0.24);
+  border-color: rgba(245, 208, 120, 0.75);
 }
 
 .model-chip__effort-segments {
@@ -975,56 +986,206 @@
   font-weight: 600;
 }
 
+/* Detent reasoning slider: thumb center travels across calc(100% - 16px)
+   starting at 8px, so rail stops and tick buttons share the same geometry. */
 .model-chip__slider-wrap {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
+  padding: 2px 10px 0;
+}
+
+.model-chip__detent-track-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 24px;
+}
+
+.model-chip__detent-rail {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  height: 6px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--color-surface-well);
+  box-shadow: inset 0 0 0 1px rgba(196, 176, 150, 0.14);
+  pointer-events: none;
+}
+
+.model-chip__detent-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(185, 139, 78, 0.65), var(--color-brand-primary));
+  transition: width 0.12s cubic-bezier(0.2, 0, 0, 1);
+}
+
+.model-chip__detent-dot {
+  position: absolute;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: rgba(196, 176, 150, 0.34);
+  transition: background-color 0.12s;
+}
+
+.model-chip__detent-dot.is-passed {
+  background: rgba(11, 9, 8, 0.55);
+}
+
+.model-chip__detent-dot.is-default {
+  z-index: 1;
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid rgba(233, 185, 73, 0.72);
+  background: var(--color-surface-elevated);
 }
 
 .model-chip__slider {
-  --slider-progress: 50%;
+  position: relative;
+  z-index: 2;
   width: 100%;
-  height: 22px;
+  height: 24px;
   margin: 0;
+  padding: 0;
+  -webkit-appearance: none;
   appearance: none;
   background: transparent;
   cursor: pointer;
 }
 
+.model-chip__slider:focus {
+  outline: none;
+  box-shadow: none;
+}
+
+.model-chip__slider:focus-visible {
+  outline: 2px solid rgba(233, 185, 73, 0.55);
+  outline-offset: 2px;
+  box-shadow: none;
+  border-radius: 8px;
+}
+
 .model-chip__slider::-webkit-slider-runnable-track {
-  height: 5px;
-  border-radius: 999px;
-  background: linear-gradient(
-    to right,
-    var(--color-brand-primary) 0%,
-    var(--color-brand-primary) var(--slider-progress),
-    rgba(196, 176, 150, 0.24) var(--slider-progress),
-    rgba(196, 176, 150, 0.24) 100%
-  );
+  height: 6px;
+  border: 0;
+  background: transparent;
 }
 
 .model-chip__slider::-webkit-slider-thumb {
+  box-sizing: border-box;
   width: 16px;
   height: 16px;
-  margin-top: -5.5px;
-  border: 2px solid var(--color-surface-overlay);
+  margin-top: -5px;
+  border: 2.5px solid var(--color-surface-elevated);
   border-radius: 50%;
+  -webkit-appearance: none;
   appearance: none;
   background: var(--color-brand-primary);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+  box-shadow:
+    0 0 0 1px rgba(233, 185, 73, 0.72),
+    0 2px 8px rgba(0, 0, 0, 0.5);
+  transition: transform 0.1s ease, box-shadow 0.12s ease;
+}
+
+.model-chip__slider.is-unset::-webkit-slider-thumb {
+  background: var(--color-surface-elevated);
+  border-color: var(--color-text-muted);
+  box-shadow: 0 0 0 1px rgba(138, 120, 98, 0.45);
+}
+
+.model-chip__slider:hover::-webkit-slider-thumb {
+  transform: scale(1.08);
+  box-shadow:
+    0 0 0 1.5px rgba(245, 208, 120, 0.9),
+    0 0 12px rgba(233, 185, 73, 0.32),
+    0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+.model-chip__slider::-moz-range-track {
+  height: 6px;
+  border: 0;
+  background: transparent;
+}
+
+.model-chip__slider::-moz-range-thumb {
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  border: 2.5px solid var(--color-surface-elevated);
+  border-radius: 50%;
+  background: var(--color-brand-primary);
+  box-shadow:
+    0 0 0 1px rgba(233, 185, 73, 0.72),
+    0 2px 8px rgba(0, 0, 0, 0.5);
+  transition: transform 0.1s ease, box-shadow 0.12s ease;
+}
+
+.model-chip__slider.is-unset::-moz-range-thumb {
+  background: var(--color-surface-elevated);
+  border-color: var(--color-text-muted);
+  box-shadow: 0 0 0 1px rgba(138, 120, 98, 0.45);
+}
+
+.model-chip__slider:hover::-moz-range-thumb {
+  transform: scale(1.08);
+  box-shadow:
+    0 0 0 1.5px rgba(245, 208, 120, 0.9),
+    0 0 12px rgba(233, 185, 73, 0.32),
+    0 2px 8px rgba(0, 0, 0, 0.5);
 }
 
 .model-chip__ticks {
-  display: flex;
-  justify-content: space-between;
-  gap: 4px;
-  font-size: 11px;
-  color: var(--color-text-muted);
+  position: relative;
+  height: 26px;
 }
 
-.model-chip__ticks .is-active {
+.model-chip__tick-btn {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.12s;
+}
+
+.model-chip__tick-btn:hover {
+  color: var(--color-text-secondary);
+}
+
+.model-chip__tick-btn:focus-visible {
+  outline: 2px solid rgba(233, 185, 73, 0.55);
+  outline-offset: 1px;
+}
+
+.model-chip__tick-btn.is-active {
   color: var(--color-brand-primary);
   font-weight: 600;
+}
+
+.model-chip__tick-btn.is-default::after {
+  content: "";
+  display: block;
+  width: 3px;
+  height: 3px;
+  margin: 2px auto 0;
+  border-radius: 50%;
+  background: rgba(233, 185, 73, 0.65);
 }
 
 .model-chip__reasoning-foot {

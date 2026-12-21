@@ -21,6 +21,14 @@ export function formatEffortLabel(level: string | null | undefined): string {
   return clean;
 }
 
+/** Short label for crowded 7+ stop reasoning sliders (matches iOS). */
+export function formatCompactEffortLabel(level: string | null | undefined): string {
+  const clean = formatEffortLabel(level);
+  if (clean === "minimal") return "min";
+  if (clean === "medium") return "med";
+  return clean;
+}
+
 export function effortSignalBars(level: string | null | undefined): number {
   switch ((level ?? "").trim().toLowerCase()) {
     case "off":

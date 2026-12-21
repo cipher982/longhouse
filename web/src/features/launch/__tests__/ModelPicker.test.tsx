@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import ModelPicker from "../ModelPicker";
@@ -217,11 +217,14 @@ describe("ModelPicker", () => {
     expect(within(listbox).getByText("More models")).toBeInTheDocument();
 
     const reasoning = screen.getByTestId("test-effort-picker");
+    expect(within(reasoning).getByRole("slider", { name: /Reasoning effort for GPT-6\.3 Astra/ })).toHaveValue("3");
     await user.click(within(reasoning).getByRole("button", { name: "low" }));
     expect(onEffortChange).toHaveBeenCalledWith("low");
 
     await user.click(within(listbox).getByRole("option", { name: /GPT-5\.6 Luna/ }));
     expect(onChange).toHaveBeenCalledWith("global.openai.gpt-5.6-luna");
+    expect(picker.open).toBe(true);
+    await user.click(within(reasoning).getByRole("button", { name: "Done" }));
     expect(picker.open).toBe(false);
   });
 
@@ -467,7 +470,7 @@ describe("ModelPicker", () => {
     expect(onEffortChange).toHaveBeenCalledWith(null);
   });
 
-  it("offers Default beside reasoning buttons, renders slider for 6+ tiers, and suppresses multi-word custom ids", async () => {
+  it("offers Default beside the detent reasoning slider for 3+ tiers and suppresses multi-word custom ids", async () => {
     fetchMachineModelsMock.mockResolvedValue({
       device_id: "workbench",
       providers: [
@@ -504,6 +507,7 @@ describe("ModelPicker", () => {
     expect(modelChip.querySelector("summary")).toHaveTextContent("xhigh");
     await user.click(modelChip.querySelector("summary")!);
     const reasoning = await screen.findByTestId("test-effort-picker");
+    expect(within(reasoning).getByRole("slider", { name: /Reasoning effort for opus/ })).toHaveValue("3");
     expect(within(reasoning).getByRole("button", { name: "xhigh" })).toHaveAttribute("aria-pressed", "true");
     await user.click(within(reasoning).getByRole("button", { name: "Default" }));
     expect(onEffortChange).toHaveBeenCalledWith(null);
@@ -635,5 +639,116 @@ describe("ModelPicker", () => {
     expect(verdict).toHaveTextContent("Unknown model ID: gemini-4-helium");
     await user.click(within(verdict).getByRole("button", { name: "gemini-helium-high" }));
     expect(onChange).toHaveBeenCalledWith("gemini-helium-high");
+  });
+
+  it("announces default on an unset slider, commits stop 0 via tick click, and handles direct range changes", async () => {
+    fetchMachineModelsMock.mockResolvedValue({
+      device_id: "workbench",
+      providers: [
+        {
+          provider: "claude",
+          multi_provider: false,
+          default: { model: "opus", label: "Opus 5.5", effort: null },
+          default_efforts: ["low", "medium", "high", "xhigh", "max"],
+          default_effort: null,
+          models: [
+            {
+              source: "machine",
+              device_id: "workbench",
+              last_used_at: null,
+              model: "opus",
+              label: "Opus 5.5",
+              efforts: ["low", "medium", "high", "xhigh", "max"],
+              default_effort: null,
+            },
+          ],
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    const onEffortChange = vi.fn();
+    renderPicker({ provider: "claude", value: "opus", effort: null, onEffortChange });
+
+    const picker = screen.getByTestId("test-model-picker") as HTMLDetailsElement;
+    await user.click(picker.querySelector("summary")!);
+    const slider = await screen.findByTestId("test-model-picker-slider");
+    expect(slider).toHaveAttribute("aria-valuetext", "default");
+    expect(slider).toHaveClass("is-unset");
+
+    fireEvent.change(slider, { target: { value: "3" } });
+    expect(onEffortChange).toHaveBeenCalledWith("xhigh");
+
+    const reasoning = screen.getByTestId("test-effort-picker");
+    await user.click(within(reasoning).getByRole("button", { name: "low" }));
+    expect(onEffortChange).toHaveBeenCalledWith("low");
+  });
+
+  it("closes the modal when picking a row with no reasoning efforts and compacts 7+ stop labels", async () => {
+    fetchMachineModelsMock.mockResolvedValue({
+      device_id: "workbench",
+      providers: [
+        {
+          provider: "opencode",
+          multi_provider: false,
+          default: null,
+          default_efforts: [],
+          default_effort: null,
+          models: [
+            {
+              source: "machine",
+              device_id: "workbench",
+              last_used_at: null,
+              model: "no-effort-model",
+              label: "No Effort Model",
+            },
+          ],
+        },
+        {
+          provider: "codex",
+          multi_provider: false,
+          default: { model: "gpt-6.3-astra", label: "GPT-6.3-Astra", effort: "medium" },
+          default_efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
+          default_effort: "medium",
+          models: [
+            {
+              source: "machine",
+              device_id: "workbench",
+              last_used_at: null,
+              model: "gpt-6.3-astra",
+              label: "GPT-6.3-Astra",
+              efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
+              default_effort: "medium",
+            },
+          ],
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const { unmount } = renderPicker({
+      provider: "opencode",
+      value: "",
+      onChange,
+      onEffortChange: vi.fn(),
+    });
+
+    const opencodePicker = screen.getByTestId("test-model-picker") as HTMLDetailsElement;
+    await user.click(opencodePicker.querySelector("summary")!);
+    await user.click(await screen.findByRole("option", { name: /No Effort Model/ }));
+    expect(onChange).toHaveBeenCalledWith("no-effort-model");
+    expect(opencodePicker.open).toBe(false);
+    unmount();
+
+    renderPicker({
+      provider: "codex",
+      value: "gpt-6.3-astra",
+      effort: "high",
+      onEffortChange: vi.fn(),
+    });
+    const codexPicker = screen.getByTestId("test-model-picker") as HTMLDetailsElement;
+    await user.click(codexPicker.querySelector("summary")!);
+    const reasoning = await screen.findByTestId("test-effort-picker");
+    expect(within(reasoning).getByRole("button", { name: "minimal" })).toHaveTextContent("min");
+    expect(within(reasoning).getByRole("button", { name: "medium" })).toHaveTextContent("med");
   });
 });

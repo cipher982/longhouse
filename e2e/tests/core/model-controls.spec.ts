@@ -221,9 +221,11 @@ test.describe("Model, route, and reasoning controls", () => {
       );
       await neonRow.locator(".model-chip__option-main").click();
       await modelPatch;
-      await expect(modelChip.locator("summary")).toContainText("gemini-4-neon");
-      await modelChip.locator("summary").click();
+      // Modal stays open so reasoning can be adjusted immediately (matches iOS).
       await expect(modelDialog).toBeVisible();
+      await expect(modelChip.locator("summary")).toContainText("gemini-4-neon");
+      const effortSlider = reasoning.getByRole("slider", { name: /Reasoning effort for/ });
+      await expect(effortSlider).toBeVisible();
       const effortPatch = page.waitForResponse(
         (res) =>
           res.url().includes(`/sessions/${agy.session_id}/config`) &&
@@ -232,6 +234,7 @@ test.describe("Model, route, and reasoning controls", () => {
       );
       await reasoning.getByRole("button", { name: "medium", exact: true }).click();
       await effortPatch;
+      await expect(effortSlider).toHaveAttribute("aria-valuetext", "medium");
       await expect(
         reasoning.getByRole("button", { name: "medium", exact: true }),
       ).toHaveAttribute("aria-pressed", "true");

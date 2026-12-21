@@ -2185,6 +2185,7 @@ async function captureBundle(
     await openLaunchSheet(page, "[data-testid='launch-model-select']");
     await page.click("[data-testid='launch-model-select'] summary");
     await page.getByRole("option", { name: /gpt-6\.2-sol/i }).first().click();
+    await page.getByRole("dialog", { name: "Model" }).getByRole("button", { name: "Done", exact: true }).click();
   }
 
   // A search fragment should offer the matching model without a custom id warning.

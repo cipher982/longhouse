@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import Longhouse
@@ -458,6 +459,29 @@ struct MachinesTests {
         #expect(ompSwitch.didChangeModel == false)
         #expect(ompSwitch.model == "amazon-bedrock/global.openai.gpt-6.2-sol")
         #expect(ompSwitch.effort == "low")
+    }
+
+    @Test func reasoningDetentMathAlignsStopsAndClampsNearestIndex() {
+        #expect(ReasoningDetentMath.fraction(index: 0, count: 5) == 0)
+        #expect(ReasoningDetentMath.fraction(index: 2, count: 5) == 0.5)
+        #expect(ReasoningDetentMath.fraction(index: 4, count: 5) == 1)
+        #expect(ReasoningDetentMath.fraction(index: 0, count: 1) == 0)
+
+        let width: CGFloat = 318
+        let thumb: CGFloat = 18
+        let start = ReasoningDetentMath.stopX(index: 0, count: 5, width: width, thumbDiameter: thumb)
+        let mid = ReasoningDetentMath.stopX(index: 2, count: 5, width: width, thumbDiameter: thumb)
+        let end = ReasoningDetentMath.stopX(index: 4, count: 5, width: width, thumbDiameter: thumb)
+        #expect(start == thumb / 2)
+        #expect(mid == width / 2)
+        #expect(end == width - thumb / 2)
+
+        for i in 0..<8 {
+            let x = ReasoningDetentMath.stopX(index: i, count: 8, width: width, thumbDiameter: thumb)
+            #expect(ReasoningDetentMath.nearestIndex(x: x, count: 8, width: width, thumbDiameter: thumb) == i)
+        }
+        #expect(ReasoningDetentMath.nearestIndex(x: -50, count: 5, width: width, thumbDiameter: thumb) == 0)
+        #expect(ReasoningDetentMath.nearestIndex(x: 999, count: 5, width: width, thumbDiameter: thumb) == 4)
     }
 
     private func machine(

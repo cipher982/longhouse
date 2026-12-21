@@ -419,9 +419,9 @@ describe("SessionChat", () => {
     expect(screen.getByText("Did you mean")).toBeInTheDocument();
     await user.keyboard("{Enter}");
     expect(chip).toHaveTextContent("GPT-5.6-Luna");
+    expect(chip.open).toBe(true);
 
     // An id no row has is still usable, with a caution, and the chip keeps flagging it.
-    await user.click(chip.querySelector("summary")!);
     await user.type(screen.getByTestId("session-model-select-input"), "gpt-7-preview");
     expect(screen.getByTestId("session-model-select-custom")).toHaveTextContent("Not on cinder's list");
     await user.click(screen.getByTestId("session-model-select-custom"));

@@ -178,6 +178,122 @@ private func variantEffortChoices() -> MachineModelsResponse {
     .emberChrome()
 }
 
+private func fiveTierChoices() -> MachineModelsResponse {
+    MachineModelsResponse(
+        configuredDefault: MachineModelDefault(model: "gpt-6.3-astra", label: "GPT-6.3-Astra", effort: "medium"),
+        defaultEfforts: ["low", "medium", "high", "xhigh", "max"],
+        defaultEffort: "medium",
+        models: [
+            MachineModel(
+                model: "gpt-6.3-astra",
+                label: "GPT-6.3-Astra",
+                source: .machine,
+                deviceId: "workbench",
+                efforts: ["low", "medium", "high", "xhigh", "max"],
+                defaultEffort: "medium"
+            ),
+            MachineModel(
+                model: "gpt-6.2-sol",
+                label: "GPT-6.2-Sol",
+                source: .machine,
+                deviceId: "workbench",
+                efforts: ["low", "medium", "high", "xhigh", "max"],
+                defaultEffort: "medium"
+            ),
+        ]
+    )
+}
+
+#Preview("Model picker · 5-tier detent slider · Dark") {
+    NavigationStack {
+        ModelPickerView(
+            choices: fiveTierChoices(),
+            selectedModel: "gpt-6.3-astra",
+            selectedEffort: "xhigh",
+            providerName: "Codex",
+            currentDeviceId: "workbench",
+            machineNamesByDeviceId: ["workbench": "workbench"],
+            onSelectWithEffort: { _, _ in }
+        )
+    }
+    .preferredColorScheme(.dark)
+    .emberChrome()
+}
+
+#Preview("Model picker · 5-tier detent slider · Light") {
+    NavigationStack {
+        ModelPickerView(
+            choices: fiveTierChoices(),
+            selectedModel: "gpt-6.3-astra",
+            selectedEffort: "xhigh",
+            providerName: "Codex",
+            currentDeviceId: "workbench",
+            machineNamesByDeviceId: ["workbench": "workbench"],
+            onSelectWithEffort: { _, _ in }
+        )
+    }
+    .preferredColorScheme(.light)
+    .emberChrome()
+}
+
+#Preview("Model picker · unset default · Dark") {
+    NavigationStack {
+        ModelPickerView(
+            choices: MachineModelsResponse(
+                configuredDefault: MachineModelDefault(model: "opus", label: "Opus 5.5"),
+                defaultEfforts: ["low", "medium", "high", "xhigh", "max"],
+                models: [
+                    MachineModel(
+                        model: "opus",
+                        label: "Opus 5.5",
+                        source: .machine,
+                        deviceId: "workbench",
+                        efforts: ["low", "medium", "high", "xhigh", "max"]
+                    ),
+                ]
+            ),
+            selectedModel: "opus",
+            selectedEffort: nil,
+            providerName: "Claude",
+            currentDeviceId: "workbench",
+            machineNamesByDeviceId: ["workbench": "workbench"],
+            onSelectWithEffort: { _, _ in }
+        )
+    }
+    .preferredColorScheme(.dark)
+    .emberChrome()
+}
+
+#Preview("Model picker · 8-tier Codex · Dark") {
+    NavigationStack {
+        ModelPickerView(
+            choices: MachineModelsResponse(
+                configuredDefault: MachineModelDefault(model: "gpt-6.3-astra", label: "GPT-6.3-Astra", effort: "medium"),
+                defaultEfforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
+                defaultEffort: "medium",
+                models: [
+                    MachineModel(
+                        model: "gpt-6.3-astra",
+                        label: "GPT-6.3-Astra",
+                        source: .machine,
+                        deviceId: "workbench",
+                        efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
+                        defaultEffort: "medium"
+                    ),
+                ]
+            ),
+            selectedModel: "gpt-6.3-astra",
+            selectedEffort: "high",
+            providerName: "Codex",
+            currentDeviceId: "workbench",
+            machineNamesByDeviceId: ["workbench": "workbench"],
+            onSelectWithEffort: { _, _ in }
+        )
+    }
+    .preferredColorScheme(.dark)
+    .emberChrome()
+}
+
 #Preview("Model chip · split capsule · Dark") {
     VStack(alignment: .leading, spacing: 12) {
         ModelChip(
