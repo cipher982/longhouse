@@ -3739,7 +3739,7 @@ if prompt.startswith("scenario=orphan"):
 # What the UserPromptSubmit lifecycle hook does when Claude takes the prompt:
 # it marks the Longhouse session (not Claude's own session id) active.
 assert not __import__("os").environ.get("LONGHOUSE_MANAGED_SESSION_ID")
-owner = pathlib.Path(__import__("os").environ.get("LONGHOUSE_HOME", pathlib.Path.home() / ".longhouse")) / "managed-local/conversation-locks/native" / f"claude-{session_id}.lock"
+owner = pathlib.Path(__import__("os").environ.get("LONGHOUSE_HOME", pathlib.Path.home() / ".longhouse")) / "managed-local/conversation-locks/owners/claude" / f"{__import__('os').getpid()}.json"
 managed = json.loads(owner.read_text())["session_id"]
 active = pathlib.Path.home() / ".claude" / "channels" / "longhouse" / "sessions" / f"{managed}.turn-active.json"
 if managed:

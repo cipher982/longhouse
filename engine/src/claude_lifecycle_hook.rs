@@ -379,7 +379,19 @@ fn evaluate_input_outcome(
         string(input, "cwd")
     };
     let provider_session_id = string(input, "session_id");
-    let hook_owner = provider_session_id.as_deref().and_then(owner);
+    let hook_owner = provider_session_id.as_deref().and_then(|native| {
+        if event == "SessionStart"
+            && input["source"] == "clear"
+            && string(input, "agent_id").is_none()
+        {
+            return crate::conversation_lock::HookOwner::after_clear(
+                &crate::config::get_longhouse_home().ok()?,
+                "claude",
+                native,
+            );
+        }
+        owner(native)
+    });
     let managed_session_id = hook_owner.as_ref().map(|o| o.session_id.clone());
     let session_id = managed_session_id
         .clone()
@@ -2658,6 +2670,24 @@ mod tests {
                 );
                 assert!(row.get("run_id").is_none());
             }
+        });
+    }
+
+    #[test]
+    fn only_a_clear_by_the_same_claude_process_changes_its_native_conversation() {
+        let home = tempfile::tempdir().unwrap();
+        with_owner(home.path(), "parent", "original", || {
+            for source in ["startup", "compact", "resume", "clear"] {
+                handle_input(&json!({
+                    "hook_event_name": "SessionStart",
+                    "source": source,
+                    "session_id": "replacement",
+                }))
+                .unwrap();
+                assert_eq!(owner("replacement").is_some(), source == "clear");
+            }
+            assert!(owner("original").is_none());
+            assert_eq!(owner("replacement").unwrap().session_id, "parent");
         });
     }
 

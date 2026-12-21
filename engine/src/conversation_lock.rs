@@ -109,7 +109,7 @@ fn released() -> &'static tokio::sync::Notify {
 struct HeldFile {
     path: PathBuf,
     file: Option<File>,
-    published: bool,
+    published: Option<PathBuf>,
 }
 
 impl Drop for HeldFile {
@@ -117,10 +117,8 @@ impl Drop for HeldFile {
         // Close (and so unlock) before saying it is free. Record the release
         // before forgetting the holder, so a start that looks in between sees
         // one or the other, never neither.
-        if self.published {
-            if let Some(file) = &self.file {
-                let _ = file.set_len(0);
-            }
+        if let Some(path) = self.published.take() {
+            let _ = std::fs::remove_file(path);
         }
         drop(self.file.take());
         {
@@ -138,7 +136,8 @@ impl Drop for HeldFile {
     }
 }
 
-/// Written through the descriptor that holds the exclusive native lock.
+/// Published by the holder of the native lock, indexed by provider PID.
+/// A clear can replace the native UUID without replacing the process.
 /// Hooks run in separate processes. An environment variable would reach
 /// every other provider invocation started by the agent's shell as well.
 #[derive(serde::Serialize, serde::Deserialize, Debug)]
@@ -155,43 +154,118 @@ fn process_start(pid: u32) -> Option<String> {
 }
 
 impl HookOwner {
-    pub fn for_callback(home: &Path, provider: &str, native: &str) -> Option<Self> {
-        let path = home
-            .join("managed-local/conversation-locks/native")
-            .join(format!(
-                "{}-{}.lock",
-                sanitize_key(provider),
-                sanitize_key(native)
-            ));
-        let owner: Self = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-        if owner.native_id != native {
-            return None;
+    fn publish(&self, path: &Path) -> Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let mut file = OpenOptions::new()
+            .mode(0o600)
+            .create_new(true)
+            .write(true)
+            .open(&tmp)?;
+        let result = file
+            .write_all(&serde_json::to_vec(self)?)
+            .and_then(|_| std::fs::rename(&tmp, path));
+        if result.is_err() {
+            let _ = std::fs::remove_file(tmp);
         }
+        result.map_err(Into::into)
+    }
+
+    fn read(path: &Path) -> Option<Self> {
+        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    }
+
+    fn caller(root: &Path, provider: &str) -> Option<(PathBuf, Self)> {
         // A hook may be invoked through a shell. Never walk through a
         // second provider to find a matching ancestor. In particular, a
         // nested --resume of the same UUID still has a different owner.
         let mut pid = unsafe { libc::getppid() } as u32;
         for _ in 0..8 {
-            if pid == owner.pid {
-                // A crash can leave bytes in a released lock. Verify the
-                // original process is still alive even on a reused PID.
-                return (process_start(pid)? == owner.start).then_some(owner);
+            let path = owner_path(root, provider, pid);
+            if let Some(owner) = Self::read(&path) {
+                // A crash can leave a file. A recycled PID has no claim.
+                return (pid == owner.pid && process_start(pid)? == owner.start)
+                    .then_some((path, owner));
             }
             let (command, parent) = crate::process_identity::process_comm_and_parent(pid)?;
-            match Path::new(&command).file_name()?.to_str()? {
+            match Path::new(&command)
+                .file_name()?
+                .to_str()?
+                .trim_start_matches('-')
+            {
                 "sh" | "bash" | "dash" | "zsh" | "fish" => pid = parent,
                 _ => return None,
             }
         }
         None
     }
+
+    pub fn for_callback(home: &Path, provider: &str, native: &str) -> Option<Self> {
+        let (_, owner) = Self::caller(&home.join("managed-local/conversation-locks"), provider)?;
+        (owner.native_id == native).then_some(owner)
+    }
+
+    /// Only the launched process can announce a replacement conversation.
+    /// Serialize against a simultaneous resume of the new UUID. The original
+    /// guard continues to hold the session lock throughout.
+    pub fn after_clear(home: &Path, provider: &str, native: &str) -> Option<Self> {
+        let root = home.join("managed-local/conversation-locks");
+        let (path, mut owner) = Self::caller(&root, provider)?;
+        if owner.native_id != native {
+            let _guard = lock_native(&root, provider, native, &Arc::new(Ending::default())).ok()?;
+            owner.native_id = native.to_owned();
+            owner.publish(&path).ok()?;
+        }
+        Some(owner)
+    }
+}
+
+fn owner_path(root: &Path, provider: &str, pid: u32) -> PathBuf {
+    root.join("owners")
+        .join(sanitize_key(provider))
+        .join(format!("{pid}.json"))
+}
+
+fn lock_native(
+    root: &Path,
+    provider: &str,
+    native: &str,
+    ending: &Arc<Ending>,
+) -> Result<HeldFile> {
+    let key = sanitize_key(provider);
+    let path = root
+        .join("native")
+        .join(format!("{key}-{}.lock", sanitize_key(native)));
+    let busy = || {
+        format!("{provider} conversation {native} already has an active Longhouse owner on this machine")
+    };
+    let file = try_flock(&path, ending, busy)?;
+    // A provider can outlive its launcher, or rotate its UUID with /clear.
+    // Check live owners under the new UUID's lock before admitting a launch.
+    let dir = root.join("owners").join(key);
+    if dir.try_exists()? {
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|ext| ext == "json") {
+                if let Some(owner) = HookOwner::read(&path) {
+                    if owner.native_id == native
+                        && process_start(owner.pid).as_ref() == Some(&owner.start)
+                    {
+                        anyhow::bail!(busy());
+                    }
+                }
+            }
+        }
+    }
+    Ok(file)
 }
 
 impl ConversationLock {
     /// Publish before the first prompt. Retries and resumes replace the
     /// record only after acquiring both the session and native locks.
     pub fn publish_hook_owner(&mut self, run_id: &str, pid: u32) -> Result<()> {
-        use std::io::{Seek, Write};
+        use std::os::unix::fs::PermissionsExt;
         let (native, held) = self
             .native_lock
             .as_mut()
@@ -203,15 +277,18 @@ impl ConversationLock {
             pid,
             start: process_start(pid).context("cannot verify the provider process start time")?,
         };
-        let bytes = serde_json::to_vec(&owner)?;
-        let file = held
-            .file
-            .as_mut()
-            .context("native conversation lock closed")?;
-        file.rewind()?;
-        file.set_len(0)?;
-        held.published = true;
-        file.write_all(&bytes)?;
+        let path = owner_path(&self.root, &self.provider, pid);
+        let dir = path
+            .parent()
+            .context("missing conversation owner directory")?;
+        std::fs::create_dir_all(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        owner.publish(&path)?;
+        if let Some(old) = held.published.replace(path.clone()) {
+            if old != path {
+                let _ = std::fs::remove_file(old);
+            }
+        }
         Ok(())
     }
 
@@ -334,19 +411,7 @@ impl ConversationLock {
                 return Ok(());
             }
         }
-        let provider_norm = sanitize_key(&self.provider);
-        let native_norm = sanitize_key(trimmed);
-        let native_dir = self.root.join("native");
-        let file = try_flock(
-            &native_dir.join(format!("{provider_norm}-{native_norm}.lock")),
-            &self.ending,
-            || {
-                format!(
-                    "{} conversation {trimmed} (session {}) already has an active Longhouse owner on this machine",
-                    self.provider, self.session_id
-                )
-            },
-        )?;
+        let file = lock_native(&self.root, &self.provider, trimmed, &self.ending)?;
         self.native_lock = Some((trimmed.to_string(), file));
         Ok(())
     }
@@ -456,7 +521,7 @@ fn try_flock(
     Ok(HeldFile {
         path: path.to_path_buf(),
         file: Some(file),
-        published: false,
+        published: None,
     })
 }
 
@@ -482,15 +547,24 @@ mod tests {
         let mut stale = lookup("native").unwrap();
         stale.start = "a previous occupant of this pid".into();
         std::fs::write(
-            &lock.native_lock.as_ref().unwrap().1.path,
+            owner_path(&lock.root, "claude", pid),
             serde_json::to_vec(&stale).unwrap(),
         )
         .unwrap();
         assert!(lookup("native").is_none());
         lock.publish_hook_owner("third", pid).unwrap();
         assert_eq!(lookup("native").unwrap().run_id, "third");
-        drop(lock);
+        let other = ConversationLock::acquire(home, "claude", "other", Some("busy")).unwrap();
+        assert!(HookOwner::after_clear(home, "claude", "busy").is_none());
+        drop(other);
+        let cleared = HookOwner::after_clear(home, "claude", "replacement").unwrap();
+        assert_eq!(cleared.session_id, "parent");
         assert!(lookup("native").is_none());
+        assert_eq!(lookup("replacement").unwrap().run_id, "third");
+        assert!(ConversationLock::acquire(home, "claude", "other", Some("replacement")).is_err());
+        drop(lock);
+        assert!(lookup("replacement").is_none());
+        ConversationLock::acquire(home, "claude", "parent", Some("replacement")).unwrap();
     }
 
     #[test]

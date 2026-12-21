@@ -50,7 +50,7 @@ let runningCommand
 
 async function engineRun($, args, options) {
   try {
-    return await $.process.run([engine, 'claude-owner-input', ...args, '--session', sessionId], options)
+    return await $.process.run([engine, 'claude-owner-input', ...args, '--session', await $.session.id()], options)
   } catch (error) {
     $.ui.log('longhouse: ' + String(error), { to: 'debug' })
     return { exitCode: -1, stdout: '', stderr: String(error) }
@@ -436,7 +436,7 @@ async function handle($, line) {
 
 async function watchOnce($) {
   const stream = $.process.spawn({
-    argv: [engine, 'claude-owner-input', 'watch', '--session', sessionId, '--instance', instance],
+    argv: [engine, 'claude-owner-input', 'watch', '--session', await $.session.id(), '--instance', instance],
   })
   let buffered = ''
   for await (const { stream: pipe, text } of stream) {
