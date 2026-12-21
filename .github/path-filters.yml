@@ -52,6 +52,10 @@ ios:
 
 e2e:
   - 'e2e/**'
+  - 'tests/fixtures/transcript-payload/continuity.json'
+  - 'ios/Resources/Transcript/transcript.html'
+  - 'ios/Sources/LonghouseApp/Session/Transcript/TranscriptPalette.swift'
+  - 'scripts/qa/ios-transcript-stability/**'
   - 'engine/**'
   - 'runtime-host/**'
   - 'server/**'
