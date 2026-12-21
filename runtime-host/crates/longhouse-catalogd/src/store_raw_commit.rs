@@ -234,7 +234,6 @@ fn compute_render_append(
     render_manifest: Option<&Map<String, Value>>,
     publish_render: bool,
     promoted: bool,
-    generation_replaced: bool,
     has_predecessor: bool,
     existing_session: Option<&ExistingSessionRow>,
     existing_generation: Option<&ExistingGenRow>,
@@ -257,7 +256,7 @@ fn compute_render_append(
         .get("generation_id")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if generation_replaced || ex_sess.current_render_generation.as_deref() != Some(gen_key) {
+    if ex_sess.current_render_generation.as_deref() != Some(gen_key) {
         return Ok(json!("new_generation"));
     }
     if ex_gen.state != "current" {
@@ -1928,30 +1927,11 @@ impl CatalogWriteStore {
                 let current_key = existing_session
                     .as_ref()
                     .and_then(|e| e.current_render_generation.as_deref());
-                let mut held = false;
-                if input.render_state == "ready"
-                    && current_key.is_some()
-                    && current_key != Some(gen_key)
-                {
-                    let cur_rev: String = conn
-                        .query_row(
-                            "SELECT parser_revision FROM render_generations WHERE generation_id = ?1",
-                            params![current_key.unwrap()],
-                            |r| r.get::<_, Option<String>>(0),
-                        )
-                        .optional()
-                        .map_err(StoreError::from)?
-                        .flatten()
-                        .unwrap_or_default();
-                    let engine_normalized = cur_rev.starts_with("engine-parser-")
-                        || cur_rev.starts_with("cursor-store-");
-                    let is_host_gen = rm.get("host_generation").and_then(Value::as_bool) == Some(true);
-                    let was_superseded = existing_generation
-                        .as_ref()
-                        .is_some_and(|eg| eg.state == "superseded");
-                    held = (is_host_gen && engine_normalized) || was_superseded;
-                }
-                publish_render = input.render_state == "ready" && !held;
+                // The first chunk under a different parser can arrive from either
+                // the host or a machine. Store it pending. After insertion the
+                // coverage check below can publish the whole generation at once.
+                publish_render = input.render_state == "ready"
+                    && current_key.is_none_or(|cur| cur == gen_key);
 
                 let rm_event_count = rm.get("event_count").and_then(Value::as_i64).unwrap_or(0);
                 let rm_first_ok = rm.get("first_order_key").and_then(Value::as_str);
@@ -2300,19 +2280,7 @@ impl CatalogWriteStore {
                     )?;
                 }
             }
-            let generation_replaced = publish_render
-                && existing_session
-                    .as_ref()
-                    .and_then(|e| e.current_render_generation.as_deref())
-                    .is_some_and(|cur| {
-                        Some(cur)
-                            != input
-                                .render_manifest
-                                .as_ref()
-                                .and_then(|rm| rm.get("generation_id").and_then(Value::as_str))
-                    });
-            if (has_predecessor || generation_replaced) && input.render_state == "ready" && !promoted
-            {
+            if has_predecessor && input.render_state == "ready" && !promoted {
                 let gen_to_recompute = if publish_render {
                     input
                         .render_manifest
@@ -2358,7 +2326,6 @@ impl CatalogWriteStore {
                 input.render_manifest.as_ref(),
                 publish_render,
                 promoted,
-                generation_replaced,
                 has_predecessor,
                 existing_session.as_ref(),
                 existing_generation.as_ref(),
@@ -2564,6 +2531,18 @@ mod delegation_tests {
         facts: Value,
         predecessor: Option<Uuid>,
     ) {
+        let result = store
+            .commit_raw_object(raw_input(session, offset, facts, predecessor))
+            .unwrap();
+        assert_eq!(result["created"], true, "{result}");
+    }
+
+    fn raw_input(
+        session: Uuid,
+        offset: u64,
+        facts: Value,
+        predecessor: Option<Uuid>,
+    ) -> RawObjectCommitInput {
         let now = Utc::now();
         let source = predecessor.unwrap_or(session).to_string();
         let hashes = vec![[offset as u8; 32]];
@@ -2579,45 +2558,81 @@ mod delegation_tests {
             record_hashes: &hashes,
         })
         .unwrap();
-        let result = store
-            .commit_raw_object(RawObjectCommitInput {
-                tenant_id: "test".into(),
-                owner_id: Some("1".into()),
-                session_id: session.to_string(),
-                machine_id: "device".into(),
-                provider: "omp".into(),
-                opaque_source_id: source,
-                source_epoch: session,
-                predecessor_source_epoch: predecessor,
-                epoch_opened_at: DateTime::UNIX_EPOCH,
-                range_kind: "byte_offset".into(),
-                range_start: offset,
-                range_end: offset + 1,
-                record_hashes: hashes,
-                envelope_id: id.clone(),
-                object_hash: id.clone(),
-                payload_hash: id.clone(),
-                compressed_hash: id.clone(),
-                object_path: id,
-                uncompressed_size: 1,
-                compressed_size: 1,
-                provenance_kind: "native".into(),
-                render_state: "pending".into(),
-                media_refs: vec![],
-                projectors: vec!["render-v2".into()],
-                render_manifest: None,
-                session_facts: facts.as_object().unwrap().clone(),
-                started_at: now,
-                last_activity_at: now,
-                ended_at: None,
-                sealed_at: now,
-                conversation_resets: vec![],
-                provider_facts: vec![],
-                raw_provider_facts: vec![],
-                input_link_candidates: None,
-            })
-            .unwrap();
-        assert_eq!(result["created"], true, "{result}");
+        RawObjectCommitInput {
+            tenant_id: "test".into(),
+            owner_id: Some("1".into()),
+            session_id: session.to_string(),
+            machine_id: "device".into(),
+            provider: "omp".into(),
+            opaque_source_id: source,
+            source_epoch: session,
+            predecessor_source_epoch: predecessor,
+            epoch_opened_at: DateTime::UNIX_EPOCH,
+            range_kind: "byte_offset".into(),
+            range_start: offset,
+            range_end: offset + 1,
+            record_hashes: hashes,
+            envelope_id: id.clone(),
+            object_hash: id.clone(),
+            payload_hash: id.clone(),
+            compressed_hash: id.clone(),
+            object_path: id,
+            uncompressed_size: 1,
+            compressed_size: 1,
+            provenance_kind: "native".into(),
+            render_state: "pending".into(),
+            media_refs: vec![],
+            projectors: vec!["render-v2".into()],
+            render_manifest: None,
+            session_facts: facts.as_object().unwrap().clone(),
+            started_at: now,
+            last_activity_at: now,
+            ended_at: None,
+            sealed_at: now,
+            conversation_resets: vec![],
+            provider_facts: vec![],
+            raw_provider_facts: vec![],
+            input_link_candidates: None,
+        }
+    }
+
+    #[test]
+    fn transcript_continuity_machine_upgrade_waits_for_previous_history() {
+        let mut store = catalog();
+        let session = Uuid::new_v4();
+        let first = Uuid::new_v4().to_string();
+        let next = Uuid::new_v4().to_string();
+        for (offset, generation) in [(0, &first), (1, &next)] {
+            let mut input = raw_input(session, offset, json!({}), None);
+            input.render_state = "ready".into();
+            input.render_manifest = Some(
+                json!({
+                    "generation_id": generation,
+                    "parser_revision": format!("engine-parser-v{}", 5 + offset),
+                    "ordering_revision": "order-v1",
+                    "object_id": input.object_hash,
+                    "object_hash": input.object_hash,
+                    "payload_hash": input.payload_hash,
+                    "object_path": input.object_path,
+                    "event_count": 1, "user_messages": 1, "render_source": "laptop",
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+            let result = store.commit_raw_object(input).unwrap();
+            assert_eq!(result["created"], true, "{result}");
+            assert_eq!(result["render_served"], offset == 0, "{result}");
+            let served: String = store
+                .conn
+                .query_row(
+                    "SELECT current_render_generation FROM sessions WHERE session_id = ?1",
+                    [session.to_string()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(served, first);
+        }
     }
 
     #[test]

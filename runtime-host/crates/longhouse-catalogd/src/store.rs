@@ -605,14 +605,17 @@ impl CatalogReadStore {
         };
 
         // An envelope the shadow will check again: never checked, an error,
-        // or checked under another normalizer revision. The shadow redoes
-        // exactly these, so a listed session always gets a row and with it a
-        // cooldown; listing anything else would sweep it every pass for
+        // or checked under another normalizer revision. Older workers also
+        // recorded revision_skew with no detail for successful empty renders
+        // they never committed. Retry those even on the same revision.
+        // Listing an envelope the shadow skips would never start a
+        // cooldown, so the session would be swept on every pass for
         // nothing. A revision change rechecks a host-rendered provider's
         // envelopes the host could not render, not every other provider's.
         let unanswered_sql = "( \
             s.envelope_id IS NULL \
             OR s.outcome = 'error' \
+            OR (s.outcome = 'revision_skew' AND s.detail IS NULL) \
             OR (?1 = 1 AND s.normalizer_revision != ?2 \
                 AND (s.outcome IN ('match', 'mismatch', 'revision_skew', 'host_rendered') \
                      OR (s.outcome IN ('no_witness', 'raw_only') \

@@ -350,7 +350,9 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
                 match checked_map.get(eid) {
                     None => true,
                     Some((outcome, rev)) => {
-                        outcome == "error" || (rev != &current_rev && current_rev != "unknown")
+                        outcome == "error"
+                            || outcome == "revision_skew"
+                            || (rev != &current_rev && current_rev != "unknown")
                     }
                 }
             })
@@ -504,11 +506,32 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
                 continue;
             }
 
-            let rebuilt_records = answer
-                .pointer("/render/records")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+            // An intentionally withheld render has no object. A successful
+            // empty render DOES have an object: it accounts for this source
+            // range when the catalog checks the new generation's coverage.
+            let render = &answer["render"];
+            if render["withheld"] == true {
+                results.push(shadow_result_row(
+                    session_id,
+                    r,
+                    "raw_only",
+                    Some("withheld".into()),
+                    &norm_rev,
+                    Some(per_env_us),
+                ));
+                continue;
+            }
+            let Some(rebuilt_records) = render["records"].as_array() else {
+                results.push(shadow_result_row(
+                    session_id,
+                    r,
+                    "error",
+                    Some("missing render records".into()),
+                    &norm_rev,
+                    Some(per_env_us),
+                ));
+                continue;
+            };
             let laptop_obj = render_by_envelope.get(eid);
             let outcome = if let Some(lobj) = laptop_obj {
                 let laptop_rev = lobj
@@ -524,14 +547,34 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
                 "raw_only"
             };
 
-            // If host render authority is enabled and host rebuild supersedes laptop render,
-            // seal the host render object atomically in spawn_blocking and queue host commit.
-            let host_render = generation.filter(|_| {
-                state.projectors.config().host_render_enabled
-                    && matches!(outcome, "revision_skew" | "mismatch" | "raw_only")
-                    && !rebuilt_records.is_empty()
-            });
-            if let Some(generation) = host_render {
+            let needs_render = matches!(outcome, "revision_skew" | "mismatch" | "raw_only");
+            if needs_render && state.projectors.config().host_render_enabled {
+                let Some(generation) = generation else {
+                    results.push(shadow_result_row(
+                        session_id,
+                        r,
+                        "error",
+                        Some("missing render generation".into()),
+                        &norm_rev,
+                        Some(per_env_us),
+                    ));
+                    continue;
+                };
+                if rebuilt_records.is_empty()
+                    && laptop_obj
+                        .and_then(|obj| obj["event_count"].as_i64())
+                        .is_some_and(|n| n > 0)
+                {
+                    results.push(shadow_result_row(
+                        session_id,
+                        r,
+                        "error",
+                        Some("empty rebuild of populated source".into()),
+                        &norm_rev,
+                        Some(per_env_us),
+                    ));
+                    continue;
+                }
                 let generation_id = generation["generation_id"].as_str().unwrap_or("");
                 let parser_revision = generation["parser_revision"].as_str().unwrap_or("");
                 let seal_root = state.objects_root.clone();
@@ -564,7 +607,10 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
                         &seal_spec,
                     )
                 });
-                if let Some(Ok(Ok(manifest))) = race_cancel(cancel, seal_task).await {
+                let Some(sealed) = race_cancel(cancel, seal_task).await else {
+                    return Ok(None);
+                };
+                if let Ok(manifest) = sealed.map_err(anyhow::Error::from).and_then(|r| r) {
                     host_commit_objects.push(manifest);
                     host_generation = Some(generation.clone());
                     if let Some(facts) = answer.get("facts").and_then(Value::as_array) {
@@ -597,13 +643,22 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
                     ));
                     continue;
                 }
+                results.push(shadow_result_row(
+                    session_id,
+                    r,
+                    "error",
+                    Some("host render seal failed".into()),
+                    &norm_rev,
+                    Some(per_env_us),
+                ));
+                continue;
             }
 
             results.push(shadow_result_row(
                 session_id,
                 r,
                 outcome,
-                None,
+                needs_render.then(|| "host rendering disabled".to_string()),
                 &norm_rev,
                 Some(per_env_us),
             ));

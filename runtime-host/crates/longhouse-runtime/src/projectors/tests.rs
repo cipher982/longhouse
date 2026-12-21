@@ -433,13 +433,38 @@ async fn commit_claude_line(
     range_start: u64,
     user_text: &str,
 ) -> (i64, u64, String) {
+    commit_claude_chunk(
+        state,
+        session_id,
+        epoch,
+        generation.map(|id| (id, "engine-parser-v5")),
+        range_start,
+        Some(user_text),
+        false,
+    )
+    .await
+}
+
+async fn commit_claude_chunk(
+    state: &AppState,
+    session_id: Uuid,
+    epoch: Uuid,
+    generation: Option<(Uuid, &str)>,
+    range_start: u64,
+    user_text: Option<&str>,
+    keep_witness: bool,
+) -> (i64, u64, String) {
     let store = ImmutableObjectStore::new(state.objects_root.clone());
     let source = "src/claude-session.jsonl";
-    let raw_bytes = format!(
-        "{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":{}}}}}\n",
-        serde_json::to_string(user_text).unwrap()
-    )
-    .into_bytes();
+    let raw_bytes = if user_text.is_none() {
+        b"{\"type\":\"metadata\"}\n".to_vec()
+    } else {
+        format!(
+            "{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":{}}}}}\n",
+            serde_json::to_string(&user_text).unwrap()
+        )
+        .into_bytes()
+    };
     let range_end = range_start + raw_bytes.len() as u64;
     let records = vec![EnvelopeRecord {
         ordinal: 0,
@@ -539,14 +564,14 @@ async fn commit_claude_line(
         }],
         "sealed_at": Utc::now().to_rfc3339(),
     });
-    let Some(generation) = generation else {
+    let Some((generation, parser)) = generation else {
         return finish_claude_commit(state, commit, range_end, envelope_id).await;
     };
-    let render_payload = encode_render_object_payload(&json!({
+    let mut spec = json!({
         "format_version": 3,
         "session_id": session_id.to_string(),
         "render_generation": generation.to_string(),
-        "parser_revision": "engine-parser-v5",
+        "parser_revision": parser,
         "ordering_revision": "order-v1",
         "machine_id": "test-mac",
         "provider": "claude",
@@ -563,18 +588,23 @@ async fn commit_claude_line(
             "raw_record_ordinal": 0,
             "interaction_kind": "durable_user_message"
         }]
-    }))
-    .unwrap();
+    });
+    if user_text.is_none() {
+        spec["records"] = json!([]);
+    }
+    let render_payload = encode_render_object_payload(&spec).unwrap();
     let sealed_render = store
         .seal_render_object(&state.lifecycle.tenant_id, &envelope_id, &render_payload)
         .unwrap();
     let order_key_text = serde_json::to_string(&order_key).unwrap();
     commit["render_state"] = json!("ready");
     commit["projectors"] = json!(["semantic-v2"]);
-    commit["provider_facts"] = json!([]);
+    if !keep_witness {
+        commit["provider_facts"] = json!([]);
+    }
     commit["render_manifest"] = json!({
         "generation_id": generation.to_string(),
-        "parser_revision": "engine-parser-v5",
+        "parser_revision": parser,
         "ordering_revision": "order-v1",
         "object_id": sealed_render.object_hash,
         "object_hash": sealed_render.object_hash,
@@ -582,10 +612,10 @@ async fn commit_claude_line(
         "object_path": sealed_render.object_path,
         "uncompressed_size": sealed_render.uncompressed_bytes,
         "compressed_size": sealed_render.compressed_bytes,
-        "event_count": 1,
-        "first_order_key": order_key_text,
-        "last_order_key": order_key_text,
-        "user_messages": 1,
+        "event_count": u64::from(user_text.is_some()),
+        "first_order_key": user_text.map(|_| &order_key_text),
+        "last_order_key": user_text.map(|_| &order_key_text),
+        "user_messages": u64::from(user_text.is_some()),
         "assistant_messages": 0,
         "tool_calls": 0,
         "abandoned_events": 0,
@@ -718,6 +748,71 @@ fn write_fake_normalizer(dir: &TempDir, epoch_answer: &[Value]) {
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&normalizer, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[tokio::test]
+async fn transcript_continuity_retries_a_checked_empty_chunk_and_promotes_the_complete_history() {
+    let label = "empty-chunk-upgrade";
+    let dir = TempDir::new(label);
+    let tenant = open_shadow_tenant(&dir, label);
+    let state = tenant.app_state();
+    let sid = Uuid::new_v4();
+    let epoch = Uuid::new_v4();
+    let old = (Uuid::new_v4(), "engine-parser-v4");
+    let new = Uuid::new_v4();
+    let (_, second, empty) =
+        commit_claude_chunk(&state, sid, epoch, Some(old), 0, None, true).await;
+    let (_, end, _) =
+        commit_claude_chunk(&state, sid, epoch, Some(old), second, Some("first"), true).await;
+    let gen = json!({"generation_id":new.to_string(), "parser_revision":"engine-parser-v5","ordering_revision":"order-v1"});
+    let rev = "engine-parser-v5+test";
+    write_fake_normalizer(
+        &dir,
+        &[
+            json!({"id":"ep","begin":true,"revision":rev,"generation":gen}),
+            json!({"envelope":{"range_start":0,"render":{"records":[]}}}),
+            json!({"envelope":{"range_start":second,"render":{"records":[{
+              "event_id":format!("ev-{second}"),"order_time_us":100,"source_position":second,
+              "event_subordinal":0,"role":"user","content_text":"first","interaction_kind":"durable_user_message"
+            }]}}}),
+            json!({"id":"ep","done":true,"revision":rev,"generation":gen,"envelope_count":2}),
+        ],
+    );
+    let db = rusqlite::Connection::open(dir.path.join(label).join("live.db")).unwrap();
+    // The old worker marked an empty envelope checked at the new revision, without sealing it.
+    db.execute(
+        "INSERT INTO render_shadow_envelopes (envelope_id,session_id,provider,source_epoch, \
+         range_start,outcome,normalizer_revision,checked_at) \
+         VALUES (?1,?2,'claude',?3,0,'revision_skew',?4,'2000-01-01')",
+        rusqlite::params![empty, sid.to_string(), epoch.to_string(), rev],
+    )
+    .unwrap();
+    let mut backoff = std::collections::HashMap::new();
+    assert_eq!(
+        step_render_shadow_once(&state, &mut backoff).await.unwrap(),
+        1
+    );
+    let served = || {
+        db.query_row(
+            "SELECT current_render_generation, user_messages FROM sessions WHERE session_id=?1",
+            [sid.to_string()],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .unwrap()
+    };
+    let outcomes = db
+        .prepare("SELECT outcome,detail FROM render_shadow_envelopes ORDER BY range_start")
+        .unwrap()
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(served(), (new.to_string(), 1), "{outcomes:?}");
+    commit_claude_line(&state, sid, epoch, Some(new), end, "second").await;
+    assert_eq!(served(), (new.to_string(), 2));
+    tenant.shutdown();
 }
 
 struct RawOnlyShadowFixture {
