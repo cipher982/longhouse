@@ -180,7 +180,7 @@
     "assistant/text": {
       "classification": "transcript",
       "first_seen_version": "2.0.76",
-      "last_seen_version": "2.1.337",
+      "last_seen_version": "2.1.354",
       "entrypoints": [
         "claude-desktop",
         "cli",
@@ -193,6 +193,7 @@
         "apiError",
         "apiErrorParams",
         "apiErrorStatus",
+        "apiErrorType",
         "attributionAgent",
         "attributionMcpServer",
         "attributionMcpTool",
@@ -216,8 +217,11 @@
         "promptCacheRequested",
         "quotaLimits",
         "refusedMessageId",
+        "refusingModel",
+        "remoteSourced",
         "requestId",
         "requestRef",
+        "requestSessionId",
         "requestedModel",
         "serverClassifierRequest",
         "sessionId",
@@ -225,6 +229,7 @@
         "session_id",
         "slug",
         "streamCutCause",
+        "supersedesLimitRefusals",
         "supersedesUuids",
         "thinkingDisplay",
         "thinkingDurationMs",
@@ -383,7 +388,7 @@
     "assistant/thinking": {
       "classification": "signal:step.thinking",
       "first_seen_version": "2.1.121",
-      "last_seen_version": "2.1.332",
+      "last_seen_version": "2.1.353",
       "entrypoints": [
         "claude-desktop",
         "cli",
@@ -409,18 +414,23 @@
         "parentUuid",
         "perTurnEffort",
         "promptCacheRequested",
+        "remoteSourced",
         "requestId",
         "requestRef",
+        "requestSessionId",
         "requestedModel",
         "serverClassifierRequest",
         "sessionId",
         "sessionKind",
         "session_id",
         "slug",
+        "staysIfReplyIsCut",
+        "supersedesLimitRefusals",
         "supersedesUuids",
         "thinkingDisplay",
         "thinkingDurationMs",
         "timestamp",
+        "toolLimits",
         "type",
         "usage.cache_creation",
         "usage.cache_creation_input_tokens",
@@ -493,7 +503,7 @@
     "assistant/tool_use": {
       "classification": "transcript",
       "first_seen_version": "2.1.128",
-      "last_seen_version": "2.1.332",
+      "last_seen_version": "2.1.353",
       "entrypoints": [
         "claude-desktop",
         "cli",
@@ -519,8 +529,10 @@
         "parentUuid",
         "perTurnEffort",
         "promptCacheRequested",
+        "remoteSourced",
         "requestId",
         "requestRef",
+        "requestSessionId",
         "requestedModel",
         "serverClassifierRequest",
         "sessionId",
@@ -529,6 +541,7 @@
         "slug",
         "timestamp",
         "toolInputStreamMs",
+        "toolLimits",
         "type",
         "usage.cache_creation",
         "usage.cache_creation_input_tokens",
@@ -589,7 +602,7 @@
     "attachment/auto_mode": {
       "classification": "chrome:attachment",
       "first_seen_version": "2.1.161",
-      "last_seen_version": "2.1.332",
+      "last_seen_version": "2.1.354",
       "entrypoints": [
         "cli",
         "sdk-cli"
@@ -599,6 +612,7 @@
         "bashFirst",
         "bashFirstSteer",
         "bypass",
+        "carried",
         "finishExposedWork",
         "steerOnly",
         "type"
@@ -634,20 +648,21 @@
     "attachment/command_permissions": {
       "classification": "chrome:attachment",
       "first_seen_version": "2.1.150",
-      "last_seen_version": "2.1.332",
+      "last_seen_version": "2.1.353",
       "entrypoints": [
         "cli",
         "sdk-cli"
       ],
       "keys": [
         "allowedTools",
+        "disallowedTools",
         "type"
       ]
     },
     "attachment/compact_file_reference": {
       "classification": "chrome:attachment",
       "first_seen_version": "2.1.150",
-      "last_seen_version": "2.1.332",
+      "last_seen_version": "2.1.353",
       "entrypoints": [
         "cli",
         "sdk-cli"
@@ -655,6 +670,7 @@
       "keys": [
         "displayPath",
         "filename",
+        "pathOnly",
         "type"
       ]
     },
@@ -674,13 +690,14 @@
     "attachment/critical_system_reminder": {
       "classification": "chrome:attachment (a system reminder Claude Code sends only to the model, onlyAsSystemMessage, such as \"N minutes passed between your tool call and these results\"; the terminal does not show it)",
       "first_seen_version": "2.1.337",
-      "last_seen_version": "2.1.346",
+      "last_seen_version": "2.1.353",
       "entrypoints": [
         "sdk-cli"
       ],
       "keys": [
         "content",
         "onlyAsSystemMessage",
+        "slowTurn",
         "type"
       ]
     },
@@ -714,7 +731,7 @@
     "attachment/deferred_tools_delta": {
       "classification": "chrome:attachment",
       "first_seen_version": "2.1.121",
-      "last_seen_version": "2.1.332",
+      "last_seen_version": "2.1.354",
       "entrypoints": [
         "claude-desktop",
         "cli",
@@ -725,6 +742,7 @@
         "addedNames",
         "causeNeutral",
         "failedMcpServers",
+        "loadedBeforeSummaryNames",
         "loadedNames",
         "needsAuthMcpServers",
         "needsAuthRedials",
@@ -869,15 +887,17 @@
     "attachment/hook_blocking_error": {
       "classification": "chrome:attachment",
       "first_seen_version": "2.1.292",
-      "last_seen_version": "2.1.330",
+      "last_seen_version": "2.1.352",
       "entrypoints": [
-        "cli"
+        "cli",
+        "sdk-cli"
       ],
       "keys": [
         "blockingError",
         "blockingError.blockingError",
         "blockingError.command",
         "hookEvent",
+        "hookKinds",
         "hookName",
         "toolUseID",
         "type"
@@ -1079,7 +1099,7 @@
     "attachment/prompt_snapshot": {
       "classification": "chrome:attachment",
       "first_seen_version": "2.1.263",
-      "last_seen_version": "2.1.337",
+      "last_seen_version": "2.1.354",
       "entrypoints": [
         "cli",
         "sdk-cli"
@@ -1091,6 +1111,7 @@
         "echoWireToolInputs",
         "inlineTools",
         "keptReminders",
+        "leadingTools",
         "reminderFold",
         "systemPrompt",
         "systemTurns",
@@ -1102,7 +1123,7 @@
     "attachment/queued_command": {
       "classification": "chrome:attachment",
       "first_seen_version": "2.1.150",
-      "last_seen_version": "2.1.332",
+      "last_seen_version": "2.1.353",
       "entrypoints": [
         "cli",
         "sdk-cli"
@@ -1122,6 +1143,7 @@
         "timestamp",
         "toolsUsedDelta",
         "type",
+        "typed",
         "usage"
       ]
     },
@@ -1174,11 +1196,13 @@
     "attachment/session_cron_carry": {
       "classification": "chrome:attachment",
       "first_seen_version": "2.1.325",
-      "last_seen_version": "2.1.325",
+      "last_seen_version": "2.1.337",
       "entrypoints": [
-        "cli"
+        "cli",
+        "sdk-cli"
       ],
       "keys": [
+        "ended",
         "tasks",
         "type",
         "wakeup"
@@ -1232,14 +1256,16 @@
     "attachment/task_status": {
       "classification": "chrome:attachment",
       "first_seen_version": "2.1.280",
-      "last_seen_version": "2.1.332",
+      "last_seen_version": "2.1.353",
       "entrypoints": [
-        "cli"
+        "cli",
+        "sdk-cli"
       ],
       "keys": [
         "canContinueAgent",
         "deltaSummary",
         "description",
+        "endsUnannounced",
         "outputFilePath",
         "shell",
         "status",
@@ -1385,12 +1411,14 @@
     },
     "data-flow-incomplete": {
       "classification": "state:data flow incomplete",
-      "first_seen_version": "2.1.327",
-      "last_seen_version": "2.1.329",
+      "first_seen_version": "2.1.295",
+      "last_seen_version": "2.1.348",
       "entrypoints": [
-        "cli"
+        "cli",
+        "sdk-cli"
       ],
       "keys": [
+        "agentId",
         "codes",
         "sessionId",
         "type",
@@ -1607,8 +1635,8 @@
     },
     "session-owner": {
       "classification": "state:session owner",
-      "first_seen_version": "2.1.317",
-      "last_seen_version": "2.1.332",
+      "first_seen_version": "2.1.295",
+      "last_seen_version": "2.1.354",
       "entrypoints": [
         "cli",
         "sdk-cli"
@@ -1617,7 +1645,8 @@
         "accountUuid",
         "organizationUuid",
         "sessionId",
-        "type"
+        "type",
+        "via"
       ]
     },
     "started": {
@@ -1658,13 +1687,14 @@
     "system/api_error": {
       "classification": "signal:step.api_error",
       "first_seen_version": "2.1.152",
-      "last_seen_version": "2.1.319",
+      "last_seen_version": "2.1.348",
       "entrypoints": [
         "cli",
         "sdk-cli"
       ],
       "keys": [
         "cwd",
+        "dataFlowOn",
         "entrypoint",
         "error",
         "gitBranch",
@@ -1721,7 +1751,7 @@
     "system/compact_boundary": {
       "classification": "signal:context.compaction",
       "first_seen_version": "2.1.150",
-      "last_seen_version": "2.1.332",
+      "last_seen_version": "2.1.353",
       "entrypoints": [
         "cli",
         "sdk-cli"
@@ -1734,12 +1764,15 @@
         "compactMetadata.postTokens",
         "compactMetadata.preCompactArtifactReadVersions",
         "compactMetadata.preCompactDiscoveredTools",
+        "compactMetadata.preCompactNoAgentMessagedLast",
         "compactMetadata.preCompactOrganizations",
         "compactMetadata.preCompactOrganizationsCoverStart",
         "compactMetadata.preTokens",
         "compactMetadata.precomputed",
         "compactMetadata.preservedMessages",
         "compactMetadata.preservedSegment",
+        "compactMetadata.runningTurnPrompt",
+        "compactMetadata.runningTurnSends",
         "compactMetadata.trigger",
         "content",
         "cwd",
@@ -1756,6 +1789,7 @@
         "slug",
         "subtype",
         "timestamp",
+        "toolLimits",
         "type",
         "userType",
         "uuid",
@@ -1958,7 +1992,7 @@
     "system/scheduled_task_fire": {
       "classification": "signal:delegation.scheduled",
       "first_seen_version": "2.1.161",
-      "last_seen_version": "2.1.325",
+      "last_seen_version": "2.1.333",
       "entrypoints": [
         "cli"
       ],
@@ -1967,6 +2001,7 @@
         "cron",
         "cronKind",
         "cwd",
+        "dataFlowOn",
         "entrypoint",
         "gitBranch",
         "isMeta",
@@ -2073,13 +2108,14 @@
     "user/compact_summary+string": {
       "classification": "transcript",
       "first_seen_version": "2.1.150",
-      "last_seen_version": "2.1.332",
+      "last_seen_version": "2.1.353",
       "entrypoints": [
         "cli",
         "sdk-cli"
       ],
       "keys": [
         "agentId",
+        "brief",
         "cwd",
         "dataFlowOn",
         "entrypoint",
@@ -2242,6 +2278,7 @@
       ],
       "keys": [
         "cwd",
+        "dataFlowOn",
         "entrypoint",
         "gitBranch",
         "isMeta",
@@ -2307,13 +2344,15 @@
     "user/meta+origin_peer+string": {
       "classification": "provider_system:peer_message",
       "first_seen_version": "2.1.198",
-      "last_seen_version": "2.1.325",
+      "last_seen_version": "2.1.337",
       "entrypoints": [
-        "cli"
+        "cli",
+        "sdk-cli"
       ],
       "keys": [
         "agentId",
         "cwd",
+        "dataFlowOn",
         "entrypoint",
         "gitBranch",
         "isMeta",
@@ -2323,6 +2362,7 @@
         "origin.body",
         "origin.from",
         "origin.fromMode",
+        "origin.fullHopChain",
         "origin.handback",
         "origin.handbackReportText",
         "origin.hopChain",
@@ -2332,18 +2372,21 @@
         "origin.senderTaskId",
         "origin.verifiedLocal",
         "origin.verifiedPeerPid",
+        "origin.verifiedPeerProcStart",
         "parentUuid",
         "permissionMode",
         "promptId",
         "promptSource",
         "queueSkipAttachments",
         "queueSkipSlashCommands",
+        "sentAtMs",
         "sessionId",
         "slug",
         "timestamp",
         "toolLimits",
         "turnOrigin",
         "turnPosition",
+        "turnPromptId",
         "type",
         "userType",
         "uuid",
@@ -2481,7 +2524,7 @@
     "user/meta+string": {
       "classification": "transcript",
       "first_seen_version": "2.1.153",
-      "last_seen_version": "2.1.352",
+      "last_seen_version": "2.1.353",
       "entrypoints": [
         "cli",
         "sdk-cli"
@@ -2493,12 +2536,14 @@
         "entrypoint",
         "gitBranch",
         "hookFeedback",
+        "hookKinds",
         "hookText",
         "hookTextLead",
         "isMeta",
         "isSidechain",
         "message",
         "origin",
+        "ownNote",
         "parentUuid",
         "permissionMode",
         "promptId",
@@ -2506,10 +2551,12 @@
         "queuePriority",
         "queueSkipAttachments",
         "queueSkipSlashCommands",
+        "refusalRetry",
         "refusedMessageId",
         "rowSource",
         "scheduledFireId",
         "scheduledTaskId",
+        "sentAtMs",
         "sessionId",
         "sessionKind",
         "session_id",
@@ -2520,17 +2567,19 @@
         "turnCompanion",
         "turnOrigin",
         "turnPosition",
+        "turnPromptId",
         "type",
         "userType",
         "uuid",
         "version",
-        "wakeupSource"
+        "wakeupSource",
+        "wakeupText"
       ]
     },
     "user/meta+text": {
       "classification": "transcript",
       "first_seen_version": "2.1.150",
-      "last_seen_version": "2.1.332",
+      "last_seen_version": "2.1.353",
       "entrypoints": [
         "cli",
         "sdk-cli"
@@ -2541,15 +2590,18 @@
         "dataFlowOn",
         "entrypoint",
         "gitBranch",
+        "invokedSkill",
         "isMeta",
         "isSidechain",
         "message",
         "parentUuid",
         "promptId",
+        "remoteSourced",
         "rowSource",
         "sessionId",
         "sessionKind",
         "session_id",
+        "skillDenies",
         "slug",
         "sourceToolUseID",
         "timestamp",
@@ -2596,9 +2648,10 @@
     "user/origin_human+string": {
       "classification": "transcript",
       "first_seen_version": "2.1.198",
-      "last_seen_version": "2.1.332",
+      "last_seen_version": "2.1.345",
       "entrypoints": [
-        "cli"
+        "cli",
+        "sdk-cli"
       ],
       "keys": [
         "cwd",
@@ -2614,6 +2667,7 @@
         "promptId",
         "promptSource",
         "queueSkipSlashCommands",
+        "remoteSourced",
         "sentAtMs",
         "sessionId",
         "sessionKind",
@@ -2632,9 +2686,10 @@
     "user/origin_plugin+string": {
       "classification": "transcript",
       "first_seen_version": "2.1.295",
-      "last_seen_version": "2.1.332",
+      "last_seen_version": "2.1.345",
       "entrypoints": [
-        "cli"
+        "cli",
+        "sdk-cli"
       ],
       "keys": [
         "cwd",
@@ -2652,6 +2707,7 @@
         "promptId",
         "promptSource",
         "queuePriority",
+        "remoteSourced",
         "rowSource",
         "sentAtMs",
         "sessionId",
@@ -2671,7 +2727,7 @@
     "user/origin_task_notification+string": {
       "classification": "provider_notification:task_notification",
       "first_seen_version": "2.1.156",
-      "last_seen_version": "2.1.332",
+      "last_seen_version": "2.1.353",
       "entrypoints": [
         "cli",
         "sdk-cli"
@@ -2687,6 +2743,7 @@
         "origin.kind",
         "origin.producer",
         "origin.runId",
+        "origin.turnLimit",
         "parentUuid",
         "permissionMode",
         "promptId",
@@ -2763,7 +2820,7 @@
     "user/text": {
       "classification": "transcript",
       "first_seen_version": "2.1.152",
-      "last_seen_version": "2.1.336",
+      "last_seen_version": "2.1.353",
       "entrypoints": [
         "cli",
         "sdk-cli"
@@ -2774,6 +2831,7 @@
         "dataFlowOn",
         "entrypoint",
         "gitBranch",
+        "interruptedByCancel",
         "interruptedMessageId",
         "isSidechain",
         "message",
@@ -2786,6 +2844,7 @@
         "sessionId",
         "sessionKind",
         "session_id",
+        "skillDenies",
         "slug",
         "timestamp",
         "toolLimits",
@@ -2802,12 +2861,14 @@
     "user/text+tool_result": {
       "classification": "transcript",
       "first_seen_version": "2.1.258",
-      "last_seen_version": "2.1.332",
+      "last_seen_version": "2.1.353",
       "entrypoints": [
-        "cli"
+        "cli",
+        "sdk-cli"
       ],
       "keys": [
         "agentId",
+        "brief",
         "cwd",
         "dataFlowOn",
         "entrypoint",
@@ -2821,6 +2882,7 @@
         "sessionKind",
         "slug",
         "sourceToolAssistantUUID",
+        "textAuthors",
         "timestamp",
         "toolLimits",
         "toolUseResult",
@@ -2833,7 +2895,7 @@
     "user/tool_result": {
       "classification": "transcript",
       "first_seen_version": "2.1.128",
-      "last_seen_version": "2.1.336",
+      "last_seen_version": "2.1.353",
       "entrypoints": [
         "claude-desktop",
         "cli",
@@ -2852,18 +2914,25 @@
         "parentUuid",
         "permissionDecision",
         "promptId",
+        "remoteSourced",
         "sandboxed",
         "serverClassifierContext",
         "sessionId",
         "sessionKind",
         "session_id",
+        "skillDenies",
         "slug",
         "sourceToolAssistantUUID",
         "timestamp",
+        "toolCallEnded",
         "toolDenialKind",
         "toolEndsTurn",
         "toolLimits",
+        "toolResultFileRefusal",
+        "toolResultParts",
+        "toolResultRemedy",
         "toolResultScreened",
+        "toolResultWriteKind",
         "toolUseResult",
         "type",
         "userFeedback",
@@ -2921,6 +2990,7 @@
         "apiError",
         "apiErrorParams",
         "apiErrorStatus",
+        "apiErrorType",
         "attributionAgent",
         "attributionMcpServer",
         "attributionMcpTool",
@@ -2944,15 +3014,20 @@
         "promptCacheRequested",
         "quotaLimits",
         "refusedMessageId",
+        "refusingModel",
+        "remoteSourced",
         "requestId",
         "requestRef",
+        "requestSessionId",
         "requestedModel",
         "serverClassifierRequest",
         "sessionId",
         "sessionKind",
         "session_id",
         "slug",
+        "staysIfReplyIsCut",
         "streamCutCause",
+        "supersedesLimitRefusals",
         "supersedesUuids",
         "thinkingDisplay",
         "thinkingDurationMs",

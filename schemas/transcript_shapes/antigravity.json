@@ -24,6 +24,7 @@
     "content",
     "created_at",
     "error",
+    "exit_code",
     "media",
     "source",
     "status",

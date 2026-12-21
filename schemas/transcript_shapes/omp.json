@@ -1263,6 +1263,7 @@
     "spawns",
     "systemPrompt",
     "task",
+    "taskEffortCeiling",
     "timestamp",
     "tools",
     "type"

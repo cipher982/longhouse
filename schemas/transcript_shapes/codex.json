@@ -164,7 +164,7 @@
   "event_msg/item_completed/Extension": {
    "classification": "transcript",
    "first_seen_version": "0.151.0",
-   "last_seen_version": "0.173.0",
+   "last_seen_version": "0.179.0",
    "entrypoints": [
     "codex-tui",
     "longhouse_codex_bridge",
@@ -173,10 +173,18 @@
    "keys": [
     "action",
     "durationMs",
+    "failure",
+    "generationId",
     "id",
+    "inputImages",
     "kind",
     "query",
+    "result",
     "results",
+    "revisedPrompt",
+    "savedPath",
+    "status",
+    "transparentBackground",
     "type"
    ]
   },
@@ -214,15 +222,20 @@
   "event_msg/item_completed/McpToolCall": {
    "classification": "transcript",
    "first_seen_version": "0.151.0",
-   "last_seen_version": "0.151.0",
+   "last_seen_version": "0.179.0",
    "entrypoints": [
-    "longhouse_codex_bridge"
+    "longhouse_codex_bridge",
+    "longhouse_console"
    ],
    "keys": [
+    "actionName",
+    "appName",
     "arguments",
+    "connectorId",
     "duration",
     "error",
     "id",
+    "linkId",
     "pluginId",
     "readOnlyHint",
     "result",
@@ -261,6 +274,28 @@
     "summary_text",
     "type"
    ]
+  },
+  "event_msg/item_completed/SubAgentActivity": {
+   "classification": "signal:delegation.activity",
+   "first_seen_version": "0.177.3",
+   "last_seen_version": "0.179.0",
+   "entrypoints": [
+    "codex-tui"
+   ],
+   "keys": [
+    "agent_path",
+    "agent_thread_id",
+    "id",
+    "kind",
+    "model",
+    "reasoning_effort",
+    "type"
+   ],
+   "required_keys": [
+    "agent_thread_id",
+    "kind"
+   ],
+   "evidence": "every kind becomes a delegation.activity fact and kind started also a delegation.spawn (extract_codex_delegation_activity)"
   },
   "event_msg/item_completed/UserMessage": {
    "classification": "transcript",
@@ -842,7 +877,7 @@
   "session_meta": {
    "classification": "state:session meta",
    "first_seen_version": "0.53.0",
-   "last_seen_version": "0.174.0",
+   "last_seen_version": "0.179.0",
    "entrypoints": [
     "codex-tui",
     "codex_cli_rs",
@@ -872,6 +907,7 @@
     "runtime_workspace_roots",
     "session_id",
     "source",
+    "subagent_history_start_ordinal",
     "thread_source",
     "timestamp"
    ]
