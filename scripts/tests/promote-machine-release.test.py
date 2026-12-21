@@ -144,6 +144,16 @@ class MachineSignal(unittest.TestCase):
         broken = machine("cube-ws", status="broken", update=DEV_UPDATE)
         self.assertTrue(self.problems([asleep, broken], names=("cinder", "cube-ws")))
 
+    def test_an_up_to_date_dev_build_is_known_by_its_version(self):
+        # What a sleeping laptop on a current dev build really reported on 2026-12-21: nothing is blocked.
+        current = {"policy": "apply", "installed_version": "0.1.96", "blocked_reason": None, "last_error": None}
+        asleep = machine("cinder", status="offline", stale=True, age=9999, update=current)
+        asleep["sync"]["engine_version"] = "0.1.96-dev+9a623a6d"
+        awake = machine("cube-ws", update=DEV_UPDATE)
+        self.assertEqual(self.problems([asleep, awake], names=("cinder", "cube-ws")), [])
+        asleep["sync"]["engine_version"] = "0.1.96"
+        self.assertTrue(self.problems([asleep, awake], names=("cinder", "cube-ws")))
+
     def test_a_sleeping_dev_machine_still_holds_for_its_pin_or_update_error(self):
         awake = machine("cube-ws", update=DEV_UPDATE)
         for change in ({"pinned_version": "0.1.94"}, {"last_error": "download failed"}):

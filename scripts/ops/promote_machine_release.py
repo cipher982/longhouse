@@ -183,7 +183,10 @@ def machine_signal_problems(
             problems.append(f"{name}: no shipping heartbeat on record")
             continue
         update = sync.get("update")
-        dev_build = (update or {}).get("blocked_reason") == "non_release_build"
+        # An up-to-date dev build reports no blocked_reason, so its version ("0.1.109-dev+<commit>") is the tell.
+        dev_build = "-dev" in str(sync.get("engine_version") or "") or (
+            (update or {}).get("blocked_reason") == "non_release_build"
+        )
         silent = bool(sync.get("stale")) or (sync.get("report_age_seconds") or 0) > MAX_REPORT_AGE_SECONDS
         if silent and dev_build:
             asleep.append(f"{name}: last heartbeat is {sync.get('report_age_seconds')} s old")
