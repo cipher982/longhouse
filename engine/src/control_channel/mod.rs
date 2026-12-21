@@ -3907,6 +3907,14 @@ printf '{{"type":"result","subtype":"success","is_error":false}}\n'
                 Some(fake.display().to_string()),
             ),
             (
+                "LONGHOUSE_MANAGED_SESSION_ID".to_string(),
+                Some("outer-session".to_string()),
+            ),
+            (
+                "LONGHOUSE_RUN_ID".to_string(),
+                Some("outer-run".to_string()),
+            ),
+            (
                 "LONGHOUSE_CHANNEL_SESSION_ID".to_string(),
                 Some("must-clear".to_string()),
             ),
@@ -3989,10 +3997,7 @@ printf '{{"type":"result","subtype":"success","is_error":false}}\n'
                         )
                     })
                 );
-                assert_eq!(
-                    std::fs::read_to_string(&env_path).unwrap().trim(),
-                    format!("{session_id}|{run_id}||")
-                );
+                assert_eq!(std::fs::read_to_string(&env_path).unwrap().trim(), "|||");
                 response
             };
 
