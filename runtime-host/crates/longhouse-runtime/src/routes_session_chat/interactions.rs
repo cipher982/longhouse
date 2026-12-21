@@ -23,7 +23,6 @@ use super::managed_token::{verify_directed_input_actor, verify_permission_gate_c
 use super::{
     dispatch_managed_control_command, load_owned_session, parse_uuid_400,
     provider_supports_coordination_tools, provider_supports_steer, ptr_str,
-    require_agent_caller_own_device, require_browser_caller_own_device,
     verify_device_agents_caller, LoadedSession, CONSOLE_ANSWER_PAUSE_COMMAND,
     CONSOLE_ANSWER_PAUSE_TIMEOUT_SECS, CURSOR_PERMISSION_GATE_SOURCE, INPUT_INTENT_FOLLOW_UP,
     INPUT_INTENT_STEER, INPUT_STATUS_DELIVERED, INPUT_STATUS_FAILED, INPUT_STATUS_QUEUED,
@@ -624,7 +623,10 @@ pub async fn respond_to_pause_request_handler(
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    if let Err(resp) = require_browser_caller_own_device(&caller, &session, "answer prompts") {
+    if let Err(resp) = caller
+        .machine_scope()
+        .allow(session.device_id.as_deref(), "answer prompts")
+    {
         return resp;
     }
     respond_pause_request_impl(&state, &session, caller.owner_id, &pause_request_id, body).await
@@ -645,12 +647,10 @@ pub async fn respond_to_pause_request_agents_handler(
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    if let Err(resp) = require_agent_caller_own_device(
-        &principal,
-        &session,
-        state.auth.auth_disabled,
-        "answer prompts",
-    ) {
+    if let Err(resp) = principal
+        .machine_scope(&state)
+        .allow(session.device_id.as_deref(), "answer prompts")
+    {
         return resp;
     }
     respond_pause_request_impl(

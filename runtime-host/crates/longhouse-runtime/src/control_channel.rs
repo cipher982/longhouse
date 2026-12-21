@@ -139,10 +139,13 @@ pub struct ConnectedMachine {
 
 impl ConnectedMachine {
     pub(crate) fn console_providers(&self) -> std::collections::BTreeSet<&str> {
-        self.supports.iter()
+        self.supports
+            .iter()
             .filter_map(|cap| cap.strip_suffix(".turn_start"))
-            .filter(|p| *p == p.trim().to_ascii_lowercase()
-                && crate::routes_session_chat::provider_supports_console(p))
+            .filter(|p| {
+                *p == p.trim().to_ascii_lowercase()
+                    && crate::routes_session_chat::provider_supports_console(p)
+            })
             .collect()
     }
 
@@ -1510,6 +1513,42 @@ fn tokio_stream_from_mpsc<T>(rx: mpsc::Receiver<T>) -> impl Stream<Item = T> {
 }
 
 #[cfg(test)]
+impl ControlRegistry {
+    /// Connect a fake machine and return every command it is sent.
+    pub(crate) async fn connect_fake_machine(
+        &self,
+        owner_id: i64,
+        device_id: &str,
+        supports: &[&str],
+    ) -> std::sync::Arc<std::sync::Mutex<Vec<Value>>> {
+        let ready = json!({"claude": {"state": "ready"}, "codex": {"state": "ready"}});
+        let (_connection, mut rx) = self
+            .register(
+                owner_id,
+                device_id.to_string(),
+                device_id.to_string(),
+                None,
+                supports.iter().map(|s| s.to_string()).collect(),
+                json!({}),
+                ready,
+                false,
+            )
+            .await
+            .expect("fake machine connects");
+        let received = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = received.clone();
+        tokio::spawn(async move {
+            while let Some(message) = rx.recv().await {
+                if let ControlOutbound::Text(value) = message {
+                    sink.lock().unwrap().push(value);
+                }
+            }
+        });
+        received
+    }
+}
+
+#[cfg(test)]
 mod machine_delta_tests {
     use super::same_apart_from_commit_seq;
     use serde_json::json;
@@ -1628,7 +1667,10 @@ mod readiness_tests {
         assert_eq!(entry(&machine)["launch"]["providers"], json!([]));
         machine.supports.clear();
         machine.provider_readiness = json!({"claude":{"state":"cli_missing"}});
-        assert_eq!(entry(&machine)["launch"]["unavailable_providers"][0]["reason"], "cli_missing");
+        assert_eq!(
+            entry(&machine)["launch"]["unavailable_providers"][0]["reason"],
+            "cli_missing"
+        );
         assert!(check_console_launch(Some(&machine), "claude").is_err());
     }
 }

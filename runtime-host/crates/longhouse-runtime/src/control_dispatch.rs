@@ -49,7 +49,7 @@ use crate::agent_auth::{
     AgentAuthError,
 };
 use crate::http_util::json_err;
-use crate::routes_auth::authenticate_user;
+use crate::routes_auth::{authenticate_user, AuthenticatedCaller};
 use crate::AppState;
 
 // ---------------------------------------------------------------------------
@@ -2564,6 +2564,13 @@ pub async fn archive_backlog_control_handler(
         );
     }
 
+    if let Err(resp) = principal
+        .machine_scope(&state)
+        .allow(Some(&device_id), "control the archive backlog")
+    {
+        return resp;
+    }
+
     let owner_id = principal.owner_id;
     let Some(machine) = state
         .control_registry
@@ -2641,12 +2648,16 @@ pub async fn archive_backlog_control_handler(
 
 async fn relay_sign_in_command(
     state: &AppState,
-    owner_id: i64,
+    caller: &AuthenticatedCaller,
     device_id: &str,
     command_type: &str,
     payload: Value,
     timeout_secs: u64,
 ) -> Result<Value, Response> {
+    caller
+        .machine_scope()
+        .allow(Some(device_id), "sign in to a provider")?;
+    let owner_id = caller.owner_id;
     if state
         .control_registry
         .get_machine(owner_id, device_id)
@@ -2725,7 +2736,7 @@ pub async fn start_sign_in_handler(
     }
     match relay_sign_in_command(
         &state,
-        caller.owner_id,
+        &caller,
         &device_id,
         SIGN_IN_COMMAND_START,
         json!({"provider": provider_norm}),
@@ -2768,7 +2779,7 @@ pub async fn submit_sign_in_code_handler(
     }
     match relay_sign_in_command(
         &state,
-        caller.owner_id,
+        &caller,
         &device_id,
         SIGN_IN_COMMAND_CODE,
         json!({"attempt_id": attempt_id, "code": body.code}),
@@ -2792,7 +2803,7 @@ pub async fn cancel_sign_in_handler(
     };
     match relay_sign_in_command(
         &state,
-        caller.owner_id,
+        &caller,
         &device_id,
         SIGN_IN_COMMAND_CANCEL,
         json!({"attempt_id": attempt_id}),
@@ -2918,7 +2929,9 @@ pub async fn preview_session_file_handler(
     };
     let clean_path = match validate_preview_file_path(&body.path) {
         Ok(p) => p,
-        Err(err) => return preview_err(StatusCode::UNPROCESSABLE_ENTITY, err.code(), err.message()),
+        Err(err) => {
+            return preview_err(StatusCode::UNPROCESSABLE_ENTITY, err.code(), err.message())
+        }
     };
 
     let snapshot = match state
@@ -2962,14 +2975,11 @@ pub async fn preview_session_file_handler(
             "This file is unavailable on the session machine.",
         );
     };
-    if let Some(ref dc) = caller.device_credential {
-        if dc.device_id != device_id {
-            return preview_err(
-                StatusCode::FORBIDDEN,
-                "device_token_wrong_machine",
-                "A device token can only preview files for sessions on its own machine.",
-            );
-        }
+    if let Err(resp) = caller
+        .machine_scope()
+        .allow(Some(&device_id), "preview files")
+    {
+        return resp;
     }
 
     let ticket = Uuid::new_v4().hyphenated().to_string();
@@ -3282,7 +3292,10 @@ async fn fail_segment(
     preview_err(status, "transfer_failed", message)
 }
 
-async fn send_stream_event(slot: &PreviewStreamSlot, event: StreamEvent) -> Result<(), &'static str> {
+async fn send_stream_event(
+    slot: &PreviewStreamSlot,
+    event: StreamEvent,
+) -> Result<(), &'static str> {
     match tokio::time::timeout(FILE_PREVIEW_IDLE_TIMEOUT, slot.tx.send(event)).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(_)) => Err("viewer_closed"),
@@ -4484,18 +4497,19 @@ pub async fn create_agent_console_session_handler(
             "provider, device_id, and absolute or home-relative cwd are required",
         );
     }
-    if !state.auth.auth_disabled && principal.device_id.as_deref() != Some(device_id) {
-        return json_err(
-            StatusCode::FORBIDDEN,
-            json!({
-                "code": "device_token_wrong_machine",
-                "message": "A device token can only start console sessions on its own machine.",
-            }),
-        );
+    if let Err(resp) = principal
+        .machine_scope(&state)
+        .allow(Some(device_id), "start Console sessions")
+    {
+        return resp;
     }
 
-    let machine = state.control_registry.get_machine(owner_id, device_id).await;
-    if let Err(response) = crate::control_channel::check_console_launch(machine.as_ref(), &provider) {
+    let machine = state
+        .control_registry
+        .get_machine(owner_id, device_id)
+        .await;
+    if let Err(response) = crate::control_channel::check_console_launch(machine.as_ref(), &provider)
+    {
         return response;
     }
 
@@ -4916,10 +4930,14 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("longhouse-replay-{}", Uuid::new_v4()));
         let tenant = make_test_tenant(&tmp, "replay-test");
         let state = tenant.app_state();
-        state.catalog.call(
-            "auth.single_tenant.ensure.v2",
-            json!({"email":"owner@example.com", "provider":"test", "provider_user_id":null}),
-        ).await.unwrap();
+        state
+            .catalog
+            .call(
+                "auth.single_tenant.ensure.v2",
+                json!({"email":"owner@example.com", "provider":"test", "provider_user_id":null}),
+            )
+            .await
+            .unwrap();
         let mut request = json!({"session": {
             "session_id": Uuid::new_v4().to_string(),
             "thread_id": Uuid::new_v4().to_string(),
@@ -6619,7 +6637,10 @@ mod tests {
         // 3. Real post-200 torn-file abort: segment 0 delivers chunk 0, segment 1 fails ->
         //    viewer body stream errors and never emits the held-back final chunk.
         let (base_url, server_handle) = spawn_preview_test_server(app.clone()).await;
-        let ws_url = format!("{}/api/agents/control/ws", base_url.replace("http://", "ws://"));
+        let ws_url = format!(
+            "{}/api/agents/control/ws",
+            base_url.replace("http://", "ws://")
+        );
         let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
         ws.send(WsMsg::Text(
             json!({
@@ -6702,7 +6723,10 @@ mod tests {
             .unwrap();
         assert_eq!(s1.status(), StatusCode::PAYLOAD_TOO_LARGE);
         let viewer_res = post.await.unwrap();
-        assert!(viewer_res.is_err(), "viewer must receive stream error, not full torn body");
+        assert!(
+            viewer_res.is_err(),
+            "viewer must receive stream error, not full torn body"
+        );
         assert!(viewer_res.unwrap_err().len() < 256_000);
         assert_eq!(state.console_dispatcher.preview_streams.len(), 0);
 

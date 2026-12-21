@@ -105,7 +105,6 @@ use uuid::Uuid;
 
 use crate::agent_auth::{verify_agents_caller, AgentAuthError, AgentPrincipal};
 use crate::http_util::{json_err, str_field};
-use crate::routes_auth::AuthenticatedCaller;
 use crate::routes_workspace::projection::{
     connected_machines_map_for_facts, inject_console_control_facts,
 };
@@ -627,50 +626,6 @@ pub(super) async fn verify_device_agents_caller(
         Ok(p) => Ok(p),
         Err(AgentAuthError::Http(code, body)) => Err((code, Json(body)).into_response()),
     }
-}
-
-pub(super) fn require_browser_caller_own_device(
-    caller: &AuthenticatedCaller,
-    session: &LoadedSession,
-    action: &str,
-) -> Result<(), Response> {
-    let Some(ref dc) = caller.device_credential else {
-        return Ok(());
-    };
-    let sess_device = session.device_id.as_deref().unwrap_or("").trim();
-    if sess_device.is_empty() || dc.device_id != sess_device {
-        return Err(json_err(
-            StatusCode::FORBIDDEN,
-            json!({
-                "code": "device_token_wrong_machine",
-                "message": format!("A device token can only {action} for sessions on its own machine."),
-            }),
-        ));
-    }
-    Ok(())
-}
-
-pub(super) fn require_agent_caller_own_device(
-    principal: &AgentPrincipal,
-    session: &LoadedSession,
-    auth_disabled: bool,
-    action: &str,
-) -> Result<(), Response> {
-    if auth_disabled {
-        return Ok(());
-    }
-    let tok_dev = principal.device_id.as_deref().unwrap_or("").trim();
-    let sess_dev = session.device_id.as_deref().unwrap_or("").trim();
-    if tok_dev.is_empty() || sess_dev.is_empty() || tok_dev != sess_dev {
-        return Err(json_err(
-            StatusCode::FORBIDDEN,
-            json!({
-                "code": "device_token_wrong_machine",
-                "message": format!("A device token can only {action} for sessions on its own machine."),
-            }),
-        ));
-    }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------

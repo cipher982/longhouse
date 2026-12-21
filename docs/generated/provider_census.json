@@ -1263,6 +1263,13 @@
       ]
     },
     {
+      "path": "runtime-host/crates/longhouse-runtime/src/control_channel.rs",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "runtime-host/crates/longhouse-runtime/src/control_dispatch.rs",
       "providers": [
         "antigravity",
@@ -1287,6 +1294,13 @@
         "claude",
         "codex",
         "cursor"
+      ]
+    },
+    {
+      "path": "runtime-host/crates/longhouse-runtime/src/routes_agents.rs",
+      "providers": [
+        "claude",
+        "codex"
       ]
     },
     {

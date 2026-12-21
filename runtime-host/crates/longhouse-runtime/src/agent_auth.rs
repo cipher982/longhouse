@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
 use crate::env_config::env_parse_or;
+use crate::routes_auth::MachineScope;
 use crate::AppState;
 
 const DEVICE_TOKEN_CACHE_TTL: Duration = Duration::from_secs(10);
@@ -26,6 +27,15 @@ pub struct AgentPrincipal {
     #[allow(dead_code)]
     pub device_id: Option<String>,
     pub token_hash: Option<String>,
+}
+
+impl AgentPrincipal {
+    pub fn machine_scope(&self, state: &AppState) -> MachineScope {
+        if state.auth.auth_disabled {
+            return MachineScope::Any;
+        }
+        MachineScope::Only(self.device_id.clone().unwrap_or_default())
+    }
 }
 
 #[derive(Clone)]
@@ -127,7 +137,10 @@ impl DeviceTokenCache {
 }
 
 /// Mirrors Python `require_single_tenant()` (501 in multi-tenant mode).
-pub fn require_single_tenant(single_tenant: bool, testing: bool) -> Result<(), (StatusCode, Value)> {
+pub fn require_single_tenant(
+    single_tenant: bool,
+    testing: bool,
+) -> Result<(), (StatusCode, Value)> {
     if !testing && !single_tenant {
         return Err((
             StatusCode::NOT_IMPLEMENTED,

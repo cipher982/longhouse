@@ -78,6 +78,13 @@ pub async fn create_session_branch_handler(
         Err(resp) => return resp,
     };
 
+    if let Err(resp) = caller
+        .machine_scope()
+        .allow(parent.device_id.as_deref(), "branch a session")
+    {
+        return resp;
+    }
+
     // One gate: read the same served `branch` action the button reads, never a
     // second copy of the Resume predicate. Branch is refused exactly when
     // Resume is unavailable, for every reason.
@@ -1207,7 +1214,9 @@ async fn session_has_raw_archive(state: &AppState, session_id: &str, owner_id: i
 }
 
 fn launchable_providers(machine: &crate::control_channel::ConnectedMachine) -> Vec<String> {
-    machine.console_providers().into_iter()
+    machine
+        .console_providers()
+        .into_iter()
         .filter(|p| machine.launch_blocker(p).is_none())
         .map(str::to_owned)
         .collect()
@@ -1548,6 +1557,15 @@ pub async fn create_session_continuation_handler(
         );
     }
     let origin_dev = parent.device_id.as_deref().unwrap_or("").trim();
+    // The turn runs on the target; a native fork also asks the origin for its state.
+    for device in [target_device.as_str(), origin_dev] {
+        if let Err(resp) = caller
+            .machine_scope()
+            .allow(Some(device), "continue a session")
+        {
+            return resp;
+        }
+    }
 
     let mut target_cwd_raw = body.target_cwd.clone();
     if changing_agent {
@@ -1772,7 +1790,8 @@ pub async fn create_session_continuation_handler(
             }
             // An online origin may have gone to sleep during the export.
             // Reuse only the checkpoint for this exact native id and run.
-            if mechanism != "native_fork" && has_checkpoint(&state, &parent, caller.owner_id).await {
+            if mechanism != "native_fork" && has_checkpoint(&state, &parent, caller.owner_id).await
+            {
                 mechanism = "native_fork";
             }
         }

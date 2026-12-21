@@ -36,19 +36,14 @@ fn is_lifecycle_kind(kind: &str) -> bool {
 const MAX_RUNTIME_BATCH_DECODED_BYTES: usize = 16 * 1024 * 1024;
 
 pub(crate) fn publish_live_previews(state: &AppState, owner_id: i64, previews: &[Value]) {
-    let admitted = state
-        .preview_hub
-        .publish_batch(owner_id, previews.to_vec());
+    let admitted = state.preview_hub.publish_batch(owner_id, previews.to_vec());
     for preview in admitted {
         let Some(session_id) = preview.get("session_id").and_then(Value::as_str) else {
             continue;
         };
         let seq = preview.get("seq").and_then(Value::as_i64).unwrap_or(0);
         let age_ms = preview.get("age_ms").and_then(Value::as_f64).unwrap_or(0.0);
-        let text_len = preview
-            .get("text_len")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
+        let text_len = preview.get("text_len").and_then(Value::as_u64).unwrap_or(0);
         let complete = preview
             .get("complete")
             .and_then(Value::as_bool)
@@ -1030,7 +1025,9 @@ mod tests {
         let session_id = Uuid::new_v4().hyphenated().to_string();
         {
             let conn = rusqlite::Connection::open(tmp.join("longhouse.db")).unwrap();
-            let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S.000000").to_string();
+            let now = chrono::Utc::now()
+                .format("%Y-%m-%d %H:%M:%S.000000")
+                .to_string();
             let thread_id = Uuid::new_v4().hyphenated().to_string();
             let run_id = Uuid::new_v4().hyphenated().to_string();
             conn.execute(
@@ -1122,7 +1119,10 @@ mod tests {
             .expect("preview broadcast channel closed");
         assert_eq!(ev.session_id, session_id);
         assert_eq!(ev.owner_id, owner1_id);
-        assert_eq!(ev.transcript_preview["text"], json!("Hello from Rust preview"));
+        assert_eq!(
+            ev.transcript_preview["text"],
+            json!("Hello from Rust preview")
+        );
         assert_eq!(ev.transcript_preview["kind"], json!("reply"));
 
         let workspace_resp = app
@@ -1148,10 +1148,233 @@ mod tests {
             body["session"]["transcript_preview"]["text"],
             json!("Hello from Rust preview")
         );
-        assert_eq!(body["session"]["transcript_preview"]["kind"], json!("reply"));
+        assert_eq!(
+            body["session"]["transcript_preview"]["kind"],
+            json!("reply")
+        );
 
         tenant.shutdown();
         let _ = fs::remove_dir_all(&tmp);
     }
 
+    /// State-changing routes that send no machine a command and start no turn, so
+    /// `MachineScope` does not apply. Every other route in the inventory must refuse another
+    /// machine's device token, so a new route is refused or gets a line here saying why not.
+    const NEVER_REACHES_A_MACHINE: &[&str] = &[
+        // Sign-in, the owner's profile and settings, and tokens (owner-only or self only).
+        "/api/auth/",
+        "/api/devices/",
+        "/api/agents/device-token",
+        "/api/users/me",
+        "/api/users/me/",
+        "/api/user-data/",
+        "/api/timeline/model-preferences",
+        "/api/reports",
+        // Its own credential: the control plane's key.
+        "/api/internal/",
+        // Measurements.
+        "/api/telemetry/",
+        "/api/ops/",
+        // What a machine reports about itself.
+        "/api/agents/heartbeat",
+        "/api/agents/machine-presence",
+        "/api/agents/machine-sleeps",
+        "/api/agents/presence",
+        "/api/agents/runtime/events/batch",
+        "/api/agents/storage/v2/",
+        "/api/agents/preview-streams/",
+        "/api/agents/sessions/{session_id}/launch-outcome",
+        "/api/agents/sessions/{session_id}/coordination-token",
+        "/api/sessions/managed-local/this-device",
+        // A session's hook token, not a device token.
+        "/api/agents/permission-requests",
+        "/api/agents/permission-requests/",
+        // Peer messages have their own reach: the same machine or the same project.
+        "/api/agents/directed-inputs",
+        "/api/agents/directed-inputs/",
+        // Labels and the next turn's model on the owner's own session.
+        "/api/agents/sessions/{session_id}/config",
+        "/api/timeline/sessions/{session_id}/config",
+        "/api/agents/sessions/{session_id}/preferences",
+        "/api/timeline/sessions/{session_id}/preferences",
+        // Answers with a command for a person to run.
+        "/api/agents/sessions/{session_id}/resume-intent",
+        "/api/timeline/sessions/{session_id}/resume-intent",
+    ];
+
+    #[tokio::test]
+    async fn a_device_token_never_acts_on_another_machine() {
+        let (tenant, _tmp) = setup_hardening_tenant(true).await;
+        let state = tenant.app_state();
+        let user = state
+            .catalog
+            .call(
+                "auth.single_tenant.ensure.v2",
+                json!({
+                    "email": "owner1@example.com",
+                    "provider": "local",
+                    "provider_user_id": "owner-1",
+                }),
+            )
+            .await
+            .unwrap();
+        let owner_id = user["user"]["id"].as_i64().unwrap();
+        let catalog = state.catalog.clone();
+        // Some routes revoke the token that calls them, so every request gets its own.
+        let mint = |device: &'static str| {
+            let catalog = catalog.clone();
+            async move {
+                let token = format!("zdt_{}", Uuid::new_v4().simple());
+                catalog
+                    .call(
+                        "auth.device.create.v2",
+                        json!({
+                            "owner_id": owner_id,
+                            "token_id": Uuid::new_v4().hyphenated().to_string(),
+                            "device_id": device,
+                            "token_hash": sha256_hex(&token),
+                        }),
+                    )
+                    .await
+                    .unwrap();
+                token
+            }
+        };
+        // Both machines are online and able, so a refusal can only come from the rule.
+        let supports = [
+            "claude.turn_start",
+            "claude.turn_interrupt",
+            "claude.sign_in",
+            "archive.backlog_control",
+            "archive.backlog_control.v2",
+        ];
+        let registry = state.control_registry.clone();
+        let _a = registry
+            .connect_fake_machine(owner_id, "mac-a", &supports)
+            .await;
+        let commands_to_b = registry
+            .connect_fake_machine(owner_id, "mac-b", &supports)
+            .await;
+        let app = build_router(state, false);
+
+        let send = |method: String, uri: String, token: String, body: Value| {
+            let app = app.clone();
+            // A string is a ready multipart body; anything else is JSON.
+            let (content_type, body) = match body {
+                Value::String(form) => ("multipart/form-data; boundary=b", form),
+                json => ("application/json", json.to_string()),
+            };
+            async move {
+                let response = app
+                    .oneshot(
+                        HttpRequest::builder()
+                            .method(method.as_str())
+                            .uri(uri)
+                            .header("authorization", format!("Bearer {token}"))
+                            .header("x-agents-token", token)
+                            .header(header::CONTENT_TYPE, content_type)
+                            .body(Body::from(body))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let status = response.status();
+                let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                    .await
+                    .unwrap();
+                (
+                    status,
+                    serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+                )
+            }
+        };
+
+        let (status, created) = send(
+            "POST".into(),
+            "/api/sessions/console".into(),
+            mint("mac-b").await,
+            json!({"device_id": "mac-b", "provider": "claude", "cwd": "/tmp"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let session_on_b = created["session_id"].as_str().unwrap().to_string();
+
+        // A turn is running on mac-b, so there is something to interrupt.
+        let start_turn = send(
+            "POST".into(),
+            format!("/api/agents/sessions/{session_on_b}/turns"),
+            mint("mac-b").await,
+            json!({"message": "hi", "client_request_id": "running"}),
+        );
+        tokio::spawn(start_turn);
+        for _ in 0..500 {
+            if !commands_to_b.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(commands_to_b.lock().unwrap().drain(..).count(), 1);
+
+        // One body with every field the machine routes parse, aimed at mac-b.
+        let body = json!({
+            "device_id": "mac-b", "target_device_id": "mac-b", "provider": "claude",
+            "cwd": "/tmp", "target_cwd": "/tmp", "path": "/tmp/a.txt", "message": "hi",
+            "text": "hi", "model": "m", "code": "c", "mode": "paused", "lease_seconds": 60,
+            "client_request_id": "r1", "session_id": session_on_b, "answer": "yes",
+            "decision": "allow",
+        });
+        let mut unguarded = Vec::new();
+        for route in crate::route_inventory::native_rust_routes().all_routes() {
+            if matches!(route.method.as_str(), "GET" | "HEAD" | "WS") {
+                continue;
+            }
+            let name = format!("{} {}", route.method, route.path);
+            let uri = route
+                .path
+                .split('/')
+                .map(|part| match part {
+                    "{session_id}" => session_on_b.clone(),
+                    "{device_id}" => "mac-b".to_string(),
+                    "{provider}" => "claude".to_string(),
+                    p if p.starts_with('{') => Uuid::nil().hyphenated().to_string(),
+                    p => p.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+            let body = match route.path.as_str() {
+                p if p.ends_with("/archive-backlog/control") => {
+                    json!({"mode": "paused", "lease_seconds": 60})
+                }
+                p if p.ends_with("/inputs-multipart") => Value::String(
+                    ["text", "client_request_id"]
+                        .map(|f| {
+                            format!("--b\r\nContent-Disposition: form-data; name=\"{f}\"\r\n\r\nhi\r\n")
+                        })
+                        .concat()
+                        + "--b\r\nContent-Disposition: form-data; name=\"attachments\"; filename=\"a.gif\"\r\n\
+                           Content-Type: image/gif\r\n\r\nGIF89a\r\n--b--\r\n",
+                ),
+                _ => body.clone(),
+            };
+            let (status, reply) = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                send(route.method.clone(), uri, mint("mac-a").await, body),
+            )
+            .await
+            .unwrap_or((StatusCode::GATEWAY_TIMEOUT, json!("no answer")));
+            let refused = matches!(
+                reply["detail"]["code"].as_str(),
+                Some("device_token_wrong_machine" | "device_token_not_allowed")
+            );
+            let exempt = NEVER_REACHES_A_MACHINE
+                .iter()
+                .any(|p| route.path == *p || (p.ends_with('/') && route.path.starts_with(p)));
+            if !refused && !exempt {
+                unguarded.push(format!("{name}: {status} {reply}"));
+            }
+        }
+        assert!(unguarded.is_empty(), "{}", unguarded.join("\n"));
+        let commands = commands_to_b.lock().unwrap();
+        assert!(commands.is_empty(), "mac-b was sent {commands:?}");
+    }
 }

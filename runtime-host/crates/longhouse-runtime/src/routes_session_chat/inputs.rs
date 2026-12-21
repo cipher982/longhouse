@@ -32,8 +32,7 @@ use super::{
     console_turn_outcome, console_turn_receipt_json, dispatch_managed_control_command,
     input_error_detail, is_slash_command, load_owned_session, machine_supports_capability,
     managed_control_command_id, normalize_failure_code, parse_uuid_400, project_receipt_summary,
-    provider_supports_steer, ptr_str, require_agent_caller_own_device,
-    require_agent_session_open_for_input, require_browser_caller_own_device,
+    provider_supports_steer, ptr_str, require_agent_session_open_for_input,
     resolve_automated_input_source, resolve_console_effort, slash_command_runs_mid_turn,
     stamp_owner_input_soon, validate_session_input_utf8_size, verify_device_agents_caller,
     wrap_automated_input_text, LoadedSession, ANTIGRAVITY_DURABLE_SEND_CLAIM_WAIT_SECS,
@@ -99,15 +98,7 @@ fn unknown_input_err(
 ) -> Response {
     json_err(
         status,
-        input_error_detail(
-            code,
-            msg,
-            "unknown",
-            None,
-            Some(crid),
-            receipt_id,
-            None,
-        ),
+        input_error_detail(code, msg, "unknown", None, Some(crid), receipt_id, None),
     )
 }
 
@@ -146,11 +137,7 @@ fn receipt_upsert_payload(
     })
 }
 
-fn project_optional_receipt(
-    state: &AppState,
-    owner_id: i64,
-    receipt: Option<&Value>,
-) -> Value {
+fn project_optional_receipt(state: &AppState, owner_id: i64, receipt: Option<&Value>) -> Value {
     receipt
         .filter(|v| v.is_object())
         .map(|r| project_receipt_summary(r, owner_id, state.auth.jwt_secret.as_deref()))
@@ -486,8 +473,7 @@ pub(super) async fn enqueue_console_turn_input(
         }
     }
 
-    let receipt_summary =
-        project_optional_receipt(state, owner_id, enqueue_res.get("receipt"));
+    let receipt_summary = project_optional_receipt(state, owner_id, enqueue_res.get("receipt"));
 
     (
         StatusCode::OK,
@@ -885,7 +871,11 @@ pub(super) async fn handle_unified_session_input(
     // without starting one (Codex `/goal clear`), delivered at once in any
     // turn state, or a command that may start a turn of its own, which waits
     // for the turn boundary and never enters a running turn as text.
-    let mode = if session.is_console() { "console" } else { "helm" };
+    let mode = if session.is_console() {
+        "console"
+    } else {
+        "helm"
+    };
     let control = slash_command_runs_mid_turn(&session.provider, mode, &req.text);
     if req.intent == INPUT_INTENT_STEER && is_slash_command(&req.text) && !control {
         return steer_refused(STEER_REFUSED_COMMAND, crid);
@@ -1056,7 +1046,8 @@ pub(super) async fn handle_unified_session_input(
     // Compute canonical activity state in-process from the loaded session snapshot.
     let activity_state = session_input_activity_state(session);
 
-    let at_turn_boundary = TURN_START_DISPATCHABLE_ACTIVITY_STATES.contains(&activity_state.as_str());
+    let at_turn_boundary =
+        TURN_START_DISPATCHABLE_ACTIVITY_STATES.contains(&activity_state.as_str());
     let running_turn = STEERABLE_ACTIVITY_STATES.contains(&activity_state.as_str());
 
     // A control runs now in any turn state, as typing it into the provider's
@@ -1185,9 +1176,7 @@ pub(super) async fn handle_unified_session_input(
                 );
             }
         };
-        let receipt_id = ptr_str(&rec_res, "/receipt/id")
-            .unwrap_or("")
-            .to_string();
+        let receipt_id = ptr_str(&rec_res, "/receipt/id").unwrap_or("").to_string();
         if let Some(up) = uploads {
             if !receipt_id.is_empty() {
                 if let Err(resp) =
@@ -1271,9 +1260,7 @@ pub(super) async fn handle_unified_session_input(
         }
     };
 
-    let receipt_id = ptr_str(&rec_res, "/receipt/id")
-        .unwrap_or("")
-        .to_string();
+    let receipt_id = ptr_str(&rec_res, "/receipt/id").unwrap_or("").to_string();
 
     let mut att_refs: Vec<Value> = Vec::new();
     if let Some(up) = uploads {
@@ -1377,7 +1364,9 @@ pub(super) async fn handle_unified_session_input(
             .iter()
             .find(|row| str_field(row, "client_request_id") == Some(crid.as_str()))
             .cloned()
-            .unwrap_or_else(|| project_optional_receipt(state, owner_id, finished_receipt.as_ref()));
+            .unwrap_or_else(|| {
+                project_optional_receipt(state, owner_id, finished_receipt.as_ref())
+            });
         let command_ack = command_reply(&result.data);
         let mut body = json!({
             "outcome": "sent",
@@ -1457,7 +1446,9 @@ pub(super) async fn handle_unified_session_input(
             .iter()
             .find(|row| str_field(row, "client_request_id") == Some(crid.as_str()))
             .cloned()
-            .unwrap_or_else(|| project_optional_receipt(state, owner_id, finished_receipt.as_ref()));
+            .unwrap_or_else(|| {
+                project_optional_receipt(state, owner_id, finished_receipt.as_ref())
+            });
         return (
             StatusCode::OK,
             Json(json!({
@@ -1670,7 +1661,10 @@ pub async fn create_session_input_handler(
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    if let Err(resp) = require_browser_caller_own_device(&caller, &session, "send input") {
+    if let Err(resp) = caller
+        .machine_scope()
+        .allow(session.device_id.as_deref(), "send input")
+    {
         return resp;
     }
     let resp = handle_unified_session_input(&state, &session, caller.owner_id, &req, None).await;
@@ -1706,12 +1700,10 @@ pub async fn create_session_input_agents_handler(
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    if let Err(resp) = require_agent_caller_own_device(
-        &principal,
-        &session,
-        state.auth.auth_disabled,
-        "send input",
-    ) {
+    if let Err(resp) = principal
+        .machine_scope(&state)
+        .allow(session.device_id.as_deref(), "send input")
+    {
         return resp;
     }
     if let Err(resp) = require_agent_session_open_for_input(&session) {
@@ -1843,7 +1835,10 @@ pub async fn create_session_input_multipart_handler(
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    if let Err(resp) = require_browser_caller_own_device(&caller, &session, "send input") {
+    if let Err(resp) = caller
+        .machine_scope()
+        .allow(session.device_id.as_deref(), "send input")
+    {
         return resp;
     }
 
@@ -2103,7 +2098,10 @@ pub async fn cancel_live_session_input_handler(
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    if let Err(resp) = require_browser_caller_own_device(&caller, &session, "cancel live input") {
+    if let Err(resp) = caller
+        .machine_scope()
+        .allow(session.device_id.as_deref(), "cancel live input")
+    {
         return resp;
     }
     let receipt_uuid = match parse_uuid_400(&live_input_id, "live_input_id") {
@@ -2325,7 +2323,10 @@ pub async fn send_to_live_session_handler(
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    if let Err(resp) = require_browser_caller_own_device(&caller, &session, "send live input") {
+    if let Err(resp) = caller
+        .machine_scope()
+        .allow(session.device_id.as_deref(), "send live input")
+    {
         return resp;
     }
     send_live_impl(&state, caller.owner_id, &session, body).await
@@ -2346,12 +2347,10 @@ pub async fn send_to_live_session_agents_handler(
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    if let Err(resp) = require_agent_caller_own_device(
-        &principal,
-        &session,
-        state.auth.auth_disabled,
-        "send live input",
-    ) {
+    if let Err(resp) = principal
+        .machine_scope(&state)
+        .allow(session.device_id.as_deref(), "send live input")
+    {
         return resp;
     }
     if let Err(resp) = require_agent_session_open_for_input(&session) {
@@ -2441,6 +2440,12 @@ pub async fn interrupt_live_session_handler(
         Ok(s) => s,
         Err(resp) => return resp,
     };
+    if let Err(resp) = caller
+        .machine_scope()
+        .allow(session.device_id.as_deref(), "interrupt live sessions")
+    {
+        return resp;
+    }
     interrupt_live_impl(&state, caller.owner_id, &session).await
 }
 
@@ -2458,12 +2463,10 @@ pub async fn interrupt_live_session_agents_handler(
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    if let Err(resp) = require_agent_caller_own_device(
-        &principal,
-        &session,
-        state.auth.auth_disabled,
-        "interrupt live sessions",
-    ) {
+    if let Err(resp) = principal
+        .machine_scope(&state)
+        .allow(session.device_id.as_deref(), "interrupt live sessions")
+    {
         return resp;
     }
     interrupt_live_impl(&state, principal.owner_id, &session).await
@@ -2542,6 +2545,12 @@ pub async fn terminate_live_session_handler(
         Ok(s) => s,
         Err(resp) => return resp,
     };
+    if let Err(resp) = caller
+        .machine_scope()
+        .allow(session.device_id.as_deref(), "terminate live sessions")
+    {
+        return resp;
+    }
     terminate_live_impl(&state, caller.owner_id, &session).await
 }
 
@@ -2559,12 +2568,10 @@ pub async fn terminate_live_session_agents_handler(
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    if let Err(resp) = require_agent_caller_own_device(
-        &principal,
-        &session,
-        state.auth.auth_disabled,
-        "terminate live sessions",
-    ) {
+    if let Err(resp) = principal
+        .machine_scope(&state)
+        .allow(session.device_id.as_deref(), "terminate live sessions")
+    {
         return resp;
     }
     terminate_live_impl(&state, principal.owner_id, &session).await

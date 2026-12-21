@@ -20,7 +20,7 @@ use uuid::Uuid;
 use crate::catalog_backend::MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS;
 use crate::control_dispatch::MACHINE_OFFLINE_CODE;
 use crate::http_util::{json_err, str_field};
-use crate::routes_auth::authenticate_user;
+use crate::routes_auth::{authenticate_user, MachineScope};
 use crate::AppState;
 
 use super::managed_token::{
@@ -29,12 +29,12 @@ use super::managed_token::{
 };
 use super::{
     load_owned_session, machine_supports_capability, parse_uuid_400,
-    provider_supports_coordination_tools, require_agent_caller_own_device,
-    require_agent_session_open_for_input, resolve_automated_input_source, resolve_console_effort,
-    shlex_quote, validate_session_input_utf8_size, verify_device_agents_caller,
-    wrap_automated_input_text, CONSOLE_CONTROL_REPLY_TIMEOUT_SECS,
-    CONSOLE_INVOCATION_CLOSE_COMMAND, CONSOLE_TURN_INTERRUPT_COMMAND, INPUT_FAILED_STATUS,
-    INPUT_INTENT_AUTO, INPUT_OUTCOME_UNKNOWN_STATUS, MANAGED_LOCAL_HOT_LAUNCH_LEASE_SECS,
+    provider_supports_coordination_tools, require_agent_session_open_for_input,
+    resolve_automated_input_source, resolve_console_effort, shlex_quote,
+    validate_session_input_utf8_size, verify_device_agents_caller, wrap_automated_input_text,
+    CONSOLE_CONTROL_REPLY_TIMEOUT_SECS, CONSOLE_INVOCATION_CLOSE_COMMAND,
+    CONSOLE_TURN_INTERRUPT_COMMAND, INPUT_FAILED_STATUS, INPUT_INTENT_AUTO,
+    INPUT_OUTCOME_UNKNOWN_STATUS, MANAGED_LOCAL_HOT_LAUNCH_LEASE_SECS,
 };
 
 // ---------------------------------------------------------------------------
@@ -85,19 +85,17 @@ pub async fn create_console_session_handler(
             "device_id, provider, and cwd must not be blank",
         );
     }
-    if let Some(ref dc) = caller.device_credential {
-        if dc.device_id != device_id {
-            return json_err(
-                StatusCode::FORBIDDEN,
-                json!({
-                    "code": "device_token_wrong_machine",
-                    "message": "A device token can only start console sessions on its own machine.",
-                }),
-            );
-        }
+    if let Err(resp) = caller
+        .machine_scope()
+        .allow(Some(device_id), "start Console sessions")
+    {
+        return resp;
     }
 
-    let machine = state.control_registry.get_machine(caller.owner_id, device_id).await;
+    let machine = state
+        .control_registry
+        .get_machine(caller.owner_id, device_id)
+        .await;
     let blocked = crate::control_channel::check_console_launch(machine.as_ref(), &provider).err();
     if body.session_id.is_none() || body.thread_id.is_none() {
         if let Some(response) = blocked {
@@ -816,12 +814,10 @@ pub async fn create_console_turn_agents_handler(
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    if let Err(resp) = require_agent_caller_own_device(
-        &principal,
-        &session,
-        state.auth.auth_disabled,
-        "start a turn",
-    ) {
+    if let Err(resp) = principal
+        .machine_scope(&state)
+        .allow(session.device_id.as_deref(), "start a turn")
+    {
         return resp;
     }
     if let Err(resp) = require_agent_session_open_for_input(&session) {
@@ -975,6 +971,7 @@ pub async fn create_console_turn_agents_handler(
 async fn interrupt_console_turn_impl(
     state: &AppState,
     owner_id: i64,
+    scope: &MachineScope,
     session_id: &str,
 ) -> Response {
     let sid = match parse_uuid_400(session_id, "session_id") {
@@ -1014,6 +1011,9 @@ async fn interrupt_console_turn_impl(
         };
         let provider = str_field(turn, "provider").unwrap_or("");
         let device_id = str_field(turn, "device_id").unwrap_or("");
+        if let Err(resp) = scope.allow(Some(device_id), "interrupt a turn") {
+            return resp;
+        }
         let cap = format!("{provider}.turn_interrupt");
         if !machine_supports_capability(state, owner_id, device_id, &cap).await {
             return json_err(
@@ -1084,6 +1084,9 @@ async fn interrupt_console_turn_impl(
         ) {
             let provider = str_field(parked, "provider").unwrap_or("");
             let device_id = str_field(parked, "device_id").unwrap_or("");
+            if let Err(resp) = scope.allow(Some(device_id), "close an invocation") {
+                return resp;
+            }
             let cap = format!("{provider}.invocation_close");
             if !machine_supports_capability(state, owner_id, device_id, &cap).await {
                 return json_err(
@@ -1225,7 +1228,13 @@ pub async fn interrupt_current_console_turn_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    interrupt_console_turn_impl(&state, caller.owner_id, &session_id).await
+    interrupt_console_turn_impl(
+        &state,
+        caller.owner_id,
+        &caller.machine_scope(),
+        &session_id,
+    )
+    .await
 }
 
 /// `POST /api/agents/sessions/{session_id}/turns/current/interrupt`
@@ -1238,5 +1247,11 @@ pub async fn interrupt_current_console_turn_agents_handler(
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    interrupt_console_turn_impl(&state, principal.owner_id, &session_id).await
+    interrupt_console_turn_impl(
+        &state,
+        principal.owner_id,
+        &principal.machine_scope(&state),
+        &session_id,
+    )
+    .await
 }

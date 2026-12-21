@@ -545,7 +545,9 @@ pub(crate) fn build_machine_directory_entry(
         let no_adapter = providers.is_empty();
         if let Some(readiness) = conn.provider_readiness.as_object() {
             for provider in readiness.keys() {
-                let Some(reason) = conn.launch_blocker(provider) else { continue };
+                let Some(reason) = conn.launch_blocker(provider) else {
+                    continue;
+                };
                 if (no_adapter || reason == "not_authenticated")
                     && crate::routes_session_chat::provider_supports_console(provider)
                 {
@@ -1642,7 +1644,11 @@ fn row_matches_pin(row: &Value, pin_lower: &str) -> bool {
     false
 }
 
-fn is_new_model(first_seen_at: Option<&str>, last_used_at: Option<&str>, now: DateTime<Utc>) -> bool {
+fn is_new_model(
+    first_seen_at: Option<&str>,
+    last_used_at: Option<&str>,
+    now: DateTime<Utc>,
+) -> bool {
     if last_used_at.is_some() {
         return false;
     }
@@ -2399,6 +2405,12 @@ pub async fn timeline_refresh_machine_models_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    if let Err(resp) = caller
+        .machine_scope()
+        .allow(Some(&device_id), "refresh models")
+    {
+        return resp;
+    }
     let provider = body
         .provider
         .as_deref()
@@ -2494,6 +2506,12 @@ pub async fn timeline_probe_machine_model_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    if let Err(resp) = caller
+        .machine_scope()
+        .allow(Some(&device_id), "test a model")
+    {
+        return resp;
+    }
     let provider = body.provider.trim();
     let model = body.model.trim();
     if provider.is_empty() || model.is_empty() {

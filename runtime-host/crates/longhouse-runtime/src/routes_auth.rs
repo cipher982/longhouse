@@ -1340,6 +1340,52 @@ pub struct AuthenticatedCaller {
     pub auth_disabled: bool,
 }
 
+/// Which machines a caller may make act.
+///
+/// An agent can read its own machine's device token, so a device token never reaches
+/// another machine: otherwise one compromised machine is all of them. Every handler that
+/// sends a machine a command or starts a turn on it asks `allow` first; the test
+/// `a_device_token_never_acts_on_another_machine` calls every state-changing route with
+/// another machine's token and fails on one that forgets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MachineScope {
+    /// The owner signed in, or auth is off.
+    Any,
+    /// A device token. Empty when the token names no machine, which matches none.
+    Only(String),
+}
+
+impl MachineScope {
+    pub fn allow(&self, device_id: Option<&str>, action: &str) -> Result<(), Response> {
+        let Self::Only(own) = self else {
+            return Ok(());
+        };
+        let own = own.trim();
+        if !own.is_empty() && device_id.map(str::trim) == Some(own) {
+            return Ok(());
+        }
+        Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "detail": {
+                    "code": "device_token_wrong_machine",
+                    "message": format!("A device token can only {action} on its own machine."),
+                }
+            })),
+        )
+            .into_response())
+    }
+}
+
+impl AuthenticatedCaller {
+    pub fn machine_scope(&self) -> MachineScope {
+        match &self.device_credential {
+            None => MachineScope::Any,
+            Some(device) => MachineScope::Only(device.device_id.clone()),
+        }
+    }
+}
+
 /// Reject a device token for actions that require the owner signed in (`device_scope.py`).
 pub fn refuse_device_credential(
     caller: &AuthenticatedCaller,

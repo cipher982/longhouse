@@ -14,7 +14,7 @@ use serde_json::json;
 use crate::routes_auth::authenticate_user;
 use crate::AppState;
 
-use super::{load_owned_session, require_browser_caller_own_device};
+use super::load_owned_session;
 
 #[derive(Debug, Clone)]
 pub struct SessionLock {
@@ -51,12 +51,7 @@ pub struct SessionLockManager {
 }
 
 impl SessionLockManager {
-    pub fn acquire(
-        &self,
-        session_id: &str,
-        holder: &str,
-        ttl_seconds: u64,
-    ) -> Option<SessionLock> {
+    pub fn acquire(&self, session_id: &str, holder: &str, ttl_seconds: u64) -> Option<SessionLock> {
         let mut guard = self.locks.lock();
         guard.retain(|_, lock| !lock.is_expired());
         if guard.contains_key(session_id) || guard.len() >= MAX_SESSION_LOCKS {
@@ -151,8 +146,9 @@ pub async fn release_session_lock_handler(
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    if let Err(resp) =
-        require_browser_caller_own_device(&caller, &session, "release a session lock")
+    if let Err(resp) = caller
+        .machine_scope()
+        .allow(session.device_id.as_deref(), "release a session lock")
     {
         return resp;
     }
