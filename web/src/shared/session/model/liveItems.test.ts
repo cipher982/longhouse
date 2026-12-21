@@ -213,6 +213,17 @@ describe("a live call from a provider that saves within seconds", () => {
     expect(left([prompt, savedCall("live", "make check", 6)], "omp")).toHaveLength(0);
   });
 
+  it("keeps its place when what the agent did next is saved first", () => {
+    const held = holdLive(holdLive([], frame("Checking the build.", 4)), call("live", "make check", 5));
+    const saved = [prompt, reply("It is green.", 8)];
+    const drawn = withLive(saved, unsavedLive(held, saved, "claude"), "s", { provider: "claude" });
+    expect(drawn.map((item) => item.event?.tool_call_id ?? item.event?.content_text)).toEqual(["Check the build.", "live", "It is green."]);
+    // The call is saved before the reply that led to it.
+    const callFirst = [prompt, savedCall("live", "make check", 5)];
+    const early = withLive(callFirst, unsavedLive(held, callFirst, "claude"), "s", { provider: "claude" });
+    expect(early.map((item) => item.event?.tool_call_id ?? item.event?.content_text)).toEqual(["Check the build.", "Checking the build.", "live"]);
+  });
+
   it("stops running when the agent did", () => {
     const held = holdLive([], call("live", "make check", 5));
     const state = (stoppedAt: number) => withLive([prompt], held, "s", { stoppedAt })[1].event?.tool_call_state;

@@ -2646,6 +2646,7 @@
       "path": "web/src/shared/session/model/liveItems.ts",
       "providers": [
         "antigravity",
+        "claude",
         "omp",
         "opencode",
         "pi"

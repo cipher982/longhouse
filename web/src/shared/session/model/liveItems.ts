@@ -24,14 +24,13 @@ type Preview = NonNullable<AgentSession["transcript_preview"]>;
 
 /**
  * Providers whose live calls carry the same id as their saved call rows, so a
- * live call waits for exactly that row. Pi and OMP name a call once
- * (`toolCallId`) for the stream, the `tool_execution_start` record and the
- * saved message, and may save it minutes later. Any other provider saves a call
- * within seconds, sometimes under another id (a Codex `exec` script and the
- * command it runs), so there a live call also gives way by order and by text
- * (`callCovered`).
+ * live call waits for exactly that row, however late it lands. Pi and OMP name
+ * a call once (`toolCallId`) for the stream, the `tool_execution_start` record
+ * and the saved message; Claude by its `toolu_` id. Another provider may save a
+ * call under another id (a Codex `exec` script and the command it runs), so
+ * there a live call also gives way by order and by text (`callCovered`).
  */
-const SAME_CALL_ID_PROVIDERS: ReadonlySet<string> = new Set(["omp", "pi"]);
+const SAME_CALL_ID_PROVIDERS: ReadonlySet<string> = new Set(["claude", "omp", "pi"]);
 /** A live call's first frame can trail its saved row's stamp by a little. */
 const SAME_CALL_MS = 10_000;
 
@@ -164,7 +163,7 @@ export function holdLive(
 interface Saved {
   /** Calls saved in full. A provisional start OMP saves mid-turn says less than the live call, so it is not one. */
   callIds: Set<string>;
-  calls: Array<{ at: number; text: string; running: boolean }>;
+  calls: Array<{ at: number; text: string; runsScript: boolean }>;
   /** The newest thing the agent said or thought. Calls and results do not count: a parallel call can finish while another runs. */
   newestAgentAt: number;
   /** The newest row the agent wrote, calls included: after a user row, the agent answered it. */
@@ -188,7 +187,7 @@ function readSaved(items: readonly AgentSessionProjectionItem[]): Saved {
     if (event.role === "assistant" || isReasoningEvent(event)) saved.newestAgentRowAt = Math.max(saved.newestAgentRowAt, stamp);
     if (event.tool_name) {
       if (event.tool_call_id && event.item?.kind !== "tool_start") saved.callIds.add(event.tool_call_id);
-      if (event.role === "assistant") saved.calls.push({ at: stamp, text: callText(event), running: event.tool_call_state === "running" });
+      if (event.role === "assistant") saved.calls.push({ at: stamp, text: callText(event), runsScript: event.tool_name === "exec" && event.tool_call_state === "running" });
       continue;
     }
     if (isReasoningEvent(event)) {
@@ -228,9 +227,9 @@ const callText = (call: Pick<AgentEvent, "tool_name" | "tool_target" | "tool_int
   squash(call.tool_target || call.tool_intent || call.tool_name);
 
 /**
- * Whether a saved call under another id stands for this live one: one that
- * still runs (a Codex script around it, or the row of a call in the same
- * batch), one written after it started, or the same words just before.
+ * Whether a saved call under another id stands for this live one: a Codex
+ * `exec` script still running around it, a call written after it started, or
+ * the same words just before.
  */
 function callCovered(item: Preview, saved: Saved): boolean {
   const stamp = at(item.timestamp);
@@ -238,7 +237,7 @@ function callCovered(item: Preview, saved: Saved): boolean {
   return saved.calls.some(
     (call) =>
       call.at >= turnStart &&
-      (call.running || call.at >= stamp || (call.text === callText(item) && call.at >= stamp - SAME_CALL_MS)),
+      (call.runsScript || call.at >= stamp || (call.text === callText(item) && call.at >= stamp - SAME_CALL_MS)),
   );
 }
 
@@ -246,17 +245,16 @@ function drawn(item: Preview, saved: Saved, sameCallIds: boolean): boolean {
   const kind = transcriptPreviewKind(item);
   const stamp = at(item.timestamp);
   if (kind === "reply") return replyDrawn(item, saved);
-  if (saved.newestAgentAt > stamp) return true;
+  // Never saved (an interrupted call, a withheld thought): the agent has since answered a later message.
+  const nextUser = saved.userAts.find((userAt) => userAt > stamp);
+  if (nextUser !== undefined && saved.newestAgentRowAt > nextUser) return true;
+  // Rows can commit out of order, so what the agent said next does not stand for the call: `withLive` draws the call above it.
   if (isCall(item)) return saved.callIds.has(item.tool_call_id ?? "") || (!sameCallIds && callCovered(item, saved));
+  if (saved.newestAgentAt > stamp) return true;
   // A thought: its saved row in this turn, by its words, whatever the saved row's time.
   const opening = squash(stripLegacyReasoningPrefix(item.text ?? "")).slice(0, 40);
   const turnStart = saved.userAts.filter((userAt) => userAt <= stamp).at(-1) ?? 0;
-  if (saved.thoughts.some((thought) => thought.at >= turnStart && thought.text.includes(opening))) {
-    return true;
-  }
-  // Never saved (an interrupted or withheld thought): the agent has since answered a later message.
-  const nextUser = saved.userAts.find((userAt) => userAt > stamp);
-  return nextUser !== undefined && saved.newestAgentRowAt > nextUser;
+  return saved.thoughts.some((thought) => thought.at >= turnStart && thought.text.includes(opening));
 }
 
 /** Whether every call row the page will get carries its live call's id. An unknown provider is not guessed at. */
@@ -378,12 +376,20 @@ export function withLive(
       if (event?.role === "user" && !isLivePreviewEvent(event)) users.push({ index, at: at(event.timestamp) });
     });
   }
+  // Rows can commit out of order: what the agent did after the item's first
+  // frame sorts below it, even when it is saved first.
+  const didNext = (item: HeldPreview): number => {
+    const index = items.findIndex(({ event }) =>
+      event?.role === "assistant" && !isLivePreviewEvent(event) && at(event.timestamp) > at(item.timestamp));
+    return index < 0 ? items.length : index;
+  };
   const before = new Map<number, AgentSessionProjectionItem[]>();
   for (const item of shown) {
     const stamp = anchorAt(item);
-    const index = stamp !== null
-      ? (users.find((user) => user.at > stamp)?.index ?? items.length)
-      : items.length;
+    const index = Math.min(
+      didNext(item),
+      stamp !== null ? (users.find((user) => user.at > stamp)?.index ?? items.length) : items.length,
+    );
     let slot = before.get(index);
     if (!slot) before.set(index, (slot = []));
     for (const event of liveEvents(item, stoppedAt)) slot.push({ kind: "event", session_id: sessionId, timestamp: event.timestamp, event });
