@@ -121,9 +121,11 @@ class ApiAllowanceTests(unittest.TestCase):
         self.assertEqual(evidence["github_api_allowance_before"], {"remaining": 0, "reset": 1300.0})
         self.assertEqual(evidence["github_api_allowance_after_wait"]["remaining"], 60)
 
-    def test_a_far_reset_fails_and_names_the_runner(self):
+    def test_waits_out_a_whole_hour_but_not_a_reset_that_is_never_near(self):
+        calls, _ = self.run_wait([(0, 1000.0 + 59 * 60), (60, 9000.0)])
+        self.assertEqual(calls["slept"], [59 * 60 + 5.0])
         with self.assertRaises(upgrade_test.Failed) as ctx:
-            self.run_wait([(0, 1000.0 + 50 * 60)])
+            self.run_wait([(0, 1000.0 + 90 * 60)])
         self.assertIn("this is the runner, not the release", str(ctx.exception))
 
     def test_enough_allowance_or_no_answer_starts_at_once(self):

@@ -51,9 +51,11 @@ UPDATE_DEADLINE = 420.0
 # The candidate channel resolves its target through GitHub's unauthenticated REST API, whose allowance (60 an hour) is
 # per address. Hosted runners share addresses, so a runner can start with none left: the v0.1.99 macOS check got a 403
 # on the engine's first look (2026-12-09), and an installed release older than the retry backoff then waits six hours.
+# The wait covers GitHub's whole hour: refusing a longer one cost v0.1.108 its promotion (2026-12-19), since a failed
+# check waits for a person or the next release. verify-machine-upgrade.yml's job timeout leaves room for it.
 RATE_LIMIT_URL = "https://api.github.com/rate_limit"  # reading it spends no allowance
 API_ALLOWANCE_NEEDED = 3
-API_ALLOWANCE_MAX_WAIT = 20 * 60.0
+API_ALLOWANCE_MAX_WAIT = 61 * 60.0
 
 
 class Failed(Exception):

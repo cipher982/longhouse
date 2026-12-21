@@ -68,7 +68,7 @@ jobs:
           - platform: macos
             os: macos-latest
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 85  # up to an hour of it waits for GitHub's API allowance (machine_upgrade_test.py)
     # One output per platform (matrix cells do not overwrite each other's differently named outputs). The receipt
     # store is internal and unreachable from hosted runners, so the `record` job writes it from ci-gate.
     outputs:
