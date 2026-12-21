@@ -76,10 +76,6 @@ pub struct FrontendConfig {
     pub google_client_id: Option<String>,
     pub single_tenant: bool,
     pub embeddings_available: bool,
-    pub umami_website_id: Option<String>,
-    pub umami_script_src: Option<String>,
-    pub umami_domains: Option<String>,
-    pub umami_tag: String,
 }
 
 impl Default for FrontendConfig {
@@ -93,28 +89,12 @@ impl Default for FrontendConfig {
             google_client_id: None,
             single_tenant: true,
             embeddings_available: false,
-            umami_website_id: None,
-            umami_script_src: None,
-            umami_domains: None,
-            umami_tag: "prod".to_string(),
         }
     }
 }
 
 fn non_empty_opt(raw: Option<String>) -> Option<String> {
     raw.filter(|s| !s.is_empty())
-}
-
-fn env_or_fallback<F>(lookup: &mut F, primary: &str, fallback: &str) -> Option<String>
-where
-    F: FnMut(&str) -> Option<String>,
-{
-    // Preserve explicit empty-string overrides on the primary var (matching
-    // `zerg.config._env_or_fallback`).
-    match lookup(primary) {
-        Some(val) => Some(val),
-        None => lookup(fallback),
-    }
 }
 
 impl FrontendConfig {
@@ -170,15 +150,6 @@ impl FrontendConfig {
         });
         let google_client_id = non_empty_opt(lookup("GOOGLE_CLIENT_ID"));
 
-        let umami_website_id =
-            env_or_fallback(&mut lookup, "UMAMI_WEBSITE_ID", "VITE_UMAMI_WEBSITE_ID");
-        let umami_script_src =
-            env_or_fallback(&mut lookup, "UMAMI_SCRIPT_SRC", "VITE_UMAMI_SCRIPT_SRC");
-        let umami_domains = env_or_fallback(&mut lookup, "UMAMI_DOMAINS", "VITE_UMAMI_DOMAINS");
-        let umami_tag = env_or_fallback(&mut lookup, "UMAMI_TAG", "VITE_UMAMI_TAG")
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "prod".to_string());
-
         Self {
             app_mode,
             demo_mode,
@@ -188,10 +159,6 @@ impl FrontendConfig {
             google_client_id,
             single_tenant,
             embeddings_available: false,
-            umami_website_id,
-            umami_script_src,
-            umami_domains,
-            umami_tag,
         }
     }
 
@@ -284,26 +251,13 @@ pub fn render_config_js(cfg: &FrontendConfig) -> String {
         cfg.google_client_id.as_deref().unwrap_or("")
     };
 
-    let entries: [(&str, Value); 10] = [
+    let entries = [
         ("API_BASE_URL", json!("/api")),
         ("WS_BASE_URL", json!(ws_host)),
         ("__APP_MODE__", json!(cfg.app_mode.as_str())),
         ("__GOOGLE_CLIENT_ID__", json!(google_client_id)),
         ("__SINGLE_TENANT__", json!(cfg.single_tenant)),
         ("__EMBEDDINGS_AVAILABLE__", json!(cfg.embeddings_available)),
-        (
-            "__UMAMI_WEBSITE_ID__",
-            json!(cfg.umami_website_id.as_deref().unwrap_or("")),
-        ),
-        (
-            "__UMAMI_SCRIPT_SRC__",
-            json!(cfg.umami_script_src.as_deref().unwrap_or("")),
-        ),
-        (
-            "__UMAMI_DOMAINS__",
-            json!(cfg.umami_domains.as_deref().unwrap_or("")),
-        ),
-        ("__UMAMI_TAG__", json!(cfg.umami_tag)),
     ];
 
     let mut js = String::with_capacity(512);
@@ -319,7 +273,10 @@ pub fn render_config_js(cfg: &FrontendConfig) -> String {
 
 /// `GET /config.js` -> dynamic runtime configuration script for the SPA.
 pub async fn config_js_handler(State(state): State<AppState>) -> Response {
-    config_js_response(&state.frontend_config, state.utility.config.funnel_usage_enabled)
+    config_js_response(
+        &state.frontend_config,
+        state.utility.config.funnel_usage_enabled,
+    )
 }
 
 fn config_js_response(cfg: &FrontendConfig, usage: bool) -> Response {
@@ -898,7 +855,25 @@ pub fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
     false
 }
 
-const HTML_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss: https:; frame-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'";
+/// The page holds the owner's session, and a script in it can run agents on their machines.
+/// So scripts load only from here and Google sign-in, and the page may talk only to the hosts
+/// named below: never a bare `https:` or `wss:`. `'self'` covers this origin's own WebSockets
+/// (CSP3). Images stay open to any https host because agent replies and avatars show them.
+/// - accounts.google.com: the Google button on a self-hosted server (`LoginPage.tsx`)
+/// - control.longhouse.ai: hosted reliability reports (`clientJourney.ts`)
+/// - workers.dev: the landing page's live demo (`liveDemoConfig.ts`)
+const HTML_CONTENT_SECURITY_POLICY: &str = concat!(
+    "default-src 'self'; ",
+    "script-src 'self' https://accounts.google.com/gsi/client; ",
+    "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; ",
+    "img-src 'self' data: blob: https:; ",
+    "media-src 'self' data: blob:; ",
+    "font-src 'self' data:; ",
+    "connect-src 'self' https://accounts.google.com/gsi/ https://control.longhouse.ai ",
+    "https://freetype-phase1.drose-agents.workers.dev wss://freetype-phase1.drose-agents.workers.dev; ",
+    "frame-src 'self' blob: https://accounts.google.com/gsi/; ",
+    "form-action 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
+);
 
 fn apply_html_security_headers(
     mut builder: axum::http::response::Builder,
@@ -1476,15 +1451,11 @@ mod tests {
             "APP_PUBLIC_URL",
             "https://longhouse.ai/timeline".to_string(),
         );
-        env_map.insert("GOOGLE_CLIENT_ID", "gid-</script><img src=x>".to_string());
-        env_map.insert("SINGLE_TENANT", "1".to_string());
-        env_map.insert("UMAMI_WEBSITE_ID", "site-123".to_string());
         env_map.insert(
-            "UMAMI_SCRIPT_SRC",
-            "https://u.example/s.js?a=1&b=2".to_string(),
+            "GOOGLE_CLIENT_ID",
+            "gid-</script><img src=x>&b=2".to_string(),
         );
-        env_map.insert("UMAMI_DOMAINS", "longhouse.ai".to_string());
-        env_map.insert("UMAMI_TAG", "prod".to_string());
+        env_map.insert("SINGLE_TENANT", "1".to_string());
 
         let cfg = FrontendConfig::from_lookup(|k| env_map.get(k).cloned(), false, false);
         let js = render_config_js(&cfg);
@@ -1494,8 +1465,6 @@ mod tests {
         assert!(js.contains("window.__APP_MODE__=\"production\";\n"));
         assert!(js.contains("window.__SINGLE_TENANT__=true;\n"));
         assert!(js.contains("window.__EMBEDDINGS_AVAILABLE__=false;\n"));
-        assert!(js.contains("window.__UMAMI_WEBSITE_ID__=\"site-123\";\n"));
-        assert!(js.contains("window.__UMAMI_TAG__=\"prod\";\n"));
 
         // Must never contain raw </script>, <, >, or & inside generated JS.
         assert!(!js.contains("</script>"));
@@ -1503,17 +1472,14 @@ mod tests {
         assert!(!js.contains('>'));
         assert!(!js.contains('&'));
         assert!(js.contains("\\u003c/script\\u003e\\u003cimg src=x\\u003e"));
-        assert!(js.contains("a=1\\u0026b=2"));
+        assert!(js.contains("\\u0026b=2"));
 
-        // Explicit empty UMAMI_* must not fall back to VITE_UMAMI_*.
-        let mut empty_override = HashMap::new();
-        empty_override.insert("UMAMI_WEBSITE_ID", String::new());
-        empty_override.insert("VITE_UMAMI_WEBSITE_ID", "legacy-site".to_string());
-        empty_override.insert("CONTROL_PLANE_URL", "https://cp.longhouse.ai".to_string());
-        empty_override.insert("GOOGLE_CLIENT_ID", "should-be-hidden".to_string());
-        let cfg2 = FrontendConfig::from_lookup(|k| empty_override.get(k).cloned(), false, false);
+        // A hosted tenant signs in through the control plane, never with its own Google client.
+        let mut hosted = HashMap::new();
+        hosted.insert("CONTROL_PLANE_URL", "https://cp.longhouse.ai".to_string());
+        hosted.insert("GOOGLE_CLIENT_ID", "should-be-hidden".to_string());
+        let cfg2 = FrontendConfig::from_lookup(|k| hosted.get(k).cloned(), false, false);
         let js2 = render_config_js(&cfg2);
-        assert!(js2.contains("window.__UMAMI_WEBSITE_ID__=\"\";\n"));
         assert!(js2.contains("window.__GOOGLE_CLIENT_ID__=\"\";\n"));
 
         // Verify response headers.
@@ -2336,6 +2302,21 @@ mod tests {
         assert!(csp.contains("object-src 'none'"));
         assert!(csp.contains("media-src 'self' data: blob:"));
         assert!(csp.contains("frame-src 'self' blob:"));
+        let sources = |name: &str| -> Vec<&str> {
+            csp.split(';')
+                .map(str::trim)
+                .find_map(|d| d.strip_prefix(name)?.strip_prefix(' '))
+                .unwrap_or_else(|| panic!("no {name}"))
+                .split(' ')
+                .collect()
+        };
+        // An injected script must not run, or open a connection to a host of its choosing.
+        assert!(!sources("script-src").contains(&"'unsafe-inline'"));
+        for directive in ["script-src", "connect-src", "frame-src", "default-src"] {
+            for bare in ["http:", "https:", "ws:", "wss:", "*"] {
+                assert!(!sources(directive).contains(&bare), "{directive} {bare}");
+            }
+        }
 
         let js_resp = build_bytes_response(
             b"console.log(1);".to_vec(),
