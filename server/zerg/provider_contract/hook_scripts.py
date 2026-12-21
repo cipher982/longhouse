@@ -50,13 +50,9 @@ IFS=$'\\x1f' read -r EVENT SESSION_ID TOOL CWD TRANSCRIPT NOTIF_TYPE NOTIF_TITLE
   ] | join("\\u001f")'
 )"
 
-MANAGED_SESSION_ID="${LONGHOUSE_MANAGED_SESSION_ID:-}"
+# The shell fallback has no verified process claim. Keep the native id.
+MANAGED_SESSION_ID=""
 PROVIDER_SESSION_ID="$SESSION_ID"
-MANAGED_PROVIDER="${LONGHOUSE_MANAGED_PROVIDER:-}"
-if [ -n "$MANAGED_PROVIDER" ] && [ "$MANAGED_PROVIDER" != "claude" ]; then
-  MANAGED_SESSION_ID=""
-fi
-[ -n "$MANAGED_SESSION_ID" ] && SESSION_ID="$MANAGED_SESSION_ID"
 
 FORCE_SIDECHAIN="${LONGHOUSE_IS_SIDECHAIN:-0}"
 HINDSIGHT_ROOT="__HINDSIGHT_ROOT__"
@@ -186,24 +182,9 @@ IFS=$'\\x1f' read -r EVENT CODEX_SESSION_ID TOOL CWD TRANSCRIPT <<< "$(
   ] | join("\\u001f")'
 )"
 
-# Session ID resolution — managed sessions use the launcher-injected env.
-# That id is ambient: every child inherits it, so a `codex` launched from
-# inside a managed session of another provider would bind a Codex transcript
-# to a session the Runtime Host knows is not Codex, and it refuses every
-# upload for it. Each launcher tags the claim with its owner, so a mismatch
-# is provable. Absence is not: an older launcher predates the tag, and
-# treating "no tag" as "not mine" would unmanage live sessions across an
-# upgrade. So this fails closed only on a contradiction.
-MANAGED_SESSION_ID="${LONGHOUSE_MANAGED_SESSION_ID:-}"
-MANAGED_PROVIDER="${LONGHOUSE_MANAGED_PROVIDER:-}"
-if [ -n "$MANAGED_PROVIDER" ] && [ "$MANAGED_PROVIDER" != "codex" ]; then
-  MANAGED_SESSION_ID=""
-fi
-if [ -n "$MANAGED_SESSION_ID" ]; then
-  SID="$MANAGED_SESSION_ID"
-else
-  SID="$CODEX_SESSION_ID"
-fi
+# Only the bridge can establish a managed thread.
+MANAGED_SESSION_ID=""
+SID="$CODEX_SESSION_ID"
 
 write_presence_outbox() {
   payload="$1"
@@ -261,8 +242,6 @@ to Claude.
 Environment (set by the managed Claude launcher):
   LONGHOUSE_HOOK_URL          Base URL for the Longhouse API.
   LONGHOUSE_HOOK_TOKEN        Session-scoped hook token (X-Agents-Token).
-  LONGHOUSE_MANAGED_SESSION_ID  Longhouse session UUID (falls back to the hook's
-                              own session_id field when absent).
   LONGHOUSE_PERMISSION_HOOK_TIMEOUT_S  Max seconds to wait (default 20, clamp 20).
   LONGHOUSE_PERMISSION_HOOK_ENABLED    "1" engages the gate; absent/0 = dormant.
 
@@ -374,11 +353,7 @@ def main() -> None:
     except (json.JSONDecodeError, ValueError):
         _not_engaged()
         return
-    managed_session_id = str(os.environ.get("LONGHOUSE_MANAGED_SESSION_ID") or "").strip()
-    managed_provider = str(os.environ.get("LONGHOUSE_MANAGED_PROVIDER") or "").strip()
-    if managed_provider and managed_provider.lower() != "claude":
-        managed_session_id = ""
-    session_id = managed_session_id or str(hook_input.get("session_id") or "").strip()
+    session_id = str(hook_input.get("session_id") or "").strip()
     tool_use_id = str(hook_input.get("tool_use_id") or "").strip()
     tool_name = str(hook_input.get("tool_name") or "").strip()
     tool_input = hook_input.get("tool_input") if isinstance(hook_input.get("tool_input"), dict) else {}
