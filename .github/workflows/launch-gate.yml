@@ -54,11 +54,6 @@ on:
         required: false
         default: false
         type: boolean
-      run_extended_hosted_matrix:
-        description: "Run the extra macOS (hosted arm64) WebKit onboarding job"
-        required: false
-        default: true
-        type: boolean
       run_ci_self_hosted:
         description: "Run self-hosted Linux x64 smoke on the ci VM"
         required: false
@@ -85,18 +80,17 @@ jobs:
   installer-smoke:
     # Scheduled runs get the public canary below instead: building the pair
     # locally proves nothing new once a release is out.
-    # Native installer + upgrade proof on Linux (ci-fast) and a GitHub-hosted arm64 Mac (free on this
-    # public repository; releases used to wait on the wisp bench Mac): release candidates and by hand only.
-    # The proof runs in a disposable HOME.
+    # Native installer + upgrade proof: release candidates and by hand only, in a disposable HOME. An unpublished
+    # candidate runs it on Linux; the published release (release_tag) runs it on Linux and a GitHub-hosted arm64
+    # Mac. GitHub sometimes has no Mac for hours, and three Mac jobs in front of publishing stopped v0.1.110 twice
+    # (2026-12-21) to test what this same script tests again on the published files, before they reach new users.
     if: ${{ github.event_name == 'workflow_dispatch' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ci-fast
-            shell_path: /bin/bash
-          - os: macos-26
-            shell_path: /bin/zsh
+        os: [ci-fast, macos-26]
+        exclude:
+          - os: ${{ inputs.release_tag == '' && 'macos-26' || 'none' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     name: "launch-gate--install--${{ matrix.os }}"
@@ -284,7 +278,9 @@ jobs:
           scripts/ci/with-bench-lock.sh ./scripts/ci/native-installer-smoke.sh
 
   runtime-packaging-macos:
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    # The published release only, like the Mac half of installer-smoke. An unpublished commit: `make
+    # test-runtime-packaging-macos` on wisp.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' }}
     runs-on: macos-26
     timeout-minutes: 30
     name: "launch-gate--runtime-packaging--macos"
@@ -328,48 +324,6 @@ jobs:
           else
             make test-e2e-onboarding PROJECT=${{ matrix.project }}
           fi
-
-  onboarding-browsers-extended:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_extended_hosted_matrix }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # A GitHub-hosted arm64 Mac (free on this public repository).
-          - os: macos-26
-            project: onboarding-webkit
-            browsers: "chromium firefox webkit"
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    name: "launch-gate--onboarding--${{ matrix.os }}--${{ matrix.project }}"
-
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Setup Bun for native onboarding
-        if: ${{ runner.os == 'macOS' }}
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.2.20"
-
-      - name: Setup uv for native onboarding
-        if: ${{ runner.os == 'macOS' }}
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
-        with:
-          version: "0.13.13"  # explicit: no "latest" lookup on the network (see the terminal-truth action)
-
-      - name: Run Linux onboarding fixture in the portable isolation boundary
-        if: ${{ runner.os == 'Linux' }}
-        run: make test-e2e-onboarding PROJECT=${{ matrix.project }}
-
-      - name: Run macOS WebKit onboarding fixture in the isolated VM
-        if: ${{ runner.os == 'macOS' }}
-        env:
-          NATIVE_OPTIONS_JSON: '{"PROJECT":"onboarding-webkit"}'
-        run: python3 scripts/qa/native-test-bootstrap.py --target test-e2e-onboarding
 
   onboarding-funnel:
     # `make onboarding-funnel` always git-clones the repo into the README

@@ -63,7 +63,8 @@ What the run does (steps and reasons in `scripts/ops/cut_release.py`):
    (`scripts/ops/launch-readiness.py --accept-covering`: on a busy main a
    cancelled run counts when a descendant's run covers it, an uncovered one is
    rerun at most twice, and a skipped Release behind a superseded CI waits for
-   its cover).
+   its cover). None of these needs a GitHub-hosted Mac: GitHub sometimes has none
+   for hours.
 3. **Tag and release.** Pushes the tag, creates the GitHub release as a
    draft, and dispatches `local-runtime-release.yml` (engine and CLI binaries,
    runtime daemons and archive, signed and notarized DMG, built, signed and
@@ -77,8 +78,9 @@ What the run does (steps and reasons in `scripts/ops/cut_release.py`):
    published. Releases are immutable once published (repository setting), so
    no asset or tag changes after this. Then Launch Gate and
    `verify-release-install.yml` install the published release (and upgrade to
-   it from the previous one) on Linux and a hosted Mac; then launch readiness of the
-   published release (runtime artifacts carry this version and commit).
+   it from the previous one) on Linux and a hosted Mac, waiting up to 6 hours for
+   GitHub to have a Mac; then launch readiness of the published release (runtime
+   artifacts carry this version and commit).
 5. **Record the version.** Pushes "Record released version X.Y.Z" to main,
    replaying it when another push wins the race, so development builds, the
    hosted runtime and the iOS app report the released version.

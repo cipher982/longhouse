@@ -135,7 +135,6 @@ class NoHostedRunnerTests(unittest.TestCase):
             "installer-smoke",
             "installer-public-canary",
             "runtime-packaging-macos",
-            "onboarding-browsers-extended",
         },
         "verify-release-install.yml": None,
         "ios-testflight.yml": None,

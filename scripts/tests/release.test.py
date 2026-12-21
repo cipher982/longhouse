@@ -16,6 +16,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[2]
 _SPEC = importlib.util.spec_from_file_location("cut_release", ROOT / "scripts" / "ops" / "cut_release.py")
 assert _SPEC is not None and _SPEC.loader is not None
@@ -311,8 +313,9 @@ def test_retry_only_unassigned_hosted_jobs_and_ignore_a_stale_attempt() -> None:
     try:
         cr.gh_retry = gh
         def check():
-            return cr.wait_for_run(cr.UPGRADE_CHECK[0], "v0.1.2", 60, (), rerun_failed=False,
-                                   runs_for=fake.runs_for, sleep=lambda _: None)
+            clock = iter(range(0, 10_000, 60))
+            return cr.wait_for_run(cr.UPGRADE_CHECK[0], "v0.1.2", 3600, (), rerun_failed=False,
+                                   runs_for=fake.runs_for, clock=lambda: next(clock), sleep=lambda _: None)
         assert check()["attempt"] == 4
         assert [c for c in fake.calls if c[0] == "run"] == [["run", "rerun", "7", "-R", cr.REPO, "--failed"]]
         fake.calls.clear()
@@ -323,10 +326,14 @@ def test_retry_only_unassigned_hosted_jobs_and_ignore_a_stale_attempt() -> None:
         message = "The run was cancelled by a user"
         _raises(check)
         assert not any(c[0] == "run" for c in fake.calls)
+        # A shortage is waited out: as many reruns as it takes, and only the timeout ends it.
         message = "The job was not acquired by Runner of type hosted"
-        fake.answers = [[run_info("completed", "failure", attempt=n)] for n in range(6, 10)]
-        _raises(check)
-        assert len([c for c in fake.calls if c[0] == "run"]) == 3
+        fake.answers = [*([run_info("completed", "failure", attempt=n)] for n in range(6, 14)),
+                        [run_info("completed", "success", attempt=14)]]
+        assert check()["attempt"] == 14
+        assert len([c for c in fake.calls if c[0] == "run"]) == 8
+        fake.answers = [[run_info("completed", "failure", attempt=n)] for n in range(6, 200)]
+        assert "did not finish within 60 min" in str(_raises(check))
     finally:
         cr.gh_retry = original
 
@@ -399,8 +406,7 @@ def test_the_launch_gate_release_check_runs_only_after_the_artifacts_exist() -> 
     assert workflow == "launch-gate.yml" and "release_tag={v}" in fields
     fake = FakeGitHub([[], [run_info("completed", "success")]])
     wait(fake, fields=fields)
-    assert fake.calls[0][-6:] == ["-f", "release_tag=v0.1.2", "-f", "run_extended_hosted_matrix=false",
-                                  "-f", "run_ci_self_hosted=false"]
+    assert fake.calls[0][-4:] == ["-f", "release_tag=v0.1.2", "-f", "run_ci_self_hosted=false"]
     order = [WORKFLOW.index(step) for step in ("Tag, release and publish",
                                                "Verify assets, the checksum signature and notarization",
                                                "Publish the release",
@@ -409,6 +415,28 @@ def test_the_launch_gate_release_check_runs_only_after_the_artifacts_exist() -> 
     gate = (ROOT / ".github" / "workflows" / "launch-gate.yml").read_text()
     assert not re.search(r"(?m)^  release:", gate)
     assert "github.event.release" not in gate
+
+
+def test_nothing_before_publishing_needs_a_github_mac_and_the_published_files_are_tested_on_one() -> None:
+    """GitHub sometimes has no Mac for hours; v0.1.110 stopped twice on Mac tests of the unpublished candidate that
+    run again on the published files."""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/launch-gate.yml").read_text())["jobs"]
+    tagged_only = "inputs.release_tag != ''"
+    on_mac = {name for name, job in jobs.items() if "macos-" in json.dumps([job["runs-on"], job.get("strategy")])}
+    assert on_mac == {"installer-smoke", "installer-public-canary", "runtime-packaging-macos"}
+    assert jobs["installer-smoke"]["strategy"]["matrix"] == {
+        "os": ["ci-fast", "macos-26"], "exclude": [{"os": "${{ inputs.release_tag == '' && 'macos-26' || 'none' }}"}]}
+    assert tagged_only in jobs["runtime-packaging-macos"]["if"]
+    assert "inputs.run_public_canary" in jobs["installer-public-canary"]["if"]  # by hand only
+    dispatched = []
+    original = cr.gh_retry
+    cr.gh_retry = lambda *args: dispatched.append(args) or "[]"
+    try:
+        cr.launch_gate("a" * 40, "cut-release/v0.1.2")
+    finally:
+        cr.gh_retry = original
+    assert dispatched[-1][:3] == ("workflow", "run", "launch-gate.yml") and "-f" not in dispatched[-1]
+    assert "release_tag={v}" in cr.RELEASE_CHECK[2]
 
 
 def test_the_candidate_is_upgraded_to_on_both_platforms_before_launch_readiness() -> None:

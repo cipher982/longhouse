@@ -76,16 +76,18 @@ NOT_RELEASE_INPUTS = ("engine/tests/", "engine/README.md")
 PUBLISH_WORKFLOWS = (
     ("local-runtime-release.yml", 8 * 3600, ("tag_name={v}",)),
 )
+# The three checks of a published release each need a GitHub-hosted Mac, and GitHub has had none for over two hours
+# (2026-12-15). Each job's own timeout stops a hung check, so this only bounds the wait for a machine.
+MAC_WAIT = 6 * 3600
 # Installs the published release on Linux and macOS. It runs only after
 # the artifacts exist: started by the `release` event it gave up waiting while notarization ran (v0.1.87).
-# Its other lanes already ran for the candidate commit before the tag.
-RELEASE_CHECK = ("launch-gate.yml", 90 * 60,
-                 ("release_tag={v}", "run_extended_hosted_matrix=false", "run_ci_self_hosted=false"))
+# Its Linux lanes already ran for the candidate commit before the tag.
+RELEASE_CHECK = ("launch-gate.yml", MAC_WAIT, ("release_tag={v}", "run_ci_self_hosted=false"))
 # Verify the published native installer and demo on Linux and macOS.
-INSTALL_CHECK = ("verify-release-install.yml", 90 * 60, ("tag_name={v}",))
+INSTALL_CHECK = ("verify-release-install.yml", MAC_WAIT, ("tag_name={v}",))
 # The Machine Agent's own self-update from the previous stable release to this candidate, on fresh macOS and Linux
 # runners (verify-machine-upgrade.yml). Its receipts are what Promote Machine Release requires.
-UPGRADE_CHECK = ("verify-machine-upgrade.yml", 90 * 60, ("to_tag={v}",))
+UPGRADE_CHECK = ("verify-machine-upgrade.yml", MAC_WAIT, ("to_tag={v}",))
 REQUIRED_ASSETS = (
     "longhouse-engine-darwin-arm64",
     "longhouse-engine-linux-x64",
@@ -410,11 +412,11 @@ def wait_for_run(
 ) -> dict[str, Any]:
     """Wait for `workflow`'s run for the tag, dispatching it once when none exists. A release made with the
     workflow's own token fires no `release` event, so the dispatch is the normal path, not a fallback. With
-    `rerun_failed` (a rerun of Cut Release) a failed run is rerun once instead of failing again."""
+    `rerun_failed` (a rerun of Cut Release) a failed run is rerun once instead of failing again. Jobs GitHub found no
+    machine for are rerun until `timeout`: they say nothing about the release."""
     deadline = clock() + timeout
     dispatched = False
     retried: tuple[int, int] | None = None
-    retries_left = 3
     last = ""
     while True:
         runs = runs_for(workflow, version)
@@ -435,11 +437,10 @@ def wait_for_run(
                 pass
             elif (rerun_failed and retried is None) or (
                 workflow in (RELEASE_CHECK[0], INSTALL_CHECK[0], UPGRADE_CHECK[0], "local-runtime-release.yml")
-                and retries_left > 0 and clock() < deadline and runner_shortage(run_id, attempt)
+                and clock() < deadline and runner_shortage(run_id, attempt)
             ):
                 gh_retry("run", "rerun", str(run_id), "-R", REPO, "--failed")
                 retried = (run_id, attempt)
-                retries_left -= 1
                 print(f"{workflow}: reran failed jobs of {newest['url']} after attempt {attempt}")
             else:
                 raise Refused(f"{workflow} run {newest['databaseId']} for {version} concluded {newest.get('conclusion')}: "

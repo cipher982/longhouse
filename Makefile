@@ -999,7 +999,7 @@ validate-qa-scripts: ## @internal Every scripts/qa check is reachable or declare
 
 validate-ops-scripts: ## @internal Ops script contracts (backup/restore retention)
 	@bash scripts/qa/test-zerg-ops.sh
-	@python3 scripts/tests/release.test.py
+	@uv run --no-project --with pyyaml python scripts/tests/release.test.py
 	@python3 scripts/tests/ci-sha-make.test.py
 	@python3 scripts/tests/test-isolation-image-key.test.py
 	@python3 scripts/tests/summarise-console-served-state.test.py
