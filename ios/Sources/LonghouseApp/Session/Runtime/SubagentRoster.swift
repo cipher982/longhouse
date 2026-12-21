@@ -35,6 +35,13 @@ struct SubagentRoster {
 
         var terminal: Bool { self == .failed || self == .cancelled || self == .finished }
 
+        var isActive: Bool {
+            switch self {
+            case .queued, .starting, .running, .waiting, .blocked: true
+            case .failed, .cancelled, .idle, .finished, .unknown: false
+            }
+        }
+
         init(task: SessionDelegationTask) {
             let reported = Status(task.status)
             let progress = Status(task.nativeProgress?.status)
@@ -128,6 +135,7 @@ struct SubagentRoster {
     }
 
     let entries: [Entry]
+    let activeCount: Int
     let nextDeadline: Date?
     let transcriptChildren: [SessionSubagent]
 
@@ -197,6 +205,7 @@ struct SubagentRoster {
             }
             rows[key]?.level = max(visited.count, entry.child?.spawnDepth ?? entry.task?.spawnDepth ?? 1)
         }
+        activeCount = rows.values.filter { $0.status(at: now).isActive }.count
         nextDeadline = (rows.values.compactMap(\.taskDeadline) + children.compactMap(\.liveDeadline)).min()
         // Provider timestamps can have different fractional precision and offsets.
         let timestamps = rows.mapValues { LonghouseDateParser.parse($0.startedAt) ?? Date.distantPast }

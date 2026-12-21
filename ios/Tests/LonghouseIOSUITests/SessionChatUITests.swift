@@ -651,12 +651,29 @@ final class SessionChatUITests: SessionChatUITestCase {
         attachScreenshot(app, named: "turn-footer")
     }
 
+    func testSubagentHistoryIsInSessionActionsWithoutABadge() {
+        let app = launchChatFixture(name: "subagent-history", eventCount: 20, appearance: .dark)
+        waitForRenderedTranscript(app)
+        let actions = app.buttons["Session actions"]
+        XCTAssertTrue(actions.waitToExist(timeout: Self.patient(5)))
+        XCTAssertFalse(app.buttons["session-subagents"].exists)
+        attachScreenshot(app, named: "subagent-idle-chat")
+        actions.tap()
+        let history = app.buttons["session-subagents-menu-item"]
+        XCTAssertTrue(history.waitToExist(timeout: Self.patient(5)))
+        attachScreenshot(app, named: "subagent-history-menu")
+        history.tap()
+        let child = app.buttons["session-subagent-019fc50b-2222-4222-8222-222222222222"]
+        XCTAssertTrue(child.waitToExist(timeout: Self.patient(5)))
+        XCTAssertTrue(app.staticTexts["2 finished"].exists)
+    }
+
     func testSubagentRosterPreservesReadingPositionAndOpensChild() throws {
         let app = launchChatFixture(name: "subagent-roster", eventCount: 20, appearance: .dark)
         waitForRenderedTranscript(app)
         let badge = app.buttons["session-subagents"]
         XCTAssertTrue(badge.waitToExist(timeout: Self.webTranscriptTimeout))
-        XCTAssertEqual(badge.label, "4 subagents")
+        XCTAssertEqual(badge.label, "2 active subagents")
         let transcript = transcriptElement(app)
         let from = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
         let to = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
@@ -681,6 +698,7 @@ final class SessionChatUITests: SessionChatUITestCase {
             object: nil
         )
         XCTAssertEqual(XCTWaiter().wait(for: [settled], timeout: Self.patient(5)), .completed)
+        XCTAssertTrue(app.staticTexts["History"].exists)
         attachScreenshot(app, named: "subagent-roster")
         back.tap()
         XCTAssertTrue(badge.waitToExist(timeout: Self.patient(5)))

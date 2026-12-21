@@ -49,6 +49,7 @@ export type Worker = {
   sessionId?: string | null;
   title: string;
   depth: number;
+  parentTitle?: string;
   status: Status;
   detail?: string | null;
   lastActivity?: string | null;
@@ -163,6 +164,7 @@ export function subagentRoster(
     }
     tasks.set(key, task);
   }
+  const ancestors: Worker[] = [];
   for (const { child, depth } of flattenSubagentTree(children)) {
     const session = lookup.get(child.session_id)!;
     const task = tasks.get(child.session_id);
@@ -174,19 +176,25 @@ export function subagentRoster(
       ? progress?.step_label || progress?.last_intent || progress?.current_tool ||
         session.metadata?.live_step_label || session.metadata?.live_current_tool
       : null;
-    rows.push({
+    const parent = ancestors[depth - 1];
+    const worker: Worker = {
       key: child.session_id,
       sessionId: child.session_id,
       title: child.description || task?.description || child.title || child.first_user_message_preview || child.agent_type || child.session_id.slice(0, 8),
       status,
       detail: liveDetail || child.last_visible_text_preview,
       depth,
+      // A nested worker can outlive its parent. Name that parent when
+      // the panel puts the two in different sections.
+      parentTitle: parent && isActiveWorker(parent) !== activeStatus(status) ? parent.title : undefined,
       lastActivity: progress?.observed_at || session.last_activity_at,
       model: child.model || task?.model || child.provider,
       calls: progress?.tool_count ?? child.tool_calls,
       duration: progress?.duration_ms ?? child.duration_ms,
       hatch: session.metadata?.origin_kind === "hatch_automation",
-    });
+    };
+    ancestors[depth] = worker;
+    rows.push(worker);
   }
   // An assignment may arrive before the child's first committed transcript.
   for (const [key, task] of tasks) {

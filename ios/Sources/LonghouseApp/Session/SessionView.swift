@@ -137,8 +137,8 @@ struct SessionView: View {
                             ? viewModel.detail?.goal?.headerChipLabel()
                             : nil
                     )
-                    if !viewModel.roster.entries.isEmpty {
-                        SubagentBadge(count: viewModel.roster.entries.count) {
+                    if viewModel.roster.activeCount > 0 {
+                        SubagentBadge(count: viewModel.roster.activeCount) {
                             isShowingSubagents = true
                         }
                     }
@@ -620,6 +620,14 @@ struct SessionView: View {
     // the blurred ghost controls seen in the cold-open transition.
     private var overflowMenu: some View {
         Menu {
+            if !viewModel.roster.entries.isEmpty {
+                Button {
+                    isShowingSubagents = true
+                } label: {
+                    Label("Subagents", systemImage: "person.2")
+                }
+                .accessibilityIdentifier("session-subagents-menu-item")
+            }
             if let detail = viewModel.detail,
                let parent = detail.continuedFromSessionId,
                detail.continuationKind == "continuation" || detail.continuationKind == "fork" {

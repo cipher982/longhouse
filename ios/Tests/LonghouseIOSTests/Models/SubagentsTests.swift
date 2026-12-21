@@ -205,6 +205,16 @@ final class SubagentsTests: XCTestCase {
         XCTAssertEqual(roster.entries.map { $0.status(at: Date()) }, [.running, .unknown, .unknown, .waiting])
     }
 
+    func testActiveCountExcludesSessionHistory() {
+        let history = (0..<46).map { child(sessionId: "past-\($0)", finished: $0 < 33 ? true : nil) }
+        XCTAssertEqual(SubagentRoster(children: history).activeCount, 0)
+        var live = child(sessionId: "current")
+        live.liveStatus = "running"
+        let roster = SubagentRoster(children: history + [live])
+        XCTAssertEqual(roster.activeCount, 1)
+        XCTAssertEqual(roster.entries.count, 47)
+    }
+
     func testRosterExpiresProviderEvidenceWithoutAssumingCompletion() throws {
         let response = try JSONDecoder.snakeCase.decode(SessionSubagentsResponse.self, from: Data("""
         {"session_id":"parent","children":[
@@ -228,6 +238,8 @@ final class SubagentsTests: XCTestCase {
         let roster = SubagentRoster(children: response.children, facts: facts)
         let deadline = try XCTUnwrap(LonghouseDateParser.parse("2026-12-01T02:00:00Z"))
         let before = deadline.addingTimeInterval(-1)
+        XCTAssertEqual(SubagentRoster(children: response.children, facts: facts, now: before).activeCount, 1)
+        XCTAssertEqual(SubagentRoster(children: response.children, facts: facts, now: deadline).activeCount, 0)
         XCTAssertEqual(roster.entries.first?.status(at: before), .running)
         XCTAssertEqual(roster.entries.first?.detail(at: before), "Read")
         XCTAssertNil(roster.entries.first?.detail(at: deadline))
@@ -253,6 +265,7 @@ final class SubagentsTests: XCTestCase {
         let active = SubagentRoster(facts: facts, now: deadline.addingTimeInterval(-1))
         XCTAssertEqual(active.entries.map(\.title), ["Warm the cache"])
         XCTAssertNil(active.entries.first?.sessionId)
+        XCTAssertEqual(active.activeCount, 1)
         XCTAssertEqual(active.nextDeadline, deadline)
         XCTAssertEqual(active.entries.first?.status(at: deadline), .unknown)
         XCTAssertTrue(SubagentRoster(facts: facts, now: deadline).entries.isEmpty)

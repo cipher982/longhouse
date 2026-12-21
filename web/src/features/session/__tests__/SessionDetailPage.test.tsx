@@ -20,6 +20,7 @@ import { TestRouter } from "@/shared/test/test-utils";
 import type { SessionStateFacts } from "@/shared/api/agents";
 import { BackgroundWorkLine } from "../BackgroundTaskRoster";
 import SessionDetailPage from "../SessionDetailPage";
+import type { Worker } from "../subagentRoster";
 import { servedShellText } from "@/shared/test/servedCallText";
 import { ConfirmProvider } from "@/shared/ui/confirm/ConfirmProvider";
 
@@ -332,16 +333,19 @@ function renderSessionDetailPage() {
 }
 
 function mockWorkspaceState({
+  workers = [],
   session,
   model,
 }: {
   session: AgentSession;
+  workers?: Worker[];
   model: ReturnType<typeof buildTimelineModel>;
 }) {
   workspaceMocks.useSessionWorkspace.mockImplementation(() => {
     const [selectedKey, setSelectedKey] = React.useState<string | null>(null);
     return {
       session,
+      workers,
       sessionLoading: false,
       sessionError: null,
       threadSessions: [session],
@@ -663,6 +667,19 @@ describe("SessionDetailPage", () => {
     });
     await waitFor(() => expect(agentApiMocks.setSessionDone).toHaveBeenCalledWith("session-codex", false));
     navigateSpy.mockRestore();
+  });
+
+  it("opens past subagents from session actions without a header count", async () => {
+    const user = userEvent.setup();
+    mockWorkspaceState({
+      session: makeSession(), model: buildTimelineModel([]),
+      workers: [{ key: "done", title: "Audit fixtures", depth: 0, status: "done" }],
+    });
+    renderSessionDetailPage();
+    expect(screen.queryByRole("button", { name: /Subagents/ })).toBeNull();
+    await user.click(screen.getByTestId("session-overflow-menu"));
+    await user.click(screen.getByTestId("session-subagents-menu-item"));
+    expect(screen.getByText("Audit fixtures")).toBeVisible();
   });
 
   describe("deleting a session", () => {

@@ -88,6 +88,12 @@ dialog.subagent-panel::backdrop { background: rgb(0 0 0 / 55%); }
   color: var(--color-text-secondary);
 }
 
+.subagent-history {
+  margin: 16px 16px 8px;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
 .subagent-summary {
   margin: 8px 0 12px;
   color: var(--color-text-secondary);
@@ -139,6 +145,13 @@ dialog.subagent-panel::backdrop { background: rgb(0 0 0 / 55%); }
   overflow: hidden;
 }
 
+.subagent-parent {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.subagent-parent,
 .subagent-caption,
 .subagent-body {
   grid-column: 2 / -1;

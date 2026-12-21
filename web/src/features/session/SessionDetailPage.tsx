@@ -1127,6 +1127,16 @@ function SessionDetailWorkspaceRoute({
             opensDialog: true,
             onSelect: () => setDrawerOpen(true),
           },
+          ...(workspace.workers?.length
+            ? [
+                {
+                  key: "subagents",
+                  label: "Subagents",
+                  testId: "session-subagents-menu-item",
+                  onSelect: () => agents.show(),
+                },
+              ]
+            : []),
           ...(resumeAvailable
             ? [
                 {

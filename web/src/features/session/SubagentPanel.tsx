@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, Fragment, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { useMediaQuery } from "@/shared/hooks/useMediaQuery";
 import { formatTurnDuration } from "@/shared/session/model";
@@ -37,10 +37,11 @@ const labels = {
 function WorkerRow({ worker, parentId }: { worker: Worker; parentId: string }) {
   return (
     <details className="subagent-row" data-worker={worker.key} data-status={worker.status}>
-      <summary style={{ paddingInlineStart: 16 + Math.min(4, worker.depth) * 14 }}>
+      <summary style={{ paddingInlineStart: 16 + (worker.parentTitle ? 0 : Math.min(4, worker.depth) * 14) }}>
         <span aria-hidden="true" className="subagent-dot" />
         <span className="subagent-title">{worker.title}</span>
         <span className="subagent-status">{labels[worker.status]}</span>
+        {worker.parentTitle && <span className="subagent-parent">From {worker.parentTitle}</span>}
         <span className="subagent-caption">
           {worker.hatch && "Hatch · "}
           {worker.detail || (!worker.sessionId ? "Transcript unavailable" :
@@ -63,9 +64,9 @@ function WorkerRow({ worker, parentId }: { worker: Worker; parentId: string }) {
   );
 }
 
-function Panel({ workers, summary, parentId, target, docked, close }: {
+function Panel({ workers, active, parentId, target, docked, close }: {
   workers: Worker[];
-  summary: string;
+  active: Worker[];
   parentId: string;
   target: { id: string } | null;
   docked: boolean;
@@ -90,17 +91,28 @@ function Panel({ workers, summary, parentId, target, docked, close }: {
     row.scrollIntoView?.({ block: "nearest" });
   }, [target]);
 
+  const highlighted = active.length ? active : workers;
+  const history = workers.filter(w => !isActiveWorker(w));
+  const summary = Object.keys(labels).flatMap(status => {
+    const count = highlighted.filter(w => w.status === status).length;
+    return count ? [`${count} ${status}`] : [];
+  }).join(" · ");
   const content = (
     <>
       <div className="subagent-heading">
         <div><BranchIcon /><h2>Subagents</h2><button type="button" onClick={close}>{docked ? "Hide ×" : "Back to chat"}</button></div>
         <div className="subagent-summary">{summary}</div>
         <div className="subagent-meter" aria-hidden="true">
-          {workers.map(w => <span key={w.key} data-status={w.status} />)}
+          {highlighted.map(w => <span key={w.key} data-status={w.status} />)}
         </div>
       </div>
       <div ref={list} className="subagent-list">
-        {workers.map(worker => <WorkerRow key={worker.key} worker={worker} parentId={parentId} />)}
+        {[...active, ...history].map((worker, index) => (
+          <Fragment key={worker.key}>
+            {index > 0 && index === active.length && <h3 className="subagent-history">History</h3>}
+            <WorkerRow worker={worker} parentId={parentId} />
+          </Fragment>
+        ))}
       </div>
     </>
   );
@@ -119,10 +131,10 @@ export function useSubagentPanel(sessionId: string | null, workers: Worker[] = [
   const docked = useMediaQuery("(min-width: 1024px)");
   const [choice, setChoice] = useState<"auto" | "open" | "closed">("auto");
   const [target, setTarget] = useState<{ id: string } | null>(null);
-  const active = workers.filter(isActiveWorker).length;
+  const active = workers.filter(isActiveWorker);
   // Stay open after the last result. A manual dismissal wins for this visit.
   const [autoOpened, setAutoOpened] = useState(false);
-  const autoOpen = docked && !pinned && choice === "auto" && (active > 1 || autoOpened);
+  const autoOpen = docked && !pinned && choice === "auto" && (active.length > 1 || autoOpened);
   useEffect(() => { if (autoOpen) setAutoOpened(true); }, [autoOpen]);
   const open = choice === "open" || autoOpen;
   const show = useCallback((id?: string) => {
@@ -132,19 +144,15 @@ export function useSubagentPanel(sessionId: string | null, workers: Worker[] = [
   const close = useCallback(() => setChoice("closed"), []);
   if (!workers.length || !sessionId) return { show, open: false };
 
-  const summary = Object.keys(labels).flatMap(status => {
-    const count = workers.filter(w => w.status === status).length;
-    return count ? [`${count} ${status}`] : [];
-  }).join(" · ");
-  const toggle = (
-    <button type="button" className="subagent-toggle" aria-label={`Subagents, ${summary}`}
-      aria-expanded={open} title={summary} onClick={() => open ? close() : show()}>
-      <BranchIcon />{workers.length}
-      <span>{workers.length === 1 ? "agent" : "agents"}{active > 0 ? ` · ${active} active` : ""}</span>
+  const toggle = active.length > 0 ? (
+    <button type="button" className="subagent-toggle" aria-label={`Subagents, ${active.length} active`}
+      aria-expanded={open} title={`${active.length} active ${active.length === 1 ? "subagent" : "subagents"}`} onClick={() => open ? close() : show()}>
+      <BranchIcon />{active.length}{" "}
+      <span>active {active.length === 1 ? "agent" : "agents"}</span>
     </button>
-  );
+  ) : null;
   return {
     show, toggle, open: open && docked,
-    panel: open ? <Panel workers={workers} summary={summary} parentId={sessionId} target={target} docked={docked} close={close} /> : null,
+    panel: open ? <Panel workers={workers} active={active} parentId={sessionId} target={target} docked={docked} close={close} /> : null,
   };
 }

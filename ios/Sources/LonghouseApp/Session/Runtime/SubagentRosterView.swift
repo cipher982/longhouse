@@ -20,7 +20,7 @@ struct SubagentBadge: View {
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .accessibilityLabel(count == 1 ? "1 subagent" : "\(count) subagents")
+        .accessibilityLabel(count == 1 ? "1 active subagent" : "\(count) active subagents")
         .accessibilityIdentifier("session-subagents")
     }
 }
@@ -35,14 +35,23 @@ struct SubagentRosterView: View {
     var body: some View {
         NavigationStack(path: $path) {
             SwiftUI.TimelineView(.periodic(from: .now, by: 5)) { context in
-                let entries = model.roster.entries
+                let groups = Dictionary(grouping: model.roster.entries) { $0.status(at: context.date).isActive }
+                let active = groups[true] ?? []
+                let history = groups[false] ?? []
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        Text(summary(entries, now: context.date))
+                        Text(summary(active.isEmpty ? history : active, now: context.date))
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(Ember.textSecondary)
                             .padding(.vertical, 16)
-                        ForEach(entries) { entry in
+                        ForEach(active + history) { entry in
+                            if !active.isEmpty && entry.id == history.first?.id {
+                                Text("History")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(Ember.textSecondary)
+                                    .padding(.vertical, 16)
+                                    .accessibilityAddTraits(.isHeader)
+                            }
                             Divider()
                             if let id = entry.sessionId {
                                 NavigationLink(value: SessionRoute(sessionId: id, fallbackTitle: entry.title)) {

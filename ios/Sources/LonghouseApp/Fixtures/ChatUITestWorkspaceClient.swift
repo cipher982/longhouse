@@ -129,10 +129,16 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
     }
 
     func sessionSubagents(id: String) async throws -> SessionSubagentsResponse {
-        guard id == sessionID, fixtureName.hasPrefix("claude-fidelity") || fixtureName == "subagent-roster" else {
+        guard id == sessionID, fixtureName.hasPrefix("claude-fidelity") || fixtureName.hasPrefix("subagent-") else {
             return SessionSubagentsResponse(sessionId: id, children: [])
         }
         var children = Self.claudeFidelitySubagents(parentSessionId: id)
+        if fixtureName == "subagent-history" {
+            for index in children.indices {
+                children[index].finished = true
+                children[index].liveStatus = nil
+            }
+        }
         if fixtureName == "subagent-roster" {
             for (index, status) in ["failed", "completed"].enumerated() {
                 children.append(SessionSubagent(

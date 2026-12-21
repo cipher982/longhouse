@@ -162,6 +162,34 @@ const finished = running.map(w => ({ ...w, finished: true, live_status: null }))
 
 describe("subagent panel", () => {
   afterEach(() => vi.unstubAllGlobals());
+  it("counts only active work and keeps history accessible after the last worker finishes", () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    const history = Array.from({ length: 46 }, (_, i) => worker(String(i), { finished: i < 33 ? true : null }));
+    const { rerender } = render(<Fixture>{[...history, running[0]]}</Fixture>);
+    const toggle = screen.getByRole("button", { name: "Subagents, 1 active" });
+    expect(toggle).toHaveTextContent("1 active agent");
+    fireEvent.click(toggle);
+    expect(document.querySelector(".subagent-summary")).toHaveTextContent(/^1 running$/);
+    expect(document.querySelector("details")).toHaveAttribute("data-worker", "a");
+    expect(screen.getByRole("heading", { name: "History" })).toBeVisible();
+    fireEvent.click(screen.getByText("Worker a"));
+    rerender(<Fixture>{[...history, finished[0]]}</Fixture>);
+    expect(document.querySelector("details[open] a")).toHaveAttribute("href", "/timeline/a");
+    expect(screen.queryByRole("button", { name: /Subagents/ })).toBeNull();
+    expect(document.querySelectorAll("details")).toHaveLength(47);
+    fireEvent.click(screen.getByText("Back to chat"));
+    fireEvent.click(screen.getByText("1 agent"));
+    expect(document.querySelector("details[open] a")).toHaveAttribute("href", "/timeline/a");
+  });
+
+  it("identifies the parent when a nested worker is still active after its parent finishes", () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    render(<Fixture>{[finished[0], { ...running[1], parent_session_id: "a" }]}</Fixture>);
+    fireEvent.click(screen.getByRole("button", { name: "Subagents, 1 active" }));
+    expect(document.querySelector("details")).toHaveTextContent("From Worker a");
+    expect(screen.getByText("Worker a")).toBeVisible();
+  });
+
   it("opens automatically for concurrent workers on desktop and respects dismissal through updates", () => {
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     const { rerender } = render(<Fixture>{running}</Fixture>);
