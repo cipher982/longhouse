@@ -4766,12 +4766,12 @@ fn events_are_critical(events: &[Value]) -> bool {
 fn shared_runtime_event_http_client() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+        crate::runtime_http::client_builder()
             .connect_timeout(Duration::from_secs(5))
             .pool_idle_timeout(Duration::from_secs(60))
             .pool_max_idle_per_host(4)
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
+            .expect("static runtime event client configuration must be valid")
     })
 }
 

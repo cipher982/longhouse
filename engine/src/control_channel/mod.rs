@@ -373,7 +373,7 @@ fn required_string(frame: &Value, key: &'static str) -> std::result::Result<Stri
 }
 
 fn attachment_http_client() -> std::result::Result<reqwest::Client, CommandError> {
-    reqwest::Client::builder()
+    crate::runtime_http::client_builder()
         .timeout(std::time::Duration::from_secs(25))
         .build()
         .map_err(|error| CommandError {

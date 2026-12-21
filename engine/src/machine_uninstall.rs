@@ -115,7 +115,7 @@ pub fn revoke_device_token(base: &str, token: &str) -> RevokeOutcome {
         Err(error) => return RevokeOutcome::Unreachable(error.to_string()),
     };
     runtime.block_on(async {
-        let client = match reqwest::Client::builder()
+        let client = match crate::runtime_http::client_builder()
             .connect_timeout(Duration::from_secs(5))
             .build()
         {

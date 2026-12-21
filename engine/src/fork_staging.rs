@@ -937,7 +937,7 @@ impl Drop for TempDirGuard {
 }
 
 pub fn native_state_http_client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
+    crate::runtime_http::client_builder()
         .timeout(Duration::from_secs(50))
         .build()
         .context("creating native state HTTP client")

@@ -1965,7 +1965,7 @@ pub async fn cmd_codex_bridge_run(config: BridgeRunConfig) -> Result<()> {
         HeaderValue::from_str(&format!("longhouse-engine/{}", env!("CARGO_PKG_VERSION")))
             .context("invalid runtime user-agent header value")?,
     );
-    let runtime_http = reqwest::Client::builder()
+    let runtime_http = crate::runtime_http::client_builder()
         .default_headers(runtime_headers)
         .timeout(Duration::from_secs(5))
         .pool_max_idle_per_host(4)

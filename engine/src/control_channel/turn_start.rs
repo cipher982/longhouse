@@ -487,7 +487,7 @@ pub(super) async fn execute_turn_start(
                 "cannot fetch a bug report without the Machine Agent token".to_string(),
             )
         })?;
-        let report_client = reqwest::Client::builder()
+        let report_client = crate::runtime_http::client_builder()
             .timeout(std::time::Duration::from_secs(25))
             .build()
             .map_err(|error| {

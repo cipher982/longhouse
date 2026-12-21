@@ -200,7 +200,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Client used for every Runtime Host call in this module, so the connect bound
 /// cannot be applied to some call sites and forgotten at others.
 fn runtime_host_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    crate::runtime_http::client_builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .user_agent(concat!("longhouse-engine/", env!("CARGO_PKG_VERSION")))
         .build()

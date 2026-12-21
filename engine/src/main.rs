@@ -134,6 +134,7 @@ mod raw_records;
 mod report_bundle;
 mod request_id;
 mod resource_usage;
+mod runtime_http;
 mod scheduler;
 mod ship_trace;
 mod shipping;

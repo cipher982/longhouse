@@ -245,7 +245,7 @@ pub fn spool_dir(state_root: &Path, session_id: &str) -> PathBuf {
 }
 
 pub fn write_route(dir: &Path, route: &OwnerInputRoute) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
+    create_private_dir(dir)?;
     write_atomic(&dir.join(ROUTE_FILE), &serde_json::to_vec_pretty(route)?)
 }
 
@@ -335,8 +335,8 @@ pub fn enqueue(dir: &Path, item: &OwnerInputItem) -> io::Result<PathBuf> {
         ));
     }
     let pending = dir.join(PENDING_DIR);
-    fs::create_dir_all(&pending)?;
-    fs::create_dir_all(dir.join(CLAIMED_DIR))?;
+    create_private_dir(&pending)?;
+    create_private_dir(&dir.join(CLAIMED_DIR))?;
     let path = pending.join(item_file_name(&item.id));
     write_atomic(&path, &serde_json::to_vec(item)?)?;
     Ok(path)
@@ -474,8 +474,8 @@ pub fn watch(
     use std::collections::HashSet;
     use std::os::fd::AsRawFd;
 
-    fs::create_dir_all(dir.join(PENDING_DIR))?;
-    fs::create_dir_all(dir.join(CLAIMED_DIR))?;
+    create_private_dir(&dir.join(PENDING_DIR))?;
+    create_private_dir(&dir.join(CLAIMED_DIR))?;
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -603,7 +603,7 @@ pub fn deliver_send(
     budget: Duration,
 ) -> Result<SendReceipt, DeliveryError> {
     // Before the mod can see it, so its row is never looked for without it.
-    fs::create_dir_all(dir)?;
+    create_private_dir(dir)?;
     record_send(dir, id, text)?;
     let pending = enqueue_once(
         dir,
@@ -724,7 +724,7 @@ pub fn open_question(dir: &Path, question: &OpenQuestion) -> io::Result<()> {
             ),
         ));
     }
-    fs::create_dir_all(dir)?;
+    create_private_dir(dir)?;
     write_atomic(&dir.join(QUESTION_FILE), &serde_json::to_vec(question)?)
 }
 
@@ -884,6 +884,13 @@ fn await_states(
         }
         std::thread::sleep(POLL_INTERVAL);
     }
+}
+
+/// `~/.claude` may be readable by other local users; what the owner typed is not for them.
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(dir)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {

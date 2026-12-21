@@ -505,7 +505,7 @@ async fn call_coordination_tool(id: Value, params: Option<&Value>, state: &Bridg
     // A provider turn must not stay active forever because a coordination
     // read stopped responding. Every tool result is useful even when it is a
     // typed timeout, and the model can then finish or report the failure.
-    let client = match reqwest::Client::builder()
+    let client = match crate::runtime_http::client_builder()
         .timeout(DEFAULT_HTTP_TIMEOUT)
         .build()
     {

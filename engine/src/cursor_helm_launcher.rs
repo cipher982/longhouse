@@ -829,7 +829,7 @@ fn coordination_token(
         url.trim_end_matches('/')
     );
     tokio::runtime::Runtime::new()?.block_on(async {
-        let response = reqwest::Client::new()
+        let response = crate::runtime_http::client()
             .post(endpoint)
             .header("X-Agents-Token", device_token)
             .send()

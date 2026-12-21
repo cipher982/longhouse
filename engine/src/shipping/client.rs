@@ -444,7 +444,7 @@ impl ShipperClient {
             );
         }
 
-        let client = reqwest::Client::builder()
+        let client = crate::runtime_http::client_builder()
             .default_headers(default_headers)
             .timeout(Duration::from_secs(config.timeout_seconds))
             .connect_timeout(Duration::from_secs(5))

@@ -31,7 +31,7 @@ pub(crate) fn remote_decision(
 ) -> Option<PermissionDecision> {
     let runtime = tokio::runtime::Runtime::new().ok()?;
     runtime.block_on(async move {
-        let client = reqwest::Client::builder()
+        let client = crate::runtime_http::client_builder()
             .timeout(REQUEST_TIMEOUT)
             .build()
             .ok()?;

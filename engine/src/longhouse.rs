@@ -59,6 +59,7 @@ mod managed_terminal;
 #[allow(dead_code)]
 #[path = "plaintext_http.rs"]
 mod plaintext_http;
+mod runtime_http;
 // Antigravity Helm runs agy under this PTY relay; the rest of its surface
 // belongs to the engine's Cursor and Claude Helm.
 #[path = "antigravity_helm_pty.rs"]
@@ -1107,7 +1108,7 @@ fn store_device_credentials(
     let runtime = tokio::runtime::Runtime::new()
         .map_err(anyhow::Error::from)
         .map_err(connect_failure("store_failed"))?;
-    let client = reqwest::Client::new();
+    let client = crate::runtime_http::client();
     runtime
         .block_on(async {
             let response = client
@@ -1425,7 +1426,7 @@ fn redeem_connect_code(
 ) -> anyhow::Result<RedeemedToken> {
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async {
-        let response = reqwest::Client::new()
+        let response = crate::runtime_http::client()
             .post(format!("{runtime_url}/api/devices/connect-codes/redeem"))
             .json(&json!({ "code": code, "code_verifier": verifier }))
             .timeout(Duration::from_secs(30))
@@ -1461,7 +1462,7 @@ fn redeem_connect_code(
 fn revoke_unstored_token(runtime_url: &str, redeemed: &RedeemedToken) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async {
-        let response = reqwest::Client::new()
+        let response = crate::runtime_http::client()
             .delete(format!(
                 "{runtime_url}/api/devices/tokens/{}",
                 percent_encode(&redeemed.id)
