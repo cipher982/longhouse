@@ -230,7 +230,7 @@ export function SubagentNode({ interaction }: { interaction: ToolInteraction }) 
       <ul className="tl-subagents__list">
         {treeRows.map(({ child, depth }) => {
           const tone = subagentLiveTone(child);
-          const metaParts: string[] = [];
+          const metaParts: string[] = [tone];
           if (child.duration_ms != null && child.duration_ms > 0) {
             metaParts.push(formatTurnDuration(child.duration_ms));
           }

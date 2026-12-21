@@ -1758,11 +1758,15 @@ fn subagent_sidecar_binding_fails_closed() {
     let lines = [line.as_str()];
 
     let missing = make_jsonl_file(dir.path(), "agent-amissing.jsonl", &lines);
-    assert!(parse_session_file(&missing, 0)
-        .unwrap()
-        .metadata
-        .subagent_tool_use_id
-        .is_none());
+    let parsed = parse_session_file(&missing, 0).unwrap();
+    assert!(parsed.metadata.subagent_tool_use_id.is_none());
+    let child = parsed
+        .provider_facts
+        .iter()
+        .find(|fact| fact.kind == "delegation.metadata")
+        .expect("the transcript names its own agent without a sidecar");
+    assert_eq!(child.payload["provider_session_id"], "a7bc5fa882b7a5890");
+    assert!(child.payload["metadata"].get("tool_use_id").is_none());
 
     let malformed = make_jsonl_file(dir.path(), "agent-amalformed.jsonl", &lines);
     std::fs::write(

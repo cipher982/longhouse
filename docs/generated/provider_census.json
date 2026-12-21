@@ -503,6 +503,7 @@
     {
       "path": "engine/src/pipeline/parser.rs",
       "providers": [
+        "claude",
         "omp",
         "pi"
       ]
@@ -1001,6 +1002,15 @@
       ]
     },
     {
+      "path": "ios/Tests/LonghouseIOSTests/Models/SubagentsTests.swift",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "omp"
+      ]
+    },
+    {
       "path": "ios/Tests/LonghouseIOSTests/Session/SessionViewModelTests.swift",
       "providers": [
         "claude",
@@ -1211,7 +1221,9 @@
       "path": "runtime-host/crates/longhouse-catalogd/src/store_session_views.rs",
       "providers": [
         "antigravity",
-        "codex"
+        "claude",
+        "codex",
+        "opencode"
       ]
     },
     {
@@ -2494,6 +2506,13 @@
       "providers": [
         "antigravity",
         "codex"
+      ]
+    },
+    {
+      "path": "web/src/features/session/__tests__/SubagentPanel.test.tsx",
+      "providers": [
+        "claude",
+        "omp"
       ]
     },
     {

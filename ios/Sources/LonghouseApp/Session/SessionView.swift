@@ -44,6 +44,7 @@ struct SessionView: View {
     @State private var isShowingPhotoPicker: Bool = false
     @State private var handoffRequest: HandoffSheetRequest?
     @State private var isShowingModelPicker: Bool = false
+    @State private var isShowingSubagents = false
     @State private var isShowingBugReport = false
     @State private var bugReportAutoStartFix = false
     @State private var isShowingBugReportSavedAlert = false
@@ -128,13 +129,21 @@ struct SessionView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                SessionNavigationHeader(
-                    title: viewModel.detail?.displayTitle ?? fallbackTitle,
-                    subtitle: viewModel.detail?.identitySubtitle ?? fallbackSubtitle,
-                    goalChipText: viewModel.detail?.goal?.trimmedObjective != nil
-                        ? viewModel.detail?.goal?.headerChipLabel()
-                        : nil
-                )
+                HStack(spacing: 6) {
+                    SessionNavigationHeader(
+                        title: viewModel.detail?.displayTitle ?? fallbackTitle,
+                        subtitle: viewModel.detail?.identitySubtitle ?? fallbackSubtitle,
+                        goalChipText: viewModel.detail?.goal?.trimmedObjective != nil
+                            ? viewModel.detail?.goal?.headerChipLabel()
+                            : nil
+                    )
+                    if !viewModel.roster.entries.isEmpty {
+                        SubagentBadge(count: viewModel.roster.entries.count) {
+                            isShowingSubagents = true
+                        }
+                    }
+                }
+                .frame(maxWidth: 260)
             }
             // Keep one trailing toolbar slot mounted for the entire push. The
             // loading glyph is the bounded placeholder; replacing its content
@@ -142,6 +151,9 @@ struct SessionView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 overflowMenu
             }
+        }
+        .task(id: viewModel.roster.nextDeadline) {
+            await viewModel.expireSubagents(at: viewModel.roster.nextDeadline)
         }
         .task(id: sessionId) {
             // The timeline owns the warm spare. A session route must issue its
@@ -156,9 +168,11 @@ struct SessionView: View {
             )
         }
         .onDisappear {
-            viewModel.pauseRealtime()
+            // The full-screen roster reads this route's live updates.
+            if !isShowingSubagents { viewModel.pauseRealtime() }
         }
         .onChange(of: sessionId) { _, _ in
+            isShowingSubagents = false
             composerModel = nil
             composerModelSessionId = nil
             composerModelWasChosen = false
@@ -281,6 +295,16 @@ struct SessionView: View {
                 onTranscriptDiagnostics: onTranscriptDiagnostics,
                 onOpenSubagent: onOpenSubagent,
                 onOpenSession: onOpenSession
+            )
+        }
+        .fullScreenCover(isPresented: $isShowingSubagents) {
+            SubagentRosterView(
+                model: viewModel,
+                refresh: {
+                    if let api = viewModel.apiFactory(appState.serverURL) {
+                        viewModel.loadSubagents(api: api, sessionId: sessionId)
+                    }
+                }
             )
         }
         .sheet(item: $viewModel.resumeIntent) { intent in
@@ -876,7 +900,7 @@ struct SessionView: View {
                     serverURL: appState.serverURL,
                     provider: viewModel.detail?.provider,
                     items: viewModel.items,
-                    subagents: viewModel.subagents,
+                    subagents: viewModel.roster.transcriptChildren,
                     submittedInputs: visibleSubmittedInputs,
                     errorMessage: viewModel.errorMessage,
                     sessionUnread: viewModel.detail?.stateFacts.unread == true,

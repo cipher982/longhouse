@@ -1432,11 +1432,16 @@ export async function createSessionResumeIntent(
   );
 }
 
-/** List the dynamic-workflow runs whose subagent threads live under a session.
- * Browser-cookie-authenticated via the /timeline router (NOT /agents, which is
- * machine-token auth). */
 /** One worker transcript a tool call spawned. */
 export interface SessionSubagent {
+  metadata?: {
+    origin_kind?: string | null;
+    finished_at?: string | null;
+    live_observed_at?: string | null;
+    live_valid_until?: string | null;
+    live_step_label?: string | null;
+    live_current_tool?: string | null;
+  };
   session_id: string;
   provider: string;
   provider_session_id?: string | null;
@@ -1468,7 +1473,17 @@ export interface SessionSubagent {
   last_visible_text_preview: string | null;
 }
 
+export interface SubagentReference {
+  kind: string;
+  session_id: string | null;
+  provider_session_id: string;
+  parent_tool_call_id?: string | null;
+  at?: string | null;
+  metadata?: Record<string, unknown>;
+}
+
 export interface SessionSubagentsResponse {
+  child_references?: SubagentReference[];
   session_id: string;
   children: SessionSubagent[];
 }
@@ -1483,7 +1498,7 @@ export async function fetchSessionSubagents(
   signal?: AbortSignal,
 ): Promise<SessionSubagentsResponse> {
   return request<SessionSubagentsResponse>(
-    `${TIMELINE_SESSIONS_PREFIX}/${sessionId}/subagents`,
+    `${TIMELINE_SESSIONS_PREFIX}/${sessionId}/subagents?limit=500`,
     { method: "GET", signal: withReadDeadline(signal) },
   );
 }

@@ -73,8 +73,8 @@
     },
     {
       "file": "src/features/session/useSessionWorkspace.ts",
-      "refetchInterval": 1,
-      "reason": "Workspace stream fallback: after a failed refresh, and once when a client-clock activity claim goes stale."
+      "refetchInterval": 2,
+      "reason": "A visible page with live workers refreshes their transcripts when the parent is silent. Workspace stream fallback: after a failed refresh, and once when a client-clock activity claim goes stale."
     },
     {
       "file": "src/features/speed/SpeedPage.tsx",

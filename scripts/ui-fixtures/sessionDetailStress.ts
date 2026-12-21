@@ -3613,6 +3613,8 @@ export function buildSessionClaudeFidelityFixture(): SessionDetailFixture {
       assistant_messages: 3,
       tool_calls: 9,
       title: "Audit parser fidelity",
+      finished: true,
+      last_activity_at: "2026-04-15T16:08:12Z",
       first_user_message_preview: null,
       last_visible_text_preview: null,
     },
@@ -3621,6 +3623,19 @@ export function buildSessionClaudeFidelityFixture(): SessionDetailFixture {
   let nextId = 9000;
   const at = (hhmmss: string) => `2026-04-15T${hhmmss}Z`;
   const events: AgentEvent[] = [
+    makeEvent(nextId++, "user", at("16:02:00"), {
+      content_text: "What should we check before rolling out the new parser?",
+    }),
+    makeEvent(nextId++, "assistant", at("16:02:30"), {
+      content_text: [
+        "I’ll check how an agent moves from the first tool call to its final result. The child transcript can arrive after the parent announces the work.",
+        "## Reading the timeline",
+        "The first check compares the task ID from the parent with the child’s transcript. The next compares the result with the final message. A parent may finish speaking while several children are still working.",
+        "## Reviewing the result",
+        "The session should keep the delegation visible while you read earlier messages. The assignment stays attached to its original tool call. The latest update belongs with the worker.",
+        "I’ll also test a long-running task, an interrupted task, and a task that finishes before its transcript reaches the server. Each should retain its own result.",
+      ].join("\n\n"),
+    }),
     makeEvent(nextId++, "user", at("16:08:00"), {
       content_text: "Audit Claude fidelity gaps across backend and clients and land them cleanly.",
     }),

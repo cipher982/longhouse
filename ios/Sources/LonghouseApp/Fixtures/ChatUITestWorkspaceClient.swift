@@ -129,13 +129,25 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
     }
 
     func sessionSubagents(id: String) async throws -> SessionSubagentsResponse {
-        guard fixtureName.hasPrefix("claude-fidelity") else {
+        guard id == sessionID, fixtureName.hasPrefix("claude-fidelity") || fixtureName == "subagent-roster" else {
             return SessionSubagentsResponse(sessionId: id, children: [])
         }
-        return SessionSubagentsResponse(
-            sessionId: id,
-            children: Self.claudeFidelitySubagents(parentSessionId: id)
-        )
+        var children = Self.claudeFidelitySubagents(parentSessionId: id)
+        if fixtureName == "subagent-roster" {
+            for (index, status) in ["failed", "completed"].enumerated() {
+                children.append(SessionSubagent(
+                    sessionId: "fixture-\(status)", provider: "claude", parentToolCallId: nil, runId: nil,
+                    startedAt: Self.claudeFidelityTimestamp(secondsAgo: 3600 + Double(index) * 90),
+                    lastActivityAt: Self.claudeFidelityTimestamp(secondsAgo: 30), endedAt: nil,
+                    userMessages: 1, assistantMessages: 1, toolCalls: 1,
+                    title: index == 0 ? "Run the smoke suite" : "Audit the fixture data",
+                    firstUserMessagePreview: nil,
+                    lastVisibleTextPreview: index == 0 ? "The test runner exited with code 1." : "All 12 examples passed.",
+                    finished: true, liveStatus: status
+                ))
+            }
+        }
+        return SessionSubagentsResponse(sessionId: id, children: children)
     }
 
     func sessionResumeIntent(id: String) async throws -> SessionResumeIntent {
@@ -175,6 +187,9 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
     }
 
     private static func titleForSession(fixtureName: String, sessionID: String) -> String {
+        if fixtureName == "subagent-roster", sessionID != "ui-test-chat-session" {
+            return "Checking release tag"
+        }
         guard fixtureName == "ended-codex-helm",
               sessionID == endedCodexHelmChildID else {
             return titleForFixture(fixtureName)
@@ -218,6 +233,15 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
                 end = at
             }
             return pagingResponse(id: id, range: max(0, end - limit)..<end, afterCursor: false)
+        }
+        if fixtureName == "subagent-roster", id != sessionID {
+            let event = Self.makeEvent(
+                id: 1, role: "assistant", content: "Worker session \(id)", timestamp: Self.fixedTimestamp(offset: 0)
+            )
+            return Self.makeMobileTail(
+                sessionID: id, events: [event], total: 1, pageOffset: 0, snapshotEventId: "1",
+                title: Self.titleForSession(fixtureName: fixtureName, sessionID: id)
+            )
         }
         let page = fixtureName == "benchmark-core"
             ? (events: events, pageOffset: 0)

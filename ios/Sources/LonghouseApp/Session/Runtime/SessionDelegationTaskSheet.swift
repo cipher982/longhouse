@@ -428,6 +428,7 @@ struct SessionDelegationTaskSheet: View {
     }
 
     private func effectiveStatus(for task: SessionDelegationTask) -> String {
+        if task.isRosterWorker { return SubagentRoster.Status(task: task).rawValue }
         let native = task.nativeProgress?.status?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return native.isEmpty ? task.status : native
     }
@@ -448,11 +449,11 @@ struct SessionDelegationTaskSheet: View {
 
     private func statusDotColor(for rawStatus: String) -> Color {
         switch rawStatus.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "running", "watching":
+        case "running", "watching", "queued", "starting":
             return Ember.flame
         case "waiting":
             return Ember.signalQuiet
-        case "completed", "done":
+        case "completed", "done", "finished":
             return Ember.signalLive
         case "failed", "error":
             return Ember.signalFault
@@ -504,6 +505,10 @@ struct SessionDelegationTaskSheet: View {
     }
 
     private func stepLine(for task: SessionDelegationTask) -> String? {
+        if task.isRosterWorker {
+            let status = SubagentRoster.Status(task: task)
+            if status.terminal || status == .queued { return nil }
+        }
         guard let progress = task.nativeProgress else { return nil }
         let tool = progress.currentTool?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let intent = progress.lastIntent?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

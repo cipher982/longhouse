@@ -133,12 +133,14 @@ pub(super) fn claude_subagent_id_from_label(label: &str) -> Option<String> {
 }
 
 pub(super) fn build_claude_delegation_metadata_fact(
-    meta_raw: &str,
+    meta_raw: Option<&str>,
     metadata: &mut SessionMetadata,
     label: &str,
     emit_offset: Option<u64>,
 ) -> Option<ParsedProviderFact> {
-    let sidecar = serde_json::from_str::<SubagentSidecarMeta>(meta_raw).ok()?;
+    let sidecar = meta_raw
+        .and_then(|raw| serde_json::from_str::<SubagentSidecarMeta>(raw).ok())
+        .unwrap_or_default();
     if metadata.subagent_depth.is_none() {
         metadata.subagent_depth = sidecar.spawn_depth;
     }

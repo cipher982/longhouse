@@ -48,7 +48,6 @@ use crate::store_visibility_ws::{
 const DELIVERING_STALE_AFTER_SECS: i64 = 180;
 const MAX_DELIVERY_AGE_SECS: i64 = 30 * 60;
 const ACTIVE_TURN_EXPIRY_REFRESH_STEP_SECS: i64 = 5 * 60;
-const UNFINISHED_SUBAGENT_RUNNING_WINDOW_SECS: i64 = 15 * 60;
 const SESSION_READ_DELEGATION_FACT_LIMIT: usize = 256;
 
 fn encode_sqlite_dt(raw: Option<&str>) -> Value {
@@ -547,6 +546,194 @@ fn launch_attempt_to_result_json(
     )))
 }
 
+// Some older children have no catalog parent. Require two independent
+// identifiers (the call and the worker), on the same machine and account.
+// The time range bounds the indexed scan only. A result can be written
+// hours after a spawn, or just before the last transcript batch arrives.
+fn orphan_workers(
+    conn: &Connection,
+    parent: &str,
+    provider: &str,
+    owner: &str,
+    machine: Option<&str>,
+    references: &[Value],
+) -> Result<Vec<String>, StoreError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT c.session_id, c.subagent_parent_tool_call_id, f.payload_json
+         FROM sessions AS c INDEXED BY ix_sessions_timeline
+         JOIN session_provider_facts f ON f.session_id=c.session_id AND f.kind='delegation.metadata'
+         WHERE c.last_activity_at BETWEEN datetime(?1,'-1 day') AND datetime(?2,'+1 day')
+           AND c.started_at >= (SELECT started_at FROM sessions WHERE session_id=?3)
+           AND c.provider=?4 AND c.owner_id=?5 AND c.machine_id IS ?6
+           AND c.is_subagent=1 AND c.subagent_parent_session_id IS NULL
+           AND c.subagent_parent_tool_call_id IS NOT NULL
+           AND c.origin_kind IS NOT 'hatch_automation'
+           AND NOT EXISTS (
+             SELECT 1 FROM sessions p WHERE p.provider=c.provider
+               AND p.provider_session_id=c.subagent_parent_provider_session_id
+               AND p.owner_id=c.owner_id AND p.machine_id IS c.machine_id AND p.session_id<>?3
+           )",
+        )
+        .map_err(StoreError::from)?;
+    let mut keys = HashMap::new();
+    for reference in references {
+        if let (Some(call), Some(native)) = (
+            reference["parent_tool_call_id"].as_str(),
+            reference["provider_session_id"].as_str(),
+        ) {
+            keys.insert((call.to_owned(), native.to_owned()), HashSet::new());
+        }
+    }
+    let mut rows = stmt
+        .query(params![
+            references.last().and_then(|r| r["at"].as_str()),
+            references.first().and_then(|r| r["at"].as_str()),
+            parent,
+            provider,
+            owner,
+            machine
+        ])
+        .map_err(StoreError::from)?;
+    while let Some(row) = rows.next().map_err(StoreError::from)? {
+        let call: String = row.get(1).map_err(StoreError::from)?;
+        let raw: String = row.get(2).map_err(StoreError::from)?;
+        let Ok(fact) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(native) = fact["provider_session_id"].as_str() else {
+            continue;
+        };
+        if let Some(ids) = keys.get_mut(&(call, native.to_owned())) {
+            ids.insert(row.get::<_, String>(0).map_err(StoreError::from)?);
+        }
+    }
+    Ok(keys
+        .into_values()
+        .filter(|ids| ids.len() == 1)
+        .flatten()
+        .collect())
+}
+
+// A nonterminal observation (for example, another Codex interaction)
+// invalidates earlier results for that worker.
+#[derive(Clone, Copy)]
+struct WorkerObservation {
+    at: DateTime<Utc>,
+    terminal: Option<&'static str>,
+}
+
+fn worker_terminal(state: Option<&str>) -> Option<&'static str> {
+    match state {
+        Some("interrupted" | "aborted") => Some("cancelled"),
+        Some("error") => Some("failed"),
+        other => {
+            longhouse_catalog_core::provider_facts::normalize_task_notification_terminal_status(
+                other,
+            )
+        }
+    }
+}
+
+fn worker_outcomes(
+    conn: &Connection,
+    parent_id: &str,
+    provider: &str,
+) -> Result<HashMap<String, WorkerObservation>, StoreError> {
+    use longhouse_catalog_core::provider_facts::task_notification_entries;
+    let (kind, id_field, state_field) = match provider {
+        "codex" | "opencode" => ("delegation.activity", "provider_session_id", "kind"),
+        "claude" => ("delegation.task_notification", "task_id", "status"),
+        _ => return Ok(HashMap::new()),
+    };
+    let mut stmt = conn
+        .prepare(
+            "SELECT at, payload_json FROM session_provider_facts
+         WHERE session_id = ?1 AND kind = ?2 ORDER BY at DESC, source_position DESC, id DESC",
+        )
+        .map_err(StoreError::from)?;
+    let mut rows = stmt
+        .query(params![parent_id, kind])
+        .map_err(StoreError::from)?;
+    let mut outcomes = HashMap::new();
+    while let Some(row) = rows.next().map_err(StoreError::from)? {
+        let raw: String = row.get(1).map_err(StoreError::from)?;
+        let Ok(fact) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let at: Option<String> = row.get(0).map_err(StoreError::from)?;
+        let Some(at) = at.as_deref().and_then(parse_sqlite_utc) else {
+            continue;
+        };
+        for item in task_notification_entries(&fact) {
+            if item.get("interim").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let Some(id) = non_empty_trimmed(item.get(id_field).and_then(Value::as_str)) else {
+                continue;
+            };
+            outcomes.entry(id).or_insert_with(|| WorkerObservation {
+                at,
+                terminal: worker_terminal(item.get(state_field).and_then(Value::as_str)),
+            });
+        }
+    }
+    Ok(outcomes)
+}
+
+fn worker_result(
+    parent: Option<WorkerObservation>,
+    spawn: Option<&Value>,
+    extra: Option<&Map<String, Value>>,
+    hatch: bool,
+    started: Option<&str>,
+    last_activity: Option<&str>,
+) -> Option<(DateTime<Utc>, &'static str)> {
+    let field = |k: &str| extra.and_then(|m| m.get(k)).and_then(Value::as_str);
+    let spawn_result = spawn.and_then(|r| {
+        Some(WorkerObservation {
+            at: parse_sqlite_utc(r["at"].as_str()?)?,
+            terminal: worker_terminal(r["metadata"]["status"].as_str()),
+        })
+    });
+    // A child turn result can stand in for a missing parent notification.
+    // In particular, a successful Codex spawn says nothing about its result.
+    let turn = field("turn_at").and_then(parse_sqlite_utc).map(|at| {
+        let outcome = field("turn_outcome");
+        let terminal = if hatch && outcome == Some("stop_hook_summary") {
+            Some("completed")
+        } else {
+            worker_terminal(outcome)
+        };
+        WorkerObservation { at, terminal }
+    });
+    let event = [spawn_result, turn, parent]
+        .into_iter()
+        .flatten()
+        .max_by_key(|obs| obs.at)?;
+    let terminal = event.terminal?;
+    // An interrupt may be flushed just before the worker records its last
+    // abort row. Never apply this tolerance to renewed live activity.
+    let flush = if matches!(terminal, "failed" | "cancelled") {
+        Duration::seconds(5)
+    } else {
+        Duration::zero()
+    };
+    if started
+        .and_then(parse_sqlite_utc)
+        .is_some_and(|at| at > event.at)
+        || last_activity
+            .and_then(parse_sqlite_utc)
+            .is_some_and(|at| at > event.at + flush)
+        || field("live_observed_at")
+            .and_then(parse_sqlite_utc)
+            .is_some_and(|at| at > event.at)
+    {
+        return None;
+    }
+    Some((event.at, terminal))
+}
+
 /// Helper: enrich subagent child stats matching `_enrich_subagent_child_stats`.
 pub(crate) fn enrich_subagent_child_stats(
     conn: &Connection,
@@ -584,12 +771,12 @@ pub(crate) fn enrich_subagent_child_stats(
         .collect::<Vec<_>>()
         .join(", ");
 
-    // 1. Provider facts: delegation.metadata, step.usage, turn.duration
+    // 1. Provider facts: delegation.metadata, step.usage, turn.duration, turn.end
     {
         let sql = format!(
-            "SELECT session_id, kind, payload_json FROM session_provider_facts \
+            "SELECT session_id, kind, payload_json, at FROM session_provider_facts \
              WHERE session_id IN ({placeholders}) \
-               AND kind IN ('delegation.metadata', 'step.usage', 'turn.duration') \
+               AND kind IN ('delegation.metadata', 'step.usage', 'turn.duration', 'turn.end') \
              ORDER BY at ASC, source_position ASC, id ASC"
         );
         let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
@@ -599,20 +786,37 @@ pub(crate) fn enrich_subagent_child_stats(
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
                 ))
             })
             .map_err(StoreError::from)?;
         for r in rows {
-            let (sid, kind, raw_payload) = r.map_err(StoreError::from)?;
+            let (sid, kind, raw_payload, at) = r.map_err(StoreError::from)?;
             let Some(entry) = stats.get_mut(&sid) else {
                 continue;
             };
-            let Some(Value::Object(payload)) =
-                raw_payload.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok())
+            let Some(Value::Object(payload)) = raw_payload
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
             else {
                 continue;
             };
+            if matches!(kind.as_str(), "turn.end" | "turn.duration")
+                && payload.contains_key("outcome")
+            {
+                entry.extra.insert("turn_at".into(), json!(at));
+                entry
+                    .extra
+                    .insert("turn_outcome".into(), payload["outcome"].clone());
+            }
             if kind == "delegation.metadata" {
+                if let Some(native) =
+                    non_empty_trimmed(payload.get("provider_session_id").and_then(Value::as_str))
+                {
+                    entry
+                        .extra
+                        .insert("provider_session_id".into(), Value::String(native));
+                }
                 let meta = match payload.get("metadata") {
                     Some(Value::Object(m)) => m,
                     _ => &payload,
@@ -773,10 +977,10 @@ pub(crate) fn enrich_subagent_child_stats(
                 continue;
             };
             let valid_until = valid_until_raw.as_deref().and_then(parse_sqlite_utc);
-            if let Some(vu) = valid_until {
-                if vu <= now {
-                    continue;
-                }
+            // A transcript ending in a tool call is not a live execution lease.
+            // Only a fresh activity head can claim running or waiting.
+            if !valid_until.is_some_and(|deadline| deadline > now) {
+                continue;
             }
             let (live_status, tool_name, step_label) = extract_activity_head_state(
                 None,
@@ -820,53 +1024,6 @@ pub(crate) fn enrich_subagent_child_stats(
         }
     }
 
-    // 3. Unfinished subagents without live_status
-    let unfinished: Vec<String> = stats
-        .iter()
-        .filter(|(_, e)| {
-            !e.extra.contains_key("live_status")
-                && e.extra.get("finished").and_then(Value::as_bool) == Some(false)
-        })
-        .map(|(sid, _)| sid.clone())
-        .collect();
-    if !unfinished.is_empty() {
-        let ph: String = (0..unfinished.len())
-            .map(|i| format!("?{}", i + 1))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let horizon = now - Duration::seconds(UNFINISHED_SUBAGENT_RUNNING_WINDOW_SECS);
-        let sql = format!("SELECT session_id, last_activity_at FROM sessions WHERE session_id IN ({ph})");
-        let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
-        let rows = stmt
-            .query_map(params_from_iter(unfinished.iter()), |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
-            })
-            .map_err(StoreError::from)?;
-        for r in rows {
-            let (sid, last_act_raw) = r.map_err(StoreError::from)?;
-            if let Some(last_act) = last_act_raw.as_deref().and_then(parse_sqlite_utc) {
-                if last_act > horizon {
-                    if let Some(entry) = stats.get_mut(&sid) {
-                        entry.extra.insert(
-                            "live_status".to_string(),
-                            Value::String("running".to_string()),
-                        );
-                        entry.extra.insert(
-                            "live_observed_at".to_string(),
-                            Value::String(format_python_utc_iso(last_act)),
-                        );
-                        entry.extra.insert(
-                            "live_valid_until".to_string(),
-                            Value::String(format_python_utc_iso(
-                                last_act + Duration::seconds(UNFINISHED_SUBAGENT_RUNNING_WINDOW_SECS),
-                            )),
-                        );
-                    }
-                }
-            }
-        }
-    }
-
     let mut out: HashMap<String, Map<String, Value>> = HashMap::with_capacity(stats.len());
     for (sid, entry) in stats {
         let context_tokens = entry.extra.get("context_tokens").and_then(Value::as_i64);
@@ -886,6 +1043,10 @@ pub(crate) fn enrich_subagent_child_stats(
             "description",
             "is_fork",
             "parent_agent_id",
+            "parent_tool_call_id",
+            "provider_session_id",
+            "turn_at",
+            "turn_outcome",
             "spawn_depth",
             "finished",
             "live_status",
@@ -1149,285 +1310,16 @@ impl CatalogReadStore {
                 }));
             };
 
-            let mut frontier_session_ids: Vec<String> = vec![session_id.to_string()];
-            let mut frontier_native_ids: HashSet<String> = HashSet::new();
-            if let Some(pn) = non_empty_trimmed(parent_native.as_deref()) {
-                frontier_native_ids.insert(pn);
-            }
-            {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT a.alias_value FROM live_session_thread_aliases a \
-                         JOIN live_session_threads t ON t.id = a.thread_id \
-                         WHERE t.session_id = ?1 AND a.alias_kind = 'provider_session_id'",
-                    )
-                    .map_err(StoreError::from)?;
-                let rows = stmt
-                    .query_map(params![session_id], |r| r.get::<_, Option<String>>(0))
-                    .map_err(StoreError::from)?;
-                for r in rows {
-                    if let Some(a) = non_empty_trimmed(r.map_err(StoreError::from)?.as_deref()) {
-                        frontier_native_ids.insert(a);
-                    }
-                }
-            }
-
-            struct ChildRow {
-                session_id: String,
-                provider: String,
-                provider_session_id: Option<String>,
-                started_at: Option<String>,
-                last_activity_at: Option<String>,
-                ended_at: Option<String>,
-                user_messages: i64,
-                assistant_messages: i64,
-                tool_calls: i64,
-                summary_title: Option<String>,
-                first_user_message_preview: Option<String>,
-                last_visible_text_preview: Option<String>,
-                subagent_parent_session_id: Option<String>,
-                subagent_parent_tool_call_id: Option<String>,
-                subagent_run_id: Option<String>,
-            }
-
-            let mut visited_ids: HashSet<String> = HashSet::new();
-            visited_ids.insert(session_id.to_string());
-            let mut rows: Vec<ChildRow> = Vec::new();
-
-            for _depth in 0..8 {
-                if (frontier_session_ids.is_empty() && frontier_native_ids.is_empty())
-                    || rows.len() >= child_limit
-                {
-                    break;
-                }
-                let mut sql_params: Vec<rusqlite::types::Value> = Vec::new();
-                let mut next_idx = 1usize;
-                let mut parent_clauses: Vec<String> = Vec::new();
-                if !frontier_session_ids.is_empty() {
-                    let ph: Vec<String> = frontier_session_ids
-                        .iter()
-                        .map(|s| {
-                            sql_params.push(rusqlite::types::Value::Text(s.clone()));
-                            let p = format!("?{next_idx}");
-                            next_idx += 1;
-                            p
-                        })
-                        .collect();
-                    parent_clauses.push(format!("subagent_parent_session_id IN ({})", ph.join(", ")));
-                }
-                if !frontier_native_ids.is_empty() {
-                    let mut sorted_natives: Vec<String> =
-                        frontier_native_ids.iter().cloned().collect();
-                    sorted_natives.sort();
-                    let ph: Vec<String> = sorted_natives
-                        .iter()
-                        .map(|s| {
-                            sql_params.push(rusqlite::types::Value::Text(s.clone()));
-                            let p = format!("?{next_idx}");
-                            next_idx += 1;
-                            p
-                        })
-                        .collect();
-                    parent_clauses.push(format!(
-                        "subagent_parent_provider_session_id IN ({})",
-                        ph.join(", ")
-                    ));
-                }
-
-                let owner_p = format!("?{next_idx}");
-                next_idx += 1;
-                sql_params.push(rusqlite::types::Value::Text(owner_id.to_string()));
-
-                let machine_clause = if let Some(ref mid) = parent_machine_id {
-                    let p = format!("?{next_idx}");
-                    next_idx += 1;
-                    sql_params.push(rusqlite::types::Value::Text(mid.clone()));
-                    format!("machine_id = {p}")
-                } else {
-                    "machine_id IS NULL".to_string()
-                };
-
-                let prov_p = format!("?{next_idx}");
-                next_idx += 1;
-                sql_params.push(rusqlite::types::Value::Text(parent_provider.clone()));
-
-                let mut sorted_visited: Vec<String> = visited_ids.iter().cloned().collect();
-                sorted_visited.sort();
-                let vis_ph: Vec<String> = sorted_visited
-                    .iter()
-                    .map(|s| {
-                        sql_params.push(rusqlite::types::Value::Text(s.clone()));
-                        let p = format!("?{next_idx}");
-                        next_idx += 1;
-                        p
-                    })
-                    .collect();
-
-                let rem_limit = (child_limit - rows.len()) as i64;
-                let lim_p = format!("?{next_idx}");
-                sql_params.push(rusqlite::types::Value::Integer(rem_limit));
-
-                let sql = format!(
-                    "SELECT session_id, provider, provider_session_id, started_at, \
-                            last_activity_at, ended_at, COALESCE(user_messages, 0), \
-                            COALESCE(assistant_messages, 0), COALESCE(tool_calls, 0), \
-                            summary_title, first_user_message_preview, \
-                            last_visible_text_preview, subagent_parent_session_id, \
-                            subagent_parent_tool_call_id, subagent_run_id \
-                     FROM sessions \
-                     WHERE ({parent_match}) \
-                       AND ( \
-                           is_subagent = 1 OR EXISTS ( \
-                               SELECT 1 FROM live_session_threads t \
-                               WHERE t.session_id = sessions.session_id \
-                                 AND t.is_primary = 1 AND t.branch_kind = 'subagent' \
-                           ) \
-                       ) \
-                       AND owner_id = {owner_p} \
-                       AND {machine_clause} \
-                       AND (provider = {prov_p} OR subagent_run_id IS NOT NULL OR origin_kind = 'hatch_automation') \
-                       AND session_id NOT IN ({vis}) \
-                     ORDER BY started_at ASC, session_id ASC \
-                     LIMIT {lim_p}",
-                    parent_match = parent_clauses.join(" OR "),
-                    vis = vis_ph.join(", "),
-                );
-
-                let mut hop_rows: Vec<ChildRow> = Vec::new();
-                {
-                    let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
-                    let mapped = stmt
-                        .query_map(params_from_iter(sql_params.iter()), |r| {
-                            Ok(ChildRow {
-                                session_id: r.get(0)?,
-                                provider: r.get(1)?,
-                                provider_session_id: r.get(2)?,
-                                started_at: r.get(3)?,
-                                last_activity_at: r.get(4)?,
-                                ended_at: r.get(5)?,
-                                user_messages: r.get(6)?,
-                                assistant_messages: r.get(7)?,
-                                tool_calls: r.get(8)?,
-                                summary_title: r.get(9)?,
-                                first_user_message_preview: r.get(10)?,
-                                last_visible_text_preview: r.get(11)?,
-                                subagent_parent_session_id: r.get(12)?,
-                                subagent_parent_tool_call_id: r.get(13)?,
-                                subagent_run_id: r.get(14)?,
-                            })
-                        })
-                        .map_err(StoreError::from)?;
-                    for hr in mapped {
-                        hop_rows.push(hr.map_err(StoreError::from)?);
-                    }
-                }
-                if hop_rows.is_empty() {
-                    break;
-                }
-                let mut next_session_ids: Vec<String> = Vec::new();
-                let mut next_native_ids: HashSet<String> = HashSet::new();
-                for row in hop_rows {
-                    if !visited_ids.insert(row.session_id.clone()) {
-                        continue;
-                    }
-                    next_session_ids.push(row.session_id.clone());
-                    if let Some(cn) = non_empty_trimmed(row.provider_session_id.as_deref()) {
-                        next_native_ids.insert(cn);
-                    }
-                    rows.push(row);
-                }
-                if !next_session_ids.is_empty() {
-                    let ph: String = (0..next_session_ids.len())
-                        .map(|i| format!("?{}", i + 1))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let alias_sql = format!(
-                        "SELECT a.alias_value FROM live_session_thread_aliases a \
-                         JOIN live_session_threads t ON t.id = a.thread_id \
-                         WHERE t.session_id IN ({ph}) AND a.alias_kind = 'provider_session_id'"
-                    );
-                    let mut stmt = conn.prepare(&alias_sql).map_err(StoreError::from)?;
-                    let alias_rows = stmt
-                        .query_map(params_from_iter(next_session_ids.iter()), |r| {
-                            r.get::<_, Option<String>>(0)
-                        })
-                        .map_err(StoreError::from)?;
-                    for ar in alias_rows {
-                        if let Some(cl) = non_empty_trimmed(ar.map_err(StoreError::from)?.as_deref())
-                        {
-                            next_native_ids.insert(cl);
-                        }
-                    }
-                }
-                frontier_session_ids = next_session_ids;
-                frontier_native_ids = next_native_ids;
-            }
-
-            let child_ids: Vec<String> = rows.iter().map(|r| r.session_id.clone()).collect();
-            let mut alias_map: BTreeMap<String, String> = BTreeMap::new();
-            let mut native_to_child_session_id: HashMap<String, String> = HashMap::new();
-            for row in &rows {
-                if let Some(ref psid) = row.provider_session_id {
-                    if !psid.is_empty() {
-                        alias_map.insert(row.session_id.clone(), psid.clone());
-                    }
-                }
-                for v in subagent_native_variants(row.provider_session_id.as_deref()) {
-                    native_to_child_session_id
-                        .entry(v)
-                        .or_insert_with(|| row.session_id.clone());
-                }
-            }
-            if !child_ids.is_empty() {
-                let ph: String = (0..child_ids.len())
-                    .map(|i| format!("?{}", i + 1))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let sql = format!(
-                    "SELECT t.session_id, a.alias_value FROM live_session_thread_aliases a \
-                     JOIN live_session_threads t ON t.id = a.thread_id \
-                     WHERE t.session_id IN ({ph}) AND a.alias_kind = 'provider_session_id'"
-                );
-                let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
-                let alias_rows = stmt
-                    .query_map(params_from_iter(child_ids.iter()), |r| {
-                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                    })
-                    .map_err(StoreError::from)?;
-                for ar in alias_rows {
-                    let (cid, val) = ar.map_err(StoreError::from)?;
-                    alias_map.entry(cid.clone()).or_insert_with(|| val.clone());
-                    for v in subagent_native_variants(Some(&val)) {
-                        native_to_child_session_id
-                            .entry(v)
-                            .or_insert_with(|| cid.clone());
-                    }
-                }
-            }
-
-            let enriched_by_child = enrich_subagent_child_stats(conn, &child_ids, Utc::now())?;
-
-            let mut children_by_tool_call: HashMap<String, Vec<String>> = HashMap::new();
-            for row in &rows {
-                if let Some(tcid) = non_empty_trimmed(row.subagent_parent_tool_call_id.as_deref()) {
-                    children_by_tool_call
-                        .entry(tcid)
-                        .or_default()
-                        .push(row.session_id.clone());
-                }
-            }
-
             // Delegation spawn facts for parent session
             let mut references: Vec<Value> = Vec::new();
-            let mut metadata_by_native: HashMap<String, Map<String, Value>> = HashMap::new();
             {
                 let mut stmt = conn
                     .prepare(
                         "SELECT kind, source_epoch, source_position, at, payload_json \
                          FROM session_provider_facts \
                          WHERE session_id = ?1 \
-                           AND kind IN ('delegation.metadata', 'delegation.spawn', 'delegation.activity') \
-                         ORDER BY source_position ASC, kind ASC, id ASC \
+                           AND kind = 'delegation.spawn' \
+                         ORDER BY at DESC, source_position DESC, id DESC \
                          LIMIT ?2",
                     )
                     .map_err(StoreError::from)?;
@@ -1473,35 +1365,8 @@ impl CatalogReadStore {
                             .and_then(Value::as_object)
                             .cloned()
                             .unwrap_or_default();
-                        for v in subagent_native_variants(Some(native_id)) {
-                            metadata_by_native.entry(v).or_insert_with(|| metadata.clone());
-                        }
-                        let mut resolved = alias_map.iter().find_map(|(cid, val)| {
-                            if subagent_native_variants(Some(val.as_str()))
-                                .iter()
-                                .any(|v| v == native_id)
-                            {
-                                Some(cid.clone())
-                            } else {
-                                None
-                            }
-                        });
-                        if resolved.is_none() {
-                            if let Some(ptcid) = child_obj
-                                .get("parent_tool_call_id")
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                            {
-                                if let Some(cands) = children_by_tool_call.get(ptcid) {
-                                    if cands.len() == 1 {
-                                        resolved = Some(cands[0].clone());
-                                    }
-                                }
-                            }
-                        }
                         references.push(json!({
-                            "session_id": resolved,
+                            "session_id": null,
                             "provider_session_id": native_id,
                             "parent_tool_call_id": child_obj.get("parent_tool_call_id").cloned().unwrap_or(Value::Null),
                             "metadata": Value::Object(metadata),
@@ -1520,6 +1385,377 @@ impl CatalogReadStore {
                 }
             }
 
+            // Older Antigravity transcripts can predate the sidecar importer.
+            // Recover only the exact conversation the parent explicitly spawned.
+            // Never claim a reused native id, a fork or a conflicting parent.
+            let mut recovered = Vec::new();
+            if parent_provider == "antigravity" && !references.is_empty() {
+                let mut lookup = conn.prepare(
+                    "SELECT session_id, subagent_parent_session_id IS NULL AND
+                            subagent_parent_provider_session_id IS NULL AND origin_kind IS NULL
+                     FROM sessions WHERE provider = ?1 AND provider_session_id = ?2
+                       AND owner_id = ?3 AND machine_id IS ?4 LIMIT 2"
+                ).map_err(StoreError::from)?;
+                for reference in &references {
+                    let mut matches = lookup.query(params![
+                        parent_provider, reference["provider_session_id"].as_str(),
+                        owner_id, parent_machine_id
+                    ]).map_err(StoreError::from)?;
+                    if let Some(row) = matches.next().map_err(StoreError::from)? {
+                        let id: String = row.get(0).map_err(StoreError::from)?;
+                        if row.get::<_, bool>(1).map_err(StoreError::from)?
+                            && id != session_id && matches.next().map_err(StoreError::from)?.is_none()
+                        {
+                            recovered.push(id);
+                        }
+                    }
+                }
+            }
+
+            if matches!(parent_provider.as_str(), "claude" | "opencode") && !references.is_empty() {
+                recovered.extend(orphan_workers(conn, session_id, &parent_provider, owner_id,
+                    parent_machine_id.as_deref(), &references)?);
+            }
+
+            let mut frontier_session_ids: Vec<String> = vec![session_id.to_string()];
+            let mut frontier_native_ids: HashSet<String> = HashSet::new();
+            if let Some(pn) = non_empty_trimmed(parent_native.as_deref()) {
+                frontier_native_ids.insert(pn);
+            }
+            {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT a.alias_value FROM live_session_thread_aliases a \
+                         JOIN live_session_threads t ON t.id = a.thread_id \
+                         WHERE t.session_id = ?1 AND a.alias_kind = 'provider_session_id'",
+                    )
+                    .map_err(StoreError::from)?;
+                let rows = stmt
+                    .query_map(params![session_id], |r| r.get::<_, Option<String>>(0))
+                    .map_err(StoreError::from)?;
+                for r in rows {
+                    if let Some(a) = non_empty_trimmed(r.map_err(StoreError::from)?.as_deref()) {
+                        frontier_native_ids.insert(a);
+                    }
+                }
+            }
+
+            struct ChildRow {
+                session_id: String,
+                provider: String,
+                provider_session_id: Option<String>,
+                started_at: Option<String>,
+                last_activity_at: Option<String>,
+                ended_at: Option<String>,
+                user_messages: i64,
+                assistant_messages: i64,
+                tool_calls: i64,
+                summary_title: Option<String>,
+                first_user_message_preview: Option<String>,
+                last_visible_text_preview: Option<String>,
+                subagent_parent_session_id: Option<String>,
+                subagent_parent_tool_call_id: Option<String>,
+                subagent_run_id: Option<String>,
+                parent_native: Option<String>,
+                origin_kind: Option<String>,
+            }
+
+            let mut visited_ids: HashSet<String> = HashSet::new();
+            visited_ids.insert(session_id.to_string());
+            let mut rows: Vec<ChildRow> = Vec::new();
+
+            let mut direct_ids = HashSet::new();
+            for depth in 0..8 {
+                if (frontier_session_ids.is_empty() && frontier_native_ids.is_empty())
+                    || rows.len() >= child_limit
+                {
+                    break;
+                }
+                let mut sql_params: Vec<rusqlite::types::Value> = Vec::new();
+                let mut next_idx = 1usize;
+                let mut parent_clauses: Vec<String> = Vec::new();
+                if !frontier_session_ids.is_empty() {
+                    let ph: Vec<String> = frontier_session_ids
+                        .iter()
+                        .map(|s| {
+                            sql_params.push(rusqlite::types::Value::Text(s.clone()));
+                            let p = format!("?{next_idx}");
+                            next_idx += 1;
+                            p
+                        })
+                        .collect();
+                    parent_clauses.push(format!("subagent_parent_session_id IN ({})", ph.join(", ")));
+                }
+                if !frontier_native_ids.is_empty() {
+                    let mut sorted_natives: Vec<String> =
+                        frontier_native_ids.iter().cloned().collect();
+                    sorted_natives.sort();
+                    let ph: Vec<String> = sorted_natives
+                        .iter()
+                        .map(|s| {
+                            sql_params.push(rusqlite::types::Value::Text(s.clone()));
+                            let p = format!("?{next_idx}");
+                            next_idx += 1;
+                            p
+                        })
+                        .collect();
+                    parent_clauses.push(format!(
+                        "(subagent_parent_session_id IS NULL AND subagent_parent_provider_session_id IN ({}))",
+                        ph.join(", ")
+                    ));
+                }
+
+                let recovery = if depth == 0 && !recovered.is_empty() {
+                    let params = recovered.iter().map(|id| {
+                        sql_params.push(rusqlite::types::Value::Text(id.clone()));
+                        next_idx += 1;
+                        format!("?{}", next_idx - 1)
+                    }).collect::<Vec<_>>();
+                    format!("OR session_id IN ({})", params.join(", "))
+                } else {
+                    String::new()
+                };
+                let owner_p = format!("?{next_idx}");
+                next_idx += 1;
+                sql_params.push(rusqlite::types::Value::Text(owner_id.to_string()));
+
+                let machine_clause = if let Some(ref mid) = parent_machine_id {
+                    let p = format!("?{next_idx}");
+                    next_idx += 1;
+                    sql_params.push(rusqlite::types::Value::Text(mid.clone()));
+                    format!("machine_id = {p}")
+                } else {
+                    "machine_id IS NULL".to_string()
+                };
+
+                let prov_p = format!("?{next_idx}");
+                next_idx += 1;
+                sql_params.push(rusqlite::types::Value::Text(parent_provider.clone()));
+
+                let mut sorted_visited: Vec<String> = visited_ids.iter().cloned().collect();
+                sorted_visited.sort();
+                let vis_ph: Vec<String> = sorted_visited
+                    .iter()
+                    .map(|s| {
+                        sql_params.push(rusqlite::types::Value::Text(s.clone()));
+                        let p = format!("?{next_idx}");
+                        next_idx += 1;
+                        p
+                    })
+                    .collect();
+
+                let rem_limit = (child_limit - rows.len()) as i64;
+                let lim_p = format!("?{next_idx}");
+                sql_params.push(rusqlite::types::Value::Integer(rem_limit));
+
+                let sql = format!(
+                    "SELECT session_id, provider, provider_session_id, started_at, \
+                            last_activity_at, ended_at, COALESCE(user_messages, 0), \
+                            COALESCE(assistant_messages, 0), COALESCE(tool_calls, 0), \
+                            summary_title, first_user_message_preview, \
+                            last_visible_text_preview, subagent_parent_session_id, \
+                            subagent_parent_tool_call_id, subagent_run_id, origin_kind, subagent_parent_provider_session_id \
+                     FROM sessions \
+                     WHERE ((({parent_match}) \
+                       AND ( \
+                           is_subagent = 1 OR EXISTS ( \
+                               SELECT 1 FROM live_session_threads t \
+                               WHERE t.session_id = sessions.session_id \
+                                 AND t.is_primary = 1 AND t.branch_kind = 'subagent' \
+                           ) \
+                       ) \
+                       ) {recovery}) AND owner_id = {owner_p} \
+                       AND {machine_clause} \
+                       AND (provider = {prov_p} OR subagent_run_id IS NOT NULL OR origin_kind = 'hatch_automation') \
+                       AND session_id NOT IN ({vis}) \
+                     ORDER BY started_at DESC, session_id ASC \
+                     LIMIT {lim_p}",
+                    parent_match = parent_clauses.join(" OR "),
+                    vis = vis_ph.join(", "),
+                );
+
+                let mut hop_rows: Vec<ChildRow> = Vec::new();
+                {
+                    let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
+                    let mapped = stmt
+                        .query_map(params_from_iter(sql_params.iter()), |r| {
+                            Ok(ChildRow {
+                                session_id: r.get(0)?,
+                                provider: r.get(1)?,
+                                provider_session_id: r.get(2)?,
+                                started_at: r.get(3)?,
+                                last_activity_at: r.get(4)?,
+                                ended_at: r.get(5)?,
+                                user_messages: r.get(6)?,
+                                assistant_messages: r.get(7)?,
+                                tool_calls: r.get(8)?,
+                                summary_title: r.get(9)?,
+                                first_user_message_preview: r.get(10)?,
+                                last_visible_text_preview: r.get(11)?,
+                                subagent_parent_session_id: r.get(12)?,
+                                subagent_parent_tool_call_id: r.get(13)?,
+                                subagent_run_id: r.get(14)?,
+                                origin_kind: r.get(15)?,
+                                parent_native: r.get(16)?,
+                            })
+                        })
+                        .map_err(StoreError::from)?;
+                    for hr in mapped {
+                        hop_rows.push(hr.map_err(StoreError::from)?);
+                    }
+                }
+                if hop_rows.is_empty() {
+                    break;
+                }
+                let mut next_session_ids: Vec<String> = Vec::new();
+                let mut next_native_ids: HashSet<String> = HashSet::new();
+                for row in hop_rows {
+                    if !visited_ids.insert(row.session_id.clone()) {
+                        continue;
+                    }
+                    if depth == 0 {
+                        direct_ids.insert(row.session_id.clone());
+                    }
+                    next_session_ids.push(row.session_id.clone());
+                    if let Some(cn) = non_empty_trimmed(row.provider_session_id.as_deref()) {
+                        next_native_ids.insert(cn);
+                    }
+                    rows.push(row);
+                }
+                if !next_session_ids.is_empty() {
+                    let ph: String = (0..next_session_ids.len())
+                        .map(|i| format!("?{}", i + 1))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let alias_sql = format!(
+                        "SELECT a.alias_value FROM live_session_thread_aliases a \
+                         JOIN live_session_threads t ON t.id = a.thread_id \
+                         WHERE t.session_id IN ({ph}) AND a.alias_kind = 'provider_session_id'"
+                    );
+                    let mut stmt = conn.prepare(&alias_sql).map_err(StoreError::from)?;
+                    let alias_rows = stmt
+                        .query_map(params_from_iter(next_session_ids.iter()), |r| {
+                            r.get::<_, Option<String>>(0)
+                        })
+                        .map_err(StoreError::from)?;
+                    for ar in alias_rows {
+                        if let Some(cl) = non_empty_trimmed(ar.map_err(StoreError::from)?.as_deref())
+                        {
+                            next_native_ids.insert(cl);
+                        }
+                    }
+                }
+                frontier_session_ids = next_session_ids;
+                frontier_native_ids = next_native_ids;
+            }
+
+            let child_ids: Vec<String> = rows.iter().map(|r| r.session_id.clone()).collect();
+            let mut alias_map: BTreeMap<String, String> = BTreeMap::new();
+            let mut native_to_child_session_id: HashMap<String, Option<String>> = HashMap::new();
+            let mut remember_alias = |key: String, cid: &String| {
+                native_to_child_session_id.entry(key).and_modify(|prior| {
+                    if prior.as_ref() != Some(cid) {
+                        *prior = None;
+                    }
+                }).or_insert_with(|| Some(cid.clone()));
+            };
+            for row in &rows {
+                if let Some(ref psid) = row.provider_session_id {
+                    if !psid.is_empty() {
+                        alias_map.insert(row.session_id.clone(), psid.clone());
+                    }
+                }
+                for v in subagent_native_variants(row.provider_session_id.as_deref()) {
+                    remember_alias(v, &row.session_id);
+                }
+            }
+            if !child_ids.is_empty() {
+                let ph: String = (0..child_ids.len())
+                    .map(|i| format!("?{}", i + 1))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let sql = format!(
+                    "SELECT t.session_id, a.alias_value FROM live_session_thread_aliases a \
+                     JOIN live_session_threads t ON t.id = a.thread_id \
+                     WHERE t.session_id IN ({ph}) AND a.alias_kind = 'provider_session_id'"
+                );
+                let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
+                let alias_rows = stmt
+                    .query_map(params_from_iter(child_ids.iter()), |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })
+                    .map_err(StoreError::from)?;
+                for ar in alias_rows {
+                    let (cid, val) = ar.map_err(StoreError::from)?;
+                    alias_map.entry(cid.clone()).or_insert_with(|| val.clone());
+                    for v in subagent_native_variants(Some(&val)) {
+                        remember_alias(v, &cid);
+                    }
+                }
+            }
+
+            let enriched_by_child = enrich_subagent_child_stats(conn, &child_ids, Utc::now())?;
+
+            // Earlier imports may carry the worker id only on the child's
+            // delegation.metadata fact. Its own session is the scope.
+            for (cid, extra) in &enriched_by_child {
+                if let Some(native) = extra["provider_session_id"].as_str() {
+                    alias_map.entry(cid.clone()).or_insert_with(|| native.to_string());
+                    for variant in subagent_native_variants(Some(native)) {
+                        remember_alias(variant, cid);
+                    }
+                }
+            }
+            // One swarm call can spawn multiple workers even while only one
+            // has a transcript. A call alone identifies a worker only 1:1.
+            let mut calls = HashMap::<String, HashSet<String>>::new();
+            for reference in &references {
+                if let (Some(call), Some(native)) = (reference["parent_tool_call_id"].as_str(), reference["provider_session_id"].as_str()) {
+                    calls.entry(call.into()).or_default().insert(native.into());
+                }
+            }
+            let mut children_by_tool_call: HashMap<String, Vec<String>> = HashMap::new();
+            for row in &rows {
+                if row.provider != parent_provider || row.origin_kind.as_deref() == Some("hatch_automation") {
+                    direct_ids.remove(&row.session_id);
+                }
+                if !direct_ids.contains(&row.session_id) {
+                    continue;
+                }
+                if let Some(tcid) = non_empty_trimmed(row.subagent_parent_tool_call_id.as_deref()) {
+                    children_by_tool_call
+                        .entry(tcid)
+                        .or_default()
+                        .push(row.session_id.clone());
+                }
+            }
+
+            // Resolve parent evidence against direct children only. Descendants can
+            // reuse the same call IDs in their own transcripts.
+            let mut spawn_by_child = HashMap::new();
+            for reference in &mut references {
+                let native = reference["provider_session_id"].as_str().unwrap_or_default();
+                let call = reference["parent_tool_call_id"].as_str();
+                let candidates = native_to_child_session_id.get(native);
+                let resolved = match candidates {
+                    Some(Some(cid)) if direct_ids.contains(cid) => Some(cid),
+                    Some(_) => None,
+                    None => call.filter(|id| calls.get(*id).is_some_and(|ids| ids.len() == 1))
+                        .and_then(|id| children_by_tool_call.get(id))
+                        .filter(|ids| ids.len() == 1)
+                        .map(|ids| &ids[0])
+                        .filter(|cid| alias_map.get(*cid).is_none_or(|value| value == *cid)),
+                };
+                if let Some(cid) = resolved {
+                    reference["session_id"] = json!(cid);
+                    spawn_by_child.entry(cid).or_insert(&*reference);
+                }
+            }
+
+            let providers = rows.iter().map(|r| (r.session_id.as_str(),r.provider.as_str()))
+                .chain(std::iter::once((session_id,parent_provider.as_str()))).collect::<HashMap<_,_>>();
+            let mut outcomes = HashMap::new();
+
             let meta_str = |meta: &Map<String, Value>, key: &str| -> Option<String> {
                 meta.get(key)
                     .and_then(Value::as_str)
@@ -1531,12 +1767,10 @@ impl CatalogReadStore {
             let mut children: Vec<Value> = Vec::with_capacity(rows.len());
             for row in &rows {
                 let cid = &row.session_id;
-                let native_key = alias_map.get(cid).map(String::as_str).unwrap_or("");
+                let spawn = spawn_by_child.get(cid);
                 let extra = enriched_by_child.get(cid);
-                let mut merged_metadata = metadata_by_native
-                    .get(native_key)
-                    .cloned()
-                    .unwrap_or_default();
+                let mut merged_metadata = spawn
+                    .and_then(|r| r["metadata"].as_object()).cloned().unwrap_or_default();
                 if let Some(Value::Object(cm)) = extra.and_then(|e| e.get("metadata")) {
                     for (k, v) in cm {
                         merged_metadata.insert(k.clone(), v.clone());
@@ -1558,9 +1792,12 @@ impl CatalogReadStore {
                     .filter(|s| !s.is_empty())
                     .unwrap_or(session_id)
                     .to_string();
-                if let Some(ref paid) = parent_agent_id {
+                let native_parent = parent_agent_id.as_ref().or_else(|| {
+                    row.parent_native.as_ref().filter(|_| row.subagent_parent_session_id.is_none())
+                });
+                if let Some(paid) = native_parent.filter(|_| resolved_parent_session_id == session_id) {
                     for v in subagent_native_variants(Some(paid.as_str())) {
-                        if let Some(cand) = native_to_child_session_id.get(&v) {
+                        if let Some(Some(cand)) = native_to_child_session_id.get(&v) {
                             if cand != cid {
                                 resolved_parent_session_id = cand.clone();
                                 break;
@@ -1580,40 +1817,80 @@ impl CatalogReadStore {
                         }
                     }
                 }
-                let is_antigravity = row.provider.trim().eq_ignore_ascii_case("antigravity");
                 let mut agent_type = extra
                     .and_then(|e| e.get("agent_type"))
                     .and_then(Value::as_str)
                     .map(str::to_string)
                     .or_else(|| meta_str(&merged_metadata, "agent_type"));
-                if agent_type.is_none() && is_antigravity {
-                    agent_type = meta_str(&merged_metadata, "role");
+                if agent_type.is_none() {
+                    agent_type = meta_str(&merged_metadata, "role")
+                        .or_else(|| meta_str(&merged_metadata, "agent_role"))
+                        .or_else(|| meta_str(&merged_metadata, "subagent_type"));
                 }
                 let mut description = extra
                     .and_then(|e| e.get("description"))
                     .and_then(Value::as_str)
                     .map(str::to_string)
                     .or_else(|| meta_str(&merged_metadata, "description"));
-                if description.is_none() && is_antigravity {
-                    description = meta_str(&merged_metadata, "name");
+                if description.is_none() {
+                    description = meta_str(&merged_metadata, "name")
+                        .or_else(|| meta_str(&merged_metadata, "agent_nickname"));
                 }
                 let model = extra
                     .and_then(|e| e.get("model"))
                     .and_then(Value::as_str)
                     .map(str::to_string)
-                    .or_else(|| meta_str(&merged_metadata, "model"));
+                    .or_else(|| meta_str(&merged_metadata, "model"))
+                    .or_else(|| meta_str(merged_metadata.get("model")?.as_object()?, "modelID"));
                 let title = description
                     .clone()
                     .or_else(|| row.summary_title.clone());
                 let extra_val = |k: &str| -> Value {
                     extra.and_then(|e| e.get(k)).cloned().unwrap_or(Value::Null)
                 };
+                let call = row.subagent_parent_tool_call_id.clone()
+                    .or_else(|| non_empty_trimmed(extra_val("parent_tool_call_id").as_str()))
+                    .or_else(|| spawn.and_then(|r| non_empty_trimmed(r["parent_tool_call_id"].as_str())));
+                let mut finished = extra_val("finished");
+                let mut status = extra_val("live_status");
+                if let Some(origin) = &row.origin_kind {
+                    merged_metadata.insert("origin_kind".into(), json!(origin));
+                }
+                let worker_id = spawn.and_then(|r| r["provider_session_id"].as_str())
+                    .or_else(|| alias_map.get(cid).map(String::as_str));
+                let hatch = row.origin_kind.as_deref() == Some("hatch_automation");
+                let parent_id = resolved_parent_session_id.as_str();
+                let mut parent_observation = None;
+                // Never apply a root notice to a nested child or a Hatch run.
+                if !hatch && providers.get(parent_id).copied() == Some(row.provider.as_str()) {
+                    if let Some(id) = worker_id.filter(|id| native_to_child_session_id.get(*id).is_none_or(|v| v.as_ref() == Some(cid))) {
+                        if !outcomes.contains_key(parent_id) {
+                            outcomes.insert(parent_id.to_string(), worker_outcomes(conn, parent_id, &row.provider)?);
+                        }
+                        parent_observation = outcomes[parent_id].get(id).copied();
+                    }
+                }
+                let outcome = worker_result(parent_observation, spawn.copied(), extra, hatch,
+                    row.started_at.as_deref(),row.last_activity_at.as_deref());
+                if let Some((at, terminal)) = outcome {
+                    finished = Value::Bool(true);
+                    merged_metadata.insert("finished_at".into(),json!(format_python_utc_iso(at)));
+                    status = if terminal == "completed" { Value::Null } else { json!(terminal) };
+                } else if !status.is_null() {
+                    finished = Value::Bool(false);
+                    for key in ["live_current_tool", "live_step_label", "live_observed_at", "live_valid_until"] {
+                        let value = extra_val(key);
+                        if !value.is_null() {
+                            merged_metadata.insert(key.into(), value);
+                        }
+                    }
+                }
                 children.push(json!({
                     "session_id": cid,
                     "provider": row.provider,
-                    "provider_session_id": alias_map.get(cid).cloned(),
+                    "provider_session_id": worker_id,
                     "parent_session_id": resolved_parent_session_id,
-                    "parent_tool_call_id": row.subagent_parent_tool_call_id,
+                    "parent_tool_call_id": call,
                     "parent_agent_id": parent_agent_id,
                     "run_id": row.subagent_run_id,
                     "agent_type": agent_type,
@@ -1621,8 +1898,8 @@ impl CatalogReadStore {
                     "model": model,
                     "is_fork": extra_val("is_fork"),
                     "spawn_depth": extra_val("spawn_depth"),
-                    "finished": extra_val("finished"),
-                    "live_status": extra_val("live_status"),
+                    "finished": finished,
+                    "live_status": status,
                     "duration_ms": duration_ms,
                     "input_tokens": extra_val("input_tokens"),
                     "output_tokens": extra_val("output_tokens"),
@@ -2812,6 +3089,279 @@ impl CatalogWriteStore {
 mod tests {
     use super::*;
     use rusqlite::StatementStatus;
+
+    fn subagent_view(provider: &str, seed: impl FnOnce(&Connection)) -> Value {
+        let path = std::env::temp_dir().join(format!("workers-{}.db", uuid::Uuid::new_v4()));
+        let db = Connection::open(&path).unwrap();
+        crate::schema::initialize_catalog_schema_on_conn(&db).unwrap();
+        db.execute(
+            "INSERT INTO sessions (session_id, tenant_id, owner_id, provider, machine_id,
+                provider_session_id, started_at, last_activity_at, created_at, updated_at, commit_seq)
+             VALUES ('root','tenant','1',?1,'machine','native','2026-01-01','2026-01-01',
+                '2026-01-01','2026-01-01',1)",
+            [provider],
+        )
+        .unwrap();
+        seed(&db);
+        drop(db);
+        let reader = CatalogReadStore::open_readonly(path.clone()).unwrap();
+        let result = reader
+            .list_session_subagents("root", "1", 500, None)
+            .unwrap();
+        drop(reader);
+        std::fs::remove_file(path).unwrap();
+        result
+    }
+
+    fn worker(conn: &Connection, id: &str, native: Option<&str>, parent: Option<&str>) {
+        conn.execute(
+            "INSERT INTO sessions (session_id, tenant_id, owner_id, provider, machine_id,
+                provider_session_id, subagent_parent_session_id, is_subagent, started_at,
+                last_activity_at, created_at, updated_at, commit_seq)
+             SELECT ?1, tenant_id, owner_id, provider, machine_id, ?2, ?3, ?3 IS NOT NULL,
+                '2026-01-01 01:00:00','2026-01-01 01:00:00','2026-01-01','2026-01-01',1
+             FROM sessions WHERE session_id='root'",
+            params![id, native, parent],
+        )
+        .unwrap();
+    }
+
+    fn worker_fact(conn: &Connection, id: &str, kind: &str, position: i64, fact: Value) {
+        conn.execute(
+            "INSERT INTO session_provider_facts (session_id,kind,at,source_epoch,source_position,
+                 payload_json,commit_seq,created_at)
+             VALUES (?1,?2,'2026-01-01 01:01:00','epoch',?3,?4,1,'2026-01-01')",
+            params![id, kind, position, fact.to_string()],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn subagent_orphan_requires_both_call_and_worker_in_scope() {
+        let result = subagent_view("opencode", |conn| {
+            for (worker_id, native) in [("first", "a"), ("wrong", "b"), ("other", "a")] {
+                worker(conn, worker_id, None, None);
+                worker_fact(
+                    conn,
+                    worker_id,
+                    "delegation.metadata",
+                    1,
+                    json!({"provider_session_id":native,"metadata":{"model":{"modelID":"sample"}}}),
+                );
+            }
+            conn.execute_batch(
+                "UPDATE sessions SET is_subagent=1, subagent_parent_tool_call_id='call'
+                 WHERE session_id!='root';
+                 UPDATE sessions SET machine_id='remote' WHERE session_id='other';",
+            )
+            .unwrap();
+            worker_fact(
+                conn,
+                "root",
+                "delegation.spawn",
+                1,
+                json!({"children":[
+                    {"provider_session_id":"a","parent_tool_call_id":"call"},
+                    {"provider_session_id":"b","parent_tool_call_id":"another"}
+                ]}),
+            );
+        });
+        assert_eq!(result["children"].as_array().unwrap().len(), 1);
+        assert_eq!(result["children"][0]["session_id"], "first");
+        assert_eq!(result["children"][0]["model"], "sample");
+        assert!(result["child_references"][1]["session_id"].is_null());
+    }
+
+    #[test]
+    fn subagent_swarm_binds_only_unique_workers_in_parent_scope() {
+        let result = subagent_view("antigravity", |conn| {
+            worker(conn, "first", Some("a"), Some("root"));
+            worker(conn, "legacy", Some("b"), None);
+            worker(conn, "foreign", Some("c"), None);
+            worker(conn, "other", Some("d"), None);
+            worker(conn, "conflict", Some("e"), Some("elsewhere"));
+            worker(conn, "copy1", Some("f"), None);
+            worker(conn, "copy2", Some("f"), None);
+            conn.execute_batch(
+                "UPDATE sessions SET owner_id='2' WHERE session_id='foreign';
+                 UPDATE sessions SET machine_id='other' WHERE session_id='other';
+                 UPDATE sessions SET subagent_parent_tool_call_id='swarm' WHERE session_id='first';"
+            ).unwrap();
+            let children: Vec<_> = ["a", "b", "c", "d", "e", "f", "missing"]
+                .iter()
+                .map(|id| json!({"provider_session_id":id,"parent_tool_call_id":"swarm"}))
+                .collect();
+            worker_fact(
+                conn,
+                "root",
+                "delegation.spawn",
+                1,
+                json!({"children":children}),
+            );
+        });
+        let children = result["children"].as_array().unwrap();
+        assert_eq!(children.len(), 2);
+        assert!(children.iter().all(|c| c["parent_tool_call_id"] == "swarm"));
+        let refs = result["child_references"].as_array().unwrap();
+        assert_eq!(refs[0]["session_id"], "first");
+        assert_eq!(refs[1]["session_id"], "legacy");
+        assert!(refs[2..].iter().all(|r| r["session_id"].is_null()));
+    }
+
+    #[test]
+    fn subagent_legacy_metadata_binds_codex_call_and_respects_later_activity() {
+        let result = subagent_view("codex", |conn| {
+            worker(conn, "child", None, Some("root"));
+            worker(conn, "nested", Some("grandchild"), Some("child"));
+            worker_fact(
+                conn,
+                "child",
+                "delegation.metadata",
+                1,
+                json!({"provider_session_id":"worker","metadata":{"agent_nickname":"Reader"}}),
+            );
+            worker_fact(
+                conn,
+                "root",
+                "delegation.spawn",
+                1,
+                json!({"children":[
+                    {"provider_session_id":"worker","parent_tool_call_id":"spawn"},
+                    {"provider_session_id":"grandchild","parent_tool_call_id":"foreign"}
+                ]}),
+            );
+            for (position, kind) in [(2, "completed"), (3, "interacted")] {
+                worker_fact(
+                    conn,
+                    "root",
+                    "delegation.activity",
+                    position,
+                    json!({"provider_session_id":"worker","kind":kind}),
+                );
+            }
+        });
+        let child = &result["children"][0];
+        assert_eq!(child["description"], "Reader");
+        assert_eq!(child["parent_tool_call_id"], "spawn");
+        assert_eq!(child["provider_session_id"], "worker");
+        assert!(child["finished"].is_null());
+        assert_eq!(result["children"][1]["parent_session_id"], "child");
+        assert!(result["child_references"][1]["session_id"].is_null());
+    }
+
+    #[test]
+    fn subagent_liveness_requires_unexpired_evidence_and_terminal_notices_are_scoped() {
+        let result = subagent_view("claude", |conn| {
+            for id in ["a", "b", "c", "d"] {
+                worker(conn, id, Some(id), Some("root"));
+                worker_fact(
+                    conn,
+                    id,
+                    "delegation.metadata",
+                    1,
+                    json!({"metadata":{"finished":false}}),
+                );
+            }
+            conn.execute_batch(
+                "UPDATE sessions SET last_activity_at=datetime('now') WHERE session_id='a';
+                 INSERT INTO live_session_state(session_id, updated_at, activity_kind,
+                      activity_observed_at,activity_valid_until,activity_tool)
+                 VALUES ('b',datetime('now'),'executing',datetime('now'),datetime('now','+1 minute'),'Read'),
+                        ('c',datetime('now'),'executing',datetime('now'),datetime('now','-1 minute'),'Read');"
+            ).unwrap();
+            worker_fact(
+                conn,
+                "root",
+                "delegation.task_notification",
+                1,
+                json!({"task_id":"d","status":"failed"}),
+            );
+        });
+        let children = &result["children"];
+        assert!(children[0]["live_status"].is_null());
+        assert_eq!(children[1]["live_status"], "running");
+        assert_eq!(children[1]["metadata"]["live_current_tool"], "Read");
+        assert!(children[1]["metadata"]["live_valid_until"].is_string());
+        assert!(children[2]["live_status"].is_null());
+        assert_eq!(children[3]["live_status"], "failed");
+        assert_eq!(children[3]["finished"], true);
+    }
+
+    #[test]
+    fn subagent_notifications_expand_all_ids_and_follow_the_immediate_parent() {
+        let result = subagent_view("claude", |conn| {
+            for id in ["a", "b", "resumed"] {
+                worker(conn, id, Some(id), Some("root"));
+            }
+            worker(conn, "nested", Some("nested"), Some("a"));
+            worker_fact(
+                conn,
+                "root",
+                "delegation.task_notification",
+                2,
+                json!({"task_id":"a","status":"completed","additional_items":[
+                    {"task_id":"b","status":"failed"},
+                    {"task_id":"nested","status":"failed"}
+                ]}),
+            );
+            worker_fact(
+                conn,
+                "a",
+                "delegation.task_notification",
+                3,
+                json!({"task_id":"nested","status":"cancelled"}),
+            );
+            worker_fact(
+                conn,
+                "root",
+                "delegation.spawn",
+                1,
+                json!({"children":[{"provider_session_id":"resumed","metadata":{"status":"completed"}}]}),
+            );
+            conn.execute_batch(
+                "UPDATE sessions SET last_activity_at='2026-01-01 01:01:03'
+                    WHERE session_id IN ('resumed','nested')",
+            )
+            .unwrap();
+        });
+        let children = &result["children"];
+        assert_eq!(children[0]["finished"], true);
+        assert_eq!(children[1]["live_status"], "failed");
+        assert!(children[1]["metadata"]["finished_at"].is_string());
+        assert!(children[2]["finished"].is_null());
+        assert_eq!(children[3]["live_status"], "cancelled");
+    }
+
+    #[test]
+    fn subagent_child_turn_outcomes_do_not_survive_a_resume_or_cross_hatch_boundaries() {
+        let result = subagent_view("codex", |conn| {
+            for id in ["done", "error", "hatch", "resumed"] {
+                worker(conn, id, Some(id), Some("root"));
+                worker_fact(
+                    conn,
+                    id,
+                    "turn.duration",
+                    1,
+                    json!({"outcome":if id=="error" {"error"} else {"completed"},"duration_ms":1000}),
+                );
+            }
+            conn.execute_batch("UPDATE sessions SET last_activity_at='2026-01-01 01:03:00' WHERE session_id='resumed';
+                 UPDATE sessions SET origin_kind='hatch_automation' WHERE session_id='hatch'").unwrap();
+            worker_fact(
+                conn,
+                "root",
+                "delegation.activity",
+                1,
+                json!({"provider_session_id":"hatch","kind":"interrupted"}),
+            );
+        });
+        let children = &result["children"];
+        assert_eq!(children[0]["finished"], true);
+        assert_eq!(children[1]["live_status"], "failed");
+        assert_eq!(children[2]["finished"], true);
+        assert!(children[2]["live_status"].is_null());
+        assert!(children[3]["finished"].is_null());
+    }
 
     #[test]
     fn resume_checks_every_open_run_before_retiring_orphans() {

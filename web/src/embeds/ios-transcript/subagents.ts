@@ -56,8 +56,8 @@ export function subagentNode(item: TranscriptItem): string {
       ? `<span class="subagent-pill">${escapeHtml(child.agentType)}</span>`
       : "";
     const forkBadge = child.isFork ? '<span class="subagent-pill fork">fork</span>' : "";
-    const waitTag =
-      liveStatus === "waiting" ? '<span class="subagent-status waiting">waiting</span>' : "";
+    const statusTag = liveStatus && ["queued", "starting", "waiting", "blocked", "failed", "cancelled"].includes(liveStatus)
+      ? `<span class="subagent-status ${liveStatus}">${liveStatus}</span>` : "";
     const branchGlyph =
       children.length === 1 && idx === 0 ? '<span class="subagents-branch" aria-hidden="true">└─</span>' : "";
     const buttonHtml =
@@ -70,7 +70,7 @@ export function subagentNode(item: TranscriptItem): string {
       '<span class="subagent-label">' +
       escapeHtml(child.label) +
       "</span>" +
-      waitTag +
+      statusTag +
       '<span class="subagent-meta">' +
       escapeHtml(formatChildMeta(child)) +
       "</span>" +

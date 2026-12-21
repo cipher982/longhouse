@@ -1006,6 +1006,7 @@ export function buildTimelineModel(
 
       if (subagents.length > 0) {
         const children = childrenForToolCall(subagents, {
+          sessionId: projectionItem.session_id,
           toolCallId: event.tool_call_id,
           toolOutputText: null,
         });
@@ -1036,6 +1037,7 @@ export function buildTimelineModel(
         // result in hand — the call alone cannot say which run it launched.
         if (subagents.length > 0) {
           const children = childrenForToolCall(subagents, {
+            sessionId: projectionItem.session_id,
             toolCallId: matched.callEvent?.tool_call_id,
             toolOutputText: event.tool_output_text,
           });

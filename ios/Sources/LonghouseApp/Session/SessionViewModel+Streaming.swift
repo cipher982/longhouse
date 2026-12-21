@@ -592,7 +592,7 @@ extension SessionViewModel {
                 durableEvents: lastWorkspaceEvents,
                 preview: currentPreview
             ),
-            subagents: subagents,
+            subagents: roster.transcriptChildren,
             preview: currentPreview,
             transcriptReadThrough: pendingTranscriptReadThrough ?? transcriptReadThrough,
             buildRevision: timelineBuildRevision,

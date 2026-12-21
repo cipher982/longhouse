@@ -1270,6 +1270,8 @@ summary:has(> .run-dot) {
   background: #e2a452;
 }
 
+.subagent-dot.status-failed,
+.subagent-dot.status-blocked,
 .task-notice-dot.status-failed,
 .task-notice-dot.status-killed,
 .task-notice-dot.status-cancelled {
@@ -1277,6 +1279,7 @@ summary:has(> .run-dot) {
 }
 
 .task-notice-dot.status-waiting,
+.subagent-dot.status-queued,
 .subagent-dot.status-waiting {
   background: transparent;
   border: 1.5px solid var(--secondary);
@@ -1454,7 +1457,7 @@ summary:has(> .run-dot) {
   white-space: nowrap;
 }
 
-.subagent-status.waiting {
+.subagent-status {
   color: var(--secondary);
   font-size: 11px;
   font-style: italic;

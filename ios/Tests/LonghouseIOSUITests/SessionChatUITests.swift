@@ -651,6 +651,51 @@ final class SessionChatUITests: SessionChatUITestCase {
         attachScreenshot(app, named: "turn-footer")
     }
 
+    func testSubagentRosterPreservesReadingPositionAndOpensChild() throws {
+        let app = launchChatFixture(name: "subagent-roster", eventCount: 20, appearance: .dark)
+        waitForRenderedTranscript(app)
+        let badge = app.buttons["session-subagents"]
+        XCTAssertTrue(badge.waitToExist(timeout: Self.webTranscriptTimeout))
+        XCTAssertEqual(badge.label, "4 subagents")
+        let transcript = transcriptElement(app)
+        let from = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+        let to = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+        from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.4)
+        let messages = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "fixture message"))
+        let bounds = transcript.frame.insetBy(dx: 0, dy: 40)
+        let anchor = try XCTUnwrap(messages.allElementsBoundByIndex.first {
+            $0.frame.height > 0 && bounds.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY))
+        })
+        let label = anchor.label
+        let y = anchor.frame.minY
+        let latest = app.staticTexts["Assistant fixture message 19: streaming-style response with enough body to exercise row layout."]
+        assertNotVisible(latest, in: app)
+        attachScreenshot(app, named: "subagent-chat")
+        badge.tap()
+        let childID = "019fc50b-2222-4222-8222-222222222222"
+        let worker = app.buttons["session-subagent-\(childID)"]
+        XCTAssertTrue(worker.waitToExist(timeout: Self.patient(5)))
+        let back = app.buttons["subagents-back"]
+        let settled = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in back.exists && back.frame.maxY < 125 && back.isHittable },
+            object: nil
+        )
+        XCTAssertEqual(XCTWaiter().wait(for: [settled], timeout: Self.patient(5)), .completed)
+        attachScreenshot(app, named: "subagent-roster")
+        back.tap()
+        XCTAssertTrue(badge.waitToExist(timeout: Self.patient(5)))
+        let restored = app.staticTexts[label]
+        XCTAssertTrue(restored.waitToExist(timeout: Self.webTranscriptTimeout))
+        XCTAssertEqual(restored.frame.minY, y, accuracy: 3)
+        attachScreenshot(app, named: "subagent-return")
+        badge.tap()
+        XCTAssertTrue(worker.waitToExist(timeout: Self.patient(5)))
+        worker.tap()
+        XCTAssertTrue(app.staticTexts["Worker session \(childID)"].waitToExist(timeout: Self.webTranscriptTimeout))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(worker.waitToExist(timeout: Self.patient(5)))
+    }
+
     /// A running Claude session shows its live HUD: background work, permission mode and context.
     func testCaptureClaudeFidelitySessionScreenshot() {
         let app = launchChatFixture(name: "claude-fidelity", eventCount: 0)

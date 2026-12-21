@@ -27,6 +27,7 @@ import { RoutePill } from "@/features/launch/ModelPicker";
 import { getProviderLabel } from "@/shared/lib/providers";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 import { SessionContextPane } from "./SessionContextPane";
+import { OpenSubagents, useSubagentPanel } from "./SubagentPanel";
 import { SessionInfoDrawer } from "./SessionInfoDrawer";
 import { SessionOverflowMenu } from "./SessionOverflowMenu";
 import { RenderTelemetryPanel } from "./RenderTelemetryPanel";
@@ -177,6 +178,7 @@ function SessionDetailWorkspaceRoute({
     session && session.id === sessionId && items.length > 0 ? session.id : null,
   );
   const nowMs = useWallClock(Boolean(session && !isSessionClosed(session)));
+  const agents = useSubagentPanel(sessionId, workspace.workers, turnsPinned);
   const transcriptCounts = useMemo(() => countTimelineItems(items), [items]);
   // Phase 4 (Instruments): sparkline + readout-rail counts derived from
   // `items`. Hoisted above the sessionLoading/!session early returns below
@@ -784,7 +786,7 @@ function SessionDetailWorkspaceRoute({
 
   // Right-edge turn ticks + hover card by default, or docked right drawer when
   // pinned on desktop viewports. Keeps the left session rail spatially stable.
-  const showPinnedTurns = turnsPinned && canPinTurns && turns.length >= 2;
+  const showPinnedTurns = !agents.open && turnsPinned && canPinTurns && turns.length >= 2;
   const pinnedTurnOutline = showPinnedTurns ? (
     <TurnOutline
       mode="pinned"
@@ -802,7 +804,7 @@ function SessionDetailWorkspaceRoute({
       runningTurnKey={runningTurnKey}
       currentTurnKey={currentTurnKey}
       onSelectTurn={handleSelectTurn}
-      canPin={canPinTurns}
+      canPin={canPinTurns && !agents.open}
       onPinnedChange={setTurnsPinned}
       scrollContainer={timelineList}
     />
@@ -1085,6 +1087,7 @@ function SessionDetailWorkspaceRoute({
 
   const headerRight = (
     <div className="session-workspace-header__actions">
+      {agents.toggle}
       <DisplaySettingsPopover
         settings={display.settings}
         onChange={display.update}
@@ -1230,6 +1233,7 @@ function SessionDetailWorkspaceRoute({
       {launchPendingBanner}
       <div className="session-workspace-body">
         <div className="session-workspace-shell">
+          <OpenSubagents.Provider value={agents.show}>
           <TimelinePane
             readingKey={highlightEventId == null ? sessionId : null}
             items={items}
@@ -1559,12 +1563,14 @@ function SessionDetailWorkspaceRoute({
             </div>
           }
         />
+          </OpenSubagents.Provider>
         {debugTelemetry ? (
           <div className="session-workspace-debug">
             <RenderTelemetryPanel sessionId={session.id} />
           </div>
         ) : null}
         </div>
+        {agents.panel}
       </div>
       <SessionInfoDrawer
         open={drawerOpen}

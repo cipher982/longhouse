@@ -490,6 +490,17 @@ describe("subagents and the native bridge", () => {
     expect(postMessage).toHaveBeenCalledWith({ type: "openSubagent", sessionId: "22222222-2222-4222-8222-222222222222" });
   });
 
+  it("distinguishes queued, cancelled and blocked workers inside the transcript", () => {
+    render({ items: [{ ...spawner, subagents: [
+      { sessionId: "queued", label: "Review", liveStatus: "queued", toolCalls: 0 },
+      { sessionId: "cancelled", label: "Audit", liveStatus: "cancelled", toolCalls: 1 },
+      { sessionId: "blocked", label: "Test", liveStatus: "blocked", toolCalls: 1 },
+    ] }] });
+    expect(root().querySelector(".subagent-status.queued")?.textContent).toBe("queued");
+    expect(root().querySelector(".subagent-status.cancelled")?.textContent).toBe("cancelled");
+    expect(root().querySelector(".subagent-status.blocked")?.textContent).toBe("blocked");
+  });
+
   it("stays inert without the bridge", () => {
     render({ items: [spawner] });
     expect(() => root().querySelector<HTMLButtonElement>(".subagent-link")!.click()).not.toThrow();

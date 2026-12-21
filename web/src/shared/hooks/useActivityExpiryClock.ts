@@ -4,16 +4,13 @@ import type { TimelineSessionCard } from "@/shared/api/agents";
 // Re-render a beat after the deadline so `now > valid_until` holds on the tick.
 const EXPIRY_SLACK_MS = 50;
 
-function earliestFutureDeadlineMs(cards: readonly TimelineSessionCard[] | undefined, nowMs: number): number | null {
+function earliestFutureDeadlineMs(windows: readonly (string | null | undefined)[], nowMs: number): number | null {
   let earliest: number | null = null;
-  for (const card of cards ?? []) {
-    const state = card.head?.session_state;
-    for (const validUntil of [state?.activity?.valid_until, state?.delegation?.valid_until]) {
-      if (!validUntil) continue;
-      const deadline = Date.parse(validUntil);
-      if (Number.isNaN(deadline) || deadline <= nowMs) continue;
-      if (earliest === null || deadline < earliest) earliest = deadline;
-    }
+  for (const validUntil of windows) {
+    if (!validUntil) continue;
+    const deadline = Date.parse(validUntil);
+    if (Number.isNaN(deadline) || deadline <= nowMs) continue;
+    if (earliest === null || deadline < earliest) earliest = deadline;
   }
   return earliest;
 }
@@ -27,8 +24,16 @@ function earliestFutureDeadlineMs(cards: readonly TimelineSessionCard[] | undefi
  * Returns a timestamp; combine with a wall clock as `Math.max(wall, expiry)`.
  */
 export function useActivityExpiryClock(cards: readonly TimelineSessionCard[] | undefined): number {
+  const windows = useMemo(() => (cards ?? []).flatMap(card => {
+    const state = card.head?.session_state;
+    return [state?.activity?.valid_until, state?.delegation?.valid_until];
+  }), [cards]);
+  return useExpiryClock(windows);
+}
+
+export function useExpiryClock(windows: readonly (string | null | undefined)[]): number {
   const [tickMs, setTickMs] = useState(() => Date.now());
-  const deadline = useMemo(() => earliestFutureDeadlineMs(cards, Date.now()), [cards, tickMs]); // eslint-disable-line react-hooks/exhaustive-deps
+  const deadline = useMemo(() => earliestFutureDeadlineMs(windows, Date.now()), [windows, tickMs]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (deadline === null) return;

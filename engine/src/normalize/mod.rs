@@ -63,7 +63,8 @@ pub(crate) mod render;
 // v18: Codex async `AgentMessage` records (`request_user_input_async`,
 // `send_message_to_user_async`) emitted only under `event_msg/item_completed`
 // with `delivery: "async"` are parsed as durable assistant messages.
-// v19: Codex and OpenCode retain worker labels. OpenCode resolves a
+// v19: Claude retains worker ids without a sidecar. Codex and OpenCode
+// retain worker labels. OpenCode resolves a
 // single child per task and OMP rejects a self-parent in its header.
 pub(crate) const PARSER_REVISION: &str = "engine-parser-v19";
 pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";

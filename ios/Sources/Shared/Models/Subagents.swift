@@ -1,8 +1,7 @@
 import Foundation
 
 /// One worker transcript a tool call spawned. A subagent is a turn artifact of
-/// its parent, not a session: hidden from the timeline, reachable only from the
-/// row that spawned it.
+/// its parent, reachable from its tool row or the session roster.
 struct SessionSubagent: Codable, Hashable, Sendable, Identifiable {
     let sessionId: String
     let provider: String
@@ -25,8 +24,9 @@ struct SessionSubagent: Codable, Hashable, Sendable, Identifiable {
     let model: String?
     let isFork: Bool
     let spawnDepth: Int?
-    let finished: Bool?
-    let liveStatus: String?
+    var finished: Bool?
+    var liveStatus: String?
+    var metadata: SubagentMetadata?
     let durationMs: Int?
     let inputTokens: Int?
     let outputTokens: Int?
@@ -35,6 +35,21 @@ struct SessionSubagent: Codable, Hashable, Sendable, Identifiable {
     let contextWindow: Int?
 
     var id: String { sessionId }
+
+    var liveDeadline: Date? {
+        guard let liveStatus, ["running", "waiting", "idle", "blocked", "starting", "queued"].contains(liveStatus),
+              let raw = metadata?.liveValidUntil else { return nil }
+        return LonghouseDateParser.parse(raw) ?? .distantPast
+    }
+
+    func expiringLiveStatus(at now: Date) -> Self {
+        guard let liveDeadline, liveDeadline <= now else { return self }
+        var copy = self
+        copy.liveStatus = nil
+        copy.metadata?.liveStepLabel = nil
+        copy.metadata?.liveCurrentTool = nil
+        return copy
+    }
 
     private enum CodingKeys: String, CodingKey {
         case sessionId
@@ -60,6 +75,7 @@ struct SessionSubagent: Codable, Hashable, Sendable, Identifiable {
         case spawnDepth
         case finished
         case liveStatus
+        case metadata
         case durationMs
         case inputTokens
         case outputTokens
@@ -92,6 +108,7 @@ struct SessionSubagent: Codable, Hashable, Sendable, Identifiable {
         spawnDepth: Int? = nil,
         finished: Bool? = nil,
         liveStatus: String? = nil,
+        metadata: SubagentMetadata? = nil,
         durationMs: Int? = nil,
         inputTokens: Int? = nil,
         outputTokens: Int? = nil,
@@ -122,6 +139,7 @@ struct SessionSubagent: Codable, Hashable, Sendable, Identifiable {
         self.spawnDepth = spawnDepth
         self.finished = finished
         self.liveStatus = liveStatus
+        self.metadata = metadata
         self.durationMs = durationMs
         self.inputTokens = inputTokens
         self.outputTokens = outputTokens
@@ -155,6 +173,7 @@ struct SessionSubagent: Codable, Hashable, Sendable, Identifiable {
         spawnDepth = try container.decodeIfPresent(Int.self, forKey: .spawnDepth)
         finished = try container.decodeIfPresent(Bool.self, forKey: .finished)
         liveStatus = try container.decodeIfPresent(String.self, forKey: .liveStatus)
+        metadata = try? container.decode(SubagentMetadata.self, forKey: .metadata)
         durationMs = try container.decodeIfPresent(Int.self, forKey: .durationMs)
         inputTokens = try container.decodeIfPresent(Int.self, forKey: .inputTokens)
         outputTokens = try container.decodeIfPresent(Int.self, forKey: .outputTokens)
@@ -164,9 +183,56 @@ struct SessionSubagent: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+/// Decode only fields used by the roster. The provider may add arbitrary
+/// fields to metadata and the child also goes into the transcript payload.
+struct SubagentMetadata: Hashable, Codable, Sendable {
+    var liveValidUntil: String?
+    var liveObservedAt: String?
+    var finishedAt: String?
+    var liveCurrentTool: String?
+    var liveStepLabel: String?
+    var originKind: String?
+    var agentNickname: String?
+    var agentRole: String?
+    var agentPath: String?
+    var subagentType: String?
+    var role: String?
+    var name: String?
+    var description: String?
+
+    // Ignore a provider-specific type change in one optional field without
+    // losing the remaining worker list or its validity deadlines.
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        func string(_ key: CodingKeys) -> String? { try? fields.decode(String.self, forKey: key) }
+        liveValidUntil = string(.liveValidUntil)
+        liveObservedAt = string(.liveObservedAt)
+        finishedAt = string(.finishedAt)
+        liveCurrentTool = string(.liveCurrentTool)
+        liveStepLabel = string(.liveStepLabel)
+        originKind = string(.originKind)
+        agentNickname = string(.agentNickname)
+        agentRole = string(.agentRole)
+        agentPath = string(.agentPath)
+        subagentType = string(.subagentType)
+        role = string(.role)
+        name = string(.name)
+        description = string(.description)
+    }
+}
+
+struct SubagentReference: Codable, Hashable, Sendable {
+    let kind: String
+    let sessionId: String?
+    let providerSessionId: String?
+    let at: String?
+    let metadata: SubagentMetadata?
+}
+
 struct SessionSubagentsResponse: Codable, Sendable {
     let sessionId: String
     let children: [SessionSubagent]
+    var childReferences: [SubagentReference]? = nil
 }
 
 /// Binding worker transcripts to the tool call that spawned them. Mirrors
@@ -225,8 +291,8 @@ enum Subagents {
         )
         return allChildren.filter { candidate in
             guard candidate.sessionId != parent.sessionId else { return false }
-            if candidate.parentSessionId == parent.sessionId {
-                return true
+            if let exact = candidate.parentSessionId {
+                return exact == parent.sessionId
             }
             if let key = normalizedAgentKey(candidate.parentAgentId) {
                 return parentKeys.contains(key)
@@ -236,7 +302,7 @@ enum Subagents {
         .sorted { ($0.startedAt ?? "") < ($1.startedAt ?? "") }
     }
 
-    private static func normalizedAgentKey(_ value: String?) -> String? {
+    static func normalizedAgentKey(_ value: String?) -> String? {
         guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return nil
         }
@@ -253,7 +319,7 @@ enum Subagents {
         let label = children.count == 1 ? "1 agent" : "\(children.count) agents"
         let starts = children.compactMap { $0.startedAt.flatMap(parseTimestamp) }
         let ends = children.compactMap { $0.endedAt.flatMap(parseTimestamp) }
-        guard !starts.isEmpty, ends.count == children.count,
+        guard children.allSatisfy({ $0.finished == true }), !starts.isEmpty, ends.count == children.count,
               let first = starts.min(), let last = ends.max() else { return label }
         let span = last.timeIntervalSince(first)
         guard span > 0 else { return label }

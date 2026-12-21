@@ -351,6 +351,7 @@ button.status-strip-line:hover .status-strip-line__action {
   background: var(--color-signal-working, #f08a24);
 }
 
+.status-strip-icon--queued::before,
 .status-strip-icon--waiting::before {
   content: "";
   width: 8px;

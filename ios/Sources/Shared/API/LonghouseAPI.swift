@@ -173,6 +173,7 @@ struct LonghouseAPI: Sendable {
 
     static func sessionSubagentsURL(baseURL: URL, id: String) -> URL {
         baseURL.appendingPathComponent("/api/timeline/sessions/\(id)/subagents")
+            .appending(queryItems: [URLQueryItem(name: "limit", value: "500")])
     }
 
     static func sessionMobileTailURL(

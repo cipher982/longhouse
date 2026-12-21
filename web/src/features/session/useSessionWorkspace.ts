@@ -1,4 +1,6 @@
+import { followWorkers, subagentRoster, withWorkerStatuses } from "./subagentRoster";
 import { useReadJourney } from "../../shared/api/clientJourney";
+import { useExpiryClock } from "@/shared/hooks/useActivityExpiryClock";
 import {
   useCallback,
   useEffect,
@@ -1315,19 +1317,35 @@ export function useSessionWorkspace(
     // eslint-disable-next-line react-hooks/exhaustive-deps -- previewKey is the payload's identity
     [streamThinkingAt, previewKey],
   );
-  // Workers this session spawned. Hidden from the timeline by design, so the
-  // transcript is the only place they surface — attached to the tool call that
-  // spawned them rather than listed as separate sessions.
   const { data: subagentsData } = useQuery({
     queryKey: ["session-subagents", sessionId],
     queryFn: ({ signal }) => fetchSessionSubagents(sessionId as string, signal),
     enabled: Boolean(sessionId),
     staleTime: 60_000,
+    refetchInterval: (query) => {
+      if (!documentVisible) return false;
+      const now = Date.now();
+      const active = followWorkers(session?.session_state.delegation, now)
+        || query.state.data?.children?.some(child =>
+          !child.finished && child.metadata?.live_valid_until && Date.parse(child.metadata.live_valid_until) > now);
+      return active ? 10_000 : false;
+    },
   });
-  const subagents = useMemo(
-    () => subagentsData?.children ?? [],
-    [subagentsData],
-  );
+  const windows = useMemo(() => [
+    ...(subagentsData?.children ?? []).map(child => child.metadata?.live_valid_until),
+    session?.session_state.delegation?.valid_until,
+  ], [session?.session_state.delegation?.valid_until, subagentsData]);
+  const expiry = useExpiryClock(windows);
+  const { subagents, workers } = useMemo(() => {
+    const now = Math.max(Date.now(), expiry);
+    const children = (subagentsData?.children ?? []).map(child => {
+      const until = child.metadata?.live_valid_until;
+      if (!until || Date.parse(until) > now || child.live_status === "failed" || child.live_status === "cancelled") return child;
+      return { ...child, live_status: null };
+    });
+    const workers = subagentRoster(children, subagentsData?.child_references ?? [], session?.session_state.delegation, now, sessionId);
+    return { subagents: withWorkerStatuses(children, workers), workers };
+  }, [expiry, subagentsData, session?.session_state.delegation, sessionId]);
 
   const model = useMemo(
     () => buildTimelineModel(visibleProjectionItems, subagents),
@@ -1620,6 +1638,7 @@ export function useSessionWorkspace(
     inputRows,
     transcriptOrder,
     subagents,
+    workers,
     selectedKey,
     selectedSelection,
     selectKey,

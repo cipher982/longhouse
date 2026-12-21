@@ -564,12 +564,18 @@ fn parse_source_clocked(
     if result.metadata.is_sidechain && result.metadata.subagent_id.is_none() {
         result.metadata.subagent_id = claude_subagent_id_from_label(&source.identity().label);
     }
-    if let Some(meta_raw) = witness.subagent_meta() {
+    // A Claude transcript can arrive before its sidecar, or without one.
+    // Keep its own agent id for exact spawn matching. Never invent a call id.
+    let meta_raw = witness.subagent_meta();
+    let claude_child = result.metadata.is_sidechain
+        && result.metadata.subagent_id.is_some()
+        && provider.is_none_or(|name| name.eq_ignore_ascii_case("claude"));
+    if meta_raw.is_some() || claude_child {
         let emit_offset = (offset == 0)
             .then(|| result.source_lines.first().map(|line| line.source_offset))
             .flatten();
         if let Some(mut fact) = build_claude_delegation_metadata_fact(
-            &meta_raw,
+            meta_raw.as_deref(),
             &mut result.metadata,
             &source.identity().label,
             emit_offset,

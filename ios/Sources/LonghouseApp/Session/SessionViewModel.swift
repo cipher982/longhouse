@@ -21,6 +21,7 @@ final class SessionViewModel: ObservableObject {
         didSet {
             refreshQueuedIndicator()
             refreshSubmittedInputReceipts()
+            if oldValue?.stateFacts.delegation != detail?.stateFacts.delegation { rebuildRoster() }
         }
     }
     /// Viewer transport only. A connected stream is not provider liveness.
@@ -62,11 +63,48 @@ final class SessionViewModel: ObservableObject {
         didSet {
             transcriptRevision &+= 1
             guard oldValue != subagents else { return }
-            if pendingRealtimePreviewBuild != nil {
-                pendingRealtimePreviewBuild?.subagents = subagents
-            }
+            rebuildRoster()
         }
     }
+    // Rebuild on work updates only, never on a composer keystroke.
+    @Published private(set) var roster = SubagentRoster()
+    private var childReferences: [SubagentReference] = [] {
+        didSet { rebuildRoster() }
+    }
+
+    private func rebuildRoster() {
+        let next = SubagentRoster(
+            parentSessionId: activeSessionId,
+            children: subagents,
+            references: childReferences,
+            facts: detail?.stateFacts.delegation
+        )
+        if roster.transcriptChildren != next.transcriptChildren {
+            transcriptRevision &+= 1
+            pendingRealtimePreviewBuild?.subagents = next.transcriptChildren
+        }
+        roster = next
+    }
+
+    /// Refresh the embedded transcript as well as the roster at the first
+    /// evidence deadline, even if the parent stream stays quiet.
+    func expireSubagents(at deadline: Date?) async {
+        guard let deadline else { return }
+        do {
+            while deadline > Date() {
+                try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow)))
+            }
+        } catch { return }
+        guard !Task.isCancelled, roster.nextDeadline == deadline else { return }
+        let now = Date()
+        let current = subagents.map { $0.expiringLiveStatus(at: now) }
+        if current != subagents {
+            subagents = current
+        } else {
+            rebuildRoster()
+        }
+    }
+
     /// Full tool bodies loaded for rows a lite page sent as previews.
     @Published private(set) var liteBodies = LiteBodyState() { didSet { transcriptRevision &+= 1 } }
     /// Blocking load error: only set when there is genuinely nothing to show
@@ -382,6 +420,7 @@ final class SessionViewModel: ObservableObject {
             activity.reset()
             transcriptRowsReconciled = false
             subagents = []
+            childReferences = []
             liteBodies = LiteBodyState()
             liteBodyGeneration &+= 1
             transcriptRowsPublishedPreview = nil
@@ -910,13 +949,22 @@ final class SessionViewModel: ObservableObject {
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
                     guard let self,
+                          response.sessionId == sessionId,
                           self.activeSessionId == sessionId,
                           self.routeLoadGeneration == generation,
                           self.subagentsRequestToken == requestToken,
                           !self.realtimePaused
                     else { return }
-                    if self.subagents != response.children {
-                        self.subagents = response.children
+                    let references = (response.childReferences ?? []).filter {
+                        $0.kind == "delegation.spawn" && $0.sessionId == nil
+                    }
+                    if self.childReferences != references {
+                        self.childReferences = references
+                    }
+                    let now = Date()
+                    let current = response.children.map { $0.expiringLiveStatus(at: now) }
+                    if self.subagents != current {
+                        self.subagents = current
                         self.openWaterfall?.mark(
                             "subagents_loaded",
                             "count=\(response.children.count)"

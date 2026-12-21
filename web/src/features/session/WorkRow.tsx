@@ -9,6 +9,7 @@ import {
   type ToolInteraction,
   type WorkStretch,
 } from "@/shared/session/model";
+import { InlineAgents } from "./SubagentPanel";
 import { WorkWindow } from "./WorkWindow";
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
@@ -74,6 +75,7 @@ export function WorkRow({
   }, [forceShowEarlier]);
 
   const { calls, thoughts, visibleThoughts, running } = stretch;
+  const ids = [...new Set(calls.flatMap(call => call.children?.map(child => child.session_id) ?? []))];
   const failed = stretch.failed.length + stretch.failedTasks;
   const isSingleCall = calls.length === 1 && visibleThoughts === 0 && stretch.taskNotices === 0;
   const summary =
@@ -119,6 +121,7 @@ export function WorkRow({
         {running.length > 0 ? <span className="tl-work__running">{running.length} running</span> : null}
         <span className="tl-noise__summary tl-work__summary">{expanded ? "" : summary}</span>
       </button>
+      <InlineAgents ids={ids} />
       {failurePreview && !expanded ? (
         <pre className="tl-work__failure" role="note" data-testid="work-failure">{failurePreview}</pre>
       ) : tail && !expanded ? (

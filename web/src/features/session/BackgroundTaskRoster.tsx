@@ -1,3 +1,4 @@
+import { taskStatus } from "./subagentRoster";
 import { Fragment, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useInRouterContext } from "react-router";
 import type { SessionStateFacts } from "@/shared/api/agents";
@@ -116,16 +117,13 @@ function buildRosterTree(items: readonly DelegationTask[]): RosterTreeNode[] {
   return flattened;
 }
 
-type TaskTone = "running" | "waiting" | "failed" | "done" | "unknown";
+type TaskTone = "queued" | "running" | "waiting" | "failed" | "cancelled" | "done" | "unknown";
 
 function taskStatusTone(task: DelegationTask): TaskTone {
-  const status = (task.native_progress?.status ?? task.status ?? "").trim().toLowerCase();
-  if (status === "failed" || status === "error") return "failed";
-  if (status === "waiting") return "waiting";
-  if (task.ended_at || status === "completed" || status === "done" || status === "finished" || status === "stopped") {
-    return "done";
-  }
-  return "running";
+  const status = taskStatus(task);
+  if (status === "blocked") return "waiting";
+  if (status === "idle" || status === "starting") return "unknown";
+  return status;
 }
 
 function formatTaskElapsedMs(
@@ -187,16 +185,16 @@ export function summarizeRunningWork(
         !agentKeys.has(normalizeTaskAgentKey(item.parent_agent_id)),
     ).length;
   const parts: string[] = [];
-  if (agents.length > 0) parts.push(plural(agents.length, "agent"));
+  const waiting = agents.filter((item) => taskStatusTone(item) === "waiting").length;
+  if (agents.length > 0) parts.push(plural(agents.length, "agent") + (waiting ? ` (${waiting} waiting)` : ""));
   const commands = unowned("command");
   const monitors = unowned("monitor");
   const tasks = unowned("task");
   if (commands > 0) parts.push(plural(commands, "command"));
   if (monitors > 0) parts.push(plural(monitors, "monitor"));
   if (tasks > 0) parts.push(plural(tasks, "task"));
-  const waiting = agents.filter((item) => taskStatusTone(item) === "waiting").length;
-  const base = `${parts.join(", ")} running`;
-  return waiting > 0 ? `${base} (${waiting} waiting on ${waiting === 1 ? "its" : "their"} own work)` : base;
+  return visible.every((item) => taskStatusTone(item) === "running")
+    ? `${parts.join(", ")} running` : parts.join(", ");
 }
 
 /** A count-only registry, in the same words: "2 agents, 1 command running". */
@@ -253,9 +251,11 @@ function TaskIcon({ tone }: { tone: TaskTone }) {
 
 const TONE_WORD: Record<TaskTone, string> = {
   running: "running",
+  queued: "queued",
   waiting: "waiting on its own work",
   failed: "failed",
   done: "finished",
+  cancelled: "cancelled",
   unknown: "no recent update",
 };
 
@@ -280,7 +280,7 @@ function BackgroundWorkRows({
     // Failures first, then live work as a tree, then what finished in this batch.
     const all = [...active, ...finished];
     const tree = buildRosterTree(all);
-    const rank = (tone: TaskTone) => (tone === "failed" ? 0 : tone === "done" ? 2 : 1);
+    const rank = (tone: TaskTone) => (tone === "failed" ? 0 : tone === "done" || tone === "cancelled" ? 2 : 1);
     const roots: RosterTreeNode[][] = [];
     for (const node of tree) {
       if (node.depth === 0 || roots.length === 0) roots.push([node]);
@@ -296,17 +296,17 @@ function BackgroundWorkRows({
     <ul className="status-strip-panel__rows" data-testid="session-background-work-list">
       {rows.map(({ task, depth }) => {
         const reported = taskStatusTone(task);
-        const tone: TaskTone = !live && (reported === "running" || reported === "waiting") ? "unknown" : reported;
+        const tone: TaskTone = !live && (reported === "queued" || reported === "running" || reported === "waiting") ? "unknown" : reported;
         const title = task.description?.trim() || task.id;
         const step =
           tone === "failed"
             ? task.native_progress?.step_label?.trim() || "failed"
-            : tone === "done"
-              ? "finished"
+            : tone === "done" || tone === "cancelled" || tone === "queued"
+              ? TONE_WORD[tone]
               : tone === "unknown"
                 ? "no recent update"
                 : task.native_progress?.step_label?.trim() || (tone === "waiting" ? "Waiting on its own work" : "");
-        const elapsedMs = tone === "done" || tone === "failed" ? null : formatTaskElapsedMs(task, nowMs, delegation);
+        const elapsedMs = tone === "done" || tone === "cancelled" || tone === "failed" ? null : formatTaskElapsedMs(task, nowMs, delegation);
         const when = elapsedMs != null ? formatTurnDuration(elapsedMs) : formatClock(task.ended_at);
         const href = task.session_id ? `/timeline/${task.session_id}` : null;
         const name = href ? (

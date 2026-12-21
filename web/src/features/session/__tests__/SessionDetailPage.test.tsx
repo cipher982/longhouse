@@ -2171,7 +2171,7 @@ describe("SessionDetailPage — header affordances", () => {
     expect(screen.getByTestId("session-permission-mode")).toHaveTextContent("bypass permissions");
     expect(screen.getByTestId("session-away-recap")).toHaveTextContent("Landed Step 2 projections.");
     expect(screen.getByTestId("session-background-work-toggle")).toHaveTextContent(
-      "1 agent, 1 monitor running (1 waiting on its own work)",
+      "1 agent (1 waiting), 1 monitor",
     );
     await openInfoDrawer(user);
     expect(screen.getByTestId("session-crons")).toHaveTextContent("*/15 * * * *");

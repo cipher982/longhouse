@@ -2466,7 +2466,8 @@ button.timeline-pane__status-chip:hover {
   color: var(--color-intent-success);
 }
 .tl-turn-end__text {
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  text-align: center;
 }
 .tl-turn-end__rule {
   flex: 1;
@@ -5574,9 +5575,11 @@ button.timeline-pane__status-chip:hover {
   flex-shrink: 0;
   background: var(--color-text-muted);
 }
+.tl-subagents__status--starting,
 .tl-subagents__status--running {
   background: var(--color-intent-warning);
 }
+.tl-subagents__status--queued,
 .tl-subagents__status--waiting {
   background: transparent;
   border: 1.5px solid var(--color-text-muted);

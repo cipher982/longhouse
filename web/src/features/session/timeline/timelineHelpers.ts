@@ -347,19 +347,30 @@ export function buildSubagentTaskMap(
   items: TimelineItem[],
 ): Map<string, string> {
   const map = new Map<string, string>();
+  // A swarm can share a tool call. Only a unique match is navigable.
+  const ambiguous = new Set<string>();
+  const bind = (key: string, sessionId: string) => {
+    if (ambiguous.has(key)) return;
+    if (map.has(key) && map.get(key) !== sessionId) {
+      ambiguous.add(key);
+      map.delete(key);
+    } else {
+      map.set(key, sessionId);
+    }
+  };
   const addChild = (child: SubagentChild) => {
     const sessionId = child.session_id?.trim();
     if (!sessionId) return;
     const providerSessionId = child.provider_session_id?.trim();
     if (providerSessionId) {
-      map.set(providerSessionId, sessionId);
+      bind(providerSessionId, sessionId);
       const bare = providerSessionId.startsWith("agent-") ? providerSessionId.slice(6) : providerSessionId;
-      map.set(bare, sessionId);
-      map.set(`agent-${bare}`, sessionId);
+      bind(bare, sessionId);
+      bind(`agent-${bare}`, sessionId);
     }
     const parentToolCallId = child.parent_tool_call_id?.trim();
     if (parentToolCallId) {
-      map.set(`tool:${parentToolCallId}`, sessionId);
+      bind(`tool:${parentToolCallId}`, sessionId);
     }
   };
   for (const child of subagents) addChild(child);

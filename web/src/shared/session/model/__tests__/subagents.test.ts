@@ -54,6 +54,14 @@ describe("childrenForToolCall", () => {
     expect(childrenForToolCall([task], { toolCallId: "toolu_a", toolOutputText: null })).toEqual([task]);
   });
 
+  it("scopes a reused call ID to its parent across a continuation", () => {
+    const first = child({ session_id: "before", parent_tool_call_id: "1", parent_session_id: "old" });
+    const later = child({ session_id: "after", parent_tool_call_id: "1", parent_session_id: "new" });
+    expect(childrenForToolCall([first, later], {
+      sessionId: "new", toolCallId: "1", toolOutputText: null,
+    })).toEqual([later]);
+  });
+
   it("binds a whole workflow run through the parent's tool result", () => {
     const workers = [
       child({ session_id: "w1", run_id: "wf_4f413c80-395", started_at: "2026-08-25T03:30:00Z" }),
@@ -78,8 +86,8 @@ describe("childrenForToolCall", () => {
 describe("summarizeSubagents", () => {
   it("states the shape of the work before anyone expands it", () => {
     const workers = [
-      child({ started_at: "2026-08-25T03:30:00Z", ended_at: "2026-08-25T03:34:12Z" }),
-      child({ session_id: "w2", started_at: "2026-08-25T03:30:05Z", ended_at: "2026-08-25T03:32:00Z" }),
+      child({ finished: true, started_at: "2026-08-25T03:30:00Z", ended_at: "2026-08-25T03:34:12Z" }),
+      child({ finished: true, session_id: "w2", started_at: "2026-08-25T03:30:05Z", ended_at: "2026-08-25T03:32:00Z" }),
     ];
     expect(summarizeSubagents(workers)).toBe("2 agents · 4m12s");
   });
@@ -155,15 +163,13 @@ describe("nested subagents and live summary", () => {
   });
 
   it("counts a worker as running exactly when its row says so", () => {
-    // An Antigravity worker always carries a last-activity end; the server
-    // says it is running. One not yet reported finished with no end is
-    // running too, and both readings come from the same rule.
+    // An unfinished worker has no live claim until the provider supplies one.
     const workers = [
       child({ session_id: "agy", provider: "antigravity", live_status: "running" }),
       child({ session_id: "unended", finished: false, ended_at: null }),
       child({ session_id: "done", finished: true }),
     ];
-    expect(workers.map(subagentLiveTone)).toEqual(["running", "running", "done"]);
-    expect(summarizeSubagents(workers)).toBe("3 agents · 2 running");
+    expect(workers.map(subagentLiveTone)).toEqual(["running", "unknown", "done"]);
+    expect(summarizeSubagents(workers)).toBe("3 agents · 1 running");
   });
 });

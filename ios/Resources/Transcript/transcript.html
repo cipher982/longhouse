@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-gTQ+MS7+Qmaw1xwY/H2QcR86Im81i1CTAZTqILLHtTE='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-vG/lMrloemG9LCODyOspi8GS/FeScYaDq/6KAfK8Nvo='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -1277,6 +1277,8 @@ summary:has(> .run-dot) {
   background: #e2a452;
 }
 
+.subagent-dot.status-failed,
+.subagent-dot.status-blocked,
 .task-notice-dot.status-failed,
 .task-notice-dot.status-killed,
 .task-notice-dot.status-cancelled {
@@ -1284,6 +1286,7 @@ summary:has(> .run-dot) {
 }
 
 .task-notice-dot.status-waiting,
+.subagent-dot.status-queued,
 .subagent-dot.status-waiting {
   background: transparent;
   border: 1.5px solid var(--secondary);
@@ -1461,7 +1464,7 @@ summary:has(> .run-dot) {
   white-space: nowrap;
 }
 
-.subagent-status.waiting {
+.subagent-status {
   color: var(--secondary);
   font-size: 11px;
   font-style: italic;
@@ -5751,8 +5754,15 @@ summary:has(> .run-dot) {
 			const statusDot = liveStatus ? `<span class="subagent-dot status-${escapeHtml$1(liveStatus)}" aria-label="${escapeHtml$1(liveStatus)}"></span>` : "";
 			const typePill = child.agentType ? `<span class="subagent-pill">${escapeHtml$1(child.agentType)}</span>` : "";
 			const forkBadge = child.isFork ? "<span class=\"subagent-pill fork\">fork</span>" : "";
-			const waitTag = liveStatus === "waiting" ? "<span class=\"subagent-status waiting\">waiting</span>" : "";
-			const buttonHtml = `${children.length === 1 && idx === 0 ? "<span class=\"subagents-branch\" aria-hidden=\"true\">└─</span>" : ""}<button type="button" class="subagent-link" data-subagent-session="` + escapeHtml$1(child.sessionId) + "\">" + statusDot + typePill + forkBadge + "<span class=\"subagent-label\">" + escapeHtml$1(child.label) + "</span>" + waitTag + "<span class=\"subagent-meta\">" + escapeHtml$1(formatChildMeta(child)) + "</span></button>";
+			const statusTag = liveStatus && [
+				"queued",
+				"starting",
+				"waiting",
+				"blocked",
+				"failed",
+				"cancelled"
+			].includes(liveStatus) ? `<span class="subagent-status ${liveStatus}">${liveStatus}</span>` : "";
+			const buttonHtml = `${children.length === 1 && idx === 0 ? "<span class=\"subagents-branch\" aria-hidden=\"true\">└─</span>" : ""}<button type="button" class="subagent-link" data-subagent-session="` + escapeHtml$1(child.sessionId) + "\">" + statusDot + typePill + forkBadge + "<span class=\"subagent-label\">" + escapeHtml$1(child.label) + "</span>" + statusTag + "<span class=\"subagent-meta\">" + escapeHtml$1(formatChildMeta(child)) + "</span></button>";
 			return children.length === 1 ? buttonHtml : `<li${indentAttr}>${buttonHtml}</li>`;
 		});
 		if (children.length === 1) return `<div class="subagents subagents-single" data-open-key="${escapeHtml$1(item.id)}">${rows[0]}</div>`;
@@ -9068,10 +9078,7 @@ summary:has(> .run-dot) {
 		}
 		return found;
 	}
-	/**
-	* Children spawned by one tool call: those naming it directly, plus every
-	* member of a run that call launched, and any nested grandchildren.
-	*/
+	/** Some providers prefix task IDs only in the transcript. */
 	function normalizeAgentKey(id) {
 		if (!id) return null;
 		const trimmed = id.trim();
@@ -9091,10 +9098,11 @@ summary:has(> .run-dot) {
 		}
 		return keys;
 	}
-	function childrenForToolCall(children, { toolCallId, toolOutputText }) {
+	function childrenForToolCall(children, { sessionId, toolCallId, toolOutputText }) {
 		if (children.length === 0) return [];
 		const runIds = runIdsInToolOutput(toolOutputText);
 		const direct = children.filter((child) => {
+			if (sessionId && child.parent_session_id && child.parent_session_id.toLowerCase() !== sessionId.toLowerCase()) return false;
 			if (toolCallId && child.parent_tool_call_id === toolCallId) return true;
 			return Boolean(child.run_id) && runIds.includes(child.run_id);
 		});
@@ -9109,7 +9117,7 @@ summary:has(> .run-dot) {
 				if (seen.has(candidate.session_id)) continue;
 				const matchesParentSession = Boolean(candidate.parent_session_id) && candidate.parent_session_id === parent.session_id;
 				const candidateAgentKey = normalizeAgentKey(candidate.parent_agent_id);
-				const matchesParentAgent = candidateAgentKey !== null && parentAgentKeys.has(candidateAgentKey);
+				const matchesParentAgent = !candidate.parent_session_id && candidateAgentKey !== null && parentAgentKeys.has(candidateAgentKey);
 				if (matchesParentSession || matchesParentAgent) {
 					seen.add(candidate.session_id);
 					collected.push(candidate);
@@ -9125,14 +9133,14 @@ summary:has(> .run-dot) {
 		const byAgentKey = /* @__PURE__ */ new Map();
 		for (const child of children) {
 			bySessionId.set(child.session_id, child);
-			for (const agentKey of agentKeys(child)) if (!byAgentKey.has(agentKey)) byAgentKey.set(agentKey, child);
+			for (const agentKey of agentKeys(child)) byAgentKey.set(agentKey, byAgentKey.has(agentKey) ? null : child);
 		}
 		const childrenMap = /* @__PURE__ */ new Map();
 		const roots = [];
 		for (const child of children) {
 			let parent;
 			if (child.parent_session_id && child.parent_session_id !== child.session_id) parent = bySessionId.get(child.parent_session_id);
-			if (!parent) {
+			if (!child.parent_session_id) {
 				const parentKey = normalizeAgentKey(child.parent_agent_id);
 				if (parentKey) {
 					const matched = byAgentKey.get(parentKey);
@@ -9154,7 +9162,9 @@ summary:has(> .run-dot) {
 				children: (childrenMap.get(child.session_id) ?? []).filter((entry) => !visited.has(entry.session_id)).map((entry) => buildNode(entry, depth + 1))
 			};
 		};
-		return roots.map((root) => buildNode(root, 0));
+		const forest = roots.map((root) => buildNode(root, 0));
+		for (const child of children) if (!visited.has(child.session_id)) forest.push(buildNode(child, 0));
+		return forest;
 	}
 	function flattenSubagentTree(children) {
 		const flat = [];
@@ -9175,23 +9185,32 @@ summary:has(> .run-dot) {
 	* use, so the two can never disagree.
 	*/
 	function subagentLiveTone(child) {
-		if (child.live_status === "waiting") return "waiting";
-		if (child.live_status === "running" || child.finished === false && !child.ended_at) return "running";
-		return "done";
+		if (child.live_status === "failed" || child.live_status === "cancelled") return child.live_status;
+		if (child.finished === true) return "done";
+		if (child.live_status === "queued" || child.live_status === "starting" || child.live_status === "waiting" || child.live_status === "running" || child.live_status === "idle" || child.live_status === "blocked") return child.live_status;
+		return "unknown";
 	}
 	/** "22 agents · 4m12s" — the shape of the work, before anyone expands it. */
 	function summarizeSubagents(children) {
 		if (children.length === 0) return "";
 		const label = children.length === 1 ? "1 agent" : `${children.length} agents`;
-		const runningCount = children.filter((child) => subagentLiveTone(child) === "running").length;
-		const waitingCount = children.filter((child) => subagentLiveTone(child) === "waiting").length;
 		const liveParts = [];
-		if (runningCount > 0) liveParts.push(`${runningCount} running`);
-		if (waitingCount > 0) liveParts.push(`${waitingCount} waiting`);
+		for (const status of [
+			"running",
+			"waiting",
+			"queued",
+			"starting",
+			"blocked",
+			"failed",
+			"cancelled"
+		]) {
+			const count = children.filter((child) => subagentLiveTone(child) === status).length;
+			if (count > 0) liveParts.push(`${count} ${status}`);
+		}
 		const starts = children.map((child) => child.started_at).filter(Boolean);
 		const ends = children.map((child) => child.ended_at).filter(Boolean);
 		let durationPart = null;
-		if (starts.length > 0 && ends.length === children.length && runningCount === 0 && waitingCount === 0) {
+		if (starts.length > 0 && ends.length === children.length && children.every((child) => child.finished === true)) {
 			const spanMs = Math.max(...ends.map((value) => Date.parse(value))) - Math.min(...starts.map((value) => Date.parse(value)));
 			if (Number.isFinite(spanMs) && spanMs > 0) {
 				const seconds = Math.round(spanMs / 1e3);
@@ -9830,6 +9849,7 @@ summary:has(> .run-dot) {
 				};
 				if (subagents.length > 0) {
 					const children = childrenForToolCall(subagents, {
+						sessionId: projectionItem.session_id,
 						toolCallId: event.tool_call_id,
 						toolOutputText: null
 					});
@@ -9850,6 +9870,7 @@ summary:has(> .run-dot) {
 					matched.resultEvent = event;
 					if (subagents.length > 0) {
 						const children = childrenForToolCall(subagents, {
+							sessionId: projectionItem.session_id,
 							toolCallId: matched.callEvent?.tool_call_id,
 							toolOutputText: event.tool_output_text
 						});

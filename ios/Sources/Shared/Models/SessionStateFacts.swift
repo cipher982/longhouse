@@ -169,6 +169,7 @@ struct SessionDelegationTask: Identifiable, Hashable, Codable, Sendable {
     let id: String
     let kind: String
     let status: String
+    var isInternal = false
     let description: String?
     let firstObservedAt: String?
     let startedAt: String?
@@ -193,6 +194,7 @@ struct SessionDelegationTask: Identifiable, Hashable, Codable, Sendable {
         case id
         case kind
         case status
+        case isInternal = "internal"
         case description
         case firstObservedAt
         case startedAt
@@ -258,6 +260,7 @@ struct SessionDelegationTask: Identifiable, Hashable, Codable, Sendable {
         id = try container.decode(String.self, forKey: .id)
         kind = try container.decode(String.self, forKey: .kind)
         status = try container.decode(String.self, forKey: .status)
+        isInternal = try container.decodeIfPresent(Bool.self, forKey: .isInternal) ?? false
         description = try container.decodeIfPresent(String.self, forKey: .description)
         firstObservedAt = try container.decodeIfPresent(String.self, forKey: .firstObservedAt)
         startedAt = try container.decodeIfPresent(String.self, forKey: .startedAt)

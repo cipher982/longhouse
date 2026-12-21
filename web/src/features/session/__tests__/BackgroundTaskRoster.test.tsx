@@ -64,10 +64,10 @@ function renderLine(props: Partial<Parameters<typeof BackgroundWorkLine>[0]> & {
 describe("summarizeRunningWork", () => {
   it("counts agents, commands and monitors, rolling owned commands up under their agent", () => {
     expect(summarizeRunningWork([agentRoot, agentNested, shell, monitor], 0)).toBe(
-      "2 agents, 1 command, 1 monitor running (1 waiting on its own work)",
+      "2 agents (1 waiting), 1 command, 1 monitor",
     );
     const owned = { ...shell, id: "cmd-owned", parent_agent_id: "root" } as Task;
-    expect(summarizeRunningWork([agentRoot, owned], 0)).toBe("1 agent running (1 waiting on its own work)");
+    expect(summarizeRunningWork([agentRoot, owned], 0)).toBe("1 agent (1 waiting)");
   });
 
   it("hides internal tasks and falls back to the pending agent count", () => {
@@ -99,7 +99,7 @@ describe("BackgroundWorkLine", () => {
     renderLine({ delegation: delegation([agentRoot, agentNested, shell, monitor]) });
     const toggle = screen.getByTestId("session-background-work-toggle");
     expect(toggle).toHaveTextContent("Background");
-    expect(toggle).toHaveTextContent("2 agents, 1 command, 1 monitor running");
+    expect(toggle).toHaveTextContent("2 agents (1 waiting), 1 command, 1 monitor");
     expect(toggle).toHaveTextContent("Show");
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByTestId("session-background-work-list")).not.toBeInTheDocument();
@@ -132,6 +132,25 @@ describe("BackgroundWorkLine", () => {
     expect(toggle).toHaveTextContent("2 background tasks running");
     expect(toggle).toBeDisabled();
     expect(toggle).not.toHaveTextContent("Show");
+  });
+
+  it("shows queued assignments without promoting stale progress to running", () => {
+    renderLine({ delegation: delegation([{ ...agentNested, status: "queued" }]) });
+    const toggle = screen.getByTestId("session-background-work-toggle");
+    expect(toggle).not.toHaveTextContent("running");
+    fireEvent.click(toggle);
+    const row = screen.getByTestId("session-background-work-item");
+    expect(row).toHaveAttribute("data-task-status", "queued");
+    expect(row).toHaveTextContent("queued");
+    expect(row).not.toHaveTextContent("Searching");
+  });
+
+  it("keeps a stopped worker distinct from successful work", () => {
+    const stopped = { ...shell, kind: "agent", status: "stopped", ended_at: "2026-04-15T16:11:40Z" };
+    renderLine({ delegation: delegation([agentNested], { recent_items: [stopped] }) });
+    fireEvent.click(screen.getByTestId("session-background-work-toggle"));
+    expect(screen.getAllByTestId("session-background-work-item")[1]).toHaveAttribute("data-task-status", "cancelled");
+    expect(screen.getByTestId("session-background-work-summary")).not.toHaveTextContent("1 done");
   });
 
   it("leads with a failure in red words and lists work that finished in this batch", () => {
