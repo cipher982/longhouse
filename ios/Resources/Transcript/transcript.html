@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-vG/lMrloemG9LCODyOspi8GS/FeScYaDq/6KAfK8Nvo='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-E1TPcpFLAycYwhrxlNXI1wPfhk9pHBTsy723lfdLqwc='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -2310,14 +2310,13 @@ summary:has(> .run-dot) {
   <main id="root" aria-live="polite"></main>
   <script>
 (function() {
-	//#region src/embeds/ios-transcript/bridge.ts
+	// src/embeds/ios-transcript/bridge.ts
 	function postToNative(message) {
 		try {
 			window.webkit.messageHandlers.longhouse.postMessage(message);
 		} catch {}
 	}
-	//#endregion
-	//#region src/shared/session/model/linkTargets.ts
+	// src/shared/session/model/linkTargets.ts
 	var WEB_TARGET = /^(?:https?:\/\/|mailto:)/i;
 	var ANY_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 	var DRIVE_PATH = /^[a-z]:[\\/]/i;
@@ -2427,8 +2426,7 @@ summary:has(> .run-dot) {
 		const target = classifyLinkTarget(href, label);
 		return target.kind === "file" ? target.display : label;
 	}
-	//#endregion
-	//#region src/embeds/ios-transcript/delegates.ts
+	// src/embeds/ios-transcript/delegates.ts
 	var FALLBACK_MEDIA = "media";
 	var FALLBACK_ATTACHMENT = "attachment";
 	function placeholder(className, text) {
@@ -2542,13 +2540,11 @@ summary:has(> .run-dot) {
 			if (event.key === "Escape" && closeImage()) event.preventDefault();
 		});
 	}
-	//#endregion
-	//#region src/embeds/ios-transcript/escape.ts
+	// src/embeds/ios-transcript/escape.ts
 	function escapeHtml$1(value) {
 		return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 	}
-	//#endregion
-	//#region src/shared/math/delimiters.ts
+	// src/shared/math/delimiters.ts
 	var MAX_MATH_LENGTH = 2e4;
 	var ENVIRONMENT = /^\\(begin|end)\{([A-Za-z][A-Za-z0-9*]*)\}/;
 	/** Finds the end of `\(...\)` or `\[...\]`; a backslash skips the next char so `\\)` stays open. */
@@ -2662,8 +2658,7 @@ summary:has(> .run-dot) {
 				if (close < 0) return null;
 				const tex = source.slice(start + 2, close);
 				if (!tex.trim()) return null;
-				const after = source[close + 2];
-				if (!bracketIsMath(source, start, tex, after)) return null;
+				if (!bracketIsMath(source, start, tex, source[close + 2])) return null;
 				return {
 					end: close + 2,
 					tex,
@@ -2687,8 +2682,7 @@ summary:has(> .run-dot) {
 		}
 		return null;
 	}
-	//#endregion
-	//#region src/shared/math/parse.ts
+	// src/shared/math/parse.ts
 	var LETTER_SYMBOLS = {
 		alpha: ["α", true],
 		beta: ["β", true],
@@ -4220,8 +4214,7 @@ summary:has(> .run-dot) {
 			};
 		}
 	}
-	//#endregion
-	//#region src/shared/math/render.ts
+	// src/shared/math/render.ts
 	function escapeHtml(value) {
 		return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 	}
@@ -4713,8 +4706,7 @@ summary:has(> .run-dot) {
 	function renderMathBlockHtml(tex) {
 		return `<div class="lh-math-block">${renderMathContent(tex, true)}</div>`;
 	}
-	//#endregion
-	//#region src/embeds/ios-transcript/markdown.ts
+	// src/embeds/ios-transcript/markdown.ts
 	var HOLD = "";
 	var ESCAPABLE = /[!-/:-@[-`{-~]/;
 	var BARE_URL = /^https?:\/\/[^\s<>]+/;
@@ -5204,8 +5196,7 @@ summary:has(> .run-dot) {
 	function markdownToHtml(value) {
 		return renderBlocks(String(value ?? "").split(/\r?\n/).map((line) => line.startsWith("	") ? line.replace(/^\t+/, (tabs) => "    ".repeat(tabs.length)) : line));
 	}
-	//#endregion
-	//#region src/embeds/ios-transcript/media.ts
+	// src/embeds/ios-transcript/media.ts
 	function mediaStrip(media) {
 		const items = (media || []).map((ref) => {
 			const upload = ref?.uploadUrl?.startsWith("lh-media://server/") ? ref.uploadUrl : void 0;
@@ -5227,8 +5218,7 @@ summary:has(> .run-dot) {
 		}).join("");
 		return items ? `<div class="media-strip">${items}</div>` : "";
 	}
-	//#endregion
-	//#region src/shared/session/model/thoughtProse.ts
+	// src/shared/session/model/thoughtProse.ts
 	/**
 	* The collapsed thought is plain text, not a markdown renderer — a raw
 	* "**Updating job commits**" reads as a formatting bug, not emphasis. Strip
@@ -5263,8 +5253,7 @@ summary:has(> .run-dot) {
 	function isReasoningEvent(event) {
 		return event.item?.kind === "reasoning" || event.interaction_kind === "provider_reasoning";
 	}
-	//#endregion
-	//#region src/shared/session/model/providerNotice.ts
+	// src/shared/session/model/providerNotice.ts
 	/**
 	* A provider notification is a system row the provider itself displays: a
 	* background job finishing (OMP/Pi `custom_message`, Claude task notification).
@@ -5612,8 +5601,7 @@ summary:has(> .run-dot) {
 			entries
 		};
 	}
-	//#endregion
-	//#region src/shared/session/receiptMark.ts
+	// src/shared/session/receiptMark.ts
 	/** What each mark says to a screen reader and on hover. */
 	var RECEIPT_MARK_LABEL = {
 		sending: "Sending",
@@ -5648,8 +5636,7 @@ summary:has(> .run-dot) {
 		const shape = RECEIPT_MARK_SHAPES[kind];
 		return `<svg width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${shape.circle ? "<circle cx=\"8\" cy=\"6\" r=\"4.6\"/>" : ""}${shape.paths.map((d) => `<path d="${d}"/>`).join("")}</svg>`;
 	}
-	//#endregion
-	//#region src/shared/session/model/planSteps.ts
+	// src/shared/session/model/planSteps.ts
 	/** A provider's step status in the five words every plan surface uses. */
 	function normalizePlanStatus(raw) {
 		const s = (raw || "").trim().toLowerCase();
@@ -5703,8 +5690,7 @@ summary:has(> .run-dot) {
 			explanation: text(record.explanation)
 		} : null;
 	}
-	//#endregion
-	//#region src/embeds/ios-transcript/diffs.ts
+	// src/embeds/ios-transcript/diffs.ts
 	function renderDiff(lines) {
 		if (!lines || !lines.length) return "";
 		return "<div class=\"section-label\">Diff</div><div class=\"diff\">" + lines.map((line) => {
@@ -5712,8 +5698,7 @@ summary:has(> .run-dot) {
 			return "<div class=\"diff-line diff-line--" + line.kind + "\"><span class=\"diff-gutter\">" + gutter + "</span><span class=\"diff-text\">" + escapeHtml$1(line.text || " ") + "</span></div>";
 		}).join("") + "</div>";
 	}
-	//#endregion
-	//#region src/embeds/ios-transcript/subagents.ts
+	// src/embeds/ios-transcript/subagents.ts
 	function formatCompactDuration(ms) {
 		const total = Math.max(0, Math.floor(ms / 1e3));
 		const hours = Math.floor(total / 3600);
@@ -5780,8 +5765,7 @@ summary:has(> .run-dot) {
 			});
 		});
 	}
-	//#endregion
-	//#region src/embeds/ios-transcript/toolCards.ts
+	// src/embeds/ios-transcript/toolCards.ts
 	function bodyAttributes(item) {
 		const cursors = item.bodyCursors || [];
 		const openKey = " data-open-key=\"row:" + escapeHtml$1(item.id) + "\"";
@@ -5940,8 +5924,7 @@ summary:has(> .run-dot) {
         </article>
       `;
 	}
-	//#endregion
-	//#region src/embeds/ios-transcript/steps.ts
+	// src/embeds/ios-transcript/steps.ts
 	var rowsOf = /* @__PURE__ */ new WeakMap();
 	function stepsRow(item) {
 		const failed = item.status ? `<span class="steps-failed">${escapeHtml$1(item.status)}</span>` : "";
@@ -5976,8 +5959,7 @@ summary:has(> .run-dot) {
 		} else body.innerHTML = rows.map((row) => renderItem(row, -1)).join("");
 		attach(body);
 	}
-	//#endregion
-	//#region src/embeds/ios-transcript/rows.ts
+	// src/embeds/ios-transcript/rows.ts
 	function renderApiErrorBlock(apiError, body, recovered = false, openKey) {
 		const summary = summarizeApiError(apiError, body);
 		const badgeHtml = summary.badge ? `<span class="api-error-badge">${escapeHtml$1(summary.badge)}</span>` : "";
@@ -6271,8 +6253,7 @@ summary:has(> .run-dot) {
 		} else root.insertAdjacentHTML("beforeend", turnEndHtml);
 		return template.innerHTML;
 	}
-	//#endregion
-	//#region src/embeds/ios-transcript/reconcile.ts
+	// src/embeds/ios-transcript/reconcile.ts
 	var STATE_KEY = "\0state";
 	var ERROR_KEY = "\0error";
 	var entries = /* @__PURE__ */ new Map();
@@ -6439,8 +6420,7 @@ summary:has(> .run-dot) {
 			replaced
 		};
 	}
-	//#endregion
-	//#region src/embeds/ios-transcript/scroll.ts
+	// src/embeds/ios-transcript/scroll.ts
 	var stickToBottom = true;
 	/** Rows remembered on each side of the anchor. */
 	var FALLBACK_ROWS = 12;
@@ -6646,8 +6626,7 @@ summary:has(> .run-dot) {
 			observedHeight = rootElement.getBoundingClientRect().height;
 		}).observe(rootElement);
 	}
-	//#endregion
-	//#region src/embeds/ios-transcript/stackSteps.ts
+	// src/embeds/ios-transcript/stackSteps.ts
 	function isStep(row) {
 		return row.kind === "reasoning" || row.kind === "activityGroup" || row.kind === "tool";
 	}
@@ -6781,8 +6760,7 @@ summary:has(> .run-dot) {
 			rowTimes
 		};
 	}
-	//#endregion
-	//#region src/shared/lib/dateUtils.ts
+	// src/shared/lib/dateUtils.ts
 	/**
 	* Parse a datetime string as UTC.
 	*
@@ -6795,8 +6773,7 @@ summary:has(> .run-dot) {
 		if (!dateStr.endsWith("Z") && !dateStr.includes("+") && !dateStr.includes("-", 10)) return /* @__PURE__ */ new Date(dateStr + "Z");
 		return new Date(dateStr);
 	}
-	//#endregion
-	//#region src/generated/provider-capabilities.ts
+	// src/generated/provider-capabilities.ts
 	var GENERATED_PROVIDER_CAPABILITIES = {
 		antigravity: {
 			id: "antigravity",
@@ -7063,8 +7040,7 @@ summary:has(> .run-dot) {
 			}
 		}
 	};
-	//#endregion
-	//#region src/generated/provider-brands.ts
+	// src/generated/provider-brands.ts
 	var DEFAULT_PROVIDER_BRAND = "#9A8F7E";
 	var PROVIDER_BRANDS = {
 		"claude": {
@@ -7266,8 +7242,7 @@ summary:has(> .run-dot) {
 		if (!provider) return DEFAULT_CONFIG;
 		return PROVIDER_BRANDS[normalizeProviderKey(provider)] ?? DEFAULT_CONFIG;
 	}
-	//#endregion
-	//#region src/shared/lib/providers.ts
+	// src/shared/lib/providers.ts
 	/**
 	* Provider display utilities — single source of truth for provider colors,
 	* icons, labels, and launch-facing capability claims.
@@ -7327,8 +7302,7 @@ summary:has(> .run-dot) {
 			...LAUNCH_PROVIDER_PRESENTATION[id]
 		}];
 	}));
-	//#endregion
-	//#region src/shared/session/model/formatters.ts
+	// src/shared/session/model/formatters.ts
 	/**
 	* The fetchable image URLs of a Longhouse send, in upload order. The server
 	* serves the user's words without the engine's attachment note and lists the
@@ -7365,8 +7339,7 @@ summary:has(> .run-dot) {
 		}
 		return String(safe);
 	}
-	//#endregion
-	//#region src/shared/session/model/diff.ts
+	// src/shared/session/model/diff.ts
 	function lineDiff(oldStr, newStr) {
 		const a = oldStr === "" ? [] : oldStr.split("\n");
 		const b = newStr === "" ? [] : newStr.split("\n");
@@ -7610,8 +7583,7 @@ summary:has(> .run-dot) {
 		if (!stat.hasStat) return name;
 		return `${name} +${stat.added} −${stat.removed}`;
 	}
-	//#endregion
-	//#region src/shared/session/model/toolTiers.generated.ts
+	// src/shared/session/model/toolTiers.generated.ts
 	var DEFAULT_TOOL_TIER = "action";
 	var MCP_DEFAULT_TIER = "noise";
 	var TOOL_TIERS = {
@@ -8745,8 +8717,7 @@ summary:has(> .run-dot) {
 		"du": "list",
 		"df": "list"
 	};
-	//#endregion
-	//#region src/shared/session/model/compaction.ts
+	// src/shared/session/model/compaction.ts
 	var COUNT_LABELS = {
 		pre_tokens: "tokens before",
 		post_tokens: "tokens after",
@@ -8824,8 +8795,7 @@ summary:has(> .run-dot) {
 			summary
 		};
 	}
-	//#endregion
-	//#region src/shared/session/model/shellSalience.ts
+	// src/shared/session/model/shellSalience.ts
 	/**
 	* Content-aware salience for shell tool calls.
 	*
@@ -8990,8 +8960,7 @@ summary:has(> .run-dot) {
 			aggregate: SHELL_AGGREGATE_BY_HEAD[firstReadHead] ?? "read"
 		};
 	}
-	//#endregion
-	//#region src/shared/session/model/finalAnswer.ts
+	// src/shared/session/model/finalAnswer.ts
 	function isScalar(value) {
 		return typeof value === "string" || typeof value === "number" || typeof value === "boolean";
 	}
@@ -9061,8 +9030,7 @@ summary:has(> .run-dot) {
 		}
 		return blocks.length > 0 ? blocks.join("\n\n") : null;
 	}
-	//#endregion
-	//#region src/shared/session/model/subagents.ts
+	// src/shared/session/model/subagents.ts
 	/** `Transcript dir: …/subagents/workflows/<run>` — the literal line, nothing looser. */
 	var TRANSCRIPT_DIR_RUN = /Transcript dir:\s*\S*?[/\\]subagents[/\\]workflows[/\\]([A-Za-z0-9_-]+)/g;
 	/** Run ids named by one tool result, in the order they appear. */
@@ -9228,8 +9196,7 @@ summary:has(> .run-dot) {
 		if (!candidate) return child.session_id.slice(0, 8);
 		return candidate.length > 80 ? `${candidate.slice(0, 79)}…` : candidate;
 	}
-	//#endregion
-	//#region src/shared/session/model/timelineModel.ts
+	// src/shared/session/model/timelineModel.ts
 	/**
 	* Pi/OMP store one user message as several content blocks, and the engine used
 	* to emit each block as its own user event — so a pasted screenshot rendered
@@ -9936,8 +9903,7 @@ summary:has(> .run-dot) {
 					});
 					continue;
 				}
-				const item = items[at];
-				const folded = foldCompaction(item, event);
+				const folded = foldCompaction(items[at], event);
 				items[at] = folded;
 				eventIdToSelectionKey.set(event.id, `compaction:${folded.event.id}`);
 				continue;
@@ -10272,8 +10238,7 @@ summary:has(> .run-dot) {
 		}
 		return trail;
 	}
-	//#endregion
-	//#region src/shared/session/model/liveItems.ts
+	// src/shared/session/model/liveItems.ts
 	/**
 	* Live items: what the agent said or did on the live stream that the page has
 	* not drawn from the saved transcript yet. Each is drawn as a provisional row
@@ -10582,16 +10547,14 @@ summary:has(> .run-dot) {
 		out.push(...before.get(items.length) ?? []);
 		return out;
 	}
-	//#endregion
-	//#region src/shared/session/model/messagePreview.ts
+	// src/shared/session/model/messagePreview.ts
 	var MAX_BYTES = 1048576;
 	function messagePreview(text) {
 		if (text.length * 3 <= MAX_BYTES) return text;
 		if (text.length <= MAX_BYTES && new TextEncoder().encode(text).length <= MAX_BYTES) return text;
 		return text.slice(0, 16384).split("\n", 220).join("\n").replace(/[\uD800-\uDBFF]$/, "");
 	}
-	//#endregion
-	//#region src/shared/session/slashCommands.ts
+	// src/shared/session/slashCommands.ts
 	/**
 	* Slash command classification, composer hints, bubble/receipt copy, and goal
 	* end helpers shared by the web app and the iOS transcript embed.
@@ -10866,8 +10829,7 @@ summary:has(> .run-dot) {
 		const rem = minutes % 60;
 		return rem > 0 ? `${hours}h ${rem}m` : `${hours}h`;
 	}
-	//#endregion
-	//#region src/shared/api/projectionInputs.ts
+	// src/shared/api/projectionInputs.ts
 	/**
 	* Longhouse input rows in a projection (`inputs=rows`): the server places
 	* each one among the transcript rows, and these keep held pages true to that
@@ -10914,8 +10876,7 @@ summary:has(> .run-dot) {
 		const settled = [...rows, ...tail];
 		return settled.length === items.length && settled.every((item, index) => item === items[index]) ? items : settled;
 	}
-	//#endregion
-	//#region src/shared/session/model/inputRows.ts
+	// src/shared/session/model/inputRows.ts
 	function orderKey(item) {
 		if (item.kind === "event" && item.event) return String(item.event.id);
 		if (item.kind === "action" && item.action) return `action:${item.action.id}`;
@@ -10996,8 +10957,7 @@ summary:has(> .run-dot) {
 		}
 		return livePreviewStart;
 	}
-	//#endregion
-	//#region src/shared/session/model/readingMemory.ts
+	// src/shared/session/model/readingMemory.ts
 	/** How long after opening a remembered session catch-up rows may still place the reader. */
 	var RETURN_WINDOW_MS = 8e3;
 	/** Validate untrusted JSON (bridge or UserDefaults) into a `ReadingMemory`. */
@@ -11187,8 +11147,7 @@ summary:has(> .run-dot) {
 		const activity = activityState?.toLowerCase();
 		return activity === "thinking" || activity === "executing" || activity === "stalled";
 	}
-	//#endregion
-	//#region src/shared/session/model/presentTranscript.ts
+	// src/shared/session/model/presentTranscript.ts
 	/** A lite preview is already the collapsed row's 2+8 lines, cut one past this. */
 	var PREVIEW_MAX_CHARACTERS = 4096;
 	var FULL_OUTPUT_MAX_CHARACTERS = 12e3;
@@ -12030,8 +11989,7 @@ summary:has(> .run-dot) {
 			rowTimes
 		};
 	}
-	//#endregion
-	//#region src/embeds/ios-transcript/liteBodies.ts
+	// src/embeds/ios-transcript/liteBodies.ts
 	function attachToolBodyHandlers(scope = document) {
 		const rows = scope instanceof Element && scope.matches("details[data-body-cursors]") ? [scope] : Array.from(scope.querySelectorAll("details[data-body-cursors]"));
 		for (const row of rows) row.addEventListener("toggle", () => {
@@ -12043,8 +12001,7 @@ summary:has(> .run-dot) {
 			});
 		});
 	}
-	//#endregion
-	//#region src/embeds/ios-transcript/render.ts
+	// src/embeds/ios-transcript/render.ts
 	var RETURN_STICK_THRESHOLD = 24;
 	var currentItems = [];
 	var heldLive = null;
@@ -12352,8 +12309,7 @@ summary:has(> .run-dot) {
 			reading_memory: returnState ? null : readingMemory()
 		};
 	}
-	//#endregion
-	//#region src/embeds/ios-transcript/main.ts
+	// src/embeds/ios-transcript/main.ts
 	window.waitForTranscriptFrame = waitForTranscriptFrame;
 	window.setStickToBottom = setStickToBottom;
 	window.renderTranscript = renderTranscript;
@@ -12364,7 +12320,6 @@ summary:has(> .run-dot) {
 	window.__lhScrollStats = scrollStats;
 	installDocumentDelegates();
 	installScrollOwner(document.getElementById("root"));
-	//#endregion
 })();
   </script>
 </body>
