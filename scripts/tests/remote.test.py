@@ -9,6 +9,7 @@ reason on stderr and no call recorded.
 
 from __future__ import annotations
 
+import fcntl
 import os
 import shutil
 import subprocess
@@ -42,6 +43,10 @@ class RemoteSettingsTests(unittest.TestCase):
             for name in ("ssh", "rsync"):
                 stub = bin_dir / name
                 save = f'case "$*" in *program.sh*"&&"*) cat > "{root / "program"}";; esac\n' if name == "ssh" else ""
+                if name == "ssh":
+                    save += 'case "$*" in *"exec bash /work/agents/"*) [ "$INTERRUPT" = 1 ] && kill -TERM "$PPID"; exit "${RUN_CODE:-0}";; esac\n'
+                else:
+                    save += 'if [ -n "$SYNC_CODE" ]; then exit "$SYNC_CODE"; fi\n'
                 stub.write_text(f'#!/bin/sh\necho "{name} $*" >> "{calls}"\n{save}exit {0 if guest_ok else 255}\n')
                 stub.chmod(0o755)
             environment = {
@@ -53,6 +58,8 @@ class RemoteSettingsTests(unittest.TestCase):
             result = subprocess.run(
                 ["bash", str(script), *args], env=environment, capture_output=True, text=True, timeout=60, cwd=root
             )
+            for prefix in ("stdin-", "excludes-"):
+                self.assertFalse(list((root / "out").glob(f"{prefix}*")), result.stderr)
             recorded = calls.read_text().splitlines() if calls.exists() else []
             self.program = (root / "program").read_text() if (root / "program").exists() else ""
             return result, recorded
@@ -67,6 +74,28 @@ class RemoteSettingsTests(unittest.TestCase):
             with self.subTest(value=value):
                 result, calls = self.run_remote("run", "true", env={"REMOTE_SLOTS": value})
                 self.assert_refused(result, calls, "REMOTE_SLOTS")
+
+    def test_no_wait_defers_an_offline_guest_without_syncing_or_retrying(self) -> None:
+        result, calls = self.run_remote("run", "--no-wait", "true")
+        self.assertEqual(result.returncode, 75)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("ConnectTimeout=5", calls[0])
+
+    def test_no_wait_defers_transport_failures_but_preserves_a_failed_test(self) -> None:
+        missing, calls = self.run_remote("run", "--no-wait", "true", env={"REMOTE_KEY": "/no/such/key"})
+        self.assertEqual((missing.returncode, calls), (75, []))
+        for env, expected in [({"SYNC_CODE": "12"}, 75), ({"RUN_CODE": "255"}, 75), ({"RUN_CODE": "1"}, 1)]:
+            with self.subTest(env=env):
+                result, calls = self.run_remote("run", "--no-wait", "true", guest_ok=True, env=env)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertIn("rm -rf -- /work/agents/", calls[-1])
+                if "SYNC_CODE" in env:
+                    self.assertFalse(any("exec bash /work/agents/" in call for call in calls))
+
+    def test_interrupted_client_removes_fifo_and_its_guest_directory(self) -> None:
+        result, calls = self.run_remote("run", "--no-wait", "true", guest_ok=True, env={"INTERRUPT": "1"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("rm -rf -- /work/agents/", calls[-1])
 
     def test_a_malformed_timeout_is_refused(self) -> None:
         for value in ("abc", "10s", "5;id"):
@@ -102,11 +131,11 @@ class RemoteSettingsTests(unittest.TestCase):
         self.assertIn("export\\ A=1", self.program.splitlines()[0])
 
 
-def guest_program(run: str, cmd: str, extra_env: str = "") -> str:
+def guest_program(run: str, cmd: str, extra_env: str = "", no_wait: bool = False) -> str:
     """The program remote.sh writes to /work/agents/<run>/program.sh, from its own functions."""
     functions = f'source <(sed -n "/^guest_program()/,/^}}/p; /^remote_program()/,/^}}/p" {SCRIPT})'
     return subprocess.run(
-        ["bash", "-c", f'{functions}; SLOTS=1 TIMEOUT=30; guest_program "$@"', "_", run, cmd, extra_env],
+        ["bash", "-c", f'{functions}; SLOTS=1 TIMEOUT=30; guest_program "$@"', "_", run, cmd, extra_env, str(int(no_wait))],
         capture_output=True,
         text=True,
         check=True,
@@ -119,12 +148,24 @@ class RemoteGuestProgramTests(unittest.TestCase):
         """The client hung for an hour after a finished run: the stdin watchdog's
         `cat` outlived the trap that killed only its parent shell, held the ssh
         channel's stdout open, and ssh waited for EOF that never came."""
+        self.check_guest(busy=False)
+
+    def test_no_wait_defers_a_busy_slot_and_closes_the_channel(self) -> None:
+        self.check_guest(busy=True)
+
+    def check_guest(self, busy: bool) -> None:
         run = "guest-test"
-        program = guest_program(run, "true")
+        program = guest_program(run, "true", no_wait=busy)
         self.assertIn("watchdog", program)
         with tempfile.TemporaryDirectory(prefix="longhouse-remote-guest-") as directory:
             work = Path(directory) / "work"
             (work / "agents" / run / "src").mkdir(parents=True)
+            if busy:
+                slots = work / "agents" / "slots"
+                slots.mkdir()
+                lock = (slots / "1.lock").open("w")
+                self.addCleanup(lock.close)
+                fcntl.flock(lock, fcntl.LOCK_EX)
             script = work / "agents" / run / "program.sh"
             script.write_text(program.replace("/work/", f"{work}/"))
             # stdin stays open the way an ssh channel does while the client waits.
@@ -157,8 +198,9 @@ class RemoteGuestProgramTests(unittest.TestCase):
             process.stderr.close()
             self.assertFalse(hung, "the guest program's output stayed open after its command exited")
             stderr = output.get("stderr", b"")
-            self.assertEqual(process.returncode, 0, stderr.decode())
-            self.assertEqual((work / "agents" / run / "exit").read_text().strip(), "0")
+            expected = 75 if busy else 0
+            self.assertEqual(process.returncode, expected, stderr.decode())
+            self.assertEqual((work / "agents" / run / "exit").read_text().strip(), str(expected))
 
 
 if __name__ == "__main__":

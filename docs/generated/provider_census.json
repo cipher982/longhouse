@@ -1471,6 +1471,13 @@
       ]
     },
     {
+      "path": "scripts/ci/ship_precheck_tests.py",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "scripts/ci/terminal_truth_providers.py",
       "providers": [
         "antigravity",

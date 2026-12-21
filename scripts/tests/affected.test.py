@@ -10,6 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("affected", ROOT / "scripts" / "ci" / "affected.py")
@@ -18,6 +19,10 @@ affected = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = affected
 SPEC.loader.exec_module(affected)
 
+
+sys.path.insert(0, str(ROOT / "scripts/ci"))
+import ship_precheck as precheck
+import ship_precheck_tests as guest
 
 FILTERS = affected._load_filters(ROOT / ".github" / "path-filters.yml")
 
@@ -296,6 +301,76 @@ def test_gate_runs_a_terminal_truth_lane_for_its_paths() -> None:
 def test_gate_with_nothing_committed_has_no_lanes() -> None:
     result = affected.resolve(FILTERS, {"committed": []})
     assert affected.gate_plan(ROOT, result)["lanes"] == []
+
+
+def test_ship_precheck_selects_one_guest_for_parser_web_and_backend() -> None:
+    fixture = "tests/fixtures/transcript-payload/continuity.json"
+    assert precheck.transcript_suites(ROOT, [fixture]) == ["normalizer", "web"]
+    assert precheck.transcript_suites(ROOT, ["web/src/embeds/ios-transcript/projection.ts"]) == ["web"]
+    assert not precheck.transcript_suites(ROOT, ["docs/notes.md"])
+    host = dict(precheck.build_checks(ROOT, ["runtime-host/crates/longhouse-catalogd/src/lib.rs"], True, "base", "head"))
+    status, detail = host["runtime host continuity"]()
+    assert status == "skip" and "Core E2E" in detail
+    backend = "server/tests_lite/test_answer_markers.py"
+    with patch.object(precheck, "focused_checks") as command:
+        checks = precheck.build_checks(ROOT, [fixture, backend], True, "base", "head")
+        focused = [fn for name, fn in checks if name.startswith("focused tests")]
+        assert len(focused) == 1
+        focused[0]()
+        command.assert_called_once_with(ROOT, ["normalizer", "web"], [backend])
+
+
+def test_ship_precheck_rejects_missing_golden_ids_even_on_deletion() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = Path(tmp)
+        fixture = tree / "engine/tests/fixtures/golden/codex/rollout-spawn.jsonl"
+        fixture.parent.mkdir(parents=True)
+        fixture.write_text("{}")
+        ids = "engine/tests/fixtures/row_ids/codex/rollout-spawn.jsonl.ids.json"
+        checks = dict(precheck.build_checks(tree, [ids], False, "base", "head"))
+        status, reason = checks["golden transcript row IDs"]()
+        assert status == "FAIL" and ids in reason
+        (tree / ids).parent.mkdir(parents=True)
+        (tree / ids).write_text("{}")
+        assert checks["golden transcript row IDs"]()[0] == "ok"
+
+
+def test_ship_precheck_runs_the_fast_tests_before_rust_and_stops_on_failure() -> None:
+    selected = ["normalizer", "web", "server/tests_lite/test_answer_markers.py"]
+    calls = []
+    with patch.object(guest, "web", lambda *_: calls.append("web")), patch.object(
+        guest, "backend", lambda *_: calls.append("backend")
+    ), patch.object(guest, "normalizer", lambda *_: calls.append("normalizer")):
+        guest.run_selected(ROOT, selected)
+        assert calls == ["web", "backend", "normalizer"]
+        with patch.object(guest, "web", side_effect=SystemExit("failed")):
+            try:
+                guest.run_selected(ROOT, selected)
+            except SystemExit:
+                pass
+            else:
+                raise AssertionError("web failure was swallowed")
+        assert calls == ["web", "backend", "normalizer"]
+
+
+def test_ship_precheck_recovers_the_failure_printed_during_timeout_cleanup() -> None:
+    with patch.dict(precheck.os.environ, {"LONGHOUSE_TEST_REMOTE": "1", "CI": ""}), patch.object(
+        precheck.subprocess, "Popen"
+    ) as popen, patch.object(precheck.os, "killpg"):
+        child = popen.return_value.__enter__.return_value
+        child.communicate.side_effect = [subprocess.TimeoutExpired("test", 1), ("focused tests failed", None)]
+        assert precheck.focused_checks(ROOT, ["web"], [])[0] == "FAIL"
+
+
+def test_ship_precheck_does_not_report_incomplete_runs_as_passed() -> None:
+    verdict = precheck.focused_result
+    assert verdict(0, "focused tests complete")[0] == "ok"
+    assert verdict(0, "")[0] == "FAIL"
+    assert verdict(0, "deferred: native tests\nfocused tests complete")[0] == "skip"
+    assert verdict(75, "worker busy")[0] == "skip"
+    assert verdict(124, "timeout")[0] == "skip"
+    assert verdict(124, "focused tests failed")[0] == "FAIL"
+    assert verdict(1, "some failure")[0] == "FAIL"
 
 
 if __name__ == "__main__":

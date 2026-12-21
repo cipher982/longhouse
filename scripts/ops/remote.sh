@@ -16,6 +16,7 @@
 #   --out PATH     copy PATH (relative to the checkout root) back after the run (repeatable)
 #   --env K=V      set K=V for the command (repeatable)
 #   --timeout S    kill the run after S seconds (default $REMOTE_TIMEOUT, else 3600)
+#   --no-wait      exit 75 instead of waiting for a slot (opportunistic prechecks)
 #   --keep         leave the run's guest directory in place (debugging; the guest GC removes it after 6 h)
 # The command is one shell string (`run make test`, or quote it: `run 'a && b'`). In it, $REMOTE_OUT is a fresh directory whose contents come back to /tmp/agents/remote/<run>/out/.
 # Every run also brings back run.log and exit there.
@@ -66,9 +67,8 @@ die() { echo "remote: $*" >&2; exit 1; }
 [[ "$SLOTS" =~ ^[1-9][0-9]*$ ]] || die "REMOTE_SLOTS must be a positive integer (got: $SLOTS)"
 [[ "$TIMEOUT" =~ ^[0-9]+$ ]] || die "REMOTE_TIMEOUT must be seconds, digits only (got: $TIMEOUT)"
 
-[[ -f "$KEY" ]] || die "no key at $KEY (the build host trusts ~/.ssh/remote_builds_ed25519; see me kube/agent-builds/provision.sh)"
-
 write_ssh_config() {
+  [[ -f "$KEY" ]] || die "no key at $KEY (the build host trusts ~/.ssh/remote_builds_ed25519; see me kube/agent-builds/provision.sh)"
   mkdir -p "$OUT_ROOT" && chmod 700 "$OUT_ROOT"
   # One config per invocation, under the alias `remote-build` so the rsync/ssh lines below stay host-agnostic.
   # The build host's key is pinned on first use in its own file, never mixed into known_hosts.
@@ -108,19 +108,17 @@ guest_probe() {
 # a tracked file that also matches an ignore pattern, like server/tests_lite/*_legacy*, must stay in it.)
 # The run's guest program arrives on stdin and is written to /work/agents/<run>/program.sh by the first ssh call.
 sync_tree() {
-  local run="$1" excludes started=$SECONDS
-  excludes="$(mktemp)"
+  local run="$1" excludes="$OUT_ROOT/excludes-$1" started=$SECONDS
   {
     printf '%s\n' /.git /.build/ /server/.venv/ /artifacts/ node_modules/ .DS_Store
     git -C "$ROOT_DIR" ls-files --others --ignored --exclude-standard --directory | sed 's|^|/|'
-  } > "$excludes"
+  } > "$excludes" || return
   # Seed the run directory from the last mirror (local copy in the guest, ~1 s), so rsync sends only the delta;
   # then publish the synced tree as the new mirror before the command can modify it.
   g "mkdir -p /ci-cache/agents/mirror/$NAME /work/agents/$run/src && cat > /work/agents/$run/program.sh && { flock -s /ci-cache/agents/mirror-$NAME.lock cp -a /ci-cache/agents/mirror/$NAME/. /work/agents/$run/src/ 2>/dev/null || true; }" \
-    || die "could not create /work/agents/$run in the guest"
-  rsync -az --delete --exclude-from="$excludes" -e "ssh -F $SSH_CONFIG" "$ROOT_DIR/" "remote-build:/work/agents/$run/src/"
-  rm -f "$excludes"
-  g "flock /ci-cache/agents/mirror-$NAME.lock rsync -a --delete /work/agents/$run/src/ /ci-cache/agents/mirror/$NAME/ && touch /ci-cache/agents/mirror/$NAME"
+    || return
+  rsync -az --delete --exclude-from="$excludes" -e "ssh -F $SSH_CONFIG" "$ROOT_DIR/" "remote-build:/work/agents/$run/src/" || return
+  g "flock /ci-cache/agents/mirror-$NAME.lock rsync -a --delete /work/agents/$run/src/ /ci-cache/agents/mirror/$NAME/ && touch /ci-cache/agents/mirror/$NAME" || return
   echo "remote: synced $NAME to the guest in $((SECONDS - started))s" >&2
 }
 
@@ -128,7 +126,7 @@ sync_tree() {
 # from there, so the ssh command line stays short: Tailscale SSH on `ci` copies every command line into the journal,
 # and this program sent inline was 35% of ci's journal lines (2026-12-05).
 guest_program() {
-  printf 'run=%q slots=%q timeout_s=%q cmd=%q extra_env=%q\n' "$1" "$SLOTS" "$TIMEOUT" "$2" "$3"
+  printf 'run=%q slots=%q timeout_s=%q cmd=%q extra_env=%q no_wait=%q\n' "$1" "$SLOTS" "$TIMEOUT" "$2" "$3" "${4:-0}"
   remote_program
 }
 
@@ -161,6 +159,11 @@ while [ -z "$slot" ]; do
     if flock -n 9; then slot=$i; break; fi
   done
   [ -n "$slot" ] && break
+  if [ "$no_wait" = 1 ]; then
+    echo "remote: all $slots slots busy" | tee "$base/run.log" >&2
+    echo 75 > "$base/exit"
+    exit 75
+  fi
   waited=$((waited + 2)); [ $((waited % 30)) -eq 0 ] && echo "remote: all $slots slots busy, waiting (${waited}s)" >&2
   sleep 2
 done
@@ -183,13 +186,24 @@ exit "$code"
 PROGRAM
 }
 
+cleanup_run() {
+  local run="$1" keep="$2"
+  rm -f "$OUT_ROOT/stdin-$run" "$OUT_ROOT/excludes-$run"
+  if ((keep)); then
+    echo "remote: kept /work/agents/$run in the guest" >&2
+  else
+    g "case '$run' in ''|*[!A-Za-z0-9._-]*) exit 1;; esac; rm -rf -- /work/agents/$run" || true
+  fi
+}
+
 cmd_run() {
-  local outs=() envs=() keep=0 dotdot='(^|/)\.\.(/|$)'
+  local outs=() envs=() keep=0 no_wait=0 dotdot='(^|/)\.\.(/|$)'
   while (($#)); do
     case "$1" in
       --out) [[ $# -ge 2 && -n "$2" && "$2" != /* && ! "$2" =~ $dotdot ]] || die "--out needs a path inside the checkout (not empty, not absolute, no .. component)"; outs+=("$2"); shift 2 ;;
       --env) [[ $# -ge 2 && "$2" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || die "--env needs K=V"; envs+=("$2"); shift 2 ;;
       --timeout) [[ $# -ge 2 && "$2" =~ ^[0-9]+$ ]] || die "--timeout needs seconds"; TIMEOUT="$2"; shift 2 ;;
+      --no-wait) no_wait=1; shift ;;
       --keep) keep=1; shift ;;
       --) shift; break ;;
       -*) die "unknown option $1" ;;
@@ -203,9 +217,23 @@ cmd_run() {
   local e
   for e in ${envs[@]+"${envs[@]}"}; do extra_env+="export $(printf '%q' "$e"); "; done
 
+  if ((no_wait)) && [[ ! -f "$KEY" ]]; then return 75; fi
   write_ssh_config
-  guest_probe
-  sync_tree "$run" < <(guest_program "$run" "$cmd" "$extra_env")
+  if ((no_wait)); then
+    # Avoid mirroring a tree when every slot is already taken. The guest still
+    # claims the actual lock after sync in case another client got there first.
+    ssh -F "$SSH_CONFIG" -o ConnectTimeout=5 remote-build \
+      "for i in \$(seq 1 $SLOTS); do f=/work/agents/slots/\$i.lock; if [ ! -e \$f ] || flock -n \$f true; then exit 0; fi; done; echo 'remote: all $SLOTS slots busy' >&2; exit 75" || return 75
+  else
+    guest_probe
+  fi
+  # Capture the sanitized run ID before this function returns. EXIT also runs
+  # when the caller's deadline interrupts sync or an attached ssh session.
+  trap "cleanup_run '$run' '$keep'" EXIT
+  sync_tree "$run" < <(guest_program "$run" "$cmd" "$extra_env" "$no_wait") || {
+    if ((no_wait)); then return 75; fi
+    die "could not sync /work/agents/$run in the guest"
+  }
   local synced=$SECONDS
   # The guest stops the run when this ssh's stdin reaches EOF (client killed, network gone). A caller with no
   # stdin (a background job, CI) would read as EOF at once, so give ssh a FIFO this shell also holds open for
@@ -216,7 +244,7 @@ cmd_run() {
   # `exec` keeps the login shell's pid, the process group the program's watchdog stops.
   g "exec bash /work/agents/$run/program.sh" < "$stdin_fifo" || code=$?
   exec 7>&-
-  rm -f "$stdin_fifo"
+  if ((no_wait && (code == 255 || code == 75))); then return 75; fi
   local ran=$SECONDS
 
   mkdir -p "$dest"
@@ -226,11 +254,6 @@ cmd_run() {
     rsync -a --relative -e "ssh -F $SSH_CONFIG" "remote-build:/work/agents/$run/src/./$path" "$dest/" 2>/dev/null \
       || echo "remote: no $path in the run directory" >&2
   done
-  if ((keep)); then
-    echo "remote: kept /work/agents/$run in the guest" >&2
-  else
-    g "case '$run' in ''|*[!A-Za-z0-9._-]*) exit 1;; esac; rm -rf -- /work/agents/$run" || true
-  fi
   echo "remote: $run exited $code; sync $((synced - started))s, run $((ran - synced))s, total $((SECONDS - started))s; outputs in $dest" >&2
   return "$code"
 }

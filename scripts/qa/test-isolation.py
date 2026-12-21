@@ -719,6 +719,7 @@ def size_for_local_daemon() -> None:
 # small; the cap only bounds a runaway, and unused tmpfs costs no memory.
 MEMORY_TMP_TARGETS = frozenset(
     {
+        "ship-precheck",
         "test",
         "test-backend-single",
         "test-engine",
@@ -1004,6 +1005,13 @@ def run_container(args: argparse.Namespace, options: dict[str, str]) -> int:
             configure_docker(scratch)
             reap_stale_owned_containers()
             preparation_started = time.monotonic()
+            if args.target == "ship-precheck":
+                # Opportunistic checks must never turn a push into an image build or pull.
+                cached = inspect_image(image_hint)
+                if not cached or cached.labels.get(MANIFEST_LABEL) != manifest_sha256():
+                    receipt.update(error="fixture image cold", image_cache="miss", exit_code=75)
+                    print("[test-isolation] fixture image cold", flush=True)
+                    return 75
             if args.image:
                 image = args.image
                 metadata = inspect_image(image)
