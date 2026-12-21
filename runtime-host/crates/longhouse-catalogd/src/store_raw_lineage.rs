@@ -460,117 +460,83 @@ pub(crate) fn apply_delegation_lineage(
 
     for child in spawn_child_payloads(raw_provider_facts) {
         let child_native_id = child.provider_session_id.trim();
-        if native_ids.iter().any(|n| n == child_native_id) {
+        if child_native_id.is_empty() || native_ids.iter().any(|n| n == child_native_id) {
             continue;
         }
-        let mut child_sids: HashSet<String> = HashSet::new();
-        if !child_native_id.is_empty() {
-            if let Some(resolved) = resolve_session_id_by_provider_session_id(
-                conn,
-                provider,
-                child_native_id,
-                Some(oid),
-                machine_id,
-            )? {
-                child_sids.insert(resolved);
-            }
+        // The named transcript may arrive after one of its siblings. A sole
+        // sibling is never evidence that it owns this call, even temporarily.
+        let Some(child_sid) = resolve_session_id_by_provider_session_id(
+            conn,
+            provider,
+            child_native_id,
+            Some(oid),
+            machine_id,
+        )?
+        else {
+            continue;
+        };
+        if child_sid == session_id {
+            continue;
         }
-        if child_sids.is_empty() && !native_ids.is_empty() {
-            let ph = vec!["?"; native_ids.len()].join(",");
-            let sql = format!(
-                "SELECT session_id FROM sessions \
-                 WHERE provider = ?1 AND owner_id = ?2 AND machine_id = ?3 \
-                   AND is_subagent = 1 AND subagent_parent_provider_session_id IN ({ph}) \
-                   AND raw_state != 'retired' AND render_state != 'retired'"
-            );
-            let mut p: Vec<rusqlite::types::Value> = vec![
-                provider.to_string().into(),
-                oid.to_string().into(),
-                machine_id.to_string().into(),
-            ];
-            for nid in native_ids {
-                p.push(nid.clone().into());
-            }
-            let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
-            let rows: Vec<String> = stmt
-                .query_map(params_from_iter(p.iter()), |r| r.get(0))
-                .map_err(StoreError::from)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(StoreError::from)?;
-            if rows.len() == 1 {
-                child_sids.insert(rows.into_iter().next().unwrap());
-            }
-        }
-        child_sids.remove(session_id);
         let parent_native_first = native_ids.first().map(String::as_str);
-        for child_sid in child_sids {
-            let row: Option<(Option<String>, Option<String>, Option<String>)> = conn
-                .query_row(
-                    "SELECT subagent_parent_provider_session_id, subagent_parent_session_id, \
-                            subagent_parent_tool_call_id \
-                     FROM sessions WHERE session_id = ?1",
-                    params![child_sid],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()
-                .map_err(StoreError::from)?;
-            let Some((ex_native, ex_sess, ex_tool)) = row else {
-                continue;
-            };
-            let ex_native = ex_native.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-            let ex_sess = ex_sess.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-            if ex_native.is_some() && ex_native.as_deref() != parent_native_first {
-                continue;
-            }
-            if ex_sess.is_some() && ex_sess.as_deref() != Some(session_id) {
-                continue;
-            }
-            let hidden = i64::from(
-                evaluate_origin_visibility(&SessionVisibilityFacts {
-                    is_subagent: true,
-                    ..Default::default()
-                })
-                .system_hidden,
-            );
-            let new_tool = if ex_tool.is_none() {
-                child.parent_tool_call_id.clone()
-            } else {
-                ex_tool
-            };
-            let new_native = parent_native_first.map(ToString::to_string).or(ex_native);
-            conn.execute(
-                "UPDATE sessions SET subagent_parent_session_id = ?1, is_subagent = 1, \
-                 hidden_from_default_timeline = ?2, subagent_parent_provider_session_id = ?3, \
-                 subagent_parent_tool_call_id = ?4, updated_at = ?5, commit_seq = ?6 \
-                 WHERE session_id = ?7",
-                params![
-                    session_id,
-                    hidden,
-                    new_native,
-                    new_tool,
-                    commit_ts,
-                    commit_seq,
-                    child_sid
-                ],
+        let row: Option<(Option<String>, Option<String>, Option<String>)> = conn
+            .query_row(
+                "SELECT subagent_parent_provider_session_id, subagent_parent_session_id, \
+                        subagent_parent_tool_call_id \
+                 FROM sessions WHERE session_id = ?1",
+                params![child_sid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
+            .optional()
             .map_err(StoreError::from)?;
-            for tbl in ["live_session_catalog", "live_timeline_cards"] {
-                conn.execute(
-                    &format!(
-                        "UPDATE {tbl} SET hidden_from_default_timeline = ?1, updated_at = ?2 \
-                         WHERE session_id = ?3"
-                    ),
-                    params![hidden, commit_ts, child_sid],
-                )
-                .map_err(StoreError::from)?;
-            }
+        let Some((ex_native, ex_sess, ex_tool)) = row else {
+            continue;
+        };
+        let ex_native = ex_native
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let ex_sess = ex_sess
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if ex_native.is_some() && ex_native.as_deref() != parent_native_first {
+            continue;
+        }
+        if ex_sess.is_some() && ex_sess.as_deref() != Some(session_id) {
+            continue;
+        }
+        let hidden = i64::from(
+            evaluate_origin_visibility(&SessionVisibilityFacts {
+                is_subagent: true,
+                ..Default::default()
+            })
+            .system_hidden,
+        );
+        let new_tool = ex_tool.or(child.parent_tool_call_id);
+        let new_native = parent_native_first.map(ToString::to_string).or(ex_native);
+        conn.execute(
+            "UPDATE sessions SET subagent_parent_session_id = ?1, is_subagent = 1, \
+             hidden_from_default_timeline = ?2, subagent_parent_provider_session_id = ?3, \
+             subagent_parent_tool_call_id = ?4, updated_at = ?5, commit_seq = ?6 \
+             WHERE session_id = ?7",
+            params![session_id, hidden, new_native, new_tool, commit_ts, commit_seq, child_sid],
+        )
+        .map_err(StoreError::from)?;
+        for tbl in ["live_session_catalog", "live_timeline_cards"] {
             conn.execute(
-                "UPDATE live_session_threads SET hidden_from_default_timeline = ?1, updated_at = ?2 \
-                 WHERE session_id = ?3 AND is_primary = 1",
+                &format!(
+                    "UPDATE {tbl} SET hidden_from_default_timeline = ?1, updated_at = ?2 \
+                     WHERE session_id = ?3"
+                ),
                 params![hidden, commit_ts, child_sid],
             )
             .map_err(StoreError::from)?;
         }
+        conn.execute(
+            "UPDATE live_session_threads SET hidden_from_default_timeline = ?1, updated_at = ?2 \
+             WHERE session_id = ?3 AND is_primary = 1",
+            params![hidden, commit_ts, child_sid],
+        )
+        .map_err(StoreError::from)?;
     }
     Ok(())
 }

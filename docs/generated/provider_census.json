@@ -1180,7 +1180,8 @@
       "providers": [
         "antigravity",
         "claude",
-        "cursor"
+        "cursor",
+        "omp"
       ]
     },
     {

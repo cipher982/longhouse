@@ -1443,12 +1443,13 @@ impl CatalogWriteStore {
                 .as_deref()
                 .and_then(normalized_parent_source_id);
 
-            let mut s_subagent_parent_provider_session_id: Option<Option<String>> = None;
+            let mut s_subagent_parent_provider_session_id: Option<String> = None;
             let mut s_subagent_parent_source_id: Option<String> = None;
-            let mut s_subagent_parent_session_id: Option<Option<String>> = None;
-            let mut s_subagent_parent_tool_call_id: Option<Option<String>> = None;
-            let mut s_subagent_run_id: Option<Option<String>> = None;
+            let mut s_subagent_parent_session_id: Option<String> = None;
+            let mut s_subagent_parent_tool_call_id: Option<String> = None;
+            let mut s_subagent_run_id: Option<String> = None;
             let mut s_is_subagent: Option<i64> = None;
+            let mut parent_matches = parent_provider_id.is_none();
 
             if let Some(ref ppi) = parent_provider_id {
                 if !source_native_ids.iter().any(|n| n == ppi) {
@@ -1478,17 +1479,17 @@ impl CatalogWriteStore {
                         .and_then(|e| e.subagent_parent_session_id.as_deref())
                         .map(str::trim)
                         .unwrap_or("");
-                    if ppi != &session_key
+                    parent_matches = ppi != &session_key
                         && resolved_parent.as_deref() != Some(session_key.as_str())
-                        && ex_ppi.is_empty()
-                        && ex_psid.is_empty()
-                    {
-                        s_subagent_parent_provider_session_id = Some(Some(ppi.clone()));
+                        && (ex_ppi.is_empty() || ex_ppi == ppi)
+                        && (ex_psid.is_empty() || resolved_parent.as_deref() == Some(ex_psid));
+                    if parent_matches && ex_ppi.is_empty() && ex_psid.is_empty() {
+                        s_subagent_parent_provider_session_id = Some(ppi.clone());
                         if let Some(ref psrc) = parent_source_id {
                             s_subagent_parent_source_id = Some(psrc.clone());
                         }
                         if let Some(rp) = resolved_parent {
-                            s_subagent_parent_session_id = Some(Some(rp));
+                            s_subagent_parent_session_id = Some(rp);
                         }
                     }
                 }
@@ -1512,40 +1513,32 @@ impl CatalogWriteStore {
                     .map(str::trim)
                     .unwrap_or("");
                 if ex_parent.is_empty() && s_subagent_parent_session_id.is_none() {
-                    s_subagent_parent_session_id = Some(Some(csid.clone()));
+                    s_subagent_parent_session_id = Some(csid.clone());
                 }
                 let eff_parent = if !ex_parent.is_empty() {
                     Some(ex_parent)
                 } else {
-                    s_subagent_parent_session_id
-                        .as_ref()
-                        .and_then(|o| o.as_deref())
+                    s_subagent_parent_session_id.as_deref()
                 };
                 if eff_parent == Some(csid.as_str()) {
                     s_is_subagent = Some(1);
                 }
             }
             if sf.get("is_subagent").and_then(Value::as_bool).unwrap_or(false) {
-                if s_subagent_parent_provider_session_id.is_none() {
-                    s_subagent_parent_provider_session_id = Some(None);
-                }
-                if s_subagent_parent_session_id.is_none() {
-                    s_subagent_parent_session_id = Some(None);
-                }
-                s_subagent_parent_tool_call_id = Some(
-                    sf.get("parent_tool_call_id")
+                // Envelopes are incremental. OMP records its call only in session_init,
+                // and later chunks can contain child messages without any lineage fields.
+                let nonempty_id = |key: &str| {
+                    sf.get(key)
                         .and_then(Value::as_str)
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
-                        .map(ToString::to_string),
-                );
-                s_subagent_run_id = Some(
-                    sf.get("workflow_run_id")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string),
-                );
+                        .map(ToString::to_string)
+                };
+                // Calls and workflow runs only identify work inside their own parent.
+                if parent_matches {
+                    s_subagent_parent_tool_call_id = nonempty_id("parent_tool_call_id");
+                    s_subagent_run_id = nonempty_id("workflow_run_id");
+                }
                 s_is_subagent = Some(1);
             }
 
@@ -1667,11 +1660,11 @@ impl CatalogWriteStore {
                         user_hidden_at,
                         notif_muted,
                         s_is_subagent.unwrap_or(0),
-                        s_subagent_parent_provider_session_id.clone().flatten(),
+                        s_subagent_parent_provider_session_id,
                         s_subagent_parent_source_id,
-                        s_subagent_parent_session_id.clone().flatten(),
-                        s_subagent_parent_tool_call_id.clone().flatten(),
-                        s_subagent_run_id.clone().flatten(),
+                        s_subagent_parent_session_id,
+                        s_subagent_parent_tool_call_id,
+                        s_subagent_run_id,
                     ],
                 )
                 .map_err(StoreError::from)?;
@@ -1814,6 +1807,11 @@ impl CatalogWriteStore {
                     ("origin_kind", s_origin_kind.as_ref()),
                     ("launch_actor", s_launch_actor.as_ref()),
                     ("launch_surface", s_launch_surface.as_ref()),
+                    ("subagent_parent_provider_session_id", s_subagent_parent_provider_session_id.as_ref()),
+                    ("subagent_parent_source_id", s_subagent_parent_source_id.as_ref()),
+                    ("subagent_parent_session_id", s_subagent_parent_session_id.as_ref()),
+                    ("subagent_parent_tool_call_id", s_subagent_parent_tool_call_id.as_ref()),
+                    ("subagent_run_id", s_subagent_run_id.as_ref()),
                 ] {
                     if let Some(v) = opt {
                         sets.push(format!("{col} = ?"));
@@ -1827,26 +1825,6 @@ impl CatalogWriteStore {
                 if let Some(v) = s_is_subagent {
                     sets.push("is_subagent = ?".into());
                     vals.push(v.into());
-                }
-                if let Some(ref v) = s_subagent_parent_provider_session_id {
-                    sets.push("subagent_parent_provider_session_id = ?".into());
-                    vals.push(v.clone().map(Into::into).unwrap_or(rusqlite::types::Value::Null));
-                }
-                if let Some(ref v) = s_subagent_parent_source_id {
-                    sets.push("subagent_parent_source_id = ?".into());
-                    vals.push(v.clone().into());
-                }
-                if let Some(ref v) = s_subagent_parent_session_id {
-                    sets.push("subagent_parent_session_id = ?".into());
-                    vals.push(v.clone().map(Into::into).unwrap_or(rusqlite::types::Value::Null));
-                }
-                if let Some(ref v) = s_subagent_parent_tool_call_id {
-                    sets.push("subagent_parent_tool_call_id = ?".into());
-                    vals.push(v.clone().map(Into::into).unwrap_or(rusqlite::types::Value::Null));
-                }
-                if let Some(ref v) = s_subagent_run_id {
-                    sets.push("subagent_run_id = ?".into());
-                    vals.push(v.clone().map(Into::into).unwrap_or(rusqlite::types::Value::Null));
                 }
 
                 vals.push(session_key.clone().into());
@@ -2502,5 +2480,150 @@ impl CatalogWriteStore {
         }
 
         result
+    }
+}
+
+#[cfg(test)]
+mod delegation_tests {
+    use super::*;
+
+    fn catalog() -> CatalogWriteStore {
+        let store = CatalogWriteStore::open(std::path::Path::new(":memory:"), None).unwrap();
+        crate::schema::initialize_catalog_schema_on_conn(&store.conn).unwrap();
+        store
+    }
+
+    fn append(store: &mut CatalogWriteStore, session: Uuid, offset: u64, facts: Value) {
+        let now = Utc::now();
+        let source = session.to_string();
+        let hashes = vec![[offset as u8; 32]];
+        let id = compute_envelope_id(&EnvelopeIdentity {
+            tenant_id: "test",
+            machine_id: "device",
+            provider: "omp",
+            opaque_source_id: &source,
+            source_epoch: session,
+            range_kind: "byte_offset",
+            range_start: offset,
+            range_end: offset + 1,
+            record_hashes: &hashes,
+        })
+        .unwrap();
+        let result = store
+            .commit_raw_object(RawObjectCommitInput {
+                tenant_id: "test".into(),
+                owner_id: Some("1".into()),
+                session_id: source.clone(),
+                machine_id: "device".into(),
+                provider: "omp".into(),
+                opaque_source_id: source,
+                source_epoch: session,
+                predecessor_source_epoch: None,
+                epoch_opened_at: DateTime::UNIX_EPOCH,
+                range_kind: "byte_offset".into(),
+                range_start: offset,
+                range_end: offset + 1,
+                record_hashes: hashes,
+                envelope_id: id.clone(),
+                object_hash: id.clone(),
+                payload_hash: id.clone(),
+                compressed_hash: id.clone(),
+                object_path: id,
+                uncompressed_size: 1,
+                compressed_size: 1,
+                provenance_kind: "native".into(),
+                render_state: "pending".into(),
+                media_refs: vec![],
+                projectors: vec!["render-v2".into()],
+                render_manifest: None,
+                session_facts: facts.as_object().unwrap().clone(),
+                started_at: now,
+                last_activity_at: now,
+                ended_at: None,
+                sealed_at: now,
+                conversation_resets: vec![],
+                provider_facts: vec![],
+                raw_provider_facts: vec![],
+                input_link_candidates: None,
+            })
+            .unwrap();
+        assert_eq!(result["created"], true, "{result}");
+    }
+
+    #[test]
+    fn append_without_the_init_record_keeps_the_parent_call_and_run() {
+        let mut store = catalog();
+        let parent = Uuid::new_v4();
+        let child = Uuid::new_v4();
+        append(&mut store, parent, 0, json!({"provider_session_id":"root"}));
+        append(
+            &mut store,
+            child,
+            0,
+            json!({"provider_session_id":"worker", "is_subagent":true,
+                   "parent_provider_session_id":"root", "parent_tool_call_id":"task", "workflow_run_id":"run"}),
+        );
+        append(
+            &mut store,
+            child,
+            1,
+            json!({"provider_session_id":"worker", "is_subagent":true,
+                   "parent_tool_call_id":null, "workflow_run_id":" "}),
+        );
+        append(
+            &mut store,
+            child,
+            2,
+            json!({"provider_session_id":"worker", "is_subagent":true,
+                   "parent_provider_session_id":"different", "parent_tool_call_id":"other", "workflow_run_id":"other"}),
+        );
+        let count: i64 = store.conn.query_row(
+            "SELECT COUNT(*) FROM sessions WHERE session_id=?1 AND subagent_parent_session_id=?2
+             AND subagent_parent_provider_session_id='root' AND subagent_parent_tool_call_id='task'
+             AND subagent_run_id='run'",
+            params![child.to_string(), parent.to_string()], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn missing_spawn_target_never_binds_its_only_known_sibling() {
+        let mut store = catalog();
+        let parent = Uuid::new_v4();
+        let child = Uuid::new_v4();
+        append(&mut store, parent, 0, json!({"provider_session_id":"root"}));
+        append(
+            &mut store,
+            child,
+            0,
+            json!({"provider_session_id":"known", "is_subagent":true, "parent_provider_session_id":"root"}),
+        );
+        for (native, expected) in [("missing", None), ("known", Some("call-known"))] {
+            let fact = json!({"kind":"delegation.spawn","payload":{"children":[{
+                "provider_session_id":native, "parent_tool_call_id":format!("call-{native}")
+            }]}});
+            apply_delegation_lineage(
+                &store.conn,
+                &parent.to_string(),
+                "omp",
+                Some("1"),
+                "device",
+                &["root".into()],
+                &[fact],
+                &Map::new(),
+                3,
+                Utc::now(),
+            )
+            .unwrap();
+            let call: Option<String> = store
+                .conn
+                .query_row(
+                    "SELECT subagent_parent_tool_call_id FROM sessions WHERE session_id=?1",
+                    params![child.to_string()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(call.as_deref(), expected);
+        }
     }
 }
