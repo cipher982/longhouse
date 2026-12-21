@@ -5,12 +5,9 @@
 # ///
 """Generate the engine's managed-identity vocabulary from the provider schema.
 
-Every managed provider process must carry the session it belongs to and the
-provider that owns the claim. Each launcher hand-wrote that block, so a new
-launcher could simply omit it -- and several did. Cursor Helm exported a private
-name for the session id (fixed 2026-08-24); OpenCode Helm and Codex Console
-never set the owner tag; Cursor Console and OpenCode Console set no identity at
-all.
+A managed launch clears the parent's identity and private channels. Providers
+that still use environment identity receive the new launch's session and
+provider tags. Claude looks up its execution owner by process and native ID.
 
 The schema is the single source for who the providers are. This renders it into
 an enum the compiler can enforce, so a provider added to the schema cannot be
@@ -51,6 +48,8 @@ NEVER_INHERITED = [
     "LONGHOUSE_COORDINATION_TOKEN",
     "LONGHOUSE_HOOK_URL",
     "LONGHOUSE_HOOK_TOKEN",
+    "LONGHOUSE_CLAUDE_LIVE_SOCKET",
+    "LONGHOUSE_OWNER_INPUT_ENGINE",
     "LONGHOUSE_CODEX_BRIDGE_TOKEN",
     "LONGHOUSE_PI_HELM_TOKEN",
     "LONGHOUSE_PI_HELM_URL",
@@ -163,7 +162,7 @@ def render() -> str:
     lines += [
         "];",
         "",
-        "/// Keys the overlay always sets on a managed provider process.",
+        "/// Keys set only for providers using environment identity.",
         "pub const REQUIRED_IDENTITY_KEYS: &[&str] =",
         '    &["LONGHOUSE_MANAGED_SESSION_ID", "LONGHOUSE_MANAGED_PROVIDER"];',
         "",

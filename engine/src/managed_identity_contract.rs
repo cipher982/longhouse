@@ -68,7 +68,7 @@ pub const ALL_MANAGED_PROVIDERS: &[ManagedProvider] = &[
     ManagedProvider::Pi,
 ];
 
-/// Keys the overlay always sets on a managed provider process.
+/// Keys set only for providers using environment identity.
 pub const REQUIRED_IDENTITY_KEYS: &[&str] =
     &["LONGHOUSE_MANAGED_SESSION_ID", "LONGHOUSE_MANAGED_PROVIDER"];
 
@@ -85,6 +85,8 @@ pub const NEVER_INHERITED_KEYS: &[&str] = &[
     "LONGHOUSE_COORDINATION_TOKEN",
     "LONGHOUSE_HOOK_URL",
     "LONGHOUSE_HOOK_TOKEN",
+    "LONGHOUSE_CLAUDE_LIVE_SOCKET",
+    "LONGHOUSE_OWNER_INPUT_ENGINE",
     "LONGHOUSE_CODEX_BRIDGE_TOKEN",
     "LONGHOUSE_PI_HELM_TOKEN",
     "LONGHOUSE_PI_HELM_URL",
