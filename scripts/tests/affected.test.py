@@ -306,6 +306,7 @@ def test_gate_with_nothing_committed_has_no_lanes() -> None:
 def test_ship_precheck_selects_one_guest_for_parser_web_and_backend() -> None:
     fixture = "tests/fixtures/transcript-payload/continuity.json"
     assert precheck.transcript_suites(ROOT, [fixture]) == ["normalizer", "web"]
+    assert precheck.transcript_suites(ROOT, ["scripts/ci/ship_precheck_tests.py"]) == ["normalizer", "web", "catalog"]
     assert precheck.transcript_suites(ROOT, ["web/src/embeds/ios-transcript/projection.ts"]) == ["web"]
     assert not precheck.transcript_suites(ROOT, ["docs/notes.md"])
     host_files = ["runtime-host/crates/longhouse-catalogd/src/store_raw_commit.rs",

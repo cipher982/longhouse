@@ -124,7 +124,7 @@ def transcript_suites(tree: Path, files: list[str]) -> list[str]:
     if shared or matching(files, "web/src/features/session/*", "web/src/shared/transcript/*",
                           "web/src/shared/session/model/*", "web/src/embeds/ios-transcript/*"):
         suites.append("web")
-    if matching(files, "runtime-host/crates/longhouse-catalog*/*"):
+    if "scripts/ci/ship_precheck_tests.py" in files or matching(files, "runtime-host/crates/longhouse-catalog*/*"):
         suites.append("catalog")
     return suites
 
