@@ -355,25 +355,28 @@ def test_resume_recovers_existing_install_runs_before_readiness_only_on_public_t
         assert not calls
         cr.gh_retry = lambda *args: '{"isDraft": false}'
         cr.release_check("v0.1.2", rerun_failed=False, resume_only=True)
-        assert sorted(calls) == ["launch-gate.yml", "verify-machine-upgrade.yml", "verify-release-install.yml"]
+        assert sorted(calls) == ["launch-gate.yml", "verify-engine-compat.yml", "verify-machine-upgrade.yml",
+                                 "verify-release-install.yml"]
     finally:
         cr.tag_runs, cr.gh_retry, cr.wait_for_run = original
 
 
-def test_published_checks_overlap_and_install_failures_are_fatal() -> None:
+def test_the_live_release_checks_overlap_and_every_failure_is_named_and_fatal() -> None:
+    """Nothing gates on these any more: a failure that did not fail the run would leave a bad release live unseen."""
     from threading import Barrier
-    original = cr.wait_for_run
-    started = Barrier(3, timeout=5)
+    checks = [check[0] for check in (cr.RELEASE_CHECK, cr.INSTALL_CHECK, cr.UPGRADE_CHECK, cr.COMPAT_CHECK)]
+    started = Barrier(len(checks), timeout=5)
     def verify(workflow, *args, **kwargs):
         started.wait()
-        if workflow == failing:
-            raise cr.Refused("fixture error")
+        if workflow in failing:
+            raise cr.Refused(f"{workflow} concluded failure")
+    original, cr.wait_for_run = cr.wait_for_run, verify
     try:
-        cr.wait_for_run = verify
-        failing = cr.UPGRADE_CHECK[0]
+        failing = []
         cr.release_check("v0.1.2", rerun_failed=False)
-        for failing in (cr.INSTALL_CHECK[0], cr.RELEASE_CHECK[0]):
-            _raises(lambda: cr.release_check("v0.1.2", rerun_failed=False))
+        for failing in ([checks[0]], [checks[1]], checks[2:]):
+            message = str(_raises(lambda: cr.release_check("v0.1.2", rerun_failed=False)))
+            assert "v0.1.2 is live" in message and [c for c in checks if c in message] == failing, message
     finally:
         cr.wait_for_run = original
 
@@ -381,7 +384,7 @@ def test_published_checks_overlap_and_install_failures_are_fatal() -> None:
 def test_verifier_uses_current_harness_for_one_exact_release() -> None:
     original = cr.gh_retry
     try:
-        for workflow, _, fields in (cr.INSTALL_CHECK, cr.UPGRADE_CHECK):
+        for workflow, _, fields in (cr.INSTALL_CHECK, cr.UPGRADE_CHECK, cr.COMPAT_CHECK):
             title = cr.VERIFIERS[workflow]
             yml = (ROOT / ".github/workflows" / workflow).read_text()
             assert f'run-name: "{title} ${{{{ inputs.{fields[0].split("=")[0]} }}}}"' in yml
@@ -410,7 +413,7 @@ def test_the_launch_gate_release_check_runs_only_after_the_artifacts_exist() -> 
     order = [WORKFLOW.index(step) for step in ("Tag, release and publish",
                                                "Verify assets, the checksum signature and notarization",
                                                "Publish the release",
-                                               "Install the published release (Launch Gate)")]
+                                               "Check the live release (install")]
     assert order == sorted(order)
     gate = (ROOT / ".github" / "workflows" / "launch-gate.yml").read_text()
     assert not re.search(r"(?m)^  release:", gate)
@@ -445,7 +448,7 @@ def test_the_candidate_is_upgraded_to_on_both_platforms_before_launch_readiness(
     fake = FakeGitHub([[], [run_info("completed", "success")]])
     wait(fake, fields=fields)
     assert fake.calls[0][-2:] == ["-f", "to_tag=v0.1.2"]
-    order = [WORKFLOW.index(step) for step in ("Install the published release (Launch Gate)",
+    order = [WORKFLOW.index(step) for step in ("Check the live release (install",
                                                "args=(release-check --version",
                                                "Launch readiness of the published release")]
     assert order == sorted(order)
@@ -530,7 +533,7 @@ def test_the_workflow_runs_one_release_at_a_time_and_the_automatic_trigger_is_ni
     plan = WORKFLOW[WORKFLOW.index("  plan:"):WORKFLOW.index("  release:")]
     assert "NIGHTLY: ${{ github.event_name == 'schedule' }}" in plan
     assert "args+=(--nightly)" in plan
-    for step in ("Tag, release and publish", "Install the published release (Launch Gate)",
+    for step in ("Tag, release and publish", "Check the live release (install",
                  "Launch readiness of the published release"):
         block = WORKFLOW[WORKFLOW.index(f"- name: {step}"):]
         assert block.splitlines()[1].strip() == "if: env.DRY_RUN != 'true'", step
@@ -608,7 +611,7 @@ def test_heavy_build_lock_reports_holder_and_times_out() -> None:
 def test_a_release_is_a_draft_until_every_asset_is_signed_and_verified() -> None:
     # Releases are immutable once published, so every asset lands on the draft first (cut_release.ensure_release).
     source = (ROOT / "scripts" / "ops" / "cut_release.py").read_text(encoding="utf-8")
-    assert '"--verify-tag", "--draft", "--prerelease"' in source
+    assert '"--verify-tag", "--draft", "--title"' in source
     assert "local-runtime-checksums.txt.sig" in cr.REQUIRED_ASSETS and "local-runtime-checksums.txt" in cr.REQUIRED_ASSETS
     # The install check moved out of local-runtime-release.yml (a draft cannot be installed) to after publishing.
     assert cr.INSTALL_CHECK[0] == "verify-release-install.yml"
@@ -619,7 +622,8 @@ def test_a_release_is_a_draft_until_every_asset_is_signed_and_verified() -> None
         cr.release_check("v0.1.2", rerun_failed=False)
     finally:
         cr.wait_for_run = original
-    assert sorted(calls) == ["launch-gate.yml", "verify-machine-upgrade.yml", "verify-release-install.yml"]
+    assert sorted(calls) == ["launch-gate.yml", "verify-engine-compat.yml", "verify-machine-upgrade.yml",
+                             "verify-release-install.yml"]
 
 
 def test_the_release_workflows_never_upload_to_a_published_release() -> None:
@@ -667,26 +671,38 @@ def test_verify_refuses_a_manifest_the_release_key_did_not_sign() -> None:
             cr.gh_retry = original
 
 
-def test_finalize_publishes_the_draft_and_keeps_it_a_prerelease() -> None:
-    views = iter(['{"isDraft": true, "isPrerelease": true, "url": "u"}', '{"isDraft": false, "isPrerelease": true, "url": "u"}'])
+def _finalize(*, draft: bool, latest: str) -> list[list[str]]:
     calls: list[list[str]] = []
 
     def fake(*args: str, **_: object) -> str:
         calls.append(list(args))
         if args[:2] == ("release", "view"):
-            return next(views)
+            return json.dumps({"isDraft": draft, "url": "u"})
         if args[0] == "api":
-            return '{"immutable": true}'
+            return json.dumps({"tag_name": latest, "draft": False, "immutable": True})
         return ""
 
-    original = cr.gh_retry
-    cr.gh_retry = fake
+    original, cr.gh_retry = cr.gh_retry, fake
     try:
-        cr.finalize("v0.1.2")
+        cr.finalize("v0.1.10")
     finally:
         cr.gh_retry = original
-    assert ["release", "edit", "v0.1.2", "-R", cr.REPO, "--draft=false", "--prerelease"] in calls
+    return [call for call in calls if call[:2] == ["release", "edit"]]
 
+
+def test_publishing_a_release_makes_it_live_at_once() -> None:
+    assert _finalize(draft=True, latest="v0.1.9") == [
+        ["release", "edit", "v0.1.10", "-R", cr.REPO, "--draft=false", "--prerelease=false", "--latest"]]
+    steps = [WORKFLOW.index(f"- name: {step}") for step in (
+        "Publish the release", "Record the released version on main", "Check the live release",
+        "Launch readiness of the published release")]
+    assert steps == sorted(steps)
+
+
+def test_finishing_an_old_release_never_takes_latest_back() -> None:
+    """A release finished after a newer one shipped, and a rerun after a rollback, leave `latest` alone."""
+    assert _finalize(draft=True, latest="v0.1.11")[0][-1] == "--latest=false"
+    assert _finalize(draft=False, latest="v0.1.9") == []
 
 
 def test_the_candidate_gets_a_ci_run_no_main_push_can_cancel() -> None:
@@ -742,9 +758,6 @@ def test_the_candidate_gets_a_ci_run_no_main_push_can_cancel() -> None:
     # The workflow asks for it right after pinning the candidate branch.
     workflow = (ROOT / ".github" / "workflows" / "cut-release.yml").read_text(encoding="utf-8")
     assert workflow.index('cut_release.py ci --sha "$SHA" --ref "$CANDIDATE_REF"') < workflow.index("launch-readiness.py")
-    # A finished release starts its own promotion instead of waiting for GitHub's hourly schedule, which is not hourly.
-    promotion = "gh workflow run promote-machine-release.yml"
-    assert workflow.index("cut_release.py \"${args[@]}\"\n\n      - name: Start its promotion") < workflow.index(promotion)
 
 
 def test_release_ships_native_artifacts_without_wheel_or_pypi() -> None:

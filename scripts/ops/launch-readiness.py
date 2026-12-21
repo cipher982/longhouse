@@ -387,8 +387,8 @@ def check_live_surface(name: str, url: str, sha: str, *, accept_covering: bool =
 
 
 def latest_release(repo: str, tag: str | None = None) -> tuple[str, str]:
-    """The release to check and its commit: `tag`, or the latest. A release is a prerelease until Promote Machine
-    Release moves `releases/latest`, so the release being cut names its tag."""
+    """The release to check and its commit: `tag`, or the latest. The release being cut names its tag, since a newer
+    one can take `releases/latest` while its checks run."""
     tag = (tag or "").strip() or None
     if tag is None:
         release = run(["gh", "release", "view", "-R", repo, "--json", "tagName"])

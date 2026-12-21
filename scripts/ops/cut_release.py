@@ -11,16 +11,17 @@ GitHub Actions from start to finish; nobody keeps a laptop open for it. RELEASE.
   cut_release.py verify --version vX.Y.Z
   cut_release.py finalize --version vX.Y.Z
   cut_release.py release-check --version vX.Y.Z [--rerun-failed] [--resume-only]
-  cut_release.py upgrade-check --version vX.Y.Z [--rerun-failed]
   cut_release.py record-version --version vX.Y.Z [--dry-run]
   cut_release.py dispatch [--version vX.Y.Z] [--sha SHA] [--dry-run] [--watch]     (make release)
 
-A release is created as a draft prerelease. The publish runs attach every asset to the draft, the release's
+A release is created as a draft. The publish runs attach every asset to the draft, the release's
 signing job (local-runtime-release.yml, sign-checksums) signs the checksum manifest, `verify` checks the assets,
 the signature and notarization, and only then does `finalize` publish it. Releases are immutable once published
-(repository setting), so nothing attaches or replaces an asset afterwards; the install and upgrade checks run
-against the published release. The installer and stable Machine Agents keep the previous release until
-promote_machine_release.py (Promote Machine Release) makes it the latest after a soak and a compatibility check.
+(repository setting), so nothing attaches or replaces an asset afterwards. `finalize` also makes it the latest, so
+the installer and every Machine Agent get it at once; the install, upgrade and compatibility checks run against the
+live release. Without users, a bad release for as long as it takes to fix is cheaper than every release arriving late
+(v0.1.110 waited 37 minutes on checks after it was published). A failed check fails the run, which reaches Sauron's
+longhouse-ship-watch; RELEASE.md, "Rollback", points the installer back.
 
 The version comes from the tag. Main's manifests are not bumped before a release: that bump commit
 had to pass CI again on a busy main and failed releases on races (a superseded CI, a skipped
@@ -76,7 +77,7 @@ NOT_RELEASE_INPUTS = ("engine/tests/", "engine/README.md")
 PUBLISH_WORKFLOWS = (
     ("local-runtime-release.yml", 8 * 3600, ("tag_name={v}",)),
 )
-# The three checks of a published release each need a GitHub-hosted Mac, and GitHub has had none for over two hours
+# Three checks of a published release each need a GitHub-hosted Mac, and GitHub has had none for over two hours
 # (2026-12-15). Each job's own timeout stops a hung check, so this only bounds the wait for a machine.
 MAC_WAIT = 6 * 3600
 # Installs the published release on Linux and macOS. It runs only after
@@ -86,8 +87,10 @@ RELEASE_CHECK = ("launch-gate.yml", MAC_WAIT, ("release_tag={v}", "run_ci_self_h
 # Verify the published native installer and demo on Linux and macOS.
 INSTALL_CHECK = ("verify-release-install.yml", MAC_WAIT, ("tag_name={v}",))
 # The Machine Agent's own self-update from the previous stable release to this candidate, on fresh macOS and Linux
-# runners (verify-machine-upgrade.yml). Its receipts are what Promote Machine Release requires.
+# runners (verify-machine-upgrade.yml).
 UPGRADE_CHECK = ("verify-machine-upgrade.yml", MAC_WAIT, ("to_tag={v}",))
+# This release's engine against the oldest server still serving users.
+COMPAT_CHECK = ("verify-engine-compat.yml", 90 * 60, ("to_tag={v}",))
 REQUIRED_ASSETS = (
     "longhouse-engine-darwin-arm64",
     "longhouse-engine-linux-x64",
@@ -342,7 +345,8 @@ def candidate_ci(sha: str, ref: str) -> None:
 # Repairs to the smoke tests must also apply when resuming an immutable release.
 # The verifier runs on main, installs the exact tag and checks its build identity.
 # Publishing and Launch Gate still run on the tag.
-VERIFIERS = {INSTALL_CHECK[0]: "Verify Release Install", UPGRADE_CHECK[0]: "Verify Machine Upgrade"}
+VERIFIERS = {INSTALL_CHECK[0]: "Verify Release Install", UPGRADE_CHECK[0]: "Verify Machine Upgrade",
+             COMPAT_CHECK[0]: "Verify Engine Compatibility"}
 
 
 def tag_runs(workflow: str, version: str) -> list[dict[str, Any]]:
@@ -374,12 +378,8 @@ def ensure_release(version: str, sha: str, prev_tag: str, run_url: str) -> None:
     if prev_tag:
         notes = f"**Full Changelog**: https://github.com/{REPO}/compare/{prev_tag}...{version}\n\n{notes}"
     # A draft until `finalize`: nobody can download it, and every asset is attached before it becomes immutable.
-    # A prerelease after that: `releases/latest` (the installer, every stable Machine Agent) does not name it.
-    # Machines on the candidate channel take it once published; promote-machine-release.yml makes it the latest
-    # once its gates hold.
-    gh_retry("release", "create", version, "-R", REPO, "--verify-tag", "--draft", "--prerelease", "--title", version,
-             "--notes", notes)
-    print(f"Created draft prerelease {version}")
+    gh_retry("release", "create", version, "-R", REPO, "--verify-tag", "--draft", "--title", version, "--notes", notes)
+    print(f"Created draft release {version}")
 
 
 def runner_shortage(run_id: int, attempt: int) -> bool:
@@ -471,22 +471,13 @@ def release_check(version: str, *, rerun_failed: bool, resume_only: bool = False
         release = json.loads(gh_retry("release", "view", version, "-R", REPO, "--json", "isDraft"))
         if release["isDraft"]:
             return
-    # All three read immutable assets. Upgrade receipts gate stable promotion separately.
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        installs = [pool.submit(wait_for_run, workflow, version, timeout, fields, rerun_failed=rerun_failed)
-                    for workflow, timeout, fields in (RELEASE_CHECK, INSTALL_CHECK)]
-        upgrade = pool.submit(upgrade_check, version, rerun_failed=rerun_failed)
-        for check in installs:
-            check.result()
-        try:
-            upgrade.result()
-        except (Refused, RuntimeError) as error:
-            print(f"::warning::Upgrade verification failed. Check receipts before promotion. {error}", file=sys.stderr)
-
-
-def upgrade_check(version: str, *, rerun_failed: bool) -> None:
-    workflow, timeout, fields = UPGRADE_CHECK
-    wait_for_run(workflow, version, timeout, fields, rerun_failed=rerun_failed)
+    checks = (RELEASE_CHECK, INSTALL_CHECK, UPGRADE_CHECK, COMPAT_CHECK)
+    with ThreadPoolExecutor(max_workers=len(checks)) as pool:
+        runs = [pool.submit(wait_for_run, workflow, version, timeout, fields, rerun_failed=rerun_failed)
+                for workflow, timeout, fields in checks]
+    problems = [str(error) for error in (run.exception() for run in runs) if error]
+    if problems:
+        raise Refused(f"{version} is live and failed its checks:\n  " + "\n  ".join(problems))
 
 
 # --- verify --------------------------------------------------------------------------------------------------------
@@ -545,15 +536,22 @@ def checksums_signature_problem(scratch: Path, version: str, public_key: Path = 
 
 
 def finalize(version: str) -> None:
-    """Publish the verified draft. With immutable releases on, its assets and tag are fixed from here."""
-    release = json.loads(gh_retry("release", "view", version, "-R", REPO, "--json", "isDraft,isPrerelease,url"))
-    if release["isDraft"]:
-        gh_retry("release", "edit", version, "-R", REPO, "--draft=false", "--prerelease")
-        release = json.loads(gh_retry("release", "view", version, "-R", REPO, "--json", "isDraft,isPrerelease,url"))
-    if release["isDraft"]:
+    """Publish the verified draft and make it the latest, which the installer and every Machine Agent follow. With
+    immutable releases on, its assets and tag are fixed from here."""
+    release = json.loads(gh_retry("release", "view", version, "-R", REPO, "--json", "isDraft,url"))
+    if not release["isDraft"]:
+        # Already published: a rerun must not take `latest` back from a newer release or from a rollback.
+        print(f"{release['url']} is already published")
+        return
+    latest = json.loads(gh_retry("api", f"repos/{REPO}/releases/latest"))["tag_name"]
+    newest = version_key(version) > version_key(latest)
+    gh_retry("release", "edit", version, "-R", REPO, "--draft=false", "--prerelease=false",
+             "--latest" if newest else "--latest=false")
+    published = json.loads(gh_retry("api", f"repos/{REPO}/releases/tags/{version}"))
+    if published["draft"]:
         raise Refused(f"{version} is still a draft after publishing it")
-    immutable = json.loads(gh_retry("api", f"repos/{REPO}/releases/tags/{version}")).get("immutable")
-    print(f"Published {release['url']} (prerelease={release['isPrerelease']}, immutable={immutable})")
+    print(f"Published {release['url']} ({'now the latest' if newest else f'{latest} stays the latest'}, "
+          f"immutable={published.get('immutable')})")
 
 
 # --- record-version ------------------------------------------------------------------------------------------------
@@ -701,9 +699,6 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--resume-only", action="store_true")
     p.add_argument("--version", required=True)
     p.add_argument("--rerun-failed", action="store_true")
-    p = sub.add_parser("upgrade-check")
-    p.add_argument("--version", required=True)
-    p.add_argument("--rerun-failed", action="store_true")
     p = sub.add_parser("verify")
     p.add_argument("--version", required=True)
     p = sub.add_parser("finalize")
@@ -731,8 +726,6 @@ def main(argv: list[str] | None = None) -> int:
             publish(args.version, args.sha, args.prev_tag, rerun_failed=args.rerun_failed)
         elif args.command == "release-check":
             release_check(args.version, rerun_failed=args.rerun_failed, resume_only=args.resume_only)
-        elif args.command == "upgrade-check":
-            upgrade_check(args.version, rerun_failed=args.rerun_failed)
         elif args.command == "verify":
             verify(args.version)
         elif args.command == "finalize":

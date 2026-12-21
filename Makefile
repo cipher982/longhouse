@@ -1007,7 +1007,7 @@ validate-ops-scripts: ## @internal Ops script contracts (backup/restore retentio
 	@python3 scripts/tests/hosted-qa-verdict.test.py
 	@python3 scripts/tests/release-qa-isolation.test.py
 	@python3 scripts/tests/engine-compat-receipt.test.py
-	@python3 scripts/tests/promote-machine-release.test.py
+	@python3 scripts/tests/machine-release-proof.test.py
 	@python3 scripts/tests/promote-user-tenants.test.py
 	@python3 scripts/tests/canary-tenant.test.py
 	@cd server && uv run python ../scripts/tests/testflight.test.py

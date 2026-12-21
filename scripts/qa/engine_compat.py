@@ -7,11 +7,11 @@ scripts/qa/engine-compat-suite.sh in the isolated test container with those bina
 (test-isolation.py --target test-engine-compat --previous-release DIR), and writes .build/engine-compat/receipt.json
 from what came back (engine_compat_receipt.py). Release records it per commit.
 
-`--engine-tag vX.Y.Z --server-sha SHA` (new engine, old server): the other direction, for a Machine Agent release that
-is still a prerelease. It downloads exactly that release (prerelease or not), checks out SHA, the oldest server still
+`--engine-tag vX.Y.Z --server-sha SHA` (new engine, old server): the other direction, for a Machine Agent release Cut
+Release just published (verify-engine-compat.yml). It downloads exactly that release (prerelease or not), checks out SHA, the oldest server still
 serving users, into .build/engine-compat/server, and runs that checkout's own suite against the candidate's binaries.
-The receipt's source_sha is the release's commit. Promote Machine Release records it and refuses to promote without it.
-A server older than the suite has nothing to run: the receipt says `skipped`, which promotes nothing.
+The receipt's source_sha is the release's commit. A server older than the suite has nothing to run: the receipt says
+`skipped`, which the workflow does not count as a pass.
 
 Coverage: shipping for every launch-tier provider in managed_providers.yml (a server test fails when a provider is
 promoted to launch tier without a fixture), Helm launch/send/interrupt/terminate for Claude, Codex, OpenCode and

@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA = "longhouse.engine-compat.v2"
-# The candidate engine against the oldest server still serving users (promote-machine-release.yml).
+# A released engine against the oldest server still serving users (verify-engine-compat.yml).
 REVERSE_DIRECTION = "new-engine-old-server"
 # What the smoke runs; recorded so a reader knows what "passed" covers.
 TEST = "server/tests/integration/test_shipper_e2e.py (shipping) + scripts/ci/managed-launch-lifecycle-smoke.sh (control)"
@@ -97,7 +97,7 @@ def build_receipt(
     environ: dict[str, str],
     server_sha: str | None = None,
 ) -> dict[str, Any]:
-    """`server_sha` set means the other direction: the released engine in the metadata (a candidate still soaking)
+    """`server_sha` set means the other direction: the released engine in the metadata (one Cut Release just published)
     against the oldest server still serving users, built from that commit. `source_sha` is then the release's commit."""
     receipt: dict[str, Any] = {
         "schema": SCHEMA,
@@ -184,12 +184,6 @@ def main(argv: list[str] | None = None) -> int:
         )
     except NotPassed as exc:
         print(f"engine-compat: {exc}", file=sys.stderr)
-        if args.server_sha:
-            # The other direction records its failure too, so the hourly promotion run can tell "failed a while ago"
-            # from "never ran" (promote_machine_release.py compat_is_current) instead of rerunning it every hour.
-            failed = {"schema": SCHEMA, "source_sha": source_sha, "direction": REVERSE_DIRECTION, "server_sha": args.server_sha,
-                      "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "result": "failed", "reason": str(exc)}
-            args.output.write_text(json.dumps(failed, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         return 1
     args.output.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"engine-compat: {receipt['result']} for {source_sha[:9]} -> {args.output}")

@@ -7,15 +7,13 @@ name: Cut Release
 #   plan ──> release: pin the candidate ─> CI, Release, Launch Gate and the canary for that exact commit
 #                     ─> tag + draft GitHub release ─> local-runtime-release.yml (dispatched: a release made with
 #                        this run's token fires no `release` event) ─> assets and notarization
-#                     ─> publish the GitHub release
-#                     ─> Launch Gate, native install and Machine Agent upgrade checks in parallel
-#                        (previous stable -> candidate on macOS and Linux runners) ─> launch readiness
-#                     ─> "Record released version X" on main ─> start Promote Machine Release
+#                     ─> publish the GitHub release as the latest: the installer and every Machine Agent get it
+#                     ─> "Record released version X" on main
+#                     ─> Launch Gate, native install, Machine Agent upgrade and engine compatibility checks of the live
+#                        release in parallel ─> launch readiness
 #
-# The release is created as a prerelease. `releases/latest`, which the installer and every Machine Agent on the stable
-# channel follow, does not name it; machines on the candidate channel (update-control.json) take it at once. Promote
-# Machine Release (promote-machine-release.yml), started as the last step here, makes it the latest. The checks below name the tag
-# (Launch Gate's install check and launch-readiness --release-tag), so none of them needs the promotion.
+# The release is live before those last checks (cut_release.py says why). A failed one fails this run, which a fixer
+# session picks up; `gh release edit <previous> --latest` points the installer back meanwhile.
 #
 # The version comes from the tag (default: the next patch after the newest vX.Y.Z tag). Main's manifests are not
 # bumped first; release builds stamp the tag's version (scripts/build/stamp_release_version.py).
@@ -200,14 +198,21 @@ jobs:
           VERIFY_TAG: ${{ inputs.dry_run == true && (inputs.verify_tag || needs.plan.outputs.prev_tag) || needs.plan.outputs.version }}
         run: python3 scripts/ops/cut_release.py verify --version "$VERIFY_TAG"
 
-      # The release was a draft until here, so every asset is in place before it becomes immutable.
+      # The release was a draft until here, so every asset is in place before it becomes immutable. This makes it live.
       - name: Publish the release
         if: env.DRY_RUN != 'true'
         run: python3 scripts/ops/cut_release.py finalize --version "$VERSION"
 
+      - name: Record the released version on main
+        run: |
+          set -euo pipefail
+          args=(record-version --version "$VERSION")
+          [[ "$DRY_RUN" != true ]] || args+=(--dry-run)
+          python3 scripts/ops/cut_release.py "${args[@]}"
+
       # Launch Gate's install and upgrade check against the published release, started only now that every
       # artifact exists (on the `release` event it gave up while notarization ran, v0.1.87).
-      - name: Install the published release (Launch Gate) and verify upgrades
+      - name: Check the live release (install, upgrade, engine compatibility)
         if: env.DRY_RUN != 'true'
         run: |
           set -euo pipefail
@@ -226,17 +231,6 @@ jobs:
             --accept-covering --redispatch-superseded 2 \
             --wait --timeout 1800 --poll 60
 
-      - name: Record the released version on main
-        run: |
-          set -euo pipefail
-          args=(record-version --version "$VERSION")
-          [[ "$DRY_RUN" != true ]] || args+=(--dry-run)
-          python3 scripts/ops/cut_release.py "${args[@]}"
-
-      - name: Start its promotion to the latest release
-        if: env.DRY_RUN != 'true'
-        run: gh workflow run promote-machine-release.yml --ref main -f version="$VERSION" -f dry_run=false
-
       # Only after a green run. A failed run keeps the branch so its rerun pins nothing new: recreating the branch
       # once main has changed a workflow file is a workflow write this token may not make, and the rerun dies at
       # "Pin the candidate" (v0.1.106 attempt 3, 2026-12-18).
@@ -251,7 +245,7 @@ jobs:
             if [[ "$DRY_RUN" == true ]]; then
               echo "Dry run for $VERSION at $SHA: ${{ job.status }}. Nothing was tagged, released or pushed."
             else
-              echo "Release $VERSION at $SHA: ${{ job.status }}. It is a prerelease until Promote Machine Release makes it the latest."
+              echo "Release $VERSION at $SHA: ${{ job.status }}. It is live from the step \"Publish the release\" on."
               echo "https://github.com/${{ github.repository }}/releases/tag/$VERSION"
             fi
           } >> "$GITHUB_STEP_SUMMARY"

@@ -220,8 +220,7 @@ def version_key(tag: str) -> tuple[int, int, int]:
 
 
 def stable_releases(releases: list[dict[str, Any]]) -> list[str]:
-    """Published release tags, newest first: the current candidate leads, a prerelease included (launch is judged on
-    what would ship next, not on what Promote Machine Release last moved to everyone). Drafts are not published."""
+    """Published release tags, newest first. Drafts are not published."""
     tags = [r["tagName"] for r in releases if not r.get("isDraft") and STABLE_TAG.match(r.get("tagName") or "")]
     return sorted(tags, key=version_key, reverse=True)
 
@@ -524,14 +523,14 @@ def gate_install_upgrade(ctx: Context) -> Result:
         why.append(f"Launch Gate for {ctx.current}: {launch_gate.state} {launch_gate.detail}")
     else:
         result.receipt = launch_gate.detail.split()[-1]
-    import promote_machine_release as pmr
+    import machine_release_proof as proof
 
     unread: list[str] = []
 
     try:
         store = ci_receipts.store_from_environment(receipt_env())
-        upgrades = pmr.upgrade_receipts(ctx.current, sha, store=store, github=gh_json)
-        why += pmr.upgrade_problems(upgrades, ctx.current, sha, pmr.release_checksums(ctx.current))
+        upgrades = proof.upgrade_receipts(ctx.current, sha, store=store, github=gh_json)
+        why += proof.upgrade_problems(upgrades, ctx.current, sha, proof.release_checksums(ctx.current))
         stamps = [str(r.get("recorded_at") or "") for r in upgrades.values() if r]
         result.last_run = max(stamps)[:16].replace("T", " ") if stamps else ""
     except Exception as exc:  # noqa: BLE001 - reported as the gate's reason

@@ -8,7 +8,7 @@
 | Existing user tenants | An operator runs Promote User Tenants after qualification. | Check the tenant’s `/api/health` response. |
 | New signups | Advance Signup Default checks eligible images every six hours. | Check the workflow summary. |
 | Development machines | With `make dogfood-autorefresh` enabled, the timer reads the served commit and rebuilds when local inputs changed. An agent-only change waits for a later hosted deployment or an explicit refresh. | Run `make dogfood-autorefresh STATUS=1` on the machine. The last handled commit can be newer than the last install. |
-| CLI binaries, runtime daemons and macOS app | Cut Release checks for package changes nightly. Stable Machine Agents follow promotion after compatibility and upgrade checks. | Check the release tag and the machine’s `longhouse build-identity`. |
+| CLI binaries, runtime daemons and macOS app | Cut Release checks for package changes nightly. It goes live as soon as it is built, signed and verified; the installer and Machine Agents follow it. | Check the release tag and the machine’s `longhouse build-identity`. |
 | iOS | `make phone-deploy` installs a revision on a connected phone. `make testflight` starts a separate distribution build. | Run `make testflight-status` for distribution status. |
 | Public site | `make public-site` publishes the static pages separately. | Check the published pages. |
 
@@ -75,15 +75,20 @@ What the run does (steps and reasons in `scripts/ops/cut_release.py`):
 4. **Verify and publish.** Every expected asset is on the release, the
    checksums signature verifies against `config/release-signing-public-key.pem`
    and both notarization fields read `notarized`; only then is the draft
-   published. Releases are immutable once published (repository setting), so
-   no asset or tag changes after this. Then Launch Gate and
-   `verify-release-install.yml` install the published release (and upgrade to
-   it from the previous one) on Linux and a hosted Mac, waiting up to 6 hours for
-   GitHub to have a Mac; then launch readiness of the published release (runtime
-   artifacts carry this version and commit).
+   published, as the latest release. It is live from here: new installs get it,
+   and Machine Agents update to it. Releases are immutable once published
+   (repository setting), so no asset or tag changes after this.
 5. **Record the version.** Pushes "Record released version X.Y.Z" to main,
    replaying it when another push wins the race, so development builds, the
    hosted runtime and the iOS app report the released version.
+6. **Check the live release.** Launch Gate and `verify-release-install.yml`
+   install it on Linux and a hosted Mac, `verify-machine-upgrade.yml` takes the
+   previous release through its own self-update to it, and
+   `verify-engine-compat.yml` runs its engine against the oldest server still
+   serving users. The Mac checks wait up to 6 hours for GitHub to have a Mac.
+   Then launch readiness (runtime artifacts carry this version and commit). A
+   failure here means the live release is bad or a check is flaky: read it, then
+   roll back or fix forward ("Rollback").
 
 **Release signature.** The installer and the engine's self-update trust a
 release's checksums only with a valid ECDSA P-256 signature from the release
@@ -132,16 +137,6 @@ binaries it installs. To install from `main` or an older tag, ask the control
 plane directly: `curl -fsSL 'https://control.longhouse.ai/install.sh?ref=main' | bash`
 (`ref` is `main` or a tag such as `v0.1.94`; `get.longhouse.ai` drops the query).
 
-A release is cut as a GitHub **prerelease** and promoted as soon as its checks
-pass (`promote-machine-release.yml`, started by Cut Release: the candidate's engine
-passed against the oldest server still serving users, the self-update passed on
-fresh macOS and Linux runners, and the candidate machines are healthy; a sleeping
-machine on a dev build is skipped while another reports). There is no soak while
-no machine that installs releases could learn from one (`DEFAULT_SOAK_HOURS`).
-Until promotion `releases/latest`, the installer and every stable Machine Agent
-keep the previous release. `"channel": "candidate"` in `update-control.json` makes
-a machine take the newest release, prerelease included, at its next check.
-
 A release-build Machine Agent updates itself (default policy `apply`): it checks
 every 6 hours, installs the latest release, and restarts only when no session is
 mid-turn. Opt out with `~/.longhouse/agent/update-control.json`
@@ -181,6 +176,9 @@ commit is still the head of main. Hosted deployments use a pinned digest.
 
 ## Rollback
 
+- **CLI release:** `gh release edit <previous vX.Y.Z> --latest` gives new
+  installs the previous release at once. Machines that already updated stay on
+  the bad one, so cut the fix as the next patch (`make release`).
 - **Desktop app:** replace the DMG on the old release, or cut a new release at the previous commit.
 - **Hosted runtime (canary and dogfood)**. The control plane rolls back a failed
   readiness check. Later CI or QA failures can leave a fast deployment live.

@@ -763,8 +763,8 @@ def test_wait_mode_passes_once_a_rerun_succeeds(monkeypatch, capsys):
     assert reruns == ["37650853995"]
 
 
-def test_release_tag_checks_the_named_prerelease_not_latest(monkeypatch):
-    """A release is a prerelease until Promote Machine Release makes it latest; Cut Release names its tag."""
+def test_release_tag_checks_the_named_release_not_latest(monkeypatch):
+    """A newer release can take `latest` while this one is being checked; Cut Release names its tag."""
     mod = _load_module()
     sha = "3b40315871558fe77984c90423851d0194337923"
     asked = []

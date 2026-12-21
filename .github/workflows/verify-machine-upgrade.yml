@@ -9,9 +9,9 @@ name: Verify Machine Upgrade
 # checksums, and the agent still ships a fixture session (no provider CLI). scripts/ci/machine_upgrade_test.py holds the
 # steps.
 #
-# Cut Release dispatches this for each new candidate (the release it makes fires no `release` event). Each platform
-# records the receipt machine-upgrade-<platform> for the target's commit; Promote Machine Release requires a passed one
-# for both (promote_machine_release.py, upgrade_problems).
+# Cut Release dispatches this for each release it publishes (which fires no `release` event). Each platform records the
+# receipt machine-upgrade-<platform> for the target's commit; the launch gate table requires a passed one for both
+# (machine_release_proof.py, upgrade_problems).
 #
 #   gh workflow run verify-machine-upgrade.yml -f to_tag=vX.Y.Z                      previous stable -> vX.Y.Z
 #   gh workflow run verify-machine-upgrade.yml -f from_tag=vA -f to_tag=vB -f follow_channel=false
@@ -36,12 +36,12 @@ on:
         default: true
         type: boolean
       manual_restart_fallback:
-        description: "If the installed release will not restart itself, restart the service by hand and go on (the receipt records it; promotion refuses it)"
+        description: "If the installed release will not restart itself, restart the service by hand and go on (the receipt records it; the launch gate refuses it)"
         required: false
         default: false
         type: boolean
       record_receipt:
-        description: "Write the receipt the promotion reads"
+        description: "Write the receipt the launch gate reads"
         required: false
         default: true
         type: boolean
@@ -140,8 +140,8 @@ jobs:
             echo "::group::$f"; tail -n 120 "$f"; echo "::endgroup::"
           done
 
-  # `passed` is the only result the promotion accepts; a failed run records a `failed` one. Written from ci-gate: the
-  # stamp names this run, which promote_machine_release.py resolves through the GitHub API before it trusts a receipt.
+  # `passed` is the only result the launch gate accepts; a failed run records a `failed` one. Written from ci-gate: the
+  # stamp names this run, which machine_release_proof.py resolves through the GitHub API before it trusts a receipt.
   record:
     name: Record the receipts
     needs: upgrade

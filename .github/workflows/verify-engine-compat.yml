@@ -1,0 +1,73 @@
+name: Verify Engine Compatibility
+
+# A published release's engine and facade against the oldest server still serving users: machines update themselves
+# within hours, hosted servers move on their own schedule, so a new engine meets an older server. (Release runs the
+# other direction, the last released engine against a new server.) Cut Release dispatches this once the release is live.
+#
+#   gh workflow run verify-engine-compat.yml -f to_tag=vX.Y.Z
+
+run-name: "Verify Engine Compatibility ${{ inputs.to_tag }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      to_tag:
+        description: "Published vX.Y.Z whose engine to check"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  LONGHOUSE_DEFAULT_SUBDOMAIN: ${{ vars.LONGHOUSE_DEFAULT_SUBDOMAIN }}
+
+jobs:
+  server:
+    name: Oldest serving server
+    if: github.repository == 'cipher982/longhouse'
+    runs-on: ci-gate
+    timeout-minutes: 15
+    outputs:
+      sha: ${{ steps.server.outputs.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          show-progress: false
+      - name: Ask the serving hosts
+        id: server
+        env:
+          PRODUCTION_CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.CONTROL_PLANE_ADMIN_TOKEN }}
+        run: |
+          set -euo pipefail
+          sha="$(python3 scripts/ops/machine_release_proof.py oldest-server)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "not a commit: $sha" >&2; exit 1; }
+          echo "sha=$sha" | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+
+  compat:
+    name: Released engine, oldest server
+    needs: server
+    runs-on: ci-fast
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LONGHOUSE_TEST_CPUS: "4"
+      LONGHOUSE_TEST_MEMORY: "8g"
+      TAG: ${{ inputs.to_tag }}
+      SERVER_SHA: ${{ needs.server.outputs.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          show-progress: false
+      - uses: ./.github/actions/setup-gh
+      - name: The released engine against that server
+        run: |
+          set -euo pipefail
+          git fetch --quiet --force --tags origin
+          make engine-compat ARGS="--engine-tag $TAG --server-sha $SERVER_SHA"
+          jq -c '{result, direction, engine_release_tag, server_sha, counts}' .build/engine-compat/receipt.json | tee -a "$GITHUB_STEP_SUMMARY"
+          # A server older than the suite is "skipped", which proves nothing.
+          jq -e '.result == "passed"' .build/engine-compat/receipt.json >/dev/null
