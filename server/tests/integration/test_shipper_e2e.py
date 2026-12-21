@@ -1033,14 +1033,19 @@ def _facade_bin() -> Path | None:
     return facade if facade.exists() else None
 
 
-def _choose_scope(longhouse_home: Path, *args: str) -> None:
+def _choose_scope(longhouse_home: Path, *args: str, home: Path | None = None) -> None:
     """Run ``longhouse machine scope`` the way a person (or the installer) does."""
     facade = _facade_bin()
     if facade is None:
         pytest.skip(f"native longhouse CLI not built beside {ENGINE_BIN}")
     result = subprocess.run(
         [str(facade), "machine", "scope", *args],
-        env={**os.environ, "LONGHOUSE_HOME": str(longhouse_home), "LONGHOUSE_ENGINE_BIN": str(ENGINE_BIN)},
+        env={
+            **os.environ,
+            "LONGHOUSE_HOME": str(longhouse_home),
+            "LONGHOUSE_ENGINE_BIN": str(ENGINE_BIN),
+            **({"HOME": str(home)} if home else {}),
+        },
         capture_output=True,
         text=True,
         timeout=30,
@@ -1053,15 +1058,18 @@ def test_connected_machine_imports_only_new_sessions_until_the_scope_is_widened(
 
     The GTM promise: a stranger's old transcripts (employer code included) are
     not imported at first connect. Sessions started afterwards ship live, and
-    widening the scope later backfills exactly what became eligible.
+    widening the scope later backfills exactly what became eligible. A second
+    account's folder is outside all of that until its owner names it.
     """
     home = tmp_path / "home"
     claude_root = home / ".claude"
     fixture_text = (FIXTURES_DIR / CLAUDE_FIXTURE).read_text()
 
-    def write_session(project: str, *, happening_now: bool = False) -> tuple[str, Path]:
+    work_root = home / ".claude-work"
+
+    def write_session(project: str, *, happening_now: bool = False, root: Path = claude_root) -> tuple[str, Path]:
         session_id = str(uuid4())
-        transcript = claude_root / "projects" / project / f"{session_id}.jsonl"
+        transcript = root / "projects" / project / f"{session_id}.jsonl"
         transcript.parent.mkdir(parents=True, exist_ok=True)
         text = fixture_text.replace(CLAUDE_SESSION_ID, session_id)
         transcript.write_text(_stamped_now(text) if happening_now else text)
@@ -1070,6 +1078,7 @@ def test_connected_machine_imports_only_new_sessions_until_the_scope_is_widened(
     # Two sessions that predate the machine's connection, in different folders.
     # Their transcripts record cwd /tmp/longhouse-test (the fixture's folder).
     old_id, _ = write_session("old-project")
+    work_id, _ = write_session("client-project", root=work_root)
     time.sleep(0.3)
 
     longhouse_home = Path("/tmp") / f"lh-scope-{old_id[:8]}"
@@ -1127,6 +1136,21 @@ def test_connected_machine_imports_only_new_sessions_until_the_scope_is_widened(
         _choose_scope(longhouse_home, "--since", "all")
         assert len(_wait_for_session_events(server, old_id, min_events=2)) >= 2
         assert json.loads((longhouse_home / "machine" / "import-scope.json").read_text())["since"] is None
+
+        # Everything on this computer does not mean a second account.
+        assert _get_session(server, work_id) is None
+        # Turning it on imports its history and follows it live, no restart.
+        _choose_scope(longhouse_home, "--account", str(work_root), home=home)
+        assert len(_wait_for_session_events(server, work_id, min_events=2)) >= 2
+        live_id, _ = write_session("client-live", happening_now=True, root=work_root)
+        assert len(_wait_for_session_events(server, live_id, min_events=2)) >= 2
+        # Turning it off stops it; the default account carries on.
+        _choose_scope(longhouse_home, "--no-accounts", home=home)
+        _wait_for_log_contains(log_dir, "Stopped reading a provider transcript root")
+        late_id, _ = write_session("client-late", happening_now=True, root=work_root)
+        after_id, _ = write_session("after-project", happening_now=True)
+        assert len(_wait_for_session_events(server, after_id, min_events=2)) >= 2
+        assert _get_session(server, late_id) is None
     except Exception as exc:
         daemon_output = _terminate_process(proc)
         raise AssertionError(

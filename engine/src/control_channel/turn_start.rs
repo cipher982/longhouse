@@ -152,6 +152,23 @@ pub(super) async fn execute_turn_start(
             message: "Slash commands cannot be sent on the first turn of a cross-device continuation; send a normal message first.".to_string(),
         });
     }
+    // The provider would not find the session in the default account, and a
+    // branch would carry one account's conversation to another.
+    for native_id in [&resume_provider_thread_id, &fork_provider_thread_id]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(account) = crate::discovery::second_account_holding(&provider, native_id) {
+            return Err(CommandError {
+                code: "session_on_other_account".to_string(),
+                message: format!(
+                    "This session belongs to the account in {}, and Longhouse continues sessions only on this computer's default one. Continue it in a terminal: {}",
+                    account.home.display(),
+                    account.resume_command(native_id)
+                ),
+            });
+        }
+    }
     // Permissions are not a per-turn choice: every Console launcher takes its
     // posture from `console_permission`. A `permission_mode` an older client
     // still sends is ignored.

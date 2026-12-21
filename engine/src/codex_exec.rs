@@ -4963,7 +4963,7 @@ fn codex_rollout_path(provider_thread_id: &str) -> Option<PathBuf> {
     find_codex_rollout_path(&codex_home.join("sessions"), provider_thread_id)
 }
 
-fn find_codex_rollout_path(
+pub(crate) fn find_codex_rollout_path(
     sessions_root: &std::path::Path,
     provider_thread_id: &str,
 ) -> Option<PathBuf> {

@@ -1168,6 +1168,7 @@ impl DaemonState {
                 let scope = crate::config::import_scope();
                 crate::config::record_import_scope(&self.conn, &scope);
                 tracing::info!("Import scope: {}", scope.describe());
+                self.follow_account_roots();
                 self.settled_scan_cache.invalidate_all();
                 start_discovery_task(
                     &mut self.discovery_tasks,
@@ -1177,6 +1178,29 @@ impl DaemonState {
                 );
             }
         }
+    }
+
+    /// Start or stop reading a second account's folder when the scope turns it
+    /// on or off. One that cannot be watched yet stays pending and is retried.
+    fn follow_account_roots(&mut self) {
+        let configured = discovery::configured_provider_roots();
+        for root in self
+            .watcher
+            .drop_provider_roots(&mut self.providers, |provider| {
+                discovery::root_is_configured(&configured, provider)
+            })
+        {
+            self.hot_sources.forget_under(&root);
+        }
+        self.pending_provider_roots
+            .retain(|pending| !discovery::has_accounts(pending.name));
+        self.pending_provider_roots.extend(
+            configured
+                .into_iter()
+                .filter(|root| discovery::has_accounts(root.name)),
+        );
+        self.watcher
+            .refresh_provider_roots(&mut self.providers, &mut self.pending_provider_roots);
     }
 
     pub(super) fn on_provider_roots_tick(&mut self) {

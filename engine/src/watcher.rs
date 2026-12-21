@@ -349,6 +349,33 @@ impl SessionWatcher {
         added
     }
 
+    /// Stop watching the roots `keep` refuses and forget them. Returns them.
+    pub fn drop_provider_roots(
+        &mut self,
+        providers: &mut Vec<ProviderConfig>,
+        keep: impl Fn(&ProviderConfig) -> bool,
+    ) -> Vec<PathBuf> {
+        let mut dropped = Vec::new();
+        providers.retain(|provider| {
+            let kept = keep(provider);
+            if !kept {
+                tracing::info!(provider = provider.name, path = %provider.root.display(), "Stopped reading a provider transcript root");
+                dropped.push(provider.root.clone());
+            }
+            kept
+        });
+        for root in &dropped {
+            // Events that still arrive are for no known provider and are skipped.
+            if let Err(error) = self._watcher.unwatch(root) {
+                tracing::debug!(path = %root.display(), %error, "Could not unwatch a dropped root");
+            }
+        }
+        if let Ok(mut roots) = self.recursive_roots.lock() {
+            roots.retain(|root| !dropped.contains(root));
+        }
+        dropped
+    }
+
     /// Await the next filesystem event from the OS watcher thread.
     ///
     /// Returns `None` only if the channel has been closed (watcher dropped),
@@ -540,6 +567,30 @@ mod tests {
             observed.path.canonicalize().unwrap(),
             path.canonicalize().unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn a_dropped_root_is_forgotten_and_can_be_enrolled_again() {
+        let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let root = |name: &str| {
+            let path = temp.path().join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            ProviderConfig {
+                name: "claude",
+                root: path.canonicalize().unwrap(),
+                extension: "jsonl",
+            }
+        };
+        let (kept, second) = (root("default"), root("second"));
+        let mut providers = vec![kept.clone(), second.clone()];
+        let mut watcher = SessionWatcher::new(&providers, &[]).unwrap();
+        let dropped =
+            watcher.drop_provider_roots(&mut providers, |provider| provider.root == kept.root);
+        assert_eq!(dropped, vec![second.root.clone()]);
+        assert_eq!(providers.len(), 1);
+        assert_eq!(*watcher.recursive_roots.lock().unwrap(), vec![kept.root]);
+        assert!(watcher.refresh_provider_roots(&mut providers, &mut vec![second]));
+        assert_eq!(providers.len(), 2);
     }
 
     /// Wait for the watcher to deliver `expected`, ignoring other paths.

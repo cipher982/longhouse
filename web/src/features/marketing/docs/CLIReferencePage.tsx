@@ -160,6 +160,8 @@ longhouse machine scope --since 2026-09-01   # sessions started on or after a da
 longhouse machine scope --since all          # everything on this computer, newest first (the default)
 longhouse machine scope --project ~/git/app  # also the full history of a folder
 longhouse machine scope --no-projects        # drop the per-folder opt-ins
+longhouse machine scope --account ~/.claude-work  # also a second Claude or Codex account
+longhouse machine scope --no-accounts        # stop importing second accounts
 longhouse machine scope --prompt             # ask (needs a terminal)`}
       </CodeBlock>
       <p>
@@ -171,6 +173,13 @@ longhouse machine scope --prompt             # ask (needs a terminal)`}
         modification where the file system keeps none), or the session&apos;s
         own first timestamp when that is earlier. Narrowing the scope stops
         further imports; sessions already uploaded stay on your Runtime Host.
+      </p>
+      <p>
+        A second account is the folder you point{" "}
+        <code>CLAUDE_CONFIG_DIR</code> or <code>CODEX_HOME</code> at. Longhouse
+        lists the ones it finds and imports none of them, even with{" "}
+        <code>--since all</code>, until you name one with{" "}
+        <code>--account</code>.
       </p>
 
       <h3>longhouse uninstall</h3>

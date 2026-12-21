@@ -110,6 +110,13 @@
       ]
     },
     {
+      "path": "engine/crates/longhouse-core/src/accounts.rs",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "engine/crates/longhouse-core/src/console_permission.rs",
       "providers": [
         "antigravity",

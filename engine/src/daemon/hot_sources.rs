@@ -122,6 +122,10 @@ impl HotSources {
         self.shed(now);
     }
 
+    pub(super) fn forget_under(&mut self, root: &Path) {
+        self.entries.retain(|path, _| !path.starts_with(root));
+    }
+
     /// Re-state every hot source. Returns those that moved since they were
     /// last seen, and forgets those gone or quiet for the hot window. A Codex
     /// rollout that is gone because Codex compressed it is reported once as

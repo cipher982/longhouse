@@ -496,14 +496,15 @@ fn evaluate_input_outcome(
         return (non_empty_output(hook_output), Ok(()));
     }
     let transcript_path = string(input, "transcript_path");
-    // A bare Claude session that started before the machine's import scope is
-    // not shipped, so it is not announced either: presence carries the
+    // A bare Claude session that started before the machine's import scope, or
+    // in a second account nobody turned on, is not shipped, so it is not
+    // announced either: presence carries the
     // session's folder and tool names. A session Longhouse launched is the
     // owner's own doing and always reports.
     let admit_presence = if managed_session_id.is_none() {
         transcript_path
             .as_deref()
-            .map(|path| crate::config::import_scope().admits_file(Path::new(path)))
+            .map(|path| presence_is_in_scope(Path::new(path)))
             .unwrap_or(true)
     } else {
         true
@@ -2603,6 +2604,18 @@ fn coordination_bootstrap_enabled() -> bool {
     )
 }
 
+fn presence_is_in_scope(transcript: &Path) -> bool {
+    let scope = crate::config::import_scope();
+    let other_account = std::env::var_os("HOME").and_then(|home| {
+        longhouse_core::accounts::account_not_turned_on(
+            transcript,
+            Path::new(&home),
+            &scope.accounts,
+        )
+    });
+    other_account.is_none() && scope.admits_file(transcript)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4684,6 +4697,33 @@ mod tests {
                 1,
                 "a new session is announced"
             );
+        });
+    }
+
+    /// Accounts can share one settings file, so the hook fires for a session in
+    /// an account folder nobody turned on; its folder and tools stay here.
+    #[test]
+    fn a_session_in_an_account_nobody_turned_on_is_not_announced() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join(".claude-work/projects/-Users-me-client");
+        std::fs::create_dir_all(&project).unwrap();
+        let transcript = write_transcript(&project, "work.jsonl");
+        let machine = home.path().join("machine");
+        let mut scope = crate::import_scope::ImportScope::all("cli");
+        scope.save(&machine).unwrap();
+        with_home(home.path(), || {
+            temp_env::with_var("HOME", Some(home.path()), || {
+                presence_for(&transcript);
+                assert!(outbox_files(home.path()).is_empty());
+                scope.accounts = vec![longhouse_core::accounts::AccountHome::at(
+                    &home.path().join(".claude-work"),
+                    home.path(),
+                )
+                .unwrap()];
+                scope.save(&machine).unwrap();
+                presence_for(&transcript);
+                assert_eq!(outbox_files(home.path()).len(), 1);
+            });
         });
     }
 

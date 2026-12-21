@@ -3,6 +3,7 @@
 //! Discovers session files across all supported providers.
 //! Replaces the Claude-only `bench::discover_session_files()`.
 
+use longhouse_core::accounts::AccountHome;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::ErrorKind;
@@ -33,8 +34,85 @@ pub fn get_providers() -> Vec<ProviderConfig> {
     existing_provider_roots(configured_provider_roots())
 }
 
-/// Configured roots, including stores a provider has not created yet.
+/// Configured roots, including stores a provider has not created yet: every
+/// provider's default folder and the second accounts the owner turned on.
 pub fn configured_provider_roots() -> Vec<ProviderConfig> {
+    let mut providers = default_provider_roots();
+    for account in crate::config::import_scope().accounts {
+        let (Some(name), Some(root)) = (
+            canonical_provider_name(&account.provider),
+            account.sessions_root(),
+        ) else {
+            continue;
+        };
+        if !providers
+            .iter()
+            .any(|provider| provider.name == name && provider.root == root)
+        {
+            providers.push(ProviderConfig {
+                name,
+                root,
+                extension: "jsonl",
+            });
+        }
+    }
+    providers
+}
+
+/// Whether `provider`, a root in use, is still one of the `configured` ones.
+/// Only a provider that can have second accounts loses a root while the
+/// Machine Agent runs.
+pub fn root_is_configured(configured: &[ProviderConfig], provider: &ProviderConfig) -> bool {
+    !has_accounts(provider.name)
+        || configured.iter().any(|root| {
+            root.name == provider.name
+                && (root.root == provider.root || canonical_path(&root.root) == provider.root)
+        })
+}
+
+pub fn has_accounts(provider: &str) -> bool {
+    matches!(provider, "claude" | "codex")
+}
+
+/// The second account whose folder holds this Claude or Codex session, whether
+/// or not it is imported. `None` when the default folder holds it too.
+pub(crate) fn second_account_holding(provider: &str, native_id: &str) -> Option<AccountHome> {
+    if !has_accounts(provider)
+        || native_id.is_empty()
+        || !native_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return None;
+    }
+    let mut accounts = crate::config::import_scope().accounts;
+    accounts.extend(longhouse_core::accounts::find_other_accounts(
+        &PathBuf::from(std::env::var_os("HOME")?),
+    ));
+    accounts.retain(|account| account.provider == provider);
+    if accounts.is_empty() {
+        return None;
+    }
+    let holds = |root: &Path| match provider {
+        "claude" => std::fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|project| project.path().join(format!("{native_id}.jsonl")).exists()),
+        _ => crate::codex_exec::find_codex_rollout_path(root, native_id).is_some(),
+    };
+    if default_provider_roots()
+        .iter()
+        .any(|default| default.name == provider && holds(&default.root))
+    {
+        return None;
+    }
+    accounts
+        .into_iter()
+        .find(|account| account.sessions_root().is_some_and(|root| holds(&root)))
+}
+
+fn default_provider_roots() -> Vec<ProviderConfig> {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     let home = PathBuf::from(home);
     let claude_root = std::env::var("CLAUDE_CONFIG_DIR")
@@ -689,6 +767,39 @@ pub struct ScopeSummary {
     pub providers: Vec<ScopeSummaryProvider>,
     pub total_in_scope: u64,
     pub total_outside_scope: u64,
+    /// Second accounts found here and not turned on. Not counted above.
+    pub other_accounts: Vec<OtherAccount>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct OtherAccount {
+    #[serde(flatten)]
+    pub account: AccountHome,
+    pub sessions: u64,
+}
+
+fn other_accounts(scope: &crate::import_scope::ImportScope) -> Vec<OtherAccount> {
+    let Some(user_home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return Vec::new();
+    };
+    longhouse_core::accounts::find_other_accounts(&user_home)
+        .into_iter()
+        .filter(|account| !scope.accounts.contains(account))
+        .filter_map(|account| {
+            let roots = existing_provider_roots(vec![ProviderConfig {
+                name: canonical_provider_name(&account.provider)?,
+                root: account.sessions_root()?,
+                extension: "jsonl",
+            }]);
+            let everything = crate::import_scope::ImportScope::all("preview");
+            let sessions = discover_files_in_scope(&roots, &everything)
+                .files
+                .iter()
+                .filter(|file| !is_subagent_transcript(&file.path))
+                .count() as u64;
+            Some(OtherAccount { account, sessions })
+        })
+        .collect()
 }
 
 pub(crate) fn is_subagent_transcript(path: &Path) -> bool {
@@ -747,6 +858,7 @@ pub fn scope_summary(
         described: scope.describe(),
         total_in_scope: providers.iter().map(|item| item.in_scope).sum(),
         total_outside_scope: providers.iter().map(|item| item.outside_scope).sum(),
+        other_accounts: other_accounts(&scope),
         scope,
         stored,
         providers,
@@ -784,6 +896,17 @@ pub fn cmd_import_scope(json: bool) -> anyhow::Result<()> {
         "  {:<12} {} in scope, {} not imported",
         "total", summary.total_in_scope, summary.total_outside_scope
     );
+    if !summary.other_accounts.is_empty() {
+        println!("Other accounts on this computer, not imported:");
+        for other in &summary.other_accounts {
+            println!(
+                "  {:<12} {} ({} sessions)",
+                other.account.provider,
+                other.account.home.display(),
+                other.sessions
+            );
+        }
+    }
     Ok(())
 }
 
@@ -2474,6 +2597,94 @@ mod tests {
         written.push(("cursor-store", "cursor", conversation.store));
         written.push(("cursor-projection", "cursor", conversation.projection));
         written
+    }
+
+    /// A second account's folder is read once it is turned on, and a session it
+    /// holds is known to be that account's either way, so it is never continued
+    /// on the default one.
+    #[test]
+    fn a_second_account_is_read_only_when_turned_on() {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let claude = |account: &str, id: &str| {
+            let project = home.join(account).join("projects/-w");
+            fs::create_dir_all(&project).unwrap();
+            fs::write(project.join(format!("{id}.jsonl")), "{}\n").unwrap();
+        };
+        claude(".claude", "aaaa-1");
+        claude(".claude", "both-3");
+        claude(".claude-work", "bbbb-2");
+        claude(".claude-work", "both-3");
+        let day = home.join(".codex-work/sessions/2026/12/21");
+        fs::create_dir_all(&day).unwrap();
+        fs::write(day.join("rollout-2026-cccc-4.jsonl"), "{}\n").unwrap();
+        let env: Vec<(&str, Option<PathBuf>)> = vec![
+            ("HOME", Some(home.clone())),
+            ("LONGHOUSE_HOME", Some(home.join(".longhouse"))),
+            ("CLAUDE_CONFIG_DIR", None),
+            ("CODEX_HOME", None),
+        ];
+        temp_env::with_vars(env, || {
+            let machine = home.join(".longhouse/machine");
+            let mut scope = crate::import_scope::ImportScope::all("cli");
+            scope.save(&machine).unwrap();
+            let roots = || {
+                configured_provider_roots()
+                    .into_iter()
+                    .filter(|root| has_accounts(root.name))
+                    .map(|root| root.root)
+                    .collect::<Vec<_>>()
+            };
+            let default = vec![home.join(".claude/projects"), home.join(".codex/sessions")];
+            assert_eq!(roots(), default);
+            let summary = scope_summary(&get_providers(), scope.clone(), true);
+            assert_eq!(summary.total_in_scope, 2);
+            assert_eq!(
+                summary
+                    .other_accounts
+                    .iter()
+                    .map(|other| (other.account.provider.as_str(), other.sessions))
+                    .collect::<Vec<_>>(),
+                vec![("claude", 2), ("codex", 1)]
+            );
+            let holder = |provider: &str, id: &str| {
+                second_account_holding(provider, id).map(|account| account.home)
+            };
+            let check_holders = || {
+                assert_eq!(holder("claude", "bbbb-2"), Some(home.join(".claude-work")));
+                assert_eq!(holder("codex", "cccc-4"), Some(home.join(".codex-work")));
+                for (provider, id) in [
+                    ("claude", "aaaa-1"),
+                    ("claude", "both-3"),
+                    ("claude", "nowhere"),
+                    ("claude", "../-w/bbbb-2"),
+                    ("pi", "bbbb-2"),
+                ] {
+                    assert_eq!(holder(provider, id), None, "{provider} {id}");
+                }
+            };
+            check_holders();
+
+            scope.accounts = longhouse_core::accounts::find_other_accounts(&home);
+            scope.save(&machine).unwrap();
+            let on = get_providers();
+            assert_eq!(roots().len(), 4);
+            let summary = scope_summary(&on, scope.clone(), true);
+            assert!(summary.other_accounts.is_empty());
+            assert_eq!(summary.total_in_scope, 5);
+            check_holders();
+
+            scope.accounts.clear();
+            scope.save(&machine).unwrap();
+            let configured = configured_provider_roots();
+            let kept: Vec<PathBuf> = on
+                .iter()
+                .filter(|root| has_accounts(root.name) && root_is_configured(&configured, root))
+                .map(|root| root.root.clone())
+                .collect();
+            assert_eq!(kept, vec![home.join(".claude/projects")]);
+        });
     }
 
     /// The import scope is enforced for every lane the engine ships: at

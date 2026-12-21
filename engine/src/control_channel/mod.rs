@@ -3162,6 +3162,59 @@ mod tests {
         assert_eq!(queued["text"], "change course");
     }
 
+    /// Continuing a second account's session on the default one would send its
+    /// history there and bill the turn to it.
+    #[test]
+    fn a_turn_for_a_second_accounts_session_is_refused_with_its_own_command() {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let temp = tempfile::TempDir::new().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let day = home.join(".codex-work/sessions/2026/12/21");
+        std::fs::create_dir_all(&day).unwrap();
+        let native_id = "0199c0de-0000-7000-8000-000000000001";
+        std::fs::write(day.join(format!("rollout-2026-{native_id}.jsonl")), "{}\n").unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        temp_env::with_vars(
+            [
+                ("HOME", Some(home.clone())),
+                ("LONGHOUSE_HOME", Some(home.join(".longhouse"))),
+                ("CODEX_HOME", None),
+                ("CLAUDE_CONFIG_DIR", None),
+            ],
+            || {
+                for field in ["resume_provider_thread_id", "fork_from_provider_thread_id"] {
+                    let run_id = Uuid::new_v4().to_string();
+                    let mut payload = json!({
+                        "provider": "codex",
+                        "thread_id": Uuid::new_v4().to_string(),
+                        "run_id": run_id,
+                        "cwd": home,
+                        "message": "go on",
+                    });
+                    payload[field] = json!(native_id);
+                    let response = runtime.block_on(handle_command_frame(
+                        json!({
+                            "type": "command",
+                            "command_id": run_id,
+                            "session_id": Uuid::new_v4().to_string(),
+                            "command_type": COMMAND_TURN_START,
+                            "payload": payload,
+                        }),
+                        &mut command_cache(),
+                        &test_config(),
+                    ));
+                    assert_eq!(response["ok"], false, "{field}: {response}");
+                    let text = response.to_string();
+                    assert!(text.contains("session_on_other_account"), "{field}: {text}");
+                    assert!(
+                        text.contains(&format!("codex resume {native_id}")),
+                        "{field}: {text}"
+                    );
+                }
+            },
+        );
+    }
+
     #[tokio::test]
     async fn handle_command_frame_routes_opencode_send_through_native_control() {
         let _guard = crate::console_adapter::agent_state_guard();

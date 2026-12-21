@@ -15,6 +15,7 @@ use chrono::{DateTime, Utc};
 use clap::Args;
 
 use crate::import_scope::{parse_since, ImportScope};
+use longhouse_core::accounts::{find_other_accounts, AccountHome};
 
 #[derive(Args)]
 pub struct MachineScopeArgs {
@@ -30,8 +31,16 @@ pub struct MachineScopeArgs {
     /// Remove every per-folder opt-in.
     #[arg(long, conflicts_with = "projects")]
     pub no_projects: bool,
+    /// Also import the sessions of a second Claude or Codex account: the folder
+    /// you point CLAUDE_CONFIG_DIR or CODEX_HOME at, such as ~/.claude-work.
+    /// Repeat for several accounts; the list replaces the current one.
+    #[arg(long = "account", value_name = "PATH")]
+    pub accounts: Vec<PathBuf>,
+    /// Stop importing every second account.
+    #[arg(long, conflicts_with = "accounts")]
+    pub no_accounts: bool,
     /// Ask what to import. Needs a terminal.
-    #[arg(long, conflicts_with_all = ["since", "projects", "no_projects"])]
+    #[arg(long, conflicts_with_all = ["since", "projects", "no_projects", "accounts", "no_accounts"])]
     pub prompt: bool,
     /// Print the scope and what it covers as JSON.
     #[arg(long)]
@@ -47,13 +56,18 @@ pub fn run(args: MachineScopeArgs) -> anyhow::Result<()> {
         None => crate::longhouse_home()?,
     };
     let machine_dir = home.join("machine");
-    let changing =
-        args.prompt || args.since.is_some() || !args.projects.is_empty() || args.no_projects;
+    let changing = args.prompt
+        || args.since.is_some()
+        || !args.projects.is_empty()
+        || args.no_projects
+        || !args.accounts.is_empty()
+        || args.no_accounts;
     if !changing {
         return show(&home, &machine_dir, args.json);
     }
     let stored = ImportScope::load(&machine_dir)?;
     let now = Utc::now();
+    let user_home = PathBuf::from(std::env::var_os("HOME").context("HOME not set")?);
     let next = if args.prompt {
         if !crate::interactive_stdio() {
             bail!(
@@ -61,14 +75,20 @@ pub fn run(args: MachineScopeArgs) -> anyhow::Result<()> {
             );
         }
         let summary = engine_summary(&home);
-        prompt_for_scope(
+        let mut chosen = prompt_for_scope(
             &mut std::io::stdin().lock(),
             &mut std::io::stdout(),
             summary.as_ref(),
             now,
-        )?
+        )?;
+        // The question is about history; it does not turn an account off.
+        chosen.accounts = stored
+            .as_ref()
+            .map(|scope| scope.accounts.clone())
+            .unwrap_or_default();
+        chosen
     } else {
-        scope_from_flags(stored.as_ref(), &args, now)?
+        scope_from_flags(stored.as_ref(), &args, &user_home, now)?
     };
     let narrowing = stored.as_ref().is_some_and(|old| narrows(old, &next));
     next.save(&machine_dir)?;
@@ -88,7 +108,30 @@ pub fn run(args: MachineScopeArgs) -> anyhow::Result<()> {
     println!(
         "A running Machine Agent applies this within seconds and backfills anything newly in scope."
     );
+    if let Some(note) = other_accounts_note(
+        &find_other_accounts(&user_home)
+            .into_iter()
+            .filter(|account| !next.accounts.contains(account))
+            .collect::<Vec<_>>(),
+    ) {
+        println!("{note}");
+    }
     Ok(())
+}
+
+/// What to say about second accounts nobody turned on.
+fn other_accounts_note(accounts: &[AccountHome]) -> Option<String> {
+    let first = accounts.first()?;
+    let folders = accounts
+        .iter()
+        .map(|account| format!("{} ({})", account.home.display(), account.provider))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "Other accounts on this computer are not imported: {folders}\n\
+Turn one on: longhouse machine scope --account {}",
+        first.home.display()
+    ))
 }
 
 /// Apply flags to the stored scope. A dimension whose flag is absent keeps its
@@ -96,6 +139,7 @@ pub fn run(args: MachineScopeArgs) -> anyhow::Result<()> {
 fn scope_from_flags(
     stored: Option<&ImportScope>,
     args: &MachineScopeArgs,
+    user_home: &Path,
     now: DateTime<Utc>,
 ) -> anyhow::Result<ImportScope> {
     let mut next = stored
@@ -109,6 +153,18 @@ fn scope_from_flags(
     }
     if !args.projects.is_empty() {
         next.projects = canonical_projects(&args.projects)?;
+    }
+    if args.no_accounts {
+        next.accounts.clear();
+    }
+    if !args.accounts.is_empty() {
+        next.accounts.clear();
+        for path in &args.accounts {
+            let account = AccountHome::at(path, user_home)?;
+            if !next.accounts.contains(&account) {
+                next.accounts.push(account);
+            }
+        }
     }
     if next.since.is_none() {
         if !args.projects.is_empty() {
@@ -145,6 +201,13 @@ fn canonical_projects(paths: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {
 
 /// Whether `next` imports less than `old` would.
 fn narrows(old: &ImportScope, next: &ImportScope) -> bool {
+    if old
+        .accounts
+        .iter()
+        .any(|account| !next.accounts.contains(account))
+    {
+        return true;
+    }
     match (old.since, next.since) {
         // Everything is the widest scope there is, whatever projects were listed.
         (_, None) => false,
@@ -187,7 +250,9 @@ fn show(home: &Path, machine_dir: &Path, json: bool) -> anyhow::Result<()> {
             ),
         },
     }
-    println!("Change it: longhouse machine scope --since now|all|DATE [--project PATH ...]");
+    println!(
+        "Change it: longhouse machine scope --since now|all|DATE [--project PATH ...] [--account PATH ...]"
+    );
     Ok(())
 }
 
@@ -340,6 +405,8 @@ mod tests {
             since: None,
             projects: Vec::new(),
             no_projects: false,
+            accounts: Vec::new(),
+            no_accounts: false,
             prompt: false,
             json: false,
             state_root: None,
@@ -353,21 +420,23 @@ mod tests {
         let mut first = args();
         first.since = Some("now".into());
         first.projects = vec![project.clone()];
-        let scope = scope_from_flags(None, &first, now()).unwrap();
+        let scope = scope_from_flags(None, &first, Path::new("/nonexistent"), now()).unwrap();
         assert_eq!(scope.since, Some(now()));
         assert_eq!(scope.projects, vec![project.clone()]);
 
         // Only the date changes; the project stays.
         let mut later = args();
         later.since = Some("2026-01-01".into());
-        let widened = scope_from_flags(Some(&scope), &later, now()).unwrap();
+        let widened =
+            scope_from_flags(Some(&scope), &later, Path::new("/nonexistent"), now()).unwrap();
         assert!(widened.since.unwrap() < now());
         assert_eq!(widened.projects, vec![project.clone()]);
 
         // `all` clears the project list: it would add nothing.
         let mut all = args();
         all.since = Some("all".into());
-        let everything = scope_from_flags(Some(&widened), &all, now()).unwrap();
+        let everything =
+            scope_from_flags(Some(&widened), &all, Path::new("/nonexistent"), now()).unwrap();
         assert!(everything.is_unrestricted());
         assert!(everything.projects.is_empty());
     }
@@ -377,15 +446,15 @@ mod tests {
         let mut all = args();
         all.since = Some("all".into());
         all.projects = vec![std::env::temp_dir()];
-        assert!(scope_from_flags(None, &all, now()).is_err());
+        assert!(scope_from_flags(None, &all, Path::new("/nonexistent"), now()).is_err());
 
         let mut typo = args();
         typo.projects = vec![PathBuf::from("/definitely/not/a/folder")];
-        assert!(scope_from_flags(None, &typo, now()).is_err());
+        assert!(scope_from_flags(None, &typo, Path::new("/nonexistent"), now()).is_err());
 
         let mut root = args();
         root.projects = vec![PathBuf::from("/")];
-        assert!(scope_from_flags(None, &root, now()).is_err());
+        assert!(scope_from_flags(None, &root, Path::new("/nonexistent"), now()).is_err());
     }
 
     #[test]
@@ -393,9 +462,47 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut only_project = args();
         only_project.projects = vec![dir.path().to_path_buf()];
-        let scope = scope_from_flags(None, &only_project, now()).unwrap();
+        let scope =
+            scope_from_flags(None, &only_project, Path::new("/nonexistent"), now()).unwrap();
         assert_eq!(scope.since, Some(now()));
         assert_eq!(scope.projects.len(), 1);
+    }
+
+    #[test]
+    fn an_account_is_turned_on_by_name_and_kept_until_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let user_home = dir.path().canonicalize().unwrap();
+        let work = user_home.join(".claude-work");
+        std::fs::create_dir_all(work.join("projects")).unwrap();
+        std::fs::write(work.join("settings.json"), "{}").unwrap();
+        let mut on = args();
+        on.accounts = vec![work.clone()];
+        let stored = ImportScope::all("cli");
+        let scope = scope_from_flags(Some(&stored), &on, &user_home, now()).unwrap();
+        assert_eq!(scope.since, None, "the history choice stands");
+        assert_eq!(scope.accounts.len(), 1);
+        assert_eq!(scope.accounts[0].home, work);
+        assert!(scope.describe().contains(".claude-work"));
+        assert_ne!(scope.signature(), stored.signature());
+
+        let mut later = args();
+        later.since = Some("now".to_string());
+        let kept = scope_from_flags(Some(&scope), &later, &user_home, now()).unwrap();
+        assert_eq!(kept.accounts, scope.accounts);
+
+        let mut off = args();
+        off.no_accounts = true;
+        let closed = scope_from_flags(Some(&scope), &off, &user_home, now()).unwrap();
+        assert!(closed.accounts.is_empty());
+        assert!(narrows(&scope, &closed), "turning an account off narrows");
+        assert!(!narrows(&closed, &scope));
+
+        let mut wrong = args();
+        wrong.accounts = vec![user_home.clone()];
+        assert!(scope_from_flags(Some(&scope), &wrong, &user_home, now()).is_err());
+        assert!(other_accounts_note(&[]).is_none());
+        let note = other_accounts_note(&scope.accounts).unwrap();
+        assert!(note.contains("not imported"), "{note}");
     }
 
     #[test]

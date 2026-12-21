@@ -14,6 +14,9 @@
 //!   session belongs to a folder when its recorded working directory is that
 //!   folder or below it.
 //!
+//! - `accounts`: folders of further Claude and Codex accounts whose sessions
+//!   are imported at all, under the two rules above (see `accounts`).
+//!
 //! Sessions that start after the scope was chosen are always in scope, so
 //! choosing "from now on" never hides new work. The engine enforces the scope
 //! at the seams where a source enters shipping (discovery, watcher events, the
@@ -63,6 +66,8 @@ use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::accounts::AccountHome;
+
 pub const FILE_NAME: &str = "import-scope.json";
 const SCHEMA_VERSION: u8 = 1;
 
@@ -81,6 +86,9 @@ pub struct ImportScope {
     /// Folders whose sessions are in scope regardless of age. Canonical paths.
     #[serde(default)]
     pub projects: Vec<PathBuf>,
+    /// Second accounts the owner turned on. Canonical folders.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<AccountHome>,
     pub chosen_at: DateTime<Utc>,
     /// Who chose: `cli`, `prompt`, `default` (the engine's first-run answer) or
     /// `legacy` (a machine that shipped everything before scopes existed).
@@ -94,6 +102,7 @@ impl ImportScope {
             schema_version: SCHEMA_VERSION,
             since: None,
             projects: Vec::new(),
+            accounts: Vec::new(),
             chosen_at: Utc::now(),
             chosen_via: via.to_string(),
         }
@@ -105,6 +114,7 @@ impl ImportScope {
             schema_version: SCHEMA_VERSION,
             since: Some(now),
             projects: Vec::new(),
+            accounts: Vec::new(),
             chosen_at: Utc::now(),
             chosen_via: via.to_string(),
         }
@@ -122,11 +132,16 @@ impl ImportScope {
             .map(|path| path.display().to_string())
             .collect::<Vec<_>>()
             .join("\u{1f}");
-        format!(
+        let mut signature = format!(
             "{}|{projects}",
             self.since
                 .map_or_else(|| "all".to_string(), |t| t.to_rfc3339())
-        )
+        );
+        for account in &self.accounts {
+            signature.push('|');
+            signature.push_str(&account.home.display().to_string());
+        }
+        signature
     }
 
     /// One line a person can read back.
@@ -138,17 +153,27 @@ impl ImportScope {
                 since.with_timezone(&Local).format("%Y-%m-%d %H:%M %Z")
             ),
         };
-        if self.since.is_some() && !self.projects.is_empty() {
-            let projects = self
-                .projects
-                .iter()
+        let list = |paths: Vec<&PathBuf>| {
+            paths
+                .into_iter()
                 .map(|path| path.display().to_string())
                 .collect::<Vec<_>>()
-                .join(", ");
-            format!("{base}, plus the full history of: {projects}")
-        } else {
-            base
+                .join(", ")
+        };
+        let mut described = base;
+        if self.since.is_some() && !self.projects.is_empty() {
+            described.push_str(&format!(
+                ", plus the full history of: {}",
+                list(self.projects.iter().collect())
+            ));
         }
+        if !self.accounts.is_empty() {
+            described.push_str(&format!(
+                ", including the accounts in: {}",
+                list(self.accounts.iter().map(|account| &account.home).collect())
+            ));
+        }
+        described
     }
 
     /// Whether a source that started at `started` and ran in the folder `cwd`
@@ -579,6 +604,7 @@ mod tests {
             schema_version: SCHEMA_VERSION,
             since: Some(at(since)),
             projects: projects.iter().map(PathBuf::from).collect(),
+            accounts: Vec::new(),
             chosen_at: at("2026-09-30T00:00:00Z"),
             chosen_via: "cli".to_string(),
         }

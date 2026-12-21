@@ -55,7 +55,10 @@ Old transcripts can hold code and secrets from any project you ever ran an agent
 longhouse machine scope                        # current scope and what it leaves out
 longhouse machine scope --project ~/git/app    # also import one project's full history
 longhouse machine scope --since all            # everything on this computer
+longhouse machine scope --account ~/.claude-work  # also a second Claude or Codex account
 ```
+
+A second account's folder (the one `CLAUDE_CONFIG_DIR` or `CODEX_HOME` names) is never imported until you turn it on, even with `--since all`. `longhouse machine scope` lists the ones it finds.
 
 Sessions outside the scope are not uploaded. Widening the scope backfills what became eligible. Narrowing it stops further imports but does not recall what was already uploaded or queued.
 

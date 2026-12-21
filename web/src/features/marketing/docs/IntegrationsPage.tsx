@@ -209,6 +209,25 @@ longhouse omp`}
         predates it, widen the scope; the Machine Agent imports what became
         eligible.
       </p>
+
+      <h2>Use a second Claude or Codex account</h2>
+      <p>
+        Longhouse reads the default folders, <code>~/.claude</code> and{" "}
+        <code>~/.codex</code>. If you keep another account in its own folder
+        with <code>CLAUDE_CONFIG_DIR</code> or <code>CODEX_HOME</code>, its
+        sessions stay on your computer until you turn it on, so work and
+        personal history never mix by accident.{" "}
+        <code>longhouse machine scope</code> lists the other accounts it finds.
+      </p>
+      <CodeBlock title="terminal">
+        {`longhouse machine scope --account ~/.claude-work`}
+      </CodeBlock>
+      <p>
+        You can search and read those sessions like any other. To continue one,
+        use a terminal: Longhouse runs turns only on the default account, and
+        when you try to continue the session in Longhouse it gives you the exact
+        command to run instead.
+      </p>
     </>
   );
 }
