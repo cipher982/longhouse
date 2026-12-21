@@ -19,12 +19,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ApiError,
   createConsoleSession,
+  fetchSessionInput,
   fetchWorkspaceSuggestions,
   postSessionInput,
   postSessionInputMultipart,
   updateModelPreferences,
   type MachineDirectoryEntry,
 } from "@/shared/api/index";
+import { newClientRequestId, persistInputOutbox } from "@/features/session/chat/inputOutboxStorage";
 import { useMachineModels } from "./ModelPicker";
 import { lastSeenLabel } from "@/features/machines/machineStatus";
 import { useMachineDirectory } from "@/features/machines/useMachines";
@@ -153,16 +155,46 @@ function pickProvider(m: MachineDirectoryEntry, ...preferred: Array<string | und
   return defaultProvider(m);
 }
 
-function newClientRequestId(): string {
-  const randomUUID = globalThis.crypto?.randomUUID?.bind(globalThis.crypto);
-  if (randomUUID) return `web-${randomUUID()}`;
-  return `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+// The server accepts caller-selected UUIDs. crypto.randomUUID is unavailable
+// on plain HTTP, including a trusted machine on the local network.
+function launchUuid(): string {
+  if (globalThis.crypto.randomUUID) return globalThis.crypto.randomUUID();
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
 
-/** The session started but its first message did not go: say so, keep the text. */
 export interface FirstInputFailure {
   sessionId: string;
   error: string;
+}
+
+type LaunchAttempt = { session_id: string; thread_id: string; inputId: string; started?: string };
+const PENDING_LAUNCH = "longhouse.pendingLaunch.v1";
+
+// Only an explicit retry of the same draft in this tab reuses an attempt.
+// A reload or remount alone must never send input.
+function restoreLaunch(draft: string): LaunchAttempt | null {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(PENDING_LAUNCH) ?? "null");
+    if (value?.draft === draft && value?.attempt?.session_id && value.attempt.thread_id && value.attempt.inputId) {
+      return value.attempt;
+    }
+  } catch {
+    // Storage may be unavailable. In-memory retries still use the same IDs.
+  }
+  return null;
+}
+
+function saveLaunch(draft: string, attempt: LaunchAttempt | null) {
+  try {
+    if (attempt) sessionStorage.setItem(PENDING_LAUNCH, JSON.stringify({ draft, attempt }));
+    else sessionStorage.removeItem(PENDING_LAUNCH);
+  } catch {
+    // The durable message outbox is checked separately before delivery.
+  }
 }
 
 export function useLaunchForm({
@@ -206,6 +238,8 @@ export function useLaunchForm({
   const submitting = submitLabel !== null;
   const [error, setError] = useState<string | null>(null);
   const [firstInputFailure, setFirstInputFailure] = useState<FirstInputFailure | null>(null);
+  const inFlight = useRef(false);
+  const attempt = useRef<LaunchAttempt | null>(null);
   const autoSelectedDeviceRef = useRef<string | null>(null);
   const [pendingPath, setPendingPath] = useState("");
   const preferredRepoRef = useRef<string | null>(null);
@@ -371,6 +405,7 @@ export function useLaunchForm({
   // After a first message failed, changing anything the launch sends means a
   // new launch: the started session stays reachable from the error's link.
   useEffect(() => {
+    attempt.current = null;
     setFirstInputFailure(null);
   }, [prompt, deviceId, provider, model, effort, cwd, displayName, attachments.attachments]);
 
@@ -419,7 +454,23 @@ export function useLaunchForm({
   }, [deviceId]);
 
   const submit = useCallback(async () => {
-    if (!canSubmit) return;
+    if ((!canSubmit && !firstInputFailure) || inFlight.current) return;
+    inFlight.current = true;
+    // Include the exact image bytes in the comparison without putting the
+    // images themselves into sessionStorage.
+    const files = await Promise.all(attachments.attachments.map(async ({ blob, filename }) => {
+      try {
+        const hash = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+        return [filename, blob.type, Array.from(new Uint8Array(hash))];
+      } catch {
+        return [filename, launchUuid()];
+      }
+    }));
+    const draft = JSON.stringify([deviceId, provider, cwd.trim(), displayName.trim(), model.trim(), effort, prompt.trim(), files]);
+    const launch = (attempt.current ??= restoreLaunch(draft) ?? {
+      session_id: launchUuid(), thread_id: launchUuid(), inputId: newClientRequestId(),
+    });
+    saveLaunch(draft, launch);
     setSubmitLabel("Starting…");
     setError(null);
     let sessionId: string;
@@ -442,7 +493,9 @@ export function useLaunchForm({
             ? modelsQuery.data.default_efforts
             : [...(CONSOLE_EFFORT_LEVELS[provider] ?? [])];
       const sendEffort = effort && allowedEfforts.includes(effort) ? effort : null;
-      const result = await createConsoleSession({
+      const result = launch.started ? { session_id: launch.started } : await createConsoleSession({
+        session_id: launch.session_id,
+        thread_id: launch.thread_id,
         device_id: deviceId,
         provider,
         cwd: cwd.trim(),
@@ -452,10 +505,13 @@ export function useLaunchForm({
         launch_surface: "web",
       });
       sessionId = result.session_id;
+      launch.started = sessionId;
+      saveLaunch(draft, launch);
       journey(sessionId ? "ok" : "decode");
       if (sendEffort) rememberConsoleEffort(provider, sendEffort);
     } catch (err) {
       journey(failureReason(err));
+      inFlight.current = false;
       setError(err instanceof ApiError ? err.message : "Launch failed");
       setSubmitLabel(null);
       return;
@@ -464,14 +520,21 @@ export function useLaunchForm({
     const text = prompt.trim();
     const images = attachments.attachments.map(({ blob, filename }) => ({ blob, filename }));
     if (text || images.length) {
+      let saved = false;
       try {
         const input = {
           text,
           intent: "auto" as const,
-          client_request_id: newClientRequestId(),
+          client_request_id: launch.inputId,
           model: model.trim() || null,
         };
         setSubmitLabel(images.length ? "Uploading…" : "Sending…");
+        // The session composer recovers the same operation after navigation
+        // or reload, including the original image bytes and request id.
+        await persistInputOutbox(sessionId, {
+          ...input, clientRequestId: launch.inputId, attachments: images,
+        });
+        saved = true;
         const delivery = images.length
           ? postSessionInputMultipart(sessionId, { ...input, attachments: images })
           : postSessionInput(sessionId, input);
@@ -484,15 +547,25 @@ export function useLaunchForm({
           queryClient.invalidateQueries({ queryKey: workspace.queryKey }),
         );
         await delivery;
-      } catch (err) {
-        setFirstInputFailure({
-          sessionId,
-          error: err instanceof ApiError ? err.message : "The message did not send",
-        });
-        setSubmitLabel(null);
-        return;
+      } catch {
+        const receipt = saved ? await fetchSessionInput(sessionId, launch.inputId).catch(() => null) : null;
+        if (!receipt || receipt.client_request_id !== launch.inputId) {
+          setFirstInputFailure({
+            sessionId,
+            error: saved
+              ? "We couldn’t confirm delivery. Retry uses the original message ID."
+              : "Your browser could not save the message. It has not been sent.",
+          });
+          inFlight.current = false;
+          setSubmitLabel(null);
+          return;
+        }
       }
     }
+    setFirstInputFailure(null);
+    attempt.current = null;
+    saveLaunch(draft, null);
+    inFlight.current = false;
     writeLastLaunch({ deviceId, cwd: cwd.trim(), selection: { provider, model: model.trim(), effort } });
     writeSavedTargetModel(deviceId, provider, model.trim(), effort);
     if (model.trim() && typeof updateModelPreferences === "function") {
@@ -504,7 +577,7 @@ export function useLaunchForm({
     attachments.clear();
     setSubmitLabel(null);
     onLaunched(sessionId);
-  }, [queryClient, canSubmit, deviceId, provider, model, effort, cwd, displayName, prompt, attachments, modelsQuery.data, onLaunched]);
+  }, [queryClient, canSubmit, firstInputFailure, deviceId, provider, model, effort, cwd, displayName, prompt, attachments, modelsQuery.data, onLaunched]);
 
   return {
     machinesQuery,

@@ -251,6 +251,8 @@ export type RemoteLaunchErrorCode =
   | "launch_timeout";
 
 export type ConsoleSessionCreateRequest = {
+  session_id?: string;
+  thread_id?: string;
   device_id: string;
   provider: string;
   cwd: string;

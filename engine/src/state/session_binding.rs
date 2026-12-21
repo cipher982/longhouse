@@ -48,6 +48,31 @@ impl<'a> SessionBinding<'a> {
         Self { conn }
     }
 
+    /// A hook can fill in a missing native id, but cannot reassign a path.
+    /// A delayed outbox entry may arrive after a verified fork or resume.
+    /// Use one conditional write so it cannot race the primary owner.
+    pub fn bind_from_hook(
+        &self,
+        path: &str,
+        session_id: &str,
+        provider: &str,
+        native: Option<&str>,
+    ) -> Result<bool> {
+        let changed = self.conn.execute(
+            "INSERT INTO session_binding (path, session_id, provider, provider_session_id, updated_at, state, bound_at, last_seen_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'active', ?5, ?5)
+             ON CONFLICT(path) DO UPDATE SET
+                 provider_session_id = COALESCE(session_binding.provider_session_id, excluded.provider_session_id),
+                 last_seen_at = excluded.last_seen_at
+             WHERE session_binding.session_id = excluded.session_id
+               AND lower(session_binding.provider) = lower(excluded.provider)
+               AND (session_binding.provider_session_id IS NULL OR excluded.provider_session_id IS NULL
+                    OR session_binding.provider_session_id = excluded.provider_session_id)",
+            rusqlite::params![path,session_id,provider,native,Utc::now().to_rfc3339()],
+        )?;
+        Ok(changed == 1)
+    }
+
     /// Bind a transcript path to a managed session ID, recording which provider
     /// thread the binding was made for.
     ///

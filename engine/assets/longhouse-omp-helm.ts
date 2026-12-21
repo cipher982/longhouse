@@ -876,15 +876,41 @@ export function registerLonghouseCoordination(
     },
   );
 }
+
+import { execFileSync } from "node:child_process";
+
+interface ManagedChannel {
+  sessionId: string;
+  socketPath: string;
+  authToken: string;
+  initialPrompt?: string;
+  initialPromptDelivered?: boolean;
+  runtimeUrl: string;
+  coordinationToken?: string;
+}
+
+// The launcher supplies only the path of the engine. The kernel supplies
+// our PID to the resolver. Never copy this result into process.env.
+function managedChannel(provider: "omp" | "pi", native?: string): ManagedChannel {
+  const args = ["managed-channel", provider];
+  if (native) args.push(native);
+  return JSON.parse(execFileSync("__LONGHOUSE_ENGINE__", args, {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+    timeout: 5000,
+    maxBuffer: 16 * 1024 * 1024,
+  }));
+}
 // END GENERATED COORDINATION RUNTIME
 
 /// OMP's session transcript suffix. A session's artifacts — and every subagent
 /// session it opens — live in the sibling directory named after the file.
 const SESSION_FILE_SUFFIX = ".jsonl";
 
-const socketPath = process.env.LONGHOUSE_OMP_HELM_CHANNEL_PATH;
-const authToken = process.env.LONGHOUSE_OMP_HELM_CHANNEL_TOKEN;
-const launchSessionId = process.env.LONGHOUSE_MANAGED_SESSION_ID;
+const launch = managedChannel("omp");
+const socketPath = launch.socketPath;
+const authToken = launch.authToken;
+const launchSessionId = launch.sessionId;
 // QA negative control: disable only the native background evidence writer. The
 // provider still runs, but no compact async registry/progress facts are emitted.
 // This is deliberately environment-gated and has no effect on release builds.
@@ -905,9 +931,9 @@ const recordQaBackgroundFault = (): void => {
     // The producer treats a missing receipt as inconclusive.
   }
 };
-const initialPrompt = process.env.LONGHOUSE_OMP_HELM_INITIAL_PROMPT ?? "";
+const initialPrompt = launch.initialPrompt ?? "";
 const initialPromptDeliveredAtLaunch =
-  process.env.LONGHOUSE_OMP_HELM_INITIAL_PROMPT_DELIVERED === "1";
+  launch.initialPromptDelivered === true;
 const MAX_FRAME_BYTES = 512 * 1024;
 const MAX_METADATA_STRING_LENGTH = 256;
 const MAX_LIVE_TEXT_DELTA_LENGTH = 4096;
@@ -1309,11 +1335,12 @@ export const sentEntryId = async (
 };
 
 export default function (pi: any) {
-  const runtimeUrl = (process.env.LONGHOUSE_OMP_HELM_URL ?? "")
+  const settings = managedChannel("omp");
+  const runtimeUrl = (settings.runtimeUrl ?? "")
     .trim()
     .replace(/\/+$/, "");
   let coordinationToken = (
-    process.env.LONGHOUSE_COORDINATION_TOKEN ?? ""
+    settings.coordinationToken ?? ""
   ).trim();
 
   registerLonghouseCoordination(pi, {
@@ -1915,6 +1942,7 @@ export default function (pi: any) {
     // replace the channel this launch owns with one bound to the child's
     // context, so its keepalives and idle samples would describe the child.
     if (subagentSessionContext(ctx)) return;
+    managedChannel("omp", ctx.sessionManager.getSessionId());
     shuttingDown = false;
     lastAgentEndTerminal = undefined;
     if (socket) close();
@@ -1941,6 +1969,7 @@ export default function (pi: any) {
   });
   pi.on("session_switch", async (event: Frame, ctx: any) => {
     if (subagentSessionContext(ctx)) return;
+    managedChannel("omp", ctx.sessionManager.getSessionId());
     lastAgentEndTerminal = undefined;
     lifecycle("session_switch", event, ctx);
   });

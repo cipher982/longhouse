@@ -246,9 +246,7 @@ pub async fn start_pi_print_turn(config: PiPrintRunConfig) -> Result<PiPrintRunS
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file));
-    ManagedIdentity::new(ManagedProvider::Pi, &config.session_id)
-        .with_run_id(&config.run_id)
-        .apply(&mut command, &[]);
+    ManagedIdentity::new(ManagedProvider::Pi).apply(&mut command, &[]);
     let rpc_stdin_c = std::ffi::CString::new(rpc_stdin.as_os_str().as_bytes())?;
     #[cfg(unix)]
     crate::console_sink::own_process_group(&mut command, move || {

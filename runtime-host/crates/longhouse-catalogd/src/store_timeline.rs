@@ -23,8 +23,6 @@ use crate::store_session_facts::{
 };
 use crate::store_session_views::enrich_subagent_child_stats;
 
-const CONSOLE_TURN_FRESHNESS_SECS: i64 = 30 * 60;
-
 #[derive(Debug, Clone)]
 pub enum TimelineView {
     LegacyPage,
@@ -115,7 +113,6 @@ fn clean_exits_in_sql() -> String {
 fn query_possibly_open_ids(
     conn: &Connection,
     observed_ts: &str,
-    console_fresh_ts: &str,
     session_ids: Option<&[String]>,
 ) -> Result<Vec<String>, StoreError> {
     if let Some(sids) = session_ids {
@@ -125,7 +122,6 @@ fn query_possibly_open_ids(
     }
     let mut b = SqlBuilder::new();
     let obs_p = b.bind_text(observed_ts.to_string());
-    let fresh_p = b.bind_text(console_fresh_ts.to_string());
     let phases = working_phases_in_sql();
 
     let only_clause = |b: &mut SqlBuilder, col: &str| -> String {
@@ -161,7 +157,7 @@ fn query_possibly_open_ids(
          UNION \
          SELECT t.session_id FROM live_console_turns t \
            WHERE {c5} AND t.state IN ('queued', 'starting', 'active', 'draining') \
-             AND t.terminal_at IS NULL AND t.updated_at > {fresh_p} \
+             AND t.terminal_at IS NULL \
          UNION \
          SELECT cd.session_id FROM live_session_catalog cd \
            WHERE {c6} AND cd.origin_kind = 'console' AND cd.closed_at IS NULL AND cd.done_at IS NULL \
@@ -261,7 +257,6 @@ fn timeline_current_work_is_open_sql(
     sid_expr: &str,
     tid_expr: &str,
     obs_p: &str,
-    fresh_p: &str,
     possibly_open_ids: &[String],
 ) -> String {
     if possibly_open_ids.is_empty() {
@@ -284,7 +279,7 @@ fn timeline_current_work_is_open_sql(
         "EXISTS (SELECT 1 FROM live_console_turns ct \
            WHERE ct.session_id = {sid_expr} \
              AND ct.state IN ('queued', 'starting', 'active', 'draining') \
-             AND ct.terminal_at IS NULL AND ct.updated_at > {fresh_p})"
+             AND ct.terminal_at IS NULL)"
     );
     let cdesk = console_session_is_desk_open_sql(sid_expr);
     format!("({sid_expr} IN ({in_list}) AND ({act} OR {term} OR {inter} OR {deleg} OR {cturn} OR {cdesk}))")
@@ -920,19 +915,14 @@ impl CatalogReadStore {
 
         self.with_snapshot(deadline_mono_ns, |conn| {
             let obs_ts = format_sqlite_naive_utc(observed_at);
-            let fresh_ts = format_sqlite_naive_utc(
-                observed_at - Duration::seconds(CONSOLE_TURN_FRESHNESS_SECS),
-            );
             let possibly_open_ids = query_possibly_open_ids(
                 conn,
                 &obs_ts,
-                &fresh_ts,
                 req.session_ids.as_deref(),
             )?;
 
             let mut b = SqlBuilder::new();
             let obs_p = b.bind_text(obs_ts.clone());
-            let fresh_p = b.bind_text(fresh_ts.clone());
             let since_p = since.map(|dt| b.bind_text(format_sqlite_naive_utc(dt)));
 
             let legacy_activity = "COALESCE(card.last_activity_at, card.started_at)";
@@ -943,7 +933,6 @@ impl CatalogReadStore {
                 "card.session_id",
                 "catalog.primary_thread_id",
                 &obs_p,
-                &fresh_p,
                 &possibly_open_ids,
             );
             let storage_open = timeline_current_work_is_open_sql(
@@ -951,7 +940,6 @@ impl CatalogReadStore {
                 "storage.session_id",
                 "catalog.primary_thread_id",
                 &obs_p,
-                &fresh_p,
                 &possibly_open_ids,
             );
 

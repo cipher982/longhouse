@@ -46,6 +46,7 @@ use crate::store_console_turns::{
     thread_has_active_helm_ownership,
 };
 use crate::store_directed_prefs::{resolve_session_owner_id, session_explicitly_belongs_to_owner};
+use crate::store_input_admission::refuse_automated_input;
 use crate::store_runtime_interactions::{
     apply_live_interaction_event, expire_live_interactions_for_terminal, load_runtime_state,
     maybe_expire_pending_interaction_after_phase_or_progress, save_runtime_state,
@@ -1258,6 +1259,31 @@ fn enqueue_console_wake_turn(
         .unwrap_or("");
     let cwd = t_cwd.or(cat_cwd);
     let receipt_id = Uuid::new_v4().to_string();
+    // No request waits for an answer here, so the refusal is the wake's own
+    // receipt: the session shows why it did not run, and a replayed event
+    // finds it and does nothing.
+    if let Some(refusal) = refuse_automated_input(conn, sid, observed_at)? {
+        conn.execute(
+            "INSERT INTO live_session_input_receipts \
+             (id, owner_id, session_id, thread_id, provider, device_id, origin, \
+              client_request_id, intent, status, text, error_json, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'wake', ?7, 'auto', 'failed', ?8, ?9, ?10, ?10)",
+            params![
+                receipt_id,
+                oid,
+                sid,
+                tid,
+                provider,
+                device_id,
+                client_request_id,
+                message,
+                refusal.receipt_error_json(),
+                created_ts,
+            ],
+        )
+        .map_err(StoreError::from)?;
+        return Ok(None);
+    }
     let turn_id = Uuid::new_v4().to_string();
     let (turn_state, run_id, receipt_status) = if active_turn.is_none() {
         let rid = Uuid::new_v4().to_string();

@@ -1,19 +1,8 @@
 #!/usr/bin/env python3
-"""Every launchable provider must claim its launch identity through the overlay.
+"""Every provider must scrub ambient identity at each spawn.
 
-The recurring defect is not a wrong value, it is an absent one: a launcher spawns
-a provider process and simply never says which session it belongs to, or says it
-in a name nothing reads. Five of thirteen launch sites had some form of this on
-2026-08-24, and a person found every one.
-
-A drift check cannot see it. There is no second artifact disagreeing -- the
-provider was never in the set. So this asks the dual question: for every provider
-the schema says Longhouse can launch, does something actually construct a
-`ManagedIdentity` for it?
-
-The registry is `schemas/managed_providers.yml`, which is load-bearing: the
-factory, the census, the contract digest and the generated Rust enum all derive
-from it, so a provider missing from it is broken long before this check runs.
+The schema covers new providers. Spawn detection covers new launch paths.
+Reading a retired environment key bypasses process verification.
 """
 
 from __future__ import annotations
@@ -32,7 +21,7 @@ CONTRACT = "managed_identity_contract.rs"
 
 # A launcher may only name these keys through the overlay. Hand-writing them is
 # how each site drifted from the others in the first place.
-GUARDED = ("LONGHOUSE_MANAGED_SESSION_ID", "LONGHOUSE_MANAGED_PROVIDER")
+GUARDED = ("LONGHOUSE_MANAGED_SESSION_ID", "LONGHOUSE_MANAGED_PROVIDER", "LONGHOUSE_RUN_ID")
 
 # A provider binary is spawned through a variable naming it: `config.claude_bin`,
 # `codex_bin`, `binary`. Matching the spawn rather than the module means a new
@@ -219,6 +208,9 @@ def main() -> int:
             )
 
     for path, text in sources.items():
+        for key in GUARDED:
+            if re.search(r'(?:env::var(?:_os)?|env_string|\.env)\(\s*"' + key + '"', text.split("#[cfg(test)]")[0]):
+                findings.append(f"{path.relative_to(ROOT)} uses retired session key {key}")
         for line_number, line in enumerate(text.splitlines(), start=1):
             if line.lstrip().startswith("//"):
                 continue
@@ -229,6 +221,13 @@ def main() -> int:
                         f"Route it through ManagedIdentity so every launch site "
                         f"carries the same contract."
                     )
+
+    assets = ROOT / "engine/assets"
+    for path in [*assets.glob("longhouse-*.ts"), ROOT / "config/longhouse-antigravity-hook.sh", ROOT / "server/zerg/provider_contract/hook_scripts.py"]:
+        if not path.name.endswith(".test.ts"):
+            for key in GUARDED:
+                if key in path.read_text():
+                    findings.append(f"{path.relative_to(ROOT)} still uses {key}")
 
     if findings:
         print("Managed launch identity is not claimed everywhere the schema says it is:\n")
@@ -242,7 +241,7 @@ def main() -> int:
 
     print(
         f"Managed launch identity: {len(providers)} launchable providers "
-        f"({', '.join(providers)}) claim identity through the overlay, each in the "
+        f"({', '.join(providers)}) scrub inherited identity, each in the "
         f"Console adapter the schema names for it, and every construction is applied."
     )
     return 0

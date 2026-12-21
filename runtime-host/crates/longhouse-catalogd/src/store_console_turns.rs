@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::store::StoreError;
 use crate::store_console::live_thread_source_path;
+use crate::store_input_admission::{refuse_automated_input, ORIGIN_AUTOMATION};
 use crate::store_inputs::{
     console_turns_with_reporting_run, load_full_receipt_dto, TurnBrief,
 };
@@ -493,6 +494,16 @@ pub(crate) fn settle_console_turn(
 }
 
 impl CatalogWriteStore {
+    /// Admit one Console turn, or replay the turn or receipt its
+    /// `client_request_id` already has.
+    ///
+    /// `automated` marks input no human sent: it must pass
+    /// `refuse_automated_input` (answered as `blocked`). When a running turn
+    /// definitely refused this same request as a steer, its receipt comes back
+    /// with `refused_steer_delivery_id` naming that attempt, and the receipt
+    /// moves to the new turn in this transaction. Any other receipt with no
+    /// turn was steered, or may have been, and is only reported back
+    /// (`receipt_only`), never sent again.
     pub fn enqueue_console_turn(
         &mut self,
         data: &Map<String, Value>,
@@ -549,6 +560,11 @@ impl CatalogWriteStore {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
         let has_effort_key = data.contains_key("effort");
+        let automated = data.get("automated").and_then(Value::as_bool) == Some(true);
+        let refused_steer_delivery_id = data
+            .get("refused_steer_delivery_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
 
         let now_ts = format_sqlite_naive_utc(created_at);
         let lease_floor_ts =
@@ -672,23 +688,62 @@ impl CatalogWriteStore {
             };
 
             // Idempotent replay by (owner_id, session_id, client_request_id).
-            let existing_rec: Option<(String, String, Option<String>, Option<String>)> = conn
+            let mut refused_steer_receipt: Option<String> = None;
+            let existing_rec: Option<(
+                String,
+                String,
+                Option<String>,
+                Option<String>,
+                String,
+                Option<String>,
+            )> = conn
                 .query_row(
-                    "SELECT id, text, client_request_id, error_json \
+                    "SELECT id, text, client_request_id, error_json, status, delivery_request_id \
                      FROM live_session_input_receipts \
                      WHERE owner_id = ?1 AND session_id = ?2 AND client_request_id = ?3 LIMIT 1",
                     params![owner_id, session_id, client_request_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
                 )
                 .optional()
                 .map_err(StoreError::from)?;
-            if let Some((rec_id, rec_text, rec_crid, rec_err)) = existing_rec {
-                let tq = format!(
-                    "SELECT {CONSOLE_TURN_COLS} FROM live_console_turns WHERE receipt_id = ?1 LIMIT 1"
-                );
-                let turn = conn
-                    .query_row(&tq, [&rec_id], console_turn_from_row)
-                    .map_err(StoreError::from)?;
+            let existing_turn: Option<ConsoleTurnRow> = match &existing_rec {
+                Some((rec_id, ..)) => conn
+                    .query_row(
+                        &format!(
+                            "SELECT {CONSOLE_TURN_COLS} FROM live_console_turns \
+                             WHERE receipt_id = ?1 LIMIT 1"
+                        ),
+                        [rec_id],
+                        console_turn_from_row,
+                    )
+                    .optional()
+                    .map_err(StoreError::from)?,
+                None => None,
+            };
+            if let (Some((rec_id, rec_text, _, _, rec_status, rec_delivery)), None) =
+                (&existing_rec, &existing_turn)
+            {
+                let refused_here = rec_status == "delivering"
+                    && refused_steer_delivery_id.is_some()
+                    && rec_delivery.as_deref() == refused_steer_delivery_id
+                    && rec_text == message;
+                if refused_here {
+                    refused_steer_receipt = Some(rec_id.clone());
+                } else {
+                    return Ok(Ok(json!({
+                        "found": true,
+                        "created": false,
+                        "receipt_only": true,
+                        "idempotency_conflict": rec_text != message,
+                        "turn": Value::Null,
+                        "receipt": load_full_receipt_dto(conn, session_id, rec_id, observed_now)?
+                            .unwrap_or(Value::Null),
+                    })));
+                }
+            }
+            if let (Some((rec_id, rec_text, rec_crid, rec_err, _, _)), Some(turn)) =
+                (existing_rec, existing_turn)
+            {
                 let stored_digest = console_turn_attachments_digest(turn.attachments_json.as_deref());
                 let digest_matches = stored_digest == attachments_digest;
                 let model_matches = !has_model_key || turn.model == turn_model;
@@ -821,6 +876,17 @@ impl CatalogWriteStore {
                         "created": false,
                         "report_conflict": true,
                         "turn": dto,
+                    })));
+                }
+            }
+
+            // A refused steer passed this check when its receipt was admitted.
+            if automated && refused_steer_receipt.is_none() {
+                if let Some(refusal) = refuse_automated_input(conn, session_id, observed_now)? {
+                    return Ok(Ok(json!({
+                        "found": true,
+                        "created": false,
+                        "blocked": refusal.to_json(),
                     })));
                 }
             }
@@ -995,7 +1061,10 @@ impl CatalogWriteStore {
                 .optional()
                 .map_err(StoreError::from)?;
 
-            let receipt_id = requested_receipt_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+            let moves_receipt = refused_steer_receipt.is_some();
+            let receipt_id = refused_steer_receipt
+                .or(requested_receipt_id)
+                .unwrap_or_else(|| Uuid::new_v4().to_string());
             let turn_id = Uuid::new_v4().to_string();
             let (turn_state, run_id, rec_status, delivery_req_id) = if active_owner.is_none() {
                 let rid = Uuid::new_v4().to_string();
@@ -1004,32 +1073,44 @@ impl CatalogWriteStore {
                 ("queued", None, "queued", None)
             };
 
-            conn.execute(
-                "INSERT INTO live_session_input_receipts (\
-                    id, owner_id, session_id, thread_id, provider, device_id, origin, \
-                    client_request_id, intent, status, text, delivery_request_id, \
-                    delivery_attempts, created_at, updated_at\
-                 ) VALUES (\
-                    ?1, ?2, ?3, ?4, ?5, ?6, 'user', \
-                    ?7, ?8, ?9, ?10, ?11, \
-                    0, ?12, ?12\
-                 )",
-                params![
-                    receipt_id,
-                    owner_id,
-                    session_id,
-                    thread_id,
-                    provider,
-                    device_id,
-                    client_request_id,
-                    intent,
-                    rec_status,
-                    message,
-                    delivery_req_id,
-                    now_ts,
-                ],
-            )
-            .map_err(StoreError::from)?;
+            if moves_receipt {
+                conn.execute(
+                    "UPDATE live_session_input_receipts \
+                     SET intent = ?1, status = ?2, delivery_request_id = ?3, \
+                         control_command_id = NULL, error_json = NULL, updated_at = ?4 \
+                     WHERE id = ?5",
+                    params![intent, rec_status, delivery_req_id, now_ts, receipt_id],
+                )
+                .map_err(StoreError::from)?;
+            } else {
+                conn.execute(
+                    "INSERT INTO live_session_input_receipts (\
+                        id, owner_id, session_id, thread_id, provider, device_id, origin, \
+                        client_request_id, intent, status, text, delivery_request_id, \
+                        delivery_attempts, created_at, updated_at\
+                     ) VALUES (\
+                        ?1, ?2, ?3, ?4, ?5, ?6, ?13, \
+                        ?7, ?8, ?9, ?10, ?11, \
+                        0, ?12, ?12\
+                     )",
+                    params![
+                        receipt_id,
+                        owner_id,
+                        session_id,
+                        thread_id,
+                        provider,
+                        device_id,
+                        client_request_id,
+                        intent,
+                        rec_status,
+                        message,
+                        delivery_req_id,
+                        now_ts,
+                        if automated { ORIGIN_AUTOMATION } else { "user" },
+                    ],
+                )
+                .map_err(StoreError::from)?;
+            }
 
             conn.execute(
                 "INSERT INTO live_console_turns (\

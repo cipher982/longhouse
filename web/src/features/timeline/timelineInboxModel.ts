@@ -1,6 +1,6 @@
 import { type TimelineSessionCard } from "@/shared/api/agents";
 import { getProjectLabel } from "@/shared/session/sessionLabels";
-import { isSessionClosed } from "@/shared/session/sessionRuntime";
+import { consoleBusyReason, isSessionClosed } from "@/shared/session/sessionRuntime";
 import { applyOrder, type InboxOrderState } from "./inboxOrder";
 
 export type InboxGroupKind = "project" | "automation";
@@ -170,15 +170,7 @@ export function canMarkSessionDone(card: TimelineSessionCard): boolean {
   if (!isOnShelf(card)) return false;
   const facts = card.head?.session_state;
   if (!facts || facts.mode !== "console") return false;
-  if (facts.pending_interaction != null) return false;
-  const activity = facts.activity.state;
-  if (activity === "thinking" || activity === "executing") return false;
-  const runLifecycle = facts.run?.lifecycle;
-  const evidenceExpired = activity === "unknown" && facts.activity.raw_kind != null;
-  if ((runLifecycle === "starting" || runLifecycle === "running") && !evidenceExpired) {
-    return false;
-  }
-  return true;
+  return consoleBusyReason(facts) === null;
 }
 
 /**

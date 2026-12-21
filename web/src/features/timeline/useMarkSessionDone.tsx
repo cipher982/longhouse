@@ -1,5 +1,6 @@
 import { useCallback, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { ApiError } from "@/shared/api/base";
 import { toast } from "react-hot-toast";
 import {
   setSessionDone,
@@ -96,10 +97,9 @@ export function useMarkSessionDone() {
     ) => {
       if (pendingRef.current.has(sessionId)) return false;
       pendingRef.current.add(sessionId);
-      const optimisticDoneAt = doneThrough ?? new Date().toISOString();
-      patchSessionDoneInLists(queryClient, sessionId, true, optimisticDoneAt);
       try {
         await setSessionDone(sessionId, true, doneThrough);
+        patchSessionDoneInLists(queryClient, sessionId, true, doneThrough ?? new Date().toISOString());
         void queryClient.invalidateQueries({ queryKey: ["agent-sessions"] });
         void queryClient.invalidateQueries({ queryKey: ["agent-session-workspace", sessionId] });
         toast(
@@ -123,10 +123,10 @@ export function useMarkSessionDone() {
           { duration: 5000 },
         );
         return true;
-      } catch {
+      } catch (error) {
         void queryClient.invalidateQueries({ queryKey: ["agent-sessions"] });
         void queryClient.invalidateQueries({ queryKey: ["agent-session-workspace", sessionId] });
-        toast.error("Failed to mark session done");
+        toast.error(error instanceof ApiError ? error.message : "Couldn’t move this session to History");
         return false;
       } finally {
         pendingRef.current.delete(sessionId);

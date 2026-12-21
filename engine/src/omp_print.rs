@@ -405,9 +405,7 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file));
-    ManagedIdentity::new(ManagedProvider::Omp, &config.session_id)
-        .with_run_id(&config.run_id)
-        .apply(&mut command, &[]);
+    ManagedIdentity::new(ManagedProvider::Omp).apply(&mut command, &[]);
     #[cfg(unix)]
     crate::console_sink::own_process_group(&mut command, move || {
         // SAFETY: runs in the forked child before exec; open/dup2/close only.

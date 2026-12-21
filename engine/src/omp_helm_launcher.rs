@@ -3021,7 +3021,10 @@ fn write_extension_file(dir: &Path) -> Result<PathBuf> {
     fs::create_dir_all(dir)?;
     set_private_dir(dir)?;
     let path = dir.join(EXTENSION_FILE_NAME);
-    fs::write(&path, EXTENSION_ASSET)?;
+    fs::write(
+        &path,
+        crate::conversation_lock::ConversationLock::extension_script(EXTENSION_ASSET)?,
+    )?;
     set_private_file(&path)?;
     Ok(path)
 }
@@ -3489,7 +3492,7 @@ pub fn launch(config: LaunchConfig) -> Result<i32> {
         (None, Uuid::new_v4().to_string())
     };
     let _owner_lock = launch_lock(&session_id)?;
-    let _conversation_lock = crate::conversation_lock::ConversationLock::acquire(
+    let mut conversation_lock = crate::conversation_lock::ConversationLock::acquire(
         &crate::config::get_longhouse_home()?,
         "omp",
         &session_id,
@@ -3712,32 +3715,7 @@ pub fn launch(config: LaunchConfig) -> Result<i32> {
         .current_dir(&cwd);
     apply_omp_helm_env(&mut command, profile.as_deref());
     let current_state = server.current_state();
-    let channel_path = server.socket_path.to_string_lossy().into_owned();
-    let initial_prompt = config.prompt.as_deref().unwrap_or("");
-    let initial_prompt_delivered = if current_state.initial_prompt_delivered {
-        "1"
-    } else {
-        "0"
-    };
-    let mut owned_env = vec![
-        ("LONGHOUSE_OMP_HELM_URL", url.as_str()),
-        ("LONGHOUSE_OMP_HELM_CHANNEL_PATH", channel_path.as_str()),
-        (
-            "LONGHOUSE_OMP_HELM_CHANNEL_TOKEN",
-            current_state.channel_token.as_str(),
-        ),
-        ("LONGHOUSE_OMP_HELM_INITIAL_PROMPT", initial_prompt),
-        (
-            "LONGHOUSE_OMP_HELM_INITIAL_PROMPT_DELIVERED",
-            initial_prompt_delivered,
-        ),
-    ];
-    if let Some(token) = coordination_token.as_deref() {
-        owned_env.push(("LONGHOUSE_COORDINATION_TOKEN", token));
-    }
-    ManagedIdentity::new(ManagedProvider::Omp, &session_id)
-        .with_run_id(&current_state.run_id)
-        .apply(&mut command, &owned_env);
+    ManagedIdentity::new(ManagedProvider::Omp).apply(&mut command, &[]);
     let server_for_spawn = server.clone();
     let run_started = std::time::Instant::now();
     let agent_dir = crate::config::get_agent_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -3752,6 +3730,19 @@ pub fn launch(config: LaunchConfig) -> Result<i32> {
         &server,
         &runtime,
         |pid| {
+            conversation_lock.publish_channel(
+                &current_state.run_id,
+                pid as u32,
+                serde_json::json!({
+                    "sessionId": session_id,
+                    "socketPath": server.socket_path,
+                    "authToken": current_state.channel_token,
+                    "initialPrompt": config.prompt,
+                    "runtimeUrl": url,
+                    "coordinationToken": coordination_token,
+                    "initialPromptDelivered": current_state.initial_prompt_delivered,
+                }),
+            )?;
             let mut state = server_for_spawn.shared.lock();
             state.state.provider_pid = Some(pid);
             state.state.provider_process_start_time = process_start_time(Some(pid));

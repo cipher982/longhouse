@@ -970,8 +970,6 @@ fn restore_mcp_config(path: &Path, original: Option<&str>) -> std::io::Result<()
     }
 }
 
-/// Longhouse identity handed to the Cursor child process.
-///
 /// Cursor Helm cannot spawn through `std::process::Command`: it `execve`s after
 /// `forkpty`, and the child may only call async-signal-safe functions, so the
 /// whole environment is built as raw pairs beforehand. The shared overlay
@@ -979,33 +977,28 @@ fn restore_mcp_config(path: &Path, original: Option<&str>) -> std::io::Result<()
 /// contract, different applier.
 fn managed_identity_env(
     inherited: impl Iterator<Item = (Vec<u8>, Vec<u8>)>,
-    session_id: &str,
-    launch_id: &str,
     permission_mode: &str,
 ) -> Vec<(Vec<u8>, Vec<u8>)> {
-    // Cursor's own, handed to the overlay: it scrubs first, so an inherited
-    // launch id cannot make this child answer for another launch.
-    ManagedIdentity::new(ManagedProvider::Cursor, session_id).apply_to_pairs(
+    ManagedIdentity::new(ManagedProvider::Cursor).apply_to_pairs(
         inherited,
-        &[
-            ("LONGHOUSE_CURSOR_LAUNCH_ID", launch_id.as_bytes().to_vec()),
-            (
-                "LONGHOUSE_PERMISSION_HOOK_ENABLED",
-                if permission_mode == "remote_human" {
-                    b"1".to_vec()
-                } else {
-                    b"0".to_vec()
-                },
-            ),
-            ("LONGHOUSE_CURSOR_REGISTRATION_READY", b"1".to_vec()),
-        ],
+        &[(
+            "LONGHOUSE_PERMISSION_HOOK_ENABLED",
+            if permission_mode == "remote_human" {
+                b"1".to_vec()
+            } else {
+                b"0".to_vec()
+            },
+        )],
     )
 }
 
 pub fn serve_coordination_mcp() -> anyhow::Result<()> {
-    let session_id = std::env::var("LONGHOUSE_MANAGED_SESSION_ID")
-        .context("Cursor MCP did not inherit a Longhouse session ID")?;
-    Uuid::parse_str(&session_id).context("Cursor MCP inherited an invalid Longhouse session ID")?;
+    let session_id = crate::conversation_lock::ExecutionOwner::for_process(
+        &crate::config::get_longhouse_home()?,
+        "cursor",
+    )
+    .context("Cursor MCP did not match the provider process")?
+    .session_id;
     let mut stream = UnixStream::connect(socket_path(&session_id)?)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.write_all(b"{\"kind\":\"coordination-token\"}\n")?;
@@ -1524,7 +1517,7 @@ pub fn launch(config: LaunchConfig) -> anyhow::Result<i32> {
     if fs2_lock(&lock).is_err() {
         anyhow::bail!("Cursor Helm session {session_id} is already attached");
     }
-    let _conversation_lock = crate::conversation_lock::ConversationLock::acquire(
+    let mut conversation_lock = crate::conversation_lock::ConversationLock::acquire(
         &crate::config::get_longhouse_home()?,
         "cursor",
         &session_id,
@@ -1624,6 +1617,7 @@ pub fn launch(config: LaunchConfig) -> anyhow::Result<i32> {
         Some(value) => value.to_owned(),
         None => create_cursor_chat(&bin, &cwd)?,
     };
+    conversation_lock.bind_native(&conversation)?;
     if matches!(permission_mode.as_str(), "remote_human")
         && registered
             .as_ref()
@@ -1683,8 +1677,6 @@ pub fn launch(config: LaunchConfig) -> anyhow::Result<i32> {
                 value.as_os_str().as_bytes().to_vec(),
             )
         }),
-        &session_id,
-        &launch_id,
         permission_mode.as_str(),
     );
     for key in [
@@ -1713,15 +1705,6 @@ pub fn launch(config: LaunchConfig) -> anyhow::Result<i32> {
     if !term_is_usable {
         env_pairs.retain(|(name, _)| name.as_slice() != b"TERM");
         env_pairs.push((b"TERM".to_vec(), b"xterm-256color".to_vec()));
-    }
-    if let Some(url) = hook_url.as_deref() {
-        env_pairs.push((b"LONGHOUSE_HOOK_URL".to_vec(), url.as_bytes().to_vec()));
-    }
-    if let Some(token) = registered
-        .as_ref()
-        .and_then(|response| response.hook_token.as_deref())
-    {
-        env_pairs.push((b"LONGHOUSE_HOOK_TOKEN".to_vec(), token.as_bytes().to_vec()));
     }
     let env: Vec<CString> = env_pairs
         .into_iter()
@@ -1781,6 +1764,16 @@ pub fn launch(config: LaunchConfig) -> anyhow::Result<i32> {
     // Terminal setup stays fatal. Without raw mode and signal handling there is
     // no relay to run, so the child could not be used even if it were spared.
     let setup = (|| -> anyhow::Result<pty_relay::RawTerminal> {
+        conversation_lock.publish_channel(
+            &run_id,
+            pid as u32,
+            json!({
+                "launch_id": launch_id,
+                "registration_ready": registered.is_some(),
+                "hook_url": hook_url,
+                "hook_token": registered.as_ref().and_then(|state| state.hook_token.as_deref()),
+            }),
+        )?;
         let terminal = pty_relay::raw_mode(0)?;
         signal_hook::flag::register(libc::SIGWINCH, resized.clone())?;
         signal_hook::flag::register(libc::SIGTERM, stop.clone())?;
@@ -1998,8 +1991,6 @@ mod tests {
             inherited
                 .iter()
                 .map(|(key, value)| (key.as_bytes().to_vec(), value.as_bytes().to_vec())),
-            "session-123",
-            "launch-456",
             permission_mode,
         )
         .into_iter()
@@ -2013,18 +2004,9 @@ mod tests {
     }
 
     #[test]
-    fn cursor_child_carries_the_cross_provider_managed_session_contract() {
-        // The skills, local health, and CLI that ask "which session am I in?"
-        // read LONGHOUSE_MANAGED_SESSION_ID. Cursor Helm exported a private
-        // name and answered nothing.
+    fn cursor_child_carries_settings_without_session_authority() {
         let env = identity_env(&[("PATH", "/usr/bin")], "auto_approve");
-        assert_eq!(
-            env.get("LONGHOUSE_MANAGED_SESSION_ID").unwrap(),
-            "session-123"
-        );
-        assert_eq!(env.get("LONGHOUSE_MANAGED_PROVIDER").unwrap(), "cursor");
-        assert_eq!(env.get("LONGHOUSE_CURSOR_LAUNCH_ID").unwrap(), "launch-456");
-        assert_eq!(env.get("LONGHOUSE_CURSOR_REGISTRATION_READY").unwrap(), "1");
+        assert_eq!(env.len(), 2);
         assert_eq!(env.get("LONGHOUSE_PERMISSION_HOOK_ENABLED").unwrap(), "0");
         assert_eq!(env.get("PATH").unwrap(), "/usr/bin");
         assert!(!env.contains_key("LONGHOUSE_SESSION_ID"));
@@ -2052,32 +2034,10 @@ mod tests {
             inherited
                 .iter()
                 .map(|(key, value)| (key.as_bytes().to_vec(), value.as_bytes().to_vec())),
-            "session-123",
-            "launch-456",
             "remote_human",
         );
-        for key in [
-            "LONGHOUSE_MANAGED_SESSION_ID",
-            "LONGHOUSE_MANAGED_PROVIDER",
-            "LONGHOUSE_CURSOR_LAUNCH_ID",
-            "LONGHOUSE_CURSOR_REGISTRATION_READY",
-            "LONGHOUSE_PERMISSION_HOOK_ENABLED",
-        ] {
-            assert_eq!(
-                pairs
-                    .iter()
-                    .filter(|(name, _)| name.as_slice() == key.as_bytes())
-                    .count(),
-                1,
-                "{key} must appear exactly once"
-            );
-        }
+        assert_eq!(pairs.len(), 1);
         let env = identity_env(&inherited, "remote_human");
-        assert_eq!(
-            env.get("LONGHOUSE_MANAGED_SESSION_ID").unwrap(),
-            "session-123"
-        );
-        assert_eq!(env.get("LONGHOUSE_MANAGED_PROVIDER").unwrap(), "cursor");
         assert_eq!(env.get("LONGHOUSE_PERMISSION_HOOK_ENABLED").unwrap(), "1");
         assert!(!env.contains_key("LONGHOUSE_HOOK_TOKEN"));
         assert!(!env.contains_key("LONGHOUSE_COORDINATION_TOKEN"));

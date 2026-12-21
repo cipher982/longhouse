@@ -83,6 +83,7 @@ pub mod store_control;
 pub mod store_control_ops;
 pub mod store_directed_prefs;
 pub mod store_heartbeat;
+pub mod store_input_admission;
 pub mod store_inputs;
 pub mod store_interactions;
 pub mod store_launch_facts;

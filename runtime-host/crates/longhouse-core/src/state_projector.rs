@@ -2138,16 +2138,23 @@ pub fn project_catalog_session_facts(
     // the terminal exits (Helm). Unread is derived here, never stored, and is
     // kept apart from `presentation.primary` so Live Activities do not flicker
     // from Finished to Idle when the result is read.
+    let console_turn_live = matches!(
+        str_field(latest_console_turn, "state").as_deref(),
+        Some("queued" | "starting" | "active" | "draining")
+    );
     let working_set = if disposition.state == "closed" {
         "history"
     } else if mode != "console" && run.as_ref().is_some_and(|r| r.lifecycle == "ended") {
         "history"
     } else if mode == "console"
-        && run
-            .as_ref()
-            .is_some_and(|r| matches!(r.lifecycle.as_str(), "starting" | "running"))
-        && !(activity.state == "unknown" && activity.raw_kind.is_some())
+        && (console_turn_live
+            || run
+                .as_ref()
+                .is_some_and(|r| matches!(r.lifecycle.as_str(), "starting" | "running"))
+            || (delegation.state == "pending" && delegation.count > 0))
     {
+        // Live work outranks Done. Expired activity evidence says nothing about
+        // the turn ending, so it never lets a running turn leave Open.
         "open"
     } else if pending_interaction.is_some()
         || matches!(activity.state.as_str(), "thinking" | "executing")
@@ -3557,5 +3564,97 @@ mod tests {
             Some("idle")
         );
         assert_eq!(recovered.session_state.presentation.signal.state, "quiet");
+    }
+
+    #[test]
+    fn done_never_hides_work_a_console_session_still_has() {
+        let project = |turn_state: Option<&str>, ended_at: Option<&str>, heads: Value| {
+            let row = json!({
+                "facts": {
+                    "catalog": {
+                        "session_id": "s-live",
+                        "provider": "claude",
+                        "origin_kind": "console",
+                        "started_at": "2026-12-04T00:00:00Z",
+                        "last_activity_at": "2026-12-04T01:00:00Z",
+                        "done_at": "2026-12-04T02:30:00Z"
+                    },
+                    "latest_run": {
+                        "id": "run-1",
+                        "launch_origin": "console_turn",
+                        "started_at": "2026-12-04T01:00:00Z",
+                        "ended_at": ended_at
+                    },
+                    "latest_console_turn": turn_state.map(|state| json!({
+                        "turn_id": "t-1", "run_id": "run-1", "state": state
+                    }))
+                },
+                "heads": heads,
+                "heads_truncated": false
+            });
+            project_catalog_session_facts(&row, 1, "2026-12-04T03:00:00Z").session_state
+        };
+        let head = |family: &str, valid_until: &str, extra: Value| {
+            let mut value = json!({
+                "authority_class": "provider_runtime",
+                "observed_at": "2026-12-04T02:59:00Z",
+                "provider": "claude",
+                "run_id": "run-1",
+                "session_id": "s-live",
+                "source": "claude_print",
+                "valid_until": valid_until
+            });
+            for (key, item) in extra.as_object().unwrap() {
+                value[key.as_str()] = item.clone();
+            }
+            json!([{
+                "family": family,
+                "session_id": "s-live",
+                "subject_key": "run:run-1",
+                "source": "claude_print",
+                "source_epoch": "run-1",
+                "evidence_hash": "abc",
+                "received_at": "2026-12-04T02:59:00Z",
+                "valid_until": valid_until,
+                "value": value
+            }])
+        };
+
+        // The turn runs on although its last activity evidence expired.
+        let mut expired = head(
+            "activity",
+            "2026-12-04T01:05:00Z",
+            json!({"kind": "running", "raw_kind": "running"}),
+        );
+        expired[0]["received_at"] = json!("2026-12-04T01:00:00Z");
+        expired[0]["value"]["observed_at"] = json!("2026-12-04T01:00:00Z");
+        let running = project(Some("active"), None, expired);
+        assert_eq!(running.activity.state, "unknown");
+        assert_eq!(running.working_set, "open");
+        assert_eq!(running.automated_input_block(), None);
+
+        // A queued turn is work too, with the earlier run over.
+        let queued = project(Some("queued"), Some("2026-12-04T02:00:00Z"), json!([]));
+        assert_eq!(queued.working_set, "open");
+
+        // Background work outlives the turn that started it.
+        let delegated = project(
+            Some("completed"),
+            Some("2026-12-04T02:00:00Z"),
+            head(
+                "delegation",
+                "2026-12-04T03:10:00Z",
+                json!({"count": 1, "kinds": {"agent": 1}}),
+            ),
+        );
+        assert_eq!(delegated.delegation.state, "pending");
+        assert_eq!(delegated.working_set, "open");
+
+        let finished = project(Some("completed"), Some("2026-12-04T02:00:00Z"), json!([]));
+        assert_eq!(finished.working_set, "history");
+        assert_eq!(
+            finished.automated_input_block().map(|(code, _)| code),
+            Some("session_done")
+        );
     }
 }

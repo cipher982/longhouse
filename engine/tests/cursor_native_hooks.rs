@@ -9,6 +9,46 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tempfile::tempdir;
 
+#[allow(dead_code)]
+#[path = "../src/agent_state_guard.rs"]
+mod agent_state_guard;
+#[allow(dead_code)]
+#[path = "../src/conversation_lock.rs"]
+mod conversation_lock;
+#[allow(dead_code)]
+#[path = "../src/process_identity.rs"]
+mod process_identity;
+
+fn fixture_owner(
+    home: &std::path::Path,
+    settings: &[(&str, &str)],
+) -> conversation_lock::ConversationLock {
+    let mut guard = conversation_lock::ConversationLock::acquire(
+        home,
+        "cursor",
+        "managed-session",
+        Some("cursor-id"),
+    )
+    .unwrap();
+    let setting = |key| {
+        settings
+            .iter()
+            .find_map(|(name, value)| (*name == key).then_some(*value))
+    };
+    guard
+        .publish_channel(
+            "test",
+            std::process::id(),
+            json!({
+                "launch_id":"launch-id",
+                "hook_url":setting("LONGHOUSE_HOOK_URL"),
+                "hook_token":setting("LONGHOUSE_HOOK_TOKEN"),
+            }),
+        )
+        .unwrap();
+    guard
+}
+
 fn engine() -> &'static str {
     env!("CARGO_BIN_EXE_longhouse-engine")
 }
@@ -24,6 +64,7 @@ fn run_hook_with_env(
     input: &str,
     extra_env: &[(&str, &str)],
 ) -> Value {
+    let _owner = fixture_owner(home, extra_env);
     let mut command = Command::new(engine());
     command
         .args([command_name, event])
@@ -437,6 +478,7 @@ fn lifecycle_promotes_only_registered_claim_and_emits_presence() {
 #[test]
 fn concurrent_lifecycle_hooks_append_complete_ndjson_records() {
     let root = tempdir().unwrap();
+    let _guard = fixture_owner(root.path(), &[]);
     let claim = pending_claim(root.path());
     let mut value: Value = serde_json::from_slice(&fs::read(&claim).unwrap()).unwrap();
     value["status"] = json!("observed");
@@ -498,6 +540,7 @@ fn terminal_hook_wakes_the_exact_cursor_store() {
     let store = xdg_config.join("cursor/chats/workspace/cursor-id/store.db");
     fs::create_dir_all(store.parent().unwrap()).unwrap();
     fs::write(&store, b"cursor-store").unwrap();
+    let _guard = fixture_owner(root.path(), &[]);
     let claim = pending_claim(root.path());
     let mut value: Value = serde_json::from_slice(&fs::read(&claim).unwrap()).unwrap();
     value["status"] = json!("observed");
@@ -537,4 +580,33 @@ fn terminal_hook_wakes_the_exact_cursor_store() {
     assert_eq!(wake["session_id"], "managed-session");
     assert_eq!(wake["turn_id"], "turn-1");
     assert_eq!(wake["file_len_hint"], 12);
+}
+
+#[test]
+fn nested_cursor_cannot_rotate_a_live_parent_even_with_all_legacy_keys() {
+    let root = tempdir().unwrap();
+    let claim = pending_claim(root.path());
+    let _owner = fixture_owner(root.path(), &[]);
+    let before = fs::read(&claim).unwrap();
+    let mut children = Vec::new();
+    for _ in 0..8 {
+        // A separate non-shell intermediate process has no claim.
+        let child = Command::new("python3")
+            .args(["-c", r#"import subprocess,sys
+subprocess.run([sys.argv[1],"cursor-lifecycle-hook","beforeSubmitPrompt"], input=b'{"conversation_id":"nested","prompt":"Reply OK"}',check=True)"#, engine()])
+            .env("LONGHOUSE_HOME",root.path())
+            .env("LONGHOUSE_MANAGED_SESSION_ID","managed-session")
+            .env("LONGHOUSE_CURSOR_LAUNCH_ID","launch-id")
+            .env("LONGHOUSE_CURSOR_REGISTRATION_READY","1")
+            .spawn().unwrap();
+        children.push(child);
+    }
+    for mut child in children {
+        assert!(child.wait().unwrap().success());
+    }
+    assert_eq!(fs::read(&claim).unwrap(), before);
+    assert!(!root
+        .path()
+        .join("managed-local/cursor-helm/hook-events/managed-session.ndjson")
+        .exists());
 }

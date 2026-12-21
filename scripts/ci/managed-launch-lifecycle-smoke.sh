@@ -574,7 +574,21 @@ if sys.argv[1:2] == ["create-chat"]:
     raise SystemExit(0)
 
 print("CURSOR_LIFECYCLE_PTY_OK", flush=True)
-print("LONGHOUSE_FAKE_SESSION_ID=" + os.environ.get("LONGHOUSE_MANAGED_SESSION_ID", ""), flush=True)
+import pathlib
+import time
+
+session_id = os.environ.get("LONGHOUSE_MANAGED_SESSION_ID") if os.environ.get("LIFECYCLE_PREVIOUS_RELEASE_DIR") else None
+if not session_id:
+    assert "LONGHOUSE_MANAGED_SESSION_ID" not in os.environ
+    assert "LONGHOUSE_RUN_ID" not in os.environ
+    home = pathlib.Path(os.environ.get("LONGHOUSE_HOME") or (pathlib.Path.home() / ".longhouse"))
+    owner = home / "managed-local/conversation-locks/owners/cursor" / f"{os.getpid()}.json"
+    for _ in range(250):
+        if owner.is_file():
+            break
+        time.sleep(0.01)
+    session_id = json.loads(owner.read_text())["session_id"]
+print("LONGHOUSE_FAKE_SESSION_ID=" + session_id, flush=True)
 if os.environ.get("LONGHOUSE_FAKE_CURSOR_CONTROL") != "1":
     import time
 
@@ -1096,7 +1110,21 @@ if not sys.argv[1:] or sys.argv[1] != "serve":
 
 username = os.environ.get("OPENCODE_SERVER_USERNAME", "opencode")
 password = os.environ.get("OPENCODE_SERVER_PASSWORD", "")
-session_id = os.environ.get("LONGHOUSE_MANAGED_SESSION_ID", "")
+import pathlib
+import time
+
+session_id = os.environ.get("LONGHOUSE_MANAGED_SESSION_ID") if os.environ.get("LIFECYCLE_PREVIOUS_RELEASE_DIR") else None
+if not session_id:
+    assert "LONGHOUSE_MANAGED_SESSION_ID" not in os.environ
+    assert "LONGHOUSE_RUN_ID" not in os.environ
+    home = pathlib.Path(os.environ.get("LONGHOUSE_HOME") or (pathlib.Path.home() / ".longhouse"))
+    owner = home / "managed-local/conversation-locks/owners/opencode" / f"{os.getpid()}.json"
+    for _ in range(250):
+        if owner.is_file():
+            break
+        time.sleep(0.01)
+    session_id = json.loads(owner.read_text())["session_id"]
+
 
 
 def write_runtime_phase():
@@ -1661,7 +1689,7 @@ launch_through_fault() {
 launched_session_id() {
   local provider="$1" out_file="$2" pattern
   case "$provider" in
-    # The scripted provider echoes the LONGHOUSE_MANAGED_SESSION_ID it was given.
+    # The scripted provider echoes the session recorded for its PID.
     cursor | claude) pattern='s/^LONGHOUSE_FAKE_SESSION_ID=\([0-9a-f-]*\).*/\1/p' ;;
     codex | opencode) pattern="s/^Attach: longhouse $provider attach --session-id \([0-9a-f-]*\).*/\1/p" ;;
     *) fail "no session identity recipe for $1" ;;

@@ -13,6 +13,7 @@ import { MACHINE_DIRECTORY_QUERY_KEY } from "@/features/machines/useMachines";
 
 const apiMocks = vi.hoisted(() => ({
   createConsoleSession: vi.fn(),
+  fetchSessionInput: vi.fn(async (_session: string, _id: string): Promise<unknown> => null),
   postSessionInput: vi.fn(),
   postSessionInputMultipart: vi.fn(),
   fetchWorkspaceSuggestions: vi.fn(),
@@ -119,6 +120,7 @@ function modelsByProvider(deviceId: string, perProvider: (provider: string) => M
 describe("NewSessionComposer", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    window.sessionStorage.clear();
     URL.createObjectURL = vi.fn(() => "blob:test-preview");
     URL.revokeObjectURL = vi.fn();
     apiMocks.createConsoleSession.mockReset();
@@ -691,6 +693,49 @@ describe("NewSessionComposer", () => {
 
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith("s-2"));
     expect(apiMocks.postSessionInput).not.toHaveBeenCalled();
+  });
+
+  it("reuses both create IDs and the original input on an uncertain retry", async () => {
+    apiMocks.listMachines.mockResolvedValue({ machines: [machine()] });
+    apiMocks.createConsoleSession.mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue({ session_id: "s-retry", thread_id: "t-retry", created: false });
+    apiMocks.postSessionInput.mockRejectedValueOnce(new Error("timeout")).mockResolvedValue({});
+    const onLaunched = vi.fn();
+    const user = userEvent.setup();
+    const firstRender = renderModal({ onLaunched });
+    await user.type(await screen.findByTestId("launch-cwd-input"), "/repo");
+    await user.type(screen.getByTestId("launch-prompt"), "run");
+    await user.click(screen.getByTestId("launch-submit"));
+    await screen.findByTestId("launch-error");
+    firstRender.unmount();
+    renderModal({ onLaunched });
+    await user.type(await screen.findByTestId("launch-cwd-input"), "/repo");
+    await user.type(screen.getByTestId("launch-prompt"), "run");
+    expect(apiMocks.createConsoleSession).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByTestId("launch-submit"));
+    await user.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledWith("s-retry"));
+    const [first, second] = apiMocks.createConsoleSession.mock.calls;
+    expect(first[0].session_id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(first[0].thread_id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(first).toEqual(second);
+    expect(apiMocks.createConsoleSession).toHaveBeenCalledTimes(2);
+    expect(apiMocks.postSessionInput.mock.calls[0]).toEqual(apiMocks.postSessionInput.mock.calls[1]);
+  });
+
+  it("recovers an accepted first input when only the acknowledgement was lost", async () => {
+    apiMocks.listMachines.mockResolvedValue({ machines: [machine()] });
+    apiMocks.createConsoleSession.mockResolvedValue({ session_id: "s-ok" });
+    apiMocks.postSessionInput.mockRejectedValueOnce(new Error("timeout"));
+    apiMocks.fetchSessionInput.mockImplementationOnce(async (_, id) => ({ client_request_id: id, status: "queued" }));
+    const onLaunched = vi.fn();
+    const user = userEvent.setup();
+    renderModal({ onLaunched });
+    await user.type(await screen.findByTestId("launch-cwd-input"), "/repo");
+    await user.type(screen.getByTestId("launch-prompt"), "run");
+    await user.click(screen.getByTestId("launch-submit"));
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledWith("s-ok"));
+    expect(apiMocks.postSessionInput).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the prompt and links the session when only the first message fails", async () => {

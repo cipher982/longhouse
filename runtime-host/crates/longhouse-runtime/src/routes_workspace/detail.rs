@@ -2444,6 +2444,18 @@ async fn patch_session_preferences_impl(
     {
         return json_err(StatusCode::NOT_FOUND, "Session not found");
     }
+    if let Some(work) = result.get("live_work").filter(|w| w.is_array()) {
+        return json_err(
+            StatusCode::CONFLICT,
+            json!({
+                "code": "session_has_live_work",
+                "error_code": "session_has_live_work",
+                "message": str_field(&result, "live_work_message")
+                    .unwrap_or("This session still has live work. Stop it first, then mark the session Done."),
+                "live_work": work,
+            }),
+        );
+    }
     if bool_field(&result, "read_through_rejected") {
         return json_err(
             StatusCode::BAD_REQUEST,
@@ -2494,6 +2506,14 @@ pub async fn agents_patch_session_preferences_handler(
         Ok(v) => v,
         Err(r) => return r,
     };
+    // A machine that hit the Done fence cannot clear it and send again.
+    // Human clients reopen through the authenticated timeline route.
+    if body.get("done").and_then(Value::as_bool) == Some(false) {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "Only the owner can reopen this session from the timeline.",
+        );
+    }
     patch_session_preferences_impl(state, principal.owner_id, session_id, body).await
 }
 

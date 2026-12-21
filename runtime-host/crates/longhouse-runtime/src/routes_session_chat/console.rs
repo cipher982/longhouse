@@ -29,12 +29,11 @@ use super::managed_token::{
 };
 use super::{
     load_owned_session, machine_supports_capability, parse_uuid_400,
-    provider_supports_coordination_tools, require_agent_session_open_for_input,
-    resolve_automated_input_source, resolve_console_effort, shlex_quote,
-    validate_session_input_utf8_size, verify_device_agents_caller, wrap_automated_input_text,
-    CONSOLE_CONTROL_REPLY_TIMEOUT_SECS, CONSOLE_INVOCATION_CLOSE_COMMAND,
-    CONSOLE_TURN_INTERRUPT_COMMAND, INPUT_FAILED_STATUS, INPUT_INTENT_AUTO,
-    INPUT_OUTCOME_UNKNOWN_STATUS, MANAGED_LOCAL_HOT_LAUNCH_LEASE_SECS,
+    provider_supports_coordination_tools, resolve_automated_input_source, resolve_console_effort,
+    shlex_quote, validate_session_input_utf8_size, verify_device_agents_caller,
+    wrap_automated_input_text, CONSOLE_CONTROL_REPLY_TIMEOUT_SECS,
+    CONSOLE_INVOCATION_CLOSE_COMMAND, CONSOLE_TURN_INTERRUPT_COMMAND, INPUT_FAILED_STATUS,
+    INPUT_INTENT_AUTO, INPUT_OUTCOME_UNKNOWN_STATUS, MANAGED_LOCAL_HOT_LAUNCH_LEASE_SECS,
 };
 
 // ---------------------------------------------------------------------------
@@ -778,9 +777,9 @@ pub async fn create_console_turn_agents_handler(
     {
         return resp;
     }
-    if let Err(resp) = require_agent_session_open_for_input(&session) {
-        return resp;
-    }
+    // The catalog refuses a closed or Done session and applies the
+    // automated-input limit when it admits the turn, after it has looked for a
+    // turn this request already created: a retry still gets its first answer.
     let source = resolve_automated_input_source(body.source.as_deref(), &headers, &principal);
     let wrapped_message = wrap_automated_input_text(&body.message, &source);
     if let Err(msg) = validate_session_input_utf8_size(&wrapped_message) {
@@ -801,6 +800,7 @@ pub async fn create_console_turn_agents_handler(
     turn_obj.insert("attachments".to_string(), json!([]));
     turn_obj.insert("attachments_digest".to_string(), Value::Null);
     turn_obj.insert("intent".to_string(), json!(INPUT_INTENT_AUTO));
+    turn_obj.insert("automated".to_string(), json!(true));
     if obj.is_some_and(|o| o.contains_key("model")) {
         turn_obj.insert(
             "model".to_string(),
@@ -852,10 +852,31 @@ pub async fn create_console_turn_agents_handler(
             json!({"code": "invalid_effort", "message": bad_eff}),
         );
     }
+    if let Some(blocked) = res.get("blocked").filter(|b| b.is_object()) {
+        let code = str_field(blocked, "code").unwrap_or("input_refused");
+        return json_err(
+            StatusCode::CONFLICT,
+            json!({
+                "code": code,
+                "error_code": code,
+                "message": str_field(blocked, "message").unwrap_or(""),
+                "disposition": "rejected",
+            }),
+        );
+    }
     if res.get("idempotency_conflict").and_then(Value::as_bool) == Some(true) {
         return json_err(
             StatusCode::CONFLICT,
             "client_request_id was reused with different text or attachments",
+        );
+    }
+    if res.get("receipt_only").and_then(Value::as_bool) == Some(true) {
+        return json_err(
+            StatusCode::CONFLICT,
+            json!({
+                "code": "input_already_steered",
+                "message": "This client_request_id was already sent into a running turn; no new turn was started.",
+            }),
         );
     }
     if let Some(unavail) = str_field(&res, "unavailable") {

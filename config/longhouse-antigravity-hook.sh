@@ -17,10 +17,13 @@ emit_default_response() {
   esac
 }
 
+# Resolve the hook from the provider process before Python starts. A nested
+# CLI has a different parent and receives no channel.
+ENGINE="$(command -v longhouse-engine || printf '%s' "$HOME/.local/bin/longhouse-engine")"
 LONGHOUSE_HOOK_INPUT="$INPUT" \
 LONGHOUSE_HOOK_EVENT="$EVENT" \
 LONGHOUSE_HOOK_HOME="$LONGHOUSE_HOME" \
-"$PYTHON" - <<'PY'
+"$PYTHON" - 3< <(LONGHOUSE_HOME="$LONGHOUSE_HOME" "$ENGINE" managed-channel antigravity <<<"$INPUT" 2>/dev/null) <<'PY'
 from __future__ import annotations
 
 import json
@@ -294,27 +297,18 @@ if (
 ):
     transcript = str(transcript_hint.with_name("transcript_full.jsonl"))
 step_index = str(data.get("stepIdx") or data.get("step_index") or "")
-managed_provider = (os.environ.get("LONGHOUSE_MANAGED_PROVIDER") or "").strip().lower()
-# Antigravity ACP Console owns the coordinator's identity, transcript binding,
-# live phase, and steering over JSON-RPC. Its child process tree (and any
-# /swarm workers or subagents it spawns) inherits LONGHOUSE_MANAGED_* env vars;
-# running the Helm hook here overwrites session_phase_state with run_id=None
-# and aliases worker conversations onto the coordinator session.
+# ACP owns its lifecycle over JSON-RPC.
 if (os.environ.get("LONGHOUSE_ANTIGRAVITY_ACP_MODE") or "").strip() == "1":
     print(json.dumps(default_response(event), separators=(",", ":")), flush=True)
     raise SystemExit(0)
-# Provider subprocesses may inherit a parent Helm session environment. A
-# session id is authoritative only when the provider identity agrees; binding
-# an Antigravity transcript to an inherited Claude id corrupts source identity.
-managed_session_id = (
-    os.environ.get("LONGHOUSE_MANAGED_SESSION_ID") or ""
-) if managed_provider == "antigravity" else ""
+try:
+    with os.fdopen(3) as channel:
+        managed_session_id = json.load(channel)["sessionId"]
+except (OSError, ValueError, KeyError, TypeError):
+    managed_session_id = ""
 longhouse_home = os.environ.get("LONGHOUSE_HOOK_HOME", "")
 state_dir = os.environ.get("LONGHOUSE_ANTIGRAVITY_STATE_DIR") or default_antigravity_state_dir(longhouse_home)
-# A Helm Antigravity session binds to one native conversation id. Swarm workers
-# and subagents spawned inside that Helm process inherit LONGHOUSE_MANAGED_*
-# and LONGHOUSE_ANTIGRAVITY_INBOX_DIR; if the state file is already bound to a
-# different conversation id, do not hijack the parent session or claim its inbox.
+# Native workers can share a PID. They cannot take over the coordinator.
 inherited_child_conversation = False
 if managed_session_id and conversation_id and state_dir:
     try:
@@ -327,7 +321,7 @@ if managed_session_id and conversation_id and state_dir:
         pass
 session_id = managed_session_id or conversation_id
 inbox_dir = "" if inherited_child_conversation else (
-    os.environ.get("LONGHOUSE_ANTIGRAVITY_INBOX_DIR") or default_antigravity_inbox_dir(
+    default_antigravity_inbox_dir(
         longhouse_home,
         session_id,
     )

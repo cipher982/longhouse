@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 use crate::store::{CatalogReadStore, StoreError};
+use crate::store_input_admission::{live_work, live_work_message, refuse_automated_input};
 use crate::writer_runtime::CatalogWriteStore;
 
 const INPUT_RECEIPT_SELECT_COLS: &str = "\
@@ -82,10 +83,7 @@ pub fn session_explicitly_belongs_to_owner(
 }
 
 fn input_receipt_dto(row: &Row<'_>) -> rusqlite::Result<Value> {
-    let origin: String = row
-        .get::<_, Option<String>>("origin")?
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "user".to_string());
+    let origin = crate::store_input_admission::served_origin(row)?;
     let durable_event_at: Option<String> = row.get("durable_event_at")?;
     let created_at: Option<String> = row.get("created_at")?;
     let updated_at: Option<String> = row.get("updated_at")?;
@@ -361,6 +359,20 @@ impl CatalogWriteStore {
                 }
             }
 
+            // Refused here, an agent's message is not stored at all: the sender
+            // gets the reason and nothing waits for the target. Its receipt is
+            // admitted by the same rule when it is delivered.
+            if let Some(refusal) = refuse_automated_input(conn, target_session_id, Utc::now())? {
+                let cseq = Self::current_commit_seq(conn)?;
+                return Ok(json!({
+                    "created": false,
+                    "idempotency_conflict": false,
+                    "blocked": refusal.to_json(),
+                    "directed_input": Value::Null,
+                    "commit_seq": cseq.to_string(),
+                }));
+            }
+
             let new_id: i64 = conn
                 .query_row(
                     "INSERT INTO directed_inputs \
@@ -491,6 +503,24 @@ impl CatalogWriteStore {
                     "preferences": Value::Null,
                     "commit_seq": cseq.to_string(),
                 }));
+            }
+
+            // Done and the admission of new work commit in this one writer, so
+            // whichever is first, the other sees it. Reopening (`done: false`)
+            // is never refused.
+            if done == Some(true) {
+                let work = live_work(conn, session_id, observed_at)?;
+                if !work.is_empty() {
+                    let cseq = Self::current_commit_seq(conn)?;
+                    return Ok(json!({
+                        "found": true,
+                        "live_work": work,
+                        "live_work_message": live_work_message(&work),
+                        "preferences": Value::Null,
+                        "updated": false,
+                        "commit_seq": cseq.to_string(),
+                    }));
+                }
             }
 
             let current = conn

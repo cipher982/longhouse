@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use longhouse_catalog_core::inputs::MAX_DELIVERY_AGE_SECS;
+use longhouse_catalog_core::inputs::{delivery_was_unknown, MAX_DELIVERY_AGE_SECS};
 use longhouse_catalog_core::interactions::{make_pause_request_key, PAUSE_KIND_PERMISSION_PROMPT};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -22,10 +22,10 @@ use super::inputs::{handle_unified_session_input, NormalizedInputRequest};
 use super::managed_token::{verify_directed_input_actor, verify_permission_gate_caller};
 use super::{
     dispatch_managed_control_command, load_owned_session, parse_uuid_400,
-    provider_supports_coordination_tools, provider_supports_steer, ptr_str,
-    verify_device_agents_caller, LoadedSession, CONSOLE_ANSWER_PAUSE_COMMAND,
-    CONSOLE_ANSWER_PAUSE_TIMEOUT_SECS, CURSOR_PERMISSION_GATE_SOURCE, INPUT_INTENT_FOLLOW_UP,
-    INPUT_INTENT_STEER, INPUT_STATUS_DELIVERED, INPUT_STATUS_FAILED, INPUT_STATUS_QUEUED,
+    provider_supports_coordination_tools, provider_supports_steer, verify_device_agents_caller,
+    LoadedSession, CONSOLE_ANSWER_PAUSE_COMMAND, CONSOLE_ANSWER_PAUSE_TIMEOUT_SECS,
+    CURSOR_PERMISSION_GATE_SOURCE, INPUT_INTENT_AUTO, INPUT_INTENT_FOLLOW_UP, INPUT_INTENT_STEER,
+    INPUT_STATUS_DELIVERED, INPUT_STATUS_FAILED, INPUT_STATUS_QUEUED,
     MANAGED_ANSWER_PAUSE_TIMEOUT_SECS, MANAGED_CONTROL_COMMAND_ANSWER_PAUSE,
     PERMISSION_GATE_SOURCE, REPLY_TRANSPORT_CLAUDE_PULL, REPLY_TRANSPORT_CONSOLE_PUSH,
     REPLY_TRANSPORT_CURSOR_POLL, STEERABLE_ACTIVITY_STATES,
@@ -1085,6 +1085,15 @@ pub fn describe_directed_input_delivery(directed_input: &Value) -> Value {
         }
     }
 
+    let error_json = receipt.get("error_json").and_then(Value::as_str);
+    if delivery_was_unknown(status, error_json) {
+        return json!({
+            "state": "unknown",
+            "meaning": "Longhouse lost contact before the target confirmed it, so it may or may not have arrived. It will not be sent again; tail the target before you repeat it. It stays readable in the target's inbox.",
+            "expires_at": Value::Null,
+        });
+    }
+
     if status == INPUT_STATUS_QUEUED {
         let expires_at = receipt
             .get("created_at")
@@ -1183,16 +1192,24 @@ fn require_directed_input_target_allowed(
     ))
 }
 
+/// The session input a directed input becomes. One id for its whole life: a
+/// steer the running turn refuses keeps its receipt and waits for the next turn.
+fn directed_input_request_id(directed_input_id: i64) -> String {
+    format!("directed-input-{directed_input_id}")
+}
+
 // Directed-input delivery rules: persist the envelope first; the managed
 // session-input receipt is the only delivery path, so an absent receipt means
 // no live delivery attempt was made. A target with a running, steerable turn
-// gets a steer, otherwise a durable turn start; a cold session is never started
-// or resumed just to deliver. Observe-only or unavailable targets keep the input
-// durable without claiming an attempt. Inbound and outbound inputs are
-// recovered by the stable `after_id` cursor; replies correlate by
-// `reply_to_id`, not acknowledgement state, and only the target session may
-// reply.
-async fn create_directed_input_for_actor(
+// gets a steer that falls back to the next turn only when it was definitely
+// refused; otherwise a durable turn start. A steer whose outcome is unknown is
+// never sent again. A cold session is never started or resumed just to deliver,
+// and a closed or Done target, or one past the automated-input limit, refuses
+// the message. Observe-only or unavailable targets keep the input durable
+// without claiming an attempt. Inbound and outbound inputs are recovered by the
+// stable `after_id` cursor; replies correlate by `reply_to_id`, not
+// acknowledgement state, and only the target session may reply.
+pub(super) async fn create_directed_input_for_actor(
     state: &AppState,
     owner_id: i64,
     source_session: &LoadedSession,
@@ -1244,6 +1261,19 @@ async fn create_directed_input_for_actor(
         }
     };
 
+    if let Some(blocked) = created.get("blocked").filter(|b| b.is_object()) {
+        let code = str_field(blocked, "code").unwrap_or("input_refused");
+        return json_err(
+            StatusCode::CONFLICT,
+            json!({
+                "code": code,
+                "error_code": code,
+                "message": str_field(blocked, "message").unwrap_or(""),
+                "disposition": "rejected",
+            }),
+        );
+    }
+
     let Some(mut directed_input) = created
         .get("directed_input")
         .filter(|v| v.is_object())
@@ -1255,141 +1285,169 @@ async fn create_directed_input_for_actor(
         );
     };
 
-    // Best-effort automatic delivery when target can accept pushed input and no receipt is linked yet.
-    if directed_input
+    // Best-effort automatic delivery when no receipt is linked yet.
+    let unlinked_id = directed_input
         .get("input_receipt")
         .is_none_or(Value::is_null)
-        && provider_supports_coordination_tools(&target_session.provider)
-        && target_session.capability_available("send")
-    {
-        if let Some(di_id) = directed_input.get("id").and_then(Value::as_i64) {
-            let envelope = render_directed_input_envelope(
-                &source_session.id,
-                &source_session.provider,
-                source_session
-                    .device_name
-                    .as_deref()
-                    .or(source_session.device_id.as_deref())
-                    .unwrap_or("unknown-device"),
-                source_session.git_repo.as_deref(),
-                source_session.git_branch.as_deref(),
-                source_session.summary_title.as_deref(),
+        .then(|| directed_input.get("id").and_then(Value::as_i64))
+        .flatten();
+    let mut not_admitted: Option<Value> = None;
+    if let Some(di_id) = unlinked_id {
+        let request_id = directed_input_request_id(di_id);
+        // A repeated request may find a receipt whose link was lost. It is
+        // linked, not delivered again, even if the target is gone by now.
+        let mut receipt =
+            read_input_receipt(state, owner_id, &target_session.id, &request_id).await;
+        if matches!(receipt, Ok(None))
+            && provider_supports_coordination_tools(&target_session.provider)
+            && target_session.capability_available("send")
+        {
+            not_admitted = deliver_directed_input(
+                state,
+                owner_id,
+                source_session,
+                &target_session,
                 di_id,
                 text,
-            );
-            let input_req_id = format!("directed-input-{di_id}");
-
-            let activity = state
+                &request_id,
+            )
+            .await;
+            receipt = read_input_receipt(state, owner_id, &target_session.id, &request_id).await;
+        }
+        if let Some(rid) = receipt
+            .ok()
+            .flatten()
+            .as_ref()
+            .and_then(|r| str_field(r, "id"))
+        {
+            if let Ok(linked) = state
                 .catalog
                 .call(
-                    "session.input.activity.read.v2",
-                    json!({ "session_id": target_session.id, "owner_id": owner_id }),
+                    "directed_input.link_receipt.v2",
+                    json!({
+                        "owner_id": owner_id,
+                        "directed_input_id": di_id,
+                        "input_receipt_id": rid,
+                        "observed_at": Utc::now().to_rfc3339(),
+                    }),
                 )
                 .await
-                .ok()
-                .and_then(|v| {
-                    v.get("activity_state")
-                        .and_then(Value::as_str)
-                        .map(String::from)
-                });
-
-            let mut linked_receipt_id: Option<String> = None;
-
-            // Try steer first when target has an active turn.
-            if activity
-                .as_deref()
-                .is_some_and(|a| STEERABLE_ACTIVITY_STATES.contains(&a))
-                && provider_supports_steer(&target_session.provider)
             {
-                let steer_crid = format!("{input_req_id}-steer");
-                let req = NormalizedInputRequest {
-                    text: envelope.clone(),
-                    intent: INPUT_INTENT_STEER.to_string(),
-                    client_request_id: steer_crid.clone(),
-                    report_id: None,
-                    model_specified: false,
-                    model: None,
-                    effort_specified: false,
-                    effort: None,
-                };
-                let resp =
-                    handle_unified_session_input(state, &target_session, owner_id, &req, None)
-                        .await;
-                if resp.status().is_success() {
-                    if let Ok(rec) = state
-                        .catalog
-                        .call(
-                            "session.input.receipt.read.v2",
-                            json!({
-                                "owner_id": owner_id,
-                                "session_id": target_session.id,
-                                "client_request_id": steer_crid,
-                            }),
-                        )
-                        .await
-                    {
-                        linked_receipt_id = ptr_str(&rec, "/receipt/id").map(String::from);
-                    }
-                }
-            }
-
-            // Otherwise deliver as durable follow_up so it is never dropped.
-            if linked_receipt_id.is_none() {
-                let req = NormalizedInputRequest {
-                    text: envelope,
-                    intent: INPUT_INTENT_FOLLOW_UP.to_string(),
-                    client_request_id: input_req_id.clone(),
-                    report_id: None,
-                    model_specified: false,
-                    model: None,
-                    effort_specified: false,
-                    effort: None,
-                };
-                let _ = handle_unified_session_input(state, &target_session, owner_id, &req, None)
-                    .await;
-                if let Ok(rec) = state
-                    .catalog
-                    .call(
-                        "session.input.receipt.read.v2",
-                        json!({
-                            "owner_id": owner_id,
-                            "session_id": target_session.id,
-                            "client_request_id": input_req_id,
-                        }),
-                    )
-                    .await
-                {
-                    linked_receipt_id = ptr_str(&rec, "/receipt/id").map(String::from);
-                }
-            }
-
-            if let Some(rid) = linked_receipt_id {
-                if let Ok(linked) = state
-                    .catalog
-                    .call(
-                        "directed_input.link_receipt.v2",
-                        json!({
-                            "owner_id": owner_id,
-                            "directed_input_id": di_id,
-                            "input_receipt_id": rid,
-                            "observed_at": Utc::now().to_rfc3339(),
-                        }),
-                    )
-                    .await
-                {
-                    if let Some(updated) = linked.get("directed_input").filter(|v| v.is_object()) {
-                        directed_input = updated.clone();
-                    }
+                if let Some(updated) = linked.get("directed_input").filter(|v| v.is_object()) {
+                    directed_input = updated.clone();
                 }
             }
         }
     }
 
-    (
-        StatusCode::CREATED,
-        Json(with_delivery_facts(&directed_input)),
+    let mut facts = with_delivery_facts(&directed_input);
+    if let Some(refusal) = not_admitted {
+        facts["delivery"] = json!({
+            "state": "blocked",
+            "meaning": format!(
+                "Not delivered: {} It stays readable in the target's inbox.",
+                str_field(&refusal, "message").unwrap_or("the target refuses automated input.")
+            ),
+            "reason": refusal.get("code").cloned().unwrap_or(Value::Null),
+            "expires_at": Value::Null,
+        });
+    }
+    (StatusCode::CREATED, Json(facts)).into_response()
+}
+
+/// The target's receipt for `client_request_id`; `Err` when the catalog could
+/// not say whether there is one.
+async fn read_input_receipt(
+    state: &AppState,
+    owner_id: i64,
+    session_id: &str,
+    client_request_id: &str,
+) -> Result<Option<Value>, ()> {
+    state
+        .catalog
+        .call(
+            "session.input.receipt.read.v2",
+            json!({
+                "owner_id": owner_id,
+                "session_id": session_id,
+                "client_request_id": client_request_id,
+            }),
+        )
+        .await
+        .map(|v| v.get("receipt").filter(|r| r.is_object()).cloned())
+        .map_err(|_| ())
+}
+
+/// Make the one delivery attempt of a directed input. Its receipt records the
+/// outcome. Returns the refusal (`{code, message}`) when the target became
+/// closed or Done, or reached its limit, after the directed input was stored.
+async fn deliver_directed_input(
+    state: &AppState,
+    owner_id: i64,
+    source_session: &LoadedSession,
+    target_session: &LoadedSession,
+    directed_input_id: i64,
+    text: &str,
+    request_id: &str,
+) -> Option<Value> {
+    let envelope = render_directed_input_envelope(
+        &source_session.id,
+        &source_session.provider,
+        source_session
+            .device_name
+            .as_deref()
+            .or(source_session.device_id.as_deref())
+            .unwrap_or("unknown-device"),
+        source_session.git_repo.as_deref(),
+        source_session.git_branch.as_deref(),
+        source_session.summary_title.as_deref(),
+        directed_input_id,
+        text,
+    );
+    let activity = state
+        .catalog
+        .call(
+            "session.input.activity.read.v2",
+            json!({ "session_id": target_session.id, "owner_id": owner_id }),
+        )
+        .await
+        .ok()
+        .and_then(|v| str_field(&v, "activity_state").map(String::from));
+    let running = activity
+        .as_deref()
+        .is_some_and(|a| STEERABLE_ACTIVITY_STATES.contains(&a))
+        && provider_supports_steer(&target_session.provider);
+    let req = NormalizedInputRequest {
+        text: envelope,
+        // `auto` steers a running turn and queues what that turn refuses.
+        intent: if running {
+            INPUT_INTENT_AUTO
+        } else {
+            INPUT_INTENT_FOLLOW_UP
+        }
+        .to_string(),
+        client_request_id: request_id.to_string(),
+        report_id: None,
+        model_specified: false,
+        model: None,
+        effort_specified: false,
+        effort: None,
+        automated: true,
+    };
+    let resp = handle_unified_session_input(state, target_session, owner_id, &req, None).await;
+    if resp.status() != StatusCode::CONFLICT {
+        return None;
+    }
+    let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+        .await
+        .ok()?;
+    let parsed: Value = serde_json::from_slice(&body).ok()?;
+    let detail = parsed.get("detail").unwrap_or(&parsed);
+    matches!(
+        str_field(detail, "code"),
+        Some("session_closed" | "session_done" | "automated_input_limit")
     )
-        .into_response()
+    .then(|| detail.clone())
 }
 
 /// `POST /api/agents/directed-inputs`

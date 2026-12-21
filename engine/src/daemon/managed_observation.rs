@@ -35,7 +35,6 @@ pub(super) struct ManagedObservationScanResult {
     pub(super) continuation: Option<Arc<[managed_resume_scan::ResumeContractObservation]>>,
     /// Managed provider processes whose session is gone. Identified in the
     /// blocking scan, reaped by the async consumer.
-    pub(super) orphan_processes: Vec<crate::managed_process_janitor::OrphanProcess>,
     pub(super) process_inventory_ms: u64,
     pub(super) codex_elapsed_ms: u64,
     pub(super) antigravity_elapsed_ms: u64,
@@ -738,16 +737,15 @@ pub(super) fn maybe_start_managed_observation_scan(
                         .map(|observation| observation.session_id.clone()),
                 );
 
-                // Only *identify* here. This closure runs under
-                // `spawn_blocking`, and stopping a process group means waiting
-                // on it; the async consumer of this result does the reaping so
-                // the inventory scan stays quick.
-                orphan_processes = crate::managed_process_janitor::find_orphan_processes(
-                    &process_facts,
-                    &retained_sessions,
-                    chrono::Utc::now(),
-                    crate::managed_process_janitor::ORPHAN_GRACE,
-                );
+                if providers_fully_enumerated && continuation.is_some() {
+                    orphan_processes = crate::managed_process_janitor::find_orphan_processes(
+                        &home,
+                        &process_facts,
+                        &retained_sessions,
+                        chrono::Utc::now(),
+                        crate::managed_process_janitor::ORPHAN_GRACE,
+                    );
+                }
 
                 // Retire launch-recovery receipts for sessions no provider
                 // observes any more. Only a complete enumeration may decide
@@ -772,6 +770,12 @@ pub(super) fn maybe_start_managed_observation_scan(
                 }
             }
         }
+        if full_reconciliation {
+            // Already on the blocking pool. Keep confirmation ordered with
+            // complete scans, without parking the daemon event loop.
+            tokio::runtime::Handle::current()
+                .block_on(crate::managed_process_janitor::reconcile(&orphan_processes));
+        }
 
         let mut result = ManagedObservationScanResult {
             reason,
@@ -781,7 +785,6 @@ pub(super) fn maybe_start_managed_observation_scan(
             codex_observations,
             antigravity_observations,
             claude_observations,
-            orphan_processes,
             opencode_observations,
             cursor_observations,
             pi_observations,
@@ -1142,16 +1145,6 @@ impl DaemonState {
                         retained_stale_rows = result.retained_stale_rows,
                         elapsed_ms = result.elapsed_ms,
                         "Managed observation scan completed"
-                    );
-                }
-                // Report only. `process_inventory_valid` proves `ps`
-                // ran; it does not prove the five provider scanners
-                // did, and a scanner that fails is indistinguishable
-                // from a provider with no sessions. Killing on that
-                // basis would destroy live work.
-                if !result.orphan_processes.is_empty() {
-                    crate::managed_process_janitor::report_orphan_processes(
-                        &result.orphan_processes,
                     );
                 }
                 if !result.process_inventory_valid {

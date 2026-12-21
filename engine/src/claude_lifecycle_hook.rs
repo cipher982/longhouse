@@ -24,8 +24,8 @@ pub fn run() -> anyhow::Result<()> {
 
 /// The launcher maps Claude's native UUID to the session for hooks,
 /// permission requests and the owner input mod.
-pub(crate) fn owner(native: &str) -> Option<crate::conversation_lock::HookOwner> {
-    crate::conversation_lock::HookOwner::for_callback(
+pub(crate) fn owner(native: &str) -> Option<crate::conversation_lock::ExecutionOwner> {
+    crate::conversation_lock::ExecutionOwner::for_callback(
         &crate::config::get_longhouse_home().ok()?,
         "claude",
         native,
@@ -381,10 +381,10 @@ fn evaluate_input_outcome(
     let provider_session_id = string(input, "session_id");
     let hook_owner = provider_session_id.as_deref().and_then(|native| {
         if event == "SessionStart"
-            && input["source"] == "clear"
+            && matches!(input["source"].as_str(), Some("clear" | "resume"))
             && string(input, "agent_id").is_none()
         {
-            return crate::conversation_lock::HookOwner::after_clear(
+            return crate::conversation_lock::ExecutionOwner::after_clear(
                 &crate::config::get_longhouse_home().ok()?,
                 "claude",
                 native,
@@ -2674,7 +2674,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_clear_by_the_same_claude_process_changes_its_native_conversation() {
+    fn only_explicit_resets_by_the_same_claude_process_change_its_native_conversation() {
         let home = tempfile::tempdir().unwrap();
         with_owner(home.path(), "parent", "original", || {
             for source in ["startup", "compact", "resume", "clear"] {
@@ -2684,7 +2684,10 @@ mod tests {
                     "session_id": "replacement",
                 }))
                 .unwrap();
-                assert_eq!(owner("replacement").is_some(), source == "clear");
+                assert_eq!(
+                    owner("replacement").is_some(),
+                    matches!(source, "clear" | "resume")
+                );
             }
             assert!(owner("original").is_none());
             assert_eq!(owner("replacement").unwrap().session_id, "parent");
@@ -3817,7 +3820,7 @@ mod tests {
             Some(native),
         )
         .unwrap();
-        lock.publish_hook_owner("registered-run", unsafe { libc::getppid() } as u32)
+        lock.publish_owner("registered-run", unsafe { libc::getppid() } as u32)
             .unwrap();
         temp_env::with_vars(
             [

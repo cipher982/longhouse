@@ -497,6 +497,7 @@ struct BridgeRuntimeSink {
 
 #[derive(Debug)]
 struct BridgeContext {
+    conversation: crate::conversation_lock::ConversationLock,
     state_file: PathBuf,
     state: BridgeStateFile,
     runtime: BridgeRuntimeSink,
@@ -1777,6 +1778,13 @@ pub async fn cmd_codex_bridge_run(config: BridgeRunConfig) -> Result<()> {
         config.connection_id.clone(),
         config.lease_generation.clone(),
     )?;
+    // The app-server owns the native thread even while no TUI is attached.
+    let mut conversation = crate::conversation_lock::ConversationLock::acquire(
+        &crate::config::get_longhouse_home()?,
+        "codex",
+        &config.session_id,
+        resume_thread_id.as_deref(),
+    )?;
     let initial_state = BridgeStateFile {
         schema_version: BRIDGE_STATE_SCHEMA_VERSION,
         session_id: config.session_id.clone(),
@@ -1848,6 +1856,16 @@ pub async fn cmd_codex_bridge_run(config: BridgeRunConfig) -> Result<()> {
     starting_state.ws_url = Some(ws_url.clone());
     starting_state.ws_auth_token = ws_auth_token.clone();
     starting_state.app_server_pid = client.child_pid;
+    if let Err(error) = conversation.publish_owner(
+        starting_state
+            .run_id
+            .as_deref()
+            .context("missing Codex run")?,
+        client.child_pid.context("missing app-server pid")?,
+    ) {
+        shutdown_child(&mut client).await?;
+        return Err(error);
+    }
     starting_state.app_server_process_start_time = app_server_process_start_time.clone();
     starting_state.app_server_pgid = client.child_pgid;
     starting_state.app_server_ws_url = client.child_ws_url.clone();
@@ -1949,6 +1967,12 @@ pub async fn cmd_codex_bridge_run(config: BridgeRunConfig) -> Result<()> {
         }
     }
 
+    if let Some(thread) = starting_state.thread_id.as_deref() {
+        if let Err(error) = conversation.bind_native(thread) {
+            shutdown_child(&mut client).await?;
+            return Err(error);
+        }
+    }
     let initial_thread_id = starting_state.thread_id.clone();
     let initial_thread_path = starting_state.thread_path.clone();
     let initial_subscription_status = if startup_subscribed_thread_id.is_some() {
@@ -2005,6 +2029,7 @@ pub async fn cmd_codex_bridge_run(config: BridgeRunConfig) -> Result<()> {
         spawn_live_runtime_event_worker(live_runtime_worker_sink, live_runtime_rx);
 
     let mut context = BridgeContext {
+        conversation,
         state_file: config.state_file.clone(),
         state: BridgeStateFile {
             schema_version: BRIDGE_STATE_SCHEMA_VERSION,
@@ -3528,7 +3553,7 @@ fn build_codex_bridge_attach_command(
         .arg("--remote-auth-token-env")
         .arg(CODEX_REMOTE_TOKEN_ENV)
         .current_dir(PathBuf::from(state.cwd));
-    ManagedIdentity::new(ManagedProvider::Codex, &config.session_id).apply(&mut command, &[]);
+    ManagedIdentity::new(ManagedProvider::Codex).apply(&mut command, &[]);
     command.env(CODEX_REMOTE_TOKEN_ENV, &ws_auth_token);
 
     Ok((command, codex_bin))
@@ -3978,7 +4003,7 @@ fn write_coordination_token_file(config: &BridgeRunConfig) -> Result<Option<Priv
 /// same shaping to a real child process and read back what it actually
 /// inherited — see `the_app_server_child_is_handed_no_device_token`.
 fn apply_app_server_env(command: &mut Command, config: &BridgeRunConfig) {
-    ManagedIdentity::new(ManagedProvider::Codex, &config.session_id)
+    ManagedIdentity::new(ManagedProvider::Codex)
         .apply(command, &[("LONGHOUSE_HOOK_URL", &config.api_url)]);
     command.env_remove(CODEX_BRIDGE_TOKEN_ENV);
 }
@@ -4215,7 +4240,8 @@ fn codex_app_server_args(
         OsString::from("-c"),
         OsString::from(crate::codex_config::literal_override(
             "mcp_servers.longhouse.args",
-            "[\"claude-channel\",\"serve\"]",
+            &serde_json::json!(["claude-channel", "serve", "--session-id", config.session_id])
+                .to_string(),
         )),
     ];
     for tool in LONGHOUSE_COORDINATION_TOOLS {
@@ -4225,11 +4251,6 @@ fn codex_app_server_args(
             "approve",
         )));
     }
-    args.push(OsString::from("-c"));
-    args.push(OsString::from(crate::codex_config::string_override(
-        "mcp_servers.longhouse.env.LONGHOUSE_MANAGED_SESSION_ID",
-        &config.session_id,
-    )));
     // The role is explicit so the tools exist even when this launch holds no
     // coordination authority yet; calls then report registration_pending.
     args.push(OsString::from("-c"));
@@ -5773,6 +5794,9 @@ fn adopt_thread_identity(
         }
     }
 
+    if let Some(thread) = desired_id.as_deref() {
+        context.conversation.bind_native(thread)?;
+    }
     let old_path = current_path.clone();
     context.state.thread_id = desired_id.clone();
     context.state.thread_path = desired_path.clone();
@@ -7986,6 +8010,13 @@ mod tests {
         let state_file = temp.path().join("bridge-state.json");
         let log_file = temp.path().join("bridge.log");
         BridgeContext {
+            conversation: crate::conversation_lock::ConversationLock::acquire(
+                temp.path(),
+                "codex",
+                "session-123",
+                None,
+            )
+            .unwrap(),
             state_file: state_file.clone(),
             state: BridgeStateFile {
                 schema_version: BRIDGE_STATE_SCHEMA_VERSION,
@@ -8232,10 +8263,7 @@ mod tests {
         assert!(!args
             .lines()
             .any(|arg| arg == "resume" || arg == "relay-test-token"));
-        assert_eq!(
-            fs::read_to_string(&session_file).unwrap().trim(),
-            session_id
-        );
+        assert_eq!(fs::read_to_string(&session_file).unwrap().trim(), "");
         fs::remove_file(&args_file).unwrap();
         fs::remove_file(&session_file).unwrap();
 
@@ -8443,19 +8471,8 @@ mod tests {
             !child_env.contains("LONGHOUSE_HOOK_TOKEN="),
             "the Codex lane sets no hook token; owner authority must stay out of the child"
         );
-        // The overlay still has to do its actual job, or a test that scrubbed
-        // everything would pass while managed identity silently disappeared.
-        assert!(
-            child_env.contains("LONGHOUSE_MANAGED_PROVIDER=codex"),
-            "the app-server child lost its managed identity: {child_env}"
-        );
-        assert!(
-            child_env.contains(&format!(
-                "LONGHOUSE_MANAGED_SESSION_ID={}",
-                config.session_id
-            )),
-            "the app-server child lost its session id: {child_env}"
-        );
+        assert!(!child_env.contains("LONGHOUSE_MANAGED_PROVIDER="));
+        assert!(!child_env.contains("LONGHOUSE_MANAGED_SESSION_ID="));
     }
 
     /// A stand-in for `codex app-server`: a shell script that appends a line
@@ -8592,7 +8609,7 @@ mod tests {
                 serde_json::to_string(&coordination_command.display().to_string()).unwrap()
             ),
             "-c".to_string(),
-            "mcp_servers.longhouse.args=[\"claude-channel\",\"serve\"]".to_string(),
+            "mcp_servers.longhouse.args=[\"claude-channel\",\"serve\",\"--session-id\",\"session-123\"]".to_string(),
         ];
         for tool in LONGHOUSE_COORDINATION_TOOLS {
             expected.extend([
@@ -8601,8 +8618,6 @@ mod tests {
             ]);
         }
         expected.extend([
-            "-c".to_string(),
-            "mcp_servers.longhouse.env.LONGHOUSE_MANAGED_SESSION_ID=\"session-123\"".to_string(),
             "-c".to_string(),
             "mcp_servers.longhouse.env.LONGHOUSE_MCP_ROLE=\"coordination\"".to_string(),
         ]);

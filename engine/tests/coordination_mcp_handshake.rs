@@ -11,10 +11,7 @@ fn registered_engine_command_advertises_coordination_tools() {
         .args(["claude-channel", "serve", "--state-root"])
         .arg(state_root.path())
         .env("LONGHOUSE_COORDINATION_TOKEN", "test-coordination-token")
-        .env(
-            "LONGHOUSE_MANAGED_SESSION_ID",
-            "11111111-1111-4111-8111-111111111111",
-        )
+        .args(["--session-id", "11111111-1111-4111-8111-111111111111"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

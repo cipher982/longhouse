@@ -674,19 +674,7 @@ impl LoadedSession {
     /// Machine/device-token input must never resurrect a closed session or a
     /// session the user explicitly marked Done.
     pub(super) fn automated_input_block_reason(&self) -> Option<(&'static str, &'static str)> {
-        if self.session_state.disposition.state == "closed" {
-            return Some((
-                "session_closed",
-                "This session is closed. Automated input cannot reopen a closed session.",
-            ));
-        }
-        if self.session_state.done_at.is_some() && self.session_state.working_set != "open" {
-            return Some((
-                "session_done",
-                "This session is marked Done. Automated input cannot reopen a finished session.",
-            ));
-        }
-        None
+        self.session_state.automated_input_block()
     }
 
     fn capability_available(&self, capability: &str) -> bool {

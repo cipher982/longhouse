@@ -28,7 +28,7 @@ pub enum ManagedProvider {
 }
 
 impl ManagedProvider {
-    /// The wire name. This is the value of `LONGHOUSE_MANAGED_PROVIDER`.
+    /// The provider name in the owner registry.
     pub const fn as_str(self) -> &'static str {
         match self {
             ManagedProvider::Antigravity => "antigravity",
@@ -68,9 +68,22 @@ pub const ALL_MANAGED_PROVIDERS: &[ManagedProvider] = &[
     ManagedProvider::Pi,
 ];
 
-/// Keys set only for providers using environment identity.
-pub const REQUIRED_IDENTITY_KEYS: &[&str] =
-    &["LONGHOUSE_MANAGED_SESSION_ID", "LONGHOUSE_MANAGED_PROVIDER"];
+/// Retired names and credentials. Even an explicit overlay cannot export them.
+pub const NEVER_EXPORTED_KEYS: &[&str] = &[
+    "LONGHOUSE_MANAGED_SESSION_ID",
+    "LONGHOUSE_MANAGED_PROVIDER",
+    "LONGHOUSE_RUN_ID",
+    "LONGHOUSE_SESSION_ID",
+    "LONGHOUSE_PROVIDER_SESSION_ID",
+    "LONGHOUSE_CHANNEL_SESSION_ID",
+    "LONGHOUSE_COORDINATION_TOKEN",
+    "LONGHOUSE_COORDINATION_TOKEN_FILE",
+    "LONGHOUSE_HOOK_TOKEN",
+    "LONGHOUSE_CURSOR_LAUNCH_ID",
+    "LONGHOUSE_CURSOR_REGISTRATION_READY",
+    "LONGHOUSE_PI_HELM_CHANNEL_TOKEN",
+    "LONGHOUSE_OMP_HELM_CHANNEL_TOKEN",
+];
 
 /// Keys a provider process never inherits. The overlay scrubs all of them;
 /// a launcher then sets back only the ones it owns.
@@ -83,6 +96,13 @@ pub const NEVER_INHERITED_KEYS: &[&str] = &[
     "LONGHOUSE_CHANNEL_CWD",
     "LONGHOUSE_PROVIDER_SESSION_ID",
     "LONGHOUSE_COORDINATION_TOKEN",
+    "LONGHOUSE_COORDINATION_TOKEN_FILE",
+    "LONGHOUSE_MCP_ROLE",
+    "LONGHOUSE_CHANNEL_AUTH_TOKEN",
+    "LONGHOUSE_CHANNEL_PARENT_PID",
+    "LONGHOUSE_CURSOR_TRANSCRIPT_PATH",
+    "OPENCODE_SERVER_USERNAME",
+    "OPENCODE_SERVER_PASSWORD",
     "LONGHOUSE_HOOK_URL",
     "LONGHOUSE_HOOK_TOKEN",
     "LONGHOUSE_CLAUDE_LIVE_SOCKET",

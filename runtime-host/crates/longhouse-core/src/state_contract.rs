@@ -35,6 +35,28 @@ pub struct SessionStateFacts {
     pub presentation: SessionPresentation,
 }
 
+impl SessionStateFacts {
+    /// Why input that no human sent (an agent, a machine token, a wake) must
+    /// not enter this session, as `(code, message)`. Only the owner reopens a
+    /// closed or Done session. The catalog applies this in the transaction that
+    /// admits the input; routes may apply it earlier to answer sooner.
+    pub fn automated_input_block(&self) -> Option<(&'static str, &'static str)> {
+        if self.disposition.state == "closed" {
+            return Some((
+                "session_closed",
+                "This session is closed. Automated input cannot reopen a closed session.",
+            ));
+        }
+        if self.done_at.is_some() && self.working_set != "open" {
+            return Some((
+                "session_done",
+                "This session is marked Done. Automated input cannot reopen a finished session.",
+            ));
+        }
+        None
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionDispositionFacts {
     pub state: String,

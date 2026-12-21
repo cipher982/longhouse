@@ -148,12 +148,20 @@ pub fn lifecycle(event: &str) {
         println!("{{}}");
         return;
     };
-    let session_id = std::env::var("LONGHOUSE_MANAGED_SESSION_ID").unwrap_or_default();
     let conversation = payload
         .get("conversation_id")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let launch_id = std::env::var("LONGHOUSE_CURSOR_LAUNCH_ID").unwrap_or_default();
+    let Some(owner) = crate::conversation_lock::ExecutionOwner::for_process(&home(), "cursor")
+    else {
+        println!("{{}}");
+        return;
+    };
+    let session_id = owner.session_id;
+    let launch_id = owner.channel["launch_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
     if session_id.is_empty() || conversation.is_empty() || launch_id.is_empty() {
         println!("{{}}");
         return;
@@ -173,8 +181,15 @@ pub fn lifecycle(event: &str) {
         return;
     }
     let now = Utc::now().to_rfc3339();
-    if claim.get("conversation_uuid").and_then(Value::as_str) != Some(conversation)
+    if (owner.native_id != conversation
+        || claim.get("conversation_uuid").and_then(Value::as_str) != Some(conversation))
         && (!is_foreground_conversation_rollover(event, &payload)
+            || crate::conversation_lock::ExecutionOwner::after_clear(
+                &home(),
+                "cursor",
+                conversation,
+            )
+            .is_none()
             || !rotate_cursor_conversation(
                 &root,
                 &claim_path,
@@ -200,8 +215,7 @@ pub fn lifecycle(event: &str) {
     // A hook from the exact launched process is the binding observation. Keep
     // the launch fields intact so resume and permission checks retain the same
     // identity; only promote a matching pending reservation.
-    let registration_ready = std::env::var("LONGHOUSE_CURSOR_REGISTRATION_READY").as_deref()
-        == Ok("1")
+    let registration_ready = owner.channel["registration_ready"] == true
         || std::fs::read(root.join(format!("{session_id}.json")))
             .ok()
             .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
@@ -254,6 +268,7 @@ pub fn lifecycle(event: &str) {
             "tool_name": payload.get("tool_name"),
             "cwd": payload.get("cwd"),
             "provider": "cursor",
+            "provider_session_id": conversation,
             "control_path": "managed",
         });
         if event == "stop" && payload.get("status").and_then(Value::as_str) == Some("error") {
@@ -506,12 +521,21 @@ pub fn permission(event: &str) -> anyhow::Result<()> {
             return Ok(());
         }
     };
-    let session_id = std::env::var("LONGHOUSE_MANAGED_SESSION_ID").unwrap_or_default();
     let conversation = payload
         .get("conversation_id")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let launch_id = std::env::var("LONGHOUSE_CURSOR_LAUNCH_ID").unwrap_or_default();
+    let Some(owner) =
+        crate::conversation_lock::ExecutionOwner::for_callback(&home(), "cursor", conversation)
+    else {
+        deny("Longhouse could not verify the Cursor process");
+        return Ok(());
+    };
+    let session_id = owner.session_id;
+    let launch_id = owner.channel["launch_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
     let root = home().join("managed-local/cursor-helm");
     if session_id.is_empty() || conversation.is_empty() || launch_id.is_empty() {
         deny("Longhouse launch identity is incomplete; command blocked");
@@ -555,8 +579,8 @@ pub fn permission(event: &str) -> anyhow::Result<()> {
         deny("Longhouse launch identity or permission policy does not match; command blocked");
         return Ok(());
     }
-    let base = std::env::var("LONGHOUSE_HOOK_URL").unwrap_or_default();
-    let token = std::env::var("LONGHOUSE_HOOK_TOKEN").unwrap_or_default();
+    let base = owner.channel["hook_url"].as_str().unwrap_or_default();
+    let token = owner.channel["hook_token"].as_str().unwrap_or_default();
     if base.trim().is_empty() || token.trim().is_empty() {
         deny("Longhouse approval service is not configured; command blocked");
         return Ok(());

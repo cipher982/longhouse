@@ -417,6 +417,19 @@ async fn handle_enqueue_console_turn(
             None,
         );
     }
+    if obj.get("automated").is_some_and(|v| !v.is_boolean())
+        || obj
+            .get("refused_steer_delivery_id")
+            .is_some_and(|v| !v.is_null() && !v.is_string())
+    {
+        return error_response(
+            id,
+            "invalid_request",
+            "console turn has invalid admission fields",
+            false,
+            None,
+        );
+    }
     let data = obj.clone();
 
     match ctx

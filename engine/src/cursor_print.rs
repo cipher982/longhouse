@@ -289,9 +289,7 @@ pub async fn start_cursor_print_turn(
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file));
-    ManagedIdentity::new(ManagedProvider::Cursor, &config.session_id)
-        .with_run_id(&config.run_id)
-        .apply(&mut command, &[]);
+    ManagedIdentity::new(ManagedProvider::Cursor).apply(&mut command, &[]);
     #[cfg(unix)]
     crate::console_sink::own_process_group(&mut command, || Ok(()));
     let mut child = match command.spawn() {

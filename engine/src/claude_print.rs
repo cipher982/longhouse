@@ -7,7 +7,6 @@
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -468,8 +467,9 @@ pub async fn start_claude_print_turn(
         .collect::<Vec<_>>();
     let registry = crate::turn_claims::default_registry()?;
     let mut sink = make_sink(&config, &provider_thread_id, &launch_id, None)?;
-    let mut child = spawn_claude(&config, &args, &stdin_path, stdout_file, stderr_file)
-        .with_context(|| format!("spawning `{}` --print", config.claude_bin))?;
+    let (mut child, mut release) =
+        spawn_claude(&config, &args, &stdin_path, stdout_file, stderr_file)
+            .with_context(|| format!("spawning `{}` --print", config.claude_bin))?;
     let pid = child.id().context("claude --print returned no pid")?;
     let process_group_id = i32::try_from(pid).context("Claude pid exceeds process-group range")?;
     let input = Arc::new(ClaudeInput::new(stdin_path.clone(), &config.session_id));
@@ -485,7 +485,7 @@ pub async fn start_claude_print_turn(
         &argv,
     );
     if let Err(error) = conversation_lock
-        .publish_hook_owner(&config.run_id, pid)
+        .publish_owner(&config.run_id, pid)
         .and_then(|_| {
             registry.mark_spawned_invocation(
                 &config.run_id,
@@ -509,8 +509,19 @@ pub async fn start_claude_print_turn(
         .await;
         return Err(error).context("persisting Claude Console spawn identity");
     }
-    if let Err(error) =
-        registry.record_invocation_turn(&config.run_id, TurnOrigin::User.as_str(), false)
+    if let Err(error) = registry
+        .record_invocation_turn(&config.run_id, TurnOrigin::User.as_str(), false)
+        .and_then(|_| {
+            // A nonblocking write to the input FIFO would race the first
+            // open. Require the child to prove it has the read end first.
+            release.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut ready = [0_u8; 1];
+            std::io::Read::read_exact(&mut release, &mut ready)
+                .context("open Claude input pipe")?;
+            anyhow::ensure!(ready == [b'1'], "invalid Claude readiness byte");
+            std::io::Write::write_all(&mut release, b"go\n")
+                .context("release claimed Claude provider")
+        })
     {
         crate::process_group::shutdown_owned_child(
             &mut child,
@@ -1982,9 +1993,8 @@ fn spawn_claude(
     stdin_path: &Path,
     stdout: File,
     stderr: File,
-) -> std::io::Result<Child> {
-    let stdin_c =
-        std::ffi::CString::new(stdin_path.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
+) -> std::io::Result<(Child, std::os::unix::net::UnixStream)> {
+    let (gate, release) = std::os::unix::net::UnixStream::pair()?;
     crate::console_sink::post_console_turn_start(
         &CLAUDE_CONSOLE,
         &config.session_id,
@@ -1992,25 +2002,37 @@ fn spawn_claude(
         &config.run_id,
         &config.machine_name,
     );
-    let mut command = crate::spawn_responsibility::tokio_provider_command(&config.claude_bin);
+    // A hook can run before Claude ever reads a prompt. Park the child on
+    // stdin until both the durable turn and owner are recorded. EOF (including
+    // a launcher crash) exits without invoking the provider. exec preserves
+    // the claimed PID. The FIFO and all arguments are positional data.
+    let mut command = crate::spawn_responsibility::tokio_provider_command("/bin/sh");
     command
+        .args([
+            "-c",
+            r#"exec 3<>"$1" || exit 125
+shift
+printf 1 >&0 || exit 125
+IFS= read -r ready && [ "$ready" = go ] || exit 125
+exec "$@" 0<&3 3<&-"#,
+            "longhouse-claim",
+        ])
+        .arg(stdin_path)
+        .arg(&config.claude_bin)
         .args(args)
         .current_dir(&config.cwd)
-        .stdin(Stdio::null())
+        .stdin(Stdio::from(std::os::fd::OwnedFd::from(gate)))
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr));
-    ManagedIdentity::new(ManagedProvider::Claude, &config.session_id).apply(&mut command, &[]);
+    ManagedIdentity::new(ManagedProvider::Claude).apply(&mut command, &[]);
     // Claude then reports `session_state_changed` (idle | running |
     // requires_action). It withholds idle while a background task runs or a
     // finished task's notification is still queued, so the engine closes the
     // process only when Claude itself owes nothing more.
     command.env(CLAUDE_SESSION_STATE_EVENTS_ENV, "1");
     #[cfg(unix)]
-    crate::console_sink::own_process_group(&mut command, move || {
-        // SAFETY: runs in the forked child before exec; open/dup2/close only.
-        unsafe { crate::console_rpc::adopt_fifo_as_stdin(&stdin_c) }
-    });
-    command.spawn()
+    crate::console_sink::own_process_group(&mut command, || Ok(()));
+    Ok((command.spawn()?, release))
 }
 
 #[allow(clippy::too_many_arguments)]

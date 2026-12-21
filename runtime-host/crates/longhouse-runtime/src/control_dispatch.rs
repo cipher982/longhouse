@@ -4786,7 +4786,7 @@ pub async fn session_state_health_handler(State(state): State<AppState>, req: Re
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::auth::AuthConfig;
     use crate::context::{
@@ -4797,7 +4797,7 @@ mod tests {
     use base64::Engine;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn make_test_tenant(tmp_root: &std::path::Path, tenant_id: &str) -> TenantContext {
+    pub(crate) fn make_test_tenant(tmp_root: &std::path::Path, tenant_id: &str) -> TenantContext {
         let dir = tmp_root.join(tenant_id);
         std::fs::create_dir_all(&dir).unwrap();
         let objects_root = dir.join("objects-v2");

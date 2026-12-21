@@ -58,6 +58,7 @@ import {
   servedRunningCall,
 } from "@/shared/instruments/toolActivity";
 import {
+  consoleBusyReason as getConsoleBusyReason,
   isSessionClosed,
   needsSessionAttention,
   resolveSessionRuntimeState,
@@ -318,18 +319,7 @@ function SessionDetailWorkspaceRoute({
     isConsoleSession &&
     session?.session_state.disposition.state !== "closed" &&
     session?.session_state.working_set === "open";
-  const consoleBusyReason = (() => {
-    if (!session || !isConsoleOpen) return null;
-    const facts = session.session_state;
-    if (facts.pending_interaction != null) return "Answer the pending prompt first";
-    const act = facts.activity.state;
-    if (act === "thinking" || act === "executing") return "Wait for the current turn to finish";
-    const evidenceExpired = act === "unknown" && facts.activity.raw_kind != null;
-    if ((facts.run?.lifecycle === "starting" || facts.run?.lifecycle === "running") && !evidenceExpired) {
-      return "Wait for the current turn to finish";
-    }
-    return null;
-  })();
+  const consoleBusyReason = session && isConsoleOpen ? getConsoleBusyReason(session.session_state) : null;
 
   const handleMarkDone = useCallback(async () => {
     if (!session || markingDone || consoleBusyReason) return;

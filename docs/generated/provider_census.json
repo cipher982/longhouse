@@ -94,11 +94,19 @@
       ]
     },
     {
+      "path": "engine/assets/longhouse-coordination-tools.ts",
+      "providers": [
+        "omp",
+        "pi"
+      ]
+    },
+    {
       "path": "engine/assets/longhouse-omp-helm.ts",
       "providers": [
         "claude",
         "codex",
-        "omp"
+        "omp",
+        "pi"
       ]
     },
     {
@@ -106,7 +114,8 @@
       "providers": [
         "claude",
         "codex",
-        "omp"
+        "omp",
+        "pi"
       ]
     },
     {
@@ -388,16 +397,12 @@
     {
       "path": "engine/src/main.rs",
       "providers": [
-        "claude",
-        "codex"
-      ]
-    },
-    {
-      "path": "engine/src/managed_identity.rs",
-      "providers": [
         "antigravity",
-        "cursor",
-        "opencode"
+        "claude",
+        "codex",
+        "omp",
+        "opencode",
+        "pi"
       ]
     },
     {

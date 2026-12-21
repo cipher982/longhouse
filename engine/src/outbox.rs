@@ -108,6 +108,8 @@ const RUNTIME_EVENT_MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
 struct PresenceOutboxPayload {
     session_id: String,
     #[serde(default)]
+    provider_session_id: Option<String>,
+    #[serde(default)]
     state: Option<String>,
     #[serde(default)]
     tool_name: Option<String>,
@@ -2323,7 +2325,7 @@ fn persist_managed_bindings(
     conn: &rusqlite::Connection,
     local_state: &mut LocalStatePass,
 ) -> HashSet<PathBuf> {
-    let mut outcome_by_binding: HashMap<(PathBuf, String, String), bool> = HashMap::new();
+    let mut outcome_by_binding: HashMap<_, bool> = HashMap::new();
     let mut persisted = HashSet::new();
     for (path, payload) in payloads {
         let provider = normalize_provider(payload.provider.as_deref());
@@ -2332,15 +2334,28 @@ fn persist_managed_bindings(
             persisted.insert(path.clone());
             continue;
         };
-        let key = (canonical, session_id.to_string(), provider.to_string());
+        let native = payload
+            .provider_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        let key = (canonical, session_id, provider, native);
         let bound = *outcome_by_binding.entry(key).or_insert_with_key(
-            |(canonical, session_id, provider)| {
-                match crate::state::session_binding::SessionBinding::new(conn).bind(
+            |(canonical, session_id, provider, native)| {
+                match crate::state::session_binding::SessionBinding::new(conn).bind_from_hook(
                     &canonical.to_string_lossy(),
                     session_id,
                     provider,
+                    *native,
                 ) {
-                    Ok(()) => true,
+                    Ok(false) => {
+                        warn!(
+                            session_id,
+                            provider, "ignored conflicting transcript claim from a hook"
+                        );
+                        true // terminal conflict, never retry it against a later owner
+                    }
+                    Ok(true) => true,
                     Err(error) => {
                         local_state.fail("managed_binding", &error);
                         false
@@ -4287,6 +4302,7 @@ mod tests {
             "state": "thinking",
             "provider": "claude",
             "control_path": "managed",
+            "provider_session_id":"native",
             "transcript_path": transcript.path(),
         });
         fs::write(&path, serde_json::to_vec(&payload).unwrap()).unwrap();
@@ -4307,11 +4323,24 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            PathBuf::from(row.0),
+            PathBuf::from(&row.0),
             fs::canonicalize(transcript.path()).unwrap()
         );
         assert_eq!(row.1, "managed-session");
         assert_eq!(row.2, "claude");
+        let bindings = crate::state::session_binding::SessionBinding::new(&conn);
+        assert!(!bindings
+            .bind_from_hook(&row.0, "other", "claude", Some("native"))
+            .unwrap());
+        assert!(!bindings
+            .bind_from_hook(&row.0, "managed-session", "claude", Some("other"))
+            .unwrap());
+        assert_eq!(
+            bindings
+                .get_with_thread_for_provider(&row.0, "claude")
+                .unwrap(),
+            Some(("managed-session".into(), Some("native".into())))
+        );
     }
 
     #[test]

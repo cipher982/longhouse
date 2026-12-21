@@ -157,6 +157,7 @@ mod watcher;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use anyhow::Context as _;
 use clap::{Parser, Subcommand};
 use serde_json::json;
 use tracing_subscriber::fmt::MakeWriter;
@@ -812,6 +813,15 @@ enum Commands {
 
     /// Native Claude PreToolUse permission hook (installed by the device facade).
     ClaudePermissionGate,
+
+    #[command(hide = true)]
+    OpencodeCoordination,
+    #[command(hide = true)]
+    ManagedChannel {
+        #[arg(value_parser = ["pi", "omp", "antigravity"])]
+        provider: String,
+        native: Option<String>,
+    },
 
     /// Native Claude lifecycle hook (installed by the device facade).
     ClaudeLifecycleHook,
@@ -2425,12 +2435,9 @@ fn main() -> anyhow::Result<()> {
                 let rt = tokio::runtime::Runtime::new()?;
                 rt.block_on(claude_channel_server::run(
                     claude_channel_server::ClaudeChannelServeConfig {
-                        session_id: session_id
-                            .or_else(|| env_string("LONGHOUSE_CHANNEL_SESSION_ID"))
-                            .or_else(|| env_string("LONGHOUSE_MANAGED_SESSION_ID")),
-                        run_id: run_id.or_else(|| env_string("LONGHOUSE_RUN_ID")),
-                        provider_session_id: provider_session_id
-                            .or_else(|| env_string("LONGHOUSE_PROVIDER_SESSION_ID")),
+                        session_id,
+                        run_id,
+                        provider_session_id,
                         state_root,
                         port,
                         auth_token: env_string("LONGHOUSE_CHANNEL_AUTH_TOKEN"),
@@ -2522,6 +2529,57 @@ fn main() -> anyhow::Result<()> {
         }
         Commands::ClaudePermissionGate => {
             claude_permission_gate::run()?;
+        }
+        Commands::OpencodeCoordination => {
+            let owner = conversation_lock::ExecutionOwner::for_process(
+                &config::get_longhouse_home()?,
+                "opencode",
+            )
+            .context("no matching OpenCode process")?;
+            std::env::set_var(
+                claude_channel_server::MCP_ROLE_ENV,
+                claude_channel_server::MCP_ROLE_COORDINATION,
+            );
+            std::env::remove_var("LONGHOUSE_COORDINATION_TOKEN_FILE");
+            std::env::remove_var("LONGHOUSE_COORDINATION_TOKEN");
+            if let Some(token) = owner.channel["coordination_token"].as_str() {
+                std::env::set_var("LONGHOUSE_COORDINATION_TOKEN", token);
+            }
+            tokio::runtime::Runtime::new()?.block_on(claude_channel_server::run(
+                claude_channel_server::ClaudeChannelServeConfig {
+                    session_id: Some(owner.session_id),
+                    run_id: None,
+                    provider_session_id: None,
+                    state_root: None,
+                    port: 0,
+                    auth_token: None,
+                    claude_pid: None,
+                    cwd: None,
+                },
+            ))?;
+        }
+        Commands::ManagedChannel { provider, native } => {
+            use conversation_lock::ExecutionOwner;
+            let home = config::get_longhouse_home()?;
+            let native = if provider == "antigravity" {
+                let input: serde_json::Value = serde_json::from_reader(std::io::stdin().lock())?;
+                Some(
+                    input["conversationId"]
+                        .as_str()
+                        .context("missing Antigravity conversation")?
+                        .to_owned(),
+                )
+            } else {
+                native
+            };
+            let owner = match native {
+                Some(id) => {
+                    ExecutionOwner::bind_callback(&home, &provider, &id, provider != "antigravity")
+                }
+                None => ExecutionOwner::for_process(&home, &provider),
+            }
+            .context("no matching provider process")?;
+            println!("{}", owner.channel);
         }
         Commands::ClaudeLifecycleHook => {
             claude_lifecycle_hook::run()?;

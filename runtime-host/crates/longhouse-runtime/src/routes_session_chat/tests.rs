@@ -462,6 +462,15 @@ fn slash_command_and_directed_input_delivery_helpers() {
         "input_receipt": { "status": "delivered", "intent": "steer" }
     }));
     assert_eq!(steered["state"], "steered");
+    let unknown = describe_directed_input_delivery(&json!({
+        "id": 1,
+        "input_receipt": {
+            "status": "failed",
+            "intent": "steer",
+            "error_json": json!({"code": "delivery_unknown", "delivery_unknown": true}).to_string(),
+        }
+    }));
+    assert_eq!(unknown["state"], "unknown");
 }
 
 #[test]
@@ -941,4 +950,398 @@ fn console_steer_config_change_detects_only_actual_model_or_effort_deltas() {
         false,
         None,
     ));
+}
+
+const BENCH_DEVICE: &str = "bench-device";
+const BENCH_TOKEN: &str = "zdt_input_bench_token_owner1_cubews_0123456789";
+
+/// One Console session with a running turn, on a real catalog and a fake
+/// machine that records every command it is sent.
+struct ConsoleBench {
+    _tenant: crate::context::TenantContext,
+    root: std::path::PathBuf,
+    state: AppState,
+    session_id: String,
+    thread_id: String,
+    run_id: String,
+    commands: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+}
+
+async fn create_bench_session(state: &AppState) -> (String, String) {
+    let session_id = Uuid::new_v4().to_string();
+    let thread_id = Uuid::new_v4().to_string();
+    state
+        .catalog
+        .call(
+            "session.console.create.v2",
+            json!({"session": {
+                "session_id": session_id,
+                "thread_id": thread_id,
+                "owner_id": 1,
+                "provider": "claude",
+                "device_id": BENCH_DEVICE,
+                "machine_name": BENCH_DEVICE,
+                "cwd": "/tmp",
+                "started_at": Utc::now().to_rfc3339(),
+            }}),
+        )
+        .await
+        .unwrap();
+    (session_id, thread_id)
+}
+
+fn bench_request(
+    client_request_id: &str,
+    automated: bool,
+) -> super::inputs::NormalizedInputRequest {
+    super::inputs::NormalizedInputRequest {
+        text: "also run the tests".to_string(),
+        intent: INPUT_INTENT_AUTO.to_string(),
+        client_request_id: client_request_id.to_string(),
+        report_id: None,
+        model_specified: false,
+        model: None,
+        effort_specified: false,
+        effort: None,
+        automated,
+    }
+}
+
+async fn json_response(resp: Response) -> (StatusCode, Value) {
+    let status = resp.status();
+    let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
+impl ConsoleBench {
+    async fn open(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "longhouse-input-{name}-{}",
+            Uuid::new_v4().simple()
+        ));
+        let tenant = crate::control_dispatch::tests::make_test_tenant(&root, "bench");
+        let state = tenant.app_state();
+        state
+            .catalog
+            .call(
+                "auth.single_tenant.ensure.v2",
+                json!({"email": "owner@example.com", "provider": "test", "provider_user_id": null}),
+            )
+            .await
+            .unwrap();
+        let commands = state
+            .control_registry
+            .connect_fake_machine(
+                1,
+                BENCH_DEVICE,
+                &[
+                    "claude.turn_start",
+                    "claude.turn_steer",
+                    "claude.turn_interrupt",
+                ],
+            )
+            .await;
+        let (session_id, thread_id) = create_bench_session(&state).await;
+        let started = state
+            .catalog
+            .call(
+                "session.console.turn.enqueue.v2",
+                json!({"turn": {
+                    "session_id": session_id,
+                    "owner_id": 1,
+                    "message": "fix the login test",
+                    "client_request_id": "first",
+                    "created_at": Utc::now().to_rfc3339(),
+                }}),
+            )
+            .await
+            .unwrap();
+        let bench = Self {
+            _tenant: tenant,
+            root,
+            state,
+            session_id,
+            thread_id,
+            run_id: started["turn"]["run_id"].as_str().unwrap().to_string(),
+            commands,
+        };
+        bench.settle("active").await;
+        bench
+    }
+
+    async fn settle(&self, turn_state: &str) {
+        let updated = self
+            .state
+            .catalog
+            .call(
+                "session.console.turn.update.v2",
+                json!({"turn": {
+                    "run_id": self.run_id,
+                    "session_id": self.session_id,
+                    "thread_id": self.thread_id,
+                    "owner_id": 1,
+                    "provider": "claude",
+                    "device_id": BENCH_DEVICE,
+                    "state": turn_state,
+                    "updated_at": Utc::now().to_rfc3339(),
+                }}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated["applied"], true, "{updated}");
+    }
+
+    async fn send(&self, req: &super::inputs::NormalizedInputRequest) -> (StatusCode, Value) {
+        let session = load_owned_session(&self.state, &self.session_id, 1)
+            .await
+            .unwrap();
+        json_response(
+            super::inputs::handle_unified_session_input(&self.state, &session, 1, req, None).await,
+        )
+        .await
+    }
+
+    fn steers(&self) -> Vec<String> {
+        self.commands
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c["command_type"] == CONSOLE_TURN_STEER_COMMAND)
+            .map(|c| c["command_id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// Answer the first steer the machine is sent.
+    async fn answer_steer(&self, reply: Value) {
+        for _ in 0..500 {
+            if let Some(command_id) = self.steers().first().cloned() {
+                assert!(
+                    self.state
+                        .control_registry
+                        .resolve_command_result(1, BENCH_DEVICE, &command_id, reply)
+                        .await
+                );
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the machine was never sent a steer");
+    }
+
+    fn db(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.root.join("bench").join("live.db")).unwrap()
+    }
+
+    /// Receipts and Console turns this session has besides its first turn.
+    fn stored(&self) -> (i64, i64) {
+        self.db()
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM live_session_input_receipts \
+                         WHERE session_id = ?1 AND client_request_id != 'first'), \
+                        (SELECT COUNT(*) FROM live_console_turns \
+                         WHERE session_id = ?1 AND run_id IS NOT ?2)",
+                [&self.session_id, &self.run_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    }
+
+    fn close(self) {
+        let root = self.root.clone();
+        drop(self);
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
+fn steer_error(code: &str) -> Value {
+    json!({"ok": false, "error": {"code": code, "message": "test"}})
+}
+
+#[tokio::test]
+async fn a_steer_whose_outcome_is_unknown_is_never_sent_again() {
+    let bench = ConsoleBench::open("unknown").await;
+    let req = bench_request("c-1", false);
+    let ((status, _), ()) = tokio::join!(
+        bench.send(&req),
+        bench.answer_steer(steer_error("steer_outcome_unknown"))
+    );
+    assert_eq!(status, INPUT_OUTCOME_UNKNOWN_STATUS);
+
+    // Neither while the turn runs nor after it ended.
+    for ended in [false, true] {
+        if ended {
+            bench.settle("completed").await;
+        }
+        let (status, body) = bench.send(&req).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["outcome"], "unknown");
+    }
+    assert_eq!(bench.steers().len(), 1);
+    assert_eq!(bench.stored(), (1, 0), "one receipt and no turn");
+    bench.close();
+}
+
+#[tokio::test]
+async fn concurrent_steers_with_one_id_send_one_command() {
+    let bench = ConsoleBench::open("concurrent").await;
+    let req = bench_request("c-1", false);
+    let ((first_status, first), (second_status, second), ()) = tokio::join!(
+        bench.send(&req),
+        bench.send(&req),
+        bench.answer_steer(json!({"ok": true, "result": {"exit_code": 0}}))
+    );
+    assert_eq!(first_status, StatusCode::OK, "{first}");
+    assert_eq!(second_status, StatusCode::OK, "{second}");
+    assert_eq!(first["live_input_id"], second["live_input_id"]);
+    assert!(first["outcome"] == "sent" || second["outcome"] == "sent");
+    assert_eq!(bench.steers().len(), 1);
+
+    let (_, replay) = bench.send(&req).await;
+    assert_eq!(replay["outcome"], "sent");
+    assert_eq!(bench.steers().len(), 1);
+    assert_eq!(bench.stored(), (1, 0));
+    bench.close();
+}
+
+#[tokio::test]
+async fn a_steer_the_ended_turn_refused_becomes_one_queued_turn() {
+    let bench = ConsoleBench::open("refused").await;
+    let req = bench_request("c-1", true);
+    let ((status, body), ()) = tokio::join!(
+        bench.send(&req),
+        bench.answer_steer(steer_error("turn_ended"))
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["outcome"], "queued");
+
+    let (status, replay) = bench.send(&req).await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(replay["turn"]["turn_id"], body["turn"]["turn_id"]);
+    assert_eq!(replay["live_input_id"], body["live_input_id"]);
+    assert_eq!(bench.steers().len(), 1);
+    assert_eq!(bench.stored(), (1, 1));
+    bench.close();
+}
+
+#[tokio::test]
+async fn an_agents_message_with_an_unknown_steer_is_delivered_at_most_once() {
+    let bench = ConsoleBench::open("directed").await;
+    let now = Utc::now();
+    let clip = json!({"claude_print": {
+        "provider": "claude",
+        "kind": "running",
+        "observed_at": now.to_rfc3339(),
+        "received_at": now.to_rfc3339(),
+        "valid_until": (now + chrono::Duration::minutes(5)).to_rfc3339(),
+    }});
+    bench
+        .db()
+        .execute(
+            "INSERT INTO live_session_state \
+             (session_id, updated_at, activity_run_id, activity_kind, activity_sources_json) \
+             VALUES (?1, datetime('now'), ?2, 'running', ?3) \
+             ON CONFLICT (session_id) DO UPDATE SET \
+                 activity_run_id = excluded.activity_run_id, \
+                 activity_kind = excluded.activity_kind, \
+                 activity_sources_json = excluded.activity_sources_json",
+            [&bench.session_id, &bench.run_id, &clip.to_string()],
+        )
+        .unwrap();
+    let (sender_id, _) = create_bench_session(&bench.state).await;
+    let sender = load_owned_session(&bench.state, &sender_id, 1)
+        .await
+        .unwrap();
+    let message = || async {
+        json_response(
+            super::interactions::create_directed_input_for_actor(
+                &bench.state,
+                1,
+                &sender,
+                &bench.session_id,
+                "please rebase",
+                "di-1",
+                None,
+            )
+            .await,
+        )
+        .await
+    };
+    let ((status, first), ()) = tokio::join!(
+        message(),
+        bench.answer_steer(steer_error("steer_outcome_unknown"))
+    );
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    assert_eq!(
+        bench.stored(),
+        (1, 0),
+        "no follow-up behind an unknown steer"
+    );
+
+    let (_, again) = message().await;
+    assert_eq!(again["id"], first["id"]);
+    assert_eq!(bench.steers().len(), 1);
+    assert_eq!(bench.stored(), (1, 0));
+    bench.close();
+}
+
+#[tokio::test]
+async fn done_with_a_running_turn_is_a_conflict_that_advises_stop() {
+    use axum::body::Body;
+    use axum::http::Request as HttpRequest;
+    use tower::ServiceExt;
+
+    let bench = ConsoleBench::open("done").await;
+    bench
+        .state
+        .catalog
+        .call(
+            "auth.device.create.v2",
+            json!({
+                "owner_id": 1,
+                "token_id": Uuid::new_v4().hyphenated().to_string(),
+                "device_id": BENCH_DEVICE,
+                "token_hash": crate::routes_auth::sha256_hex(BENCH_TOKEN),
+            }),
+        )
+        .await
+        .unwrap();
+    let app = crate::build_router(bench.state.clone(), false);
+    let patch = |done: bool| {
+        let app = app.clone();
+        let uri = format!("/api/agents/sessions/{}/preferences", bench.session_id);
+        async move {
+            let resp = app
+                .oneshot(
+                    HttpRequest::builder()
+                        .method("PATCH")
+                        .uri(uri)
+                        .header("x-agents-token", BENCH_TOKEN)
+                        .header("content-type", "application/json")
+                        .body(Body::from(json!({ "done": done }).to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            json_response(resp).await
+        }
+    };
+    let (status, body) = patch(true).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let detail = body.get("detail").unwrap_or(&body);
+    assert_eq!(detail["code"], "session_has_live_work");
+    assert_eq!(detail["live_work"], json!(["turn_running"]));
+    assert!(detail["message"]
+        .as_str()
+        .unwrap()
+        .contains("Stop it first"));
+
+    let (status, body) = patch(false).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    bench.settle("completed").await;
+    let (status, body) = patch(true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    drop(app);
+    bench.close();
 }

@@ -755,11 +755,15 @@ async fn handle_upsert_input_receipt(
     rec_map
         .entry("enqueue_archive_projection".to_string())
         .or_insert(Value::Bool(false));
+    rec_map
+        .entry("automated".to_string())
+        .or_insert(Value::Bool(false));
     let rec_val = Value::Object(rec_map);
     let rec = match require_exact_keys(
         &rec_val,
         &[
             "archive_session_input_id",
+            "automated",
             "client_request_id",
             "control_command_id",
             "delivery_request_id",
@@ -937,6 +941,15 @@ async fn handle_upsert_input_receipt(
             None,
         );
     }
+    let Some(automated) = rec["automated"].as_bool() else {
+        return error_response(
+            id,
+            "invalid_request",
+            "receipt.automated must be a boolean",
+            false,
+            None,
+        );
+    };
     let error = match &rec["error"] {
         Value::Null => None,
         Value::Object(_) => Some(rec["error"].clone()),
@@ -974,6 +987,7 @@ async fn handle_upsert_input_receipt(
         delivery_request_id,
         error,
         expires_at,
+        automated,
     };
 
     match ctx

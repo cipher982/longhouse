@@ -106,6 +106,12 @@ pub fn start(config: StartConfig) -> Result<StartResult> {
             unreachable!("live OpenCode state was handled above");
         }
     }
+    let mut conversation = crate::conversation_lock::ConversationLock::acquire(
+        &crate::config::get_longhouse_home()?,
+        "opencode",
+        &session_id,
+        config.resume_provider_session_id.as_deref(),
+    )?;
     fs::create_dir_all(state_dir.join("logs"))?;
     let binary = resolve_binary(config.opencode_bin)?;
     let password = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
@@ -125,8 +131,7 @@ pub fn start(config: StartConfig) -> Result<StartResult> {
     // This process is the paired engine binary, so the registered command is
     // absolute and remains valid even when the facade is not on PATH.
     let model = configured_model(config.model.as_deref());
-    let mcp_config =
-        opencode_mcp_config(&engine, &session_id, coordination_token, model.as_deref());
+    let mcp_config = opencode_mcp_config(&engine, model.as_deref());
     // OpenCode 1.18.x treats `--port 0` as the default server port (4096)
     // instead of asking the OS for an ephemeral port. A Resume can therefore
     // reconnect to a dead/stale server or collide with another factory case.
@@ -141,7 +146,7 @@ pub fn start(config: StartConfig) -> Result<StartResult> {
         .stdin(Stdio::null())
         .stdout(Stdio::from(log.try_clone()?))
         .stderr(Stdio::from(log));
-    configure_opencode_environment(&mut command, &session_id, &password, &mcp_config)?;
+    configure_opencode_environment(&mut command, &password, &mcp_config)?;
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -149,6 +154,14 @@ pub fn start(config: StartConfig) -> Result<StartResult> {
     }
     let mut child = command.spawn().context("start stock OpenCode server")?;
     let pid = child.id();
+    if let Err(error) = conversation.publish_channel(
+        &run_id,
+        pid,
+        json!({"coordination_token": coordination_token}),
+    ) {
+        let _ = stop_pid(pid);
+        return Err(error);
+    }
     let started = Instant::now();
     let server_url = loop {
         if let Some(url) = read_listen_url(&log_path)? {
@@ -188,6 +201,7 @@ pub fn start(config: StartConfig) -> Result<StartResult> {
                 config.display_name.as_deref(),
             ))?,
         };
+        conversation.bind_native(&provider_session_id)?;
         let (process_start_time, process_command) = process_identity(pid).unwrap_or_default();
         let now = chrono::Utc::now().to_rfc3339();
         let payload = json!({
@@ -202,6 +216,7 @@ pub fn start(config: StartConfig) -> Result<StartResult> {
         });
         write_private_json(&state_path, &payload)?;
         write_provider_binding(&provider_binding_path(&session_id)?, &payload)?;
+        conversation.hand_off()?;
         Ok(StartResult {
             session_id,
             provider_session_id,
@@ -214,28 +229,14 @@ pub fn start(config: StartConfig) -> Result<StartResult> {
     result
 }
 
-fn opencode_mcp_config(
-    engine: &Path,
-    session_id: &str,
-    coordination_token: Option<&str>,
-    model: Option<&str>,
-) -> serde_json::Value {
-    // A launch without authority gets no token variable (an empty string would
-    // look like a credential); the coordination server mints authority on
-    // demand once registration recovers.
-    let mut environment = json!({
-        crate::claude_channel_server::MCP_ROLE_ENV: crate::claude_channel_server::MCP_ROLE_COORDINATION,
-        "LONGHOUSE_MANAGED_SESSION_ID": session_id,
-    });
-    if let Some(token) = coordination_token {
-        environment["LONGHOUSE_COORDINATION_TOKEN"] = json!(token);
-    }
+fn opencode_mcp_config(engine: &Path, model: Option<&str>) -> serde_json::Value {
+    // The stock server exports its configuration to tools. Give MCP a
+    // generic command and resolve authority from its parent on startup.
     let mut config = json!({
         "mcp": {
             "longhouse": {
                 "type": "local",
-                "command": [engine, "claude-channel", "serve"],
-                "environment": environment,
+                "command": [engine, "opencode-coordination"],
                 "enabled": true,
             }
         }
@@ -248,11 +249,10 @@ fn opencode_mcp_config(
 
 fn configure_opencode_environment(
     command: &mut Command,
-    session_id: &str,
     password: &str,
     mcp_config: &serde_json::Value,
 ) -> Result<()> {
-    ManagedIdentity::new(ManagedProvider::Opencode, session_id).apply(command, &[]);
+    ManagedIdentity::new(ManagedProvider::Opencode).apply(command, &[]);
     command
         .env("OPENCODE_SERVER_USERNAME", USERNAME)
         .env("OPENCODE_SERVER_PASSWORD", password)
@@ -331,14 +331,8 @@ pub fn attach(
             &state.provider_session_id,
         ])
         .current_dir(&state.cwd);
-    // An attached TUI is a real interactive provider process on a managed
-    // session, so it carries the same identity as the launch. Codex's attach
-    // always did; this one did not.
-    ManagedIdentity::new(
-        ManagedProvider::Opencode,
-        normalize_uuid(session_id, "session_id")?,
-    )
-    .apply(&mut command, &[]);
+    normalize_uuid(session_id, "session_id")?;
+    ManagedIdentity::new(ManagedProvider::Opencode).apply(&mut command, &[]);
     command
         .env("OPENCODE_SERVER_USERNAME", &state.username)
         .env("OPENCODE_SERVER_PASSWORD", &state.password);
@@ -1534,6 +1528,17 @@ fn update_provider_session_id(
             history.push(Value::String(previous));
         }
     }
+    if let Some(pid) = state["pid"].as_u64() {
+        crate::conversation_lock::ExecutionOwner::rotate_server(
+            &crate::config::get_longhouse_home()?,
+            u32::try_from(pid)?,
+            longhouse_session_id,
+            state["run_id"]
+                .as_str()
+                .context("missing OpenCode server run")?,
+            provider_session_id,
+        )?;
+    }
     state["provider_session_id"] = Value::String(provider_session_id.to_string());
     state["updated_at"] = Value::String(chrono::Utc::now().to_rfc3339());
     write_private_json(state_path, &state)?;
@@ -2010,61 +2015,23 @@ mod tests {
     }
 
     #[test]
-    fn mcp_config_without_authority_omits_token() {
-        let config = opencode_mcp_config(
-            Path::new("/opt/longhouse-engine"),
-            "11111111-1111-4111-8111-111111111111",
-            None,
-            None,
-        );
-        let environment = &config["mcp"]["longhouse"]["environment"];
-        assert_eq!(environment["LONGHOUSE_MCP_ROLE"], "coordination");
-        assert!(environment["LONGHOUSE_COORDINATION_TOKEN"].is_null());
-    }
-
-    #[test]
-    fn mcp_config_scopes_coordination_authority_to_the_server() {
-        // Spawns a subprocess or reads the process table: hold the shared
-        // agent-state lock, so a concurrent test cannot empty PATH or move a
-        // global tree under it.
-        let _guard = crate::console_adapter::agent_state_guard();
-        let config = opencode_mcp_config(
-            Path::new("/opt/longhouse-engine"),
-            "11111111-1111-4111-8111-111111111111",
-            Some("session-secret"),
-            None,
-        );
+    fn mcp_config_never_exports_the_session_or_token_to_tools() {
+        let config = opencode_mcp_config(Path::new("/opt/longhouse-engine"), None);
         let server = &config["mcp"]["longhouse"];
-        assert_eq!(server["command"][0], "/opt/longhouse-engine");
-        assert_eq!(server["command"][1], "claude-channel");
-        assert_eq!(server["command"][2], "serve");
         assert_eq!(
-            server["environment"]["LONGHOUSE_COORDINATION_TOKEN"],
-            "session-secret"
+            server["command"],
+            json!(["/opt/longhouse-engine", "opencode-coordination"])
         );
-        assert_eq!(server["environment"]["LONGHOUSE_MCP_ROLE"], "coordination");
-        assert_eq!(
-            server["environment"]["LONGHOUSE_MANAGED_SESSION_ID"],
-            "11111111-1111-4111-8111-111111111111"
-        );
-
+        assert!(server.get("environment").is_none());
         let configured = opencode_mcp_config(
             Path::new("/opt/longhouse-engine"),
-            "11111111-1111-4111-8111-111111111111",
-            Some("session-secret"),
             Some("openrouter/deepseek/deepseek-v4-flash"),
         );
         assert_eq!(configured["model"], "openrouter/deepseek/deepseek-v4-flash");
 
         let mut command = Command::new("opencode");
         command.env("LONGHOUSE_COORDINATION_TOKEN", "ambient-parent-secret");
-        configure_opencode_environment(
-            &mut command,
-            "11111111-1111-4111-8111-111111111111",
-            "server-password",
-            &config,
-        )
-        .unwrap();
+        configure_opencode_environment(&mut command, "server-password", &config).unwrap();
         let envs = command
             .get_envs()
             .map(|(key, value)| {
@@ -2077,10 +2044,7 @@ mod tests {
         assert_eq!(envs["LONGHOUSE_COORDINATION_TOKEN"], None);
         let embedded: serde_json::Value =
             serde_json::from_str(envs["OPENCODE_CONFIG_CONTENT"].as_deref().unwrap()).unwrap();
-        assert_eq!(
-            embedded["mcp"]["longhouse"]["environment"]["LONGHOUSE_COORDINATION_TOKEN"],
-            "session-secret"
-        );
+        assert_eq!(embedded, config);
     }
 
     #[test]

@@ -500,3 +500,28 @@ export function registerLonghouseCoordination(
     },
   );
 }
+
+import { execFileSync } from "node:child_process";
+
+interface ManagedChannel {
+  sessionId: string;
+  socketPath: string;
+  authToken: string;
+  initialPrompt?: string;
+  initialPromptDelivered?: boolean;
+  runtimeUrl: string;
+  coordinationToken?: string;
+}
+
+// The launcher supplies only the path of the engine. The kernel supplies
+// our PID to the resolver. Never copy this result into process.env.
+function managedChannel(provider: "omp" | "pi", native?: string): ManagedChannel {
+  const args = ["managed-channel", provider];
+  if (native) args.push(native);
+  return JSON.parse(execFileSync("__LONGHOUSE_ENGINE__", args, {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+    timeout: 5000,
+    maxBuffer: 16 * 1024 * 1024,
+  }));
+}

@@ -873,11 +873,11 @@ fn app_server_command(
         command.env("HOME", home);
         command.env("CODEX_HOME", home.join(".codex"));
     }
-    if let Some(session_id) = hook_session_id {
+    if hook_session_id.is_some() {
         // Through the shared overlay so the canary's environment matches what a
         // real launch produces. A canary that diverges from production proves
         // less than it appears to.
-        ManagedIdentity::new(ManagedProvider::Codex, session_id).apply(&mut command, &[]);
+        ManagedIdentity::new(ManagedProvider::Codex).apply(&mut command, &[]);
     }
     command
 }

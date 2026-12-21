@@ -929,6 +929,31 @@ export function registerLonghouseCoordination(
     },
   );
 }
+
+import { execFileSync } from "node:child_process";
+
+interface ManagedChannel {
+  sessionId: string;
+  socketPath: string;
+  authToken: string;
+  initialPrompt?: string;
+  initialPromptDelivered?: boolean;
+  runtimeUrl: string;
+  coordinationToken?: string;
+}
+
+// The launcher supplies only the path of the engine. The kernel supplies
+// our PID to the resolver. Never copy this result into process.env.
+function managedChannel(provider: "omp" | "pi", native?: string): ManagedChannel {
+  const args = ["managed-channel", provider];
+  if (native) args.push(native);
+  return JSON.parse(execFileSync("__LONGHOUSE_ENGINE__", args, {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+    timeout: 5000,
+    maxBuffer: 16 * 1024 * 1024,
+  }));
+}
 // END GENERATED COORDINATION RUNTIME
 
 type ImageContent = { type: "image"; data: string; mimeType: string };
@@ -957,10 +982,11 @@ const userContent = (text: string, attachments: unknown): string | (TextContent 
 
 type Frame = Record<string, unknown>;
 
-const socketPath = process.env.LONGHOUSE_PI_HELM_CHANNEL_PATH;
-const authToken = process.env.LONGHOUSE_PI_HELM_CHANNEL_TOKEN;
-const launchSessionId = process.env.LONGHOUSE_MANAGED_SESSION_ID;
-const initialPrompt = process.env.LONGHOUSE_PI_HELM_INITIAL_PROMPT;
+const launch = managedChannel("pi");
+const socketPath = launch.socketPath;
+const authToken = launch.authToken;
+const launchSessionId = launch.sessionId;
+const initialPrompt = launch.initialPrompt;
 const MAX_FRAME_BYTES = 512 * 1024;
 const MAX_LIVE_TEXT_DELTA_LENGTH = 4096;
 const MAX_TOOL_ARGS_LENGTH = 2048;
@@ -1035,7 +1061,8 @@ export const sentEntryId = async (
 export default function (pi: ExtensionAPI) {
   // Coordination authority arrives at launch, or later through a
   // coordination_authority frame when registration recovers in the background.
-  let coordinationToken = (process.env.LONGHOUSE_COORDINATION_TOKEN ?? "").trim();
+  const settings = managedChannel("pi");
+  let coordinationToken = (settings.coordinationToken ?? "").trim();
   // Every session file this launch has spoken for; a context whose file sits
   // inside one of their artifact directories is a child session, the same
   // fence OMP uses because an agent-kind check alone proved insufficient there.
@@ -1056,7 +1083,7 @@ export default function (pi: ExtensionAPI) {
     return false;
   };
   registerLonghouseCoordination(pi, {
-    runtimeUrl: (process.env.LONGHOUSE_PI_HELM_URL ?? "").trim().replace(/\/+$/, ""),
+    runtimeUrl: (settings.runtimeUrl ?? "").trim().replace(/\/+$/, ""),
     sessionId: launchSessionId!,
     token: () => coordinationToken,
     isSubagent: isChildSession,
@@ -1368,6 +1395,8 @@ export default function (pi: ExtensionAPI) {
   };
 
   pi.on("session_start", async (event, ctx) => {
+    if (isChildSession(ctx)) return;
+    managedChannel("pi", ctx.sessionManager.getSessionId());
     const file = sessionFileOf(ctx);
     if (file && !isChildSession(ctx)) ownedSessionFiles.add(file);
     shuttingDown = false;

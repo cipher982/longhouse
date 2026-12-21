@@ -10,7 +10,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{Duration as ChronoDuration, Utc};
-use longhouse_catalog_core::inputs::MAX_DELIVERY_AGE_SECS;
+use longhouse_catalog_core::inputs::{delivery_was_unknown, MAX_DELIVERY_AGE_SECS};
 use longhouse_catalog_core::session_views::input_activity_state;
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Map, Value};
@@ -116,9 +116,11 @@ fn receipt_upsert_payload(
     control_command_id: Option<&str>,
     delivery_request_id: Option<&str>,
     expires_at: Option<&str>,
+    automated: bool,
 ) -> Value {
     json!({
         "receipt": {
+            "automated": automated,
             "owner_id": owner_id,
             "session_id": session.id,
             "provider": provider,
@@ -135,6 +137,191 @@ fn receipt_upsert_payload(
             "expires_at": expires_at,
         }
     })
+}
+
+fn admission_blocked_err(blocked: &Value, crid: &str) -> Response {
+    rejected_input_err(
+        StatusCode::CONFLICT,
+        str_field(blocked, "code").unwrap_or("input_refused"),
+        str_field(blocked, "message").unwrap_or("This session refuses automated input."),
+        crid,
+    )
+}
+
+/// The receipt a `client_request_id` already has. `Err` when the catalog could
+/// not say: sending then could deliver the input twice.
+async fn read_existing_receipt(
+    state: &AppState,
+    owner_id: i64,
+    session_id: &str,
+    crid: &str,
+) -> Result<Option<Value>, Response> {
+    match state
+        .catalog
+        .call(
+            "session.input.receipt.read.v2",
+            json!({
+                "owner_id": owner_id,
+                "session_id": session_id,
+                "client_request_id": crid,
+            }),
+        )
+        .await
+    {
+        Ok(v) if v.get("found").and_then(Value::as_bool) == Some(true) => {
+            Ok(v.get("receipt").filter(|r| r.is_object()).cloned())
+        }
+        Ok(_) => Ok(None),
+        Err(_) => Err(unknown_input_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "input_receipt_unknown",
+            "The server could not confirm this operation; retry with the same client_request_id.",
+            crid,
+            None,
+        )),
+    }
+}
+
+/// Answer a repeated request from the receipt it already has. Nothing is sent
+/// again, whatever the receipt says: a delivery whose outcome is unknown may
+/// have reached the provider, so it stays `unknown` until evidence settles it.
+fn replay_receipt_response(
+    state: &AppState,
+    owner_id: i64,
+    req: &NormalizedInputRequest,
+    payload_digest: Option<&str>,
+    existing: &Value,
+) -> Response {
+    let crid = &req.client_request_id;
+    let turn = existing.get("turn").filter(|t| t.is_object());
+    let ex_status = str_field(existing, "status").unwrap_or(INPUT_STATUS_QUEUED);
+    let ex_id = str_field(existing, "id");
+    let same_text = existing.get("text").and_then(Value::as_str) == Some(req.text.as_str());
+    // A Console turn keeps its attachment digest on the turn, not the receipt.
+    let same_files =
+        turn.is_some() || existing.get("payload_digest").and_then(Value::as_str) == payload_digest;
+    if !same_text || !same_files {
+        return json_err(
+            StatusCode::CONFLICT,
+            input_error_detail(
+                "input_conflict",
+                "client_request_id was reused with different content",
+                "accepted",
+                Some(ex_status),
+                Some(crid),
+                ex_id,
+                None,
+            ),
+        );
+    }
+    let unknown = delivery_was_unknown(ex_status, str_field(existing, "error_json"));
+    if matches!(ex_status, INPUT_STATUS_FAILED | INPUT_STATUS_CANCELLED) && !unknown {
+        return json_err(
+            StatusCode::CONFLICT,
+            input_error_detail(
+                "input_already_rejected",
+                "This submitted input already reached a terminal delivery state.",
+                "accepted",
+                Some(ex_status),
+                Some(crid),
+                ex_id,
+                None,
+            ),
+        );
+    }
+    let outcome = match ex_status {
+        INPUT_STATUS_DELIVERED => "sent",
+        INPUT_STATUS_QUEUED => "queued",
+        _ => "unknown",
+    };
+    (
+        StatusCode::OK,
+        Json(json!({
+            "outcome": outcome,
+            "disposition": "accepted",
+            "input_id": existing
+                .get("archive_session_input_id")
+                .cloned()
+                .unwrap_or(Value::Null),
+            "live_input_id": ex_id,
+            "client_request_id": crid,
+            "turn": turn.map(|t| console_turn_receipt_json(t, ex_id)),
+            "intent": str_field(existing, "intent").unwrap_or(&req.intent),
+            "queued": [],
+            "receipt": project_optional_receipt(state, owner_id, Some(existing)),
+        })),
+    )
+        .into_response()
+}
+
+/// Insert this input's receipt. `Ok` hands the caller the only right to deliver
+/// it. `Err` is the answer to return: another request with the same id got
+/// there first, the session refuses automated input, or the catalog could not say.
+async fn admit_receipt(
+    state: &AppState,
+    owner_id: i64,
+    req: &NormalizedInputRequest,
+    payload_digest: Option<&str>,
+    payload: Value,
+) -> Result<Value, Response> {
+    let crid = &req.client_request_id;
+    let Ok(admitted) = state
+        .catalog
+        .call("session.input.receipt.upsert.v2", payload)
+        .await
+    else {
+        return Err(unknown_input_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "input_receipt_unknown",
+            "The server could not confirm this operation; retry with the same client_request_id.",
+            crid,
+            None,
+        ));
+    };
+    if let Some(blocked) = admitted.get("blocked").filter(|b| b.is_object()) {
+        return Err(admission_blocked_err(blocked, crid));
+    }
+    match admitted.get("receipt").filter(|r| r.is_object()) {
+        Some(_) if admitted.get("created").and_then(Value::as_bool) == Some(true) => Ok(admitted),
+        Some(existing) => Err(replay_receipt_response(
+            state,
+            owner_id,
+            req,
+            payload_digest,
+            existing,
+        )),
+        None => Err(unknown_input_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "input_receipt_unknown",
+            "The server could not confirm this operation; retry with the same client_request_id.",
+            crid,
+            None,
+        )),
+    }
+}
+
+/// Drop the receipt of an input that certainly did not reach the provider, so
+/// the same request may be sent again. A receipt a Console turn owns stays.
+async fn withdraw_receipt(
+    state: &AppState,
+    session_id: &str,
+    receipt_id: &str,
+    delivery_request_id: &str,
+) {
+    if receipt_id.is_empty() {
+        return;
+    }
+    let _ = state
+        .catalog
+        .call(
+            "session.input.steer.withdraw.v2",
+            json!({
+                "session_id": session_id,
+                "receipt_id": receipt_id,
+                "delivery_request_id": delivery_request_id,
+            }),
+        )
+        .await;
 }
 
 fn project_optional_receipt(state: &AppState, owner_id: i64, receipt: Option<&Value>) -> Value {
@@ -167,6 +354,17 @@ pub(super) struct NormalizedInputRequest {
     pub(super) model: Option<String>,
     pub(super) effort_specified: bool,
     pub(super) effort: Option<String>,
+    /// No human sent this (an agent, a machine token). The catalog refuses it
+    /// on a closed or Done session and past the automated-input limit.
+    pub(super) automated: bool,
+}
+
+/// A steer the running turn definitely refused, on its way to being the next
+/// Console turn: the receipt it already has and the images already stored for it.
+pub(super) struct RefusedSteer<'a> {
+    receipt_id: &'a str,
+    delivery_request_id: &'a str,
+    attachment_refs: Vec<Value>,
 }
 
 pub(super) async fn enqueue_console_turn_input(
@@ -175,6 +373,7 @@ pub(super) async fn enqueue_console_turn_input(
     owner_id: i64,
     req: &NormalizedInputRequest,
     uploads: Option<&InputUploads>,
+    refused_steer: Option<&RefusedSteer<'_>>,
 ) -> Response {
     let crid = &req.client_request_id;
     let resolved_effort = if req.effort_specified {
@@ -197,37 +396,12 @@ pub(super) async fn enqueue_console_turn_input(
     let mut group_id: Option<String> = None;
     let mut stored_refs: Vec<Value> = Vec::new();
 
-    if let Some(up) = uploads {
-        let existing_rec = state
-            .catalog
-            .call(
-                "session.input.receipt.read.v2",
-                json!({
-                    "owner_id": owner_id,
-                    "session_id": session.id,
-                    "client_request_id": crid,
-                }),
-            )
-            .await;
-        let existing = match existing_rec {
-            Ok(v) if v.get("found").and_then(Value::as_bool) == Some(true) => {
-                v.get("receipt").cloned()
-            }
-            Ok(_) => None,
-            Err(_) => {
-                return json_err(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    input_error_detail(
-                        "input_receipt_unknown",
-                        "The server could not confirm this operation; retry with the same client_request_id.",
-                        "unknown",
-                        None,
-                        Some(crid),
-                        None,
-                        None,
-                    ),
-                );
-            }
+    if let Some(refused) = refused_steer {
+        stored_refs = refused.attachment_refs.clone();
+    } else if let Some(up) = uploads {
+        let existing = match read_existing_receipt(state, owner_id, &session.id, crid).await {
+            Ok(existing) => existing,
+            Err(resp) => return resp,
         };
         if existing.is_none() {
             let gid = Uuid::new_v4().hyphenated().to_string();
@@ -267,6 +441,11 @@ pub(super) async fn enqueue_console_turn_input(
         json!(uploads.map(|u| u.console_digest.as_str())),
     );
     turn_obj.insert("intent".to_string(), json!(console_intent));
+    turn_obj.insert("automated".to_string(), json!(req.automated));
+    turn_obj.insert(
+        "refused_steer_delivery_id".to_string(),
+        json!(refused_steer.map(|r| r.delivery_request_id)),
+    );
     if req.model_specified {
         turn_obj.insert(
             "model".to_string(),
@@ -339,6 +518,25 @@ pub(super) async fn enqueue_console_turn_input(
                 None,
                 None,
             ),
+        );
+    }
+    if let Some(blocked) = enqueue_res.get("blocked").filter(|b| b.is_object()) {
+        if let Some(ref gid) = group_id {
+            delete_uploads_for_receipt(state, owner_id, &session.id, gid).await;
+        }
+        return admission_blocked_err(blocked, crid);
+    }
+    // This request already entered a running turn, or may have.
+    if enqueue_res.get("receipt_only").and_then(Value::as_bool) == Some(true) {
+        if let Some(ref gid) = group_id {
+            delete_uploads_for_receipt(state, owner_id, &session.id, gid).await;
+        }
+        return replay_receipt_response(
+            state,
+            owner_id,
+            req,
+            uploads.map(|u| u.payload_digest.as_str()),
+            enqueue_res.get("receipt").unwrap_or(&Value::Null),
         );
     }
     if enqueue_res
@@ -543,7 +741,7 @@ pub(super) async fn steer_console_session_input(
 
     let Some(turn) = active_turn else {
         if req.intent == INPUT_INTENT_AUTO {
-            return enqueue_console_turn_input(state, session, owner_id, req, uploads).await;
+            return enqueue_console_turn_input(state, session, owner_id, req, uploads, None).await;
         }
         return steer_refused(STEER_REQUIRES_ACTIVE_TURN, crid);
     };
@@ -560,7 +758,7 @@ pub(super) async fn steer_console_session_input(
             requested_effort.as_deref(),
         )
     {
-        return enqueue_console_turn_input(state, session, owner_id, req, uploads).await;
+        return enqueue_console_turn_input(state, session, owner_id, req, uploads, None).await;
     }
 
     let provider = str_field(turn, "provider").unwrap_or(&session.provider);
@@ -572,7 +770,7 @@ pub(super) async fn steer_console_session_input(
 
     if !provider_supports_steer(provider) {
         if req.intent == INPUT_INTENT_AUTO {
-            return enqueue_console_turn_input(state, session, owner_id, req, uploads).await;
+            return enqueue_console_turn_input(state, session, owner_id, req, uploads, None).await;
         }
         return rejected_input_err(
             StatusCode::CONFLICT,
@@ -585,7 +783,7 @@ pub(super) async fn steer_console_session_input(
     let cap = format!("{provider}.turn_steer");
     if !machine_supports_capability(state, owner_id, device_id, &cap).await {
         if req.intent == INPUT_INTENT_AUTO {
-            return enqueue_console_turn_input(state, session, owner_id, req, uploads).await;
+            return enqueue_console_turn_input(state, session, owner_id, req, uploads, None).await;
         }
         return rejected_input_err(
             StatusCode::CONFLICT,
@@ -605,7 +803,7 @@ pub(super) async fn steer_console_session_input(
         .await
     {
         if req.intent == INPUT_INTENT_AUTO {
-            return enqueue_console_turn_input(state, session, owner_id, req, uploads).await;
+            return enqueue_console_turn_input(state, session, owner_id, req, uploads, None).await;
         }
         return rejected_input_err(
             StatusCode::CONFLICT,
@@ -626,37 +824,32 @@ pub(super) async fn steer_console_session_input(
     // Persist delivering receipt before sending command.
     let delivery_request_id = Uuid::new_v4().simple().to_string();
     let command_id = console_steer_command_id(run_id, crid);
-    let receipt_res = match state
-        .catalog
-        .call(
-            "session.input.receipt.upsert.v2",
-            receipt_upsert_payload(
-                owner_id,
-                session,
-                provider,
-                Some(device_id),
-                &req.text,
-                applied_intent,
-                INPUT_STATUS_DELIVERING,
-                crid,
-                uploads.map(|u| u.payload_digest.as_str()),
-                Some(&command_id),
-                Some(&delivery_request_id),
-                None,
-            ),
-        )
-        .await
+    let payload_digest = uploads.map(|u| u.payload_digest.as_str());
+    let receipt_res = match admit_receipt(
+        state,
+        owner_id,
+        req,
+        payload_digest,
+        receipt_upsert_payload(
+            owner_id,
+            session,
+            provider,
+            Some(device_id),
+            &req.text,
+            applied_intent,
+            INPUT_STATUS_DELIVERING,
+            crid,
+            payload_digest,
+            Some(&command_id),
+            Some(&delivery_request_id),
+            None,
+            req.automated,
+        ),
+    )
+    .await
     {
         Ok(v) => v,
-        Err(_) => {
-            return unknown_input_err(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "input_receipt_unknown",
-                "The server could not confirm this operation; retry with the same client_request_id.",
-                crid,
-                None,
-            );
-        }
+        Err(resp) => return resp,
     };
 
     let receipt_id = ptr_str(&receipt_res, "/receipt/id")
@@ -671,6 +864,7 @@ pub(super) async fn steer_console_session_input(
             {
                 Ok(r) => att_refs = r,
                 Err(_) => {
+                    withdraw_receipt(state, &session.id, &receipt_id, &delivery_request_id).await;
                     return json_err(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         input_error_detail(
@@ -697,7 +891,7 @@ pub(super) async fn steer_console_session_input(
         "session_id": session.id,
     });
     if !att_refs.is_empty() {
-        payload["attachments"] = json!(att_refs);
+        payload["attachments"] = json!(&att_refs);
     }
 
     let cmd_res = state
@@ -748,7 +942,14 @@ pub(super) async fn steer_console_session_input(
                 .and_then(|d| d.get("message"))
                 .and_then(Value::as_str)
                 .unwrap_or("Console steer failed");
-            if err_code == "steer_outcome_unknown" || err_code == "delivery_unknown" {
+            if matches!(
+                err_code,
+                "steer_outcome_unknown"
+                    | "delivery_unknown"
+                    | "command_indeterminate"
+                    | "provider_unknown"
+                    | "provider_delivery_unknown"
+            ) {
                 return json_err(
                     INPUT_OUTCOME_UNKNOWN_STATUS,
                     input_error_detail(
@@ -766,29 +967,32 @@ pub(super) async fn steer_console_session_input(
                     ),
                 );
             }
-            if !receipt_id.is_empty() {
-                let _ = state
-                    .catalog
-                    .call(
-                        "session.input.steer.withdraw.v2",
-                        json!({
-                            "session_id": session.id,
-                            "receipt_id": receipt_id,
-                            "delivery_request_id": delivery_request_id,
-                        }),
-                    )
-                    .await;
-            }
+            let turn_refused = matches!(
+                err_code,
+                "turn_ended" | "turn_not_steerable" | "no_active_turn" | "turn_active"
+            );
             // An `auto` the running turn could not take (it ended first, or the
             // Machine Agent cannot run this command inside it) starts the next
-            // Console turn instead.
-            if req.intent == INPUT_INTENT_AUTO
-                && matches!(
-                    err_code,
-                    "turn_ended" | "turn_not_steerable" | "no_active_turn" | "turn_active"
+            // Console turn instead, on the receipt it already has.
+            if turn_refused && req.intent == INPUT_INTENT_AUTO {
+                let refused = RefusedSteer {
+                    receipt_id: &receipt_id,
+                    delivery_request_id: &delivery_request_id,
+                    attachment_refs: att_refs,
+                };
+                return queue_refused_steer(state, session, owner_id, req, uploads, &refused).await;
+            }
+            if turn_refused {
+                withdraw_receipt(state, &session.id, &receipt_id, &delivery_request_id).await;
+            } else if !receipt_id.is_empty() {
+                finish_receipt(
+                    state,
+                    &receipt_id,
+                    &delivery_request_id,
+                    INPUT_STATUS_FAILED,
+                    Some(format!("{err_code}: {err_msg}").chars().take(500).collect()),
                 )
-            {
-                return enqueue_console_turn_input(state, session, owner_id, req, uploads).await;
+                .await;
             }
             json_err(
                 StatusCode::CONFLICT,
@@ -805,6 +1009,24 @@ pub(super) async fn steer_console_session_input(
                     },
                     None,
                 ),
+            )
+        }
+        // The machine has no control channel, so the command was never sent.
+        Err("machine_offline") => {
+            let refused = RefusedSteer {
+                receipt_id: &receipt_id,
+                delivery_request_id: &delivery_request_id,
+                attachment_refs: att_refs,
+            };
+            if req.intent == INPUT_INTENT_AUTO {
+                return queue_refused_steer(state, session, owner_id, req, uploads, &refused).await;
+            }
+            withdraw_receipt(state, &session.id, &receipt_id, &delivery_request_id).await;
+            rejected_input_err(
+                StatusCode::CONFLICT,
+                "machine_unreachable",
+                "The machine running this session is offline; nothing was sent.",
+                crid,
             )
         }
         Err(reason) => json_err(
@@ -826,6 +1048,33 @@ pub(super) async fn steer_console_session_input(
     }
 }
 
+/// Move a refused steer's receipt to a new Console turn. If no turn took it,
+/// the receipt is withdrawn: the input was refused and never sent.
+async fn queue_refused_steer(
+    state: &AppState,
+    session: &LoadedSession,
+    owner_id: i64,
+    req: &NormalizedInputRequest,
+    uploads: Option<&InputUploads>,
+    refused: &RefusedSteer<'_>,
+) -> Response {
+    let resp =
+        enqueue_console_turn_input(state, session, owner_id, req, uploads, Some(refused)).await;
+    withdraw_receipt(
+        state,
+        &session.id,
+        refused.receipt_id,
+        refused.delivery_request_id,
+    )
+    .await;
+    resp
+}
+
+/// Admit one input to a session and deliver or queue it.
+///
+/// `client_request_id` is the input's identity for its whole life. A repeated
+/// request is answered from its receipt before anything else is checked, and
+/// the catalog admits only one of several concurrent requests.
 pub(super) async fn handle_unified_session_input(
     state: &AppState,
     session: &LoadedSession,
@@ -892,6 +1141,26 @@ pub(super) async fn handle_unified_session_input(
         req
     };
 
+    let payload_digest = uploads.map(|u| u.payload_digest.as_str());
+    let existing = match read_existing_receipt(state, owner_id, &session.id, crid).await {
+        Ok(existing) => existing,
+        Err(resp) => return resp,
+    };
+    if let Some(existing) = &existing {
+        // A request that became a Console turn is replayed by the enqueue,
+        // which also compares the turn's own model, effort and attachments.
+        if session.is_console() && existing.get("turn").is_some_and(Value::is_object) {
+            return enqueue_console_turn_input(state, session, owner_id, req, uploads, None).await;
+        }
+        return replay_receipt_response(state, owner_id, req, payload_digest, existing);
+    }
+    // The catalog decides this again when it admits the receipt.
+    if req.automated {
+        if let Err(resp) = require_agent_session_open_for_input(session) {
+            return resp;
+        }
+    }
+
     // Console session branch
     if session.is_console() {
         if session.session_state.disposition.state == "closed" {
@@ -928,7 +1197,7 @@ pub(super) async fn handle_unified_session_input(
         if req.intent == INPUT_INTENT_STEER || auto_enters_running {
             return steer_console_session_input(state, session, owner_id, req, uploads).await;
         }
-        return enqueue_console_turn_input(state, session, owner_id, req, uploads).await;
+        return enqueue_console_turn_input(state, session, owner_id, req, uploads, None).await;
     }
 
     // Managed-local Helm session branch
@@ -948,99 +1217,6 @@ pub(super) async fn handle_unified_session_input(
                 None,
             ),
         );
-    }
-
-    let payload_digest = uploads.map(|u| u.payload_digest.as_str());
-
-    // Idempotency check against existing live receipt
-    match state
-        .catalog
-        .call(
-            "session.input.receipt.read.v2",
-            json!({
-                "owner_id": owner_id,
-                "session_id": session.id,
-                "client_request_id": crid,
-            }),
-        )
-        .await
-    {
-        Ok(val) if val.get("found").and_then(Value::as_bool) == Some(true) => {
-            if let Some(existing) = val.get("receipt") {
-                let ex_text = existing.get("text").and_then(Value::as_str).unwrap_or("");
-                let ex_digest = existing.get("payload_digest").and_then(Value::as_str);
-                let ex_status = str_field(existing, "status").unwrap_or(INPUT_STATUS_QUEUED);
-                let ex_id = str_field(existing, "id");
-                if ex_text != req.text || ex_digest != payload_digest {
-                    return json_err(
-                        StatusCode::CONFLICT,
-                        input_error_detail(
-                            "input_conflict",
-                            "client_request_id was reused with different content",
-                            "accepted",
-                            Some(ex_status),
-                            Some(crid),
-                            ex_id,
-                            None,
-                        ),
-                    );
-                }
-                if matches!(ex_status, INPUT_STATUS_FAILED | INPUT_STATUS_CANCELLED) {
-                    return json_err(
-                        StatusCode::CONFLICT,
-                        input_error_detail(
-                            "input_already_rejected",
-                            "This submitted input already reached a terminal delivery state.",
-                            "accepted",
-                            Some(ex_status),
-                            Some(crid),
-                            ex_id,
-                            None,
-                        ),
-                    );
-                }
-                let outcome = match ex_status {
-                    INPUT_STATUS_DELIVERED => "sent",
-                    INPUT_STATUS_QUEUED => "queued",
-                    _ => "unknown",
-                };
-                let receipt_summary = project_optional_receipt(state, owner_id, Some(existing));
-                let existing_input_id = existing
-                    .get("archive_session_input_id")
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                return (
-                    StatusCode::OK,
-                    Json(json!({
-                        "outcome": outcome,
-                        "disposition": "accepted",
-                        "input_id": existing_input_id,
-                        "live_input_id": ex_id,
-                        "client_request_id": crid,
-                        "turn": Value::Null,
-                        "intent": str_field(existing, "intent").unwrap_or(&req.intent),
-                        "queued": [],
-                        "receipt": receipt_summary,
-                    })),
-                )
-                    .into_response();
-            }
-        }
-        Ok(_) => {}
-        Err(_) => {
-            return json_err(
-                StatusCode::SERVICE_UNAVAILABLE,
-                input_error_detail(
-                    "input_receipt_unknown",
-                    "The server could not confirm this operation; retry with the same client_request_id.",
-                    "unknown",
-                    None,
-                    Some(crid),
-                    None,
-                    None,
-                ),
-            );
-        }
     }
 
     // Compute canonical activity state in-process from the loaded session snapshot.
@@ -1144,37 +1320,31 @@ pub(super) async fn handle_unified_session_input(
                 .release(&session.id, Some(&delivery_request_id));
         }
         let expires_at = (Utc::now() + ChronoDuration::seconds(MAX_DELIVERY_AGE_SECS)).to_rfc3339();
-        let rec_res = match state
-            .catalog
-            .call(
-                "session.input.receipt.upsert.v2",
-                receipt_upsert_payload(
-                    owner_id,
-                    session,
-                    &session.provider,
-                    session.device_id.as_deref(),
-                    &req.text,
-                    &effective_intent,
-                    INPUT_STATUS_QUEUED,
-                    crid,
-                    payload_digest,
-                    None,
-                    None,
-                    Some(&expires_at),
-                ),
-            )
-            .await
+        let rec_res = match admit_receipt(
+            state,
+            owner_id,
+            req,
+            payload_digest,
+            receipt_upsert_payload(
+                owner_id,
+                session,
+                &session.provider,
+                session.device_id.as_deref(),
+                &req.text,
+                &effective_intent,
+                INPUT_STATUS_QUEUED,
+                crid,
+                payload_digest,
+                None,
+                None,
+                Some(&expires_at),
+                req.automated,
+            ),
+        )
+        .await
         {
             Ok(v) => v,
-            Err(_) => {
-                return unknown_input_err(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "input_receipt_unknown",
-                    "The server could not confirm this operation; retry with the same client_request_id.",
-                    crid,
-                    None,
-                );
-            }
+            Err(resp) => return resp,
         };
         let receipt_id = ptr_str(&rec_res, "/receipt/id").unwrap_or("").to_string();
         if let Some(up) = uploads {
@@ -1183,6 +1353,14 @@ pub(super) async fn handle_unified_session_input(
                     store_uploads_for_receipt(state, up, owner_id, &session.id, &receipt_id, false)
                         .await
                 {
+                    // Never send the text without the image it refers to.
+                    let _ = state
+                        .catalog
+                        .call(
+                            "session.input.cancel.v2",
+                            json!({ "session_id": session.id, "receipt_id": receipt_id }),
+                        )
+                        .await;
                     return resp;
                 }
             }
@@ -1221,42 +1399,38 @@ pub(super) async fn handle_unified_session_input(
     let control_command_id =
         managed_control_command_id(&session.id, cmd_type, &delivery_request_id);
 
-    let rec_res = match state
-        .catalog
-        .call(
-            "session.input.receipt.upsert.v2",
-            receipt_upsert_payload(
-                owner_id,
-                session,
-                &session.provider,
-                session.device_id.as_deref(),
-                &req.text,
-                &effective_intent,
-                INPUT_STATUS_DELIVERING,
-                crid,
-                payload_digest,
-                Some(&control_command_id),
-                Some(&delivery_request_id),
-                None,
-            ),
-        )
-        .await
+    let rec_res = match admit_receipt(
+        state,
+        owner_id,
+        req,
+        payload_digest,
+        receipt_upsert_payload(
+            owner_id,
+            session,
+            &session.provider,
+            session.device_id.as_deref(),
+            &req.text,
+            &effective_intent,
+            INPUT_STATUS_DELIVERING,
+            crid,
+            payload_digest,
+            Some(&control_command_id),
+            Some(&delivery_request_id),
+            None,
+            req.automated,
+        ),
+    )
+    .await
     {
         Ok(v) => v,
-        Err(_) => {
+        Err(resp) => {
             if send_lock_held {
                 state
                     .session_chat
                     .locks
                     .release(&session.id, Some(&delivery_request_id));
             }
-            return unknown_input_err(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "input_receipt_unknown",
-                "The server could not confirm this operation; retry with the same client_request_id.",
-                crid,
-                None,
-            );
+            return resp;
         }
     };
 
@@ -1276,6 +1450,7 @@ pub(super) async fn handle_unified_session_input(
                             .locks
                             .release(&session.id, Some(&delivery_request_id));
                     }
+                    withdraw_receipt(state, &session.id, &receipt_id, &delivery_request_id).await;
                     return json_err(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         input_error_detail(
@@ -1628,6 +1803,7 @@ fn normalize_input_request(
             model,
             effort_specified,
             effort,
+            automated: false,
         },
         body.source,
     ))
@@ -1706,9 +1882,7 @@ pub async fn create_session_input_agents_handler(
     {
         return resp;
     }
-    if let Err(resp) = require_agent_session_open_for_input(&session) {
-        return resp;
-    }
+    req.automated = true;
     let source = resolve_automated_input_source(raw_source.as_deref(), &headers, &principal);
     req.text = wrap_automated_input_text(&req.text, &source);
     if let Err(msg) = validate_session_input_utf8_size(&req.text) {
@@ -1848,6 +2022,7 @@ pub async fn create_session_input_multipart_handler(
         model,
         effort_specified: effort.is_some(),
         effort,
+        automated: false,
     };
 
     let resp =
@@ -2147,11 +2322,15 @@ pub struct SessionMessageRequest {
     source: Option<String>,
 }
 
+/// Send text now. The request has no id to replay by, so a human's send leaves
+/// no receipt. An automated one is still admitted by the catalog, which keeps a
+/// receipt for it: it counts toward the automated-input limit like any other.
 pub(super) async fn send_live_impl(
     state: &AppState,
     owner_id: i64,
     session: &LoadedSession,
     body: SessionMessageRequest,
+    automated: bool,
 ) -> Response {
     if body.message.is_empty() {
         return json_err(
@@ -2208,6 +2387,48 @@ pub(super) async fn send_live_impl(
             .into_response();
     }
 
+    let mut receipt_id: Option<String> = None;
+    if automated {
+        let req = NormalizedInputRequest {
+            text: body.message.clone(),
+            intent: INPUT_INTENT_AUTO.to_string(),
+            client_request_id: format!("send-live-{}", Uuid::new_v4().simple()),
+            report_id: None,
+            model_specified: false,
+            model: None,
+            effort_specified: false,
+            effort: None,
+            automated: true,
+        };
+        let command_id =
+            managed_control_command_id(&session.id, MANAGED_CONTROL_COMMAND_SEND_TEXT, &request_id);
+        let payload = receipt_upsert_payload(
+            owner_id,
+            session,
+            &session.provider,
+            session.device_id.as_deref(),
+            &req.text,
+            INPUT_INTENT_AUTO,
+            INPUT_STATUS_DELIVERING,
+            &req.client_request_id,
+            None,
+            Some(&command_id),
+            Some(&request_id),
+            None,
+            true,
+        );
+        match admit_receipt(state, owner_id, &req, None, payload).await {
+            Ok(admitted) => receipt_id = ptr_str(&admitted, "/receipt/id").map(String::from),
+            Err(resp) => {
+                state
+                    .session_chat
+                    .locks
+                    .release(&session.id, Some(&request_id));
+                return resp;
+            }
+        }
+    }
+
     let dispatched_at = Utc::now();
     let res = dispatch_managed_control_command(
         state,
@@ -2237,6 +2458,22 @@ pub(super) async fn send_live_impl(
             .or_else(|| str_field(&res.data, "stderr"))
             .or_else(|| str_field(&res.data, "stdout"))
             .unwrap_or("Managed control dispatch failed");
+        // An unknown outcome leaves the receipt delivering: the provider may
+        // have taken it, and the stale sweep records it as unknown.
+        if let Some(rid) = receipt_id
+            .as_deref()
+            .filter(|_| res.failure_reason.as_deref() != Some("indeterminate"))
+        {
+            let code = res.failure_reason.as_deref().unwrap_or("send_failed");
+            finish_receipt(
+                state,
+                rid,
+                &request_id,
+                INPUT_STATUS_FAILED,
+                Some(format!("{code}: {detail}").chars().take(500).collect()),
+            )
+            .await;
+        }
         if matches!(
             res.failure_reason.as_deref(),
             Some("turn_active" | "input_not_claimed")
@@ -2273,6 +2510,10 @@ pub(super) async fn send_live_impl(
             })),
         )
             .into_response();
+    }
+
+    if let Some(rid) = receipt_id.as_deref() {
+        finish_delivered(state, rid, &request_id, &res.data).await;
     }
 
     // Hold the lock until the turn this send opened ends, then deliver
@@ -2323,7 +2564,9 @@ pub async fn send_to_live_session_handler(
     {
         return resp;
     }
-    send_live_impl(&state, caller.owner_id, &session, body).await
+    let resp = send_live_impl(&state, caller.owner_id, &session, body, false).await;
+    stamp_owner_input_soon(&state, &session.id, caller.owner_id);
+    resp
 }
 
 /// `POST /api/agents/sessions/{session_id}/send-live`
@@ -2354,7 +2597,7 @@ pub async fn send_to_live_session_agents_handler(
         let source = resolve_automated_input_source(body.source.as_deref(), &headers, &principal);
         body.message = wrap_automated_input_text(&body.message, &source);
     }
-    send_live_impl(&state, principal.owner_id, &session, body).await
+    send_live_impl(&state, principal.owner_id, &session, body, true).await
 }
 
 pub(super) async fn interrupt_live_impl(

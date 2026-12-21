@@ -18,6 +18,7 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use crate::store::{CatalogReadStore, StoreError};
+use crate::store_input_admission::{refuse_automated_input, served_origin, ORIGIN_AUTOMATION};
 use crate::store_storage_writes::advance_transcript_revision;
 use crate::writer_runtime::CatalogWriteStore;
 
@@ -63,6 +64,9 @@ pub struct InputReceiptUpsertInput {
     pub delivery_request_id: Option<String>,
     pub error: Option<Value>,
     pub expires_at: Option<DateTime<Utc>>,
+    /// A machine sent this, not the owner: it must pass
+    /// [`refuse_automated_input`] and counts toward its limit.
+    pub automated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -452,10 +456,7 @@ pub(crate) fn load_full_receipt_dto(
         .query_row(&q, [receipt_id], |r| {
             let rid: String = r.get("id")?;
             let oid: i64 = r.get("owner_id")?;
-            let origin = r
-                .get::<_, Option<String>>("origin")?
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "user".to_string());
+            let origin = served_origin(r)?;
             let dto = receipt_dto(r, Value::Null, json!([]))?;
             Ok((rid, oid, origin, dto))
         })
@@ -567,10 +568,7 @@ fn receipt_dto(
     turn: Value,
     attachments: Value,
 ) -> rusqlite::Result<Value> {
-    let origin = row
-        .get::<_, Option<String>>("origin")?
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "user".to_string());
+    let origin = served_origin(row)?;
     let durable_at: Option<String> = row.get("durable_event_at")?;
     let created_at: Option<String> = row.get("created_at")?;
     let updated_at: Option<String> = row.get("updated_at")?;
@@ -880,10 +878,7 @@ impl CatalogWriteStore {
             );
             let receipt_val = conn
                 .query_row(&sel, [receipt_id], |r| {
-                    let origin = r
-                        .get::<_, Option<String>>("origin")?
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| "user".to_string());
+                    let origin = served_origin(r)?;
                     let turn_val = match &turn_row {
                         Some((tid, rid, _)) => json!({
                             "turn_id": tid,
@@ -907,6 +902,10 @@ impl CatalogWriteStore {
         })
     }
 
+    /// Drop the receipt of an input the machine definitely refused, or that was
+    /// never handed to it, so the sender may send the same request again. The
+    /// delivery attempt must still own it, and a receipt a Console turn owns
+    /// (a refused steer already moved to the next turn) stays.
     pub fn withdraw_refused_steer_receipt(
         &mut self,
         session_id: &str,
@@ -934,7 +933,7 @@ impl CatalogWriteStore {
                 .execute(
                     "DELETE FROM live_session_input_receipts \
                      WHERE session_id = ?1 AND id = ?2 AND delivery_request_id = ?3 \
-                       AND intent = 'steer' AND status = 'delivering'",
+                       AND status = 'delivering'",
                     params![session_id, receipt_id, delivery_request_id],
                 )
                 .map_err(StoreError::from)?;
@@ -1153,9 +1152,12 @@ impl CatalogWriteStore {
                             attempts,
                             error_json,
                         } => {
+                            // A refused steer now waits for the next turn, so
+                            // it no longer reads as steered once delivered.
                             conn.execute(
                                 "UPDATE live_session_input_receipts \
                                  SET status = 'queued', delivery_request_id = NULL, \
+                                     intent = CASE intent WHEN 'steer' THEN 'auto' ELSE intent END, \
                                      delivery_attempts = ?1, error_json = ?2, updated_at = ?3 \
                                  WHERE id = ?4",
                                 params![attempts, error_json, obs_ts, receipt_id],
@@ -1229,6 +1231,15 @@ impl CatalogWriteStore {
         })
     }
 
+    /// Admit one input: insert its receipt, or answer with the receipt an
+    /// earlier or concurrent request with the same `client_request_id` already
+    /// has. The existing receipt is never changed, so only the request that gets
+    /// `created: true` may hand the input to a machine, and an outcome that
+    /// became unknown stays unknown until evidence settles it.
+    ///
+    /// The answer has `created`, `idempotency_conflict` (same id, other
+    /// content), `blocked` (`{code, message}`, automated input only) and
+    /// `receipt`.
     pub fn upsert_input_receipt(
         &mut self,
         input: &InputReceiptUpsertInput,
@@ -1296,15 +1307,15 @@ impl CatalogWriteStore {
         let exp_ts = input.expires_at.map(format_sqlite_naive_utc);
 
         self.with_write_tx(|conn| {
-            let existing: Option<(String, String, String, Option<String>)> =
+            let existing: Option<(String, String, Option<String>)> =
                 if let Some(ref ckey) = client_key {
                     conn.query_row(
-                        "SELECT id, text, intent, payload_digest \
+                        "SELECT id, text, payload_digest \
                          FROM live_session_input_receipts \
                          WHERE owner_id = ?1 AND session_id = ?2 AND client_request_id = ?3 \
                          LIMIT 1",
                         params![input.owner_id, input.session_id, ckey],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )
                     .optional()
                     .map_err(StoreError::from)?
@@ -1312,88 +1323,80 @@ impl CatalogWriteStore {
                     None
                 };
 
-            let receipt_id = if let Some((eid, ex_text, ex_intent, ex_digest)) = existing {
-                if ex_text != input.text
-                    || ex_intent != norm_intent
-                    || (input.payload_digest.is_some() && ex_digest != input.payload_digest)
+            if let Some((existing_id, ex_text, ex_digest)) = existing {
+                let dto =
+                    load_full_receipt_dto(conn, &input.session_id, &existing_id, observed_at)?
+                        .unwrap_or(Value::Null);
+                // The intent may differ: a refused steer's receipt moves on to
+                // the next turn. A Console turn keeps its digest on the turn.
+                let same_files =
+                    ex_digest == input.payload_digest || !dto["turn"].is_null();
+                let cseq = Self::current_commit_seq(conn)?;
+                return Ok(Ok(json!({
+                    "created": false,
+                    "idempotency_conflict": ex_text != input.text || !same_files,
+                    "receipt": dto,
+                    "commit_seq": cseq.to_string(),
+                })));
+            }
+
+            if input.automated {
+                if let Some(refusal) =
+                    refuse_automated_input(conn, &input.session_id, observed_at)?
                 {
-                    return Ok(Err((
-                        "invalid_request",
-                        "client_request_id was reused with different content".to_string(),
-                    )));
+                    let cseq = Self::current_commit_seq(conn)?;
+                    return Ok(Ok(json!({
+                        "created": false,
+                        "idempotency_conflict": false,
+                        "blocked": refusal.to_json(),
+                        "receipt": Value::Null,
+                        "commit_seq": cseq.to_string(),
+                    })));
                 }
-                conn.execute(
-                    "UPDATE live_session_input_receipts \
-                     SET thread_id = ?1, provider = ?2, device_id = ?3, \
-                         client_request_id = ?4, intent = ?5, status = ?6, text = ?7, \
-                         payload_digest = COALESCE(?8, payload_digest), \
-                         archive_session_input_id = COALESCE(?9, archive_session_input_id), \
-                         control_command_id = COALESCE(?10, control_command_id), \
-                         delivery_request_id = COALESCE(?11, delivery_request_id), \
-                         error_json = ?12, expires_at = ?13, updated_at = ?14 \
-                     WHERE id = ?15",
-                    params![
-                        thread_id,
-                        norm_provider,
-                        device_id,
-                        client_key,
-                        norm_intent,
-                        norm_status,
-                        input.text,
-                        input.payload_digest,
-                        input.archive_session_input_id,
-                        control_command_id,
-                        delivery_request_id,
-                        err_json,
-                        exp_ts,
-                        obs_ts,
-                        eid,
-                    ],
-                )
-                .map_err(StoreError::from)?;
-                eid
-            } else {
-                let new_id = Uuid::new_v4().to_string();
-                conn.execute(
-                    "INSERT INTO live_session_input_receipts (\
-                        id, owner_id, session_id, thread_id, provider, device_id, origin, \
-                        client_request_id, intent, status, text, payload_digest, \
-                        archive_session_input_id, control_command_id, delivery_request_id, \
-                        delivery_attempts, error_json, created_at, updated_at, expires_at\
-                     ) VALUES (\
-                        ?1, ?2, ?3, ?4, ?5, ?6, 'user', \
-                        ?7, ?8, ?9, ?10, ?11, \
-                        ?12, ?13, ?14, \
-                        0, ?15, ?16, ?16, ?17\
-                     )",
-                    params![
-                        new_id,
-                        input.owner_id,
-                        input.session_id,
-                        thread_id,
-                        norm_provider,
-                        device_id,
-                        client_key,
-                        norm_intent,
-                        norm_status,
-                        input.text,
-                        input.payload_digest,
-                        input.archive_session_input_id,
-                        control_command_id,
-                        delivery_request_id,
-                        err_json,
-                        obs_ts,
-                        exp_ts,
-                    ],
-                )
-                .map_err(StoreError::from)?;
-                new_id
-            };
+            }
+
+            let receipt_id = Uuid::new_v4().to_string();
+            conn.execute(
+                "INSERT INTO live_session_input_receipts (\
+                    id, owner_id, session_id, thread_id, provider, device_id, origin, \
+                    client_request_id, intent, status, text, payload_digest, \
+                    archive_session_input_id, control_command_id, delivery_request_id, \
+                    delivery_attempts, error_json, created_at, updated_at, expires_at\
+                 ) VALUES (\
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?18, \
+                    ?7, ?8, ?9, ?10, ?11, \
+                    ?12, ?13, ?14, \
+                    0, ?15, ?16, ?16, ?17\
+                 )",
+                params![
+                    receipt_id,
+                    input.owner_id,
+                    input.session_id,
+                    thread_id,
+                    norm_provider,
+                    device_id,
+                    client_key,
+                    norm_intent,
+                    norm_status,
+                    input.text,
+                    input.payload_digest,
+                    input.archive_session_input_id,
+                    control_command_id,
+                    delivery_request_id,
+                    err_json,
+                    obs_ts,
+                    exp_ts,
+                    if input.automated { ORIGIN_AUTOMATION } else { "user" },
+                ],
+            )
+            .map_err(StoreError::from)?;
 
             let dto = load_receipt_dto_by_id(conn, &receipt_id)?
                 .ok_or_else(|| StoreError::Sqlite("input receipt disappeared after upsert".into()))?;
             let commit_seq = Self::advance_commit_seq(conn, observed_at)?;
             Ok(Ok(json!({
+                "created": true,
+                "idempotency_conflict": false,
                 "receipt": dto,
                 "commit_seq": commit_seq.to_string(),
             })))
@@ -1920,10 +1923,7 @@ impl CatalogReadStore {
                     .query_map(params![session_id, failed_cutoff, delivered_cutoff, cancelled_cutoff], |r| {
                         let rid: String = r.get("id")?;
                         let oid: i64 = r.get("owner_id")?;
-                        let origin = r
-                            .get::<_, Option<String>>("origin")?
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| "user".to_string());
+                        let origin = served_origin(r)?;
                         let created_raw: Option<String> = r.get("created_at")?;
                         let created_dt = created_raw.as_deref().and_then(parse_sqlite_utc);
                         let dto = receipt_dto(r, Value::Null, json!([]))?;
@@ -1957,7 +1957,7 @@ impl CatalogReadStore {
                                AND live.retired_at IS NULL AND live.user_messages > 0
                          )
                    )) \
-                   AND (r.origin IS NULL OR r.origin = 'user') \
+                   AND (r.origin IS NULL OR r.origin IN ('user', 'automation')) \
                    AND r.id NOT IN ( \
                        SELECT receipt_id FROM live_console_turns \
                        WHERE session_id = ?1 AND origin = 'wake' AND receipt_id IS NOT NULL \
@@ -1971,10 +1971,7 @@ impl CatalogReadStore {
                     .query_map(params![session_id, UNLINKED_DELIVERED_HISTORY_LIMIT], |r| {
                         let rid: String = r.get("id")?;
                         let oid: i64 = r.get("owner_id")?;
-                        let origin = r
-                            .get::<_, Option<String>>("origin")?
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| "user".to_string());
+                        let origin = served_origin(r)?;
                         let created_raw: Option<String> = r.get("created_at")?;
                         let created_dt = created_raw.as_deref().and_then(parse_sqlite_utc);
                         let mut dto = receipt_dto(r, Value::Null, json!([]))?;

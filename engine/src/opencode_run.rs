@@ -930,8 +930,6 @@ fn spawn_server(
     cwd: &Path,
     stdout: File,
     stderr: File,
-    longhouse_session_id: &str,
-    run_id: &str,
 ) -> Result<SpawnedServer> {
     let port = {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
@@ -948,6 +946,7 @@ fn spawn_server(
         "--pure".to_string(),
     ];
     let mut command = crate::spawn_responsibility::tokio_provider_command(opencode_bin);
+    ManagedIdentity::new(ManagedProvider::Opencode).apply(&mut command, &[]);
     command
         .args(&args)
         .current_dir(cwd)
@@ -960,9 +959,6 @@ fn spawn_server(
         .env_remove("OPENCODE_CONFIG_CONTENT")
         .env("OPENCODE_SERVER_USERNAME", crate::opencode_server::USERNAME)
         .env("OPENCODE_SERVER_PASSWORD", &password);
-    ManagedIdentity::new(ManagedProvider::Opencode, longhouse_session_id)
-        .with_run_id(run_id)
-        .apply(&mut command, &[]);
     #[cfg(unix)]
     crate::console_sink::own_process_group(&mut command, || Ok(()));
     let child = command
@@ -1075,8 +1071,6 @@ async fn start_reserved_turn(
         &config.cwd,
         private_output_file(&run_dir.join("server.log"))?,
         private_output_file(&stderr_path)?,
-        &config.session_id,
-        &config.run_id,
     )?;
     let SpawnedServer {
         child,
@@ -4600,8 +4594,6 @@ mod tests {
             &cwd,
             private_output_file(&temp.path().join("idle-server.log")).unwrap(),
             private_output_file(&temp.path().join("idle-server.err")).unwrap(),
-            &session_id,
-            &Uuid::new_v4().to_string(),
         )
         .unwrap();
         let SpawnedServer {

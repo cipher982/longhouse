@@ -1417,13 +1417,8 @@ async fn spawn_initialized_codex_worker(
     if let Some(surface) = launch_surface {
         owned.push(("LONGHOUSE_LAUNCH_SURFACE", surface));
     }
-    if let Some(session_id) = session_id {
-        ManagedIdentity::new(ManagedProvider::Codex, session_id).apply(&mut command, &owned);
-    } else {
-        ManagedIdentity::scrub(&mut command);
-        for (key, value) in &owned {
-            command.env(key, value);
-        }
+    ManagedIdentity::new(ManagedProvider::Codex).apply(&mut command, &owned);
+    if session_id.is_none() {
         command.env("LONGHOUSE_CONSOLE_WORKER", "1");
     }
     #[cfg(unix)]

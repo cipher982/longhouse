@@ -580,9 +580,11 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
         )}
         {form.firstInputFailure && (
           <p className="text-danger new-session__error" data-testid="launch-first-input-error">
-            The session started, but your message did not send: {form.firstInputFailure.error}.{" "}
-            <Link to={`/timeline/${form.firstInputFailure.sessionId}`}>Open the session</Link> and send it from there;
-            the text is still above.
+            The session started. {form.firstInputFailure.error}{" "}
+            <button type="button" className="btn btn-secondary" disabled={form.submitting} onClick={() => void form.submit()}>
+              Retry
+            </button>{" "}
+            <Link to={`/timeline/${form.firstInputFailure.sessionId}`}>Open the session</Link>
           </p>
         )}
       </div>

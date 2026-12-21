@@ -918,11 +918,18 @@ mod tests {
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
-            // The hook resolves its inbox from the same identity a real launch
-            // carries, so claim it the way every launch site does.
+            let mut owner = crate::conversation_lock::ConversationLock::acquire(
+                &longhouse_home,
+                "antigravity",
+                &session_id,
+                None,
+            )
+            .unwrap();
+            owner
+                .publish_channel("test", std::process::id(), json!({"sessionId":session_id}))
+                .unwrap();
             crate::managed_identity::ManagedIdentity::new(
                 crate::managed_identity_contract::ManagedProvider::Antigravity,
-                &session_id,
             )
             .apply(&mut command, &[]);
             let mut child = command.spawn()?;
@@ -995,10 +1002,21 @@ mod tests {
             .process_group(0);
         crate::managed_identity::ManagedIdentity::new(
             crate::managed_identity_contract::ManagedProvider::Antigravity,
-            session_id,
         )
         .apply(&mut command, &[]);
-        command.spawn().expect("spawn agy")
+        let child = command.spawn().expect("spawn agy");
+        let mut owner = crate::conversation_lock::ConversationLock::acquire(
+            &crate::config::get_longhouse_home().unwrap(),
+            "antigravity",
+            session_id,
+            None,
+        )
+        .unwrap();
+        owner
+            .publish_channel("test", child.id().unwrap(), json!({"sessionId":session_id}))
+            .unwrap();
+        owner.hand_off().unwrap();
+        child
     }
 
     async fn live_wait_for_hook(home: &Path, session_id: &str, event: &str) {

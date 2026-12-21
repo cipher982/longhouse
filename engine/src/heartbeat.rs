@@ -7,7 +7,6 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 #[cfg(target_os = "linux")]
-use std::fs;
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::path::Path;
 #[cfg(target_os = "macos")]
@@ -38,7 +37,7 @@ use crate::managed_pi_helm_scan::PiHelmObservation;
 /// Captured once per daemon process at the first write_status_file call.
 /// Compared against the on-disk binary mtime to detect "restart pending".
 static DAEMON_STARTED_AT: OnceLock<String> = OnceLock::new();
-static MACHINE_BOOT_ID: OnceLock<Option<String>> = OnceLock::new();
+
 use crate::config;
 use crate::error_tracker::RecentIssueTracker;
 use crate::shipping::client::ShipperClient;
@@ -1012,47 +1011,7 @@ fn apply_boot_identity(sessions: &mut [ResolvedLocalSession], boot_id: Option<&s
     }
 }
 
-pub(crate) fn machine_boot_id() -> Option<String> {
-    MACHINE_BOOT_ID.get_or_init(detect_machine_boot_id).clone()
-}
-
-#[cfg(target_os = "linux")]
-fn detect_machine_boot_id() -> Option<String> {
-    fs::read_to_string("/proc/sys/kernel/random/boot_id")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .map(|value| format!("linux:{value}"))
-}
-
-#[cfg(target_os = "macos")]
-fn detect_machine_boot_id() -> Option<String> {
-    let output = Command::new("sysctl")
-        .args(["-n", "kern.boottime"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    macos_boot_id_from_sysctl(&String::from_utf8_lossy(&output.stdout))
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn detect_machine_boot_id() -> Option<String> {
-    None
-}
-
-#[cfg(target_os = "macos")]
-fn macos_boot_id_from_sysctl(raw: &str) -> Option<String> {
-    let field = |name: &str| {
-        raw.split_once(name)
-            .and_then(|(_, tail)| tail.split(|ch: char| !ch.is_ascii_digit()).next())
-            .filter(|value| !value.is_empty())
-    };
-    let seconds = field("sec = ")?;
-    let micros = field("usec = ")?;
-    Some(format!("macos:{seconds}:{micros}"))
-}
+pub(crate) use crate::process_identity::machine_boot_id;
 
 #[derive(Debug, Serialize, Clone, PartialEq, Eq, Default)]
 pub struct ResolvedBridge {

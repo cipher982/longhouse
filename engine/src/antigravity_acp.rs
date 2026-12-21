@@ -283,8 +283,7 @@ pub async fn start_antigravity_acp_turn(
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file));
-    ManagedIdentity::new(ManagedProvider::Antigravity, &config.session_id)
-        .with_run_id(&config.run_id)
+    ManagedIdentity::new(ManagedProvider::Antigravity)
         .apply(&mut command, &[("LONGHOUSE_ANTIGRAVITY_ACP_MODE", "1")]);
     let fifo_c = std::ffi::CString::new(fifo.as_os_str().as_bytes())?;
     #[cfg(unix)]

@@ -1433,7 +1433,9 @@ fn write_extension_file(dir: &Path) -> Result<PathBuf> {
     let path = dir.join(EXTENSION_FILE_NAME);
     fs::write(
         &path,
-        crate::qa_fault::patch_asset(EXTENSION_FILE_NAME, EXTENSION_ASSET).as_ref(),
+        crate::conversation_lock::ConversationLock::extension_script(
+            crate::qa_fault::patch_asset(EXTENSION_FILE_NAME, EXTENSION_ASSET).as_ref(),
+        )?,
     )?;
     set_private_file(&path)?;
     Ok(path)
@@ -1548,7 +1550,7 @@ pub fn launch(config: LaunchConfig) -> Result<i32> {
         .clone()
         .or_else(|| resume_state.as_ref().and_then(|state| state.model.clone()));
     let _owner_lock = launch_lock(&session_id)?;
-    let _conversation_lock = crate::conversation_lock::ConversationLock::acquire(
+    let mut conversation_lock = crate::conversation_lock::ConversationLock::acquire(
         &crate::config::get_longhouse_home()?,
         "pi",
         &session_id,
@@ -1724,7 +1726,7 @@ pub fn launch(config: LaunchConfig) -> Result<i32> {
             })),
         )
     });
-    let socket = &server.socket_path;
+    conversation_lock.bind_native(&target.provider_thread_id)?;
     let mut command = crate::spawn_responsibility::provider_command(&binary);
     command
         .arg("--session-dir")
@@ -1734,16 +1736,7 @@ pub fn launch(config: LaunchConfig) -> Result<i32> {
         .current_dir(&cwd)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .env("LONGHOUSE_PI_HELM_CHANNEL_PATH", socket)
-        .env(
-            "LONGHOUSE_PI_HELM_CHANNEL_TOKEN",
-            &server.current_state().channel_token,
-        )
-        .env(
-            "LONGHOUSE_PI_HELM_INITIAL_PROMPT",
-            config.prompt.as_deref().unwrap_or(""),
-        );
+        .stderr(Stdio::inherit());
     if let Some(model) = &effective_model {
         command.arg("--model").arg(model);
     }
@@ -1755,28 +1748,23 @@ pub fn launch(config: LaunchConfig) -> Result<i32> {
     } else {
         command.arg("--session-id").arg(&target.provider_thread_id);
     }
-    let socket_text = socket.to_string_lossy().into_owned();
-    let channel_token = server.current_state().channel_token;
-    let mut owned_env: Vec<(&str, &str)> = vec![
-        ("LONGHOUSE_PI_HELM_CHANNEL_PATH", socket_text.as_str()),
-        ("LONGHOUSE_PI_HELM_CHANNEL_TOKEN", channel_token.as_str()),
-        (
-            "LONGHOUSE_PI_HELM_INITIAL_PROMPT",
-            config.prompt.as_deref().unwrap_or(""),
-        ),
-        ("LONGHOUSE_PI_HELM_URL", url.as_str()),
-    ];
-    // Only a session-scoped token reaches the provider. A degraded launch has
-    // none yet; the extension then receives it over the channel on recovery.
-    if let Some(value) = coordination_token.as_deref() {
-        owned_env.push(("LONGHOUSE_COORDINATION_TOKEN", value));
-    }
-    ManagedIdentity::new(ManagedProvider::Pi, &session_id)
-        .with_run_id(&server.current_state().run_id)
-        .apply(&mut command, &owned_env);
+    let current_state = server.current_state();
+    ManagedIdentity::new(ManagedProvider::Pi).apply(&mut command, &[]);
     let server_for_spawn = server.clone();
     let run_started = std::time::Instant::now();
     let exit_code = match run_pi_provider(&mut command, &server, |pid| {
+        conversation_lock.publish_channel(
+            &current_state.run_id,
+            pid as u32,
+            serde_json::json!({
+                "sessionId": session_id,
+                "socketPath": server.socket_path,
+                "authToken": current_state.channel_token,
+                "initialPrompt": config.prompt,
+                "runtimeUrl": url,
+                "coordinationToken": coordination_token,
+            }),
+        )?;
         let mut guard = server_for_spawn
             .shared
             .lock()

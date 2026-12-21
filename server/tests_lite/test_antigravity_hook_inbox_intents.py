@@ -42,10 +42,16 @@ def _run_hook(tmp_path: Path, event: str, intent: str | None, text: str = "queue
         path = inbox / "msg-msg1.json"
         path.write_text(json.dumps(message), encoding="utf-8")
         path.chmod(0o600)
+    resolver = tmp_path / "longhouse-engine"
+    resolver.write_text(f"""#!/bin/sh
+[ "$*" = "managed-channel antigravity" ] || exit 1
+echo '{{"sessionId":"{SESSION_ID}"}}'
+""")
+    resolver.chmod(0o700)
     env = os.environ.copy()
     env.update(
-        LONGHOUSE_MANAGED_SESSION_ID=SESSION_ID,
-        LONGHOUSE_MANAGED_PROVIDER="antigravity",
+        PATH=f"{tmp_path}:{env['PATH']}",
+        LONGHOUSE_MANAGED_SESSION_ID="wrong-parent",
         LONGHOUSE_HOME=str(tmp_path),
     )
     completed = subprocess.run(

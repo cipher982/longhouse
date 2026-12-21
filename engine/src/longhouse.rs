@@ -2062,7 +2062,7 @@ fn launch_managed_antigravity(args: AntigravityLaunchArgs) -> anyhow::Result<()>
         .map(|response| response.session_id.clone())
         .or(expected_session_id)
         .context("degraded Antigravity launch has no session identity")?;
-    let _conversation_lock = conversation_lock::ConversationLock::acquire(
+    let mut conversation_lock = conversation_lock::ConversationLock::acquire(
         &longhouse_home()?,
         "antigravity",
         &session_id,
@@ -2103,9 +2103,7 @@ fn launch_managed_antigravity(args: AntigravityLaunchArgs) -> anyhow::Result<()>
     // Antigravity inbox and state directory overrides, whose hook derives them
     // from LONGHOUSE_HOME and the managed session id, so an inherited pair
     // would deliver this session's input into another session's inbox.
-    ManagedIdentity::new(ManagedProvider::Antigravity, &session_id)
-        .with_run_id(&run_id)
-        .apply(&mut command, &[]);
+    ManagedIdentity::new(ManagedProvider::Antigravity).apply(&mut command, &[]);
 
     // Registration opens a launch that stays pending until it is confirmed, and
     // the transaction reports an abort on Drop if it never is. Without this a
@@ -2162,6 +2160,11 @@ fn launch_managed_antigravity(args: AntigravityLaunchArgs) -> anyhow::Result<()>
             // agy runs under a PTY this launcher owns, so it can type an idle
             // remote send into the TUI and sees the exit itself.
             antigravity_helm_pty::run(cmd, &session_id, &cwd, args.project.as_deref(), |pid| {
+                conversation_lock.publish_channel(
+                    &run_id,
+                    pid as u32,
+                    json!({"sessionId":session_id}),
+                )?;
                 FOREGROUND_CHILD_PGRP.store(pid, std::sync::atomic::Ordering::Release);
                 after_spawn()?;
                 record_antigravity_provider_process(&session_id);
@@ -3022,9 +3025,6 @@ fn launch_managed_claude(args: ClaudeLaunchArgs) -> anyhow::Result<()> {
             },
         ),
     ];
-    if let Some(hook_token) = hook_token {
-        identity_env.push(("LONGHOUSE_HOOK_TOKEN", hook_token));
-    }
     if owner_input_route.uses_mod() {
         identity_env.push((claude_owner_input::ENGINE_ENV, &engine_path));
     }
@@ -3038,7 +3038,7 @@ fn launch_managed_claude(args: ClaudeLaunchArgs) -> anyhow::Result<()> {
     if let Some(relay) = &live_relay {
         identity_env.push((CLAUDE_LIVE_SOCKET_ENV, relay.socket.as_str()));
     }
-    ManagedIdentity::new(ManagedProvider::Claude, &session_id).apply(&mut command, &identity_env);
+    ManagedIdentity::new(ManagedProvider::Claude).apply(&mut command, &identity_env);
     let contract_path = claude_contract_path(&session_id)?;
     let retained_contract_existed = contract_path.is_file();
     let connection_id = Uuid::new_v4().to_string();
@@ -3061,7 +3061,11 @@ fn launch_managed_claude(args: ClaudeLaunchArgs) -> anyhow::Result<()> {
     let confirm_notices = deferred_notices.clone();
     let run_started = std::time::Instant::now();
     let run_result = run_foreground_command_after_spawn(&mut command, |pid| {
-        conversation_lock.publish_hook_owner(&run_id, pid)?;
+        conversation_lock.publish_channel(
+            &run_id,
+            pid,
+            serde_json::json!({"hook_token":hook_token}),
+        )?;
         let provider_alive = degraded_provider_alive_for_spawn.clone();
         if let Some(alive) = provider_alive.as_ref() {
             alive.store(true, Ordering::Release);
@@ -3191,17 +3195,6 @@ fn launch_managed_opencode(args: OpencodeLaunchArgs) -> anyhow::Result<()> {
         .as_ref()
         .map(|target| acquire_provider_session_lock("opencode", &target.session_id))
         .transpose()?;
-    let _resume_conversation_lock = resume_target
-        .as_ref()
-        .map(|target| {
-            conversation_lock::ConversationLock::acquire(
-                &longhouse_home()?,
-                "opencode",
-                &target.session_id,
-                Some(&target.provider_session_id),
-            )
-        })
-        .transpose()?;
     let extra = match &resume_target {
         Some(target) => vec![
             ("session_id", json!(target.session_id)),
@@ -3274,16 +3267,6 @@ fn launch_managed_opencode(args: OpencodeLaunchArgs) -> anyhow::Result<()> {
         .map(|response| response.session_id.clone())
         .or(expected_session_id)
         .context("degraded OpenCode launch has no session identity")?;
-    let _fresh_conversation_lock = if resume_target.is_none() {
-        Some(conversation_lock::ConversationLock::acquire(
-            &longhouse_home()?,
-            "opencode",
-            &session_id,
-            None,
-        )?)
-    } else {
-        None
-    };
     let run_id = response
         .as_ref()
         .map(|response| response.run_id.clone())
@@ -3389,7 +3372,6 @@ fn launch_managed_opencode(args: OpencodeLaunchArgs) -> anyhow::Result<()> {
         }
     };
     if !output.status.success() {
-        let _ = stop_opencode_bridge(&session_id, args.claude_dir.clone());
         abort_degraded_launch();
         anyhow::bail!(
             "OpenCode bridge failed: {}",
@@ -4219,12 +4201,6 @@ fn launch_managed_codex(args: CodexLaunchArgs) -> anyhow::Result<()> {
         .map(|response| response.session_id.clone())
         .or(expected_session_id)
         .context("degraded Codex launch has no session identity")?;
-    let _conversation_lock = conversation_lock::ConversationLock::acquire(
-        &longhouse_home()?,
-        "codex",
-        &session_id,
-        None,
-    )?;
     let run_id = response
         .as_ref()
         .map(|response| response.run_id.clone())
@@ -4443,12 +4419,6 @@ fn launch_managed_codex_resume(
         anyhow::bail!("managed Codex resume currently requires an interactive attached terminal");
     }
     let target = validate_codex_resume_target(args, session_id, cwd, codex_bin)?;
-    let _conversation_lock = conversation_lock::ConversationLock::acquire(
-        &longhouse_home()?,
-        "codex",
-        session_id,
-        Some(&target.thread_id),
-    )?;
     let resume_attempt_id = Uuid::new_v4().to_string();
     let payload = ManagedLaunchRegistration {
         provider: "codex",
@@ -4850,7 +4820,7 @@ fn build_codex_tui_command(
     ws_url: &str,
     ws_auth_token: &str,
     cwd: &Path,
-    session_id: &str,
+    _session_id: &str,
     resume_thread_id: Option<&str>,
     model: Option<&str>,
     effort: Option<&str>,
@@ -4879,7 +4849,7 @@ fn build_codex_tui_command(
         // credential never reaches the TUI's argv.
         .args(["--remote-auth-token-env", CODEX_REMOTE_TOKEN_ENV])
         .current_dir(cwd);
-    ManagedIdentity::new(ManagedProvider::Codex, session_id).apply(&mut command, &[]);
+    ManagedIdentity::new(ManagedProvider::Codex).apply(&mut command, &[]);
     command.env(CODEX_REMOTE_TOKEN_ENV, ws_auth_token);
     command
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, mock } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,12 +15,19 @@ type RegisteredTool = {
 };
 
 const channelDir = mkdtempSync(join(tmpdir(), "pi-helm-test-"));
-Object.assign(process.env, {
-  LONGHOUSE_PI_HELM_CHANNEL_PATH: join(channelDir, "channel.sock"),
-  LONGHOUSE_PI_HELM_CHANNEL_TOKEN: "pi-helm-test-token",
-  LONGHOUSE_PI_HELM_URL: "https://runtime.test",
-  LONGHOUSE_MANAGED_SESSION_ID: "pi-helm-test-session",
-});
+const launch: {socketPath:string; authToken:string; runtimeUrl:string; sessionId:string; coordinationToken?:string} = {
+  socketPath: join(channelDir, "channel.sock"),
+  authToken: "pi-helm-test-token",
+  runtimeUrl: "https://runtime.test",
+  sessionId: "pi-helm-test-session",
+};
+const childProcess = await import("node:child_process");
+const realExec = childProcess.execFileSync;
+mock.module("node:child_process", () => ({
+  ...childProcess,
+  execFileSync: (file: string, ...args: any[]) =>
+    file === "__LONGHOUSE_ENGINE__" ? JSON.stringify(launch) : realExec(file, ...args),
+}));
 // Dynamic import is intentional: the extension validates launch-scoped identity at module load.
 const { default: registerExtension, toolArgumentsOf, toolOutputTextOf, submitAsTyped, sentEntryId } = await import(
   "./longhouse-pi-helm"
@@ -44,8 +51,8 @@ describe("Pi coordination tools", () => {
 
   it("calls the Runtime Host as this session with its coordination authority", async () => {
     const previous = {
-      url: process.env.LONGHOUSE_PI_HELM_URL,
-      token: process.env.LONGHOUSE_COORDINATION_TOKEN,
+      url: launch.runtimeUrl,
+      token: launch.coordinationToken,
     };
     const seen: Array<{ path: string; token: string | null; session: string | null }> = [];
     const server = Bun.serve({
@@ -61,8 +68,8 @@ describe("Pi coordination tools", () => {
       },
     });
     try {
-      process.env.LONGHOUSE_PI_HELM_URL = server.url.origin;
-      process.env.LONGHOUSE_COORDINATION_TOKEN = "pi-coordination-token";
+      launch.runtimeUrl = server.url.origin;
+      launch.coordinationToken = "pi-coordination-token";
       const response = await register()
         .get("peers")!
         .execute("peers-call", { repo: "/tmp/repo" }, new AbortController().signal, undefined, {});
@@ -72,15 +79,15 @@ describe("Pi coordination tools", () => {
         { path: "/api/agents/sessions/wall", token: "pi-coordination-token", session: "pi-helm-test-session" },
       ]);
     } finally {
-      process.env.LONGHOUSE_PI_HELM_URL = previous.url;
-      if (previous.token === undefined) delete process.env.LONGHOUSE_COORDINATION_TOKEN;
-      else process.env.LONGHOUSE_COORDINATION_TOKEN = previous.token;
+      launch.runtimeUrl = previous.url;
+      if (previous.token === undefined) delete launch.coordinationToken;
+      else launch.coordinationToken = previous.token;
       server.stop(true);
     }
   });
 
   it("refuses without authority and never lends write authority to a native subagent", async () => {
-    delete process.env.LONGHOUSE_COORDINATION_TOKEN;
+    delete launch.coordinationToken;
     const tools = register();
     const pending = await tools.get("tail")!.execute("tail-call", { session_id: "x" }, new AbortController().signal, undefined, {});
     expect(pending.isError).toBe(true);
@@ -102,7 +109,7 @@ describe("Pi coordination child-session fence", () => {
       registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
     } as never);
     const owned = join(channelDir, "sessions", "main.jsonl");
-    const ctxFor = (file: string) => ({ sessionManager: { getSessionFile: () => file } });
+    const ctxFor = (file: string) => ({ sessionManager: { getSessionFile: () => file, getSessionId: () => "native" } });
     // Only the ownership bookkeeping matters here; the channel connect is not under test.
     await handlers.get("session_start")!({ reason: "startup" }, { ...ctxFor(owned), isIdle: () => true }).catch(() => undefined);
     const child = await tools

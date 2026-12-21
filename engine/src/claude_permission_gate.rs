@@ -54,7 +54,7 @@ pub fn run() -> anyhow::Result<()> {
     };
     let decision = crate::permission_gate::remote_decision(
         base_url.trim_end_matches('/'),
-        &std::env::var("LONGHOUSE_HOOK_TOKEN").unwrap_or_default(),
+        owner.channel["hook_token"].as_str().unwrap_or_default(),
         &owner.session_id,
         &tool_use_id,
         &tool_name,

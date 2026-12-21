@@ -30,6 +30,21 @@ export type TimelineRuntimeSession = Pick<
 > &
   Partial<Omit<TimelineRuntimeOverlay, "runtime_display">>;
 
+// A stale activity sample cannot prove a turn or its background work ended.
+// The server checks pending input again in the transaction that writes Done.
+export function consoleBusyReason(facts: SessionStateFacts): string | null {
+  if (facts.pending_interaction != null) return "Answer the pending prompt first";
+  const activity = facts.activity.state;
+  if (activity === "thinking" || activity === "executing" ||
+      facts.run?.lifecycle === "starting" || facts.run?.lifecycle === "running") {
+    return "Wait for the current turn to finish or use Stop";
+  }
+  if ((facts.delegation?.count ?? 0) > 0 || facts.delegation?.items?.length) {
+    return "Wait for the background work to finish or use Stop";
+  }
+  return null;
+}
+
 export function isSessionClosed(
   session: Pick<AgentSession, "session_state"> | null | undefined,
 ): boolean {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, mock } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -15,15 +15,22 @@ type RegisteredTool = {
 };
 const channelDir = mkdtempSync(join(tmpdir(), "omp-helm-test-"));
 
-Object.assign(process.env, {
-  LONGHOUSE_OMP_HELM_CHANNEL_PATH: join(channelDir, "channel.sock"),
-  LONGHOUSE_OMP_HELM_CHANNEL_TOKEN: "omp-helm-test-token",
-  LONGHOUSE_OMP_HELM_URL: "https://runtime.test",
-  LONGHOUSE_COORDINATION_TOKEN: "coordination-test-token",
-  LONGHOUSE_MANAGED_SESSION_ID: "omp-helm-test-session",
-});
+const launch: {socketPath:string; authToken:string; runtimeUrl:string; sessionId:string; coordinationToken?:string} = {
+  socketPath: join(channelDir, "channel.sock"),
+  authToken: "omp-helm-test-token",
+  runtimeUrl: "https://runtime.test",
+  coordinationToken: "coordination-test-token",
+  sessionId: "omp-helm-test-session",
+};
+const childProcess = await import("node:child_process");
+const realExec = childProcess.execFileSync;
+mock.module("node:child_process", () => ({
+  ...childProcess,
+  execFileSync: (file: string, ...args: any[]) =>
+    file === "__LONGHOUSE_ENGINE__" ? JSON.stringify(launch) : realExec(file, ...args),
+}));
 // Dynamic import is intentional: the extension validates launch-scoped identity at module load.
-const channelPath = process.env.LONGHOUSE_OMP_HELM_CHANNEL_PATH!;
+const channelPath = launch.socketPath!;
 const {
   default: registerExtension,
   agentEndIsTerminal,
@@ -291,7 +298,7 @@ describe("async job evidence", () => {
 });
 describe("coordination tools", () => {
   it("delivers an authenticated reply to a JSON HTTP endpoint", async () => {
-    const previousUrl = process.env.LONGHOUSE_OMP_HELM_URL;
+    const previousUrl = launch.runtimeUrl;
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -317,7 +324,7 @@ describe("coordination tools", () => {
       },
     });
     try {
-      process.env.LONGHOUSE_OMP_HELM_URL = server.url.origin;
+      launch.runtimeUrl = server.url.origin;
       const tools = new Map<string, RegisteredTool>();
       registerExtension({
         on: () => undefined,
@@ -336,13 +343,13 @@ describe("coordination tools", () => {
         content: [{ type: "text", text: JSON.stringify({ id: 41 }) }],
       });
     } finally {
-      process.env.LONGHOUSE_OMP_HELM_URL = previousUrl;
+      launch.runtimeUrl = previousUrl;
       await server.stop(true);
     }
   });
 
   it("refuses native child write coordination before any HTTP request while allowing read-only lookup", async () => {
-    const previousUrl = process.env.LONGHOUSE_OMP_HELM_URL;
+    const previousUrl = launch.runtimeUrl;
     let requests = 0;
     const server = Bun.serve({
       hostname: "127.0.0.1",
@@ -353,7 +360,7 @@ describe("coordination tools", () => {
       },
     });
     try {
-      process.env.LONGHOUSE_OMP_HELM_URL = server.url.origin;
+      launch.runtimeUrl = server.url.origin;
       const tools = new Map<string, RegisteredTool>();
       registerExtension({
         on: () => undefined,
@@ -392,7 +399,7 @@ describe("coordination tools", () => {
       expect(readResponse).not.toMatchObject({ isError: true });
       expect(requests).toBe(1);
     } finally {
-      process.env.LONGHOUSE_OMP_HELM_URL = previousUrl;
+      launch.runtimeUrl = previousUrl;
       await server.stop(true);
     }
   });

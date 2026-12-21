@@ -93,7 +93,7 @@ fn stale_delivering_error_payload(raw_error_json: Option<&str>) -> Value {
     })
 }
 
-fn project_session_state_from_conn(
+pub(crate) fn project_session_state_from_conn(
     conn: &Connection,
     session_id: &str,
     observed_at: DateTime<Utc>,
@@ -254,10 +254,7 @@ fn live_control_session_to_json(s: &LiveControlSessionDtoRow) -> Value {
 }
 
 fn input_receipt_row_to_dto(row: &Row<'_>) -> rusqlite::Result<Value> {
-    let origin: String = row
-        .get::<_, Option<String>>("origin")?
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "user".to_string());
+    let origin = crate::store_input_admission::served_origin(row)?;
     let durable_event_at: Option<String> = row.get("durable_event_at")?;
     let created_at: Option<String> = row.get("created_at")?;
     let updated_at: Option<String> = row.get("updated_at")?;
