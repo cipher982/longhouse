@@ -624,7 +624,10 @@ async fn commit_claude_chunk(
         "last_visible_text_preview": user_text,
         "semantic_projection_version": 0,
         "render_source": "laptop",
-        "user_turns": [],
+        "user_turns": user_text.map(|text| vec![json!({
+            "event_id": format!("ev-{range_start}"), "turn": true, "order_key": order_key,
+            "parent_uuid":null, "branch_kind":null, "preview":text,
+        })]).unwrap_or_default(),
     });
     finish_claude_commit(state, commit, range_end, envelope_id).await
 }
@@ -764,6 +767,16 @@ async fn transcript_continuity_retries_a_checked_empty_chunk_and_promotes_the_co
         commit_claude_chunk(&state, sid, epoch, Some(old), 0, None, true).await;
     let (_, end, _) =
         commit_claude_chunk(&state, sid, epoch, Some(old), second, Some("first"), true).await;
+    let (_, next, _) = commit_claude_chunk(
+        &state,
+        sid,
+        epoch,
+        Some((new, "engine-parser-v5")),
+        end,
+        Some("second"),
+        true,
+    )
+    .await;
     let gen = json!({"generation_id":new.to_string(), "parser_revision":"engine-parser-v5","ordering_revision":"order-v1"});
     let rev = "engine-parser-v5+test";
     write_fake_normalizer(
@@ -775,10 +788,70 @@ async fn transcript_continuity_retries_a_checked_empty_chunk_and_promotes_the_co
               "event_id":format!("ev-{second}"),"order_time_us":100,"source_position":second,
               "event_subordinal":0,"role":"user","content_text":"first","interaction_kind":"durable_user_message"
             }]}}}),
-            json!({"id":"ep","done":true,"revision":rev,"generation":gen,"envelope_count":2}),
+            json!({"envelope":{"range_start":end,"render":{"records":[{
+              "event_id":format!("ev-{end}"),"order_time_us":200,"source_position":end,
+              "event_subordinal":0,"role":"user","content_text":"second","interaction_kind":"durable_user_message"
+            }]}}}),
+            json!({"id":"ep","done":true,"revision":rev,"generation":gen,"envelope_count":3}),
         ],
     );
     let db = rusqlite::Connection::open(dir.path.join(label).join("live.db")).unwrap();
+    let receipts = || {
+        state.catalog.call(
+            "session.input.recent.list.v2",
+            json!({"session_id":sid.to_string()}),
+        )
+    };
+    let health = || {
+        state
+            .catalog
+            .call("storage.health.v2", json!({"owner_id":"1"}))
+    };
+    let long_ago = (Utc::now() - chrono::Duration::hours(3))
+        .format("%Y-%m-%d %H:%M:%S%.6f")
+        .to_string();
+    db.execute(
+        "INSERT INTO live_session_input_receipts
+         (id, owner_id, session_id, provider, text, intent, status, client_request_id,
+          durable_event_id, origin, created_at, updated_at)
+         VALUES ('receipt-1', 1, ?1, 'claude', 'second', 'auto', 'delivered',
+                 'phone-send-1', ?2, 'user', ?3, ?3)",
+        rusqlite::params![sid.to_string(), format!("ev-{end}"), long_ago],
+    )
+    .unwrap();
+    let inputs = receipts().await.unwrap();
+    assert_eq!(inputs["receipts"][0]["text"], "second", "{inputs}");
+    assert!(inputs["receipts"][0]["durable_event_id"].is_null());
+    db.execute(
+        "UPDATE live_session_input_receipts SET updated_at=CURRENT_TIMESTAMP",
+        [],
+    )
+    .unwrap();
+    let inputs = receipts().await.unwrap();
+    assert_eq!(inputs["receipts"][0]["text"], "second", "{inputs}");
+    assert!(inputs["receipts"][0]["durable_event_id"].is_null());
+    // Normal brief rebuilds stay quiet. A long-lived gap must surface before a user notices.
+    assert_eq!(health().await.unwrap()["fidelity_anomalies"], json!([]));
+    db.execute(
+        "UPDATE render_objects SET created_at=?1 WHERE session_id=?2",
+        rusqlite::params![long_ago, sid.to_string()],
+    )
+    .unwrap();
+    let stalled = health().await.unwrap();
+    assert_eq!(stalled["fidelity_canary_observed"], 1);
+    assert_eq!(
+        stalled["fidelity_anomalies"][0]["kind"],
+        "missing_served_messages"
+    );
+    assert_eq!(stalled["fidelity_anomalies"][0]["count"], 1);
+    assert_eq!(
+        state
+            .catalog
+            .call("storage.health.v2", json!({"owner_id":"2"}))
+            .await
+            .unwrap()["fidelity_canary_observed"],
+        0
+    );
     // The old worker marked an empty envelope checked at the new revision, without sealing it.
     db.execute(
         "INSERT INTO render_shadow_envelopes (envelope_id,session_id,provider,source_epoch, \
@@ -809,9 +882,70 @@ async fn transcript_continuity_retries_a_checked_empty_chunk_and_promotes_the_co
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    assert_eq!(served(), (new.to_string(), 1), "{outcomes:?}");
-    commit_claude_line(&state, sid, epoch, Some(new), end, "second").await;
-    assert_eq!(served(), (new.to_string(), 2));
+    assert_eq!(served(), (new.to_string(), 2), "{outcomes:?}");
+    assert_eq!(health().await.unwrap()["fidelity_anomalies"], json!([]));
+    assert_eq!(
+        receipts().await.unwrap()["receipts"][0]["durable_event_id"],
+        format!("ev-{end}")
+    );
+    let link: String = db
+        .query_row(
+            "SELECT durable_event_id FROM live_session_input_receipts",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(link, format!("ev-{end}"));
+    commit_claude_line(&state, sid, epoch, Some(new), next, "third").await;
+    assert_eq!(served(), (new.to_string(), 3));
+    tenant.shutdown();
+}
+
+#[tokio::test]
+async fn transcript_continuity_withheld_rebuild_cannot_discard_a_served_message() {
+    let label = "withheld-upgrade";
+    let dir = TempDir::new(label);
+    let tenant = open_shadow_tenant(&dir, label);
+    let state = tenant.app_state();
+    let sid = Uuid::new_v4();
+    let epoch = Uuid::new_v4();
+    let old = (Uuid::new_v4(), "engine-parser-v4");
+    let (_, end, _) =
+        commit_claude_chunk(&state, sid, epoch, Some(old), 0, Some("first"), true).await;
+    commit_claude_line(&state, sid, epoch, None, end, "second").await;
+    let gen = json!({"generation_id":Uuid::new_v4().to_string(), "parser_revision":"engine-parser-v5","ordering_revision":"order-v1"});
+    let rev = "engine-parser-v5+test";
+    write_fake_normalizer(
+        &dir,
+        &[
+            json!({"id":"ep","begin":true,"revision":rev,"generation":gen}),
+            json!({"envelope":{"range_start":0,"render":{"withheld":true,"records":[]}}}),
+            json!({"envelope":{"range_start":end,"render":{"withheld":true,"records":[]}}}),
+            json!({"id":"ep","done":true,"revision":rev,"generation":gen,"envelope_count":2}),
+        ],
+    );
+    let mut backoff = std::collections::HashMap::new();
+    assert_eq!(
+        step_render_shadow_once(&state, &mut backoff).await.unwrap(),
+        1
+    );
+    let db = rusqlite::Connection::open(dir.path.join(label).join("live.db")).unwrap();
+    let outcomes = db
+        .prepare("SELECT outcome FROM render_shadow_envelopes ORDER BY range_start")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(outcomes, ["error", "raw_only"]);
+    let current: String = db
+        .query_row(
+            "SELECT current_render_generation FROM sessions WHERE session_id=?1",
+            [sid.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(current, old.0.to_string());
     tenant.shutdown();
 }
 

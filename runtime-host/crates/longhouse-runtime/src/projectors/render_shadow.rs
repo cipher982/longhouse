@@ -351,7 +351,8 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
                     None => true,
                     Some((outcome, rev)) => {
                         outcome == "error"
-                            || outcome == "revision_skew"
+                            || (outcome == "revision_skew"
+                                && state.projectors.config().host_render_enabled)
                             || (rev != &current_rev && current_rev != "unknown")
                     }
                 }
@@ -509,12 +510,17 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
             // An intentionally withheld render has no object. A successful
             // empty render DOES have an object: it accounts for this source
             // range when the catalog checks the new generation's coverage.
+            let laptop_obj = render_by_envelope.get(eid);
             let render = &answer["render"];
             if render["withheld"] == true {
                 results.push(shadow_result_row(
                     session_id,
                     r,
-                    "raw_only",
+                    if laptop_obj.is_some() {
+                        "error"
+                    } else {
+                        "raw_only"
+                    },
                     Some("withheld".into()),
                     &norm_rev,
                     Some(per_env_us),
@@ -532,7 +538,6 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
                 ));
                 continue;
             };
-            let laptop_obj = render_by_envelope.get(eid);
             let outcome = if let Some(lobj) = laptop_obj {
                 let laptop_rev = lobj
                     .get("parser_revision")

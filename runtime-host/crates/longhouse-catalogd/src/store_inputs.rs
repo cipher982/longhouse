@@ -1936,11 +1936,27 @@ impl CatalogReadStore {
                 }
             }
 
+            // A new parser can link the send before its history is ready to serve.
+            // Keep the input row until the source is visible. Only the recent-read
+            // DTO changes, so the durable link and its attachments survive promotion.
             let q2 = format!(
                 "SELECT {RECEIPT_COLS} FROM live_session_input_receipts r \
                  WHERE r.session_id = ?1 \
                    AND r.status = 'delivered' \
-                   AND r.durable_event_id IS NULL \
+                   AND (r.durable_event_id IS NULL OR r.durable_event_id IN (
+                       SELECT json_extract(t.value, '$.event_id')
+                       FROM render_generations g JOIN sessions s ON s.session_id = g.session_id
+                       CROSS JOIN render_objects o ON o.generation_id = g.generation_id
+                       CROSS JOIN json_each(o.user_turns) t
+                       WHERE g.session_id = ?1 AND g.state = 'pending'
+                         AND o.retired_at IS NULL AND o.user_messages > 0
+                         AND NOT EXISTS (
+                             SELECT 1 FROM render_objects live
+                             WHERE live.generation_id = s.current_render_generation
+                               AND live.source_envelope_id = o.source_envelope_id
+                               AND live.retired_at IS NULL AND live.user_messages > 0
+                         )
+                   )) \
                    AND (r.origin IS NULL OR r.origin = 'user') \
                    AND r.id NOT IN ( \
                        SELECT receipt_id FROM live_console_turns \
@@ -1961,13 +1977,15 @@ impl CatalogReadStore {
                             .unwrap_or_else(|| "user".to_string());
                         let created_raw: Option<String> = r.get("created_at")?;
                         let created_dt = created_raw.as_deref().and_then(parse_sqlite_utc);
-                        let dto = receipt_dto(r, Value::Null, json!([]))?;
+                        let mut dto = receipt_dto(r, Value::Null, json!([]))?;
+                        dto["durable_event_id"] = Value::Null;
+                        dto["durable_event_at"] = Value::Null;
                         Ok((rid, created_dt, oid, origin, dto))
                     })
                     .map_err(StoreError::from)?;
                 for r in rows {
                     let (rid, cdt, oid, origin, dto) = r.map_err(StoreError::from)?;
-                    rows_by_id.entry(rid).or_insert((cdt, oid, origin, dto));
+                    rows_by_id.insert(rid, (cdt, oid, origin, dto));
                 }
             }
 

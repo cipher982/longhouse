@@ -4872,8 +4872,8 @@ pub fn shape_ingest_health_response(
         // The catalogs are compiled in (crate::shape_canary), so the canary is always on.
         "shape_canary": "on",
         "unrecognized_shapes": unrecognized_shapes,
-        "fidelity_anomalies": [],
-        "fidelity_canary_observed": 0,
+        "fidelity_anomalies": facts.get("fidelity_anomalies").cloned().unwrap_or_else(|| json!([])),
+        "fidelity_canary_observed": facts["fidelity_canary_observed"].as_u64().unwrap_or(0),
         "fidelity_canary_overflowed": 0,
     })
 }

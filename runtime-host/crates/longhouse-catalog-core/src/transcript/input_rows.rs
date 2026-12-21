@@ -316,7 +316,19 @@ pub fn splice_input_rows(
     let mut placed: Vec<(usize, String, Value)> = Vec::new();
     let mut tail: Vec<Value> = Vec::new();
     let mut anchor_iter = anchors.iter();
+    // A render can become current between reading receipts and loading this page.
+    // The durable row wins. Consume its anchor too, so later sends stay in place.
+    let served: std::collections::HashSet<_> = items
+        .iter()
+        .filter_map(|item| str_at(item, "/event/input_origin/client_request_id"))
+        .collect();
     for row in rows {
+        if str_at(&row.receipt, "/client_request_id").is_some_and(|id| served.contains(id)) {
+            if row.placement.anchor_time().is_some() {
+                anchor_iter.next();
+            }
+            continue;
+        }
         match &row.placement {
             InputPlacement::Tail => {
                 if edges.newest {
@@ -451,6 +463,21 @@ mod tests {
                 _ => item["event"]["id"].as_str().unwrap().to_string(),
             })
             .collect()
+    }
+
+    #[test]
+    fn transcript_continuity_promotion_during_a_page_read_keeps_one_copy_and_later_anchors() {
+        let rows = input_rows(&[receipt("linked", json!({})), receipt("later", json!({}))]);
+        let mut event = row(1);
+        event["event"]["input_origin"] = json!({"client_request_id":"linked"});
+        let page = splice_input_rows(
+            vec![event],
+            &rows,
+            &[Value::Null, json!(ANCHOR_AFTER_ALL)],
+            SID,
+            PageEdges::of("tail", None, false),
+        );
+        assert_eq!(ids(&page), ["e1", "in:later"]);
     }
 
     #[test]

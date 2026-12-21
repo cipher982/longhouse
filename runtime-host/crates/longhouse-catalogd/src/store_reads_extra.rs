@@ -668,9 +668,62 @@ impl CatalogReadStore {
                 )
                 .optional()?
                 .flatten();
+            // A partial generation can hide messages in either direction during a
+            // parser change. Sample recent sessions, give the normal sweep five
+            // minutes, then count sessions by provider. The timestamps are source
+            // object creation times. A later parser may legitimately reclassify a
+            // superseded message as a system event, but cannot drop its source.
+            let mut stmt = conn.prepare(
+                "WITH recent AS MATERIALIZED (
+                    SELECT s.session_id, s.provider, s.current_render_generation
+                    FROM sessions s INDEXED BY ix_sessions_last_activity_at
+                    WHERE s.owner_id = ?1 AND s.raw_state = 'durable'
+                      AND NOT EXISTS (SELECT 1 FROM session_tombstones t WHERE t.session_id = s.session_id)
+                    ORDER BY s.last_activity_at DESC LIMIT 64
+                 ), gaps AS (
+                    SELECT s.session_id, MIN(o.created_at) AS first_missing, MAX(o.created_at) AS last_missing
+                    FROM recent s CROSS JOIN render_generations g
+                      ON g.session_id = s.session_id AND g.generation_id IS NOT s.current_render_generation
+                    CROSS JOIN render_objects o ON o.generation_id = g.generation_id
+                    WHERE o.retired_at IS NULL AND (o.user_messages > 0 OR o.assistant_messages > 0)
+                      AND o.created_at < datetime('now', '-5 minutes')
+                      AND NOT EXISTS (
+                        SELECT 1 FROM render_objects live
+                        WHERE live.generation_id = s.current_render_generation
+                          AND live.source_envelope_id = o.source_envelope_id AND live.retired_at IS NULL
+                          AND (live.user_messages > 0 OR live.assistant_messages > 0
+                               OR (g.state = 'superseded' AND live.event_count > 0))
+                      )
+                      AND EXISTS (
+                        SELECT 1 FROM raw_objects r WHERE r.envelope_id = o.source_envelope_id
+                          AND r.retired_at IS NULL AND r.provenance_kind = 'native'
+                      )
+                    GROUP BY s.session_id
+                 )
+                 SELECT s.provider, COUNT(*), COUNT(g.session_id), MIN(first_missing), MAX(last_missing)
+                 FROM recent s LEFT JOIN gaps g ON g.session_id = s.session_id GROUP BY s.provider"
+            )?;
+            let mut rows = stmt.query([owner_id])?;
+            let mut observed = 0_i64;
+            let mut anomalies = Vec::new();
+            while let Some(row) = rows.next()? {
+                observed += row.get::<_, i64>(1)?;
+                let count: i64 = row.get(2)?;
+                if count > 0 {
+                    anomalies.push(json!({
+                        "provider": row.get::<_, String>(0)?,
+                        "kind": "missing_served_messages",
+                        "count": count,
+                        "first_seen_at": encode_sqlite_datetime(row.get::<_, Option<String>>(3)?.as_deref()),
+                        "last_seen_at": encode_sqlite_datetime(row.get::<_, Option<String>>(4)?.as_deref()),
+                    }));
+                }
+            }
             let commit_seq = Self::current_commit_seq(conn)?;
             Ok(json!({
                 "session_count": session_count,
+                "fidelity_anomalies": anomalies,
+                "fidelity_canary_observed": observed,
                 "last_session_at": encode_sqlite_datetime(last_session_at.as_deref()),
                 "last_heartbeat_at": encode_sqlite_datetime(last_heartbeat_at.as_deref()),
                 "media_repair_refs": media_repair_refs.unwrap_or(0),
