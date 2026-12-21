@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,6 +39,18 @@ Control plane            f3e42620e7   ok             control-plane-v1           
 Local HEAD               ac77b06d72
 
 """
+
+
+def test_owner_requires_a_single_published_session() -> None:
+    owner = "11111111-2222-3333-4444-555555555555"
+    ref = f"{'a' * 40}\trefs/ship-owner/{owner}/1234\n"
+    with patch.object(subprocess, "run") as lookup:
+        lookup.return_value.stdout = ref
+        assert ship_monitor.repair_owner(ROOT) == owner
+        lookup.return_value.stdout = ref + ref
+        assert ship_monitor.repair_owner(ROOT) is None
+        lookup.side_effect = subprocess.TimeoutExpired("git", 5)
+        assert ship_monitor.repair_owner(ROOT) is None
 
 
 def test_parse_deploy_status_normalizes_named_canary_surface() -> None:

@@ -87,8 +87,9 @@ A commit that spans lanes needs each lane run and verified on its own.
 3. Run the focused tests for the changed behavior (a CSS change needs a web proof,
    not engine tests). `make ship` runs `scripts/ci/ship_precheck.py` on the exact commit
    before any push to main (ruff format and check, rustfmt, public-surface scan,
-   actionlint, changed script tests, and the backend tests for the changed modules
-   when a docker daemon is up) and refuses the push with exit 4 on a failure. The
+   actionlint and changed script tests). On a warm worker the selected parser,
+   chat and Python tests share one 40-second budget. Failures stop the push
+   with exit 4. A skip leaves coverage unverified until CI runs. The
    override is `ARGS='--skip-precheck "<reason>"'`; it is printed and appended to
    `<git-common-dir>/ship-overrides.log`. The heavier CI lanes still run after the push
    and a red main is fixed forward. Optional pre-flight on the `ci` VM:
@@ -96,8 +97,9 @@ A commit that spans lanes needs each lane run and verified on its own.
    `LONGHOUSE_PREPUSH_GATE=run git push`. Real-provider cells: `make prove`
    (`zerg-testing`).
 4. For a request to land on main, run `make ship SHA=<full-sha>` and report
-   the landed SHA. Sauron reruns a failed run once and hands a second failure
-   to a background CI fixer. Check who owns a failure before opening another fix.
+   the landed SHA. Sauron watches every main push, including pushes without
+   registration. It retries confirmed infrastructure failures once and assigns
+   unresolved failures to a single repair session. Waiting does not transfer ownership.
 5. For a request to go live, wait in-turn with `make ship-watch SHA=<full-sha>`
    (or `make ship SHA=<full-sha> WAIT=1`) and then verify the live commit via
    `make deploy-status` or `/api/health`. Do not register background session
@@ -141,10 +143,11 @@ before `&&` (the pipe hides its exit status).
 - A red main run ends with an "Attribute main failure" job: the run summary names the
   first failing commit, the last green one, and each suspect commit's author and the
   session that shipped it (`scripts/ci/attribute_main_failure.py`).
-- A red main belongs to the CI fixer session the ship watch starts. If you are
-  that fixer: fix forward with a new commit, or rerun
-  (`gh run rerun --failed <run-id>`) when the failure is infrastructure (full
-  runner disk, lost runner, network timeout, rate limit).
+- On red main, inspect `git ls-remote --refs origin 'refs/ship-owner/*'`. The
+  ref names the repair session and its start time. The author can supply evidence.
+  Only the owner fixes forward. Absence of a ref can mean Sauron is still checking.
+  Sauron looks for the failed jobs passing on the same commit or a successor.
+  A skipped job cannot prove recovery.
 - Anchor every CI and deploy claim to an exact SHA, run id and live surface;
   "latest" may belong to another agent.
 - Call out schema changes and new required environment variables. For catalog,

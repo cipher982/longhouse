@@ -82,13 +82,13 @@ def test_no_session_registers_none() -> None:
         assert git(bare, "for-each-ref", "--format=%(refname)", "refs/ship/").split("/")[3] == "none"
 
 
-def test_wait_keeps_the_blocking_monitor() -> None:
+def test_wait_keeps_attribution_and_the_blocking_monitor() -> None:
     with tempfile.TemporaryDirectory() as raw:
         bare, work = make_repo(Path(raw))
         result = run_ship(work, "--sha", git(work, "rev-parse", "HEAD"), "--wait")
         assert result.returncode == 0, result.stderr
         assert "MONITOR-RAN" in result.stdout
-        assert git(bare, "for-each-ref", "refs/ship/") == ""
+        assert git(work, "rev-parse", "HEAD") in git(bare, "for-each-ref", "refs/ship/")
 
 
 def test_a_failing_gate_blocks_the_push() -> None:

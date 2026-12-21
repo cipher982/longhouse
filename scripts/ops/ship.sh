@@ -10,11 +10,10 @@ usage() {
 Usage: ship.sh [--sha <commit>] [--branch <branch>] [--require-clean] [--wait]
                [--skip-precheck "<reason>"] [--deadline-min N] [ship-monitor args...]
 
-Pushes one exact commit SHA to the target branch and returns. A watcher on
-clifford (Sauron job longhouse-ship-watch) follows the SHA through CI, canary
-deploy and Terminal Truth, reruns a failed run once and hands a second failure
-or a missed deadline to a background CI fixer session. The pushing session is
-done once the push stands. The push registers that watch as the ref
+Pushes one exact commit SHA and returns unless --wait is set. Sauron watches
+main, retries confirmed
+infrastructure failures once and assigns unresolved failures to one CI fixer.
+The ref below records authorship and a deadline for missing checks.
 refs/ship/<sha>/<session>/<pushed-epoch>/<deadline-epoch>.
 
 A push to main first runs scripts/ci/ship_precheck.py on the exact commit (ruff, public-surface scan,
@@ -264,11 +263,8 @@ fi
 cleanup_lock
 trap - EXIT
 
-# Register the watch. The pusher does not wait: the Sauron job
-# longhouse-ship-watch reads these refs, follows the exact SHA, reruns or hands a
-# failure to its CI fixer (naming the session in the ref for context), then
-# writes refs/ship-done/<sha>. Refs outside refs/heads and refs/tags start
-# no workflow. A failure to register is loud, never fatal: the push itself stands.
+# Sauron observes main even if attribution fails. Registers outside heads and
+# tags start no new workflow. Foreground observers use the same repair owner.
 register_watch() {
   local session="${LONGHOUSE_MANAGED_SESSION_ID:-none}" now deadline ref
   [[ "$session" =~ ^[0-9A-Za-z-]{1,64}$ ]] || session="none"
@@ -277,16 +273,18 @@ register_watch() {
   deadline=$((now + DEADLINE_MIN * 60))
   ref="refs/ship/${SHA}/${session}/${now}/${deadline}"
   if git -C "$ROOT" push --quiet origin "${SHA}:${ref}" 2>/dev/null; then
-    echo "Watch registered for ${SHA:0:10} (session ${session}, deadline ${DEADLINE_MIN} min). A failure goes to the CI fixer, not to you." >&2
+    echo "Watch registered for ${SHA:0:10} (session ${session}, deadline ${DEADLINE_MIN} min). Sauron owns main recovery." >&2
   else
-    echo "WARNING: could not register the watch ref ${ref}; no fixer will follow ${SHA:0:10}. Follow it with: make ship-watch SHA=${SHA}" >&2
+    echo "WARNING: could not register ${ref}. Sauron still watches main without session attribution or a deadline for missing checks." >&2
   fi
 }
 
-if [[ "$BRANCH" == "main" && "$WAIT" != "1" ]]; then
+if [[ "$BRANCH" == "main" ]]; then
   register_watch || true
-  echo "Pushed ${SHA:0:10} to ${BRANCH}. Deployment is unverified." >&2
-  exit 0
+  if [[ "$WAIT" != "1" ]]; then
+    echo "Pushed ${SHA:0:10} to ${BRANCH}. Deployment is unverified." >&2
+    exit 0
+  fi
 fi
 
 # Say how busy CI is before waiting on it, so the agent can decide whether to

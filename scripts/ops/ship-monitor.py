@@ -125,6 +125,23 @@ def run(
     return proc
 
 
+def repair_owner(root: Path) -> str | None:
+    """Best-effort attribution on failure only. A missing ref grants no repair authority."""
+    try:
+        refs = subprocess.run(
+            ["git", "ls-remote", "--refs", "origin", "refs/ship-owner/*"],
+            cwd=root,
+            text=True,
+            capture_output=True,
+            timeout=5,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    owners = re.findall(r"\trefs/ship-owner/([0-9a-f-]{36})/\d+$", refs, re.MULTILINE)
+    return owners[0] if len(owners) == 1 else None
+
+
 def resolve_head_sha(root: Path) -> str:
     proc = run(["git", "rev-parse", "HEAD"], cwd=root)
     return proc.stdout.strip()
@@ -776,10 +793,12 @@ def main() -> int:
 
     if not runs_succeeded(monitored_runs):
         failures = failed_runs(monitored_runs)
+        owner = repair_owner(root)
         payload = {
             "repo": args.repo,
             "target_sha": target_sha,
             "result": "workflow_failure",
+            "repair_owner_session_id": owner,
             "runtime_disposition": runtime_disposition,
             "workflows": workflow_payload,
             "monitored_workflows": monitored_payload,
@@ -801,6 +820,7 @@ def main() -> int:
                 print(f"  - {run.workflowName} #{run.databaseId}: {conclusion}", file=sys.stderr)
                 print(f"    {run.url}", file=sys.stderr)
                 print(f"    Inspect logs: gh run view {run.databaseId} --log-failed", file=sys.stderr)
+            print(f"Sauron owns main recovery. Repair session {owner or 'unconfirmed'}.", file=sys.stderr)
             print_ci_profile(root, args.repo, monitored_runs)
         return EXIT_WORKFLOW_FAILURE
 
