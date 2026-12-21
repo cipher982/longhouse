@@ -24,6 +24,7 @@ enum FixtureApp {
     private static var app: XCUIApplication?
     private static let channel = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
         .appendingPathComponent("lh-ui-fixture-channel-\(UUID().uuidString)", isDirectory: true)
+    private static let commandFile = channel.appendingPathComponent("command.json")
     private static var relaunchBeforeNextTest = false
 
     /// The next test starts from a new launch (a failed test may have left anything behind).
@@ -38,6 +39,9 @@ enum FixtureApp {
             return app
         }
         relaunchBeforeNextTest = false
+        // The app applies any command it finds at launch. The last test's would replace this
+        // fixture with that one, whose trigger file is already gone (run 50841663609).
+        try? FileManager.default.removeItem(at: commandFile)
         let app = XCUIApplication()
         app.launchEnvironment = fixture.environment
         app.launchEnvironment["LONGHOUSE_UI_TEST_FIXTURE_CHANNEL"] = channel.path
@@ -62,7 +66,7 @@ enum FixtureApp {
             try FileManager.default.createDirectory(at: channel, withIntermediateDirectories: true)
             let data = try JSONSerialization.data(withJSONObject: command)
             // Atomic: the app reads the file when the rename lands in the directory.
-            try data.write(to: channel.appendingPathComponent("command.json"), options: .atomic)
+            try data.write(to: commandFile, options: .atomic)
         } catch {
             XCTFail("Could not write the fixture command: \(error)", file: file, line: line)
             return

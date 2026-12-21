@@ -44,15 +44,28 @@ struct ChatUITestFixtureView: View {
         // still had on disk. Give each launch its own store instead; a fixture
         // that never had a cache (no realtime stream) keeps having none. The
         // pending-input outbox is durable for the same reason, so a row one
-        // fixture left unechoed would otherwise open under the next one.
+        // fixture left unechoed would otherwise open under the next one. The
+        // saved reading place is durable too, and would decide where the next
+        // fixture opens.
         _viewModel = StateObject(
-            wrappedValue: SessionViewModel(
-                apiFactory: { _ in client },
-                streamFactory: { _, _, _, _ in client.streamSource() },
-                enableRealtime: fixture.usesRealtimeStream,
-                snapshotStore: fixture.usesRealtimeStream ? Self.isolatedSnapshotStore() : nil,
-                pendingInputStore: Self.isolatedPendingInputStore()
-            )
+            wrappedValue: Self.makeViewModel(client: client, fixture: fixture, sessionID: sessionID)
+        )
+    }
+
+    /// Runs once per fixture, when the StateObject is created and so before the transcript
+    /// reads the saved place. `init` itself reruns while a fixture is open.
+    private static func makeViewModel(
+        client: ChatUITestWorkspaceClient,
+        fixture: ChatUITestFixture,
+        sessionID: String
+    ) -> SessionViewModel {
+        ReadingMemoryStore.shared.forget(sessionId: sessionID)
+        return SessionViewModel(
+            apiFactory: { _ in client },
+            streamFactory: { _, _, _, _ in client.streamSource() },
+            enableRealtime: fixture.usesRealtimeStream,
+            snapshotStore: fixture.usesRealtimeStream ? isolatedSnapshotStore() : nil,
+            pendingInputStore: isolatedPendingInputStore()
         )
     }
 

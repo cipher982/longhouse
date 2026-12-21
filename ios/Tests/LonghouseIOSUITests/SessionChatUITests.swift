@@ -293,6 +293,9 @@ class SessionChatUITestCase: FixtureUITestCase {
         )
     }
 
+    /// For native controls only. On a transcript row mid-relayout `isHittable` fails the
+    /// test outright (see `assertNotVisible`); wait for the row to exist, then assert its
+    /// position with `assertAnchoredAboveBottomChrome`.
     fileprivate func waitUntilHittable(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
         poll(timeout: timeout) { element.exists && element.isHittable }
     }
@@ -801,11 +804,10 @@ final class SessionChatPinningUITests: SessionChatUITestCase {
         let currentLastMessage = app.staticTexts["Assistant fixture message 39: streaming-style response with enough body to exercise row layout."]
 
         XCTAssertTrue(currentLastMessage.waitToExist(timeout: Self.webTranscriptTimeout))
-        XCTAssertTrue(waitUntilHittable(currentLastMessage, timeout: Self.patient(5)))
+        assertAnchoredAboveBottomChrome(currentLastMessage, app: app)
         focusComposer(composer, in: app)
         composer.typeText("typing keeps transcript pinned")
 
-        XCTAssertTrue(waitUntilHittable(currentLastMessage, timeout: Self.patient(5)))
         assertAnchoredAboveBottomChrome(currentLastMessage, app: app)
         assertScreenIsVisiblyRendered(app)
         assertNotVisible(app.staticTexts["User fixture message 0: request text for chat scroll anchoring."], in: app)
@@ -820,7 +822,7 @@ final class SessionChatPinningUITests: SessionChatUITestCase {
 
         XCTAssertTrue(currentLastMessage.waitToExist(timeout: Self.webTranscriptTimeout))
         fire(trigger)
-        XCTAssertTrue(waitUntilHittable(liveUpdate, timeout: Self.patient(5)))
+        XCTAssertTrue(liveUpdate.waitToExist(timeout: Self.webTranscriptTimeout))
         assertAnchoredAboveBottomChrome(liveUpdate, app: app)
         assertNotVisible(app.staticTexts["User fixture message 0: request text for chat scroll anchoring."], in: app)
     }
@@ -835,7 +837,7 @@ final class SessionChatPinningUITests: SessionChatUITestCase {
                 .waitToExist(timeout: Self.webTranscriptTimeout)
         )
         fire(trigger)
-        XCTAssertTrue(waitUntilHittable(liveUpdate, timeout: 20))
+        XCTAssertTrue(liveUpdate.waitToExist(timeout: 20))
         assertAnchoredAboveBottomChrome(liveUpdate, app: app)
         assertScreenIsVisiblyRendered(app)
         assertNotVisible(app.staticTexts["User fixture message 0: request text for chat scroll anchoring."], in: app)
