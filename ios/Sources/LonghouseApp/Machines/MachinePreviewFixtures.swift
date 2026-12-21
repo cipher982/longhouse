@@ -38,7 +38,7 @@ enum MachinePreviewFixtures {
             liveSessions: [
                 SessionBrief(sessionId: "cinder-1", title: "Broken signup page deep dive", project: "zerg", provider: "omp", lastActivityAt: "2026-10-03T16:39:00Z", activityState: "working"),
                 SessionBrief(sessionId: "cinder-2", title: "UI UX redesign for machines…", project: "zerg", provider: "omp", lastActivityAt: "2026-10-03T16:38:00Z", activityState: "working"),
-                SessionBrief(sessionId: "cinder-3", title: "Fix chat scroll capture on iOS", project: "zerg", provider: "omp", lastActivityAt: "2026-10-03T16:37:00Z", activityState: "working"),
+                SessionBrief(sessionId: "cinder-3", title: "Fix chat scroll capture on iOS", project: "zerg", provider: "grok", lastActivityAt: "2026-10-03T16:37:00Z", activityState: "working"),
             ]
         ),
         sync: MachineSync(
@@ -105,7 +105,7 @@ enum MachinePreviewFixtures {
         return MachineDailyActivity(
             date: "2026-\(String(format: "%02d", index < 11 ? 9 : 10))-\(String(format: "%02d", index < 11 ? 20 + index : index - 10))",
             total: total,
-            byProvider: ["omp": total * 7 / 10, "claude": total * 2 / 10, "cursor": total / 10]
+            byProvider: ["omp": total * 6 / 10, "claude": total * 2 / 10, "cursor": total / 10, "grok": total / 10]
         )
     }
 
