@@ -1,7 +1,7 @@
 //! Live transcript preview fan-out and snapshot projection.
 
 use chrono::{DateTime, Duration, Utc};
-use longhouse_catalog_core::runtime_events::candidate_should_replace;
+use longhouse_catalog_core::runtime_events::{candidate_should_replace, with_call_text};
 use longhouse_catalog_core::time::{format_python_utc_iso, parse_sqlite_utc};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -395,7 +395,7 @@ pub fn transcript_preview_from_facts(
         Some(other) if !other.is_null() => other.clone(),
         _ => Value::Null,
     };
-    Some(json!({
+    Some(with_call_text(json!({
         "event_id": event_id,
         "text": text,
         "role": str_field(row.get("preview_role")).unwrap_or("assistant"),
@@ -412,7 +412,7 @@ pub fn transcript_preview_from_facts(
         "content_cursor": row.get("provisional_cursor").cloned().unwrap_or(Value::Null),
         "is_stale": false,
         "stale_reason": stale_reason,
-    }))
+    })))
 }
 
 /// Stable signature for one preview payload; used to suppress duplicate frames.

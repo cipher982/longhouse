@@ -11,6 +11,7 @@ use std::sync::{LazyLock, Mutex};
 use uuid::Uuid;
 
 use crate::time::{format_python_utc_iso as format_iso_utc, parse_sqlite_utc as parse_iso_utc};
+use crate::transcript::call_text;
 
 pub const CATALOG_RUNTIME_APPLY_LIMIT: usize = 1024;
 pub const MANAGED_SESSION_LEASE_SOURCE: &str = "engine_attached_lease";
@@ -2328,9 +2329,57 @@ pub fn live_preview_candidate_from_runtime_event(
     Some(cand)
 }
 
+/// Longest serialized tool input a live preview keeps. The saved row carries the
+/// whole input; the fact row a page opens on is cut at 8,192 characters.
+const PREVIEW_INPUT_CHARS: usize = 8_000;
+
+/// Shorten the longest strings until the input fits, so it stays valid JSON and
+/// keeps its small fields (the description, the path) beside a large file body.
+fn bounded_tool_input(input: Value) -> Value {
+    fn shorten(value: &mut Value, max: usize) {
+        match value {
+            Value::String(text) => {
+                if let Some((at, _)) = text.char_indices().nth(max) {
+                    text.truncate(at);
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| shorten(item, max)),
+            Value::Object(map) => map.values_mut().for_each(|item| shorten(item, max)),
+            _ => {}
+        }
+    }
+    let mut bounded = input;
+    for max in [4_000, 2_000, 1_000, 500, 160, 40] {
+        if bounded.to_string().chars().count() <= PREVIEW_INPUT_CHARS {
+            return bounded;
+        }
+        shorten(&mut bounded, max);
+    }
+    if bounded.to_string().chars().count() <= PREVIEW_INPUT_CHARS {
+        bounded
+    } else {
+        Value::Null
+    }
+}
+
+/// Give a wire preview the same call text its saved row will carry, so the agent's
+/// own description leads from the first frame. Both preview builders end here.
+pub fn with_call_text(mut preview: Value) -> Value {
+    let text = call_text(
+        preview["tool_name"].as_str(),
+        Some(&preview["tool_input_json"]),
+        None,
+        &[],
+    );
+    preview["tool_intent"] = json!(text.tool_intent);
+    preview["tool_intent_source"] = json!(text.tool_intent_source);
+    preview["tool_target"] = json!(text.tool_target);
+    preview
+}
+
 /// Build the wire `transcript_preview` shape from one candidate.
 pub fn preview_payload_from_candidate(candidate: &LivePreviewCandidate) -> Value {
-    json!({
+    with_call_text(json!({
         "event_id": candidate.seq.unwrap_or(0),
         "text": candidate.preview_text,
         "role": candidate.preview_role,
@@ -2347,7 +2396,7 @@ pub fn preview_payload_from_candidate(candidate: &LivePreviewCandidate) -> Value
         "content_cursor": candidate.provisional_cursor,
         "is_stale": false,
         "stale_reason": Value::Null,
-    })
+    }))
 }
 
 /// Observe one runtime event for the live stream: update bounded live-item memory,
@@ -2372,6 +2421,7 @@ pub fn live_preview_publication_from_runtime_event(
         let text = thinking_text?;
         candidate.preview_text = text;
     }
+    candidate.tool_input_json = candidate.tool_input_json.map(bounded_tool_input);
     let payload = preview_payload_from_candidate(&candidate);
     Some((candidate, payload))
 }
@@ -2985,7 +3035,8 @@ mod tests {
         let prompt = "<automated source=\"x\">\nhello\n</automated>";
         let user = pi_event(json!({"role": "user", "content": [{"type": "text", "text": prompt}]}));
         assert!(live_preview_candidate_from_runtime_event(&user, "o1").is_none());
-        let reply = json!({"role": "assistant", "content": [{"type": "text", "text": "the reply"}]});
+        let reply =
+            json!({"role": "assistant", "content": [{"type": "text", "text": "the reply"}]});
         let cand = live_preview_candidate_from_runtime_event(&pi_event(reply), "o2")
             .expect("reply preview");
         assert_eq!(cand.preview_text, "the reply");
@@ -3271,6 +3322,59 @@ mod tests {
             .expect("cursor_acp tool preview must publish");
         assert_eq!(acp_preview["kind"], json!("tool"));
         assert_eq!(acp_preview["tool_name"], json!("Search"));
+    }
+
+    #[test]
+    fn a_live_call_leads_with_the_agents_own_description() {
+        let frame = |tool_input: Value| {
+            let event = RuntimeEventInput {
+                runtime_key: "cursor:sess-1".to_string(),
+                session_id: Some("sess-1".to_string()),
+                thread_id: None,
+                run_id: Some("run-1".to_string()),
+                provider: "cursor".to_string(),
+                device_id: Some("dev-1".to_string()),
+                source: "cursor_acp".to_string(),
+                kind: "progress_signal".to_string(),
+                phase: None,
+                tool_name: None,
+                occurred_at: Utc::now(),
+                freshness_ms: None,
+                dedupe_key: "d1".to_string(),
+                payload: json!({
+                    "progress_kind": "cursor_acp_stream",
+                    "seq": 1,
+                    "preview_kind": "tool",
+                    "tool_call_id": "c1",
+                    "tool_name": "Bash",
+                    "tool_state": "running",
+                    "live_text": "cd /repo && make check",
+                    "tool_input": tool_input,
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            };
+            live_preview_publication_from_runtime_event(&event, "obs-1").unwrap()
+        };
+
+        let (_, described) =
+            frame(json!({"command": "cd /repo && make check", "description": "Check the build"}));
+        assert_eq!(described["tool_intent"], json!("Check the build"));
+        assert_eq!(described["tool_intent_source"], json!("authored"));
+        assert_eq!(described["tool_target"], json!("cd /repo && make check"));
+
+        let (_, bare) = frame(json!({"command": "cd /repo && make check"}));
+        assert_eq!(bare["tool_intent"], json!("make check"));
+        assert_eq!(bare["tool_intent_source"], json!("derived"));
+
+        // A huge command must not cost the row its description: what is stored parses.
+        let (stored, huge) =
+            frame(json!({"command": "\"é\n".repeat(20_000), "description": "Load the fixture"}));
+        assert_eq!(huge["tool_intent"], json!("Load the fixture"));
+        let kept = stored.tool_input_json.unwrap();
+        assert!(kept.to_string().chars().count() <= PREVIEW_INPUT_CHARS);
+        assert!(kept["command"].as_str().unwrap().len() > 500);
     }
 
     #[test]

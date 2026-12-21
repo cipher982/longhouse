@@ -14,6 +14,7 @@ pub mod content;
 pub mod cursor;
 pub mod input_rows;
 pub mod projection;
+mod shell_headline;
 pub mod tools;
 
 #[cfg(test)]
@@ -82,7 +83,6 @@ impl fmt::Display for ObjectReadError {
 }
 
 impl std::error::Error for ObjectReadError {}
-
 
 // ---------------------------------------------------------------------------
 // Content-addressed hash helpers

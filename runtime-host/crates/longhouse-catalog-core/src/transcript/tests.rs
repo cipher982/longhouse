@@ -105,28 +105,76 @@ fn tool_presentation_covers_exact_mcp_codex_exec_and_shell_summary() {
     assert_eq!(codex_text.tool_intent.as_deref(), Some("src/main.rs"));
     assert_eq!(codex_text.tool_intent_source.as_deref(), Some("derived"));
 
-    // Codex exec raw script string (not a single-child wrapper) still derives
-    // its first-line intent and target instead of leaving the row to fall back
-    // to tool output text.
-    let raw_script =
-        "await eval(load('db'))(`select status from projector_state`)\nconsole.log('done')";
-    let codex_raw = project_tool_presentation(
-        Some("exec"),
-        Some(&Value::String(raw_script.to_string())),
-        Some("codex"),
-    )
-    .unwrap();
-    assert_eq!(codex_raw["label"], "Shell");
-    let codex_raw_text = resolve_call_text(Some(&codex_raw), &[], None);
+    // Nothing in the script names a call: its first line is all there is.
+    let raw_script = "const rows = await query()\nconsole.log(rows)";
+    let raw = codex_exec(raw_script);
+    assert_eq!(raw["label"], "Shell");
+    let raw_text = resolve_call_text(Some(&raw), &[], None);
     assert_eq!(
-        codex_raw_text.tool_intent.as_deref(),
-        Some("await eval(load('db'))(`select status from projector_state`)")
+        raw_text.tool_intent.as_deref(),
+        Some("const rows = await query()")
     );
+    assert_eq!(raw_text.tool_intent_source.as_deref(), Some("derived"));
+    assert_eq!(raw_text.tool_target.as_deref(), Some(raw_script));
+}
+
+fn codex_exec(source: &str) -> Value {
+    project_tool_presentation(Some("exec"), Some(&json!(source)), Some("codex")).unwrap()
+}
+
+#[test]
+fn a_codex_stored_helper_reads_as_the_command_it_was_given() {
+    let text = |source: &str| {
+        let shown = codex_exec(source);
+        let text = resolve_call_text(Some(&shown), &[], None);
+        (shown, text)
+    };
+    let (one, one_text) = text("text(await eval(load('sh'))(`cd /repo && make check`))");
+    assert_eq!(one["wrapper_recedes"], true);
+    assert_eq!(one["tool_name"], "exec_command");
+    assert_eq!(one_text.tool_intent.as_deref(), Some("make check"));
     assert_eq!(
-        codex_raw_text.tool_intent_source.as_deref(),
-        Some("derived")
+        one_text.tool_target.as_deref(),
+        Some("cd /repo && make check")
     );
-    assert_eq!(codex_raw_text.tool_target.as_deref(), Some(raw_script));
+
+    // A `${...}` cannot be filled in: the wrapper stays, and the row still names the command.
+    let (partial, partial_text) = text("await eval(load(\"sh\"))(`git show ${sha} --stat`)");
+    assert_eq!(partial["wrapper_recedes"], false);
+    assert_eq!(partial["label"], "Shell");
+    assert_eq!(
+        partial_text.tool_intent.as_deref(),
+        Some("git show ${sha} --stat")
+    );
+
+    let (many, many_text) = text("await eval(load('par'))(['ls src', \"git status\", 'ls src'])");
+    assert_eq!(many["label"], "Called 3 tools");
+    assert_eq!(
+        many_text.tool_intent.as_deref(),
+        Some("ls src · git status · ls src")
+    );
+    let ids: std::collections::HashSet<_> = many["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|child| child["child_id"].to_string())
+        .collect();
+    assert_eq!(ids.len(), 3);
+
+    let (poll, _) = text("await eval(load('poll'))(4123)");
+    assert_eq!(poll["label"], "Wait");
+    assert_eq!(poll["tool_input_json"]["session_id"], 4123);
+
+    let (_, mixed) = text("await eval(load('poll'))(4123); await eval(load('sh'))('make test')");
+    assert_eq!(mixed.tool_intent.as_deref(), Some("make test"));
+
+    let (named, named_text) = text("await eval(load('report'))(rows, 3)");
+    assert_eq!(named["label"], "report");
+    assert_eq!(named_text.tool_intent.as_deref(), Some("rows, 3"));
+
+    // Text that only mentions the idiom is not a call.
+    let (quoted, _) = text("console.log(\"eval(load('sh'))('ls')\")");
+    assert_eq!(quoted["rule_id"], "codex:exec:unparsed");
 }
 
 #[test]

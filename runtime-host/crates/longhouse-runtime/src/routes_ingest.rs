@@ -83,9 +83,9 @@ use crate::object_store::{
 use crate::routes_auth::{authenticate_user, constant_time_eq};
 use crate::shape_canary::{observe_envelope, ShapeCanary};
 use crate::transcript_render::{
-    decode_raw_export_cursor_token, decode_render_detail_cursor_token, is_tool_start,
+    call_text, decode_raw_export_cursor_token, decode_render_detail_cursor_token, is_tool_start,
     project_render_events_page, raw_export_cursor_token, read_raw_object, read_render_object,
-    resolve_tool_intent, semantic_event_included, sha256_hex_bytes, DecodedRenderObject,
+    semantic_event_included, sha256_hex_bytes, DecodedRenderObject,
     ObjectReadError, RawExportCursor, RenderDetailCursor, RenderObjectSpec, RenderRecord,
 };
 use crate::AppState;
@@ -1631,7 +1631,7 @@ fn order_key_value(spec: &RenderObjectSpec, rec: &RenderRecord) -> Value {
     ])
 }
 
-fn compute_turn_tail(records: &[RenderRecord]) -> Value {
+fn compute_turn_tail(records: &[RenderRecord], provider: &str) -> Value {
     let mut turn_at_us: Option<i64> = None;
     let mut cleared = false;
     let mut open_order: Vec<String> = Vec::new();
@@ -1733,13 +1733,13 @@ fn compute_turn_tail(records: &[RenderRecord]) -> Value {
                 .as_ref()
                 .and_then(|v| v.get("intent"))
                 .and_then(Value::as_str);
-            let (intent, _) = resolve_tool_intent(
+            let text = call_text(
                 Some(tool_name),
                 rec.tool_input_json.as_ref(),
+                Some(provider),
                 &[provider_intent],
-                None,
             );
-            let intent_trunc = intent.map(|s| truncate_chars(&s, OPEN_CALL_INTENT_CHARS));
+            let intent_trunc = text.tool_intent.map(|s| truncate_chars(&s, OPEN_CALL_INTENT_CHARS));
             if !open_calls.contains_key(&call_id) {
                 open_order.push(call_id.clone());
             }
@@ -1886,7 +1886,7 @@ fn build_render_manifest(
         "first_user_message_title_source": first_user_title_source,
         "last_visible_text_preview": last_visible_preview,
         "user_turns": user_turns,
-        "turn_tail": compute_turn_tail(records),
+        "turn_tail": compute_turn_tail(records, &spec.provider),
         "semantic_projection_version": sem_ver,
         "render_source": render_source,
         "host_generation": host_generation,

@@ -229,6 +229,10 @@ pub struct SessionTurnFacts {
 pub struct SessionPresentationBadge {
     pub key: String,
     pub label: String,
+    /// What the main loop is doing, for the line above the composer: one of a few
+    /// short words, never which tool or how many. Set on `primary` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_label: Option<String>,
     pub tone: String,
     pub observed_at: Option<String>,
 }

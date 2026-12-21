@@ -34,6 +34,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use uuid::Uuid;
 
+use super::shell_headline::shell_headline;
 use super::{sha256_hex_bytes, PRESENTATION_VERSION};
 
 const MAX_WRAPPER_CHARS: usize = 200_000;
@@ -932,6 +933,11 @@ fn split_property(text: &str) -> Option<(String, String)> {
     None
 }
 
+/// A template literal's text; a `${...}` stays as the author wrote it.
+fn template_text(raw: &str) -> String {
+    raw[1..raw.len() - 1].replace("\\`", "`")
+}
+
 fn parse_js_string(raw: &str) -> Option<String> {
     let bytes = raw.as_bytes();
     if bytes.len() < 2 {
@@ -942,10 +948,7 @@ fn parse_js_string(raw: &str) -> Option<String> {
         return None;
     }
     if q == b'`' {
-        if raw.contains("${") {
-            return None;
-        }
-        return Some(raw[1..raw.len() - 1].replace("\\`", "`"));
+        return (!raw.contains("${")).then(|| template_text(raw));
     }
     if q == b'"' {
         return serde_json::from_str::<String>(raw).ok();
@@ -982,6 +985,9 @@ fn parse_js_literal(raw: &str, depth: usize) -> (Value, bool) {
     }
     if let Some(s) = parse_js_string(value) {
         return (Value::String(s), true);
+    }
+    if value.len() >= 2 && value.starts_with('`') && scan_quoted(value, 0) == Some(value.len()) {
+        return (Value::String(template_text(value)), false);
     }
     match value {
         "true" => return (Value::Bool(true), true),
@@ -1098,6 +1104,109 @@ pub struct WrapperCall {
     pub result_forwarded: bool,
 }
 
+/// `eval(load("name"))(args)`: Codex runs a function it stored in an earlier
+/// call. On real sessions the function is nearly always a wrapper around one
+/// shell command (or a poll of one), and prints the result itself.
+struct StoredHelper<'a> {
+    name: String,
+    start: usize,
+    args_start: usize,
+    args: &'a str,
+    end: usize,
+}
+
+fn scan_stored_helper(source: &str, start: usize) -> Option<StoredHelper<'_>> {
+    let bytes = source.as_bytes();
+    if !bytes[start..].starts_with(b"eval") || (start > 0 && is_js_ident_cont(bytes[start - 1])) {
+        return None;
+    }
+    let skip_ws = |mut at: usize| {
+        while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+            at += 1;
+        }
+        at
+    };
+    let eval_open = skip_ws(start + "eval".len());
+    let eval_close = scan_balanced(source, eval_open, b'(', b')')?;
+    let loaded = source[eval_open + 1..eval_close - 1].trim();
+    let name = loaded
+        .strip_prefix("load")?
+        .trim()
+        .strip_prefix('(')?
+        .strip_suffix(')')?;
+    let name = parse_js_string(name.trim())?;
+    let args_open = skip_ws(eval_close);
+    let end = scan_balanced(source, args_open, b'(', b')')?;
+    Some(StoredHelper {
+        name,
+        start,
+        args_start: args_open + 1,
+        args: &source[args_open + 1..end - 1],
+        end,
+    })
+}
+
+impl StoredHelper<'_> {
+    /// The calls its arguments name, and whether all of them were read in full.
+    fn calls(&self, source: &str) -> (Vec<WrapperCall>, bool) {
+        let first = split_top_level(self.args, b',')
+            .and_then(|parts| parts.into_iter().next())
+            .unwrap_or_else(|| self.args.trim().to_string());
+        let (value, input_complete) = parse_js_literal(&first, 0);
+        let call =
+            |tool: &str, input: Value, input_complete: bool, source_span: [usize; 2]| WrapperCall {
+                tool_name: tool.to_string(),
+                tool_input_json: input,
+                input_complete,
+                source_span,
+                result_forwarded: true,
+            };
+        let span = [self.start, self.end];
+        let is_literal =
+            first.starts_with(['"', '\'', '`']) && scan_quoted(&first, 0) == Some(first.len());
+        let calls = match value {
+            Value::String(cmd) if is_literal => vec![call(
+                "exec_command",
+                json!({"cmd": cmd}),
+                input_complete,
+                span,
+            )],
+            Value::Number(id) => vec![call("write_stdin", json!({"session_id": id}), true, span)],
+            Value::Object(ref map) if shell_command_from_input(map).is_some() => {
+                vec![call("exec_command", value, input_complete, span)]
+            }
+            Value::Array(ref items)
+                if input_complete && !items.is_empty() && items.iter().all(Value::is_string) =>
+            {
+                let mut at = self.args_start;
+                let elements =
+                    split_top_level(&first[1..first.len() - 1], b',').unwrap_or_default();
+                let elements = elements.iter().filter(|element| !element.is_empty());
+                items
+                    .iter()
+                    .zip(elements)
+                    .map(|(cmd, element)| {
+                        let start = source[at..self.end]
+                            .find(element.as_str())
+                            .map_or(at, |found| at + found);
+                        at = start + element.len();
+                        call("exec_command", json!({"cmd": cmd}), true, [start, at])
+                    })
+                    .collect()
+            }
+            // Arguments that are not a command: name the helper, show what it was given.
+            _ => vec![call(
+                &self.name,
+                json!({"command": self.args.trim()}),
+                false,
+                span,
+            )],
+        };
+        let complete = calls.iter().all(|call| call.input_complete);
+        (calls, complete)
+    }
+}
+
 pub fn extract_codex_wrapper_calls(source: &str) -> (Vec<WrapperCall>, bool) {
     if source.is_empty() || source.len() > MAX_WRAPPER_CHARS {
         return (Vec::new(), false);
@@ -1132,6 +1241,17 @@ pub fn extract_codex_wrapper_calls(source: &str) -> (Vec<WrapperCall>, bool) {
                 }
                 None => return (calls, false),
             }
+        }
+        if let Some(helper) = scan_stored_helper(source, i) {
+            let (helper_calls, helper_complete) = helper.calls(source);
+            i = helper.end;
+            complete = complete && helper_complete;
+            calls.extend(helper_calls);
+            if calls.len() >= MAX_WRAPPER_CALLS {
+                calls.truncate(MAX_WRAPPER_CALLS);
+                return (calls, false);
+            }
+            continue;
         }
         if !bytes[i..].starts_with(b"tools.") {
             i += 1;
@@ -1399,22 +1519,21 @@ pub fn project_tool_presentation(
         children.push(Value::Object(child));
     }
 
-    if children.len() == 1 && complete && calls[0].result_forwarded {
-        if let Some(child) = children[0].as_object() {
-            for k in [
-                "tool_name",
-                "label",
-                "icon",
-                "color",
-                "tier",
-                "aggregate",
-                "mcp_namespace",
-                "tool_input_json",
-            ] {
+    // A lone child names the row whether or not the wrapper can recede behind it.
+    if let [Value::Object(child)] = children.as_slice() {
+        let copy = |base: &mut Map<String, Value>, keys: &[&str]| {
+            for &k in keys {
                 if let Some(v) = child.get(k) {
                     base.insert(k.into(), v.clone());
                 }
             }
+        };
+        copy(&mut base, &["label", "icon", "color", "tier", "aggregate"]);
+        if complete && calls[0].result_forwarded {
+            copy(
+                &mut base,
+                &["tool_name", "mcp_namespace", "tool_input_json"],
+            );
             base.insert("disposition".into(), json!("parsed"));
             base.insert("source_tool_name".into(), json!(name));
             base.insert("execution_method".into(), json!("exec"));
@@ -1426,10 +1545,12 @@ pub fn project_tool_presentation(
     }
 
     base.insert("disposition".into(), json!("parsed"));
-    base.insert(
-        "label".into(),
-        json!(format!("Called {} tools", children.len())),
-    );
+    if children.len() > 1 {
+        base.insert(
+            "label".into(),
+            json!(format!("Called {} tools", children.len())),
+        );
+    }
     base.insert("execution_method".into(), json!("exec"));
     base.insert("wrapper_recedes".into(), json!(false));
     base.insert("children".into(), Value::Array(children));
@@ -1538,39 +1659,6 @@ fn first_line(text: &str) -> Option<String> {
         }
     }
     None
-}
-
-fn shell_headline(command: &str) -> Option<String> {
-    let first = first_line(command);
-    let mut cur = command.trim_start();
-    // Strip leading `cd <dir> &&` / `cd <dir>;` / `export VAR=... &&`
-    loop {
-        let next = if let Some(rest) = cur.strip_prefix("cd ") {
-            rest.find("&&")
-                .map(|p| &rest[p + 2..])
-                .or_else(|| rest.find(';').map(|p| &rest[p + 1..]))
-        } else if let Some(rest) = cur.strip_prefix("export ") {
-            rest.find("&&")
-                .map(|p| &rest[p + 2..])
-                .or_else(|| rest.find(';').map(|p| &rest[p + 1..]))
-        } else {
-            None
-        };
-        match next {
-            Some(rem) => cur = rem.trim_start(),
-            None => break,
-        }
-    }
-    let line = first_line(cur)?;
-    if line.starts_with('#') || line.trim_end_matches(['\\', ' ', '\t']).is_empty() {
-        return first;
-    }
-    let cleaned = line.trim_end_matches([' ', '\t', '\\']).trim();
-    if cleaned.is_empty() {
-        first
-    } else {
-        Some(cleaned.to_string())
-    }
 }
 
 fn extract_patch_files(patch: &str) -> Vec<String> {
@@ -1687,12 +1775,7 @@ pub fn extract_derived_tool_intent(
             return None;
         }
         let raw = tool_input_json.and_then(Value::as_str)?;
-        let line = if label == Some("Shell") {
-            shell_headline(raw)?
-        } else {
-            first_line(raw)?
-        };
-        return Some(line.chars().take(INTENT_CHARS).collect());
+        return compact_str(first_line(raw).as_deref(), INTENT_CHARS);
     };
     let lower = name.to_ascii_lowercase();
 
@@ -1727,9 +1810,7 @@ pub fn extract_derived_tool_intent(
                 .and_then(|s| compact_str(Some(&s), INTENT_CHARS));
         }
         Some("Shell") => {
-            let cmd = shell_command_from_input(&map)?;
-            let line = shell_headline(&cmd)?;
-            return Some(line.chars().take(INTENT_CHARS).collect());
+            return shell_headline(&shell_command_from_input(&map)?);
         }
         Some("Agent") => {
             let prompt = first_text_key(&map, &["prompt", "Prompt", "message", "task"])?;
@@ -1751,7 +1832,10 @@ pub fn extract_derived_tool_intent(
     if let Some(p) = first_text_key(&map, PATH_KEYS) {
         return Some(path_tail(&p));
     }
-    for k in ["command", "cmd", "pattern", "query", "url", "prompt", "key"] {
+    // `summary` is the text a live frame carries when it has no arguments.
+    for k in [
+        "command", "cmd", "pattern", "query", "url", "prompt", "key", "summary",
+    ] {
         if let Some(s) = map.get(k).and_then(Value::as_str) {
             if let Some(line) = first_line(s) {
                 return Some(line.chars().take(INTENT_CHARS).collect());
@@ -1852,7 +1936,7 @@ pub struct CallText {
 /// is one (already read) and otherwise the raw command, path or pattern.
 /// The server owns all of a call's text; web and iOS render it and never
 /// re-derive it from `tool_input_json`.
-pub fn resolve_tool_intent(
+fn resolve_tool_intent(
     tool_name: Option<&str>,
     tool_input_json: Option<&Value>,
     provider_intents: &[Option<&str>],
@@ -1873,6 +1957,19 @@ pub fn resolve_tool_intent(
         return (Some(derived), Some("derived".to_string()));
     }
     (None, None)
+}
+
+/// One call's text from its tool and input alone, for the callers that have no
+/// presentation: a live frame and the open-call ledger. Same rules as a saved
+/// row, so a call reads the same while it runs and after it lands.
+pub fn call_text(
+    tool_name: Option<&str>,
+    tool_input_json: Option<&Value>,
+    provider: Option<&str>,
+    provider_intents: &[Option<&str>],
+) -> CallText {
+    let presentation = project_tool_presentation(tool_name, tool_input_json, provider);
+    resolve_call_text(presentation.as_ref(), provider_intents, None)
 }
 
 pub fn resolve_call_text(
@@ -1898,16 +1995,19 @@ pub fn resolve_call_text(
                 let cn = ch.get("tool_name").and_then(Value::as_str).unwrap_or("");
                 let ci = ch.get("tool_input_json");
                 let (intent, _) = resolve_tool_intent(Some(cn), ci, &[], None);
-                parts.push(intent.unwrap_or_else(|| {
-                    ch.get("label")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(if cn.is_empty() { "tool" } else { cn })
-                        .to_string()
-                }));
+                let label = ch.get("label").and_then(Value::as_str).unwrap_or(cn);
+                // Codex polls its running commands between real calls; a poll is
+                // the label only when there is nothing else to say.
+                if intent.is_none() && label == "Wait" {
+                    continue;
+                }
+                parts.push(intent.unwrap_or_else(|| label.to_string()));
                 if let Some(t) = extract_tool_target(Some(cn), ci) {
                     targets.push(t);
                 }
+            }
+            if parts.is_empty() {
+                parts.push("Wait".to_string());
             }
             let (intent, source) = resolve_tool_intent(Some(name), None, provider_intents, None);
             let joined_targets = targets.join("\n");

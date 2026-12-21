@@ -96,6 +96,9 @@ presentation_policy_version: 10
 #   - An executing label is the tool's canonical status phrase from
 #     config/tool-tiers.json, or "N calls running"; never the raw tool name or
 #     a command line.
+#   - presentation.primary.main_label is that state in a word or two for the
+#     line above the composer ("Working", "Thinking"): no tool, no count, no
+#     background work. The transcript says which call runs.
 #   - English labels are server-owned; stable keys ship beside them.
 #     presentation.primary is null when there is no current run.
 #   - The server owns TTL policy and serves valid_until. A client may demote a

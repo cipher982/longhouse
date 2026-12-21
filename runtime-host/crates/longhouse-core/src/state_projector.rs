@@ -2526,6 +2526,7 @@ fn assemble_presentation(
         SessionPresentationBadge {
             key: key.to_string(),
             label,
+            main_label: None,
             tone: tone.to_string(),
             observed_at,
         }
@@ -2775,7 +2776,16 @@ fn assemble_presentation(
         Some(badge("imported", "Imported".to_string(), "inactive", None))
     } else {
         None
-    };
+    }
+    .map(|badge: SessionPresentationBadge| SessionPresentationBadge {
+        main_label: Some(match badge.key.as_str() {
+            "executing" => "Working".to_string(),
+            "thinking" => "Thinking".to_string(),
+            "compacting" => "Compacting context".to_string(),
+            _ => badge.label.clone(),
+        }),
+        ..badge
+    });
 
     let mut signal = match &primary {
         None => SessionPresentationSignal {
@@ -3229,26 +3239,41 @@ mod tests {
                 "heads": [],
                 "heads_truncated": false
             });
-            let state = project_catalog_session_facts(&row, 1, "2026-12-04T03:00:00Z")
-                .session_state;
+            let state =
+                project_catalog_session_facts(&row, 1, "2026-12-04T03:00:00Z").session_state;
             (state.working_set, state.unread)
         };
         let open_unread = ("open".to_string(), true);
         // Not done: a result nobody has read stays on the Open row as unread.
-        assert_eq!(project(Some("2026-12-04T02:00:00Z"), None, None), open_unread);
+        assert_eq!(
+            project(Some("2026-12-04T02:00:00Z"), None, None),
+            open_unread
+        );
         // Reading clears unread without moving the row.
         assert_eq!(
-            project(Some("2026-12-04T02:00:00Z"), Some("2026-12-04T02:01:00Z"), None),
+            project(
+                Some("2026-12-04T02:00:00Z"),
+                Some("2026-12-04T02:01:00Z"),
+                None
+            ),
             ("open".to_string(), false)
         );
         // Done at or after the last result closes it; a result that settles
         // after done_at reopens it with no need to clear done_at.
         assert_eq!(
-            project(Some("2026-12-04T02:00:00Z"), None, Some("2026-12-04T02:00:00Z")),
+            project(
+                Some("2026-12-04T02:00:00Z"),
+                None,
+                Some("2026-12-04T02:00:00Z")
+            ),
             ("history".to_string(), false)
         );
         assert_eq!(
-            project(Some("2026-12-04T02:30:00Z"), None, Some("2026-12-04T02:00:00Z")),
+            project(
+                Some("2026-12-04T02:30:00Z"),
+                None,
+                Some("2026-12-04T02:00:00Z")
+            ),
             open_unread
         );
     }
@@ -3304,6 +3329,60 @@ mod tests {
         assert_eq!(primary.key, "compacting");
         assert_eq!(primary.label, "Compacting context");
         assert_eq!(primary.tone, "thinking");
+    }
+
+    #[test]
+    fn the_main_label_of_a_running_tool_names_neither_the_tool_nor_the_command() {
+        let row = json!({
+            "facts": {
+                "catalog": {
+                    "session_id": "s-5",
+                    "provider": "claude",
+                    "origin_kind": "console",
+                    "started_at": "2026-12-04T00:00:00Z",
+                    "last_activity_at": "2026-12-04T02:00:00Z"
+                },
+                "latest_run": {
+                    "id": "run-1",
+                    "started_at": "2026-12-04T01:00:00Z",
+                    "ended_at": null
+                },
+                "runtime": {
+                    "last_asserted_at": "2026-12-04T02:00:30Z"
+                }
+            },
+            "heads": [
+                {
+                    "family": "activity",
+                    "session_id": "s-5",
+                    "subject_key": "run:run-1",
+                    "source": "claude_hook",
+                    "source_epoch": "run-1",
+                    "evidence_hash": "abc",
+                    "received_at": "2026-12-04T02:00:00Z",
+                    "valid_until": "2026-12-04T02:10:00Z",
+                    "value": {
+                        "authority_class": "provider_runtime",
+                        "kind": "running",
+                        "observed_at": "2026-12-04T02:00:00Z",
+                        "provider": "claude",
+                        "raw_kind": "running",
+                        "tool_name": "Bash",
+                        "run_id": "run-1",
+                        "session_id": "s-5",
+                        "source": "claude_hook",
+                        "valid_until": "2026-12-04T02:10:00Z"
+                    }
+                }
+            ],
+            "heads_truncated": false
+        });
+        let proj = project_catalog_session_facts(&row, 101, "2026-12-04T02:00:40Z");
+        assert_eq!(proj.session_state.activity.state, "executing");
+        let primary = proj.session_state.presentation.primary.expect("primary");
+        assert_eq!(primary.key, "executing");
+        assert_eq!(primary.label, "Running a command");
+        assert_eq!(primary.main_label.as_deref(), Some("Working"));
     }
 
     #[test]
