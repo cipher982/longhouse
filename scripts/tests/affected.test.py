@@ -308,7 +308,10 @@ def test_ship_precheck_selects_one_guest_for_parser_web_and_backend() -> None:
     assert precheck.transcript_suites(ROOT, [fixture]) == ["normalizer", "web"]
     assert precheck.transcript_suites(ROOT, ["web/src/embeds/ios-transcript/projection.ts"]) == ["web"]
     assert not precheck.transcript_suites(ROOT, ["docs/notes.md"])
-    host = dict(precheck.build_checks(ROOT, ["runtime-host/crates/longhouse-catalogd/src/lib.rs"], True, "base", "head"))
+    host_files = ["runtime-host/crates/longhouse-catalogd/src/store_raw_commit.rs",
+                  "runtime-host/crates/longhouse-catalog-core/src/transcript/input_rows.rs"]
+    assert all(precheck.transcript_suites(ROOT, [path]) == ["catalog"] for path in host_files)
+    host = dict(precheck.build_checks(ROOT, host_files, True, "base", "head"))
     status, detail = host["runtime host continuity"]()
     assert status == "skip" and "Core E2E" in detail
     backend = "server/tests_lite/test_answer_markers.py"

@@ -11,7 +11,7 @@ the paths the commit changed (merge-base of origin/main and the commit, never th
                              declared in engine/src/normalizer.rs (scripts/ops/normalizer_closure.py --check, a few
                              seconds; otherwise Release's image build is the first to fail, after the push)
   golden transcripts         every new parser fixture has recorded row IDs
-  transcript checks          changed parser or chat paths: focused tests on a warm fixture image only. A busy
+  transcript checks          changed parser, catalog or chat paths: focused tests on a warm fixture image only. A busy
                              or unavailable worker defers broader coverage to CI without marking a pass.
   public-surface scan        always (0.05 s)
   separation of duties       always: no commit in the push changes the verifier and the code it judges (CI refuses
@@ -124,6 +124,8 @@ def transcript_suites(tree: Path, files: list[str]) -> list[str]:
     if shared or matching(files, "web/src/features/session/*", "web/src/shared/transcript/*",
                           "web/src/shared/session/model/*", "web/src/embeds/ios-transcript/*"):
         suites.append("web")
+    if matching(files, "runtime-host/crates/longhouse-catalog*/*"):
+        suites.append("catalog")
     return suites
 
 

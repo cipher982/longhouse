@@ -88,7 +88,7 @@ A commit that spans lanes needs each lane run and verified on its own.
    not engine tests). `make ship` runs `scripts/ci/ship_precheck.py` on the exact commit
    before any push to main (ruff format and check, rustfmt, public-surface scan,
    actionlint and changed script tests). On a warm worker the selected parser,
-   chat and Python tests share one 40-second budget. Failures stop the push
+   catalog, chat and Python tests share one 40-second budget. Failures stop the push
    with exit 4. A skip leaves coverage unverified until CI runs. The
    override is `ARGS='--skip-precheck "<reason>"'`; it is printed and appended to
    `<git-common-dir>/ship-overrides.log`. The heavier CI lanes still run after the push

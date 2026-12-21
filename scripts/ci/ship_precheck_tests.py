@@ -128,6 +128,21 @@ def backend(tmp: Path, tests: list[str]) -> None:
         print("deferred: some selected backend tests did not run", flush=True)
 
 
+def catalog() -> None:
+    # Select the server package so dependency features match the warm image.
+    # --lib runs both catalog suites without compiling the server binary.
+    proc = subprocess.run(
+        ["cargo", "test", "--locked", "--offline", "--profile", "ci-test", "-p", "longhouse-catalogd",
+         "-p", "longhouse-catalog-core", "-p", "longhouse-runtime", "--lib"],
+        cwd="runtime-host", env={**os.environ, "CARGO_TARGET_DIR": "/work/.build/runtime-host-target"},
+        stdout=subprocess.PIPE, text=True,
+    )
+    print(proc.stdout, flush=True)
+    proc.check_returncode()
+    if proc.stdout.count("test result: ok.") < 2 or "test result: ok. 0 passed" in proc.stdout:
+        raise SystemExit("Expected both catalog test suites to run")
+
+
 def run_selected(tmp: Path, selected: list[str]) -> None:
     # Leave the Rust build last so a slow compile cannot hide a broken fast test.
     if "web" in selected:
@@ -137,11 +152,13 @@ def run_selected(tmp: Path, selected: list[str]) -> None:
         backend(tmp, tests)
     if "normalizer" in selected:
         normalizer(tmp)
+    if "catalog" in selected:
+        catalog()
 
 
 if __name__ == "__main__":
     selected = sys.argv[1:]
-    if not selected or any(arg not in {"web", "normalizer"} and not arg.startswith("server/tests_lite/") for arg in selected):
+    if not selected or any(arg not in {"web", "normalizer", "catalog"} and not arg.startswith("server/tests_lite/") for arg in selected):
         raise SystemExit("Expected a focused test selection")
     if subprocess.call(["python3", "scripts/qa/test_boundary.py"]):
         raise SystemExit("Run through ship_precheck.py in the isolated test environment")
