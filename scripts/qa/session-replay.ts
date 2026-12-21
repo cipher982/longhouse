@@ -22,7 +22,7 @@ import { chromium } from "../playwright-store-auto.mjs";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Browser } from "playwright";
-import { ensureFrontend } from "../ui/frontend";
+import { ensureFrontend, selectScenarios } from "../ui/frontend";
 import { FAULT_TAPES, FAULTS } from "./session-replay/faults";
 import { dump, judge, type Check } from "./session-replay/judge";
 import { Player } from "./session-replay/player";
@@ -48,16 +48,18 @@ if (file) {
   // A renamed tape must not silently drop out of a fault's scope.
   const unknown = Object.values(FAULT_TAPES).flat().filter((name) => !all.some((t) => t.name === name));
   if (unknown.length) throw new Error(`FAULT_TAPES names tapes that do not exist: ${unknown.join(", ")}`);
-  tapes = all.filter((t) => !only || only.includes(t.name));
+  tapes = selectScenarios(all, only);
 }
 
+const runs = tapes.flatMap((tape) => faults.filter((fault) => plays(fault, tape)).map((fault) => ({ run: `${tape.name}.${fault}`, tape: FAULTS[fault](structuredClone(tape)) })));
+if (!runs.length) throw new Error("No replay runs match the selected tapes and faults");
+const expectedRuns = runs.length;
 const results: Array<{ run: string; checks: Check[]; error?: string }> = [];
 const stop = await ensureFrontend(BASE_URL, { handleSignals: false, bundled: true });
 let browser: Browser | null = null;
 try {
   browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"], executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });
   const chrome = browser;
-  const runs = tapes.flatMap((tape) => faults.filter((fault) => plays(fault, tape)).map((fault) => ({ run: `${tape.name}.${fault}`, tape: FAULTS[fault](structuredClone(tape)) })));
   const next = async (): Promise<void> => {
     const job = runs.shift();
     if (!job) return;
@@ -84,6 +86,7 @@ try {
   await stop();
 }
 
+if (results.length !== expectedRuns) throw new Error(`Ran ${results.length} of ${expectedRuns} selected replays`);
 results.sort((a, b) => a.run.localeCompare(b.run));
 let failed = 0;
 for (const r of results) {

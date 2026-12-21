@@ -149,3 +149,30 @@ export async function ensureFrontend(
   releaseSignals();
   throw new Error(`Vite did not start serving ${baseUrl} within 60s:\n${output.join("")}`);
 }
+
+/** Reject typos in a focused replay before launching a browser. */
+export function selectScenarios<T extends { name: string }>(all: T[], only?: string[]): T[] {
+  const selected = only ? all.filter(({ name }) => only.includes(name)) : all;
+  const unknown = only?.filter((name) => !selected.some((scenario) => scenario.name === name));
+  if (unknown?.length || !selected.length) throw new Error(`No replay scenario for ${unknown?.join(", ") || "selection"}`);
+  return selected;
+}
+
+// Keep the individual Make recipes as the only definitions of scenarios and
+// output directories. Run them serially to avoid starving frame capture.
+if (import.meta.main) {
+  if (process.argv.length < 3) throw new Error("Expected at least one replay target");
+  const url = "http://127.0.0.1:47298";
+  const stop = await ensureFrontend(url, { bundled: true });
+  try {
+    process.exitCode = await new Promise<number>((resolve, reject) => {
+      const child = spawn("make", ["--no-print-directory", "-k", "-j1", ...process.argv.slice(2)], {
+        cwd: REPO_ROOT, env: { ...process.env, FRONTEND_URL: url }, stdio: "inherit",
+      });
+      child.once("error", reject);
+      child.once("exit", (code) => resolve(code ?? 1));
+    });
+  } finally {
+    await stop();
+  }
+}

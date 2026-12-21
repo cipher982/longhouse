@@ -1264,10 +1264,14 @@ validate-makefile: ## @internal Verify .PHONY vs documented targets
 	@phony="$$( $(MAKE) --no-print-directory -pRrq help | sed -n 's/^\.PHONY: //p')"; failed=0; \
 	for t in $$phony; do \
 		case $$t in help|validate-makefile) continue ;; esac; \
-		if ! cat $(TARGET_FILES) | grep -Eq "^$$t:.*##"; then echo "Missing ## for .PHONY: $$t"; failed=1; fi; \
+		if ! grep -Eq "^$$t:.*##" $(TARGET_FILES); then echo "Missing ## for .PHONY: $$t"; failed=1; fi; \
 	done; \
 	for t in $$(cat $(TARGET_FILES) | grep -E '^[a-zA-Z0-9_-]+:.*##' | sed -E 's/:.*##.*$$//'); do \
 		case " $$phony " in *" $$t "*) ;; *) echo "Not in .PHONY: $$t"; failed=1 ;; esac; \
+	done; \
+	web="$$( $(MAKE) --no-print-directory -n test-transcript-stability MODE=web-ci | grep '^bun scripts/ui/frontend.ts ' )"; \
+	for t in test-web-transcript-stability test-web-send-handoff test-session-replay; do \
+		case " $$web " in *" $$t "*) ;; *) echo "Missing CI replay: $$t"; failed=1 ;; esac; \
 	done; \
 	exit $$failed
 
@@ -1436,7 +1440,11 @@ test-ui-sweep: ## @internal ui-sweep in the isolated test container (the CI lane
 	@$(MAKE) --no-print-directory ensure-playwright-browser
 	@bun scripts/ui/ui-gallery.ts --sweep --jobs=2 --output=artifacts/ui-sweep $(ARGS)
 
-test-transcript-stability: test-web-transcript-stability test-ios-transcript-stability test-web-send-handoff test-web-history-scroll ## Replay streaming/prepend stability checks for web and iOS
+# Share one isolated guest and one web bundle. CI selects iOS separately
+# because native-only changes need WebKit without the web replay suite.
+test-transcript-stability: $(if $(filter web-ci,$(MODE)),,test-ios-transcript-stability) ## Replay streaming/prepend stability checks for web and iOS
+	@$(MAKE) --no-print-directory ensure-js-deps
+	@bun scripts/ui/frontend.ts test-web-transcript-stability test-web-send-handoff $(if $(filter web-ci,$(MODE)),test-session-replay,test-web-history-scroll)
 
 test-ios-transcript-stability: ## @internal ios-transcript-stability in the isolated test container (the CI lane; its image carries Playwright WebKit); evidence lands in artifacts/ios-transcript-stability
 	@$(MAKE) --no-print-directory ensure-js-deps

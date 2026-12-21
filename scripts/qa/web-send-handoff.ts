@@ -38,7 +38,7 @@ import { chromium } from "../playwright-store-auto.mjs";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Browser, BrowserContext, Page, Route } from "playwright";
-import { ensureFrontend } from "../ui/frontend";
+import { ensureFrontend, selectScenarios } from "../ui/frontend";
 import {
   buildRailSessionsFixture,
   buildSessionProseIdleFixture,
@@ -896,6 +896,7 @@ function judge(frames: Frame[]): { checks: Check[]; story: string[] } {
   };
 }
 
+const selectedScenarios = selectScenarios(scenarios, only);
 const stopFrontend = await ensureFrontend(BASE_URL, { handleSignals: false });
 let browser: Browser | null = null;
 const results: Array<{ name: string; about: string; checks: Check[]; story: string[]; server: unknown[]; error?: string }> = [];
@@ -906,8 +907,7 @@ try {
     args: ["--enable-unsafe-swiftshader"],
     executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined,
   });
-  for (const scenario of scenarios) {
-    if (only && !only.includes(scenario.name)) continue;
+  for (const scenario of selectedScenarios) {
     const h = new Harness();
     try {
       h.fetchLatencyMs = scenario.fetchLatencyMs;

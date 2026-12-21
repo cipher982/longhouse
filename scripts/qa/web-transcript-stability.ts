@@ -12,7 +12,7 @@ import { chromium } from "../playwright-store-auto.mjs";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Browser, BrowserContext, Page } from "playwright";
-import { ensureFrontend } from "../ui/frontend";
+import { ensureFrontend, selectScenarios } from "../ui/frontend";
 import { buildRailSessionsFixture, buildSessionDetailStressFixture } from "../ui-fixtures/sessionDetailStress";
 
 interface Check {
@@ -794,14 +794,14 @@ const scenarios: Scenario[] = [
   },
 ];
 
+const selectedScenarios = selectScenarios(scenarios, only);
 const stopFrontend = await ensureFrontend(BASE_URL, { handleSignals: false, bundled: true });
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined;
 const browser = await chromium.launch({ ...(executablePath ? { executablePath } : {}), args: ["--enable-unsafe-swiftshader"] });
 const results: Array<{ name: string; about: string; checks: Check[]; error?: string }> = [];
 
 try {
-  for (const scenario of scenarios) {
-    if (only && !only.includes(scenario.name)) continue;
+  for (const scenario of selectedScenarios) {
     const h = new WebStabilityHarness();
     try {
       await h.open(browser);

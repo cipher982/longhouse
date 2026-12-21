@@ -58,7 +58,7 @@ import { chromium } from "../playwright-store-auto.mjs";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Browser, BrowserContext, Page } from "playwright";
-import { ensureFrontend } from "../ui/frontend";
+import { ensureFrontend, selectScenarios } from "../ui/frontend";
 import { buildRailSessionsFixture, buildSessionProseIdleFixture, makeEvent, projectionEvent } from "../ui-fixtures/sessionDetailStress";
 
 const arg = (name: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.split("=")[1];
@@ -814,6 +814,7 @@ if (REAL_DIR) {
   }
 }
 
+const selectedScenarios = selectScenarios(scenarios, only);
 const stopFrontend = await ensureFrontend(BASE_URL, { handleSignals: false, bundled: true });
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined;
 const browser =
@@ -822,8 +823,7 @@ const browser =
     : await chromium.launch({ ...(executablePath ? { executablePath } : {}), args: ["--enable-unsafe-swiftshader"] });
 const results: Array<{ name: string; checks: Check[]; notes?: Record<string, unknown>; error?: string }> = [];
 try {
-  for (const scenario of scenarios) {
-    if (only && !only.includes(scenario.name)) continue;
+  for (const scenario of selectedScenarios) {
     try {
       const { checks, notes } = await scenario.run(browser);
       results.push({ name: scenario.name, checks, notes });
