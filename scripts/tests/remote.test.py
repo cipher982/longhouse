@@ -153,7 +153,12 @@ class RemoteGuestProgramTests(unittest.TestCase):
     def test_no_wait_defers_a_busy_slot_and_closes_the_channel(self) -> None:
         self.check_guest(busy=True)
 
-    def check_guest(self, busy: bool) -> None:
+    def test_a_run_that_exits_before_the_watchdog_has_its_own_session_closes_the_channel(self) -> None:
+        """A busy --no-wait run can finish before setsid(2) has created the group
+        the exit trap signals; the watchdog then survived and held the channel open."""
+        self.check_guest(busy=True, setsid_delay=1)
+
+    def check_guest(self, busy: bool, setsid_delay: int = 0) -> None:
         run = "guest-test"
         program = guest_program(run, "true", no_wait=busy)
         self.assertIn("watchdog", program)
@@ -168,12 +173,20 @@ class RemoteGuestProgramTests(unittest.TestCase):
                 fcntl.flock(lock, fcntl.LOCK_EX)
             script = work / "agents" / run / "program.sh"
             script.write_text(program.replace("/work/", f"{work}/"))
+            environment = dict(os.environ)
+            if setsid_delay:
+                stub = Path(directory) / "bin" / "setsid"
+                stub.parent.mkdir()
+                stub.write_text(f'#!/bin/sh\nsleep {setsid_delay}\nexec {shutil.which("setsid")} "$@"\n')
+                stub.chmod(0o755)
+                environment["PATH"] = f"{stub.parent}:{environment['PATH']}"
             # stdin stays open the way an ssh channel does while the client waits.
             process = subprocess.Popen(
                 ["bash", str(script)],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                env=environment,
                 start_new_session=True,
             )
             # Drain both pipes to EOF, which is what ssh waits for before the

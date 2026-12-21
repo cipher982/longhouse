@@ -151,7 +151,9 @@ setsid bash -c 'cat >/dev/null; echo "remote: client went away; stopping run $2"
 watchdog=$!
 # Kill the watchdog's whole group: its `cat` child holds this session's stdout and stderr, and if it outlives the
 # run the ssh channel never closes, so the client hangs after the command has already exited.
-trap 'kill -- "-$watchdog" 2>/dev/null' EXIT
+# Its pid goes first: a run that exits at once can get here before setsid has made the group, and signalling only
+# the group would then miss the watchdog. Once the pid is signalled it cannot fork, so the group kill gets the rest.
+trap 'kill "$watchdog" 2>/dev/null; kill -- "-$watchdog" 2>/dev/null' EXIT
 waited=0; slot=
 while [ -z "$slot" ]; do
   for i in $(seq 1 "$slots"); do
