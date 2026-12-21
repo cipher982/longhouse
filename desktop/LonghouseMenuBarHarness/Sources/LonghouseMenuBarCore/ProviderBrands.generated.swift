@@ -57,6 +57,8 @@ public enum ProviderBrands {
         case "cursor-agent": return "cursor"
         case "zai": return "zai"
         case "z.ai": return "zai"
+        case "grok": return "grok"
+        case "grok-build": return "grok"
         case "pi": return "pi"
         case "pi-agent": return "pi"
         case "omp": return "omp"
@@ -76,6 +78,7 @@ public enum ProviderBrands {
         case "opencode": return opencode
         case "cursor": return cursor
         case "zai": return zai
+        case "grok": return grok
         case "pi": return pi
         case "omp": return omp
         default: return defaultConfig
@@ -174,6 +177,21 @@ public enum ProviderBrands {
         displayName: "Z.ai",
         marketingName: "Z.ai",
         brand: Color(red: 0.690196, green: 0.431373, blue: 0.541176, opacity: 1),
+        glyphStyle: "original",
+        markColor: nil,
+        chipFillType: "brand_alpha",
+        chipFillAlpha: 0.16,
+        chipFillColor: nil,
+        chipStrokeType: "brand_alpha",
+        chipStrokeAlpha: 0.22,
+        chipStrokeColor: nil,
+        chipStrokeWidth: 0.5,
+        cornerRadiusFactor: 0.28,
+    )
+    static let grok = ProviderBrandConfig(
+        displayName: "Grok Build",
+        marketingName: "Grok Build",
+        brand: Color(red: 0.545098, green: 0.560784, blue: 0.596078, opacity: 1),
         glyphStyle: "original",
         markColor: nil,
         chipFillType: "brand_alpha",

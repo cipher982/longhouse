@@ -7,6 +7,7 @@
 use std::time::{Duration, Instant};
 
 use crate::config::ShipperConfig;
+use crate::cursor_store::{is_cursor_harness_provider, is_cursor_store_database_path};
 use crate::discovery;
 use crate::opencode_db;
 use crate::pipeline::compressor::CompressionAlgo;
@@ -89,84 +90,83 @@ async fn ship_path_storage_v2(
     let mut events_shipped = 0usize;
     let mut backpressure_attempts = 0u32;
     loop {
-        let (prepared, is_history) = if provider == "opencode"
-            && opencode_db::is_opencode_database_path(path)
-        {
-            match crate::storage_v2_shipper::prepare_next_opencode_envelope_outcome(
-                conn,
-                capabilities,
-                path,
-            )? {
-                crate::storage_v2_shipper::OpenCodePreparationOutcome::Envelope {
-                    prepared,
-                    is_history,
-                } => (prepared, is_history),
-                crate::storage_v2_shipper::OpenCodePreparationOutcome::Current
-                | crate::storage_v2_shipper::OpenCodePreparationOutcome::RetryAfter(_)
-                | crate::storage_v2_shipper::OpenCodePreparationOutcome::Held(_) => {
+        let (prepared, is_history) =
+            if provider == "opencode" && opencode_db::is_opencode_database_path(path) {
+                match crate::storage_v2_shipper::prepare_next_opencode_envelope_outcome(
+                    conn,
+                    capabilities,
+                    path,
+                )? {
+                    crate::storage_v2_shipper::OpenCodePreparationOutcome::Envelope {
+                        prepared,
+                        is_history,
+                    } => (prepared, is_history),
+                    crate::storage_v2_shipper::OpenCodePreparationOutcome::Current
+                    | crate::storage_v2_shipper::OpenCodePreparationOutcome::RetryAfter(_)
+                    | crate::storage_v2_shipper::OpenCodePreparationOutcome::Held(_) => {
+                        return Ok((events_shipped, false));
+                    }
+                }
+            } else if is_cursor_harness_provider(provider) && is_cursor_store_database_path(path) {
+                let is_history = crate::import_history::is_wal_db_history("repair", path);
+                if is_history && crate::import_history::hold_remaining().is_some() {
                     return Ok((events_shipped, false));
                 }
-            }
-        } else if provider == "cursor" && crate::cursor_store::is_cursor_store_database_path(path) {
-            let is_history = crate::import_history::is_wal_db_history("repair", path);
-            if is_history && crate::import_history::hold_remaining().is_some() {
-                return Ok((events_shipped, false));
-            }
-            let prepared = {
-                let _shrink = crate::media_redaction::ImageShrinkScope::enter(is_history);
-                crate::storage_v2_shipper::prepare_next_cursor_envelope_outcome(
-                    conn,
-                    capabilities,
-                    path,
-                )?
-            };
-            match prepared {
-                crate::storage_v2_shipper::CursorPreparationOutcome::Envelope(prepared) => {
-                    (prepared, is_history)
+                let prepared = {
+                    let _shrink = crate::media_redaction::ImageShrinkScope::enter(is_history);
+                    crate::storage_v2_shipper::prepare_next_cursor_envelope_outcome(
+                        conn,
+                        capabilities,
+                        path,
+                    )?
+                };
+                match prepared {
+                    crate::storage_v2_shipper::CursorPreparationOutcome::Envelope(prepared) => {
+                        (prepared, is_history)
+                    }
+                    crate::storage_v2_shipper::CursorPreparationOutcome::Continue => continue,
+                    crate::storage_v2_shipper::CursorPreparationOutcome::Current
+                    | crate::storage_v2_shipper::CursorPreparationOutcome::WaitingOnClaim => {
+                        return Ok((events_shipped, false));
+                    }
                 }
-                crate::storage_v2_shipper::CursorPreparationOutcome::Continue => continue,
-                crate::storage_v2_shipper::CursorPreparationOutcome::Current
-                | crate::storage_v2_shipper::CursorPreparationOutcome::WaitingOnClaim => {
+            } else if provider == "cursor_acp" {
+                let is_history = crate::import_history::is_history("repair", path);
+                if is_history && crate::import_history::hold_remaining().is_some() {
                     return Ok((events_shipped, false));
                 }
-            }
-        } else if provider == "cursor_acp" {
-            let is_history = crate::import_history::is_history("repair", path);
-            if is_history && crate::import_history::hold_remaining().is_some() {
-                return Ok((events_shipped, false));
-            }
-            let prepared = {
-                let _shrink = crate::media_redaction::ImageShrinkScope::enter(is_history);
-                crate::storage_v2_shipper::prepare_next_cursor_acp_envelope(
-                    conn,
-                    capabilities,
-                    path,
-                )?
+                let prepared = {
+                    let _shrink = crate::media_redaction::ImageShrinkScope::enter(is_history);
+                    crate::storage_v2_shipper::prepare_next_cursor_acp_envelope(
+                        conn,
+                        capabilities,
+                        path,
+                    )?
+                };
+                let Some(prepared) = prepared else {
+                    return Ok((events_shipped, false));
+                };
+                (prepared, is_history)
+            } else {
+                let is_history = crate::import_history::is_history("repair", path);
+                if is_history && crate::import_history::hold_remaining().is_some() {
+                    return Ok((events_shipped, false));
+                }
+                let prepared = {
+                    let _shrink = crate::media_redaction::ImageShrinkScope::enter(is_history);
+                    crate::storage_v2_shipper::prepare_next_envelope(
+                        conn,
+                        capabilities,
+                        path,
+                        provider,
+                        session_id_override,
+                    )?
+                };
+                let Some(prepared) = prepared else {
+                    return Ok((events_shipped, false));
+                };
+                (prepared, is_history)
             };
-            let Some(prepared) = prepared else {
-                return Ok((events_shipped, false));
-            };
-            (prepared, is_history)
-        } else {
-            let is_history = crate::import_history::is_history("repair", path);
-            if is_history && crate::import_history::hold_remaining().is_some() {
-                return Ok((events_shipped, false));
-            }
-            let prepared = {
-                let _shrink = crate::media_redaction::ImageShrinkScope::enter(is_history);
-                crate::storage_v2_shipper::prepare_next_envelope(
-                    conn,
-                    capabilities,
-                    path,
-                    provider,
-                    session_id_override,
-                )?
-            };
-            let Some(prepared) = prepared else {
-                return Ok((events_shipped, false));
-            };
-            (prepared, is_history)
-        };
         if require_reply_evidence && !prepared.has_reply_evidence {
             let discarded = crate::state::pending_source_envelope::discard_unattempted(
                 conn,

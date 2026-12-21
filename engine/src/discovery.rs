@@ -53,6 +53,7 @@ pub fn configured_provider_roots() -> Vec<ProviderConfig> {
         match provider.name {
             "codex" => provider.root = codex_home(&home).join("sessions"),
             "opencode" => provider.root = crate::opencode_db::opencode_data_dir(&home),
+            "grok" => provider.root = grok_sessions_root(&home),
             _ => {}
         }
     }
@@ -116,6 +117,19 @@ pub fn provider_root_depth(provider: &str) -> usize {
     }
 }
 
+/// Where Grok Build 2.x keeps one folder per session: `$GROK_HOME`, else
+/// `~/.grok`, then `agent-host/sessions/<session>/session.sqlite`. The
+/// `sessions/` folder directly under the home belongs to the legacy 1.x CLI
+/// (JSONL), which Longhouse does not read.
+fn grok_sessions_root(home: &Path) -> PathBuf {
+    std::env::var_os("GROK_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".grok"))
+        .join("agent-host")
+        .join("sessions")
+}
+
 /// Codex's home: `$CODEX_HOME`, else `~/.codex`.
 fn codex_home(home: &Path) -> PathBuf {
     std::env::var_os("CODEX_HOME")
@@ -148,6 +162,7 @@ pub fn canonical_provider_name(provider: &str) -> Option<&'static str> {
         "pi" => Some("pi"),
         "omp" => Some("omp"),
         "cursor" => Some("cursor"),
+        "grok" => Some("grok"),
         "cursor_acp" => Some("cursor_acp"),
         _ => None,
     }
@@ -216,6 +231,11 @@ fn provider_candidates(
             name: "antigravity",
             root: home.join(".gemini").join("tmp"),
             extension: "json",
+        },
+        ProviderConfig {
+            name: "grok",
+            root: home.join(".grok").join("agent-host").join("sessions"),
+            extension: "sqlite",
         },
     ]
 }
@@ -325,8 +345,8 @@ fn claude_subagent_sidecar_meta(path: &Path) -> Option<std::fs::Metadata> {
 pub fn scan_stamp_for_path(path: &Path, provider: &str) -> Option<SourceScanStamp> {
     let metadata = path.metadata().ok()?;
     let now = SystemTime::now();
-    let needs_wal = (provider == "cursor"
-        && path.file_name().and_then(|v| v.to_str()) == Some("store.db"))
+    let needs_wal = (crate::cursor_store::is_cursor_harness_provider(provider)
+        && crate::cursor_store::is_cursor_store_database_path(path))
         || (provider == "opencode" && crate::opencode_db::is_opencode_database_path(path));
     let sidecar_meta = if needs_wal {
         let mut wal_path = path.as_os_str().to_os_string();
@@ -422,7 +442,7 @@ pub fn source_in_import_scope(
 ) -> bool {
     match provider {
         "opencode" => true,
-        "cursor" => crate::cursor_store::source_in_import_scope(scope, path),
+        "cursor" | "grok" => crate::cursor_store::source_in_import_scope(scope, path),
         _ => scope.admits_file(path),
     }
 }
@@ -771,13 +791,13 @@ fn source_wal_meta(
     provider: &ProviderConfig,
     path: &Path,
 ) -> (Option<std::fs::Metadata>, u64, u64) {
-    if provider.name != "opencode" && provider.name != "cursor" {
+    if provider.name != "opencode"
+        && !crate::cursor_store::is_cursor_harness_provider(provider.name)
+    {
         return (None, 0, 0);
     }
-    if !matches!(
-        path.file_name().and_then(|value| value.to_str()),
-        Some("store.db")
-    ) && !(provider.name == "opencode" && crate::opencode_db::is_opencode_database_path(path))
+    if !crate::cursor_store::is_cursor_store_database_path(path)
+        && !(provider.name == "opencode" && crate::opencode_db::is_opencode_database_path(path))
     {
         return (None, 0, 0);
     }
@@ -1082,6 +1102,12 @@ pub(crate) fn route_watcher_event(
             }
             continue;
         }
+        if provider.name == "grok" {
+            if let Some(db_path) = grok_database_path_for_event(path) {
+                return Some((db_path, provider.name));
+            }
+            continue;
+        }
         if provider.name == "cursor" {
             if let Some(db_path) = cursor_database_path_for_event(path) {
                 return Some((db_path, provider.name));
@@ -1147,6 +1173,16 @@ fn cursor_database_path_for_event(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Grok Build's `session.sqlite`, the same way as Cursor's `store.db`.
+fn grok_database_path_for_event(path: &Path) -> Option<PathBuf> {
+    match path.file_name().and_then(|name| name.to_str()) {
+        Some("session.sqlite") => Some(path.to_path_buf()),
+        Some("session.sqlite-wal") => Some(path.with_file_name("session.sqlite")),
+        // Our own reads touch `-shm`; see `cursor_database_path_for_event`.
+        _ => None,
+    }
+}
+
 fn opencode_database_path_for_event(path: &Path) -> Option<PathBuf> {
     let name = path.file_name().and_then(|name| name.to_str())?;
     // Our own reads touch `-shm`; see `cursor_database_path_for_event`.
@@ -1183,6 +1219,9 @@ fn is_provider_session_file(provider: &ProviderConfig, path: &Path) -> bool {
             && path
                 .components()
                 .any(|component| component.as_os_str() == "agent-transcripts");
+    }
+    if provider.name == "grok" {
+        return path.file_name().and_then(|name| name.to_str()) == Some("session.sqlite");
     }
     if provider.name == "cursor_acp" {
         return path.extension().and_then(|value| value.to_str()) == Some("jsonl");
@@ -1664,6 +1703,11 @@ mod tests {
                 .join("cursor-acp-source")
         );
         assert_eq!(providers[10].root, home.join(".gemini").join("tmp"));
+        assert_eq!(providers[11].name, "grok");
+        assert_eq!(
+            providers[11].root,
+            home.join(".grok").join("agent-host").join("sessions")
+        );
         assert!(providers
             .iter()
             .all(|provider| canonical_provider_name(provider.name) == Some(provider.name)));
@@ -2289,6 +2333,52 @@ mod tests {
             Some((db.clone(), "cursor"))
         );
         assert_eq!(session_path_for_watcher_event(&shm, &providers), None);
+    }
+
+    #[test]
+    fn grok_matches_only_each_session_database_and_maps_its_wal() {
+        let home = PathBuf::from("/tmp/home");
+        let claude_root = PathBuf::from("/tmp/custom-claude");
+        let providers = provider_candidates(&home, &claude_root, &home.join(".config"));
+        let session = home
+            .join(".grok")
+            .join("agent-host")
+            .join("sessions")
+            .join("6ad39846-bb6d-4ec0-9035-cb558de3d6e9");
+        let db = session.join("session.sqlite");
+        let wal = session.join("session.sqlite-wal");
+        let shm = session.join("session.sqlite-shm");
+
+        assert_eq!(provider_for_path(&db, &providers), Some("grok"));
+        assert_eq!(
+            provider_for_path(&session.join("meta.json"), &providers),
+            None
+        );
+        assert_eq!(
+            provider_for_path(&session.join("usage.json"), &providers),
+            None
+        );
+        assert_eq!(
+            session_path_for_watcher_event(&db, &providers),
+            Some((db.clone(), "grok"))
+        );
+        assert_eq!(
+            session_path_for_watcher_event(&wal, &providers),
+            Some((db.clone(), "grok"))
+        );
+        assert_eq!(session_path_for_watcher_event(&shm, &providers), None);
+        // The legacy 1.x CLI's JSONL sessions sit outside the agent host.
+        let legacy = home
+            .join(".grok")
+            .join("sessions")
+            .join("%2Ftmp")
+            .join("s1")
+            .join("updates.jsonl");
+        assert_eq!(provider_for_path(&legacy, &providers), None);
+        assert!(
+            scan_stamp_for_path(&db, "grok").is_none(),
+            "no file, no stamp"
+        );
     }
 
     /// One source per provider lane, in the layout the provider writes it.

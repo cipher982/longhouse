@@ -393,7 +393,8 @@ fn is_opencode_database_job(job: &PathJob) -> bool {
 }
 
 fn is_cursor_database_job(job: &PathJob) -> bool {
-    job.provider == "cursor" && crate::cursor_store::is_cursor_store_database_path(&job.path)
+    crate::cursor_store::is_cursor_harness_provider(job.provider)
+        && crate::cursor_store::is_cursor_store_database_path(&job.path)
 }
 
 fn is_cursor_acp_source_job(job: &PathJob) -> bool {

@@ -633,7 +633,7 @@ fn reconciliation_sealed(conn: &Connection, inventory: &SourceInventorySnapshot)
 fn provider_progress_unit(provider: &str) -> &'static str {
     match provider {
         "claude" | "codex" | "antigravity" | "gemini" | "cursor_acp" | "omp" | "pi" => "bytes",
-        "cursor" | "opencode" => "records",
+        "cursor" | "grok" | "opencode" => "records",
         _ => "unknown",
     }
 }

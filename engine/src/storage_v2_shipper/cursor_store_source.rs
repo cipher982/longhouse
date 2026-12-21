@@ -762,6 +762,20 @@ pub(super) fn cursor_store_rest_key(store_stamp: Option<&str>, launch_binding_ke
 /// host has not received (a lane rewound, or a repair of a missing payload,
 /// which announces itself the same way), an envelope is waiting for its epoch
 /// (blocked or not), or the capture walk no longer says its last cycle finished.
+/// The launch claim naming a store's conversation. Only Cursor's sessions are
+/// launched and claimed by Longhouse; a Grok store is always unclaimed, so a
+/// pending managed Cursor launch never holds a Grok source back.
+fn store_launch_binding_state(
+    layout: cursor_store::StoreLayout,
+    conversation_uuid: &str,
+) -> Result<crate::cursor_launch_binding::CursorLaunchBindingState> {
+    if layout.is_managed() {
+        crate::cursor_launch_binding::launch_binding_state_for_conversation(conversation_uuid)
+    } else {
+        Ok(crate::cursor_launch_binding::CursorLaunchBindingState::Unclaimed)
+    }
+}
+
 pub(super) fn cursor_store_is_settled(
     conn: &Connection,
     path_text: &str,
@@ -770,24 +784,26 @@ pub(super) fn cursor_store_is_settled(
     let Some(store_stamp) = store_stamp else {
         return Ok(false);
     };
+    let Some(layout) = cursor_store::StoreLayout::for_path(Path::new(path_text)) else {
+        return Ok(false);
+    };
     let Some(rest) = cursor_store_records::load_store_rest(conn, path_text)? else {
         return Ok(false);
     };
     let launch_binding_key = format!(
         "{:?}",
-        crate::cursor_launch_binding::launch_binding_state_for_conversation(
-            &rest.conversation_uuid
-        )?
+        store_launch_binding_state(layout, &rest.conversation_uuid)?
     );
     if rest.rest_key != cursor_store_rest_key(Some(store_stamp), &launch_binding_key) {
         return Ok(false);
     }
-    let opaque_source_id = cursor_store::cursor_opaque_source_id(&rest.conversation_uuid);
-    if source_epoch::active_source_epoch(conn, "cursor", &opaque_source_id)?
+    let provider = layout.provider();
+    let opaque_source_id = layout.opaque_source_id(&rest.conversation_uuid);
+    if source_epoch::active_source_epoch(conn, provider, &opaque_source_id)?
         != Some(rest.source_epoch)
-        || source_epoch::active_source_revision(conn, "cursor", &opaque_source_id)?.as_deref()
+        || source_epoch::active_source_revision(conn, provider, &opaque_source_id)?.as_deref()
             != Some(CURSOR_PARSER_REVISION)
-        || cursor_store_records::oldest_undrained_epoch(conn, "cursor", &opaque_source_id)?
+        || cursor_store_records::oldest_undrained_epoch(conn, provider, &opaque_source_id)?
             .is_some()
         || pending_source_envelope::exists_for_epoch(conn, rest.source_epoch)?
     {
@@ -803,6 +819,9 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
     db_path: &Path,
     maximum_batch_bytes: u64,
 ) -> Result<CursorPreparationOutcome> {
+    let layout = cursor_store::StoreLayout::for_path(db_path)
+        .with_context(|| format!("{} is not a Cursor-harness store", db_path.display()))?;
+    let provider = layout.provider();
     let canonical_path = stable_source_path(db_path);
     let path_text = canonical_path.to_string_lossy();
     if let Some(pending) = pending_source_envelope::load_for_path(conn, &path_text)? {
@@ -871,9 +890,10 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
     }
     let snapshot =
         cursor_store::cursor_store_raw_snapshot_from(&store_snapshot, store_incarnation.clone())?;
-    let opaque_source_id = cursor_store::cursor_opaque_source_id(&snapshot.conversation_uuid);
+    let opaque_source_id = layout.opaque_source_id(&snapshot.conversation_uuid);
+    let conversation_key = layout.conversation_key(&snapshot.conversation_uuid);
     let source_was_seen =
-        source_epoch::active_source_incarnation(conn, "cursor", &opaque_source_id)?.is_some();
+        source_epoch::active_source_incarnation(conn, provider, &opaque_source_id)?.is_some();
     let store_is_fresh = snapshot
         .created_at_ms
         .and_then(DateTime::from_timestamp_millis)
@@ -889,10 +909,8 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
         })
         .unwrap_or(false);
     let launch_reservation_may_be_pending =
-        crate::cursor_launch_binding::launch_reservation_may_be_pending()?;
-    let launch_binding_state = crate::cursor_launch_binding::launch_binding_state_for_conversation(
-        &snapshot.conversation_uuid,
-    )?;
+        layout.is_managed() && crate::cursor_launch_binding::launch_reservation_may_be_pending()?;
+    let launch_binding_state = store_launch_binding_state(layout, &snapshot.conversation_uuid)?;
     let launch_binding_key = format!("{launch_binding_state:?}");
     let claimed_binding = match launch_binding_state {
         crate::cursor_launch_binding::CursorLaunchBindingState::Managed(binding) => Some(binding),
@@ -904,6 +922,7 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
                 source_was_seen,
                 launch_reservation_may_be_pending,
                 store_is_fresh
+                    && layout.is_managed()
                     && crate::cursor_launch_binding::reset_binding_may_be_pending(
                         &snapshot.conversation_uuid,
                     )?,
@@ -969,23 +988,22 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
             }
         }
     }
-    let previous_root_ids =
-        cursor_store_root::previous_message_blob_ids(conn, &snapshot.conversation_uuid)?;
+    let previous_root_ids = cursor_store_root::previous_message_blob_ids(conn, &conversation_key)?;
     let root_relation = match snapshot.root_blob_id.as_deref() {
         Some(_) => cursor_store_root::classify_cursor_root(
             conn,
-            &snapshot.conversation_uuid,
+            &conversation_key,
             &snapshot.root_message_blob_ids,
         )?,
         None => cursor_store_root::CursorRootOrderRelation::Inconclusive,
     };
     let incarnation = snapshot.store_incarnation.clone();
     let existing_len =
-        cursor_store_records::active_cursor_record_count(conn, "cursor", &opaque_source_id)?;
+        cursor_store_records::active_cursor_record_count(conn, provider, &opaque_source_id)?;
     let active_incarnation =
-        source_epoch::active_source_incarnation(conn, "cursor", &opaque_source_id)?;
+        source_epoch::active_source_incarnation(conn, provider, &opaque_source_id)?;
     let active_render_revision =
-        source_epoch::active_source_revision(conn, "cursor", &opaque_source_id)?;
+        source_epoch::active_source_revision(conn, provider, &opaque_source_id)?;
     let parser_replay_required =
         existing_len > 0 && active_render_revision.as_deref() != Some(CURSOR_PARSER_REVISION);
     // A new epoch (replay from ordinal zero) opens only for a parser revision
@@ -1002,7 +1020,7 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
     };
     let resolution = source_epoch::observe_source(
         conn,
-        "cursor",
+        provider,
         &opaque_source_id,
         &incarnation,
         source_len_before_capture,
@@ -1082,7 +1100,7 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
     if let Some(root_blob_id) = snapshot.root_blob_id.as_deref() {
         cursor_store_root::record_cursor_root(
             conn,
-            &snapshot.conversation_uuid,
+            &conversation_key,
             root_blob_id,
             &snapshot.root_message_blob_ids,
         )?;
@@ -1178,7 +1196,7 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
     // the epoch when replay is required by a parser upgrade.
     let resolution = source_epoch::observe_source(
         conn,
-        "cursor",
+        provider,
         &opaque_source_id,
         &incarnation,
         captured_logical_len,
@@ -1190,7 +1208,7 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
     )?;
     let active_source_epoch = resolution.source_epoch;
     let target_source_epoch =
-        cursor_store_records::oldest_undrained_epoch(conn, "cursor", &opaque_source_id)?
+        cursor_store_records::oldest_undrained_epoch(conn, provider, &opaque_source_id)?
             .unwrap_or(active_source_epoch);
     let resolution = source_epoch::resolution_for_epoch(conn, target_source_epoch)?;
     let logical_len = cursor_store_records::cursor_record_count(conn, target_source_epoch)?;
@@ -1270,7 +1288,7 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
     let identity = EnvelopeIdentity {
         tenant_id: capabilities.tenant_id.clone(),
         machine_id: capabilities.machine_id.clone(),
-        provider: "cursor".to_string(),
+        provider: provider.to_string(),
         opaque_source_id: opaque_source_id.clone(),
         source_epoch: resolution.source_epoch,
         range_kind: RangeKind::RecordOrdinal,
@@ -1287,9 +1305,9 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
     // session.  A verified probe binding is persisted by source_epoch so that
     // expiry cannot split an already-bound conversation mid-archive.
     let managed_session_id = resolution.bound_session_id.clone();
-    let session_id = managed_session_id.clone().unwrap_or_else(|| {
-        cursor_store::longhouse_session_id_for_cursor(&snapshot.conversation_uuid)
-    });
+    let session_id = managed_session_id
+        .clone()
+        .unwrap_or_else(|| layout.longhouse_session_id(&snapshot.conversation_uuid));
     if crate::state::deleted_session::suppresses(
         conn,
         &session_id,
@@ -1477,7 +1495,7 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
             source_epoch::previous_provider_session_id(
                 conn,
                 resolution.source_epoch,
-                "cursor",
+                provider,
                 managed_session_id,
             )?
             .or_else(|| {
@@ -1488,7 +1506,7 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
             .or(FileState::new(conn).previous_provider_session_id(
                 &stable_source_path(db_path).to_string_lossy(),
                 managed_session_id,
-                "cursor",
+                provider,
             )?)
         } else {
             None
@@ -1535,7 +1553,7 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
             tenant_id: capabilities.tenant_id.clone(),
             machine_id: capabilities.machine_id.clone(),
             session_id,
-            provider: "cursor".to_string(),
+            provider: provider.to_string(),
             opaque_source_id,
             source_epoch: resolution.source_epoch.to_string(),
             predecessor_source_epoch: wire_predecessor.map(|value| value.to_string()),

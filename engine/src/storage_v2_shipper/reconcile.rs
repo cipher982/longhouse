@@ -9,7 +9,7 @@ pub(super) fn reconcile_cursor_render_generation_conflict(
     prepared: &PreparedStorageV2Envelope,
     conflict: &crate::shipping::client::StorageV2Conflict,
 ) -> Result<Option<StorageV2ShipOutcome>> {
-    if prepared.envelope.provider != "cursor"
+    if !crate::cursor_store::is_cursor_harness_provider(&prepared.envelope.provider)
         || conflict
             .details
             .get("reason")
@@ -327,7 +327,7 @@ pub(super) async fn examine_blocked_source(
             return Ok(true);
         }
     }
-    if (prepared.envelope.provider == "cursor"
+    if (crate::cursor_store::is_cursor_harness_provider(&prepared.envelope.provider)
         && reconcile_blocked_cursor_replacement(conn, client, prepared, request_timeout).await?)
         || reconcile_blocked_lineage(conn, client, prepared, request_timeout).await?
     {
@@ -1317,7 +1317,7 @@ pub(super) async fn reconcile_blocked_cursor_replacement(
         || epoch.source_epoch != prepared.source_epoch.to_string()
         || epoch.tenant_id != prepared.envelope.tenant_id
         || epoch.machine_id != prepared.envelope.machine_id
-        || epoch.provider != "cursor"
+        || epoch.provider != prepared.envelope.provider
         || epoch.opaque_source_id != prepared.envelope.opaque_source_id
         || epoch.range_kind != "record_ordinal"
         || epoch.state != "closed"
@@ -1339,7 +1339,7 @@ pub(super) async fn reconcile_blocked_cursor_replacement(
         || replacement.source_epoch.source_epoch != replacement_epoch.to_string()
         || replacement.source_epoch.tenant_id != prepared.envelope.tenant_id
         || replacement.source_epoch.machine_id != prepared.envelope.machine_id
-        || replacement.source_epoch.provider != "cursor"
+        || replacement.source_epoch.provider != prepared.envelope.provider
         || replacement.source_epoch.opaque_source_id != prepared.envelope.opaque_source_id
         || replacement.source_epoch.range_kind != "record_ordinal"
         || replacement.source_epoch.predecessor_source_epoch.as_deref()

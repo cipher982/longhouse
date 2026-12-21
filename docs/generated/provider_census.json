@@ -151,7 +151,6 @@
       "providers": [
         "antigravity",
         "claude",
-        "cursor",
         "opencode"
       ]
     },

@@ -109,6 +109,190 @@ use crate::import_scope::ImportScope;
 #[cfg(test)]
 use crate::state::file_identity::identity_from_metadata;
 
+/// The provider id Grok Build sessions ship under.
+pub const GROK_PROVIDER: &str = "grok";
+
+/// Whether `provider` writes Cursor's agent-harness store, so its sessions
+/// take the record-ordinal store path: Cursor's own CLI, and Grok Build 2.x,
+/// which runs Cursor's agent harness under a new name and home.
+pub fn is_cursor_harness_provider(provider: &str) -> bool {
+    provider.eq_ignore_ascii_case("cursor") || provider.eq_ignore_ascii_case(GROK_PROVIDER)
+}
+
+/// The `ItemTable` row holding a Grok session's identity and current root.
+const GROK_SESSION_MANIFEST_KEY: &str = "agentHost:sessionManifest";
+
+/// Which product wrote a Cursor-harness store, and so where its rows live.
+///
+/// The transcript inside is the same either way: one protobuf root blob whose
+/// field 1 lists JSON message blobs, every blob id the sha256 of its bytes.
+/// Measured on Grok 2.0.25 (2026-12-20): same message and block shapes, same
+/// `providerOptions.cursor`, same root fields, same tool names. Only the
+/// container differs, and the file name tells them apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreLayout {
+    /// Cursor CLI: `<cursor home>/chats/<workspace hash>/<conversation>/store.db`
+    /// with tables `meta` (root metadata at hex JSON `meta['0']`) and
+    /// `blobs(id, data)`.
+    CursorChats,
+    /// Grok Build 2.x: `<grok home>/agent-host/sessions/<session>/session.sqlite`
+    /// with tables `ItemTable` (root metadata at JSON
+    /// `agentHost:sessionManifest`) and `cursorDiskKV`, each blob keyed
+    /// `agentKv:blob:<id>`. Grok's prompts carry no `<timestamp>` stamp.
+    GrokAgentHost,
+}
+
+impl StoreLayout {
+    pub fn for_path(path: &Path) -> Option<Self> {
+        match path.file_name()?.to_str()? {
+            "store.db" => Some(Self::CursorChats),
+            "session.sqlite" => Some(Self::GrokAgentHost),
+            _ => None,
+        }
+    }
+
+    pub fn provider(self) -> &'static str {
+        match self {
+            Self::CursorChats => "cursor",
+            Self::GrokAgentHost => GROK_PROVIDER,
+        }
+    }
+
+    /// Whether Longhouse can launch and claim this store's sessions. Only
+    /// Cursor's are; a Grok session is always observed (Shadow).
+    pub fn is_managed(self) -> bool {
+        self == Self::CursorChats
+    }
+
+    pub fn opaque_source_id(self, conversation_uuid: &str) -> String {
+        match self {
+            Self::CursorChats => cursor_opaque_source_id(conversation_uuid),
+            Self::GrokAgentHost => format!("grok-store-v1:{conversation_uuid}"),
+        }
+    }
+
+    /// The Longhouse session a store's conversation becomes. Grok's namespace
+    /// is its own, so a Grok session that continues a Cursor chat under the
+    /// same id is a second session, never a second source for the first.
+    pub fn longhouse_session_id(self, conversation_uuid: &str) -> String {
+        match self {
+            Self::CursorChats => longhouse_session_id_for_cursor(conversation_uuid),
+            Self::GrokAgentHost => Uuid::new_v5(
+                &Uuid::NAMESPACE_URL,
+                format!("{GROK_PROVIDER}:{conversation_uuid}").as_bytes(),
+            )
+            .to_string(),
+        }
+    }
+
+    /// The key the per-conversation root bookkeeping (`cursor_store_root`) is
+    /// held under. Cursor keeps its bare id, which existing rows use.
+    pub fn conversation_key(self, conversation_uuid: &str) -> String {
+        match self {
+            Self::CursorChats => conversation_uuid.to_string(),
+            Self::GrokAgentHost => format!("{GROK_PROVIDER}:{conversation_uuid}"),
+        }
+    }
+
+    fn meta_rows_sql(self) -> &'static str {
+        match self {
+            Self::CursorChats => "SELECT key, value FROM meta ORDER BY key",
+            Self::GrokAgentHost => "SELECT key, value FROM ItemTable ORDER BY key",
+        }
+    }
+
+    fn blob_by_id_sql(self) -> &'static str {
+        match self {
+            Self::CursorChats => "SELECT id, data FROM blobs WHERE id = ?1",
+            Self::GrokAgentHost => {
+                "SELECT substr(key, 14), value FROM cursorDiskKV WHERE key = 'agentKv:blob:' || ?1"
+            }
+        }
+    }
+
+    /// One page of blobs after `?1` (or from the head), in id order. Grok's
+    /// keys share one prefix, so key order is id order; `;` sorts right
+    /// after `:` and bounds the prefix range.
+    fn blob_page_sql(self) -> &'static str {
+        match self {
+            Self::CursorChats => {
+                "SELECT id, data FROM blobs WHERE id > COALESCE(?1, '') ORDER BY id LIMIT ?2"
+            }
+            Self::GrokAgentHost => {
+                "SELECT substr(key, 14), value FROM cursorDiskKV \
+                 WHERE key > 'agentKv:blob:' || COALESCE(?1, '') AND key < 'agentKv:blob;' \
+                 ORDER BY key LIMIT ?2"
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn all_blobs_sql(self) -> &'static str {
+        match self {
+            Self::CursorChats => "SELECT id, data FROM blobs ORDER BY id",
+            Self::GrokAgentHost => {
+                "SELECT substr(key, 14), value FROM cursorDiskKV \
+                 WHERE key > 'agentKv:blob:' AND key < 'agentKv:blob;' ORDER BY key"
+            }
+        }
+    }
+
+    fn prompt_blobs_sql(self) -> &'static str {
+        match self {
+            Self::CursorChats => {
+                "SELECT id, data FROM blobs WHERE instr(CAST(data AS BLOB), CAST('<timestamp>' AS BLOB)) > 0"
+            }
+            Self::GrokAgentHost => {
+                "SELECT substr(key, 14), value FROM cursorDiskKV \
+                 WHERE key > 'agentKv:blob:' AND key < 'agentKv:blob;' \
+                 AND instr(CAST(value AS BLOB), CAST('<timestamp>' AS BLOB)) > 0"
+            }
+        }
+    }
+
+    /// The conversation's identity, current root and creation time.
+    fn root_metadata(self, meta_rows: &[CursorStoreMetaRow]) -> Result<RootMetadata> {
+        match self {
+            Self::CursorChats => {
+                let row = meta_rows
+                    .iter()
+                    .find(|row| row.key == "0")
+                    .context("Cursor store has no meta['0'] root metadata")?;
+                let value = decode_root_metadata(&row.value_bytes)?;
+                Ok(RootMetadata {
+                    conversation_uuid: required_string(&value, "agentId")?,
+                    root_blob_id: optional_string(&value, "latestRootBlobId"),
+                    created_at_ms: value.get("createdAt").and_then(Value::as_i64),
+                })
+            }
+            Self::GrokAgentHost => {
+                let row = meta_rows
+                    .iter()
+                    .find(|row| row.key == GROK_SESSION_MANIFEST_KEY)
+                    .context("Grok store has no agentHost:sessionManifest")?;
+                let value: Value = serde_json::from_slice(&row.value_bytes)
+                    .context("parsing Grok agentHost:sessionManifest JSON")?;
+                Ok(RootMetadata {
+                    conversation_uuid: required_string(&value, "sessionId")?,
+                    root_blob_id: optional_string(&value, "latestRootBlobIdHex"),
+                    created_at_ms: value.get("createdAtMs").and_then(Value::as_i64),
+                })
+            }
+        }
+    }
+}
+
+struct RootMetadata {
+    conversation_uuid: String,
+    root_blob_id: Option<String>,
+    created_at_ms: Option<i64>,
+}
+
+fn store_layout(path: &Path) -> Result<StoreLayout> {
+    StoreLayout::for_path(path)
+        .with_context(|| format!("{} is not a Cursor-harness store", path.display()))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CursorStoreSnapshot {
     pub conversation_uuid: String,
@@ -278,22 +462,20 @@ pub fn root_reference_records(
 /// still returned with an explicit ordering gap.
 #[cfg(test)]
 pub fn read_cursor_store(path: &Path) -> Result<CursorStoreSnapshot> {
+    let layout = store_layout(path)?;
     let mut conn = open_readonly(path)?;
     // Keep `meta` and `blobs` in one WAL-consistent snapshot. In autocommit
     // mode SQLite could otherwise advance between the two SELECTs while
     // cursor-agent is writing a new root.
     let snapshot = conn.transaction()?;
-    let meta_rows = read_meta_rows(&snapshot)?;
-    let root_meta = meta_rows
-        .iter()
-        .find(|row| row.key == "0")
-        .context("Cursor store has no meta['0'] root metadata")?;
-    let root_metadata = decode_root_metadata(&root_meta.value_bytes)?;
-    let conversation_uuid = required_string(&root_metadata, "agentId")?;
-    let root_blob_id = optional_string(&root_metadata, "latestRootBlobId");
-    let created_at_ms = root_metadata.get("createdAt").and_then(Value::as_i64);
+    let meta_rows = read_meta_rows(&snapshot, layout)?;
+    let RootMetadata {
+        conversation_uuid,
+        root_blob_id,
+        created_at_ms,
+    } = layout.root_metadata(&meta_rows)?;
     let updated_at_ms = cursor_updated_at_ms(path, created_at_ms);
-    let blob_rows = read_blob_rows(&snapshot)?;
+    let blob_rows = read_blob_rows(&snapshot, layout)?;
     let (root_message_blob_ids, archive_rows) = match root_blob_id.as_deref() {
         Some(root_blob_id) => match blob_rows.iter().find(|row| row.id == root_blob_id) {
             Some(root_blob) => root_ordering(&root_blob.data_bytes, |id| {
@@ -330,11 +512,10 @@ pub fn read_cursor_store(path: &Path) -> Result<CursorStoreSnapshot> {
 /// the odd message that quotes one). SQLite filters in place, so a store with
 /// large tool outputs is scanned without copying them out.
 pub fn read_cursor_prompt_blobs(path: &Path) -> Result<Vec<CursorStoreBlobRow>> {
+    let layout = store_layout(path)?;
     let mut conn = open_readonly(path)?;
     let snapshot = conn.transaction()?;
-    let mut statement = snapshot.prepare(
-        "SELECT id, data FROM blobs WHERE instr(CAST(data AS BLOB), CAST('<timestamp>' AS BLOB)) > 0",
-    )?;
+    let mut statement = snapshot.prepare(layout.prompt_blobs_sql())?;
     let mut rows = statement.query([])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
@@ -357,25 +538,24 @@ pub fn read_cursor_prompt_blobs(path: &Path) -> Result<Vec<CursorStoreBlobRow>> 
 /// visitor below. The archives sit in `blob_rows` after the root, so a capture
 /// records them ahead of the root observation that names them.
 pub fn read_cursor_render_snapshot(path: &Path) -> Result<CursorStoreSnapshot> {
+    let layout = store_layout(path)?;
     let mut conn = open_readonly(path)?;
     let snapshot = conn.transaction()?;
-    let meta_rows = read_meta_rows(&snapshot)?;
-    let root_meta = meta_rows
-        .iter()
-        .find(|row| row.key == "0")
-        .context("Cursor store has no meta['0'] root metadata")?;
-    let root_metadata = decode_root_metadata(&root_meta.value_bytes)?;
-    let conversation_uuid = required_string(&root_metadata, "agentId")?;
-    let root_blob_id = optional_string(&root_metadata, "latestRootBlobId");
-    let created_at_ms = root_metadata.get("createdAt").and_then(Value::as_i64);
+    let meta_rows = read_meta_rows(&snapshot, layout)?;
+    let RootMetadata {
+        conversation_uuid,
+        root_blob_id,
+        created_at_ms,
+    } = layout.root_metadata(&meta_rows)?;
     let updated_at_ms = cursor_updated_at_ms(path, created_at_ms);
     let mut blob_rows = Vec::new();
     let mut compaction_archive_ids = Vec::new();
     let root_message_blob_ids = match root_blob_id.as_deref() {
-        Some(root_id) => match read_blob_row(&snapshot, root_id)? {
+        Some(root_id) => match read_blob_row(&snapshot, layout, root_id)? {
             Some(root_blob) => {
-                let (ordering, archive_rows) =
-                    root_ordering(&root_blob.data_bytes, |id| read_blob_row(&snapshot, id))?;
+                let (ordering, archive_rows) = root_ordering(&root_blob.data_bytes, |id| {
+                    read_blob_row(&snapshot, layout, id)
+                })?;
                 blob_rows.push(root_blob);
                 compaction_archive_ids = archive_rows.iter().map(|row| row.id.clone()).collect();
                 blob_rows.extend(archive_rows);
@@ -460,11 +640,12 @@ pub fn read_cursor_blob_rows(path: &Path, blob_ids: &[String]) -> Result<Vec<Cur
     if blob_ids.len() > MAX_REFERENCE_ROWS {
         anyhow::bail!("Cursor root extension exceeds the bounded reference capture limit");
     }
+    let layout = store_layout(path)?;
     let mut conn = open_readonly(path)?;
     let snapshot = conn.transaction()?;
     let mut rows = Vec::with_capacity(blob_ids.len());
     for blob_id in blob_ids {
-        if let Some(row) = read_blob_row(&snapshot, blob_id)? {
+        if let Some(row) = read_blob_row(&snapshot, layout, blob_id)? {
             rows.push(row);
         }
     }
@@ -507,12 +688,12 @@ pub fn visit_cursor_blob_records(
 ) -> Result<CursorBlobVisit> {
     #[cfg(test)]
     BLOB_PAGE_READS.with(|reads| reads.set(reads.get() + 1));
+    let layout = store_layout(path)?;
     let mut conn = open_readonly(path)?;
     let snapshot = conn.transaction()?;
     // `usize::MAX` means the whole store; SQLite's LIMIT tops out at i64::MAX.
     let maximum = i64::try_from(max_rows).unwrap_or(i64::MAX);
-    let mut statement = snapshot
-        .prepare("SELECT id, data FROM blobs WHERE id > COALESCE(?1, '') ORDER BY id LIMIT ?2")?;
+    let mut statement = snapshot.prepare(layout.blob_page_sql())?;
     let mut rows = statement.query(rusqlite::params![after_blob_id, maximum])?;
     let mut last_blob_id = after_blob_id.map(str::to_owned);
     let mut visited = 0usize;
@@ -632,10 +813,21 @@ pub fn cursor_opaque_source_id(conversation_uuid: &str) -> String {
     format!("cursor-store-v1:{conversation_uuid}")
 }
 
+/// A Cursor-harness store database: Cursor's `store.db` or Grok's
+/// `session.sqlite` (`StoreLayout`).
 pub fn is_cursor_store_database_path(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|value| value.to_str())
-        .is_some_and(|value| value == "store.db")
+    StoreLayout::for_path(path).is_some()
+}
+
+/// The working directory a store's `meta.json` sidecar names: Cursor writes
+/// `cwd`, Grok writes `workspacePaths` (the first is the one it was started in).
+fn sidecar_cwd(sidecar: &Value) -> Option<String> {
+    let cwd = sidecar
+        .get("cwd")
+        .and_then(Value::as_str)
+        .or_else(|| sidecar.get("workspacePaths")?.as_array()?.first()?.as_str())?;
+    let cwd = cwd.trim();
+    (!cwd.is_empty()).then(|| cwd.to_string())
 }
 
 /// Cursor's provider-written sidecar records store progress, unlike filesystem
@@ -746,12 +938,9 @@ pub fn cursor_workspace_facts(db_path: &Path) -> Option<(String, Option<String>,
     let sidecar = db_path.parent()?.join("meta.json");
     let raw = std::fs::read_to_string(&sidecar).ok()?;
     let parsed: Value = serde_json::from_str(&raw).ok()?;
-    let cwd = parsed.get("cwd")?.as_str()?.trim();
-    if cwd.is_empty() {
-        return None;
-    }
-    let (project, git_repo) = crate::pipeline::parser::resolve_git_info(Path::new(cwd));
-    Some((cwd.to_string(), project, git_repo))
+    let cwd = sidecar_cwd(&parsed)?;
+    let (project, git_repo) = crate::pipeline::parser::resolve_git_info(Path::new(&cwd));
+    Some((cwd, project, git_repo))
 }
 
 /// Whether a Cursor source is inside the machine's import scope.
@@ -846,7 +1035,11 @@ fn read_sidecar(dir: &Path) -> Option<Value> {
 /// disagrees with its store (a store replaced under an older `meta.json`, a
 /// copied archive) is never read in the direction that leaks: the earlier wins.
 fn conversation_started_at(dir: &Path) -> Option<DateTime<Utc>> {
-    let store = store_created_at(&dir.join("store.db"));
+    let store = ["store.db", "session.sqlite"]
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|store| store.exists())
+        .and_then(|store| store_created_at(&store));
     let sidecar = read_sidecar(dir)
         .and_then(|sidecar| sidecar.get("createdAtMs")?.as_i64())
         .and_then(DateTime::from_timestamp_millis);
@@ -882,23 +1075,18 @@ fn store_created_at(store: &Path) -> Option<DateTime<Utc>> {
 }
 
 fn read_store_created_at(store: &Path) -> Option<DateTime<Utc>> {
+    let layout = StoreLayout::for_path(store)?;
     let conn = open_readonly(store).ok()?;
-    let value = conn
-        .query_row("SELECT value FROM meta WHERE key = '0'", [], |row| {
-            sqlite_bytes(row.get_ref(0)?).map(|(bytes, _)| bytes)
-        })
-        .ok()?;
-    decode_root_metadata(&value)
+    let meta_rows = read_meta_rows(&conn, layout).ok()?;
+    layout
+        .root_metadata(&meta_rows)
         .ok()?
-        .get("createdAt")?
-        .as_i64()
+        .created_at_ms
         .and_then(DateTime::from_timestamp_millis)
 }
 
 fn conversation_cwd(dir: &Path) -> Option<String> {
-    let sidecar = read_sidecar(dir)?;
-    let cwd = sidecar.get("cwd")?.as_str()?.trim();
-    (!cwd.is_empty()).then(|| cwd.to_string())
+    sidecar_cwd(&read_sidecar(dir)?)
 }
 
 pub fn longhouse_session_id_for_cursor(conversation_uuid: &str) -> String {
@@ -936,8 +1124,8 @@ fn sqlite_readonly_uri(path: &Path) -> String {
     uri
 }
 
-fn read_meta_rows(conn: &Connection) -> Result<Vec<CursorStoreMetaRow>> {
-    let mut statement = conn.prepare("SELECT key, value FROM meta ORDER BY key")?;
+fn read_meta_rows(conn: &Connection, layout: StoreLayout) -> Result<Vec<CursorStoreMetaRow>> {
+    let mut statement = conn.prepare(layout.meta_rows_sql())?;
     let rows = statement.query_map([], |row| {
         let (value_bytes, value_storage_class) = sqlite_bytes(row.get_ref(1)?)?;
         Ok(CursorStoreMetaRow {
@@ -951,8 +1139,8 @@ fn read_meta_rows(conn: &Connection) -> Result<Vec<CursorStoreMetaRow>> {
 }
 
 #[cfg(test)]
-fn read_blob_rows(conn: &Connection) -> Result<Vec<CursorStoreBlobRow>> {
-    let mut statement = conn.prepare("SELECT id, data FROM blobs ORDER BY id")?;
+fn read_blob_rows(conn: &Connection, layout: StoreLayout) -> Result<Vec<CursorStoreBlobRow>> {
+    let mut statement = conn.prepare(layout.all_blobs_sql())?;
     let rows = statement.query_map([], |row| {
         let (data_bytes, data_storage_class) = sqlite_bytes(row.get_ref(1)?)?;
         Ok(CursorStoreBlobRow {
@@ -965,19 +1153,19 @@ fn read_blob_rows(conn: &Connection) -> Result<Vec<CursorStoreBlobRow>> {
         .context("reading Cursor blob rows")
 }
 
-fn read_blob_row(conn: &Connection, blob_id: &str) -> Result<Option<CursorStoreBlobRow>> {
-    conn.query_row(
-        "SELECT id, data FROM blobs WHERE id = ?1",
-        [blob_id],
-        |row| {
-            let (data_bytes, data_storage_class) = sqlite_bytes(row.get_ref(1)?)?;
-            Ok(CursorStoreBlobRow {
-                id: row.get(0)?,
-                data_bytes,
-                data_storage_class,
-            })
-        },
-    )
+fn read_blob_row(
+    conn: &Connection,
+    layout: StoreLayout,
+    blob_id: &str,
+) -> Result<Option<CursorStoreBlobRow>> {
+    conn.query_row(layout.blob_by_id_sql(), [blob_id], |row| {
+        let (data_bytes, data_storage_class) = sqlite_bytes(row.get_ref(1)?)?;
+        Ok(CursorStoreBlobRow {
+            id: row.get(0)?,
+            data_bytes,
+            data_storage_class,
+        })
+    })
     .optional()
     .context("reading Cursor blob row")
 }
@@ -1244,6 +1432,192 @@ mod tests {
         )
         .unwrap();
         conn
+    }
+
+    /// A Grok Build 2.x `session.sqlite` holding the same root and message as
+    /// `fixture`, laid out as Grok 2.0.25 writes it, plus rows that are not
+    /// blobs and must never be read as one.
+    fn grok_fixture(path: &Path) -> Connection {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);
+             CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO ItemTable (key, value) VALUES (?1, ?2)",
+            rusqlite::params![
+                GROK_SESSION_MANIFEST_KEY,
+                format!(
+                    r#"{{"manifestVersion":1,"sessionId":"{CONVERSATION_ID}","latestRootBlobIdHex":"{ROOT_ID}","origin":"host-native","createdAtMs":1797809654087,"migratedBlobCount":0}}"#
+                )
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO ItemTable (key, value) VALUES ('agentHost:turnModel', ?1)",
+            [r#"{"modelId":"grok-4.7","parameters":[]}"#],
+        )
+        .unwrap();
+        let mut root = vec![0x0a_u8, 0x20];
+        root.extend_from_slice(&[0xbb; 32]);
+        for (key, value) in [
+            (format!("agentKv:blob:{ROOT_ID}"), root),
+            (
+                format!("agentKv:blob:{MESSAGE_ID}"),
+                br#"{"role":"user","content":"<timestamp>Sunday</timestamp> hi"}"#.to_vec(),
+            ),
+            // Same table, not blobs: one sorts before the prefix, one after.
+            ("agentKv:bl".to_string(), vec![1_u8]),
+            ("agentKv:blobz".to_string(), vec![2_u8]),
+            ("composerData:x".to_string(), vec![3_u8]),
+        ] {
+            conn.execute(
+                "INSERT INTO cursorDiskKV (key, value) VALUES (?1, ?2)",
+                rusqlite::params![key, value],
+            )
+            .unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn grok_store_reads_its_manifest_root_and_only_its_blobs() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("session.sqlite");
+        drop(grok_fixture(&path));
+        assert_eq!(
+            StoreLayout::for_path(&path),
+            Some(StoreLayout::GrokAgentHost)
+        );
+        assert!(is_cursor_store_database_path(&path));
+
+        let snapshot = read_cursor_render_snapshot(&path).unwrap();
+        assert_eq!(snapshot.conversation_uuid, CONVERSATION_ID);
+        assert_eq!(snapshot.root_blob_id.as_deref(), Some(ROOT_ID));
+        assert_eq!(snapshot.created_at_ms, Some(1797809654087));
+        assert_eq!(
+            snapshot.root_message_blob_ids,
+            RootMessageBlobIds::Parsed(vec![MESSAGE_ID.to_string()])
+        );
+        // Every ItemTable row is captured, as Cursor's meta rows are.
+        assert_eq!(
+            snapshot
+                .meta_rows
+                .iter()
+                .map(|row| row.key.as_str())
+                .collect::<Vec<_>>(),
+            vec![GROK_SESSION_MANIFEST_KEY, "agentHost:turnModel"]
+        );
+
+        let mut ids = Vec::new();
+        let visit =
+            visit_cursor_blob_records(&path, CONVERSATION_ID, "fixture", None, 1, |record| {
+                let value: Value = serde_json::from_slice(&record)?;
+                ids.push(value["blob_id"].as_str().unwrap().to_string());
+                Ok(true)
+            })
+            .unwrap();
+        assert!(visit.has_more, "a full page of one is not EOF");
+        let rest = visit_cursor_blob_records(
+            &path,
+            CONVERSATION_ID,
+            "fixture",
+            visit.last_blob_id.as_deref(),
+            256,
+            |record| {
+                let value: Value = serde_json::from_slice(&record)?;
+                ids.push(value["blob_id"].as_str().unwrap().to_string());
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert!(!rest.has_more);
+        assert_eq!(ids, vec![ROOT_ID.to_string(), MESSAGE_ID.to_string()]);
+
+        let rows = read_cursor_blob_rows(&path, &[MESSAGE_ID.to_string()]).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].data_storage_class, SqliteStorageClass::Blob);
+        let prompts = read_cursor_prompt_blobs(&path).unwrap();
+        assert_eq!(
+            prompts
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![MESSAGE_ID]
+        );
+        assert_eq!(
+            read_store_created_at(&path),
+            DateTime::from_timestamp_millis(1797809654087)
+        );
+    }
+
+    #[test]
+    fn grok_and_cursor_stores_get_separate_sources_and_sessions() {
+        let grok = StoreLayout::GrokAgentHost;
+        let cursor = StoreLayout::CursorChats;
+        assert_eq!(grok.provider(), GROK_PROVIDER);
+        assert!(is_cursor_harness_provider("grok") && is_cursor_harness_provider("Cursor"));
+        assert!(!is_cursor_harness_provider("cursor_acp"));
+        assert!(!grok.is_managed() && cursor.is_managed());
+        assert_eq!(
+            grok.opaque_source_id(CONVERSATION_ID),
+            format!("grok-store-v1:{CONVERSATION_ID}")
+        );
+        assert_eq!(
+            cursor.opaque_source_id(CONVERSATION_ID),
+            cursor_opaque_source_id(CONVERSATION_ID)
+        );
+        // One id in both stores (a Grok session continuing a Cursor chat)
+        // is two sessions with two root histories, never one.
+        assert_ne!(
+            grok.longhouse_session_id(CONVERSATION_ID),
+            cursor.longhouse_session_id(CONVERSATION_ID)
+        );
+        assert_eq!(
+            cursor.longhouse_session_id(CONVERSATION_ID),
+            longhouse_session_id_for_cursor(CONVERSATION_ID)
+        );
+        assert_ne!(
+            grok.conversation_key(CONVERSATION_ID),
+            cursor.conversation_key(CONVERSATION_ID)
+        );
+    }
+
+    #[test]
+    fn grok_workspace_comes_from_the_sidecar_workspace_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let session_dir = temp
+            .path()
+            .join("agent-host/sessions")
+            .join(CONVERSATION_ID);
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let workspace = temp.path().join("git/longhouse");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(
+            session_dir.join("meta.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schemaVersion": 1,
+                "sessionId": CONVERSATION_ID,
+                "createdAtMs": 1797809654087_i64,
+                "updatedAtMs": 1797809657490_i64,
+                "workspacePaths": [workspace.to_string_lossy()],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        drop(grok_fixture(&session_dir.join("session.sqlite")));
+
+        let facts = cursor_workspace_facts(&session_dir.join("session.sqlite")).unwrap();
+        assert_eq!(facts.0, workspace.to_string_lossy());
+        assert_eq!(facts.1.as_deref(), Some("longhouse"));
+        assert_eq!(
+            conversation_cwd(&session_dir).as_deref(),
+            Some(workspace.to_string_lossy().as_ref())
+        );
+        // The sidecar's clock matches the manifest's, so it dates progress.
+        let snapshot = read_cursor_render_snapshot(&session_dir.join("session.sqlite")).unwrap();
+        assert_eq!(snapshot.updated_at_ms, Some(1797809657490));
     }
 
     #[test]

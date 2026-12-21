@@ -800,7 +800,8 @@ pub(crate) fn rebuild_epoch(
                 envelope,
                 match provider.as_str() {
                     "opencode" => rebuild_opencode_envelope(&through, envelope),
-                    "cursor" => rebuild_cursor_envelope(&through, envelope),
+                    // Grok Build writes Cursor's store (`cursor_store::StoreLayout`).
+                    "cursor" | "grok" => rebuild_cursor_envelope(&through, envelope),
                     other => anyhow::bail!("no record-ordinal rebuild for provider {other}"),
                 },
             )
@@ -815,7 +816,9 @@ pub(crate) fn rebuild_epoch(
 /// host render and a laptop render at one revision land in one generation.
 pub(crate) fn epoch_generation(request: &EpochRequest) -> Option<Value> {
     let provider = request.provider.to_ascii_lowercase();
-    if request.range_kind != "byte_offset" && provider == "cursor" {
+    if request.range_kind != "byte_offset"
+        && crate::cursor_store::is_cursor_harness_provider(&provider)
+    {
         return Some(serde_json::json!({
             "generation_id": cursor_render_generation_id(&request.session_id).to_string(),
             "parser_revision": CURSOR_PARSER_REVISION,

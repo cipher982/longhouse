@@ -26,6 +26,23 @@ fn sample_render_spec(
 }
 
 #[test]
+fn cursor_harness_task_delegation_is_an_agent_row_for_cursor_and_grok() {
+    let input =
+        json!({"description": "look around", "prompt": "find it", "subagent_type": "explore"});
+    for provider in ["cursor", "grok", "Grok"] {
+        let task = project_tool_presentation(Some("Task"), Some(&input), Some(provider)).unwrap();
+        assert_eq!(
+            task["rule_id"],
+            json!("cursor:task:delegation"),
+            "{provider}"
+        );
+        assert_eq!(task["label"], json!("Agent"), "{provider}");
+    }
+    let other = project_tool_presentation(Some("Task"), Some(&input), Some("claude")).unwrap();
+    assert_ne!(other["rule_id"], json!("cursor:task:delegation"));
+}
+
+#[test]
 fn tool_presentation_covers_exact_mcp_codex_exec_and_shell_summary() {
     let bash = project_tool_presentation(
         Some("Bash"),

@@ -798,6 +798,9 @@ fn a_host_rebuild_names_the_generation_the_shipper_mints() {
     // A Cursor JSONL transcript goes through the file parser.
     let cursor_file = epoch_generation(&request("cursor", "byte_offset")).unwrap();
     assert_eq!(cursor_file["parser_revision"], Value::from(PARSER_REVISION));
+    // Grok Build writes Cursor's store, so its epochs are Cursor's generation.
+    let grok = epoch_generation(&request("grok", "record_ordinal")).unwrap();
+    assert_eq!(grok, cursor);
 }
 
 #[test]
@@ -1984,4 +1987,151 @@ fn cursor_envelope_before_a_stored_archive_carries_the_root_order() {
             assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
         },
     );
+}
+
+// ---- Grok Build: Cursor's harness in Grok's own store ----
+
+const GROK_SESSION: &str = "0b7d0c3e-4a51-4c4e-9a3e-6f1d2c9b8a70";
+
+/// A Grok Build 2.x session as Grok 2.0.25 writes it (measured 2026-12-20;
+/// `cursor_store::StoreLayout::GrokAgentHost`): the `ItemTable` manifest names
+/// the root, `cursorDiskKV` holds each blob under `agentKv:blob:<id>`, and the
+/// messages are Cursor's.
+fn write_grok_store(path: &Path, root_byte: u8, messages: &[(u8, serde_json::Value)]) {
+    let store = rusqlite::Connection::open(path).unwrap();
+    store
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);
+             CREATE TABLE IF NOT EXISTS cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);",
+        )
+        .unwrap();
+    let root_id = blob_id(root_byte);
+    store
+        .execute(
+            "INSERT INTO ItemTable (key, value) VALUES ('agentHost:sessionManifest', ?1)",
+            [format!(
+                r#"{{"manifestVersion":1,"sessionId":"{GROK_SESSION}","latestRootBlobIdHex":"{root_id}","origin":"host-native","createdAtMs":1797809654087,"migratedBlobCount":0}}"#
+            )],
+        )
+        .unwrap();
+    let mut root = Vec::new();
+    for (byte, message) in messages {
+        root.extend_from_slice(&[0x0a, 0x20]);
+        root.extend_from_slice(&[*byte; 32]);
+        store
+            .execute(
+                "INSERT OR IGNORE INTO cursorDiskKV (key, value) VALUES (?1, ?2)",
+                rusqlite::params![
+                    format!("agentKv:blob:{}", blob_id(*byte)),
+                    serde_json::to_vec(message).unwrap()
+                ],
+            )
+            .unwrap();
+    }
+    store
+        .execute(
+            "INSERT OR IGNORE INTO cursorDiskKV (key, value) VALUES (?1, ?2)",
+            rusqlite::params![format!("agentKv:blob:{root_id}"), root],
+        )
+        .unwrap();
+}
+
+/// Grok Build 2.x writes Cursor's store into its own container. Its sessions
+/// ship under their own provider, source and session ids, render as Cursor's
+/// do, and a host's normalizer rebuilds them from the stored records alone.
+#[test]
+fn grok_store_ships_as_its_own_provider_and_rebuilds_on_the_host() {
+    for batch in [u64::MAX / 2, 1] {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let session_dir = dir
+            .path()
+            .join("grok/agent-host/sessions")
+            .join(GROK_SESSION);
+        fs::create_dir_all(&session_dir).unwrap();
+        fs::write(
+            session_dir.join("meta.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schemaVersion": 1,
+                "sessionId": GROK_SESSION,
+                "origin": "host-native",
+                "createdAtMs": 1_797_809_654_087_i64,
+                "updatedAtMs": 1_797_809_657_490_i64,
+                "title": "Count lines in hello file",
+                "isArchived": false,
+                "workspacePaths": ["/tmp/longhouse-test/grok-project"],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let path = session_dir.join("session.sqlite");
+        let envelopes = temp_env::with_vars(
+            [
+                (
+                    "CURSOR_HOME",
+                    Some(dir.path().join("cursor").into_os_string()),
+                ),
+                (
+                    "XDG_CONFIG_HOME",
+                    Some(dir.path().join("config").into_os_string()),
+                ),
+                (
+                    "LONGHOUSE_HOME",
+                    Some(dir.path().join("longhouse").into_os_string()),
+                ),
+            ],
+            || {
+                let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+                write_grok_store(&path, 0xa1, &first_turns());
+                let mut envelopes = ship_cursor(&mut conn, &path, batch);
+                write_grok_store(&path, 0xa2, &later_turns());
+                envelopes.extend(ship_cursor(&mut conn, &path, batch));
+                envelopes
+            },
+        );
+        assert!(
+            envelopes.iter().any(|envelope| envelope.render.is_some()),
+            "batch {batch} rendered nothing"
+        );
+        let layout = cursor_store::StoreLayout::GrokAgentHost;
+        for envelope in &envelopes {
+            assert_eq!(envelope.provider, "grok");
+            assert_eq!(
+                envelope.opaque_source_id,
+                format!("grok-store-v1:{GROK_SESSION}")
+            );
+            assert_eq!(
+                envelope.session_id,
+                layout.longhouse_session_id(GROK_SESSION)
+            );
+            assert_eq!(
+                envelope.session.provider_session_id.as_deref(),
+                Some(GROK_SESSION)
+            );
+            assert_eq!(
+                envelope.session.cwd.as_deref(),
+                Some("/tmp/longhouse-test/grok-project")
+            );
+        }
+        let epoch = envelopes.last().unwrap().source_epoch.clone();
+        assert_eq!(
+            texts(&served_rows(&envelopes, &epoch)),
+            vec![
+                "user: do work",
+                "assistant: first answer",
+                "user: Briefly inform the user about the task result",
+                "assistant: auto answer",
+                "user: keep going",
+                "assistant: second answer",
+            ],
+            "batch {batch}"
+        );
+        let mut problems = cursor_rebuild_mismatches(&envelopes);
+        problems.extend(worker_mismatches(&envelopes, &HashMap::new()));
+        assert!(
+            problems.is_empty(),
+            "batch {batch}: {}",
+            problems.join("\n")
+        );
+    }
 }

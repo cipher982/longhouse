@@ -21,6 +21,8 @@ PROVIDER_DISPLAY_NAMES: dict[str, str] = {
     "cursor-agent": "Cursor",
     "gemini": "Antigravity",
     "google-antigravity": "Antigravity",
+    "grok": "Grok Build",
+    "grok-build": "Grok Build",
     "oh my pi": "OMP",
     "oh-my-pi": "OMP",
     "ohmypi": "OMP",

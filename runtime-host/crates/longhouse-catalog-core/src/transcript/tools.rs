@@ -1309,7 +1309,8 @@ pub fn project_tool_presentation(
     base.insert("children".into(), json!([]));
 
     let prov_lower = provider.unwrap_or("").trim().to_ascii_lowercase();
-    if prov_lower == "cursor" && name == "Task" {
+    // Grok Build 2.x runs Cursor's agent harness, so its Task tool is Cursor's.
+    if matches!(prov_lower.as_str(), "cursor" | "grok") && name == "Task" {
         if let Some(agent_type) = input_val
             .as_object()
             .and_then(|m| m.get("subagent_type"))
