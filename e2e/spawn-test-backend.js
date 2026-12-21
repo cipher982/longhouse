@@ -276,4 +276,16 @@ process.on("exit", () => {
   if (!backendClosed) terminateBackend("SIGKILL");
 });
 
+if (process.argv.includes("--worker-owned")) {
+  // The worker's IPC channel closes even on a timeout or SIGKILL. Report the
+  // backend group to the worker too, in case this wrapper itself stalls.
+  const ownerGone = () => shutdown("SIGTERM", 0);
+  process.once("disconnect", ownerGone);
+  if (process.connected && backend.pid) {
+    process.send(backend.pid, (error) => { if (error) ownerGone(); });
+  } else {
+    ownerGone();
+  }
+}
+
 process.stdin.resume();

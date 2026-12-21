@@ -1,4 +1,5 @@
 import { expect } from "@playwright/test";
+import { signalProcessGroup } from "../test-runtime.js";
 import { execFile, execFileSync, spawn } from "child_process";
 import fs from "fs";
 import http from "http";
@@ -161,6 +162,11 @@ export async function withWorkerHeaderProxy<T>(
       "x-test-worker": workerId,
       host: upstream.host,
     };
+    const fail = (error: unknown) => {
+      if (res.writableEnded) return;
+      if (!res.headersSent) res.writeHead(502, { "content-type": "text/plain" });
+      res.end(String(error));
+    };
     const priorEnvelope = prior && req.url?.includes("/storage/v2/envelopes");
     if (priorEnvelope) delete headers["content-length"];
     const proxyReq = http.request(
@@ -177,8 +183,13 @@ export async function withWorkerHeaderProxy<T>(
           let body = "";
           proxyRes.on("data", (chunk) => { body += chunk; });
           proxyRes.on("end", () => {
-            res.writeHead(proxyRes.statusCode ?? 502, { "content-type": "application/json" });
-            res.end(JSON.stringify({ ...JSON.parse(body), envelope_content_encodings: ["identity"] }));
+            try {
+              const capabilities = JSON.parse(body);
+              res.writeHead(proxyRes.statusCode ?? 502, { "content-type": "application/json" });
+              res.end(JSON.stringify({ ...capabilities, envelope_content_encodings: ["identity"] }));
+            } catch (error) {
+              fail(error);
+            }
           });
           return;
         }
@@ -186,12 +197,7 @@ export async function withWorkerHeaderProxy<T>(
         proxyRes.pipe(res);
       },
     );
-    proxyReq.on("error", (err) => {
-      if (!res.headersSent) {
-        res.writeHead(502, { "content-type": "text/plain" });
-      }
-      res.end(String(err));
-    });
+    proxyReq.on("error", fail);
     if (priorEnvelope) {
       // Only change the generation identity. The captured bytes, witness,
       // and rendered rows must all come from the real engine.
@@ -199,12 +205,17 @@ export async function withWorkerHeaderProxy<T>(
       req.setEncoding("utf8");
       req.on("data", (chunk) => { body += chunk; });
       req.on("end", () => {
-        const envelope = JSON.parse(body);
-        prior.witnessedEmpty ||= envelope.render.records.length === 0 &&
-          envelope.facts.some((fact: { kind: string }) => fact.kind === "capture.witness");
-        envelope.render.generation_id = prior.generation;
-        envelope.render.parser_revision = "engine-parser-v18";
-        proxyReq.end(JSON.stringify(envelope));
+        try {
+          const envelope = JSON.parse(body);
+          prior.witnessedEmpty ||= envelope.render.records.length === 0 &&
+            envelope.facts.some((fact: { kind: string }) => fact.kind === "capture.witness");
+          envelope.render.generation_id = prior.generation;
+          envelope.render.parser_revision = "engine-parser-v18";
+          proxyReq.end(JSON.stringify(envelope));
+        } catch (error) {
+          fail(error);
+          proxyReq.destroy();
+        }
       });
     } else {
       req.pipe(proxyReq);
@@ -234,7 +245,7 @@ export async function withUpgradeHost(
   const normalizer = process.env.LONGHOUSE_NORMALIZER_BIN ||
     path.join(path.dirname(ensureEngineBinary()), "longhouse-normalizer");
   fs.accessSync(normalizer, fs.constants.X_OK);
-  const child = spawn(process.execPath, [path.join(REPO_ROOT, "e2e/spawn-test-backend.js")], {
+  const child = spawn(process.execPath, [path.join(REPO_ROOT, "e2e/spawn-test-backend.js"), "--worker-owned"], {
     env: {
       ...process.env,
       E2E_DB_DIR: path.join(root, "db"),
@@ -247,9 +258,12 @@ export async function withUpgradeHost(
       LONGHOUSE_RENDER_SHADOW: phase === "prior" ? "0" : "1",
       LONGHOUSE_RENDER_SHADOW_BOOT_QUIET_SECONDS: phase === "paused" ? "3600" : "0",
     },
-    stdio: ["pipe", "inherit", "inherit"],
+    stdio: ["ignore", "inherit", "inherit", "ipc"],
   });
-  const stopped = new Promise<void>((resolve) => child.once("close", () => resolve()));
+  let backendPid: number | undefined;
+  child.once("message", (pid) => {
+    if (typeof pid === "number") backendPid = pid;
+  });
   const url = `http://127.0.0.1:${port}`;
   try {
     await expect.poll(async () => {
@@ -259,6 +273,13 @@ export async function withUpgradeHost(
     await run(url);
   } finally {
     child.kill("SIGTERM");
-    await stopped;
+    try {
+      // The regular wrapper escalates after 5s. Bound the wait even if it hangs.
+      await expect.poll(() => child.exitCode ?? child.signalCode, { timeout: 7_000 }).not.toBeNull();
+    } catch (error) {
+      if (backendPid) signalProcessGroup(backendPid, "SIGKILL");
+      child.kill("SIGKILL");
+      throw error;
+    }
   }
 }

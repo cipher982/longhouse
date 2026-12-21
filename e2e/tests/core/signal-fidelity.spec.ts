@@ -808,6 +808,13 @@ async function assertConversation(request: APIRequestContext, page: Page, ios: H
   return projection.generation_id;
 }
 
+async function closeResources(...pending: Promise<void>[]) {
+  const results = await Promise.allSettled(pending);
+  for (const result of results) {
+    if (result.status === "rejected") throw result.reason;
+  }
+}
+
 for (const provider of ["claude", "codex"] as const) {
   test(`${provider} keeps every turn across a parser upgrade and cold reopen`, async ({
     browser, playwright, workerId,
@@ -816,23 +823,27 @@ for (const provider of ["claude", "codex"] as const) {
     const engineBin = ensureEngineBinary();
     const prior = { generation: randomUUID(), witnessedEmpty: false };
     const { Harness } = await import("../../../scripts/qa/ios-transcript-stability/lib");
-    const webkit = await Harness.launch();
+    const cleanup: (() => Promise<void>)[] = [];
     const tempDir = makeTempEngineDir("longhouse-e2e-upgrade-");
-    const port = randomPort();
-    const machineName = `e2e-upgrade-${randomUUID().slice(0, 8)}`;
-    const sessionId = provider === "claude"
-      ? continuity.claude[0][0].sessionId
-      : continuity.codex[0][0].payload.id!;
-    const filePath = path.join(tempDir, `${provider === "codex" ? "rollout-" : ""}${sessionId}.jsonl`);
-    const engineDbPath = path.join(tempDir, "engine.db");
-    const request = await playwright.request.newContext({ baseURL: `http://127.0.0.1:${port}` });
-    const chunks = continuity[provider];
-    let token: string;
-    const append = (backendUrl: string, records: object[]) => {
-      appendRecords(filePath, records);
-      return shipTranscriptFile({ engineBin, filePath, backendUrl, token, provider, machineName, engineDbPath });
-    };
     try {
+      const webkit = await Harness.launch();
+      cleanup.push(() => webkit.close());
+      const port = randomPort();
+      const machineName = `e2e-upgrade-${randomUUID().slice(0, 8)}`;
+      const sessionId = provider === "claude"
+        ? continuity.claude[0][0].sessionId
+        : continuity.codex[0][0].payload.id!;
+      const filePath = path.join(tempDir, `${provider === "codex" ? "rollout-" : ""}${sessionId}.jsonl`);
+      const engineDbPath = path.join(tempDir, "engine.db");
+      const request = await playwright.request.newContext({ baseURL: `http://127.0.0.1:${port}` });
+      cleanup.push(() => request.dispose());
+      const chunks = continuity[provider];
+      let rebuiltGeneration: string | undefined;
+      let token: string;
+      const append = (backendUrl: string, records: object[]) => {
+        appendRecords(filePath, records);
+        return shipTranscriptFile({ engineBin, filePath, backendUrl, token, provider, machineName, engineDbPath });
+      };
       for (const phase of ["prior", "paused", "rebuilt", "reopened"] as const) {
         await test.step(phase, () => withUpgradeHost(tempDir, port, phase, async (url) => {
           if (phase === "prior") {
@@ -864,22 +875,27 @@ for (const provider of ["claude", "codex"] as const) {
             const count = phase === "reopened" ? 6 : phase === "rebuilt" ? 4 : 2;
             const generation = await assertConversation(request, page, ios, sessionId, count);
             expect(generation).toBeTruthy();
-            if (count === 2) expect(generation).toBe(prior.generation);
-            else expect(generation).not.toBe(prior.generation);
             if (phase === "rebuilt") {
+              expect(generation).not.toBe(prior.generation);
+              rebuiltGeneration = generation;
               await append(url, chunks.at(-1)!);
-              expect(await assertConversation(request, page, ios, sessionId, 6)).toBe(generation);
+              expect(await assertConversation(request, page, ios, sessionId, 6)).toBe(rebuiltGeneration);
+            } else if (phase === "reopened") {
+              expect(generation).toBe(rebuiltGeneration);
+            } else {
+              expect(generation).toBe(prior.generation);
             }
           } finally {
-            await ios.close();
-            await context.close();
+            await closeResources(ios.close(), context.close());
           }
         }));
       }
     } finally {
-      await webkit.close();
-      await request.dispose();
-      fs.rmSync(tempDir, { recursive: true, force: true });
+      try {
+        await closeResources(...cleanup.map((close) => close()));
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
     }
   });
 }
