@@ -9,6 +9,7 @@ import type { SubagentChild, TimelineItem } from "@/shared/session/model";
 import {
   countTimelineItems,
   formatTranscriptSummary,
+  isSessionRunningState,
   timelineItemContainsSelection,
 } from "@/shared/session/model";
 import { useDebouncedValue } from "@/shared/hooks/useDebouncedValue";
@@ -345,6 +346,9 @@ export const TimelinePane = memo(function TimelinePane({
     handleJumpToBottom,
   } = useTimelineScroll({
     readingKey,
+    sessionUnread: liveness?.facts.unread === true,
+    sessionRunning: isSessionRunningState(liveness?.facts.activity.state, liveness?.facts.turn?.active_call_count),
+    sessionFactsLoaded: liveness != null,
     items,
     rowIdByItem: builtTimeline?.rowIdByItem,
     loadedEntries,

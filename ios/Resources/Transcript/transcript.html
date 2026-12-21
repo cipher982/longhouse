@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ovaI4mRV5J33LuftXtQnMTkNtiR5lKdIX/ETnXgGIIs='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-A+fp66RkZ008x60rnxyKSVslqNSjHqe1KgjV0voLEiA='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -6331,6 +6331,14 @@ summary:has(> .run-dot) {
 		}
 		return false;
 	}
+	function itemReconcilerKeys(items) {
+		const seen = /* @__PURE__ */ new Map();
+		return items.map((item) => {
+			const count = seen.get(item.id) ?? 0;
+			seen.set(item.id, count + 1);
+			return count ? `${item.id}#${count}` : item.id;
+		});
+	}
 	/**
 	* Make `root` show `items` (or the empty/error document) with the fewest DOM
 	* operations. Nodes already in the right place are not touched.
@@ -6373,13 +6381,11 @@ summary:has(> .run-dot) {
 		else if (items.length === 0) place(STATE_KEY, "empty", () => "<div class=\"empty\">No messages yet</div>", 0);
 		else {
 			if (errorMessage) place(ERROR_KEY, "banner:" + errorMessage, () => `<div class="error row">${escapeHtml$1(errorMessage)}</div>`, 0);
-			const seen = /* @__PURE__ */ new Map();
+			const keys = itemReconcilerKeys(items);
 			items.forEach((item, index) => {
-				const count = seen.get(item.id) ?? 0;
-				seen.set(item.id, count + 1);
 				const recovered = isRecoveredApiError(items, index);
 				const sig = recovered ? `${JSON.stringify(item)}|rec` : JSON.stringify(item);
-				place(count ? `${item.id}#${count}` : item.id, sig, () => renderItem(item, index, recovered), index, item);
+				place(keys[index], sig, () => renderItem(item, index, recovered), index, item);
 			});
 		}
 		const carried = /* @__PURE__ */ new Map();
@@ -6474,6 +6480,9 @@ summary:has(> .run-dot) {
 	}
 	function maxScroll() {
 		return Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+	}
+	function distanceFromBottom() {
+		return Math.max(0, maxScroll() - window.scrollY);
 	}
 	function pinToBottom() {
 		if (window.innerHeight <= 0) return;
@@ -6715,23 +6724,37 @@ summary:has(> .run-dot) {
 	* `previous` is the layout on screen, passed while the reader is away from the
 	* bottom: a stack it holds keeps its id and its front, and history arriving
 	* above it stacks on its own.
+	*
+	* When `inputTimes` is supplied, `rowTimes` carries the newest saved event
+	* timestamp (ms) for each output row (for a `steps` row, the newest timestamp
+	* across its folded rows).
 	*/
-	function stackSteps(rows, previous) {
+	function stackSteps(rows, previous, inputTimes) {
 		const layout = /* @__PURE__ */ new Map();
 		const items = [];
+		const rowTimes = /* @__PURE__ */ new Map();
 		const firstHeld = previous ? rows.findIndex((row) => previous.has(row.id)) : -1;
 		const emit = (run) => {
 			if (run.length === 0) return;
 			const held = run.find((row) => previous?.get(row.id));
 			const id = held && previous.get(held.id) || `steps:${run[0].id}`;
-			for (const row of run) layout.set(row.id, id);
+			let maxTime = null;
+			for (const row of run) {
+				layout.set(row.id, id);
+				const t = inputTimes?.get(row.id);
+				if (t !== void 0 && (maxTime === null || t > maxTime)) maxTime = t;
+			}
+			if (maxTime !== null) rowTimes.set(id, maxTime);
 			items.push(stack(id, run));
 		};
 		let start = 0;
 		while (start < rows.length) {
 			if (!isStep(rows[start])) {
-				layout.set(rows[start].id, null);
-				items.push(rows[start]);
+				const row = rows[start];
+				layout.set(row.id, null);
+				const t = inputTimes?.get(row.id);
+				if (t !== void 0) rowTimes.set(row.id, t);
+				items.push(row);
 				start += 1;
 				continue;
 			}
@@ -6744,7 +6767,8 @@ summary:has(> .run-dot) {
 		}
 		return {
 			items,
-			layout
+			layout,
+			rowTimes
 		};
 	}
 	//#endregion
@@ -10952,6 +10976,197 @@ summary:has(> .run-dot) {
 		return livePreviewStart;
 	}
 	//#endregion
+	//#region src/shared/session/model/readingMemory.ts
+	/** How long after opening a remembered session catch-up rows may still place the reader. */
+	var RETURN_WINDOW_MS = 8e3;
+	/** Validate untrusted JSON (bridge or UserDefaults) into a `ReadingMemory`. */
+	function parseReadingMemory(value) {
+		if (value === null || value === void 0) return null;
+		let obj = value;
+		if (typeof value === "string") try {
+			obj = JSON.parse(value);
+		} catch {
+			return null;
+		}
+		if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+		const rec = obj;
+		if (typeof rec.atBottom !== "boolean") return null;
+		const seenThrough = rec.seenThrough === null || rec.seenThrough === void 0 ? null : typeof rec.seenThrough === "number" && Number.isFinite(rec.seenThrough) ? rec.seenThrough : null;
+		const rowId = rec.rowId === null || rec.rowId === void 0 ? null : typeof rec.rowId === "string" && rec.rowId.length > 0 ? rec.rowId : null;
+		const rowOffset = typeof rec.rowOffset === "number" && Number.isFinite(rec.rowOffset) ? rec.rowOffset : 0;
+		return {
+			atBottom: rec.atBottom,
+			seenThrough,
+			rowId,
+			rowOffset
+		};
+	}
+	function parseTime(value) {
+		if (!value) return null;
+		const ms = Date.parse(value);
+		return Number.isFinite(ms) ? ms : null;
+	}
+	/** When a timeline item happened: its newest event for a group, else its own time. */
+	function timelineItemTime(item) {
+		switch (item.kind) {
+			case "seam": return parseTime(item.seam.timestamp);
+			case "action": return parseTime(item.action.timestamp);
+			case "tool": return parseTime(item.interaction.resultEvent?.timestamp ?? item.interaction.timestamp);
+			case "activity_group": {
+				const last = item.group.interactions[item.group.interactions.length - 1];
+				return parseTime(last?.resultEvent?.timestamp ?? last?.timestamp ?? item.group.timestamp);
+			}
+			default: return parseTime(item.event.timestamp);
+		}
+	}
+	/** The newest timestamp among the trailing rows (rows are in time order). */
+	function newestTime(times) {
+		let newest = null;
+		for (let i = times.length - 1, seen = 0; i >= 0 && seen < 32; i -= 1, seen += 1) {
+			const t = times[i];
+			if (t !== null && (newest === null || t > newest)) newest = t;
+		}
+		return newest;
+	}
+	/**
+	* Pick the best saved reply row starting at `fromIndex`, preferring
+	* `final_answer` over `commentary` and stopping at the next turn prompt so
+	* multiple unseen turns open on the first unseen turn rather than skipping
+	* ahead to a later turn's answer. Undated/live preview rows are ignored.
+	*/
+	function findAnswerIndex(rows, fromIndex) {
+		let firstReply = null;
+		let firstCommentary = null;
+		for (let i = fromIndex; i < rows.length; i += 1) {
+			const row = rows[i];
+			if (i > fromIndex && row.isPrompt) break;
+			if (!row.isReply || row.timestampMs === null) continue;
+			if (row.phase === "final_answer") return i;
+			if (row.phase === "commentary") {
+				if (firstCommentary === null) firstCommentary = i;
+			} else if (firstReply === null) firstReply = i;
+		}
+		return firstReply ?? firstCommentary;
+	}
+	function findTurnStartBefore(rows, index) {
+		for (let j = index; j >= 0; j -= 1) if (rows[j].isPrompt) return j;
+		return null;
+	}
+	/**
+	* What arrived after `seenThrough`: the first newer row, the user prompt that
+	* opened its turn, and the assistant reply to start reading from (preferring
+	* `final_answer` when tagged).
+	*/
+	function unseenRange(rows, seenThrough) {
+		if (seenThrough === null) return null;
+		let first = -1;
+		for (let i = rows.length - 1; i >= 0; i -= 1) {
+			const t = rows[i].timestampMs;
+			if (t === null) continue;
+			if (t > seenThrough) first = i;
+			else break;
+		}
+		if (first < 0) return null;
+		const turnStart = findTurnStartBefore(rows, first);
+		const answer = findAnswerIndex(rows, first);
+		return {
+			first,
+			turnStart,
+			answer
+		};
+	}
+	/**
+	* The latest turn for a cold open of an unread finished session: the last user
+	* prompt and the reply that follows it (or the trailing reply if no prompt is
+	* in the loaded window).
+	*/
+	function lastTurnRange(rows) {
+		if (rows.length === 0) return null;
+		const turnStart = findTurnStartBefore(rows, rows.length - 1);
+		const answer = findAnswerIndex(rows, turnStart !== null ? turnStart + 1 : 0);
+		if (turnStart === null && answer === null) return null;
+		return {
+			first: turnStart ?? answer,
+			turnStart,
+			answer
+		};
+	}
+	function pickAnchorFromRange(rows, range, measureTop, viewportHeight) {
+		const answerRow = range.answer !== null ? rows[range.answer] : null;
+		const firstRow = rows[range.first];
+		const answerTop = answerRow ? measureTop(answerRow.key) : null;
+		const primaryRow = answerTop !== null && answerRow ? answerRow : firstRow;
+		const primaryTop = answerTop !== null ? answerTop : measureTop(firstRow.key);
+		if (primaryTop === null) return { kind: "wait" };
+		if (range.turnStart !== null) {
+			const turnRow = rows[range.turnStart];
+			const turnTop = measureTop(turnRow.key);
+			if (turnTop !== null && primaryTop - turnTop <= viewportHeight * .7) return {
+				kind: "place",
+				target: {
+					key: turnRow.key,
+					gap: 12,
+					reason: "turn_start"
+				}
+			};
+		}
+		const reason = answerRow !== null && primaryRow === answerRow ? "answer_start" : "first_unseen";
+		return {
+			kind: "place",
+			target: {
+				key: primaryRow.key,
+				gap: 12,
+				reason
+			}
+		};
+	}
+	/**
+	* Decide where (if anywhere) a returning or cold-opening reader should land.
+	*
+	* Returns:
+	* - `none`: do not move the reader and stop waiting.
+	* - `wait`: expected rows are not drawn yet; keep waiting until `expired`.
+	* - `place`: scroll `target.key` to `target.gap` px below the viewport top.
+	*/
+	function resolveReturnPlacement(options) {
+		const { memory, expired, initialUnread, isRunning, rows, measureTop, viewportHeight } = options;
+		if (memory && !memory.atBottom) {
+			if (!memory.rowId) return { kind: "none" };
+			if (measureTop(memory.rowId) !== null) return {
+				kind: "place",
+				target: {
+					key: memory.rowId,
+					gap: memory.rowOffset,
+					reason: "restore"
+				}
+			};
+			return expired ? { kind: "none" } : { kind: "wait" };
+		}
+		if (expired) return { kind: "none" };
+		if (rows.length === 0) return memory || initialUnread && !isRunning ? { kind: "wait" } : { kind: "none" };
+		if (memory && memory.atBottom) {
+			if (memory.seenThrough === null) return { kind: "none" };
+			const range = unseenRange(rows, memory.seenThrough);
+			if (!range) return { kind: "wait" };
+			return pickAnchorFromRange(rows, range, measureTop, viewportHeight);
+		}
+		if (!memory && initialUnread && !isRunning) {
+			const range = lastTurnRange(rows);
+			if (!range) return { kind: "wait" };
+			return pickAnchorFromRange(rows, range, measureTop, viewportHeight);
+		}
+		return { kind: "none" };
+	}
+	/**
+	* True when a session is actively executing or streaming a turn, so cold-opening
+	* it should follow the live tail rather than anchor to an earlier message.
+	*/
+	function isSessionRunningState(activityState, activeCallCount) {
+		if ((activeCallCount ?? 0) > 0) return true;
+		const activity = activityState?.toLowerCase();
+		return activity === "thinking" || activity === "executing" || activity === "stalled";
+	}
+	//#endregion
 	//#region src/shared/session/model/presentTranscript.ts
 	/** A lite preview is already the collapsed row's 2+8 lines, cut one past this. */
 	var PREVIEW_MAX_CHARACTERS = 4096;
@@ -11605,7 +11820,7 @@ summary:has(> .run-dot) {
 	* notices are never merged, and a message between two completions keeps them
 	* apart.
 	*/
-	function collapsingProviderNotifications(rows) {
+	function collapsingProviderNotifications(rows, rowTimes) {
 		const out = [];
 		let run = [];
 		const flush = () => {
@@ -11615,6 +11830,15 @@ summary:has(> .run-dot) {
 			else {
 				const merged = notificationRow(latest.id, `${latest.body ?? "Background task finished"} (${run.length} updates)`, { wake: true });
 				if (latest.turnEnd) merged.turnEnd = latest.turnEnd;
+				if (rowTimes) {
+					let maxTime = null;
+					for (const entry of run) {
+						const t = rowTimes.get(entry.id);
+						if (t !== void 0 && (maxTime === null || t > maxTime)) maxTime = t;
+						rowTimes.delete(entry.id);
+					}
+					if (maxTime !== null) rowTimes.set(merged.id, maxTime);
+				}
 				out.push(merged);
 			}
 			run = [];
@@ -11714,8 +11938,8 @@ summary:has(> .run-dot) {
 	function isLiveAssistantRow(item) {
 		return item.kind === "message" && item.event.role !== "user" && isLivePreviewEvent(item.event);
 	}
-	/** Served projection items and native overlay rows to the embed's rows. */
-	function presentTranscript(input) {
+	/** Served projection items and native overlay rows to the embed's rows plus saved row timestamps. */
+	function presentTranscriptWithTimes(input) {
 		const split = splitInputRows(input.items);
 		const model = buildTimelineModel(withLiteBodies(split.items, input.liteBodies), input.subagents ?? []);
 		const trail = narrationTrail(model.items);
@@ -11762,12 +11986,17 @@ summary:has(> .run-dot) {
 			}
 		}
 		const rows = [];
+		const rowTimes = /* @__PURE__ */ new Map();
 		model.items.forEach((item, at) => {
 			const id = rowId(item);
 			if (id === null) return;
 			const row = mapItem(item, id, input, clock, goalEnds);
 			if (!row) return;
 			if (trail.has(timelineItemIdentity(item))) row.narrationTrail = true;
+			if (!isLivePreviewTimelineItem(item)) {
+				const time = timelineItemTime(item);
+				if (time !== null) rowTimes.set(row.id, time);
+			}
 			rows.push({
 				row,
 				live: isLiveAssistantRow(item),
@@ -11775,7 +12004,10 @@ summary:has(> .run-dot) {
 				at
 			});
 		});
-		return collapsingProviderNotifications(input.overlay?.length ? placeOverlay(rows, input.overlay, overlayPlacement(input.overlay, split, model.items)) : rows.map((entry) => entry.row));
+		return {
+			items: collapsingProviderNotifications(input.overlay?.length ? placeOverlay(rows, input.overlay, overlayPlacement(input.overlay, split, model.items)) : rows.map((entry) => entry.row), rowTimes),
+			rowTimes
+		};
 	}
 	//#endregion
 	//#region src/embeds/ios-transcript/liteBodies.ts
@@ -11792,11 +12024,49 @@ summary:has(> .run-dot) {
 	}
 	//#endregion
 	//#region src/embeds/ios-transcript/render.ts
+	var RETURN_STICK_THRESHOLD = 24;
 	var currentItems = [];
 	var heldLive = null;
 	var stepLayout = null;
+	var activeSessionKey = null;
+	var returnState = null;
+	var returnExpiryTimer = null;
+	var hasAppliedColdUnread = false;
+	var currentRowTimes = /* @__PURE__ */ new Map();
+	var latestSavedRowTime = null;
+	var seenThrough = null;
 	var transcriptFrames = /* @__PURE__ */ new Map();
 	var runningTimerHandle = null;
+	function clearReturnExpiryTimer() {
+		if (returnExpiryTimer !== null) {
+			clearTimeout(returnExpiryTimer);
+			returnExpiryTimer = null;
+		}
+	}
+	function finalizeReturnWithoutPlacement() {
+		const wasAwaitingRestore = Boolean(returnState?.memory && !returnState.memory.atBottom);
+		returnState = null;
+		clearReturnExpiryTimer();
+		if (wasAwaitingRestore && !isStickingToBottom()) {
+			setStickToBottom(true);
+			settle("layout");
+		}
+	}
+	function scheduleReturnExpiry() {
+		clearReturnExpiryTimer();
+		if (!returnState) return;
+		const remaining = Math.max(0, returnState.until - Date.now());
+		returnExpiryTimer = setTimeout(() => {
+			returnExpiryTimer = null;
+			if (!returnState) return;
+			finalizeReturnWithoutPlacement();
+		}, remaining);
+	}
+	function resolveContextIsRunning(returnContext) {
+		if (!returnContext) return false;
+		if (returnContext.activityState !== void 0 || returnContext.activeCallCount !== void 0) return isSessionRunningState(returnContext.activityState, returnContext.activeCallCount);
+		return Boolean(returnContext.isRunning);
+	}
 	function syncRunningTimerInterval(root) {
 		const count = updateRunningTimers(root);
 		if (count > 0 && runningTimerHandle === null) runningTimerHandle = setInterval(() => {
@@ -11853,7 +12123,7 @@ summary:has(> .run-dot) {
 	}
 	function presentProjection(projection) {
 		const lite = projection.liteBodies;
-		return presentTranscript({
+		return presentTranscriptWithTimes({
 			items: withoutLiveWork(projection.items, projection.provider),
 			subagents: projection.subagents,
 			serverUrl: projection.serverUrl ? "lh-media://server" : void 0,
@@ -11894,16 +12164,129 @@ summary:has(> .run-dot) {
 			top: row.top
 		} : null;
 	}
-	function renderTranscript(base64, shouldStickToBottom, sequence, _renderMode, place) {
+	function disarmReturn() {
+		returnState = null;
+		clearReturnExpiryTimer();
+	}
+	function readingMemory() {
+		if (returnState) return null;
+		if (isStickingToBottom()) {
+			if (latestSavedRowTime !== null) seenThrough = latestSavedRowTime;
+			return {
+				atBottom: true,
+				seenThrough,
+				rowId: null,
+				rowOffset: 0
+			};
+		}
+		const row = readingRow();
+		const key = row ? keyForNode(row.node) : null;
+		return {
+			atBottom: false,
+			seenThrough,
+			rowId: key,
+			rowOffset: row ? row.top : 0
+		};
+	}
+	function runPendingReturnPlacement() {
+		if (!returnState) return;
+		const keys = itemReconcilerKeys(currentItems);
+		const placement = resolveReturnPlacement({
+			memory: returnState.memory,
+			expired: Date.now() > returnState.until,
+			initialUnread: returnState.initialUnread,
+			isRunning: returnState.isRunning,
+			rows: buildReadingRows(currentItems, keys, currentRowTimes),
+			measureTop: (key) => {
+				const node = nodeForKey(key);
+				if (!node || node.getClientRects().length === 0) return null;
+				return node.getBoundingClientRect().top;
+			},
+			viewportHeight: window.innerHeight
+		});
+		if (placement.kind === "place") {
+			returnState = null;
+			clearReturnExpiryTimer();
+			const targetNode = nodeForKey(placement.target.key);
+			if (targetNode) {
+				showRowAt(targetNode, placement.target.gap);
+				setStickToBottom(distanceFromBottom() < RETURN_STICK_THRESHOLD);
+			}
+		} else if (placement.kind === "none") finalizeReturnWithoutPlacement();
+		else scheduleReturnExpiry();
+	}
+	function applyReturnContext(returnContext) {
+		if (returnContext && !hasAppliedColdUnread && !returnState && returnContext.initialUnread && !resolveContextIsRunning(returnContext) && isStickingToBottom()) {
+			hasAppliedColdUnread = true;
+			returnState = {
+				memory: null,
+				initialUnread: true,
+				isRunning: false,
+				until: Date.now() + RETURN_WINDOW_MS
+			};
+			runPendingReturnPlacement();
+		}
+		return {
+			stick_to_bottom: isStickingToBottom(),
+			reading_memory: readingMemory()
+		};
+	}
+	function buildReadingRows(items, keys, rowTimes) {
+		return items.map((item, i) => ({
+			key: keys[i],
+			isPrompt: item.kind === "message" && item.role === "user",
+			isReply: item.kind === "message" && item.role === "assistant" && !item.apiError && (Boolean(item.body?.trim()) || (item.media?.length ?? 0) > 0),
+			phase: item.phase ?? null,
+			timestampMs: rowTimes.get(item.id) ?? null
+		}));
+	}
+	function renderTranscript(base64, shouldStickToBottom, sequence, _renderMode, place, returnContext) {
 		const startedAt = performance.now();
-		setStickToBottom(shouldStickToBottom);
 		const decodeStartedAt = performance.now();
 		const payload = decodePayload(base64);
 		const decodeMs = performance.now() - decodeStartedAt;
+		const nextSessionKey = returnContext?.sessionKey ?? (payload.projection?.items.at(-1)?.session_id || null);
+		if (Boolean(returnContext?.reset) || returnContext?.sessionKey != null && returnContext.sessionKey !== activeSessionKey) {
+			heldLive = null;
+			stepLayout = null;
+			activeSessionKey = nextSessionKey;
+			clearReturnExpiryTimer();
+			const saved = parseReadingMemory(returnContext?.memory);
+			const isRunning = resolveContextIsRunning(returnContext);
+			const coldUnread = !saved && Boolean(returnContext?.initialUnread) && !isRunning;
+			hasAppliedColdUnread = Boolean(saved) || coldUnread;
+			latestSavedRowTime = null;
+			seenThrough = saved?.seenThrough ?? null;
+			returnState = saved || coldUnread ? {
+				memory: saved,
+				initialUnread: coldUnread,
+				isRunning,
+				until: Date.now() + RETURN_WINDOW_MS
+			} : null;
+		} else if (returnContext) {
+			if (nextSessionKey && activeSessionKey === null) activeSessionKey = nextSessionKey;
+			const isRunning = resolveContextIsRunning(returnContext);
+			if (returnContext.initialUnread && !isRunning && !hasAppliedColdUnread && !returnState && Boolean(shouldStickToBottom)) {
+				hasAppliedColdUnread = true;
+				returnState = {
+					memory: null,
+					initialUnread: true,
+					isRunning: false,
+					until: Date.now() + RETURN_WINDOW_MS
+				};
+			}
+		}
+		setStickToBottom(Boolean(returnState?.memory && !returnState.memory.atBottom) ? false : shouldStickToBottom);
 		const presentStartedAt = performance.now();
-		document.body.dataset.previewSession = payload.projection?.items.at(-1)?.session_id ?? "";
-		const stacked = stackSteps(payload.projection ? presentProjection(payload.projection) : payload.items || [], isStickingToBottom() ? null : stepLayout);
+		document.body.dataset.previewSession = nextSessionKey ?? "";
+		const presented = payload.projection ? presentProjection(payload.projection) : {
+			items: payload.items || [],
+			rowTimes: /* @__PURE__ */ new Map()
+		};
+		const stacked = stackSteps(presented.items, isStickingToBottom() ? null : stepLayout, presented.rowTimes);
 		currentItems = stacked.items;
+		currentRowTimes = stacked.rowTimes;
+		latestSavedRowTime = newestTime(currentItems.slice(-32).map((item) => stacked.rowTimes.get(item.id) ?? null));
 		stepLayout = stacked.layout;
 		const presentMs = payload.projection ? performance.now() - presentStartedAt : 0;
 		const root = document.getElementById("root");
@@ -11913,7 +12296,12 @@ summary:has(> .run-dot) {
 		retargetAnchor(result.replaced);
 		settle("render");
 		const placed = place ? nodeForKey(place.key) : null;
-		if (placed && place && !isStickingToBottom()) showRowAt(placed, place.top);
+		if (placed && place && !isStickingToBottom()) {
+			returnState = null;
+			clearReturnExpiryTimer();
+			showRowAt(placed, place.top);
+		} else if (returnState) runPendingReturnPlacement();
+		if (isStickingToBottom() && !returnState && latestSavedRowTime !== null) seenThrough = latestSavedRowTime;
 		const rafStartedAt = performance.now();
 		const frame = new Promise((resolve) => {
 			requestAnimationFrame(() => {
@@ -11930,7 +12318,9 @@ summary:has(> .run-dot) {
 			row_count: currentItems.length,
 			latest_item_id: currentItems.length > 0 ? currentItems[currentItems.length - 1].id : null,
 			html_ms: result.html_ms,
-			dom_ms: result.dom_ms
+			dom_ms: result.dom_ms,
+			stick_to_bottom: isStickingToBottom(),
+			reading_memory: returnState ? null : readingMemory()
 		};
 	}
 	//#endregion
@@ -11939,6 +12329,9 @@ summary:has(> .run-dot) {
 	window.setStickToBottom = setStickToBottom;
 	window.renderTranscript = renderTranscript;
 	window.readingPlace = readingPlace;
+	window.readingMemory = readingMemory;
+	window.applyReturnContext = applyReturnContext;
+	window.disarmReturn = disarmReturn;
 	window.__lhScrollStats = scrollStats;
 	installDocumentDelegates();
 	installScrollOwner(document.getElementById("root"));

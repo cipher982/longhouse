@@ -70,6 +70,7 @@ import {
   timelineItemIdentity,
 } from "./timelineModel";
 import { resolveToolInfo } from "./toolTiers.generated";
+import { timelineItemTime } from "./readingMemory";
 import type { ActivityGroup, SubagentChild, TimelineItem, ToolInteraction } from "./types";
 
 /**
@@ -910,13 +911,22 @@ function attachCursors(
   row.bodyState = bodyState(cursors, lite);
 }
 
+export interface PresentedTranscriptWithTimes {
+  items: PresentedTranscriptItem[];
+  /** Newest saved event timestamp (ms) per row id; live preview rows are omitted. */
+  rowTimes: Map<string, number>;
+}
+
 /**
  * Consecutive background completions (wake notices only) read as one row with
  * a count, placed at the latest one. Longhouse's own close and cleanup
  * notices are never merged, and a message between two completions keeps them
  * apart.
  */
-export function collapsingProviderNotifications(rows: PresentedTranscriptItem[]): PresentedTranscriptItem[] {
+export function collapsingProviderNotifications(
+  rows: PresentedTranscriptItem[],
+  rowTimes?: Map<string, number>,
+): PresentedTranscriptItem[] {
   const out: PresentedTranscriptItem[] = [];
   let run: PresentedTranscriptItem[] = [];
   const flush = () => {
@@ -929,6 +939,15 @@ export function collapsingProviderNotifications(rows: PresentedTranscriptItem[])
         wake: true,
       });
       if (latest.turnEnd) merged.turnEnd = latest.turnEnd;
+      if (rowTimes) {
+        let maxTime: number | null = null;
+        for (const entry of run) {
+          const t = rowTimes.get(entry.id);
+          if (t !== undefined && (maxTime === null || t > maxTime)) maxTime = t;
+          rowTimes.delete(entry.id);
+        }
+        if (maxTime !== null) rowTimes.set(merged.id, maxTime);
+      }
       out.push(merged);
     }
     run = [];
@@ -1061,8 +1080,8 @@ function isLiveAssistantRow(item: TimelineItem): boolean {
   return item.kind === "message" && item.event.role !== "user" && isLivePreviewEvent(item.event);
 }
 
-/** Served projection items and native overlay rows to the embed's rows. */
-export function presentTranscript(input: PresentTranscriptInput): PresentedTranscriptItem[] {
+/** Served projection items and native overlay rows to the embed's rows plus saved row timestamps. */
+export function presentTranscriptWithTimes(input: PresentTranscriptInput): PresentedTranscriptWithTimes {
   // Input rows (`inputs=rows`) say where overlay rows stand; the timeline
   // model draws only the transcript rows.
   const split = splitInputRows(input.items);
@@ -1114,16 +1133,26 @@ export function presentTranscript(input: PresentTranscriptInput): PresentedTrans
     }
   }
   const rows: PresentedRow[] = [];
+  const rowTimes = new Map<string, number>();
   model.items.forEach((item, at) => {
     const id = rowId(item);
     if (id === null) return;
     const row = mapItem(item, id, input, clock, goalEnds);
     if (!row) return;
     if (trail.has(timelineItemIdentity(item))) row.narrationTrail = true;
+    if (!isLivePreviewTimelineItem(item)) {
+      const time = timelineItemTime(item);
+      if (time !== null) rowTimes.set(row.id, time);
+    }
     rows.push({ row, live: isLiveAssistantRow(item), liveMs: sortMs(item) ?? Number.NEGATIVE_INFINITY, at });
   });
   const placed = input.overlay?.length
     ? placeOverlay(rows, input.overlay, overlayPlacement(input.overlay, split, model.items))
     : rows.map((entry) => entry.row);
-  return collapsingProviderNotifications(placed);
+  return { items: collapsingProviderNotifications(placed, rowTimes), rowTimes };
+}
+
+/** Served projection items and native overlay rows to the embed's rows. */
+export function presentTranscript(input: PresentTranscriptInput): PresentedTranscriptItem[] {
+  return presentTranscriptWithTimes(input).items;
 }

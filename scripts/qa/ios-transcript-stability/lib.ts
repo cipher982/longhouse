@@ -89,6 +89,20 @@ export class Harness {
     await this.page.evaluate(([b, s, q]) => (window as any).renderTranscript(b, s, q, "snapshot"), [b64, stick, this.seq] as const);
   }
 
+  /** Render a served projection with return context and inspect the returned metrics. */
+  async renderProjection(
+    items: Record<string, unknown>[],
+    stick: boolean,
+    returnContext: Record<string, unknown> | null = null,
+  ): Promise<{ stick_to_bottom: boolean; reading_memory: Record<string, unknown> | null; row_count: number; latest_item_id: string | null }> {
+    const b64 = Buffer.from(JSON.stringify({ projection: { items } })).toString("base64");
+    this.seq += 1;
+    return this.page.evaluate(
+      ([b, s, q, rc]) => (window as any).renderTranscript(b, s, q, "snapshot", null, rc),
+      [b64, stick, this.seq, returnContext] as const,
+    );
+  }
+
   /** What native does when the reader deliberately drags away from the bottom. */
   /** A reader drag of dy points (negative = toward older messages), applied the way a flick would. */
   async dragBy(dy: number): Promise<void> {

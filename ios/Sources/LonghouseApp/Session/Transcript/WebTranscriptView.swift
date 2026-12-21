@@ -7,6 +7,7 @@ import OSLog
 /// Renders the transcript body in WebKit while leaving the session chrome,
 /// runtime controls, and composer native.
 struct WebTranscriptView: UIViewRepresentable {
+    let sessionId: String
     let serverURL: String
     let provider: String?
     let items: [SessionProjectionItem]
@@ -14,6 +15,12 @@ struct WebTranscriptView: UIViewRepresentable {
     let subagents: [SessionSubagent]
     let submittedInputs: [SubmittedInput]
     let errorMessage: String?
+    /// Server-derived unread/activity facts for cold-opening a finished unread turn.
+    /// Raw values travel into the shared TS `isSessionRunningState` helper.
+    let sessionUnread: Bool
+    let sessionActivityState: String?
+    let sessionActiveCallCount: Int?
+    let sessionFactsLoaded: Bool
     /// Changes exactly when the payload inputs above change. `updateUIView` runs
     /// on every invalidation of the session screen, and preparing the payload
     /// encodes and base64s the whole transcript, so the encode is gated on this
@@ -56,12 +63,17 @@ struct WebTranscriptView: UIViewRepresentable {
     let onFrameRendered: ((WebTranscriptRenderReceipt) -> Void)?
 
     init(
+        sessionId: String = "",
         serverURL: String,
         provider: String? = nil,
         items: [SessionProjectionItem],
         subagents: [SessionSubagent] = [],
         submittedInputs: [SubmittedInput],
         errorMessage: String?,
+        sessionUnread: Bool = false,
+        sessionActivityState: String? = nil,
+        sessionActiveCallCount: Int? = nil,
+        sessionFactsLoaded: Bool = false,
         contentRevision: UInt64,
         transcriptReadThrough: String? = nil,
         retryRevision: UInt64 = 0,
@@ -82,10 +94,15 @@ struct WebTranscriptView: UIViewRepresentable {
         onFrameFailed: ((WebTranscriptRenderReceipt) -> Void)? = nil,
         onFrameRendered: ((WebTranscriptRenderReceipt) -> Void)? = nil
     ) {
+        self.sessionId = sessionId
         self.serverURL = serverURL
         self.provider = provider
         self.items = items
         self.subagents = subagents
+        self.sessionUnread = sessionUnread
+        self.sessionActivityState = sessionActivityState
+        self.sessionActiveCallCount = sessionActiveCallCount
+        self.sessionFactsLoaded = sessionFactsLoaded
         self.onRefresh = onRefresh
         self.onOpenSubagent = onOpenSubagent
         self.onEditSubmittedInput = onEditSubmittedInput
@@ -206,7 +223,15 @@ struct WebTranscriptView: UIViewRepresentable {
         context.coordinator.onRetrySubmittedInput = onRetrySubmittedInput
         context.coordinator.onLoadToolBodies = onLoadToolBodies
         context.coordinator.ensureDocumentServerURL(serverURL, on: webView)
+        context.coordinator.configureReadingSession(
+            sessionId: sessionId,
+            unread: sessionUnread,
+            activityState: sessionActivityState,
+            activeCallCount: sessionActiveCallCount,
+            factsLoaded: sessionFactsLoaded
+        )
         context.coordinator.followBottom(revision: followRevision)
+        context.coordinator.applyLateReturnContextIfNeeded(to: webView)
         let preparationInput = WebTranscriptPayloadInput(
             serverURL: serverURL,
             provider: provider,

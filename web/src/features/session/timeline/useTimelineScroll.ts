@@ -1,14 +1,32 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { TimelineItem } from "@/shared/session/model";
-import { timelineItemIdentity } from "@/shared/session/model";
+import {
+  isLivePreviewTimelineItem,
+  isReadingPromptEvent,
+  messagePhase,
+  newestTime,
+  recallReading,
+  rememberReading,
+  resolveReturnPlacement,
+  RETURN_WINDOW_MS,
+  timelineItemIdentity,
+  timelineItemTime,
+  type ReadingMemory,
+  type ReadingRow,
+} from "@/shared/session/model";
 import { useScrollToLoad } from "../useScrollToLoad";
 import type { OutboxEntry } from "../OutboxRow";
 import { type EventFilter, timelineItemRowId, timelineRowTop } from "./timelineHelpers";
-import { newestItemTime, recallReading, rememberReading, type ReadingMemory, unseenStart } from "./readingMemory";
 
 interface UseTimelineScrollOptions {
   /** Keys the reader's place across visits (the session id); null keeps none. */
   readingKey?: string | null;
+  /** Whether the session is unread (for cold-open placement when no local memory exists). */
+  sessionUnread?: boolean;
+  /** Whether the session is actively running/streaming (cold opens follow the live tail). */
+  sessionRunning?: boolean;
+  /** Whether the session facts have loaded (so `sessionUnread` can latch on first sight). */
+  sessionFactsLoaded?: boolean;
   items: TimelineItem[];
   /** Item identity → rendered row id; folded work rows map every item they hold. */
   rowIdByItem?: ReadonlyMap<string, string>;
@@ -25,10 +43,6 @@ interface UseTimelineScrollOptions {
 }
 
 const STICK_THRESHOLD = 24;
-/** How long after opening a remembered session its catch-up rows may still place the reader. */
-const RETURN_WINDOW_MS = 8_000;
-/** Space left above the row a return opens at. */
-const RETURN_TOP_GAP = 12;
 /** Rows remembered after the reader's row, so a row that vanishes has a successor. */
 const ANCHOR_FALLBACK_ROWS = 4;
 
@@ -109,8 +123,49 @@ function holdReadingAnchor(container: HTMLElement, rows: HTMLElement, anchors: R
   return false;
 }
 
+interface ReturnState {
+  memory: ReadingMemory | null;
+  initialUnread: boolean;
+  isRunning: boolean;
+  until: number;
+}
+
+function buildReadingRows(
+  items: readonly TimelineItem[],
+  rowIdByItem?: ReadonlyMap<string, string>,
+): ReadingRow[] {
+  return items.map((item) => {
+    const key = rowIdByItem?.get(timelineItemIdentity(item)) ?? timelineItemRowId(item) ?? "";
+    const isMessage = item.kind === "message";
+    const isReply =
+      isMessage &&
+      item.event.role === "assistant" &&
+      !item.event.api_error &&
+      (Boolean(item.event.content_text?.trim()) || (item.event.media_refs?.length ?? 0) > 0);
+    return {
+      key,
+      isPrompt: isMessage && isReadingPromptEvent(item.event),
+      isReply,
+      phase: isMessage ? messagePhase(item.event) : null,
+      timestampMs: isLivePreviewTimelineItem(item) ? null : timelineItemTime(item),
+    };
+  });
+}
+
+function newestSavedItemTime(items: readonly TimelineItem[]): number | null {
+  const times: (number | null)[] = [];
+  for (let i = Math.max(0, items.length - 32); i < items.length; i += 1) {
+    const item = items[i];
+    times.push(isLivePreviewTimelineItem(item) ? null : timelineItemTime(item));
+  }
+  return newestTime(times);
+}
+
 export function useTimelineScroll({
   readingKey = null,
+  sessionUnread = false,
+  sessionRunning = false,
+  sessionFactsLoaded = false,
   items,
   rowIdByItem,
   loadedEntries,
@@ -136,22 +191,51 @@ export function useTimelineScroll({
   itemsRef.current = items;
   const rowIdByItemRef = useRef(rowIdByItem);
   rowIdByItemRef.current = rowIdByItem;
-  // Coming back to a session (readingMemory.ts). The rule:
-  // - left scrolled away from the tail: open on the same row at the same place;
-  // - left following the tail and rows arrived since: open with the first row
-  //   they have not seen at the top, or the message they sent that started its
-  //   turn when that message sits within most of a screen above it, so a reply
-  //   reads from its start;
-  // - left following the tail and nothing arrived: open at the tail.
-  // The rows that arrived often come a moment after the cached transcript
-  // draws, so the return stays armed for RETURN_WINDOW_MS until they do, and
-  // any input from the reader (wheel, touch, key, pointer) disarms it.
-  const returnRef = useRef<(ReadingMemory & { until: number }) | null | undefined>(undefined);
-  if (returnRef.current === undefined) {
+  // Coming back to a session (shared/session/model/readingMemory.ts). The
+  // rows that arrived often come a moment after the cached transcript draws,
+  // so the return stays armed for RETURN_WINDOW_MS until they do, and any
+  // input from the reader (wheel, touch, key, pointer) or a send disarms it.
+  const initializedKeyRef = useRef<string | null | undefined>(undefined);
+  const returnRef = useRef<ReturnState | null>(null);
+  const seenThroughRef = useRef<number | null>(null);
+  const latchedUnreadRef = useRef(false);
+  const hadSavedAtMountRef = useRef(false);
+  const userInteractedRef = useRef(false);
+
+  if (initializedKeyRef.current !== readingKey) {
+    initializedKeyRef.current = readingKey;
     const saved = readingKey ? recallReading(readingKey) : undefined;
-    returnRef.current = saved ? { ...saved, until: Date.now() + RETURN_WINDOW_MS } : null;
+    const coldUnread = !saved && Boolean(readingKey) && sessionUnread && !sessionRunning;
+    hadSavedAtMountRef.current = Boolean(saved);
+    latchedUnreadRef.current = sessionFactsLoaded || Boolean(saved);
+    userInteractedRef.current = false;
+    returnRef.current =
+      saved || coldUnread
+        ? {
+            memory: saved ?? null,
+            initialUnread: coldUnread,
+            isRunning: sessionRunning,
+            until: Date.now() + RETURN_WINDOW_MS,
+          }
+        : null;
+    seenThroughRef.current = saved?.seenThrough ?? null;
+  } else if (
+    readingKey &&
+    !latchedUnreadRef.current &&
+    sessionFactsLoaded &&
+    !userInteractedRef.current &&
+    !hadSavedAtMountRef.current
+  ) {
+    latchedUnreadRef.current = true;
+    if (sessionUnread && !sessionRunning) {
+      returnRef.current = {
+        memory: null,
+        initialUnread: true,
+        isRunning: false,
+        until: Date.now() + RETURN_WINDOW_MS,
+      };
+    }
   }
-  const seenThroughRef = useRef<number | null>(returnRef.current?.seenThrough ?? null);
   const paneRef = useRef<HTMLDivElement | null>(null);
   const dockRef = useRef<HTMLDivElement | null>(null);
   const stripHoldRef = useRef(0);
@@ -237,9 +321,9 @@ export function useTimelineScroll({
   /** Writes where the reader is now, for the next visit. */
   const rememberPlace = useCallback(
     (container: HTMLDivElement) => {
-      if (!readingKey) return;
-      if (wasAtBottomRef.current && !returnRef.current) {
-        seenThroughRef.current = newestItemTime(itemsRef.current) ?? seenThroughRef.current;
+      if (!readingKey || returnRef.current) return;
+      if (wasAtBottomRef.current) {
+        seenThroughRef.current = newestSavedItemTime(itemsRef.current) ?? seenThroughRef.current;
       }
       const anchor = wasAtBottomRef.current ? undefined : anchorsRef.current[0];
       // Away from the tail with no row measured yet (the rows element is not
@@ -256,53 +340,39 @@ export function useTimelineScroll({
   );
 
   /**
-   * Places a returning reader (the rule above). True when it moved the list;
-   * false leaves the caller's placement, and the return stays armed only while
-   * it waits for the rows that arrived to draw.
+   * Places a returning or cold-opening unread reader using the shared landing
+   * rule. True when it moved the list; false leaves the caller's placement,
+   * and the return stays armed only while it waits for catch-up rows to draw.
    */
   const placeReturningReader = useCallback((container: HTMLDivElement): boolean => {
-    const memory = returnRef.current;
+    const state = returnRef.current;
     // The rows element reaches state a commit after the first rows draw;
     // the scroller holds them either way.
-    const rows = rowsRef.current ?? container;
-    if (!memory) return false;
-    if (Date.now() > memory.until) {
-      returnRef.current = null;
-      return false;
-    }
+    const rowsEl = rowsRef.current ?? container;
+    if (!state) return false;
     const viewTop = container.getBoundingClientRect().top;
-    const drawn = (id: string | null) => {
-      const node = id ? document.getElementById(id) : null;
-      return node && rows.contains(node) && node.getBoundingClientRect().height > 0 ? node : null;
+    const measureTop = (id: string): number | null => {
+      if (!id) return null;
+      const node = document.getElementById(id);
+      if (!node || !rowsEl.contains(node)) return null;
+      const box = node.getBoundingClientRect();
+      return box.height > 0 ? box.top - viewTop : null;
     };
-    const drawnItem = (item: TimelineItem) => {
-      const mapped = rowIdByItemRef.current?.get(timelineItemIdentity(item));
-      return drawn(mapped ?? timelineItemRowId(item));
-    };
-    let target: HTMLElement | null = null;
-    let gap = RETURN_TOP_GAP;
-    if (!memory.atBottom) {
-      returnRef.current = null;
-      target = drawn(memory.rowId);
-      gap = memory.rowOffset;
-    } else {
-      const items = itemsRef.current;
-      const unseen = unseenStart(items, memory.seenThrough);
-      if (!unseen) return false;
-      returnRef.current = null;
-      const first = drawnItem(items[unseen.first]);
-      const turn = unseen.turnStart === null ? null : drawnItem(items[unseen.turnStart]);
-      // The turn's opening message is only a better start than the first
-      // unseen row when it sits just above it. A row folded into a work row
-      // is drawn as that work row, so an unseen row inside collapsed work
-      // still places the reader at the work row instead of the turn's start.
-      target = first;
-      if (first && turn && first.getBoundingClientRect().top - turn.getBoundingClientRect().top <= container.clientHeight * 0.75) {
-        target = turn;
-      }
-    }
-    if (!target) return false;
-    container.scrollTop += target.getBoundingClientRect().top - viewTop - gap;
+    const placement = resolveReturnPlacement({
+      memory: state.memory,
+      expired: Date.now() > state.until,
+      initialUnread: state.initialUnread,
+      isRunning: state.isRunning,
+      rows: buildReadingRows(itemsRef.current, rowIdByItemRef.current),
+      measureTop,
+      viewportHeight: container.clientHeight,
+    });
+    if (placement.kind === "wait") return false;
+    returnRef.current = null;
+    if (placement.kind === "none") return false;
+    const targetTop = measureTop(placement.target.key);
+    if (targetTop === null) return false;
+    container.scrollTop += targetTop - placement.target.gap;
     wasAtBottomRef.current = container.scrollHeight - container.scrollTop - container.clientHeight < STICK_THRESHOLD;
     scrollingToBottomRef.current = false;
     setIsScrolledAway(!wasAtBottomRef.current && container.scrollHeight - container.scrollTop - container.clientHeight > 240);
@@ -659,6 +729,7 @@ export function useTimelineScroll({
     };
     // The reader taking the wheel ends a pending return placement.
     const onInput = () => {
+      userInteractedRef.current = true;
       returnRef.current = null;
     };
     const inputs = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
@@ -688,6 +759,7 @@ export function useTimelineScroll({
     const prevCount = prevOutboxCountRef.current;
     prevOutboxCountRef.current = tailOutboxCount;
     if (!container || !outboxVisible || tailOutboxCount <= prevCount) return;
+    userInteractedRef.current = true;
     returnRef.current = null;
     pinToBottom(container);
     setUnreadCount(0);

@@ -524,4 +524,403 @@ export const scenarios: Scenario[] = [
       return [le("p95 sync update", costs[Math.floor(costs.length * 0.95)], 16.7, "ms", true)];
     },
   },
+  {
+    name: "return_after_reply_cached_then_fresh",
+    about:
+      "Reader sends a message, leaves, and returns: cached snapshot paints first with only the sent message, then the fresh tail arrives with tool steps and a long reply. Must land on the sent message at ~12 pt from top instead of jumping to the bottom.",
+    async run(h) {
+      const ev = (id: number, role: string, sec: number, extra: Record<string, unknown> = {}) => ({
+        kind: "event",
+        session_id: "s-return",
+        timestamp: new Date(Date.parse("2026-12-21T15:00:00Z") + sec * 1000).toISOString(),
+        event: {
+          id,
+          role,
+          timestamp: new Date(Date.parse("2026-12-21T15:00:00Z") + sec * 1000).toISOString(),
+          in_active_context: true,
+          content_text: null,
+          tool_input_json: null,
+          tool_output_text: null,
+          tool_call_id: null,
+          ...extra,
+        },
+      });
+      const history: Record<string, unknown>[] = [];
+      for (let i = 0; i < 12; i++) {
+        history.push(ev(i * 2 + 1, "user", i * 10, { content_text: `Earlier prompt ${i}` }));
+        history.push(ev(i * 2 + 2, "assistant", i * 10 + 5, { content_text: `Earlier reply ${i}. Enough text to scroll off screen.` }));
+      }
+      const sent = ev(100, "user", 200, { content_text: "SENT_RETURN_TOKEN explain the root cause." });
+      const firstView = [...history, sent];
+      const m1 = await h.renderProjection(firstView, true, {
+        sessionKey: "s-return",
+        reset: true,
+        memory: null,
+        initialUnread: false,
+        isRunning: false,
+      });
+      await h.settle(2);
+
+      // Reopen on the cached snapshot (no reply yet): must stay armed.
+      const mCached = await h.renderProjection(firstView, true, {
+        sessionKey: "s-return",
+        reset: true,
+        memory: m1.reading_memory,
+        initialUnread: false,
+        isRunning: false,
+      });
+      await h.settle(2);
+
+      // Fresh tail lands with 4 tool steps (collapsed) + long final answer.
+      const replyText = Array.from(
+        { length: 28 },
+        (_, i) => `Paragraph ${i + 1}: detailed analysis of the scroll return rule.`,
+      ).join("\n\n");
+      const freshTail = [
+        ...firstView,
+        ev(101, "assistant", 205, { tool_name: "Bash", tool_call_id: "c1", tool_call_state: "completed", tool_input_json: { command: "git log -n 5" } }),
+        ev(102, "tool", 206, { tool_call_id: "c1", tool_output_text: "ok", tool_call_state: "completed" }),
+        ev(103, "assistant", 207, { tool_name: "Bash", tool_call_id: "c2", tool_call_state: "completed", tool_input_json: { command: "bun test" } }),
+        ev(104, "tool", 208, { tool_call_id: "c2", tool_output_text: "ok", tool_call_state: "completed" }),
+        ev(105, "assistant", 215, { content_text: replyText, message_phase: "final_answer" }),
+      ];
+      const mFresh = await h.renderProjection(freshTail, true);
+      await h.settle(3);
+      const sentTop = await h.page.evaluate(() => {
+        const el = [...document.querySelectorAll(".row.message.user")].find((n) => n.textContent?.includes("SENT_RETURN_TOKEN"));
+        return el ? el.getBoundingClientRect().top : null;
+      });
+      return [
+        le("cached wait stayed armed (0=yes)", mCached.reading_memory === null ? 0 : 1, 0, "bool"),
+        le("fresh render unpinned (0=yes)", mFresh.stick_to_bottom ? 1 : 0, 0, "bool"),
+        le("sent message offset from top", sentTop === null ? 9999 : Math.abs(sentTop - 12), 2, "pt"),
+      ];
+    },
+  },
+  {
+    name: "return_after_long_commentary_and_tools",
+    about:
+      "When commentary and work push the final_answer past the context band, returning lands at the top of final_answer instead of commentary or bottom.",
+    async run(h) {
+      const ev = (id: number, role: string, sec: number, extra: Record<string, unknown> = {}) => ({
+        kind: "event",
+        session_id: "s-final",
+        timestamp: new Date(Date.parse("2026-12-21T16:00:00Z") + sec * 1000).toISOString(),
+        event: {
+          id,
+          role,
+          timestamp: new Date(Date.parse("2026-12-21T16:00:00Z") + sec * 1000).toISOString(),
+          in_active_context: true,
+          content_text: null,
+          tool_input_json: null,
+          tool_output_text: null,
+          tool_call_id: null,
+          ...extra,
+        },
+      });
+      const prompt = ev(1, "user", 1, { content_text: "Audit the whole subsystem." });
+      const m1 = await h.renderProjection([prompt], true, {
+        sessionKey: "s-final",
+        reset: true,
+        memory: null,
+        initialUnread: false,
+        isRunning: false,
+      });
+      const longCommentary = Array.from(
+        { length: 20 },
+        (_, i) => `Commentary ${i + 1}: checking module ${i + 1} for scroll ownership.`,
+      ).join("\n\n");
+      const longFinal = Array.from(
+        { length: 28 },
+        (_, i) => `Final paragraph ${i + 1}: the shared model now drives both clients.`,
+      ).join("\n\n");
+      const m2 = await h.renderProjection(
+        [
+          prompt,
+          ev(2, "assistant", 5, { content_text: longCommentary, message_phase: "commentary" }),
+          ev(3, "assistant", 6, { tool_name: "Bash", tool_call_id: "f1", tool_call_state: "completed", tool_input_json: { command: "make check" } }),
+          ev(4, "tool", 7, { tool_call_id: "f1", tool_output_text: "ok", tool_call_state: "completed" }),
+          ev(5, "assistant", 15, { content_text: `FINAL_ANSWER_TOKEN\n\n${longFinal}`, message_phase: "final_answer" }),
+        ],
+        true,
+        {
+          sessionKey: "s-final",
+          reset: true,
+          memory: m1.reading_memory,
+          initialUnread: false,
+          isRunning: false,
+        },
+      );
+      await h.settle(3);
+      const finalTop = await h.page.evaluate(() => {
+        const el = [...document.querySelectorAll(".row.message.assistant")].find((n) => n.textContent?.includes("FINAL_ANSWER_TOKEN"));
+        return el ? el.getBoundingClientRect().top : null;
+      });
+      return [
+        le("unpinned after landing (0=yes)", m2.stick_to_bottom ? 1 : 0, 0, "bool"),
+        le("final_answer offset from top", finalTop === null ? 9999 : Math.abs(finalTop - 12), 2, "pt"),
+      ];
+    },
+  },
+  {
+    name: "return_cold_unread",
+    about:
+      "Cold-opening a finished unread session with a tall final answer lands at the top of the answer instead of its sign-off.",
+    async run(h) {
+      const ev = (id: number, role: string, sec: number, extra: Record<string, unknown> = {}) => ({
+        kind: "event",
+        session_id: "s-cold",
+        timestamp: new Date(Date.parse("2026-12-21T17:00:00Z") + sec * 1000).toISOString(),
+        event: {
+          id,
+          role,
+          timestamp: new Date(Date.parse("2026-12-21T17:00:00Z") + sec * 1000).toISOString(),
+          in_active_context: true,
+          content_text: null,
+          tool_input_json: null,
+          tool_output_text: null,
+          tool_call_id: null,
+          ...extra,
+        },
+      });
+      const prompt = ev(1, "user", 1, { content_text: Array.from({ length: 18 }, (_, i) => `Prompt line ${i + 1}.`).join("\n\n") });
+      const answer = ev(2, "assistant", 10, {
+        content_text: `COLD_UNREAD_TOP\n\n${Array.from({ length: 28 }, (_, i) => `Answer line ${i + 1}.`).join("\n\n")}`,
+        message_phase: "final_answer",
+      });
+      const m = await h.renderProjection([prompt, answer], true, {
+        sessionKey: "s-cold",
+        reset: true,
+        memory: null,
+        initialUnread: true,
+        isRunning: false,
+      });
+      await h.settle(3);
+      const top = await h.page.evaluate(() => {
+        const el = [...document.querySelectorAll(".row.message.assistant")].find((n) => n.textContent?.includes("COLD_UNREAD_TOP"));
+        return el ? el.getBoundingClientRect().top : null;
+      });
+      return [
+        le("unpinned on cold unread (0=yes)", m.stick_to_bottom ? 1 : 0, 0, "bool"),
+        le("answer top offset", top === null ? 9999 : Math.abs(top - 12), 2, "pt"),
+      ];
+    },
+  },
+  {
+    name: "return_paused_mid_read",
+    about:
+      "Returning to a session where the reader stopped mid-history restores that exact row without flashing to the tail.",
+    async run(h) {
+      const ev = (id: number, role: string, sec: number, extra: Record<string, unknown> = {}) => ({
+        kind: "event",
+        session_id: "s-paused",
+        timestamp: new Date(Date.parse("2026-12-21T18:00:00Z") + sec * 1000).toISOString(),
+        event: {
+          id,
+          role,
+          timestamp: new Date(Date.parse("2026-12-21T18:00:00Z") + sec * 1000).toISOString(),
+          in_active_context: true,
+          content_text: null,
+          tool_input_json: null,
+          tool_output_text: null,
+          tool_call_id: null,
+          ...extra,
+        },
+      });
+      const items: Record<string, unknown>[] = [];
+      for (let i = 1; i <= 30; i++) {
+        items.push(ev(i * 2 - 1, "user", i * 10, { content_text: `Prompt ${i}` }));
+        items.push(ev(i * 2, "assistant", i * 10 + 5, { content_text: `MID_READ_${i}\n\nParagraph one.\n\nParagraph two.` }));
+      }
+      await h.renderProjection(items, true, { sessionKey: "s-paused", reset: true, memory: null, initialUnread: false, isRunning: false });
+      await h.scrollAway(900);
+      const before = await h.page.evaluate(() => (window as any).readingMemory());
+      const mReturn = await h.renderProjection(items, true, {
+        sessionKey: "s-paused",
+        reset: true,
+        memory: before,
+        initialUnread: false,
+        isRunning: false,
+      });
+      await h.settle(3);
+      const after = await h.page.evaluate(() => (window as any).readingMemory());
+      const driftPt =
+        before.rowId === after.rowId ? Math.abs((after.rowOffset ?? 0) - (before.rowOffset ?? 0)) : 9999;
+      return [
+        le("kept unpinned (0=yes)", mReturn.stick_to_bottom ? 1 : 0, 0, "bool"),
+        le("restored row drift", driftPt, 2, "pt"),
+      ];
+    },
+  },
+  {
+    name: "return_scroll_to_end_advances_seen_through",
+    about:
+      "After landing at an answer and scrolling to the bottom, readingMemory must advance seenThrough so reopening with nothing new stays at the tail.",
+    async run(h) {
+      const ev = (id: number, role: string, sec: number, extra: Record<string, unknown> = {}) => ({
+        kind: "event",
+        session_id: "s-end",
+        timestamp: new Date(Date.parse("2026-12-21T19:00:00Z") + sec * 1000).toISOString(),
+        event: {
+          id,
+          role,
+          timestamp: new Date(Date.parse("2026-12-21T19:00:00Z") + sec * 1000).toISOString(),
+          in_active_context: true,
+          content_text: null,
+          tool_input_json: null,
+          tool_output_text: null,
+          tool_call_id: null,
+          ...extra,
+        },
+      });
+      const prompt = ev(1, "user", 1, { content_text: "Explain everything." });
+      const m1 = await h.renderProjection([prompt], true, { sessionKey: "s-end", reset: true, memory: null, initialUnread: false, isRunning: false });
+      const reply = ev(2, "assistant", 20, {
+        content_text: Array.from({ length: 28 }, (_, i) => `Reply paragraph ${i + 1}.`).join("\n\n"),
+        message_phase: "final_answer",
+      });
+      await h.renderProjection([prompt, reply], true, { sessionKey: "s-end", reset: true, memory: m1.reading_memory, initialUnread: false, isRunning: false });
+      await h.pin();
+      const saved = await h.page.evaluate(() => (window as any).readingMemory());
+      const mReopen = await h.renderProjection([prompt, reply], true, { sessionKey: "s-end", reset: true, memory: saved, initialUnread: false, isRunning: false });
+      await h.settle(2);
+      const gap = await h.page.evaluate(() => Math.max(0, document.documentElement.scrollHeight - window.innerHeight - window.scrollY));
+      return [
+        le("seenThrough advanced (0=yes)", saved?.seenThrough === Date.parse("2026-12-21T19:00:20Z") ? 0 : 1, 0, "bool"),
+        le("reopened pinned (0=yes)", mReopen.stick_to_bottom ? 0 : 1, 0, "bool"),
+        le("gap from bottom", gap, 2, "pt"),
+      ];
+    },
+  },
+  {
+    name: "return_missing_row_expires_to_tail",
+    about:
+      "If a saved mid-read row never loads before RETURN_WINDOW_MS expires, the document falls back to the tail instead of stranding at offset 0.",
+    async run(h) {
+      const ev = (id: number, role: string, sec: number, extra: Record<string, unknown> = {}) => ({
+        kind: "event",
+        session_id: "s-miss",
+        timestamp: new Date(Date.parse("2026-12-21T20:00:00Z") + sec * 1000).toISOString(),
+        event: {
+          id,
+          role,
+          timestamp: new Date(Date.parse("2026-12-21T20:00:00Z") + sec * 1000).toISOString(),
+          in_active_context: true,
+          content_text: null,
+          tool_input_json: null,
+          tool_output_text: null,
+          tool_call_id: null,
+          ...extra,
+        },
+      });
+      const items: Record<string, unknown>[] = [];
+      for (let i = 1; i <= 20; i++) {
+        items.push(ev(i * 2 - 1, "user", i * 10, { content_text: `Prompt ${i}` }));
+        items.push(ev(i * 2, "assistant", i * 10 + 5, { content_text: `Reply ${i} with enough lines to scroll.` }));
+      }
+      await h.page.evaluate(() => {
+        const real = Date.now;
+        (window as any).__fakeNow = real();
+        Date.now = () => (window as any).__fakeNow;
+      });
+      try {
+        const m1 = await h.renderProjection(items, true, {
+          sessionKey: "s-miss",
+          reset: true,
+          memory: { atBottom: false, seenThrough: Date.parse("2026-12-21T20:03:25Z"), rowId: "prose:99999", rowOffset: 0 },
+          initialUnread: false,
+          isRunning: false,
+        });
+        await h.page.evaluate(() => { (window as any).__fakeNow += 9_000; });
+        const m2 = await h.renderProjection(items, true);
+        await h.settle(2);
+        const gap = await h.page.evaluate(() => Math.max(0, document.documentElement.scrollHeight - window.innerHeight - window.scrollY));
+        return [
+          le("initially unpinned while waiting (0=yes)", m1.stick_to_bottom ? 1 : 0, 0, "bool"),
+          le("re-pinned on expiry (0=yes)", m2.stick_to_bottom ? 0 : 1, 0, "bool"),
+          le("gap from bottom after expiry", gap, 2, "pt"),
+        ];
+      } finally {
+        await h.page.evaluate(() => delete (window as any).__fakeNow);
+      }
+    },
+  },
+  {
+    name: "return_late_facts_after_rows",
+    about:
+      "Server unread facts arriving via applyReturnContext after dated rows already painted still land on the tall final answer.",
+    async run(h) {
+      const ev = (id: number, role: string, sec: number, extra: Record<string, unknown> = {}) => ({
+        kind: "event",
+        session_id: "s-late",
+        timestamp: new Date(Date.parse("2026-12-21T21:00:00Z") + sec * 1000).toISOString(),
+        event: {
+          id,
+          role,
+          timestamp: new Date(Date.parse("2026-12-21T21:00:00Z") + sec * 1000).toISOString(),
+          in_active_context: true,
+          content_text: null,
+          tool_input_json: null,
+          tool_output_text: null,
+          tool_call_id: null,
+          ...extra,
+        },
+      });
+      const prompt = ev(1, "user", 1, { content_text: Array.from({ length: 16 }, (_, i) => `Prompt line ${i + 1}.`).join("\n\n") });
+      const reply = ev(2, "assistant", 10, {
+        content_text: `LATE_FACTS_TOP\n\n${Array.from({ length: 28 }, (_, i) => `Reply line ${i + 1}.`).join("\n\n")}`,
+        message_phase: "final_answer",
+      });
+      await h.renderProjection([prompt, reply], true, { sessionKey: "s-late", reset: true, memory: null, initialUnread: false, activityState: "quiescent", activeCallCount: 0 });
+      const applied = await h.page.evaluate(() => (window as any).applyReturnContext({ sessionKey: "s-late", initialUnread: true, activityState: "quiescent", activeCallCount: 0 }));
+      await h.settle(3);
+      const top = await h.page.evaluate(() => {
+        const el = [...document.querySelectorAll(".row.message.assistant")].find((n) => n.textContent?.includes("LATE_FACTS_TOP"));
+        return el ? el.getBoundingClientRect().top : null;
+      });
+      return [
+        le("unpinned after late facts (0=yes)", applied.stick_to_bottom ? 1 : 0, 0, "bool"),
+        le("answer top offset", top === null ? 9999 : Math.abs(top - 12), 2, "pt"),
+      ];
+    },
+  },
+  {
+    name: "return_two_unseen_turns_lands_on_first",
+    about:
+      "When two complete turns arrive while away, returning opens at the first unseen turn instead of skipping ahead to the second turn's answer.",
+    async run(h) {
+      const ev = (id: number, role: string, sec: number, extra: Record<string, unknown> = {}) => ({
+        kind: "event",
+        session_id: "s-multi",
+        timestamp: new Date(Date.parse("2026-12-21T22:00:00Z") + sec * 1000).toISOString(),
+        event: {
+          id,
+          role,
+          timestamp: new Date(Date.parse("2026-12-21T22:00:00Z") + sec * 1000).toISOString(),
+          in_active_context: true,
+          content_text: null,
+          tool_input_json: null,
+          tool_output_text: null,
+          tool_call_id: null,
+          ...extra,
+        },
+      });
+      const base = ev(1, "user", 1, { content_text: "base" });
+      const m1 = await h.renderProjection([base], true, { sessionKey: "s-multi", reset: true, memory: null, initialUnread: false, activityState: "quiescent", activeCallCount: 0 });
+      const all = [
+        base,
+        ev(2, "user", 10, { content_text: "FIRST_UNSEEN_PROMPT" }),
+        ev(3, "assistant", 15, { content_text: Array.from({ length: 16 }, (_, i) => `Turn 1 line ${i + 1}.`).join("\n\n") }),
+        ev(4, "user", 30, { content_text: "SECOND_UNSEEN_PROMPT" }),
+        ev(5, "assistant", 40, { content_text: Array.from({ length: 16 }, (_, i) => `Turn 2 line ${i + 1}.`).join("\n\n"), message_phase: "final_answer" }),
+      ];
+      await h.renderProjection(all, true, { sessionKey: "s-multi", reset: true, memory: m1.reading_memory, initialUnread: false, activityState: "quiescent", activeCallCount: 0 });
+      await h.settle(3);
+      const top = await h.page.evaluate(() => {
+        const el = [...document.querySelectorAll(".row.message.user")].find((n) => n.textContent?.includes("FIRST_UNSEEN_PROMPT"));
+        return el ? el.getBoundingClientRect().top : null;
+      });
+      return [le("first unseen turn offset from top", top === null ? 9999 : Math.abs(top - 12), 2, "pt")];
+    },
+  },
 ];

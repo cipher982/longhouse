@@ -57,7 +57,16 @@ afterEach(() => {
 describe("renderTranscript against the golden payload", () => {
   it("renders every golden item with its semantics", async () => {
     const metrics = render({ errorMessage: null, items: goldenItems });
-    expect(Object.keys(metrics).sort()).toEqual(["decode_ms", "dom_ms", "html_ms", "latest_item_id", "present_ms", "row_count"]);
+    expect(Object.keys(metrics).sort()).toEqual([
+      "decode_ms",
+      "dom_ms",
+      "html_ms",
+      "latest_item_id",
+      "present_ms",
+      "reading_memory",
+      "row_count",
+      "stick_to_bottom",
+    ]);
 
     const user = root().querySelector(".row.message.user .bubble");
     expect(user?.textContent).toBe("Investigate the failing job and report what Alex changed.");

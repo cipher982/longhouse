@@ -1,8 +1,9 @@
-import { keyForNode, nodeForKey, reconcile, resetReconciler } from "./reconcile";
+import { itemReconcilerKeys, keyForNode, nodeForKey, reconcile, resetReconciler } from "./reconcile";
 import { markdownToHtml } from "./markdown";
 import { attachSubmittedInputHandlers } from "./rows";
 import {
   captureAnchor,
+  distanceFromBottom,
   isStickingToBottom,
   readingRow,
   resetScrollForTesting,
@@ -15,17 +16,72 @@ import { stackSteps, type StepLayout } from "./stackSteps";
 import { holdLive, unsavedLive, withLive } from "../../shared/session/model/liveItems";
 import { isLivePreviewEvent } from "../../shared/session/model/timelineModel";
 import type { AgentSessionProjectionItem } from "../../shared/api/agents";
-import { presentTranscript } from "../../shared/session/model/presentTranscript";
+import { presentTranscriptWithTimes } from "../../shared/session/model/presentTranscript";
+import {
+  isSessionRunningState,
+  newestTime,
+  parseReadingMemory,
+  resolveReturnPlacement,
+  RETURN_WINDOW_MS,
+  type ReadingMemory,
+  type ReadingRow,
+  type ReturnContext,
+} from "../../shared/session/model/readingMemory";
 import { attachSubagentHandlers } from "./subagents";
 import { attachToolBodyHandlers } from "./liteBodies";
 import { updateRunningTimers } from "./toolCards";
 import type { FrameMetrics, RenderMetrics, TranscriptItem, TranscriptPayload, TranscriptProjection } from "./types";
 
+const RETURN_STICK_THRESHOLD = 24;
+
 let currentItems: TranscriptItem[] = [];
 let heldLive: { sessionId: string; held: ReturnType<typeof holdLive> } | null = null;
 let stepLayout: StepLayout | null = null;
+let activeSessionKey: string | null = null;
+let returnState: { memory: ReadingMemory | null; initialUnread: boolean; isRunning: boolean; until: number } | null = null;
+let returnExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+let hasAppliedColdUnread = false;
+let currentRowTimes: ReadonlyMap<string, number> = new Map();
+let latestSavedRowTime: number | null = null;
+let seenThrough: number | null = null;
 const transcriptFrames = new Map<number, Promise<FrameMetrics>>();
 let runningTimerHandle: ReturnType<typeof setInterval> | null = null;
+
+function clearReturnExpiryTimer(): void {
+  if (returnExpiryTimer !== null) {
+    clearTimeout(returnExpiryTimer);
+    returnExpiryTimer = null;
+  }
+}
+
+function finalizeReturnWithoutPlacement(): void {
+  const wasAwaitingRestore = Boolean(returnState?.memory && !returnState.memory.atBottom);
+  returnState = null;
+  clearReturnExpiryTimer();
+  if (wasAwaitingRestore && !isStickingToBottom()) {
+    setStickToBottom(true);
+    settle("layout");
+  }
+}
+
+function scheduleReturnExpiry(): void {
+  clearReturnExpiryTimer();
+  if (!returnState) return;
+  const remaining = Math.max(0, returnState.until - Date.now());
+  returnExpiryTimer = setTimeout(() => {
+    returnExpiryTimer = null;
+    if (!returnState) return;
+    finalizeReturnWithoutPlacement();
+  }, remaining);
+}
+
+function resolveContextIsRunning(returnContext?: ReturnContext | null): boolean {
+  if (!returnContext) return false;
+  if (returnContext.activityState !== undefined || returnContext.activeCallCount !== undefined) {
+    return isSessionRunningState(returnContext.activityState, returnContext.activeCallCount);
+  }
+  return Boolean(returnContext.isRunning);
+}
 
 function syncRunningTimerInterval(root: ParentNode): void {
   const count = updateRunningTimers(root);
@@ -50,6 +106,13 @@ export function resetTranscriptStateForTesting(): void {
   currentItems = [];
   heldLive = null;
   stepLayout = null;
+  activeSessionKey = null;
+  returnState = null;
+  clearReturnExpiryTimer();
+  hasAppliedColdUnread = false;
+  currentRowTimes = new Map();
+  latestSavedRowTime = null;
+  seenThrough = null;
   transcriptFrames.clear();
   if (runningTimerHandle !== null) {
     clearInterval(runningTimerHandle);
@@ -109,9 +172,9 @@ function withoutLiveWork(items: AgentSessionProjectionItem[], provider?: string 
 
 /// Native sends served events and its own state; the shared model builds the
 /// rows, so this document and the web timeline cannot disagree.
-function presentProjection(projection: TranscriptProjection): TranscriptItem[] {
+function presentProjection(projection: TranscriptProjection): { items: TranscriptItem[]; rowTimes: Map<string, number> } {
   const lite = projection.liteBodies;
-  return presentTranscript({
+  return presentTranscriptWithTimes({
     items: withoutLiveWork(projection.items, projection.provider),
     subagents: projection.subagents,
     serverUrl: projection.serverUrl ? "lh-media://server" : undefined,
@@ -163,28 +226,180 @@ export function readingPlace(): ReadingPlace | null {
   return row && key !== null ? { key, top: row.top } : null;
 }
 
-/// `window.renderTranscript(base64, stick, sequence, mode)`: the only way
-/// native puts content on the page. `mode` is accepted for the benchmark
-/// harness and ignored: there is one renderer.
+/// `window.disarmReturn`: native calls this when the reader drags or sends.
+export function disarmReturn(): void {
+  returnState = null;
+  clearReturnExpiryTimer();
+}
+
+/// `window.readingMemory`: the shared reading memory contract persisted by
+/// native across session switches and app restarts. Returns null while a
+/// return placement is still waiting for catch-up rows so the saved place is
+/// never overwritten by a partial snapshot.
+export function readingMemory(): ReadingMemory | null {
+  if (returnState) return null;
+  if (isStickingToBottom()) {
+    if (latestSavedRowTime !== null) seenThrough = latestSavedRowTime;
+    return { atBottom: true, seenThrough, rowId: null, rowOffset: 0 };
+  }
+  const row = readingRow();
+  const key = row ? keyForNode(row.node) : null;
+  return { atBottom: false, seenThrough, rowId: key, rowOffset: row ? row.top : 0 };
+}
+
+function runPendingReturnPlacement(): void {
+  if (!returnState) return;
+  const keys = itemReconcilerKeys(currentItems);
+  const placement = resolveReturnPlacement({
+    memory: returnState.memory,
+    expired: Date.now() > returnState.until,
+    initialUnread: returnState.initialUnread,
+    isRunning: returnState.isRunning,
+    rows: buildReadingRows(currentItems, keys, currentRowTimes),
+    measureTop: (key) => {
+      const node = nodeForKey(key);
+      if (!node || node.getClientRects().length === 0) return null;
+      return node.getBoundingClientRect().top;
+    },
+    viewportHeight: window.innerHeight,
+  });
+  if (placement.kind === "place") {
+    returnState = null;
+    clearReturnExpiryTimer();
+    const targetNode = nodeForKey(placement.target.key);
+    if (targetNode) {
+      showRowAt(targetNode, placement.target.gap);
+      setStickToBottom(distanceFromBottom() < RETURN_STICK_THRESHOLD);
+    }
+  } else if (placement.kind === "none") {
+    finalizeReturnWithoutPlacement();
+  } else {
+    scheduleReturnExpiry();
+  }
+}
+
+/// `window.applyReturnContext`: applies late server session facts (for a cold
+/// unread open) against the already-rendered DOM without re-encoding rows.
+export function applyReturnContext(returnContext: ReturnContext | null | undefined): {
+  stick_to_bottom: boolean;
+  reading_memory: ReadingMemory | null;
+} {
+  if (
+    returnContext &&
+    !hasAppliedColdUnread &&
+    !returnState &&
+    returnContext.initialUnread &&
+    !resolveContextIsRunning(returnContext) &&
+    isStickingToBottom()
+  ) {
+    hasAppliedColdUnread = true;
+    returnState = {
+      memory: null,
+      initialUnread: true,
+      isRunning: false,
+      until: Date.now() + RETURN_WINDOW_MS,
+    };
+    runPendingReturnPlacement();
+  }
+  return {
+    stick_to_bottom: isStickingToBottom(),
+    reading_memory: readingMemory(),
+  };
+}
+
+function buildReadingRows(
+  items: readonly TranscriptItem[],
+  keys: readonly string[],
+  rowTimes: ReadonlyMap<string, number>,
+): ReadingRow[] {
+  return items.map((item, i) => ({
+    key: keys[i],
+    isPrompt: item.kind === "message" && item.role === "user",
+    isReply:
+      item.kind === "message" &&
+      item.role === "assistant" &&
+      !item.apiError &&
+      (Boolean(item.body?.trim()) || (item.media?.length ?? 0) > 0),
+    phase: item.phase ?? null,
+    timestampMs: rowTimes.get(item.id) ?? null,
+  }));
+}
+
+/// `window.renderTranscript(base64, stick, sequence, mode, place, returnContext)`:
+/// the only way native puts content on the page. `mode` is accepted for the
+/// benchmark harness and ignored: there is one renderer.
 export function renderTranscript(
   base64: string,
   shouldStickToBottom: unknown,
   sequence: number,
   _renderMode?: string,
   place?: ReadingPlace | null,
+  returnContext?: ReturnContext | null,
 ): RenderMetrics {
   const startedAt = performance.now();
-  // Native owns this decision. Re-reading geometry here is what let a stale
-  // opinion override a deliberate scroll away from the bottom.
-  setStickToBottom(shouldStickToBottom);
   const decodeStartedAt = performance.now();
   const payload = decodePayload(base64);
   const decodeMs = performance.now() - decodeStartedAt;
+  const nextSessionKey = returnContext?.sessionKey ?? (payload.projection?.items.at(-1)?.session_id || null);
+  const isSessionSwitch =
+    Boolean(returnContext?.reset) ||
+    (returnContext?.sessionKey != null && returnContext.sessionKey !== activeSessionKey);
+
+  if (isSessionSwitch) {
+    heldLive = null;
+    stepLayout = null;
+    activeSessionKey = nextSessionKey;
+    clearReturnExpiryTimer();
+    const saved = parseReadingMemory(returnContext?.memory);
+    const isRunning = resolveContextIsRunning(returnContext);
+    const coldUnread = !saved && Boolean(returnContext?.initialUnread) && !isRunning;
+    hasAppliedColdUnread = Boolean(saved) || coldUnread;
+    latestSavedRowTime = null;
+    seenThrough = saved?.seenThrough ?? null;
+    returnState =
+      saved || coldUnread
+        ? {
+            memory: saved,
+            initialUnread: coldUnread,
+            isRunning,
+            until: Date.now() + RETURN_WINDOW_MS,
+          }
+        : null;
+  } else if (returnContext) {
+    if (nextSessionKey && activeSessionKey === null) activeSessionKey = nextSessionKey;
+    const isRunning = resolveContextIsRunning(returnContext);
+    if (
+      returnContext.initialUnread &&
+      !isRunning &&
+      !hasAppliedColdUnread &&
+      !returnState &&
+      Boolean(shouldStickToBottom)
+    ) {
+      hasAppliedColdUnread = true;
+      returnState = {
+        memory: null,
+        initialUnread: true,
+        isRunning: false,
+        until: Date.now() + RETURN_WINDOW_MS,
+      };
+    }
+  }
+
+  // While a mid-read restore is armed, never flash to the tail before the
+  // remembered row can be placed.
+  const awaitingRestore = Boolean(returnState?.memory && !returnState.memory.atBottom);
+  // Native owns this decision otherwise. Re-reading geometry here is what let
+  // a stale opinion override a deliberate scroll away from the bottom.
+  setStickToBottom(awaitingRestore ? false : shouldStickToBottom);
   const presentStartedAt = performance.now();
-  document.body.dataset.previewSession = payload.projection?.items.at(-1)?.session_id ?? "";
-  const rows = payload.projection ? presentProjection(payload.projection) : payload.items || [];
-  const stacked = stackSteps(rows, isStickingToBottom() ? null : stepLayout);
+  document.body.dataset.previewSession = nextSessionKey ?? "";
+  const presented = payload.projection
+    ? presentProjection(payload.projection)
+    : { items: payload.items || [], rowTimes: new Map<string, number>() };
+  const stacked = stackSteps(presented.items, isStickingToBottom() ? null : stepLayout, presented.rowTimes);
   currentItems = stacked.items;
+  currentRowTimes = stacked.rowTimes;
+  latestSavedRowTime = newestTime(currentItems.slice(-32).map((item) => stacked.rowTimes.get(item.id) ?? null));
   stepLayout = stacked.layout;
   const presentMs = payload.projection ? performance.now() - presentStartedAt : 0;
   const root = document.getElementById("root")!;
@@ -196,7 +411,16 @@ export function renderTranscript(
   settle("render");
   // A reloaded document starts at the top; `place` is where the reader was.
   const placed = place ? nodeForKey(place.key) : null;
-  if (placed && place && !isStickingToBottom()) showRowAt(placed, place.top);
+  if (placed && place && !isStickingToBottom()) {
+    returnState = null;
+    clearReturnExpiryTimer();
+    showRowAt(placed, place.top);
+  } else if (returnState) {
+    runPendingReturnPlacement();
+  }
+  if (isStickingToBottom() && !returnState && latestSavedRowTime !== null) {
+    seenThrough = latestSavedRowTime;
+  }
   const rafStartedAt = performance.now();
   const frame = new Promise<FrameMetrics>((resolve) => {
     requestAnimationFrame(() => {
@@ -214,5 +438,8 @@ export function renderTranscript(
     latest_item_id: currentItems.length > 0 ? currentItems[currentItems.length - 1].id : null,
     html_ms: result.html_ms,
     dom_ms: result.dom_ms,
+    stick_to_bottom: isStickingToBottom(),
+    // Never overwrite a saved place while a return is still waiting for rows.
+    reading_memory: returnState ? null : readingMemory(),
   };
 }

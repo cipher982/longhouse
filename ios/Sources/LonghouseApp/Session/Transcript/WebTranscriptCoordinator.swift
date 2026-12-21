@@ -81,13 +81,19 @@ extension WebTranscriptView {
         /// older messages. Every change is pushed to the DOM, which owns the
         /// geometry and re-pins on viewport/content resize, so it never runs on
         /// a stale opinion.
+        private var suppressStickSync = false
         private var shouldStickToBottom = true {
             didSet {
-                guard shouldStickToBottom != oldValue, isLoaded else { return }
+                guard !suppressStickSync, shouldStickToBottom != oldValue, isLoaded else { return }
                 webView?.evaluateJavaScript(
                     "window.setStickToBottom && window.setStickToBottom(\(shouldStickToBottom ? "true" : "false"));"
                 )
             }
+        }
+        private func adoptStickFromDocument(_ value: Bool) {
+            suppressStickSync = true
+            shouldStickToBottom = value
+            suppressStickSync = false
         }
 #if DEBUG
         /// Lets a test assert its own precondition. The intent is inferred from
@@ -110,6 +116,19 @@ extension WebTranscriptView {
         private var readingPlaceJSON: String?
         /// The next render is the first in a reloaded document.
         private var restoresReadingPlace = false
+        /// Session reading memory context passed into `window.renderTranscript`.
+        private var sessionId = ""
+        private var sessionUnread = false
+        private var sessionActivityState: String?
+        private var sessionActiveCallCount: Int?
+        private var sessionFactsLoaded = false
+        private var hasSentReturnContext = false
+        private var hasLatchedDetailUnread = false
+        private var userDisarmedReturn = false
+        private var initialSavedMemoryJSON: String?
+        /// Bumped on every user drag, status-bar tap, or send so a stale
+        /// in-flight render completion can never revert a newer scroll intent.
+        private var stickIntentGeneration: UInt64 = 0
         /// The last `followRevision` acted on: the reader sent a message.
         private var followRevision = 0
         private static let historyFillSlack: CGFloat = 240
@@ -289,6 +308,10 @@ extension WebTranscriptView {
             documentServerURL = serverURL
             isLoaded = false
             restoresReadingPlace = readingPlaceJSON != nil
+            hasSentReturnContext = false
+            if !sessionId.isEmpty {
+                initialSavedMemoryJSON = ReadingMemoryStore.shared.recall(sessionId: sessionId)
+            }
             awaitingDocumentNavigation = true
             documentGeneration &+= 1
             activeNavigation = webView.loadHTMLString(
@@ -488,17 +511,143 @@ extension WebTranscriptView {
             }
         }
 
+        func configureReadingSession(
+            sessionId: String,
+            unread: Bool,
+            activityState: String?,
+            activeCallCount: Int?,
+            factsLoaded: Bool
+        ) {
+            if self.sessionId != sessionId {
+                self.sessionId = sessionId
+                self.hasSentReturnContext = false
+                self.hasLatchedDetailUnread = false
+                self.userDisarmedReturn = false
+                self.initialSavedMemoryJSON = ReadingMemoryStore.shared.recall(sessionId: sessionId)
+            }
+            self.sessionUnread = unread
+            self.sessionActivityState = activityState
+            self.sessionActiveCallCount = activeCallCount
+            self.sessionFactsLoaded = factsLoaded
+        }
+
+        private func encodeJSON(_ object: [String: Any]) -> String {
+            guard let data = try? JSONSerialization.data(withJSONObject: object),
+                  let json = String(data: data, encoding: .utf8)
+            else { return "null" }
+            return json
+        }
+
+        private func buildReturnContextPayload() -> (json: String, sendsInitial: Bool, latchesFacts: Bool) {
+            guard !sessionId.isEmpty else { return ("null", false, false) }
+            if !hasSentReturnContext {
+                var context: [String: Any] = [
+                    "sessionKey": sessionId,
+                    "reset": true,
+                    "initialUnread": userDisarmedReturn ? false : (sessionFactsLoaded && sessionUnread),
+                    "activityState": sessionActivityState ?? NSNull(),
+                    "activeCallCount": sessionActiveCallCount ?? NSNull(),
+                ]
+                if !userDisarmedReturn,
+                   let raw = initialSavedMemoryJSON,
+                   let data = raw.data(using: .utf8),
+                   let parsed = try? JSONSerialization.jsonObject(with: data) {
+                    context["memory"] = parsed
+                } else {
+                    context["memory"] = NSNull()
+                }
+                let latches = sessionFactsLoaded || initialSavedMemoryJSON != nil
+                return (encodeJSON(context), true, latches)
+            }
+            if !hasLatchedDetailUnread && sessionFactsLoaded && !userDisarmedReturn && initialSavedMemoryJSON == nil {
+                var context: [String: Any] = [
+                    "sessionKey": sessionId,
+                    "initialUnread": sessionUnread,
+                    "activityState": sessionActivityState ?? NSNull(),
+                    "activeCallCount": sessionActiveCallCount ?? NSNull(),
+                ]
+                if !sessionUnread {
+                    context["initialUnread"] = false
+                }
+                return (encodeJSON(context), false, true)
+            }
+            return ("null", false, false)
+        }
+
+        /// Sends fresh server facts even when the transcript payload itself did
+        /// not change (for example, cached rows matched the fresh tail).
+        func applyLateReturnContextIfNeeded(to webView: WKWebView) {
+            guard isLoaded,
+                  inFlightPayload == nil,
+                  pendingPayload == nil,
+                  lastRenderedPayload != nil,
+                  hasSentReturnContext,
+                  !hasLatchedDetailUnread,
+                  sessionFactsLoaded,
+                  !userDisarmedReturn,
+                  initialSavedMemoryJSON == nil,
+                  !sessionId.isEmpty
+            else { return }
+            let context: [String: Any] = [
+                "sessionKey": sessionId,
+                "initialUnread": sessionUnread,
+                "activityState": sessionActivityState ?? NSNull(),
+                "activeCallCount": sessionActiveCallCount ?? NSNull(),
+            ]
+            let json = encodeJSON(context)
+            let generation = documentGeneration
+            let activeSession = sessionId
+            let dispatchIntent = stickIntentGeneration
+            webView.evaluateJavaScript(
+                "window.applyReturnContext && window.applyReturnContext(\(json));"
+            ) { [weak self] value, error in
+                guard let self,
+                      self.webView === webView,
+                      self.documentGeneration == generation,
+                      error == nil
+                else { return }
+                self.hasLatchedDetailUnread = true
+                if let dict = value as? [String: Any] {
+                    if self.stickIntentGeneration == dispatchIntent,
+                       let docStick = dict["stick_to_bottom"] as? Bool {
+                        self.adoptStickFromDocument(docStick)
+                    }
+                    if let memory = dict["reading_memory"] as? [String: Any],
+                       let data = try? JSONSerialization.data(withJSONObject: memory),
+                       let memoryJSON = String(data: data, encoding: .utf8) {
+                        Task { @MainActor in
+                            ReadingMemoryStore.shared.remember(sessionId: activeSession, json: memoryJSON)
+                        }
+                    }
+                }
+            }
+        }
+
         private func rememberReadingPlace() {
-            guard !shouldStickToBottom, isLoaded, let webView else {
-                readingPlaceJSON = nil
+            guard isLoaded, let webView else {
+                if shouldStickToBottom { readingPlaceJSON = nil }
                 return
             }
             let generation = documentGeneration
-            webView.evaluateJavaScript("JSON.stringify(window.readingPlace ? window.readingPlace() : null)") { [weak self] value, _ in
-                guard let self, self.documentGeneration == generation, !self.shouldStickToBottom,
+            let activeSession = sessionId
+            if !shouldStickToBottom {
+                webView.evaluateJavaScript("JSON.stringify(window.readingPlace ? window.readingPlace() : null)") { [weak self] value, _ in
+                    guard let self, self.documentGeneration == generation, !self.shouldStickToBottom,
+                          let json = value as? String, json != "null"
+                    else { return }
+                    self.readingPlaceJSON = json
+                }
+            } else {
+                readingPlaceJSON = nil
+            }
+            guard !activeSession.isEmpty else { return }
+            webView.evaluateJavaScript("JSON.stringify(window.readingMemory ? window.readingMemory() : null)") { [weak self] value, _ in
+                guard let self, self.documentGeneration == generation,
                       let json = value as? String, json != "null"
                 else { return }
-                self.readingPlaceJSON = json
+                Task { @MainActor in
+                    ReadingMemoryStore.shared.remember(sessionId: activeSession, json: json)
+                }
             }
         }
 
@@ -506,10 +655,15 @@ extension WebTranscriptView {
         func followBottom(revision: Int) {
             guard revision != followRevision else { return }
             followRevision = revision
-            guard !shouldStickToBottom else { return }
+            userDisarmedReturn = true
             userScrollInProgress = false
             readingPlaceJSON = nil
-            shouldStickToBottom = true
+            stickIntentGeneration &+= 1
+            adoptStickFromDocument(true)
+            webView?.evaluateJavaScript(
+                "window.disarmReturn && window.disarmReturn(); window.setStickToBottom && window.setStickToBottom(true);"
+            )
+            rememberReadingPlace()
             guard let webView else { return }
             viewportHeightDidChange(from: webView.bounds.height, to: webView.bounds.height, on: webView)
         }
@@ -542,13 +696,19 @@ extension WebTranscriptView {
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             userScrollInProgress = true
+            userDisarmedReturn = true
+            stickIntentGeneration &+= 1
             dragStartOffsetY = scrollView.contentOffset.y
             shouldStickToBottom = false
+            webView?.evaluateJavaScript("window.disarmReturn && window.disarmReturn();")
         }
 
         func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+            userDisarmedReturn = true
+            stickIntentGeneration &+= 1
             shouldStickToBottom = false
             scrollingToTopSince = Date()
+            webView?.evaluateJavaScript("window.disarmReturn && window.disarmReturn();")
             return true
         }
 
@@ -620,6 +780,16 @@ extension WebTranscriptView {
             scrollingToTopSince = nil
             readingPlaceJSON = nil
             restoresReadingPlace = false
+            hasSentReturnContext = false
+            hasLatchedDetailUnread = false
+            userDisarmedReturn = false
+            initialSavedMemoryJSON = nil
+            sessionId = ""
+            sessionUnread = false
+            sessionActivityState = nil
+            sessionActiveCallCount = nil
+            sessionFactsLoaded = false
+            stickIntentGeneration = 0
             activeNavigation = nil
             contentSizeObservation?.invalidate()
             webView = nil
@@ -867,8 +1037,11 @@ extension WebTranscriptView {
             }
             let place = restoresReadingPlace && !stick ? readingPlaceJSON ?? "null" : "null"
             restoresReadingPlace = false
+            let returnPayload = buildReturnContextPayload()
+            let activeSession = sessionId
+            let dispatchIntent = stickIntentGeneration
             webView.evaluateJavaScript(
-                "window.renderTranscript('\(payload.base64)', \(stick ? "true" : "false"), \(sequence), '\(renderMode)', \(place));"
+                "window.renderTranscript('\(payload.base64)', \(stick ? "true" : "false"), \(sequence), '\(renderMode)', \(place), \(returnPayload.json));"
             ) { [weak self] value, error in
                 guard let self,
                       self.webView === webView,
@@ -876,6 +1049,19 @@ extension WebTranscriptView {
                 else { return }
                 let renderDurationMs = Int(Date().timeIntervalSince(renderStartedAt) * 1000)
                 let synchronousMetrics = value.flatMap(WebTranscriptJavaScriptMetrics.init)
+                if error == nil {
+                    if returnPayload.sendsInitial { self.hasSentReturnContext = true }
+                    if returnPayload.latchesFacts { self.hasLatchedDetailUnread = true }
+                    if self.stickIntentGeneration == dispatchIntent,
+                       let docStick = synchronousMetrics?.stickToBottom {
+                        self.adoptStickFromDocument(docStick)
+                    }
+                    if !activeSession.isEmpty, let memoryJSON = synchronousMetrics?.readingMemoryJSON {
+                        Task { @MainActor in
+                            ReadingMemoryStore.shared.remember(sessionId: activeSession, json: memoryJSON)
+                        }
+                    }
+                }
                 let receipt = self.renderReceipt(for: payload, metrics: synchronousMetrics)
                 if error == nil {
                     self.lastPayload = payload.base64
@@ -1050,6 +1236,8 @@ private struct WebTranscriptJavaScriptMetrics {
     /// Rows the document built and the last one's id; native no longer builds rows.
     let rowCount: Int?
     let latestItemId: String?
+    let stickToBottom: Bool?
+    let readingMemoryJSON: String?
 
     init?(_ value: Any) {
         guard let dictionary = value as? [String: Any] else { return nil }
@@ -1064,6 +1252,14 @@ private struct WebTranscriptJavaScriptMetrics {
         totalDurationMs = milliseconds("total_ms")
         rowCount = milliseconds("row_count")
         latestItemId = dictionary["latest_item_id"] as? String
+        stickToBottom = dictionary["stick_to_bottom"] as? Bool
+        if let memory = dictionary["reading_memory"] as? [String: Any],
+           let data = try? JSONSerialization.data(withJSONObject: memory),
+           let json = String(data: data, encoding: .utf8) {
+            readingMemoryJSON = json
+        } else {
+            readingMemoryJSON = nil
+        }
     }
 
     private init(
@@ -1073,7 +1269,9 @@ private struct WebTranscriptJavaScriptMetrics {
         rafDurationMs: Int?,
         totalDurationMs: Int?,
         rowCount: Int?,
-        latestItemId: String?
+        latestItemId: String?,
+        stickToBottom: Bool?,
+        readingMemoryJSON: String?
     ) {
         self.decodeDurationMs = decodeDurationMs
         self.htmlDurationMs = htmlDurationMs
@@ -1082,6 +1280,8 @@ private struct WebTranscriptJavaScriptMetrics {
         self.totalDurationMs = totalDurationMs
         self.rowCount = rowCount
         self.latestItemId = latestItemId
+        self.stickToBottom = stickToBottom
+        self.readingMemoryJSON = readingMemoryJSON
     }
 
     func merging(_ other: WebTranscriptJavaScriptMetrics?) -> WebTranscriptJavaScriptMetrics {
@@ -1092,7 +1292,9 @@ private struct WebTranscriptJavaScriptMetrics {
             rafDurationMs: rafDurationMs ?? other?.rafDurationMs,
             totalDurationMs: totalDurationMs ?? other?.totalDurationMs,
             rowCount: rowCount ?? other?.rowCount,
-            latestItemId: latestItemId ?? other?.latestItemId
+            latestItemId: latestItemId ?? other?.latestItemId,
+            stickToBottom: stickToBottom ?? other?.stickToBottom,
+            readingMemoryJSON: readingMemoryJSON ?? other?.readingMemoryJSON
         )
     }
 }

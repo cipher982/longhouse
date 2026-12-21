@@ -109,25 +109,43 @@ function stack(id: string, rows: TranscriptItem[]): TranscriptItem {
  * `previous` is the layout on screen, passed while the reader is away from the
  * bottom: a stack it holds keeps its id and its front, and history arriving
  * above it stacks on its own.
+ *
+ * When `inputTimes` is supplied, `rowTimes` carries the newest saved event
+ * timestamp (ms) for each output row (for a `steps` row, the newest timestamp
+ * across its folded rows).
  */
-export function stackSteps(rows: TranscriptItem[], previous: StepLayout | null): { items: TranscriptItem[]; layout: StepLayout } {
+export function stackSteps(
+  rows: TranscriptItem[],
+  previous: StepLayout | null,
+  inputTimes?: ReadonlyMap<string, number>,
+): { items: TranscriptItem[]; layout: StepLayout; rowTimes: Map<string, number> } {
   const layout: StepLayout = new Map();
   const items: TranscriptItem[] = [];
+  const rowTimes = new Map<string, number>();
   const firstHeld = previous ? rows.findIndex((row) => previous.has(row.id)) : -1;
 
   const emit = (run: TranscriptItem[]) => {
     if (run.length === 0) return;
     const held = run.find((row) => previous?.get(row.id));
     const id = (held && previous!.get(held.id)) || `steps:${run[0].id}`;
-    for (const row of run) layout.set(row.id, id);
+    let maxTime: number | null = null;
+    for (const row of run) {
+      layout.set(row.id, id);
+      const t = inputTimes?.get(row.id);
+      if (t !== undefined && (maxTime === null || t > maxTime)) maxTime = t;
+    }
+    if (maxTime !== null) rowTimes.set(id, maxTime);
     items.push(stack(id, run));
   };
 
   let start = 0;
   while (start < rows.length) {
     if (!isStep(rows[start])) {
-      layout.set(rows[start].id, null);
-      items.push(rows[start]);
+      const row = rows[start];
+      layout.set(row.id, null);
+      const t = inputTimes?.get(row.id);
+      if (t !== undefined) rowTimes.set(row.id, t);
+      items.push(row);
       start += 1;
       continue;
     }
@@ -138,5 +156,5 @@ export function stackSteps(rows: TranscriptItem[], previous: StepLayout | null):
     emit(rows.slice(front, end));
     start = end;
   }
-  return { items, layout };
+  return { items, layout, rowTimes };
 }

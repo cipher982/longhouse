@@ -96,3 +96,31 @@ export { describeCompaction } from "./compaction";
 export { foldWork, stretchCalls } from "./workStretch";
 export type { FoldedItem, WorkStretch } from "./workStretch";
 export { holdLive, LIVE_ROW_PROVIDERS, unsavedLive, withLive } from "./liveItems";
+export {
+  forgetAllReading,
+  forgetReading,
+  isReadingPromptEvent,
+  isSessionRunningState,
+  lastTurnRange,
+  newestItemTime,
+  newestTime,
+  parseReadingMemory,
+  READING_MEMORY_MAX_SESSIONS,
+  recallReading,
+  rememberReading,
+  resolveReturnPlacement,
+  RETURN_TOP_GAP,
+  RETURN_WINDOW_MS,
+  timelineItemTime,
+  TURN_CONTEXT_VIEWPORT_FRACTION,
+  unseenRange,
+} from "./readingMemory";
+export type {
+  ReadingMemory,
+  ReadingRow,
+  ReturnContext,
+  ReturnPlacement,
+  ReturnRange,
+  ReturnReason,
+  ReturnTarget,
+} from "./readingMemory";

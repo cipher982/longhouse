@@ -91,8 +91,12 @@ function root(): Element | null {
   return document.getElementById("root");
 }
 
-function maxScroll(): number {
+export function maxScroll(): number {
   return Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+}
+
+export function distanceFromBottom(): number {
+  return Math.max(0, maxScroll() - window.scrollY);
 }
 
 export function pinToBottom(): void {

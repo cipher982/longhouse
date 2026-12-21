@@ -201,6 +201,13 @@ export interface RenderMetrics {
   dom_ms: number;
   row_count: number;
   latest_item_id: string | null;
+  stick_to_bottom: boolean;
+  reading_memory: {
+    atBottom: boolean;
+    seenThrough: number | null;
+    rowId: string | null;
+    rowOffset: number;
+  } | null;
 }
 
 /** Timings `waitForTranscriptFrame` resolves once the frame painted. */

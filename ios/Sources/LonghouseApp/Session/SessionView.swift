@@ -872,12 +872,17 @@ struct SessionView: View {
         return ZStack(alignment: .top) {
             if showTranscript {
                 WebTranscriptView(
+                    sessionId: sessionId,
                     serverURL: appState.serverURL,
                     provider: viewModel.detail?.provider,
                     items: viewModel.items,
                     subagents: viewModel.subagents,
                     submittedInputs: visibleSubmittedInputs,
                     errorMessage: viewModel.errorMessage,
+                    sessionUnread: viewModel.detail?.stateFacts.unread == true,
+                    sessionActivityState: viewModel.detail?.stateFacts.activityState,
+                    sessionActiveCallCount: viewModel.detail?.stateFacts.turn?.activeCallCount,
+                    sessionFactsLoaded: viewModel.hasFreshSessionFacts,
                     contentRevision: viewModel.transcriptRevision,
                     transcriptReadThrough: viewModel.transcriptReadThrough,
                     retryRevision: viewModel.transcriptRenderRetryRevision,

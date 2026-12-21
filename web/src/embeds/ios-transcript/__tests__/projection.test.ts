@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, AgentSessionProjectionItem } from "@/shared/api/agents";
-import { renderTranscript, resetTranscriptStateForTesting } from "../render";
+import { applyReturnContext, readingMemory, renderTranscript, resetTranscriptStateForTesting } from "../render";
+import { setStickToBottom } from "../scroll";
 import type { OverlayRow, TranscriptPayload } from "../types";
 import { servedShellText } from "@/shared/test/servedCallText";
 
@@ -168,6 +169,95 @@ describe("renderTranscript with a served projection", () => {
     it("draws no row for a live call", () => {
       render({ projection: { items: [asked("a"), { ...ev({ id: "synthetic:preview:9:call" as unknown as number, role: "assistant", tool_name: "Bash", tool_call_id: "c", tool_call_state: "running", event_origin: "live_provisional" }), session_id: "a" } as AgentSessionProjectionItem] } });
       expect(root().children).toHaveLength(1);
+    });
+  });
+
+  describe("reading memory and return context", () => {
+    const call = (id: number, session: string) =>
+      ({ ...ev({ id, role: "assistant", content_text: null, tool_name: "Bash", tool_call_id: `t${id}`, tool_call_state: "completed", tool_input_json: { command: "echo hi" }, ...servedShellText({ command: "echo hi" }) }), session_id: session }) as AgentSessionProjectionItem;
+    const result = (id: number, callId: string, session: string) =>
+      ({ ...ev({ id, role: "tool", tool_call_id: callId, tool_output_text: "hi", tool_call_state: "completed" }), session_id: session }) as AgentSessionProjectionItem;
+    const renderWith = (items: AgentSessionProjectionItem[], stick: boolean, returnContext?: Record<string, unknown> | null) => {
+      sequence += 1;
+      const bytes = new TextEncoder().encode(JSON.stringify({ projection: { items } }));
+      const base64 = btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
+      return renderTranscript(base64, stick, sequence, "snapshot", null, returnContext as never);
+    };
+
+    it("tracks saved row timestamps excluding live previews and resets cleanly across pooled sessions", () => {
+      const asked = { ...ev({ id: 1, role: "user", content_text: "run it" }), session_id: "s-a" } as AgentSessionProjectionItem;
+      const live = {
+        ...ev({ id: "synthetic:preview:9" as unknown as number, role: "assistant", content_text: "streaming", event_origin: "live_provisional", timestamp: "2026-11-15T10:00:55Z" }),
+        session_id: "s-a",
+      } as AgentSessionProjectionItem;
+      const m1 = renderWith([asked, live], true, { sessionKey: "s-a", reset: true, memory: null, initialUnread: false, isRunning: false });
+      expect(m1.reading_memory).toEqual({
+        atBottom: true,
+        seenThrough: Date.parse("2026-11-15T10:00:01Z"),
+        rowId: null,
+        rowOffset: 0,
+      });
+
+      // Returning to s-a with catch-up rows keeps reading_memory null until the
+      // rows arrive (so a cached snapshot never overwrites the saved cursor).
+      const mWait = renderWith([asked], true, {
+        sessionKey: "s-a",
+        reset: true,
+        memory: m1.reading_memory,
+        initialUnread: false,
+        isRunning: false,
+      });
+      expect(mWait.reading_memory).toBeNull();
+
+      // Switching a pooled WebView to s-b resets the previous return state.
+      const other = { ...ev({ id: 10, role: "user", content_text: "other session" }), session_id: "s-b" } as AgentSessionProjectionItem;
+      const mB = renderWith([other, call(11, "s-b"), result(12, "t11", "s-b")], true, {
+        sessionKey: "s-b",
+        reset: true,
+        memory: null,
+        initialUnread: false,
+        isRunning: false,
+      });
+      expect(mB.reading_memory?.seenThrough).toBe(Date.parse("2026-11-15T10:00:12Z"));
+    });
+
+    it("advances seenThrough when scrolled back to bottom after reading and accepts late unread facts", () => {
+      const asked = { ...ev({ id: 1, role: "user", content_text: "first" }), session_id: "s-c" } as AgentSessionProjectionItem;
+      const reply = { ...ev({ id: 2, role: "assistant", content_text: "done" }), session_id: "s-c" } as AgentSessionProjectionItem;
+      renderWith([asked, reply], true, { sessionKey: "s-c", reset: true, memory: null, initialUnread: false, isRunning: false });
+      setStickToBottom(false);
+      // Simulate scrolling back down to the tail without a new renderTranscript call.
+      setStickToBottom(true);
+      expect(readingMemory()?.seenThrough).toBe(Date.parse("2026-11-15T10:00:02Z"));
+
+      // Late server facts arriving after dated rows still apply (no seenThrough === null trap).
+      const late = applyReturnContext({ sessionKey: "s-c", initialUnread: true, activityState: "quiescent", activeCallCount: 0 });
+      expect(late.stick_to_bottom).toBe(true); // jsdom has zero height so short turn clamps to bottom
+    });
+
+    it("re-pins to the bottom if a missing mid-read restore expires", () => {
+      vi.useFakeTimers();
+      try {
+        const asked = { ...ev({ id: 1, role: "user", content_text: "hello" }), session_id: "s-d" } as AgentSessionProjectionItem;
+        const m = renderWith([asked], true, {
+          sessionKey: "s-d",
+          reset: true,
+          memory: { atBottom: false, seenThrough: Date.parse("2026-11-15T10:00:01Z"), rowId: "prose:missing", rowOffset: 0 },
+          initialUnread: false,
+          isRunning: false,
+        });
+        expect(m.stick_to_bottom).toBe(false);
+        expect(m.reading_memory).toBeNull();
+        vi.advanceTimersByTime(8_500);
+        expect(readingMemory()).toEqual({
+          atBottom: true,
+          seenThrough: Date.parse("2026-11-15T10:00:01Z"),
+          rowId: null,
+          rowOffset: 0,
+        });
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

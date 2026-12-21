@@ -120,6 +120,15 @@ function isRecoveredApiError(items: TranscriptItem[], index: number): boolean {
   return false;
 }
 
+export function itemReconcilerKeys(items: readonly TranscriptItem[]): string[] {
+  const seen = new Map<string, number>();
+  return items.map((item) => {
+    const count = seen.get(item.id) ?? 0;
+    seen.set(item.id, count + 1);
+    return count ? `${item.id}#${count}` : item.id;
+  });
+}
+
 /**
  * Make `root` show `items` (or the empty/error document) with the fewest DOM
  * operations. Nodes already in the right place are not touched.
@@ -162,13 +171,11 @@ export function reconcile(
     place(STATE_KEY, "empty", () => '<div class="empty">No messages yet</div>', 0);
   } else {
     if (errorMessage) place(ERROR_KEY, "banner:" + errorMessage, () => `<div class="error row">${escapeHtml(errorMessage)}</div>`, 0);
-    const seen = new Map<string, number>();
+    const keys = itemReconcilerKeys(items);
     items.forEach((item, index) => {
-      const count = seen.get(item.id) ?? 0;
-      seen.set(item.id, count + 1);
       const recovered = isRecoveredApiError(items, index);
       const sig = recovered ? `${JSON.stringify(item)}|rec` : JSON.stringify(item);
-      place(count ? `${item.id}#${count}` : item.id, sig, () => renderItem(item, index, recovered), index, item);
+      place(keys[index], sig, () => renderItem(item, index, recovered), index, item);
     });
   }
 

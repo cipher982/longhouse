@@ -35,9 +35,13 @@
  *                          comes back with nothing new: the same row is at
  *                          the same place.
  *   return_long_turn       the reader leaves at the bottom of a long running
- *                          turn; new work lands folded into a work row while
- *                          they are away. They come back at the first unseen
- *                          work row, not the turn's opening message.
+ *                          turn; a tool call folded into the already-read
+ *                          update plus a long closing reply land while away.
+ *                          They come back at the start of the new reply, not
+ *                          the already-read update or the bottom.
+ *   return_cold_unread     a fresh tab opens an unread finished session with
+ *                          commentary, tools and a tall final_answer: lands
+ *                          at the top of the final_answer, not the bottom.
  *
  * With --real=dir, each captured session there (scripts/qa/capture-timeline-
  * pages.py; real transcript text, so never in the repo) adds three more:
@@ -642,25 +646,60 @@ const scenarios: Scenario[] = [
         const callId = "long-call-away";
         a.items.push(eventItem(a.id, "assistant", { tool_name: "Bash", tool_call_id: callId, tool_input_json: { command: "cargo test --away" } }));
         a.items.push(eventItem(a.id, "tool", { tool_name: "Bash", tool_call_id: callId, tool_output_text: "ok away" }));
-        a.items.push(eventItem(a.id, "assistant", { content_text: `The away check passed.\n\n${longProse}\n\n${longProse}` }));
+        const finalReply = eventItem(a.id, "assistant", { content_text: `The away check passed.\n\n${longProse}\n\n${longProse}` });
+        a.items.push(finalReply);
         a.revision += 1;
         await h.back();
         await sleep(2500);
-        const workRowId = `work-row-${lastMessage.event!.id}`;
-        const workTop = await h.page.evaluate((id) => {
-          const c = document.querySelector('[data-testid="session-timeline-list"]') as HTMLElement;
-          const el = document.getElementById(id);
-          return el ? el.getBoundingClientRect().top - c.getBoundingClientRect().top : null;
-        }, workRowId);
+        const answerTop = await h.rowTop(Number(finalReply.event!.id));
         const turnTop = await h.rowTop(Number(turnStart.event!.id));
         await h.shot("return_long_turn");
-        const workOffset = workTop === null ? 9999 : Math.abs(workTop - 12);
+        const answerOffset = answerTop === null ? 9999 : Math.abs(answerTop - 12);
         return {
           checks: [
-            le("first unseen work row offset from top", workOffset, 24, "px"),
+            le("unread reply offset from top", answerOffset, 24, "px"),
             le("turn start above the viewport", turnTop === null ? 0 : turnTop, -1000, "px"),
           ],
-          notes: { workTop, turnTop, workRowId },
+          notes: { answerTop, turnTop, answerEventId: finalReply.event!.id },
+        };
+      } finally {
+        await h.close();
+      }
+    },
+  },
+  {
+    name: "return_cold_unread",
+    async run(browser) {
+      const h = new Harness();
+      nextId = 1;
+      const a = longSession("00000000-0000-4000-8000-0000000000a1", proseTurn, 6);
+      const longProse = Array.from(
+        { length: 16 },
+        (_, i) => `Paragraph ${i + 1}. The runtime now keeps unread replies readable from the top on cold open.`,
+      ).join("\n\n");
+      a.items.push(eventItem(a.id, "user", { content_text: "Summarize the full migration plan." }));
+      a.items.push(eventItem(a.id, "assistant", { content_text: `Checking modules first.\n\n${longProse}`, message_phase: "commentary" }));
+      a.items.push(...toolTurn(a.id, 777, 4).slice(1, -1));
+      const finalReply = eventItem(a.id, "assistant", {
+        content_text: `COLD_FINAL_ANSWER_TOKEN\n\n${longProse}\n\n${longProse}`,
+        message_phase: "final_answer",
+      });
+      a.items.push(finalReply);
+      const state = (a.fixture.session as { session_state: Record<string, unknown> }).session_state;
+      state.unread = true;
+      state.activity = { state: "quiescent", raw_kind: null, tool: null, observed_at: "2026-04-15T15:40:00Z", valid_until: null };
+      state.turn = { started_at: "2026-04-15T15:24:00Z", active_call_count: 0, lead_call: null };
+      h.add(a);
+      try {
+        await h.open(browser, a.id);
+        await sleep(1000);
+        const answerTop = await h.rowTop(Number(finalReply.event!.id));
+        const g = await h.geometry();
+        await h.shot("return_cold_unread");
+        const answerOffset = answerTop === null ? 9999 : Math.abs(answerTop - 12);
+        return {
+          checks: [le("cold unread final_answer offset from top", answerOffset, 24, "px")],
+          notes: { answerTop, ...g, atBottom: g.scrollHeight - g.scrollTop - g.clientHeight < 24 },
         };
       } finally {
         await h.close();
