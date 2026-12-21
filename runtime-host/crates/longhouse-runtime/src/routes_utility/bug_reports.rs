@@ -24,9 +24,8 @@ use crate::routes_ingest::media_safety_headers;
 use crate::AppState;
 
 use super::config::{
-    ALLOWED_REPORT_MIMES, MAX_REPORT_CONTEXT_BYTES, MAX_REPORT_DESCRIPTION_CHARS,
-    MAX_REPORT_FILES, MAX_REPORT_FILE_BYTES, MAX_REPORT_MULTIPART_BODY_BYTES,
-    MAX_REPORT_TOTAL_BYTES,
+    ALLOWED_REPORT_MIMES, MAX_REPORT_CONTEXT_BYTES, MAX_REPORT_DESCRIPTION_CHARS, MAX_REPORT_FILES,
+    MAX_REPORT_FILE_BYTES, MAX_REPORT_MULTIPART_BODY_BYTES, MAX_REPORT_TOTAL_BYTES,
 };
 use super::{
     is_safe_report_filename, read_safe_regular_file_under, require_single_tenant_cfg,
@@ -303,7 +302,10 @@ fn read_report_manifest_disk(state: &AppState, report_id: &str, owner_id: i64) -
 }
 
 /// `POST /api/reports`
-pub(super) async fn upload_bug_report_handler(State(state): State<AppState>, req: Request) -> Response {
+pub(super) async fn upload_bug_report_handler(
+    State(state): State<AppState>,
+    req: Request,
+) -> Response {
     let peer = peer_from_extensions(req.extensions());
     let headers = req.headers().clone();
     let caller = match authenticate_user(&headers, &state).await {
@@ -486,6 +488,21 @@ pub(super) async fn upload_bug_report_handler(State(state): State<AppState>, req
         );
     }
 
+    // Reports share the workspace's storage ceiling with everything else it keeps.
+    let report_bytes = (clean_desc.len() + context_bytes.len() + total_upload_bytes) as u64;
+    let Ok(reservation) =
+        state
+            .ingest
+            .budget
+            .reserve(state.stored_bytes_ceiling, report_bytes, 0, false)
+    else {
+        return report_error(
+            "report_storage_full",
+            "This workspace is out of storage, so the report was not saved.",
+            StatusCode::INSUFFICIENT_STORAGE,
+        );
+    };
+
     let created_at = Utc::now().to_rfc3339();
     let tmp_dir = root.join(format!(".{report_id}.{}", Uuid::new_v4().simple()));
     if let Err(err) = fs::create_dir_all(&tmp_dir) {
@@ -575,6 +592,9 @@ pub(super) async fn upload_bug_report_handler(State(state): State<AppState>, req
             StatusCode::INTERNAL_SERVER_ERROR,
             "Failed publishing bug report",
         );
+    }
+    if let Some(reservation) = reservation {
+        reservation.commit(report_bytes, 0);
     }
 
     (

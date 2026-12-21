@@ -18,14 +18,14 @@ struct Usage {
     committed_source: u64,
 }
 
-pub(super) struct Reservation<'a> {
+pub(crate) struct Reservation<'a> {
     budget: &'a Budget,
     bytes: u64,
     source: u64,
 }
 
 impl Reservation<'_> {
-    pub(super) fn commit(self, stored: u64, source: u64) {
+    pub(crate) fn commit(self, stored: u64, source: u64) {
         let mut u = self.budget.0.lock();
         u.committed = u.committed.saturating_add(stored);
         u.committed_source = u.committed_source.saturating_add(source);
@@ -64,7 +64,7 @@ impl Budget {
             || u.stored.saturating_add(u.committed) >= limit - limit / 10
     }
 
-    pub(super) fn reserve(
+    pub(crate) fn reserve(
         &self,
         limit: u64,
         bytes: u64,
