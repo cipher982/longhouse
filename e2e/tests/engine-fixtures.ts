@@ -1,4 +1,5 @@
-import { execFile, execFileSync } from "child_process";
+import { expect } from "@playwright/test";
+import { execFile, execFileSync, spawn } from "child_process";
 import fs from "fs";
 import http from "http";
 import type { AddressInfo } from "net";
@@ -70,6 +71,8 @@ export function ensureEngineBinary(): string {
       profile,
       "--bin",
       "longhouse-engine",
+      "--bin",
+      "longhouse-normalizer",
     ],
     { cwd: REPO_ROOT, stdio: "inherit" },
   );
@@ -149,6 +152,7 @@ export async function withWorkerHeaderProxy<T>(
   backendUrl: string,
   workerId: string,
   fn: (proxyUrl: string) => Promise<T> | T,
+  prior?: { generation: string; witnessedEmpty: boolean },
 ): Promise<T> {
   const upstream = new URL(backendUrl);
   const server = http.createServer((req, res) => {
@@ -157,6 +161,8 @@ export async function withWorkerHeaderProxy<T>(
       "x-test-worker": workerId,
       host: upstream.host,
     };
+    const priorEnvelope = prior && req.url?.includes("/storage/v2/envelopes");
+    if (priorEnvelope) delete headers["content-length"];
     const proxyReq = http.request(
       {
         hostname: upstream.hostname,
@@ -166,6 +172,16 @@ export async function withWorkerHeaderProxy<T>(
         headers,
       },
       (proxyRes) => {
+        if (prior && req.url?.includes("/storage/v2/capabilities")) {
+          // Negotiate plain JSON for the pre-upgrade engine fixture.
+          let body = "";
+          proxyRes.on("data", (chunk) => { body += chunk; });
+          proxyRes.on("end", () => {
+            res.writeHead(proxyRes.statusCode ?? 502, { "content-type": "application/json" });
+            res.end(JSON.stringify({ ...JSON.parse(body), envelope_content_encodings: ["identity"] }));
+          });
+          return;
+        }
         res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
         proxyRes.pipe(res);
       },
@@ -176,7 +192,23 @@ export async function withWorkerHeaderProxy<T>(
       }
       res.end(String(err));
     });
-    req.pipe(proxyReq);
+    if (priorEnvelope) {
+      // Only change the generation identity. The captured bytes, witness,
+      // and rendered rows must all come from the real engine.
+      let body = "";
+      req.setEncoding("utf8");
+      req.on("data", (chunk) => { body += chunk; });
+      req.on("end", () => {
+        const envelope = JSON.parse(body);
+        prior.witnessedEmpty ||= envelope.render.records.length === 0 &&
+          envelope.facts.some((fact: { kind: string }) => fact.kind === "capture.witness");
+        envelope.render.generation_id = prior.generation;
+        envelope.render.parser_revision = "engine-parser-v18";
+        proxyReq.end(JSON.stringify(envelope));
+      });
+    } else {
+      req.pipe(proxyReq);
+    }
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -188,5 +220,45 @@ export async function withWorkerHeaderProxy<T>(
     return await fn(`http://127.0.0.1:${addr.port}`);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+// Restart only this fixture's host, retaining its database and raw object store.
+// Reuse the suite's production web build and the regular backend process owner.
+export async function withUpgradeHost(
+  root: string,
+  port: number,
+  phase: "prior" | "paused" | "rebuilt" | "reopened",
+  run: (url: string) => Promise<void>,
+): Promise<void> {
+  const normalizer = process.env.LONGHOUSE_NORMALIZER_BIN ||
+    path.join(path.dirname(ensureEngineBinary()), "longhouse-normalizer");
+  fs.accessSync(normalizer, fs.constants.X_OK);
+  const child = spawn(process.execPath, [path.join(REPO_ROOT, "e2e/spawn-test-backend.js")], {
+    env: {
+      ...process.env,
+      E2E_DB_DIR: path.join(root, "db"),
+      E2E_BACKEND_PORT: String(port),
+      FRONTEND_DIST_DIR: path.join(process.env.LONGHOUSE_TEST_ROOT!, "web-dist"),
+      // An available normalizer replaces Claude's wire render inline, even
+      // if the host has not advertised the capability to the machine.
+      LONGHOUSE_NORMALIZER_BIN: phase === "prior" ? "/dev/null" : normalizer,
+      LONGHOUSE_HOST_RENDER: phase === "prior" ? "0" : "1",
+      LONGHOUSE_RENDER_SHADOW: phase === "prior" ? "0" : "1",
+      LONGHOUSE_RENDER_SHADOW_BOOT_QUIET_SECONDS: phase === "paused" ? "3600" : "0",
+    },
+    stdio: ["pipe", "inherit", "inherit"],
+  });
+  const stopped = new Promise<void>((resolve) => child.once("close", () => resolve()));
+  const url = `http://127.0.0.1:${port}`;
+  try {
+    await expect.poll(async () => {
+      if (child.exitCode !== null) throw new Error(`Upgrade backend exited with ${child.exitCode}`);
+      return fetch(`${url}/api/health/db`).then((r) => r.ok, () => false);
+    }, { timeout: 15_000 }).toBe(true);
+    await run(url);
+  } finally {
+    child.kill("SIGTERM");
+    await stopped;
   }
 }

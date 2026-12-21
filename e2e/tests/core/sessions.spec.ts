@@ -1007,12 +1007,19 @@ test.describe("Sessions Page", () => {
 
     const railRow = (id: string) =>
       page.locator(`[data-testid="session-rail-row"][data-session-id="${id}"]`);
+    const transcript = page.getByTestId("session-timeline-list");
     await page.goto(`/timeline/${aId}`);
-    await expect(page.getByText(firstText).first()).toBeVisible({ timeout: 15_000 });
+    await expect(transcript.getByText(firstText)).toBeVisible({ timeout: 15_000 });
     await expect(railRow(bId)).toBeVisible({ timeout: 15_000 });
+    // The rail already shows B's title. Wait for B to own the live stream
+    // before writing to A, or A can still receive its row as the open page.
+    const bConnected = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === `/api/timeline/sessions/${bId}/workspace/stream` && response.ok(),
+    );
     await railRow(bId).click();
     await expect(page).toHaveURL(new RegExp(`/timeline/${bId}`));
-    await expect(page.getByText(otherText).first()).toBeVisible({ timeout: 15_000 });
+    await expect(transcript.getByText(otherText)).toBeVisible({ timeout: 15_000 });
+    await bConnected;
 
     // A writes while B is open. The follower reads it once the rail's stream
     // reports A's new transcript revision. The revision keeps moving for a
@@ -1085,7 +1092,7 @@ test.describe("Sessions Page", () => {
     });
     await railRow(aId).click();
     await expect(page).toHaveURL(new RegExp(`/timeline/${aId}`));
-    await expect(page.getByText(laterText).first()).toBeVisible({ timeout: 1_000 });
+    await expect(transcript.getByText(laterText)).toBeVisible({ timeout: 1_000 });
     // A read the switch starts is issued by the render that painted A or its
     // effects; both have run, and their requests have arrived, after two frames.
     await settleFrames();

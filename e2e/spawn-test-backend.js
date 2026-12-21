@@ -122,12 +122,14 @@ if (await isPortOpen(BACKEND_PORT)) {
 }
 
 const serverBin = resolveServerBinary();
-const normalizerBin = resolveNormalizerBinary();
+const normalizerBin = process.env.LONGHOUSE_HOST_RENDER === "0" ? null : resolveNormalizerBinary();
 
 const dbPath = path.join(runtime.dbDir, "e2e.db");
 const searchDbPath = path.join(runtime.dbDir, "search.db");
 const databaseUrl = `sqlite:///${dbPath}`;
-const dataDir = path.join(runtime.root, "data");
+// Preserve the suite's sibling db/ and data/ layout when a fixture restarts
+// its own host under a separate root.
+const dataDir = path.join(path.dirname(runtime.dbDir), "data");
 const objectsRoot = path.join(dataDir, "objects-v2");
 const workspacePath = path.join(runtime.root, "workspaces");
 const claudeConfigDir = path.join(runtime.root, "claude");

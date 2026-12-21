@@ -1,14 +1,28 @@
 import { randomUUID } from "crypto";
 import fs from "fs";
 import path from "path";
-import type { APIRequestContext } from "@playwright/test";
+import type { APIRequestContext, Page } from "@playwright/test";
+import type { Harness } from "../../../scripts/qa/ios-transcript-stability/lib";
+import { randomPort } from "../../test-runtime.js";
+import continuity from "../../../tests/fixtures/transcript-payload/continuity.json" with { type: "json" };
 import { test, expect } from "../fixtures";
 import {
   ensureEngineBinary,
   makeTempEngineDir,
   shipTranscriptFile,
   withWorkerHeaderProxy,
+  withUpgradeHost,
 } from "../engine-fixtures";
+
+function appendRecords(filePath: string, records: object[]) {
+  fs.appendFileSync(filePath, records.map((row) => JSON.stringify(row)).join("\n") + "\n");
+}
+
+async function machineToken(request: APIRequestContext, machineName: string): Promise<string> {
+  const response = await request.post("/api/devices/tokens", { data: { device_id: machineName } });
+  expect(response.ok()).toBe(true);
+  return (await response.json()).token;
+}
 
 async function waitForWorkspaceSession(
   request: APIRequestContext,
@@ -38,6 +52,9 @@ async function waitForWorkspaceSession(
   return latestBody;
 }
 
+// Share the Rust build across providers, including when Core runs fully parallel.
+test.describe.configure({ mode: "default" });
+
 test.describe("0-to-1 engine-to-pixel signal fidelity", () => {
   test("real engine ingest proves compaction seams, microcompact inclusion, and Opus 1.0M context window in Chromium", async ({
     page,
@@ -48,11 +65,7 @@ test.describe("0-to-1 engine-to-pixel signal fidelity", () => {
     test.setTimeout(120_000);
     const engineBin = ensureEngineBinary();
     const machineName = `e2e-signal-${workerId}-${randomUUID().slice(0, 6)}`;
-    const tokenRes = await request.post("/api/devices/tokens", {
-      data: { device_id: machineName },
-    });
-    expect(tokenRes.ok()).toBe(true);
-    const { token } = (await tokenRes.json()) as { token: string };
+    const token = await machineToken(request, machineName);
 
     const tempDir = makeTempEngineDir("longhouse-e2e-signal-");
     const claudeSessionId = randomUUID();
@@ -169,11 +182,7 @@ test.describe("0-to-1 engine-to-pixel signal fidelity", () => {
           timestamp: "2026-10-01T10:01:10.000Z",
         },
       ];
-      fs.writeFileSync(
-        claudeFile,
-        `${claudeLines.map((row) => JSON.stringify(row)).join("\n")}\n`,
-        "utf8",
-      );
+      appendRecords(claudeFile, claudeLines);
 
       const codexFile = path.join(tempDir, `rollout-${codexSessionId}.jsonl`);
       const codexLines = [
@@ -295,11 +304,7 @@ test.describe("0-to-1 engine-to-pixel signal fidelity", () => {
           },
         },
       ];
-      fs.writeFileSync(
-        codexFile,
-        `${codexLines.map((row) => JSON.stringify(row)).join("\n")}\n`,
-        "utf8",
-      );
+      appendRecords(codexFile, codexLines);
 
       await withWorkerHeaderProxy(backendUrl, workerId, async (proxyUrl) => {
         await shipTranscriptFile({
@@ -413,11 +418,7 @@ test.describe("0-to-1 engine-to-pixel signal fidelity", () => {
     test.setTimeout(120_000);
     const engineBin = ensureEngineBinary();
     const machineName = `e2e-claude-fidelity-${workerId}-${randomUUID().slice(0, 6)}`;
-    const tokenRes = await request.post("/api/devices/tokens", {
-      data: { device_id: machineName },
-    });
-    expect(tokenRes.ok()).toBe(true);
-    const { token } = (await tokenRes.json()) as { token: string };
+    const token = await machineToken(request, machineName);
 
     const tempDir = makeTempEngineDir("longhouse-e2e-claude-fidelity-");
     const claudeSessionId = randomUUID();
@@ -481,11 +482,7 @@ test.describe("0-to-1 engine-to-pixel signal fidelity", () => {
           },
         },
       ];
-      fs.writeFileSync(
-        subagentFile,
-        `${subagentLines.map((row) => JSON.stringify(row)).join("\n")}\n`,
-        "utf8",
-      );
+      appendRecords(subagentFile, subagentLines);
 
       const parentLines = [
         {
@@ -706,11 +703,7 @@ test.describe("0-to-1 engine-to-pixel signal fidelity", () => {
           },
         },
       ];
-      fs.writeFileSync(
-        parentFile,
-        `${parentLines.map((row) => JSON.stringify(row)).join("\n")}\n`,
-        "utf8",
-      );
+      appendRecords(parentFile, parentLines);
 
       const engineDbPath = path.join(tempDir, "engine-claude-fidelity.db");
       await withWorkerHeaderProxy(backendUrl, workerId, async (proxyUrl) => {
@@ -790,3 +783,103 @@ test.describe("0-to-1 engine-to-pixel signal fidelity", () => {
     }
   });
 });
+
+// Compare all surfaces directly with the hand-written conversation. A repeated
+// prompt is a separate turn, and two answers can start with the same words.
+async function assertConversation(request: APIRequestContext, page: Page, ios: Harness, sessionId: string, count: number) {
+  const expected = continuity.expected.slice(0, count);
+  const { projection } = await waitForWorkspaceSession(request, sessionId);
+  const events = projection.items.map(({ event }) => event)
+    .filter((event) => ["user", "assistant"].includes(event?.role));
+  expect(events.map(({ role, content_text }) => [role, content_text])).toEqual(expected);
+  const rows = page.locator('[data-row-kind="message"]:visible');
+  await expect.poll(() => rows.evaluateAll((elements) => elements.map((row) => {
+    const body = row.querySelector(".tl-msg__body")!.cloneNode(true) as Element;
+    body.querySelector(".tl-msg__time")?.remove();
+    return [row.getAttribute("data-message-role"), body.textContent?.trim()];
+  }))).toEqual(expected);
+  // Feed the same served rows to the shipped iOS transcript in WebKit.
+  await ios.renderProjection(projection.items, true);
+  const iosRows = ios.page.locator(".row.message:visible");
+  expect(await iosRows.evaluateAll((elements) => elements.map((row) => [
+    row.classList.contains("user") ? "user" : "assistant",
+    row.querySelector(".bubble,.message-content")?.textContent?.trim(),
+  ]))).toEqual(expected);
+  return projection.generation_id;
+}
+
+for (const provider of ["claude", "codex"] as const) {
+  test(`${provider} keeps every turn across a parser upgrade and cold reopen`, async ({
+    browser, playwright, workerId,
+  }) => {
+    test.setTimeout(180_000);
+    const engineBin = ensureEngineBinary();
+    const prior = { generation: randomUUID(), witnessedEmpty: false };
+    const { Harness } = await import("../../../scripts/qa/ios-transcript-stability/lib");
+    const webkit = await Harness.launch();
+    const tempDir = makeTempEngineDir("longhouse-e2e-upgrade-");
+    const port = randomPort();
+    const machineName = `e2e-upgrade-${randomUUID().slice(0, 8)}`;
+    const sessionId = provider === "claude"
+      ? continuity.claude[0][0].sessionId
+      : continuity.codex[0][0].payload.id!;
+    const filePath = path.join(tempDir, `${provider === "codex" ? "rollout-" : ""}${sessionId}.jsonl`);
+    const engineDbPath = path.join(tempDir, "engine.db");
+    const request = await playwright.request.newContext({ baseURL: `http://127.0.0.1:${port}` });
+    const chunks = continuity[provider];
+    let token: string;
+    const append = (backendUrl: string, records: object[]) => {
+      appendRecords(filePath, records);
+      return shipTranscriptFile({ engineBin, filePath, backendUrl, token, provider, machineName, engineDbPath });
+    };
+    try {
+      for (const phase of ["prior", "paused", "rebuilt", "reopened"] as const) {
+        await test.step(phase, () => withUpgradeHost(tempDir, port, phase, async (url) => {
+          if (phase === "prior") {
+            token = await machineToken(request, machineName);
+            await withWorkerHeaderProxy(url, workerId, async (proxy) => {
+              await append(proxy, chunks[0]);
+              if (provider === "claude") {
+                // A witnessed raw envelope with zero displayable events.
+                expect((await append(proxy, chunks[1])).events_shipped).toBe(0);
+              }
+            }, prior);
+            if (provider === "claude") expect(prior.witnessedEmpty).toBe(true);
+          } else if (phase === "paused") {
+            // Append on the new parser before its shadow has copied any history.
+            await append(url, chunks.at(-2)!);
+          } else if (phase === "rebuilt") {
+            await expect.poll(async () => {
+              const { projection } = await waitForWorkspaceSession(request, sessionId);
+              return projection.generation_id;
+            }, { timeout: 12_000 }).not.toBe(prior.generation);
+          }
+
+          const ios = new Harness();
+          const context = await browser.newContext();
+          try {
+            await ios.open(webkit);
+            const page = await context.newPage();
+            await page.goto(`${url}/timeline/${sessionId}`, { waitUntil: "domcontentloaded" });
+            const count = phase === "reopened" ? 6 : phase === "rebuilt" ? 4 : 2;
+            const generation = await assertConversation(request, page, ios, sessionId, count);
+            expect(generation).toBeTruthy();
+            if (count === 2) expect(generation).toBe(prior.generation);
+            else expect(generation).not.toBe(prior.generation);
+            if (phase === "rebuilt") {
+              await append(url, chunks.at(-1)!);
+              expect(await assertConversation(request, page, ios, sessionId, 6)).toBe(generation);
+            }
+          } finally {
+            await ios.close();
+            await context.close();
+          }
+        }));
+      }
+    } finally {
+      await webkit.close();
+      await request.dispose();
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+}
