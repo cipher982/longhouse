@@ -304,16 +304,17 @@ def candidate_ci(sha: str, ref: str) -> None:
     Main's CI runs share one concurrency group, so with several agents pushing, a newer push replaces nearly every
     queued run and almost no commit gets a green CI of its own; v0.1.96 waited about two hours for one
     (2026-12-08). A run dispatched on `ref` (a branch at exactly `sha`) gets a per-SHA group instead, and
-    launch-readiness reads the newest exact-SHA run. A finished green run, or one already running (a running main
-    CI always finishes), is enough; anything else gets a dispatched run.
+    launch-readiness reads the newest exact-SHA run. A finished green run, or a run already going on `ref`, is
+    enough; anything else gets a dispatched run. A main run still going is not: it holds the iOS tests, which say
+    nothing about a CLI release, and a run on `ref` leaves them out (contract-first-ci.yml).
     """
     def ci_runs() -> list[dict[str, Any]]:
         return json.loads(gh_retry("run", "list", "-R", REPO, "--workflow", "contract-first-ci.yml", "--commit", sha,
-                                   "--limit", "10", "--json", "databaseId,status,conclusion"))
+                                   "--limit", "10", "--json", "databaseId,status,conclusion,headBranch"))
 
     runs = ci_runs()
     for item in runs:
-        if item.get("conclusion") == "success" or item.get("status") == "in_progress":
+        if item.get("conclusion") == "success" or (item.get("status") == "in_progress" and item.get("headBranch") == ref):
             print(f"CI already covers {sha[:12]} on its own: run {item['databaseId']} {item['status']}/{item.get('conclusion') or '-'}")
             return
     newest_before = max((int(item.get("databaseId") or 0) for item in runs), default=0)
@@ -373,7 +374,7 @@ def ensure_release(version: str, sha: str, prev_tag: str, run_url: str) -> None:
     # A draft until `finalize`: nobody can download it, and every asset is attached before it becomes immutable.
     # A prerelease after that: `releases/latest` (the installer, every stable Machine Agent) does not name it.
     # Machines on the candidate channel take it once published; promote-machine-release.yml makes it the latest
-    # after the soak.
+    # once its gates hold.
     gh_retry("release", "create", version, "-R", REPO, "--verify-tag", "--draft", "--prerelease", "--title", version,
              "--notes", notes)
     print(f"Created draft prerelease {version}")

@@ -687,7 +687,12 @@ def test_the_candidate_gets_a_ci_run_no_main_push_can_cancel() -> None:
     assert scenario([{"databaseId": "1", "status": "completed", "conclusion": "cancelled"},
                      {"databaseId": "2", "status": "queued", "conclusion": ""}]) == dispatch
     assert scenario([{"databaseId": "3", "status": "completed", "conclusion": "success"}]) == []
-    assert scenario([{"databaseId": "4", "status": "in_progress", "conclusion": ""}]) == []
+    running = {"databaseId": "4", "status": "in_progress", "conclusion": ""}
+    assert scenario([{**running, "headBranch": "release-candidate/v0.1.2"}]) == []
+    # Main's own run holds the iOS tests, which must not decide a CLI release; the candidate branch leaves them out.
+    assert scenario([{**running, "headBranch": "main"}]) == dispatch
+    ci = (ROOT / ".github" / "workflows" / "contract-first-ci.yml").read_text(encoding="utf-8")
+    assert "!startsWith(github.ref_name, 'cut-release/')" in ci.split("\n  ios-tests:\n")[1].split("runs-on:")[0]
     # The dispatched run is listed a few polls late: candidate_ci waits for it, so launch-readiness never reads the
     # older failed run as the newest one.
     polls = iter([[{"databaseId": "5", "status": "completed", "conclusion": "failure"}]] * 3
@@ -709,6 +714,9 @@ def test_the_candidate_gets_a_ci_run_no_main_push_can_cancel() -> None:
     # The workflow asks for it right after pinning the candidate branch.
     workflow = (ROOT / ".github" / "workflows" / "cut-release.yml").read_text(encoding="utf-8")
     assert workflow.index('cut_release.py ci --sha "$SHA" --ref "$CANDIDATE_REF"') < workflow.index("launch-readiness.py")
+    # A finished release starts its own promotion instead of waiting for GitHub's hourly schedule, which is not hourly.
+    promotion = "gh workflow run promote-machine-release.yml"
+    assert workflow.index("cut_release.py \"${args[@]}\"\n\n      - name: Start its promotion") < workflow.index(promotion)
 
 
 def test_release_ships_native_artifacts_without_wheel_or_pypi() -> None:

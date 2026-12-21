@@ -8,11 +8,12 @@ After the soak this promotes it: `gh release edit vX --prerelease=false --latest
 The assets are the same bytes the candidate machines ran; nothing is rebuilt.
 
   promote_machine_release.py plan [--version vX.Y.Z]            what is soaking, the commit, the oldest serving server
-  promote_machine_release.py promote [--version vX.Y.Z] [--soak-hours 24] [--dry-run] [--signal-override REASON]
+  promote_machine_release.py promote [--version vX.Y.Z] [--soak-hours 0] [--dry-run] [--signal-override REASON]
 
 `promote` refuses unless all of these hold for the candidate:
   - it is a prerelease newer than the newest stable release;
-  - it has been installable (checksum manifest uploaded, last of its assets) for at least --soak-hours;
+  - it has been installable (checksum manifest uploaded, last of its assets) for at least --soak-hours
+    (default 0: as soon as it is complete);
   - a passed engine-compat receipt in the other direction (the candidate's engine and facade against the oldest
     server still serving users, `make engine-compat ARGS="--engine-tag vX --server-sha SHA"`), stamped by a run of
     this workflow, for this exact release and the oldest server serving users now;
@@ -57,7 +58,10 @@ UPGRADE_WORKFLOW_PATH = ".github/workflows/verify-machine-upgrade.yml"
 UPGRADE_PLATFORMS = ("linux", "macos")
 STABLE_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 COMPLETE_MARKER = "local-runtime-checksums.txt"  # present once local-runtime-release.yml built everything
-DEFAULT_SOAK_HOURS = 24.0
+# No wait by default: the machines a soak would watch run dev builds and never install the release, so 24 h of it
+# proved nothing the upgrade receipts had not, and every release reached the installer a day or more late. Raise it
+# here once machines that take releases exist to learn from.
+DEFAULT_SOAK_HOURS = 0.0
 # A machine that has not reported for this long is not evidence of anything.
 MAX_REPORT_AGE_SECONDS = 3600
 RETRY_AFTER_HOURS = 6

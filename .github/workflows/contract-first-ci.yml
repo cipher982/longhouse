@@ -539,7 +539,9 @@ jobs:
 
   ios-tests:
     needs: changes
-    if: ${{ (needs.changes.outputs.ios == 'true' || github.event_name == 'workflow_dispatch') }}
+    # Not on a CLI release's candidate branch (cut-release.yml): the iPhone app ships through TestFlight, and a red
+    # scroll test on main held a release that has no iOS code in it (2026-12-21).
+    if: ${{ (needs.changes.outputs.ios == 'true' || github.event_name == 'workflow_dispatch') && !startsWith(github.ref_name, 'cut-release/') }}
     # GitHub-hosted macOS runner (free on public cipher982/longhouse). native-test-bootstrap.py
     # accepts both hosted macOS VMs and the wisp bench Mac; ios/ios.mk says which schemes run.
     # The matrix can still split the gate by test class (IOS_TEST_SCHEMES and IOS_TEST_FILTER,

@@ -10,11 +10,11 @@ name: Cut Release
 #                     ─> publish the GitHub release
 #                     ─> Launch Gate, native install and Machine Agent upgrade checks in parallel
 #                        (previous stable -> candidate on macOS and Linux runners) ─> launch readiness
-#                     ─> "Record released version X" on main
+#                     ─> "Record released version X" on main ─> start Promote Machine Release
 #
 # The release is created as a prerelease. `releases/latest`, which the installer and every Machine Agent on the stable
 # channel follow, does not name it; machines on the candidate channel (update-control.json) take it at once. Promote
-# Machine Release (promote-machine-release.yml) makes it the latest after the soak. The checks below name the tag
+# Machine Release (promote-machine-release.yml), started as the last step here, makes it the latest. The checks below name the tag
 # (Launch Gate's install check and launch-readiness --release-tag), so none of them needs the promotion.
 #
 # The version comes from the tag (default: the next patch after the newest vX.Y.Z tag). Main's manifests are not
@@ -232,6 +232,10 @@ jobs:
           args=(record-version --version "$VERSION")
           [[ "$DRY_RUN" != true ]] || args+=(--dry-run)
           python3 scripts/ops/cut_release.py "${args[@]}"
+
+      - name: Start its promotion to the latest release
+        if: env.DRY_RUN != 'true'
+        run: gh workflow run promote-machine-release.yml --ref main -f version="$VERSION" -f dry_run=false
 
       # Only after a green run. A failed run keeps the branch so its rerun pins nothing new: recreating the branch
       # once main has changed a workflow file is a workflow write this token may not make, and the rerun dies at

@@ -1,12 +1,13 @@
 name: Promote Machine Release
 
-# Moves a soaked CLI and Machine Agent release from candidate to latest.
+# Moves a proven CLI and Machine Agent release from candidate to latest.
 #
 # Cut Release publishes each release as a GitHub prerelease. `releases/latest` (the installer, every Machine Agent on
 # the stable channel) does not name it; a machine with {"channel": "candidate"} in ~/.longhouse/agent/update-control.json
-# takes it on its next check. This workflow runs hourly and promotes the newest candidate, `gh release edit --latest`,
-# once all of these hold (scripts/ops/promote_machine_release.py):
-#   - the soak has passed (soak_hours, default 24, counted from when the release became installable);
+# takes it on its next check. Cut Release starts this workflow when its own checks pass, and it
+# promotes the candidate, `gh release edit --latest`, once all of these hold (scripts/ops/promote_machine_release.py).
+# The hourly run is the backstop; GitHub really starts it every 4 to 7 hours.
+#   - every asset is up (soak_hours, default 0, adds a wait counted from then);
 #   - the candidate's engine and facade passed engine-compat against the oldest server still serving users (this
 #     workflow's Compatibility job runs it and records the receipt `engine-compat-candidate/<commit>`);
 #   - the Machine Agent's self-update from the previous stable release to the candidate passed on fresh macOS and Linux
@@ -47,7 +48,7 @@ on:
         description: "Hours the release must have been installable"
         required: false
         type: string
-        default: "24"
+        default: "0"
       signal_override:
         description: "Promote without the machine signal; say why (printed in the run)"
         required: false
@@ -71,7 +72,7 @@ env:
   CI_RECEIPTS_S3_ACCESS_KEY_ID: ${{ secrets.CI_RECEIPTS_S3_ACCESS_KEY_ID }}
   CI_RECEIPTS_S3_SECRET_ACCESS_KEY: ${{ secrets.CI_RECEIPTS_S3_SECRET_ACCESS_KEY }}
   LONGHOUSE_DEFAULT_SUBDOMAIN: ${{ vars.LONGHOUSE_DEFAULT_SUBDOMAIN }}
-  SOAK_HOURS: ${{ inputs.soak_hours || '24' }}
+  SOAK_HOURS: ${{ inputs.soak_hours || '0' }}
 
 jobs:
   plan:
