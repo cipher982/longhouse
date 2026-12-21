@@ -475,94 +475,6 @@ pub(super) fn unique_cursor_receipt_path(
     (paths.len() == 1).then(|| paths.into_iter().next().expect("one receipt path exists"))
 }
 
-/// The time Cursor stamps on a prompt it sends the model:
-/// `<timestamp>Tuesday, Dec 1, 2026, 9:22 PM (UTC-5)</timestamp>` at the start
-/// of the user text. Minute precision, in the user's local offset.
-pub(super) fn cursor_prompt_clock(text: &str) -> Option<DateTime<Utc>> {
-    let rest = text.trim_start().strip_prefix("<timestamp>")?;
-    let (stamp, _) = rest.split_once("</timestamp>")?;
-    // Drop the weekday; it is implied by the date.
-    let (_, stamp) = stamp.split_once(", ")?;
-    let (local, offset) = stamp.split_once(" (UTC")?;
-    let offset = offset.strip_suffix(')')?;
-    let offset_seconds = if offset.is_empty() {
-        0
-    } else {
-        let (sign, digits) = match offset.as_bytes().first()? {
-            b'+' => (1, &offset[1..]),
-            b'-' => (-1, &offset[1..]),
-            _ => return None,
-        };
-        let (hours, minutes) = digits.split_once(':').unwrap_or((digits, "0"));
-        sign * (hours.parse::<i32>().ok()? * 3600 + minutes.parse::<i32>().ok()? * 60)
-    };
-    let naive = chrono::NaiveDateTime::parse_from_str(local.trim(), "%b %d, %Y, %I:%M %p").ok()?;
-    chrono::TimeZone::from_local_datetime(&chrono::FixedOffset::east_opt(offset_seconds)?, &naive)
-        .single()
-        .map(|time| time.with_timezone(&Utc))
-}
-
-/// A user prompt's clock: its `<timestamp>` stamp, sharpened to the second by
-/// the `beforeSubmitPrompt` receipt for the same words within that minute.
-/// The stamp may sit in any text block (an attachment block can come first).
-/// A receipt in `used` already timed an earlier prompt: the same words sent
-/// twice in one minute take one receipt each.
-fn cursor_prompt_message_clock(
-    bytes: &[u8],
-    prompt_times: &[(String, DateTime<Utc>)],
-    used: &mut std::collections::HashSet<DateTime<Utc>>,
-) -> Option<DateTime<Utc>> {
-    let message = serde_json::from_slice::<Value>(bytes).ok()?;
-    if message.get("role").and_then(Value::as_str) != Some("user") {
-        return None;
-    }
-    let blocks = cursor_message_blocks(&message);
-    let (text, stamp) = blocks.iter().find_map(|block| {
-        let text = block.get("text").and_then(Value::as_str)?;
-        Some((text, cursor_prompt_clock(text)?))
-    })?;
-    let (_, prompt) = classify_cursor_text("user", text);
-    let prompt = prompt.trim();
-    let window_start = stamp - chrono::Duration::seconds(60);
-    let window_end = stamp + chrono::Duration::seconds(120);
-    let sharpened = prompt_times
-        .iter()
-        .filter(|(text, at)| {
-            text.trim() == prompt && *at >= window_start && *at < window_end && !used.contains(at)
-        })
-        .min_by_key(|(_, at)| (*at - stamp).num_milliseconds().abs())
-        .map(|(_, at)| *at);
-    if let Some(at) = sharpened {
-        used.insert(at);
-    }
-    Some(sharpened.unwrap_or(stamp))
-}
-
-/// One clock per message in root order. A stamped user prompt takes its own
-/// time; every other message follows the one before it by a millisecond. The
-/// running maximum keeps root order even when two prompts share a minute, and
-/// because it is computed over the whole root, every envelope agrees.
-pub(super) fn cursor_message_clocks(
-    root_ids: &[String],
-    prompt_blobs: &HashMap<String, Vec<u8>>,
-    started_at_us: i64,
-    prompt_times: &[(String, DateTime<Utc>)],
-) -> Vec<i64> {
-    let mut clocks = Vec::with_capacity(root_ids.len());
-    let mut previous = started_at_us - 1_000;
-    let mut used = std::collections::HashSet::new();
-    for blob_id in root_ids {
-        let next = previous + 1_000;
-        let clock = prompt_blobs
-            .get(blob_id)
-            .and_then(|bytes| cursor_prompt_message_clock(bytes, prompt_times, &mut used))
-            .map_or(next, |stamp| stamp.timestamp_micros().max(next));
-        clocks.push(clock);
-        previous = clock;
-    }
-    clocks
-}
-
 /// Answer, from the laptop's whole view, the questions the render asks
 /// about this envelope's blocks.
 pub(super) fn cursor_render_inputs(
@@ -1325,7 +1237,7 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
         )?;
         return Ok(CursorPreparationOutcome::Continue);
     }
-    let (started_at, last_activity_at) = cursor_store::cursor_session_timestamps(
+    let (started_at, mut last_activity_at) = cursor_store::cursor_session_timestamps(
         store_snapshot.created_at_ms,
         store_snapshot.updated_at_ms,
         visibility_evidence.as_ref(),
@@ -1397,13 +1309,13 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
             }
         }
         if ids.iter().any(|id| selected_blobs.contains_key(id)) {
-            let prompt_blobs = cursor_store::read_cursor_prompt_blobs(db_path)?
-                .into_iter()
-                .map(|row| (row.id, row.data_bytes))
-                .collect::<HashMap<_, _>>();
             let clocks = cursor_message_clocks(
                 ids,
-                &prompt_blobs,
+                &cursor_store::read_cursor_clock_inputs(
+                    db_path,
+                    store_snapshot.root_blob_id.as_deref(),
+                    ids,
+                )?,
                 started_at.timestamp_micros(),
                 visibility_evidence
                     .as_ref()
@@ -1415,6 +1327,13 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
                 .filter(|(_, id)| selected_blobs.contains_key(*id))
                 .map(|(order, _)| (order, clocks[order]))
                 .collect();
+            // Grok writes its sidecar before the turn's last reply.
+            last_activity_at = last_activity_at.max(
+                clocks
+                    .last()
+                    .and_then(|clock| DateTime::from_timestamp_micros(*clock))
+                    .unwrap_or(last_activity_at),
+            );
         }
     }
     let root_ids = match &store_snapshot.root_message_blob_ids {

@@ -1645,7 +1645,10 @@ fn cursor_summary(text: &str) -> serde_json::Value {
 
 /// The conversation rows of an epoch in order: every envelope's render rows
 /// but system context and reasoning.
-fn served_rows(envelopes: &[StorageV2Envelope], epoch: &str) -> Vec<(String, String)> {
+fn served_records<'a>(
+    envelopes: &'a [StorageV2Envelope],
+    epoch: &str,
+) -> Vec<&'a StorageV2RenderRecord> {
     let mut rows: Vec<&StorageV2RenderRecord> = envelopes
         .iter()
         .filter(|envelope| envelope.source_epoch == epoch)
@@ -1661,7 +1664,12 @@ fn served_rows(envelopes: &[StorageV2Envelope], epoch: &str) -> Vec<(String, Str
             record.event_subordinal,
         )
     });
-    rows.into_iter()
+    rows
+}
+
+fn served_rows(envelopes: &[StorageV2Envelope], epoch: &str) -> Vec<(String, String)> {
+    served_records(envelopes, epoch)
+        .into_iter()
         .map(|record| {
             let text = record.content_text.clone().unwrap_or_default();
             if record.item.compaction.is_some() {
@@ -1997,7 +2005,14 @@ const GROK_SESSION: &str = "0b7d0c3e-4a51-4c4e-9a3e-6f1d2c9b8a70";
 /// `cursor_store::StoreLayout::GrokAgentHost`): the `ItemTable` manifest names
 /// the root, `cursorDiskKV` holds each blob under `agentKv:blob:<id>`, and the
 /// messages are Cursor's.
-fn write_grok_store(path: &Path, root_byte: u8, messages: &[(u8, serde_json::Value)]) {
+/// `turns` is the root's turn list (field 8), one `(blob, bytes)` per turn and
+/// step; the first of each turn's is the turn itself.
+fn write_grok_store(
+    path: &Path,
+    root_byte: u8,
+    messages: &[(u8, serde_json::Value)],
+    turns: &[Vec<(u8, Vec<u8>)>],
+) {
     let store = rusqlite::Connection::open(path).unwrap();
     store
         .execute_batch(
@@ -2028,12 +2043,78 @@ fn write_grok_store(path: &Path, root_byte: u8, messages: &[(u8, serde_json::Val
             )
             .unwrap();
     }
+    for turn in turns {
+        root.extend(field(8, &[turn[0].0; 32]));
+        for (byte, bytes) in turn {
+            store
+                .execute(
+                    "INSERT OR IGNORE INTO cursorDiskKV (key, value) VALUES (?1, ?2)",
+                    rusqlite::params![format!("agentKv:blob:{}", blob_id(*byte)), bytes],
+                )
+                .unwrap();
+        }
+    }
     store
         .execute(
             "INSERT OR IGNORE INTO cursorDiskKV (key, value) VALUES (?1, ?2)",
             rusqlite::params![format!("agentKv:blob:{root_id}"), root],
         )
         .unwrap();
+}
+
+/// A length-delimited protobuf field short enough for a one-byte length.
+fn field(number: u8, bytes: &[u8]) -> Vec<u8> {
+    let mut out = vec![number << 3 | 2, u8::try_from(bytes.len()).unwrap()];
+    assert!(number < 16 && bytes.len() < 128);
+    out.extend_from_slice(bytes);
+    out
+}
+
+/// A varint field holding an epoch-ms time.
+fn time_field(number: u8, mut at_ms: i64) -> Vec<u8> {
+    let key = u16::from(number) << 3;
+    let mut out = if key < 0x80 {
+        vec![key as u8]
+    } else {
+        vec![key as u8 | 0x80, (key >> 7) as u8]
+    };
+    while at_ms >= 0x80 {
+        out.push(at_ms as u8 | 0x80);
+        at_ms >>= 7;
+    }
+    out.push(at_ms as u8);
+    out
+}
+
+const GROK_CREATED_AT_MS: i64 = 1_797_809_654_087;
+
+/// One turn as Grok records it: the prompt sent `prompt_at` ms after the
+/// session began, and the reply complete at `reply_at`.
+fn grok_turn(blob: u8, prompt: (&str, i64), reply: (&str, i64)) -> Vec<(u8, Vec<u8>)> {
+    let ids = [field(1, &[blob + 1; 32]), field(2, &[blob + 2; 32])].concat();
+    vec![
+        (blob, field(1, &ids)),
+        (
+            blob + 1,
+            [
+                field(1, prompt.0.as_bytes()),
+                time_field(25, GROK_CREATED_AT_MS + prompt.1),
+            ]
+            .concat(),
+        ),
+        (
+            blob + 2,
+            field(
+                1,
+                &[
+                    field(1, reply.0.as_bytes()),
+                    time_field(2, GROK_CREATED_AT_MS + reply.1 - 40),
+                    time_field(3, GROK_CREATED_AT_MS + reply.1),
+                ]
+                .concat(),
+            ),
+        ),
+    ]
 }
 
 /// Grok Build 2.x writes Cursor's store into its own container. Its sessions
@@ -2082,9 +2163,22 @@ fn grok_store_ships_as_its_own_provider_and_rebuilds_on_the_host() {
             ],
             || {
                 let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
-                write_grok_store(&path, 0xa1, &first_turns());
+                let turns = [
+                    grok_turn(0x61, ("do work", 800), ("first answer", 9_000)),
+                    grok_turn(
+                        0x64,
+                        ("Briefly inform the user about the task result", 17_000),
+                        ("auto answer", 19_500),
+                    ),
+                    grok_turn(
+                        0x67,
+                        ("keep going", 3_600_000),
+                        ("second answer", 3_660_000),
+                    ),
+                ];
+                write_grok_store(&path, 0xa1, &first_turns(), &turns[..2]);
                 let mut envelopes = ship_cursor(&mut conn, &path, batch);
-                write_grok_store(&path, 0xa2, &later_turns());
+                write_grok_store(&path, 0xa2, &later_turns(), &turns);
                 envelopes.extend(ship_cursor(&mut conn, &path, batch));
                 envelopes
             },
@@ -2124,6 +2218,34 @@ fn grok_store_ships_as_its_own_provider_and_rebuilds_on_the_host() {
                 "user: keep going",
                 "assistant: second answer",
             ],
+            "batch {batch}"
+        );
+        // Each row is dated by its own step, not by the start of the session,
+        // and the session by its last reply, which Grok's sidecar misses.
+        assert_eq!(
+            served_records(&envelopes, &epoch)
+                .iter()
+                .filter(|record| record
+                    .content_text
+                    .as_deref()
+                    .is_some_and(|text| !text.is_empty()))
+                .map(|record| record.order_time_us / 1_000 - GROK_CREATED_AT_MS)
+                .collect::<Vec<_>>(),
+            vec![800, 9_000, 17_000, 19_500, 3_600_000, 3_660_000],
+            "batch {batch}"
+        );
+        // The host keeps the latest an envelope reported.
+        let last_activity = envelopes
+            .iter()
+            .map(|envelope| {
+                DateTime::parse_from_rfc3339(&envelope.session.last_activity_at)
+                    .unwrap()
+                    .timestamp_millis()
+            })
+            .max();
+        assert_eq!(
+            last_activity,
+            Some(GROK_CREATED_AT_MS + 3_660_000),
             "batch {batch}"
         );
         let mut problems = cursor_rebuild_mismatches(&envelopes);

@@ -43,9 +43,9 @@ pub(crate) struct CursorRenderInputs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_failure: Option<CursorTurnFailureWitness>,
     /// Each rendered message's clock in microseconds, keyed by its place in
-    /// the root order (`cursor_message_clocks`). Cursor's store keeps no
-    /// per-message time, so without this every row read as the moment the
-    /// conversation began.
+    /// the root order (`cursor_message_clocks`). The records in an envelope do
+    /// not say when their messages happened, so without this every row read as
+    /// the moment the conversation began.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub message_clocks: Vec<(usize, i64)>,
 }

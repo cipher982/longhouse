@@ -72,16 +72,13 @@
 //! field 4 fragments. They are not decoded: a blob that does not parse as a
 //! JSON message is skipped by the renderer.
 //!
-//! There are no per-message timestamps anywhere on disk (a 2026-06-30 spike
-//! checked every surface). Tool results carry durations only
-//! (`highLevelToolCallResult.output.success.executionTime`);
-//! `ai-code-tracking.db` has real epoch-ms rows only for code-writing turns
-//! (4,767 rows with 58 distinct timestamps over 14.3h in the sample) and its
-//! `requestId` does not join to message `requestId`s; only the live
-//! `--print --output-format stream-json` stream has a per-event clock, and
-//! `--print` writes `store.db` whole at exit. So order comes from root field 1
-//! and time is rebuilt (`cursor_message_clocks`): a user prompt takes its own
-//! `<timestamp>` stamp, sharpened by `prompt_history`-style receipts, and every
+//! Messages carry no timestamps, but the root also lists the turns (field 8),
+//! and there each prompt, reply, thought and tool call has its own epoch-ms
+//! clock (`CursorStep`; measured on Grok 2.0.25 and December 2026 Cursor
+//! stores, absent from Cursor stores a 2026-06-30 spike checked). Order still
+//! comes from root field 1; `cursor_message_clocks` gives each message the
+//! clock of the step it matches. Without one, a user prompt takes its own
+//! `<timestamp>` stamp, sharpened by `prompt_history`-style receipts, and any
 //! other message follows the one before it by a millisecond. Never fabricate
 //! per-event times beyond that. Merging the JSONL for timing was rejected: it
 //! adds no timing and drops data.
@@ -91,6 +88,7 @@
 //! binding proof. Capture is source fidelity: every `meta` value and `blobs`
 //! row is kept as exact bytes, including rows no decoder understands.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -233,19 +231,6 @@ impl StoreLayout {
             Self::GrokAgentHost => {
                 "SELECT substr(key, 14), value FROM cursorDiskKV \
                  WHERE key > 'agentKv:blob:' AND key < 'agentKv:blob;' ORDER BY key"
-            }
-        }
-    }
-
-    fn prompt_blobs_sql(self) -> &'static str {
-        match self {
-            Self::CursorChats => {
-                "SELECT id, data FROM blobs WHERE instr(CAST(data AS BLOB), CAST('<timestamp>' AS BLOB)) > 0"
-            }
-            Self::GrokAgentHost => {
-                "SELECT substr(key, 14), value FROM cursorDiskKV \
-                 WHERE key > 'agentKv:blob:' AND key < 'agentKv:blob;' \
-                 AND instr(CAST(value AS BLOB), CAST('<timestamp>' AS BLOB)) > 0"
             }
         }
     }
@@ -508,28 +493,134 @@ pub fn read_cursor_store(path: &Path) -> Result<CursorStoreSnapshot> {
     })
 }
 
-/// Blobs whose bytes contain a `<timestamp>` tag: Cursor's user prompts (and
-/// the odd message that quotes one). SQLite filters in place, so a store with
-/// large tool outputs is scanned without copying them out.
-pub fn read_cursor_prompt_blobs(path: &Path) -> Result<Vec<CursorStoreBlobRow>> {
+/// One timed step of a turn, from the turn list in root field 8. Text is as
+/// the provider recorded it: a prompt as typed, without its envelope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CursorStep {
+    Prompt {
+        text: String,
+        at_ms: i64,
+    },
+    /// A reply or a thought, at the moment it was complete.
+    Text {
+        text: String,
+        at_ms: i64,
+    },
+    Tool {
+        call_id: String,
+        started_at_ms: i64,
+        completed_at_ms: Option<i64>,
+    },
+}
+
+/// What `cursor_message_clocks` reads: the conversation's messages by blob id
+/// and every timed step, oldest first.
+#[derive(Debug, Default)]
+pub(crate) struct CursorClockInputs {
+    pub messages: HashMap<String, Vec<u8>>,
+    pub steps: Vec<CursorStep>,
+}
+
+/// Read the messages in `message_ids` and the steps of the root's turns in one
+/// snapshot. Both are looked up by id: a store keeps every root it ever wrote,
+/// and those are not read. A turn list this reader does not understand leaves
+/// no steps, never an error, since a clock only enriches the capture.
+pub(crate) fn read_cursor_clock_inputs(
+    path: &Path,
+    root_blob_id: Option<&str>,
+    message_ids: &[String],
+) -> Result<CursorClockInputs> {
     let layout = store_layout(path)?;
     let mut conn = open_readonly(path)?;
     let snapshot = conn.transaction()?;
-    let mut statement = snapshot.prepare(layout.prompt_blobs_sql())?;
-    let mut rows = statement.query([])?;
-    let mut out = Vec::new();
-    while let Some(row) = rows.next()? {
-        let (data_bytes, data_storage_class) = sqlite_bytes(row.get_ref(1)?)?;
-        out.push(CursorStoreBlobRow {
-            id: row.get(0)?,
-            data_bytes: data_bytes.to_vec(),
-            data_storage_class,
+    let mut inputs = CursorClockInputs::default();
+    for id in message_ids {
+        if !inputs.messages.contains_key(id) {
+            if let Some(row) = read_blob_row(&snapshot, layout, id)? {
+                inputs.messages.insert(row.id, row.data_bytes);
+            }
+        }
+    }
+    if let Some(root_blob_id) = root_blob_id {
+        let read = |id: &str| -> Result<Option<Vec<u8>>> {
+            Ok(read_blob_row(&snapshot, layout, id)?.map(|row| row.data_bytes))
+        };
+        inputs.steps = read_turn_steps(root_blob_id, read).unwrap_or_else(|error| {
+            tracing::warn!(
+                path = %path.display(),
+                error = %error,
+                "Cursor turn list does not parse; its messages keep coarse clocks"
+            );
+            Vec::new()
         });
     }
-    drop(rows);
-    drop(statement);
     snapshot.commit()?;
-    Ok(out)
+    Ok(inputs)
+}
+
+/// Root field 8 lists the turns, oldest first. A turn's field 1 is an agent
+/// turn: field 1 names the user message blob, field 2 each step blob in order,
+/// and field 17 the turn's own clock (3 started, 4 ended).
+fn read_turn_steps(
+    root_blob_id: &str,
+    read_blob: impl Fn(&str) -> Result<Option<Vec<u8>>>,
+) -> Result<Vec<CursorStep>> {
+    let Some(root) = read_blob(root_blob_id)? else {
+        return Ok(Vec::new());
+    };
+    let mut steps = Vec::new();
+    for (_, turn_id) in blob_id_fields(&root, "root", &[8])? {
+        let Some(turn_bytes) = read_blob(&turn_id)? else {
+            continue;
+        };
+        let Some(turn) = proto_message(&proto_fields(&turn_bytes)?, 1) else {
+            continue;
+        };
+        let turn_started_at = proto_message(&turn, 17).and_then(|clock| proto_clock(&clock, 3));
+        for (field, value) in &turn {
+            let (1 | 2, ProtoValue::Bytes(id)) = (field, value) else {
+                continue;
+            };
+            let Some(bytes) = read_blob(&hex_bytes(id))? else {
+                continue;
+            };
+            let fields = proto_fields(&bytes)?;
+            steps.extend(if *field == 1 {
+                prompt_step(&fields, turn_started_at)
+            } else {
+                turn_step(&fields)
+            });
+        }
+    }
+    Ok(steps)
+}
+
+fn prompt_step(fields: &ProtoFields<'_>, turn_started_at: Option<i64>) -> Option<CursorStep> {
+    Some(CursorStep::Prompt {
+        text: proto_text(fields, 1)?,
+        at_ms: proto_clock(fields, 25).or(turn_started_at)?,
+    })
+}
+
+/// A step is one of: a reply (field 1: text 1, started 2, completed 3), a tool
+/// call (field 2: call id 57, started 59, completed 60) or a thought (field 3:
+/// text 1, started 3, completed 4). Older Cursor stores have no reply end.
+fn turn_step(fields: &ProtoFields<'_>) -> Option<CursorStep> {
+    if let Some(tool) = proto_message(fields, 2) {
+        return Some(CursorStep::Tool {
+            call_id: proto_text(&tool, 57)?,
+            started_at_ms: proto_clock(&tool, 59)?,
+            completed_at_ms: proto_clock(&tool, 60),
+        });
+    }
+    let (text, started, completed) = match proto_message(fields, 1) {
+        Some(reply) => (reply, 2, 3),
+        None => (proto_message(fields, 3)?, 3, 4),
+    };
+    Some(CursorStep::Text {
+        at_ms: proto_clock(&text, completed).or_else(|| proto_clock(&text, started))?,
+        text: proto_text(&text, 1)?,
+    })
 }
 
 /// Read only metadata, the current root blob and the compaction archives it
@@ -1311,35 +1402,90 @@ pub(crate) fn cursor_conversation_order(
 /// The 32-byte blob ids in `fields` of a Cursor root or archive protobuf, in
 /// order, as `(field, hex id)`. Other fields are skipped unread.
 fn blob_id_fields(bytes: &[u8], what: &str, fields: &[u64]) -> Result<Vec<(u64, String)>> {
-    let mut index = 0usize;
     let mut ids = Vec::new();
+    for (field, value) in proto_fields(bytes).with_context(|| format!("Cursor {what}"))? {
+        let ProtoValue::Bytes(value) = value else {
+            continue;
+        };
+        if !fields.contains(&field) {
+            continue;
+        }
+        if value.len() != 32 {
+            bail!(
+                "Cursor {what} field {field} blob id has length {}, expected 32",
+                value.len()
+            );
+        }
+        ids.push((field, hex_bytes(value)));
+    }
+    Ok(ids)
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ProtoValue<'a> {
+    Varint(u64),
+    Bytes(&'a [u8]),
+}
+
+type ProtoFields<'a> = Vec<(u64, ProtoValue<'a>)>;
+
+/// One protobuf message's own fields, in order. Fixed-width fields are
+/// skipped: nothing here reads one.
+fn proto_fields(bytes: &[u8]) -> Result<ProtoFields<'_>> {
+    let mut index = 0usize;
+    let mut fields = Vec::new();
     while index < bytes.len() {
         let key = read_varint(bytes, &mut index)?;
-        let field_number = key >> 3;
         match key & 0x07 {
-            0 => {
-                read_varint(bytes, &mut index)?;
-            }
+            0 => fields.push((
+                key >> 3,
+                ProtoValue::Varint(read_varint(bytes, &mut index)?),
+            )),
             1 => skip(bytes, &mut index, 8)?,
             2 => {
                 let length = usize::try_from(read_varint(bytes, &mut index)?)
                     .context("protobuf length exceeds usize")?;
-                let value = take(bytes, &mut index, length)?;
-                if fields.contains(&field_number) {
-                    if value.len() != 32 {
-                        bail!(
-                            "Cursor {what} field {field_number} blob id has length {}, expected 32",
-                            value.len()
-                        );
-                    }
-                    ids.push((field_number, hex_bytes(value)));
-                }
+                fields.push((
+                    key >> 3,
+                    ProtoValue::Bytes(take(bytes, &mut index, length)?),
+                ));
             }
             5 => skip(bytes, &mut index, 4)?,
-            wire => bail!("unsupported Cursor {what} protobuf wire type {wire}"),
+            wire => bail!("unsupported protobuf wire type {wire}"),
         }
     }
-    Ok(ids)
+    Ok(fields)
+}
+
+fn proto_bytes<'a>(fields: &ProtoFields<'a>, number: u64) -> Option<&'a [u8]> {
+    fields.iter().find_map(|(field, value)| match value {
+        ProtoValue::Bytes(bytes) if *field == number => Some(*bytes),
+        _ => None,
+    })
+}
+
+fn proto_message<'a>(fields: &ProtoFields<'a>, number: u64) -> Option<ProtoFields<'a>> {
+    proto_fields(proto_bytes(fields, number)?).ok()
+}
+
+fn proto_text(fields: &ProtoFields<'_>, number: u64) -> Option<String> {
+    Some(
+        std::str::from_utf8(proto_bytes(fields, number)?)
+            .ok()?
+            .to_string(),
+    )
+}
+
+/// An epoch-ms field. A value outside 2020 to 2100 is some other number under
+/// a field this reader misread, never a time.
+fn proto_clock(fields: &ProtoFields<'_>, number: u64) -> Option<i64> {
+    const CLOCK_RANGE_MS: std::ops::Range<i64> = 1_577_836_800_000..4_102_444_800_000;
+    fields.iter().find_map(|(field, value)| match value {
+        ProtoValue::Varint(value) if *field == number => i64::try_from(*value)
+            .ok()
+            .filter(|at| CLOCK_RANGE_MS.contains(at)),
+        _ => None,
+    })
 }
 
 fn read_varint(bytes: &[u8], index: &mut usize) -> Result<u64> {
@@ -1538,14 +1684,14 @@ mod tests {
         let rows = read_cursor_blob_rows(&path, &[MESSAGE_ID.to_string()]).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].data_storage_class, SqliteStorageClass::Blob);
-        let prompts = read_cursor_prompt_blobs(&path).unwrap();
-        assert_eq!(
-            prompts
-                .iter()
-                .map(|row| row.id.as_str())
-                .collect::<Vec<_>>(),
-            vec![MESSAGE_ID]
-        );
+        let clocks = read_cursor_clock_inputs(
+            &path,
+            Some(ROOT_ID),
+            &[MESSAGE_ID.to_string(), "ff".repeat(32)],
+        )
+        .unwrap();
+        assert_eq!(clocks.messages.keys().collect::<Vec<_>>(), vec![MESSAGE_ID]);
+        assert!(clocks.steps.is_empty(), "a root with no turn list");
         assert_eq!(
             read_store_created_at(&path),
             DateTime::from_timestamp_millis(1797809654087)
@@ -1879,6 +2025,136 @@ mod tests {
             .position(|(kind, _)| kind == "root_observation")
             .unwrap();
         assert!(archive_at < observation_at);
+    }
+
+    /// A length-delimited protobuf field, and a varint one.
+    fn message(field: u64, bytes: &[u8]) -> Vec<u8> {
+        let mut out = varint(field << 3 | 2);
+        out.extend(varint(bytes.len() as u64));
+        out.extend_from_slice(bytes);
+        out
+    }
+
+    fn number(field: u64, value: u64) -> Vec<u8> {
+        [varint(field << 3), varint(value)].concat()
+    }
+
+    fn varint(mut value: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        while value >= 0x80 {
+            out.push(value as u8 | 0x80);
+            value >>= 7;
+        }
+        out.push(value as u8);
+        out
+    }
+
+    /// The shapes Grok 2.0.25 wrote on 2026-12-21, checked against a wall
+    /// clock kept outside it; Cursor's December 2026 replies have no end.
+    #[test]
+    fn turn_steps_carry_the_clock_each_step_recorded() {
+        let at = 1_797_867_260_000_u64;
+        let blobs = HashMap::from([
+            (id(1), message(8, &[2; 32])),
+            (
+                id(2),
+                message(
+                    1,
+                    &[
+                        message(1, &[3; 32]),
+                        message(2, &[4; 32]),
+                        message(2, &[5; 32]),
+                        message(2, &[6; 32]),
+                        message(2, &[7; 32]),
+                        message(17, &[number(3, at), number(4, at + 9_000)].concat()),
+                    ]
+                    .concat(),
+                ),
+            ),
+            (
+                id(3),
+                [message(1, b"count lines"), number(25, at + 100)].concat(),
+            ),
+            (
+                id(4),
+                message(
+                    3,
+                    &[
+                        message(1, b"a thought"),
+                        number(2, 257),
+                        number(3, at + 200),
+                        number(4, at + 450),
+                    ]
+                    .concat(),
+                ),
+            ),
+            (
+                id(5),
+                message(
+                    2,
+                    &[
+                        message(8, b""),
+                        message(57, b"call_1"),
+                        number(59, at + 500),
+                        number(60, at + 6_600),
+                    ]
+                    .concat(),
+                ),
+            ),
+            // Still running, and a reply that says only when it started.
+            (
+                id(6),
+                message(
+                    2,
+                    &[message(57, b"call_2"), number(59, at + 7_000)].concat(),
+                ),
+            ),
+            (
+                id(7),
+                message(1, &[message(1, b"3 lines"), number(2, at + 8_000)].concat()),
+            ),
+        ]);
+        let ms = |offset: i64| at as i64 + offset;
+        let steps = read_turn_steps(&id(1), |id| Ok(blobs.get(id).cloned())).unwrap();
+        assert_eq!(
+            steps,
+            vec![
+                CursorStep::Prompt {
+                    text: "count lines".into(),
+                    at_ms: ms(100)
+                },
+                CursorStep::Text {
+                    text: "a thought".into(),
+                    at_ms: ms(450)
+                },
+                CursorStep::Tool {
+                    call_id: "call_1".into(),
+                    started_at_ms: ms(500),
+                    completed_at_ms: Some(ms(6_600)),
+                },
+                CursorStep::Tool {
+                    call_id: "call_2".into(),
+                    started_at_ms: ms(7_000),
+                    completed_at_ms: None,
+                },
+                CursorStep::Text {
+                    text: "3 lines".into(),
+                    at_ms: ms(8_000)
+                },
+            ]
+        );
+        // A prompt with no clock of its own takes its turn's; a small number
+        // under a clock field is not a time.
+        let mut blobs = blobs;
+        blobs.insert(id(3), [message(1, b"count lines"), number(25, 7)].concat());
+        let steps = read_turn_steps(&id(1), |id| Ok(blobs.get(id).cloned())).unwrap();
+        assert_eq!(
+            steps[0],
+            CursorStep::Prompt {
+                text: "count lines".into(),
+                at_ms: ms(0)
+            }
+        );
     }
 
     #[test]

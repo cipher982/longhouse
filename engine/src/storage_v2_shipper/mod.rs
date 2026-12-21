@@ -46,6 +46,7 @@ use crate::storage_v2_wire::{
 use crate::storage_v2_wire::{StorageV2Render, StorageV2ResumeQuery, StorageV2SessionFacts};
 
 mod cursor_acp_source;
+mod cursor_clocks;
 mod cursor_store_source;
 mod opencode_source;
 mod pending;
@@ -60,6 +61,7 @@ mod shipper_dst;
 mod skipped_source;
 
 pub(crate) use self::cursor_acp_source::*;
+use self::cursor_clocks::cursor_message_clocks;
 pub(crate) use self::cursor_store_source::*;
 pub(crate) use self::opencode_source::*;
 pub(crate) use self::pending::*;
@@ -1784,7 +1786,7 @@ mod tests {
 
     #[test]
     fn cursor_prompt_clock_reads_every_stamp_cursor_writes() {
-        use cursor_store_source::cursor_prompt_clock;
+        use cursor_clocks::cursor_prompt_clock;
         let at = |text: &str| cursor_prompt_clock(text).map(|t| t.to_rfc3339());
         assert_eq!(
             at(
@@ -1813,7 +1815,6 @@ mod tests {
 
     #[test]
     fn repeated_prompts_and_later_stamp_blocks_each_get_their_own_time() {
-        use cursor_store_source::cursor_message_clocks;
         let stamp = "<timestamp>Tuesday, Dec 1, 2026, 9:02 PM (UTC-5)</timestamp>\n<user_query>\nyes\n</user_query>";
         let plain = serde_json::to_vec(&serde_json::json!({"role":"user","content":[
             {"type":"text","text": stamp}]}))
@@ -1840,14 +1841,17 @@ mod tests {
             ("yes".to_string(), at("2026-12-02T02:02:45Z")),
         ];
         let start = at("2026-11-30T21:11:46Z").timestamp_micros();
-        let clocks = cursor_message_clocks(&ids, &blobs, start, &prompt_times);
+        let inputs = cursor_store::CursorClockInputs {
+            messages: blobs,
+            steps: Vec::new(),
+        };
+        let clocks = cursor_message_clocks(&ids, &inputs, start, &prompt_times);
         assert_eq!(clocks[0], at("2026-12-02T02:02:05Z").timestamp_micros());
         assert_eq!(clocks[2], at("2026-12-02T02:02:45Z").timestamp_micros());
     }
 
     #[test]
     fn cursor_message_clocks_follow_prompts_and_keep_root_order() {
-        use cursor_store_source::cursor_message_clocks;
         let user = |stamp: &str, text: &str| {
             serde_json::to_vec(&serde_json::json!({"role":"user","content":[{"type":"text",
                 "text": format!("<timestamp>{stamp}</timestamp>\n<user_query>\n{text}\n</user_query>")}]}))
@@ -1891,7 +1895,11 @@ mod tests {
         let start = DateTime::parse_from_rfc3339("2026-11-30T21:11:46Z")
             .unwrap()
             .timestamp_micros();
-        let clocks = cursor_message_clocks(&ids, &blobs, start, &prompt_times);
+        let inputs = cursor_store::CursorClockInputs {
+            messages: blobs,
+            steps: Vec::new(),
+        };
+        let clocks = cursor_message_clocks(&ids, &inputs, start, &prompt_times);
         let us = |rfc: &str| {
             DateTime::parse_from_rfc3339(rfc)
                 .unwrap()

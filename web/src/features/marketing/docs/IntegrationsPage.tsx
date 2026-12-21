@@ -192,12 +192,10 @@ longhouse omp`}
       </p>
       <p>
         <strong>Grok Build</strong> is search only. Longhouse syncs sessions from
-        Grok Build 2.x and does not read history from the older Grok CLI. Each
-        message is dated from the start of its session for now, because Grok
-        Build does not save a time with each prompt. Installing Grok Build can
-        also point the <code>cursor-agent</code> command at Grok. If that
-        happens, <code>longhouse cursor</code> stops before launch and tells you
-        how to use the Cursor CLI again.
+        Grok Build 2.x and does not read history from the older Grok CLI.
+        Installing Grok Build can also point the <code>cursor-agent</code>{" "}
+        command at Grok. If that happens, <code>longhouse cursor</code> stops
+        before launch and tells you how to use the Cursor CLI again.
       </p>
 
       <h2>Import an existing machine</h2>

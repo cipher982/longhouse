@@ -78,7 +78,9 @@ pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // v14: unwrap legacy `Longhouse Console continuation context:` wrappers on
 // Cursor user messages, and classify Cursor's internal auto-continuation prompt
 // as a provider notification even when `prompt_history.json` is absent.
-pub(crate) const CURSOR_PARSER_REVISION: &str = "cursor-store-render-v14-console-cleanup";
+// v15: a message is dated by its own step in the root's turn list, where the
+// store keeps one. Replays sessions whose rows sat at the session's start.
+pub(crate) const CURSOR_PARSER_REVISION: &str = "cursor-store-render-v15-step-clocks";
 
 /// What the host normalizer reports: every parser revision a rebuild can run.
 /// A bump of either makes the host render shadow compare stored envelopes again.
