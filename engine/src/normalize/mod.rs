@@ -63,7 +63,9 @@ pub(crate) mod render;
 // v18: Codex async `AgentMessage` records (`request_user_input_async`,
 // `send_message_to_user_async`) emitted only under `event_msg/item_completed`
 // with `delivery: "async"` are parsed as durable assistant messages.
-pub(crate) const PARSER_REVISION: &str = "engine-parser-v18";
+// v19: Codex and OpenCode retain worker labels. OpenCode resolves a
+// single child per task and OMP rejects a self-parent in its header.
+pub(crate) const PARSER_REVISION: &str = "engine-parser-v19";
 pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // v7: failed/aborted managed prose remains inspectable as abandoned output,
 // without authorizing it as a committed head reply. Replay historical sources.
@@ -80,7 +82,8 @@ pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // as a provider notification even when `prompt_history.json` is absent.
 // v15: a message is dated by its own step in the root's turn list, where the
 // store keeps one. Replays sessions whose rows sat at the session's start.
-pub(crate) const CURSOR_PARSER_REVISION: &str = "cursor-store-render-v15-step-clocks";
+// v16: a Task call's description is also intent in the input form.
+pub(crate) const CURSOR_PARSER_REVISION: &str = "cursor-store-render-v16-input-intent";
 
 /// What the host normalizer reports: every parser revision a rebuild can run.
 /// A bump of either makes the host render shadow compare stored envelopes again.
