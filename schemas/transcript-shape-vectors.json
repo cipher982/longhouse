@@ -199,6 +199,13 @@
   },
   {
    "provider": "codex",
+   "shape": "event_msg/item_completed/CollabAgentToolCall",
+   "version": null,
+   "classified": true,
+   "line": "{\"timestamp\":\"2026-11-21T22:00:03.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"CollabAgentToolCall\",\"id\":\"call_wait1\",\"tool\":\"wait\",\"status\":\"completed\",\"sender_thread_id\":\"019e0000-0000-7000-8000-000000000001\",\"receiver_thread_ids\":[\"019e0000-0000-7000-8000-000000000002\"],\"receiver_agents\":[],\"agents_states\":{}}}}"
+  },
+  {
+   "provider": "codex",
    "shape": "event_msg/stream_error",
    "version": null,
    "classified": true,

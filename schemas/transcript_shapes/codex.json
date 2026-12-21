@@ -114,6 +114,11 @@
     "tool",
     "type"
    ],
+   "required_keys": [
+    "tool",
+    "status",
+    "receiver_thread_ids"
+   ],
    "evidence": "spawn_agent with status completed becomes a delegation.spawn fact (extract_codex_collab_spawn); other collab tools name existing children"
   },
   "event_msg/item_completed/CommandExecution": {

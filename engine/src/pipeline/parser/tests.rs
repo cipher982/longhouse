@@ -823,6 +823,37 @@ fn omp_session_without_parent_has_no_delegation_observation() {
 }
 
 #[test]
+fn delegation_omp_header_distinguishes_archive_lineage_from_active_tasks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("child.jsonl");
+    for fixture in [
+        include_str!("../../../tests/fixtures/golden/omp/task-child.jsonl"),
+        include_str!("../../../tests/fixtures/golden/omp/fork-child.jsonl"),
+    ] {
+        std::fs::write(&path, fixture).unwrap();
+        let result = parse_session_file_with_provider(&path, 0, Some("omp")).unwrap();
+        assert_eq!(
+            result.metadata.parent_provider_session_id.as_deref(),
+            Some("native-parent")
+        );
+        assert!(result.metadata.is_sidechain);
+        assert!(!result
+            .provider_facts
+            .iter()
+            .any(|f| matches!(f.kind.as_str(), "delegation.spawn" | "delegation.activity")));
+    }
+    let task = include_str!("../../../tests/fixtures/golden/omp/task-child.jsonl");
+    std::fs::write(&path, task.replace("native-parent", "native-task-child")).unwrap();
+    let result = parse_session_file_with_provider(&path, 0, Some("omp")).unwrap();
+    assert_eq!(result.metadata.parent_provider_session_id, None);
+    assert!(!result.metadata.is_sidechain);
+    assert!(!result
+        .provider_facts
+        .iter()
+        .any(|f| f.kind.starts_with("delegation.")));
+}
+
+#[test]
 fn omp_unknown_and_malformed_records_never_leave_the_omp_lane() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("adversarial.jsonl");
@@ -4360,58 +4391,16 @@ fn test_codex_native_spawn_activity_preserves_child_alias_and_parent_tool_edge()
 }
 
 #[test]
-fn test_codex_collab_spawn_item_emits_spawn_fact() {
+fn delegation_codex_collab_spawn_item_emits_spawn_fact() {
     let dir = tempfile::tempdir().unwrap();
     let parent_id = "019e0000-0000-7000-8000-000000000001";
     let child_id = "019e0000-0000-7000-8000-000000000002";
-    let lines = [
-        serde_json::json!({
-            "timestamp": "2026-11-21T22:00:00.000Z",
-            "type": "session_meta",
-            "payload": {"session_id": parent_id, "id": parent_id, "cli_version": "0.171.0"}
-        }),
-        // Shape written by codex 0.171.0 (provider-nightly census).
-        serde_json::json!({
-            "timestamp": "2026-11-21T22:00:02.000Z",
-            "type": "event_msg",
-            "payload": {
-                "type": "item_completed",
-                "item": {
-                    "type": "CollabAgentToolCall",
-                    "id": "call_spawn1",
-                    "tool": "spawn_agent",
-                    "status": "completed",
-                    "sender_thread_id": parent_id,
-                    "receiver_thread_ids": [child_id],
-                    "receiver_agents": [{"thread_id": child_id, "agent_nickname": "Ada", "agent_role": "default"}],
-                    "prompt": "do the thing",
-                    "model": "gpt-5.5",
-                    "reasoning_effort": "low",
-                    "agents_states": {child_id: {"status": "pending_init"}}
-                }
-            }
-        }),
-        serde_json::json!({
-            "timestamp": "2026-11-21T22:00:03.000Z",
-            "type": "event_msg",
-            "payload": {
-                "type": "item_completed",
-                "item": {
-                    "type": "CollabAgentToolCall",
-                    "id": "call_wait1",
-                    "tool": "wait",
-                    "status": "completed",
-                    "sender_thread_id": parent_id,
-                    "receiver_thread_ids": [child_id],
-                    "receiver_agents": [],
-                    "agents_states": {}
-                }
-            }
-        }),
-    ]
-    .map(|v| v.to_string());
     let path = dir.path().join(format!("rollout-{parent_id}.jsonl"));
-    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    std::fs::write(
+        &path,
+        include_str!("../../../tests/fixtures/golden/codex/rollout-spawn.jsonl"),
+    )
+    .unwrap();
 
     let result = parse_session_file(&path, 0).unwrap();
     let spawns: Vec<_> = result
@@ -4424,6 +4413,13 @@ fn test_codex_collab_spawn_item_emits_spawn_fact() {
     assert_eq!(child["provider_session_id"].as_str(), Some(child_id));
     assert_eq!(child["parent_tool_call_id"].as_str(), Some("call_spawn1"));
     assert_eq!(child["metadata"]["model"].as_str(), Some("gpt-5.5"));
+    // The fixture reverses the receiver descriptors relative to the ids.
+    assert_eq!(child["metadata"]["agent_nickname"], "Ada");
+    assert_eq!(child["metadata"]["agent_role"], "default");
+    assert!(child["metadata"].get("prompt").is_none());
+    let second = &spawns[0].payload["children"][1];
+    assert_eq!(second["metadata"]["agent_nickname"], "Grace");
+    assert_eq!(second["metadata"]["agent_role"], "reviewer");
 }
 
 #[test]

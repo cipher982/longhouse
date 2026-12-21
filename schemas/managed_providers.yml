@@ -623,12 +623,12 @@ providers:
       canary: codex_orchestration_signals
       trigger: turn_end
     delegation.spawn:
-      disposition: not_implemented
-      raw_source: session_meta/source.subagent.thread_spawn
+      disposition: implemented
+      raw_source: "CollabAgentToolCall spawn_agent receiver_thread_ids or started SubAgentActivity; child source.subagent.thread_spawn supplies lineage"
+      fixture: engine/tests/fixtures/golden/codex/rollout-spawn.jsonl
       entrypoints: [cli]
       canary: codex_orchestration_signals
       trigger: spawn_subagent
-      owner_action: "widen CodexSubagentSource to carry depth/agent_nickname/agent_role and expose lineage_kind; parent_thread_id alone is already read"
     delegation.background:
       disposition: upstream_absent
       raw_source: none
@@ -1280,7 +1280,7 @@ providers:
       trigger: turn_end
     delegation.spawn:
       disposition: implemented
-      raw_source: subagents/agent-*.meta.json
+      raw_source: "Agent/Task toolUseResult.agentId and subagents/agent-*.meta.json"
       entrypoints: [cli]
       first_seen_version: "2.1.150"
       fixture: engine/tests/fixtures/golden/claude/claude_fidelity_signals.jsonl
@@ -1746,17 +1746,17 @@ providers:
       canary: opencode_orchestration_signals
       trigger: turn_end
     delegation.spawn:
-      disposition: not_implemented
-      raw_source: session.parent_id + part.data.callID
+      disposition: implemented
+      raw_source: "task part state.metadata.sessionId or task output id with part.data.callID; child session.parent_id supplies lineage"
+      fixture: engine/tests/fixtures/golden/opencode/task_orchestration_shape_fixture.json
       canary: opencode_orchestration_signals
       trigger: spawn_subagent
-      owner_action: "consume the task_child lineage the parser already resolves as a served delegation signal; nested depth is not modelled (opencode_task_child_evidence walks one level)"
     delegation.background:
       disposition: not_implemented
       raw_source: part.data.state.metadata.background+jobId
       canary: opencode_orchestration_signals
       trigger: background_work
-      owner_action: "read background/jobId into OpenCodeTaskChildEvidence; only reachable when OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS is set"
+      owner_action: "Task metadata and activity retain background/jobId. A complete live task registry still needs provider evidence."
     delegation.workflow:
       disposition: upstream_absent
       raw_source: none
@@ -2324,7 +2324,7 @@ providers:
       trigger: turn_end
     delegation.spawn:
       disposition: implemented
-      raw_source: "INVOKE_SUBAGENT result content (child conversationId, logAbsoluteUri)"
+      raw_source: "INVOKE_SUBAGENT and swarm add results with a child conversationId"
       fixture: engine/tests/fixtures/golden/antigravity/native.jsonl
       canary: antigravity_orchestration_signals
       trigger: spawn_subagent
@@ -2801,7 +2801,7 @@ providers:
       raw_source: tool-call/Task + input.subagent_type
       canary: cursor_orchestration_signals
       trigger: spawn_subagent
-      owner_action: "tag the Task tool call as an orchestration node and retain subagent_type; no provider lineage key exists, so the child stays a visible top-level session with lineage_source unknown"
+      owner_action: "The shared Cursor and Grok Build parser keeps Task calls and subagent_type. Require an explicit child identifier before linking a session."
     delegation.background:
       disposition: not_implemented
       raw_source: tool-call/Shell block_until_ms:0 + terminals/<id>.txt
@@ -3747,7 +3747,7 @@ providers:
       raw_source: session_header/parentSession
       canary: omp_orchestration_signals
       trigger: spawn_subagent
-      owner_action: "parentSession is already read into child-session lineage; the served delegation signal still has to consume it"
+      owner_action: "parentSession supplies archive lineage for tasks and forks alike. Require a task-specific child identifier before emitting a parent spawn."
     delegation.background:
       disposition: not_implemented
       raw_source: message/toolResult.details.async + custom_message/async-result

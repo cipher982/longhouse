@@ -540,6 +540,15 @@ fn extract_codex_collab_spawn(
             metadata.insert(key.to_string(), value.clone());
         }
     }
+    // The descriptor list can be sparse. Match by native thread, never
+    // position, and keep the receiver list authoritative for membership.
+    let descriptors: std::collections::HashMap<_, _> = item
+        .get("receiver_agents")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|agent| Some((agent.get("thread_id")?.as_str()?, agent)))
+        .collect();
     let children: Vec<Value> = item
         .get("receiver_thread_ids")
         .and_then(Value::as_array)
@@ -557,7 +566,20 @@ fn extract_codex_collab_spawn(
                     Value::from(parent_tool_call_id),
                 );
             }
-            child.insert("metadata".to_string(), Value::Object(metadata.clone()));
+            let mut labels = metadata.clone();
+            if let Some(agent) = descriptors.get(id) {
+                for key in ["agent_nickname", "agent_role"] {
+                    if let Some(value) = agent
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        labels.insert(key.to_string(), Value::from(bounded_text(value, 128)));
+                    }
+                }
+            }
+            child.insert("metadata".to_string(), Value::Object(labels));
             Value::Object(child)
         })
         .collect();

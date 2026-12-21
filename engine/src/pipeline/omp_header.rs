@@ -143,7 +143,6 @@ pub fn read_session_header_from(
             .ok_or_else(|| anyhow::anyhow!("OMP session header has no cwd"))?
             .to_string();
         return Ok(OmpSessionHeader {
-            native_id,
             cwd,
             timestamp: value
                 .get("timestamp")
@@ -153,8 +152,11 @@ pub fn read_session_header_from(
                 .get("parentSession")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|value| !value.is_empty())
+                // Match the delegation.metadata check. A bad parent cannot
+                // hide the root from the timeline or create a cycle.
+                .filter(|value| !value.is_empty() && *value != native_id)
                 .map(str::to_string),
+            native_id,
         });
     }
 }

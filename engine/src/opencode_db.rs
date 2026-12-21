@@ -2517,11 +2517,13 @@ struct OpenCodeTaskActivityEvidence {
 }
 
 fn opencode_task_output_child_id(output: &str) -> Option<&str> {
-    let start = output.find("<task id=\"")? + "<task id=\"".len();
-    let rest = &output[start..];
-    let end = rest.find('"')?;
-    let id = rest[..end].trim();
-    (!id.is_empty()).then_some(id)
+    // Only a native task envelope identifies a child. The result can
+    // itself quote other tasks, and bg_N job handles are reusable.
+    let rest = output.trim_start().strip_prefix("<task id=\"")?;
+    let (id, _) = rest.split_once('"')?;
+    id.strip_prefix("ses_")
+        .filter(|suffix| !suffix.is_empty() && !suffix.contains(char::is_whitespace))
+        .map(|_| id)
 }
 
 fn opencode_task_spawn_evidence(part_data: &Value) -> Option<OpenCodeTaskSpawnEvidence> {
@@ -2552,6 +2554,11 @@ fn opencode_task_spawn_evidence(part_data: &Value) -> Option<OpenCodeTaskSpawnEv
         .filter(|call_id| !call_id.trim().is_empty())
         .map(str::to_string);
     let mut metadata = metadata_value.as_object().cloned().unwrap_or_default();
+    if let Some(description) = string_field(input, &["description"]) {
+        metadata
+            .entry("description")
+            .or_insert_with(|| Value::String(description.chars().take(255).collect()));
+    }
     // The agent selector is native input when OpenCode does not repeat it in
     // state.metadata. Preserve the provider spelling rather than normalizing it.
     if !metadata.contains_key("agent") {
@@ -2648,13 +2655,9 @@ fn opencode_task_child_evidence(
         if metadata_parent.is_some_and(|value| value != parent_provider_session_id) {
             continue;
         }
-        let child_matches = evidence.child_provider_session_id == child_provider_session_id
-            || state
-                .get("output")
-                .and_then(Value::as_str)
-                .and_then(opencode_task_output_child_id)
-                == Some(child_provider_session_id);
-        if !child_matches {
+        // Use the same identity as the parent's spawn and activity facts.
+        // A different id in the output cannot bind a second child.
+        if evidence.child_provider_session_id != child_provider_session_id {
             continue;
         }
         let agent = string_field(
@@ -4780,6 +4783,9 @@ mod tests {
             .iter()
             .find(|fact| fact.kind == "delegation.spawn")
             .expect("parent task evidence emits a spawn fact");
+        let metadata = &spawn_fact.payload["children"][0]["metadata"];
+        assert_eq!(metadata["description"], "Inspect parser");
+        assert!(metadata.get("prompt").is_none());
         assert_eq!(
             spawn_fact
                 .payload
@@ -4822,6 +4828,29 @@ mod tests {
         assert_eq!(activity_fact.payload["metadata"]["background"], true);
         assert_eq!(activity_fact.payload["metadata"]["jobId"], "ses_test");
     }
+    #[test]
+    fn delegation_opencode_task_ids_and_activity_follow_provider_evidence() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/golden/opencode/task_orchestration_shape_fixture.json"
+        ))
+        .unwrap();
+        for part in fixture["parent"]["parts"].as_array().unwrap() {
+            let evidence = opencode_task_activity_evidence(&part["data"]).unwrap();
+            assert_eq!(evidence.child_provider_session_id, "ses_child_native");
+            assert_eq!(evidence.kind, part["data"]["state"]["status"]);
+            assert_eq!(evidence.tool_call_id.as_deref(), Some("call_task_native"));
+        }
+        assert!(
+            opencode_task_spawn_evidence(&fixture["no_link_negative"]["part"]["data"]).is_none()
+        );
+        for output in [
+            r#"<task id="bg_7">Done</task>"#,
+            r#"Example: <task id="ses_other">"#,
+        ] {
+            assert!(opencode_task_output_child_id(output).is_none());
+        }
+    }
+
     #[test]
     fn opencode_task_activity_preserves_failure_and_rejects_reusable_job_id() {
         let failed = json!({
@@ -4989,6 +5018,22 @@ mod tests {
             .unwrap()
             .expect("completed output identifies the child");
         assert_eq!(evidence.tool_call_id.as_deref(), Some("call-late-child"));
+
+        // Once metadata arrives it wins over a conflicting id in the output.
+        let mut updated = task;
+        updated["state"]["metadata"]["sessionId"] = json!("ses_other");
+        conn.execute("UPDATE part SET data = ?1", [updated.to_string()])
+            .unwrap();
+        assert!(
+            opencode_task_child_evidence(&conn, "ses_parent", "ses_late_child")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            opencode_task_child_evidence(&conn, "ses_parent", "ses_other")
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]

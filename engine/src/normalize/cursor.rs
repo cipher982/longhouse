@@ -352,7 +352,7 @@ fn cursor_block_item(kind: &str, role: &str, block: &Value, phase: &ItemFacts) -
         "text" if role == "assistant" => phase.clone(),
         "tool-call" => description_intent(
             block.get("toolName").and_then(Value::as_str),
-            block.get("args"),
+            block.get("args").or_else(|| block.get("input")),
         ),
         _ => ItemFacts::default(),
     }
@@ -555,6 +555,42 @@ mod compaction_tests {
             }))
             .unwrap(),
         }
+    }
+
+    #[test]
+    fn delegation_cursor_task_keeps_the_call_and_result_without_a_child_id() {
+        let args = serde_json::json!({"subagent_type":"explore","description":"Check parser"});
+        let selected = vec![
+            blob(
+                0,
+                "call",
+                serde_json::json!({"role":"assistant","content":[
+                    {"type":"tool-call","toolName":"Task","toolCallId":"call-task","input":args}
+                ]}),
+            ),
+            blob(
+                1,
+                "result",
+                serde_json::json!({"role":"tool","content":[
+                    {"type":"tool-result","toolName":"Task","toolCallId":"call-task","result":"Done"}
+                ]}),
+            ),
+        ];
+        let roots = vec!["call".to_string(), "result".to_string()];
+        let records = render_cursor_records(
+            Some(&roots),
+            &selected,
+            1_779_000_000_000_000,
+            &CursorRenderInputs::default(),
+        )
+        .unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].tool_input_json.as_ref(), Some(&args));
+        assert_eq!(records[0].item.intent.as_deref(), Some("Check parser"));
+        assert_eq!(records[1].tool_output_text.as_deref(), Some("Done"));
+        assert!(records
+            .iter()
+            .all(|r| r.tool_call_id.as_deref() == Some("call-task") && r.thread_id.is_none()));
     }
 
     /// Cursor's summary is a user blob flagged `providerOptions.cursor.isSummary`
