@@ -334,6 +334,57 @@ fn compute_render_append(
     }))
 }
 
+// A managed binding may replace a shadow parent after a child has already
+// linked to it. A path can be reused across conversations. Require both
+// the predecessor epoch and a unique native identity.
+fn rebind_predecessor_children(
+    conn: &Connection,
+    input: &RawObjectCommitInput,
+    owner_id: Option<&str>,
+    retired_predecessors: &[String],
+    commit_seq: i64,
+    commit_ts: &str,
+) -> Result<(), StoreError> {
+    let Some(owner) = owner_id else {
+        return Ok(());
+    };
+    let Some(native) = input
+        .session_facts
+        .get("provider_session_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(());
+    };
+    let canonical = resolve_session_id_by_provider_session_id(
+        conn,
+        &input.provider,
+        native,
+        Some(owner),
+        &input.machine_id,
+    )?;
+    if canonical.as_deref() != Some(input.session_id.as_str()) {
+        return Ok(());
+    }
+    for prior in retired_predecessors {
+        conn.execute(
+            "UPDATE sessions SET subagent_parent_session_id = ?1, commit_seq = ?2, updated_at = ?3 \
+             WHERE subagent_parent_session_id = ?4 AND subagent_parent_provider_session_id = ?5 \
+               AND provider = ?6 AND machine_id = ?7 AND owner_id = ?8 AND tenant_id = ?9 \
+               AND session_id != ?1 AND is_subagent = 1 \
+               AND raw_state != 'retired' AND render_state != 'retired' \
+               AND EXISTS (SELECT 1 FROM sessions p WHERE p.session_id = ?4 \
+                 AND p.provider_session_id = ?5 AND p.provider = ?6 AND p.machine_id = ?7 \
+                 AND p.owner_id = ?8 AND p.tenant_id = ?9)",
+            params![input.session_id, commit_seq, commit_ts, prior, native,
+                    input.provider, input.machine_id, owner, input.tenant_id],
+        )
+        .map_err(StoreError::from)?;
+    }
+    Ok(())
+}
+
 impl CatalogWriteStore {
     pub fn commit_raw_object(&mut self, input: RawObjectCommitInput) -> Result<Value, StoreError> {
         let identity = EnvelopeIdentity {
@@ -982,6 +1033,7 @@ impl CatalogWriteStore {
             timings.preflight_ms = phase_start.elapsed().as_millis() as u64;
             phase_start = Instant::now();
 
+            let mut retired_predecessors = Vec::new();
             if epoch_is_new {
                 if has_predecessor {
                     timings.has_predecessor = true;
@@ -1108,6 +1160,7 @@ impl CatalogWriteStore {
                             .optional()
                             .map_err(StoreError::from)?;
                         if has_active.is_none() {
+                            retired_predecessors.push(rsid.clone());
                             conn.execute(
                                 "UPDATE sessions SET hidden_from_default_timeline = 1, \
                                  raw_state = 'retired', render_state = 'retired', \
@@ -1858,6 +1911,13 @@ impl CatalogWriteStore {
                 input.last_activity_at,
             )?;
 
+            if !retired_predecessors.is_empty() {
+                rebind_predecessor_children(
+                    conn, &input, effective_owner_id.as_deref(), &retired_predecessors,
+                    commit_seq, &commit_ts,
+                )?;
+            }
+
             // 11. Render generation & render_object & live projection
             timings.session_upsert_ms = phase_start.elapsed().as_millis() as u64;
             phase_start = Instant::now();
@@ -2494,8 +2554,18 @@ mod delegation_tests {
     }
 
     fn append(store: &mut CatalogWriteStore, session: Uuid, offset: u64, facts: Value) {
+        append_epoch(store, session, offset, facts, None);
+    }
+
+    fn append_epoch(
+        store: &mut CatalogWriteStore,
+        session: Uuid,
+        offset: u64,
+        facts: Value,
+        predecessor: Option<Uuid>,
+    ) {
         let now = Utc::now();
-        let source = session.to_string();
+        let source = predecessor.unwrap_or(session).to_string();
         let hashes = vec![[offset as u8; 32]];
         let id = compute_envelope_id(&EnvelopeIdentity {
             tenant_id: "test",
@@ -2513,12 +2583,12 @@ mod delegation_tests {
             .commit_raw_object(RawObjectCommitInput {
                 tenant_id: "test".into(),
                 owner_id: Some("1".into()),
-                session_id: source.clone(),
+                session_id: session.to_string(),
                 machine_id: "device".into(),
                 provider: "omp".into(),
                 opaque_source_id: source,
                 source_epoch: session,
-                predecessor_source_epoch: None,
+                predecessor_source_epoch: predecessor,
                 epoch_opened_at: DateTime::UNIX_EPOCH,
                 range_kind: "byte_offset".into(),
                 range_start: offset,
@@ -2584,6 +2654,60 @@ mod delegation_tests {
             params![child.to_string(), parent.to_string()], |r| r.get(0),
         ).unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn replacing_a_shadow_parent_moves_only_children_of_the_same_native_session() {
+        for (replacement_native, ambiguous) in [
+            (Some("root"), false),
+            (Some("root"), true),
+            (Some("new-conversation"), false),
+            (None, false),
+        ] {
+            let mut store = catalog();
+            let shadow = Uuid::new_v4();
+            let managed = Uuid::new_v4();
+            let child = Uuid::new_v4();
+            append(&mut store, shadow, 0, json!({"provider_session_id":"root"}));
+            append(
+                &mut store,
+                child,
+                0,
+                json!({"provider_session_id":"worker", "is_subagent":true,
+                       "parent_provider_session_id":"root", "parent_tool_call_id":"task"}),
+            );
+            if ambiguous {
+                append(
+                    &mut store,
+                    Uuid::new_v4(),
+                    0,
+                    json!({"provider_session_id":"root"}),
+                );
+            }
+            append_epoch(
+                &mut store,
+                managed,
+                0,
+                json!({"provider_session_id":replacement_native}),
+                Some(shadow),
+            );
+            let (parent, call): (String, String) = store
+                .conn
+                .query_row(
+                    "SELECT subagent_parent_session_id, subagent_parent_tool_call_id
+                     FROM sessions WHERE session_id=?1",
+                    params![child.to_string()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            let expected = if replacement_native == Some("root") && !ambiguous {
+                managed
+            } else {
+                shadow
+            };
+            assert_eq!(parent, expected.to_string());
+            assert_eq!(call, "task");
+        }
     }
 
     #[test]
