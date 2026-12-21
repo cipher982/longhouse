@@ -33,7 +33,7 @@ pub struct MachineScopeArgs {
     pub no_projects: bool,
     /// Also import the sessions of a second Claude or Codex account: the folder
     /// you point CLAUDE_CONFIG_DIR or CODEX_HOME at, such as ~/.claude-work.
-    /// Repeat for several accounts; the list replaces the current one.
+    /// Adds to the accounts already on; repeat for several.
     #[arg(long = "account", value_name = "PATH")]
     pub accounts: Vec<PathBuf>,
     /// Stop importing every second account.
@@ -157,13 +157,11 @@ fn scope_from_flags(
     if args.no_accounts {
         next.accounts.clear();
     }
-    if !args.accounts.is_empty() {
-        next.accounts.clear();
-        for path in &args.accounts {
-            let account = AccountHome::at(path, user_home)?;
-            if !next.accounts.contains(&account) {
-                next.accounts.push(account);
-            }
+    // Added, not replaced: "turn this one on" must not turn another off.
+    for path in &args.accounts {
+        let account = AccountHome::at(path, user_home)?;
+        if !next.accounts.contains(&account) {
+            next.accounts.push(account);
         }
     }
     if next.since.is_none() {
@@ -489,6 +487,15 @@ mod tests {
         later.since = Some("now".to_string());
         let kept = scope_from_flags(Some(&scope), &later, &user_home, now()).unwrap();
         assert_eq!(kept.accounts, scope.accounts);
+
+        let team = user_home.join(".codex-team");
+        std::fs::create_dir_all(team.join("sessions")).unwrap();
+        std::fs::write(team.join("auth.json"), "{}").unwrap();
+        let mut second = args();
+        second.accounts = vec![team, work.clone()];
+        let both = scope_from_flags(Some(&scope), &second, &user_home, now()).unwrap();
+        assert_eq!(both.accounts.len(), 2, "turning one on keeps the other");
+        assert!(!narrows(&scope, &both));
 
         let mut off = args();
         off.no_accounts = true;

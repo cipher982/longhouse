@@ -900,10 +900,11 @@ pub fn cmd_import_scope(json: bool) -> anyhow::Result<()> {
         println!("Other accounts on this computer, not imported:");
         for other in &summary.other_accounts {
             println!(
-                "  {:<12} {} ({} sessions)",
+                "  {:<12} {} ({} session{})",
                 other.account.provider,
                 other.account.home.display(),
-                other.sessions
+                other.sessions,
+                if other.sessions == 1 { "" } else { "s" }
             );
         }
     }
