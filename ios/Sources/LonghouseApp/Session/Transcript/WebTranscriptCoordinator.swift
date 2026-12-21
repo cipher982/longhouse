@@ -544,6 +544,7 @@ extension WebTranscriptView {
                 var context: [String: Any] = [
                     "sessionKey": sessionId,
                     "reset": true,
+                    "settled": sessionFactsLoaded,
                     "initialUnread": userDisarmedReturn ? false : (sessionFactsLoaded && sessionUnread),
                     "activityState": sessionActivityState ?? NSNull(),
                     "activeCallCount": sessionActiveCallCount ?? NSNull(),
@@ -556,19 +557,16 @@ extension WebTranscriptView {
                 } else {
                     context["memory"] = NSNull()
                 }
-                let latches = sessionFactsLoaded || initialSavedMemoryJSON != nil
-                return (encodeJSON(context), true, latches)
+                return (encodeJSON(context), true, sessionFactsLoaded)
             }
-            if !hasLatchedDetailUnread && sessionFactsLoaded && !userDisarmedReturn && initialSavedMemoryJSON == nil {
-                var context: [String: Any] = [
+            if !hasLatchedDetailUnread && sessionFactsLoaded && !userDisarmedReturn {
+                let context: [String: Any] = [
                     "sessionKey": sessionId,
-                    "initialUnread": sessionUnread,
+                    "settled": true,
+                    "initialUnread": initialSavedMemoryJSON == nil && sessionUnread,
                     "activityState": sessionActivityState ?? NSNull(),
                     "activeCallCount": sessionActiveCallCount ?? NSNull(),
                 ]
-                if !sessionUnread {
-                    context["initialUnread"] = false
-                }
                 return (encodeJSON(context), false, true)
             }
             return ("null", false, false)
@@ -585,12 +583,12 @@ extension WebTranscriptView {
                   !hasLatchedDetailUnread,
                   sessionFactsLoaded,
                   !userDisarmedReturn,
-                  initialSavedMemoryJSON == nil,
                   !sessionId.isEmpty
             else { return }
             let context: [String: Any] = [
                 "sessionKey": sessionId,
-                "initialUnread": sessionUnread,
+                "settled": true,
+                "initialUnread": initialSavedMemoryJSON == nil && sessionUnread,
                 "activityState": sessionActivityState ?? NSNull(),
                 "activeCallCount": sessionActiveCallCount ?? NSNull(),
             ]

@@ -38,7 +38,7 @@ let currentItems: TranscriptItem[] = [];
 let heldLive: { sessionId: string; held: ReturnType<typeof holdLive> } | null = null;
 let stepLayout: StepLayout | null = null;
 let activeSessionKey: string | null = null;
-let returnState: { memory: ReadingMemory | null; initialUnread: boolean; isRunning: boolean; until: number } | null = null;
+let returnState: { memory: ReadingMemory | null; initialUnread: boolean; isRunning: boolean; settled: boolean; until: number } | null = null;
 let returnExpiryTimer: ReturnType<typeof setTimeout> | null = null;
 let hasAppliedColdUnread = false;
 let currentRowTimes: ReadonlyMap<string, number> = new Map();
@@ -253,6 +253,7 @@ function runPendingReturnPlacement(): void {
   const placement = resolveReturnPlacement({
     memory: returnState.memory,
     expired: Date.now() > returnState.until,
+    settled: returnState.settled,
     initialUnread: returnState.initialUnread,
     isRunning: returnState.isRunning,
     rows: buildReadingRows(currentItems, keys, currentRowTimes),
@@ -284,7 +285,10 @@ export function applyReturnContext(returnContext: ReturnContext | null | undefin
   stick_to_bottom: boolean;
   reading_memory: ReadingMemory | null;
 } {
-  if (
+  if (returnContext && returnState && returnContext.settled) {
+    returnState.settled = true;
+    runPendingReturnPlacement();
+  } else if (
     returnContext &&
     !hasAppliedColdUnread &&
     !returnState &&
@@ -297,6 +301,7 @@ export function applyReturnContext(returnContext: ReturnContext | null | undefin
       memory: null,
       initialUnread: true,
       isRunning: false,
+      settled: Boolean(returnContext.settled),
       until: Date.now() + RETURN_WINDOW_MS,
     };
     runPendingReturnPlacement();
@@ -362,11 +367,15 @@ export function renderTranscript(
             memory: saved,
             initialUnread: coldUnread,
             isRunning,
+            settled: Boolean(returnContext?.settled),
             until: Date.now() + RETURN_WINDOW_MS,
           }
         : null;
   } else if (returnContext) {
     if (nextSessionKey && activeSessionKey === null) activeSessionKey = nextSessionKey;
+    if (returnState && returnContext.settled) {
+      returnState.settled = true;
+    }
     const isRunning = resolveContextIsRunning(returnContext);
     if (
       returnContext.initialUnread &&
@@ -380,6 +389,7 @@ export function renderTranscript(
         memory: null,
         initialUnread: true,
         isRunning: false,
+        settled: Boolean(returnContext.settled),
         until: Date.now() + RETURN_WINDOW_MS,
       };
     }

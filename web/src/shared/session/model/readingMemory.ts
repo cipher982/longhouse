@@ -71,6 +71,8 @@ export interface ReturnContext {
   isRunning?: boolean;
   activityState?: string | null;
   activeCallCount?: number | null;
+  /** True once the fresh server tail has arrived (not just a cached snapshot), so an empty unseen range disarms return immediately. */
+  settled?: boolean;
   reset?: boolean;
   sessionKey?: string | null;
 }
@@ -110,10 +112,6 @@ export function rememberReading(key: string, memory: ReadingMemory): void {
     const oldest = memories.keys().next().value;
     if (oldest !== undefined) memories.delete(oldest);
   }
-}
-
-export function forgetReading(key: string): void {
-  memories.delete(key);
 }
 
 /** Test hook. */
@@ -307,13 +305,14 @@ function pickAnchorFromRange(
 export function resolveReturnPlacement(options: {
   memory: ReadingMemory | null | undefined;
   expired: boolean;
+  settled?: boolean;
   initialUnread: boolean;
   isRunning: boolean;
   rows: readonly ReadingRow[];
   measureTop: (key: string) => number | null;
   viewportHeight: number;
 }): ReturnPlacement {
-  const { memory, expired, initialUnread, isRunning, rows, measureTop, viewportHeight } = options;
+  const { memory, expired, settled = false, initialUnread, isRunning, rows, measureTop, viewportHeight } = options;
 
   if (memory && !memory.atBottom) {
     if (!memory.rowId) return { kind: "none" };
@@ -334,7 +333,7 @@ export function resolveReturnPlacement(options: {
   if (memory && memory.atBottom) {
     if (memory.seenThrough === null) return { kind: "none" };
     const range = unseenRange(rows, memory.seenThrough);
-    if (!range) return { kind: "wait" };
+    if (!range) return settled ? { kind: "none" } : { kind: "wait" };
     return pickAnchorFromRange(rows, range, measureTop, viewportHeight);
   }
 

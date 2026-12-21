@@ -923,4 +923,63 @@ export const scenarios: Scenario[] = [
       return [le("first unseen turn offset from top", top === null ? 9999 : Math.abs(top - 12), 2, "pt")];
     },
   },
+  {
+    name: "return_live_update_after_settled_reopen",
+    about:
+      "After reopening with settled=true and nothing new, return disarms immediately so a subsequent live message stays pinned to the bottom.",
+    async run(h) {
+      const ev = (id: number, role: string, sec: number, extra: Record<string, unknown> = {}) => ({
+        kind: "event",
+        session_id: "s-live-after",
+        timestamp: new Date(Date.parse("2026-12-21T23:00:00Z") + sec * 1000).toISOString(),
+        event: {
+          id,
+          role,
+          timestamp: new Date(Date.parse("2026-12-21T23:00:00Z") + sec * 1000).toISOString(),
+          in_active_context: true,
+          content_text: null,
+          tool_input_json: null,
+          tool_output_text: null,
+          tool_call_id: null,
+          ...extra,
+        },
+      });
+      const base: Record<string, unknown>[] = [];
+      for (let i = 0; i < 20; i++) {
+        base.push(ev(i * 2 + 1, "user", i * 10, { content_text: `Prompt ${i}` }));
+        base.push(ev(i * 2 + 2, "assistant", i * 10 + 5, { content_text: `Reply ${i} with enough lines to scroll.` }));
+      }
+      const m1 = await h.renderProjection(base, true, {
+        sessionKey: "s-live-after",
+        reset: true,
+        settled: true,
+        memory: null,
+        initialUnread: false,
+        activityState: "quiescent",
+        activeCallCount: 0,
+      });
+      // Reopen on the same settled transcript: must disarm immediately.
+      const mReopen = await h.renderProjection(base, true, {
+        sessionKey: "s-live-after",
+        reset: true,
+        settled: true,
+        memory: m1.reading_memory,
+        initialUnread: false,
+        activityState: "quiescent",
+        activeCallCount: 0,
+      });
+      // Live update arrives shortly after: must stay pinned to the bottom.
+      const mLive = await h.renderProjection(
+        [...base, ev(999, "assistant", 500, { content_text: "LIVE_UPDATE_AFTER_SETTLED" })],
+        true,
+      );
+      await h.settle(2);
+      const gap = await h.page.evaluate(() => Math.max(0, document.documentElement.scrollHeight - window.innerHeight - window.scrollY));
+      return [
+        le("disarmed on settled reopen (0=yes)", mReopen.reading_memory !== null ? 0 : 1, 0, "bool"),
+        le("stayed pinned on live update (0=yes)", mLive.stick_to_bottom ? 0 : 1, 0, "bool"),
+        le("gap from bottom", gap, 2, "pt"),
+      ];
+    },
+  },
 ];

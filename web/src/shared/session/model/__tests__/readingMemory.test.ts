@@ -175,6 +175,18 @@ describe("readingMemory", () => {
     expect(
       resolveReturnPlacement({
         memory: { atBottom: true, seenThrough: ms(2), rowId: null, rowOffset: 0 },
+        expired: false,
+        settled: true,
+        initialUnread: false,
+        isRunning: false,
+        rows,
+        measureTop: () => 0,
+        viewportHeight: 600,
+      }),
+    ).toEqual({ kind: "none" });
+    expect(
+      resolveReturnPlacement({
+        memory: { atBottom: true, seenThrough: ms(2), rowId: null, rowOffset: 0 },
         expired: true,
         initialUnread: false,
         isRunning: false,

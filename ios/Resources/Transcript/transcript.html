@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-A+fp66RkZ008x60rnxyKSVslqNSjHqe1KgjV0voLEiA='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-gTQ+MS7+Qmaw1xwY/H2QcR86Im81i1CTAZTqILLHtTE='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -11129,7 +11129,7 @@ summary:has(> .run-dot) {
 	* - `place`: scroll `target.key` to `target.gap` px below the viewport top.
 	*/
 	function resolveReturnPlacement(options) {
-		const { memory, expired, initialUnread, isRunning, rows, measureTop, viewportHeight } = options;
+		const { memory, expired, settled = false, initialUnread, isRunning, rows, measureTop, viewportHeight } = options;
 		if (memory && !memory.atBottom) {
 			if (!memory.rowId) return { kind: "none" };
 			if (measureTop(memory.rowId) !== null) return {
@@ -11147,7 +11147,7 @@ summary:has(> .run-dot) {
 		if (memory && memory.atBottom) {
 			if (memory.seenThrough === null) return { kind: "none" };
 			const range = unseenRange(rows, memory.seenThrough);
-			if (!range) return { kind: "wait" };
+			if (!range) return settled ? { kind: "none" } : { kind: "wait" };
 			return pickAnchorFromRange(rows, range, measureTop, viewportHeight);
 		}
 		if (!memory && initialUnread && !isRunning) {
@@ -12194,6 +12194,7 @@ summary:has(> .run-dot) {
 		const placement = resolveReturnPlacement({
 			memory: returnState.memory,
 			expired: Date.now() > returnState.until,
+			settled: returnState.settled,
 			initialUnread: returnState.initialUnread,
 			isRunning: returnState.isRunning,
 			rows: buildReadingRows(currentItems, keys, currentRowTimes),
@@ -12216,12 +12217,16 @@ summary:has(> .run-dot) {
 		else scheduleReturnExpiry();
 	}
 	function applyReturnContext(returnContext) {
-		if (returnContext && !hasAppliedColdUnread && !returnState && returnContext.initialUnread && !resolveContextIsRunning(returnContext) && isStickingToBottom()) {
+		if (returnContext && returnState && returnContext.settled) {
+			returnState.settled = true;
+			runPendingReturnPlacement();
+		} else if (returnContext && !hasAppliedColdUnread && !returnState && returnContext.initialUnread && !resolveContextIsRunning(returnContext) && isStickingToBottom()) {
 			hasAppliedColdUnread = true;
 			returnState = {
 				memory: null,
 				initialUnread: true,
 				isRunning: false,
+				settled: Boolean(returnContext.settled),
 				until: Date.now() + RETURN_WINDOW_MS
 			};
 			runPendingReturnPlacement();
@@ -12261,10 +12266,12 @@ summary:has(> .run-dot) {
 				memory: saved,
 				initialUnread: coldUnread,
 				isRunning,
+				settled: Boolean(returnContext?.settled),
 				until: Date.now() + RETURN_WINDOW_MS
 			} : null;
 		} else if (returnContext) {
 			if (nextSessionKey && activeSessionKey === null) activeSessionKey = nextSessionKey;
+			if (returnState && returnContext.settled) returnState.settled = true;
 			const isRunning = resolveContextIsRunning(returnContext);
 			if (returnContext.initialUnread && !isRunning && !hasAppliedColdUnread && !returnState && Boolean(shouldStickToBottom)) {
 				hasAppliedColdUnread = true;
@@ -12272,6 +12279,7 @@ summary:has(> .run-dot) {
 					memory: null,
 					initialUnread: true,
 					isRunning: false,
+					settled: Boolean(returnContext.settled),
 					until: Date.now() + RETURN_WINDOW_MS
 				};
 			}

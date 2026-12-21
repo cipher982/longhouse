@@ -56,6 +56,12 @@ final class ReadingMemoryStore {
         persist()
     }
 
+    func forgetAll() {
+        order.removeAll()
+        entries.removeAll()
+        defaults.removeObject(forKey: Self.defaultsKey)
+    }
+
     private func persist() {
         guard let data = try? JSONEncoder().encode(Snapshot(order: order, entries: entries)) else { return }
         defaults.set(data, forKey: Self.defaultsKey)

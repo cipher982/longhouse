@@ -442,6 +442,7 @@ final class AppState: ObservableObject {
         PushNotificationStore.clearAPNSDeviceSyncState()
         TimelineCacheStore.clear()
         TranscriptSnapshotStore.shared.clearAll()
+        ReadingMemoryStore.shared.forgetAll()
         WidgetCenter.shared.reloadAllTimelines()
     }
 
