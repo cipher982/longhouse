@@ -27,45 +27,7 @@ from zerg.qa.universal_agent_harness import _uniform_operation_evidence
 from zerg.qa.universal_agent_harness import register_adapter
 from zerg.qa.universal_agent_harness import run_provider_control_e2e_canary
 
-_CLAUDE_CHANNEL_SERVER_NAME = "longhouse-channel"
-_CLAUDE_CHANNEL_DEVELOPMENT_FLAG = "--dangerously-load-development-channels"
 _PERMISSION_PROMPT_KIND = "permission_prompt"
-
-
-def _build_claude_channel_resume_command(
-    *,
-    provider_session_id: str,
-    longhouse_session_id: str,
-    cwd: str,
-    claude_command: str,
-) -> str:
-    """Build the expected native Claude channel resume command contract."""
-
-    path_export = (
-        'export PATH="$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/opt/homebrew/sbin:'
-        '/usr/local/bin:/usr/local/sbin:/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:$PATH"'
-    )
-    prelude = (
-        f"{path_export}; if ! command -v {shlex.quote(claude_command)} >/dev/null 2>&1; then source ~/.zshrc >/dev/null 2>&1 || true; fi"
-    )
-    command_bits = [
-        claude_command,
-        "--resume",
-        provider_session_id,
-        _CLAUDE_CHANNEL_DEVELOPMENT_FLAG,
-        f"server:{_CLAUDE_CHANNEL_SERVER_NAME}",
-    ]
-    inner = [
-        prelude,
-        f"cd {shlex.quote(cwd)}",
-        f"export LONGHOUSE_MANAGED_SESSION_ID={shlex.quote(longhouse_session_id)}",
-        f"export LONGHOUSE_CHANNEL_SESSION_ID={shlex.quote(longhouse_session_id)}",
-        f"export LONGHOUSE_PROVIDER_SESSION_ID={shlex.quote(provider_session_id)}",
-        f"export LONGHOUSE_CHANNEL_CWD={shlex.quote(cwd)}",
-        "export LONGHOUSE_PERMISSION_HOOK_ENABLED=0",
-        "exec " + " ".join(shlex.quote(part) for part in command_bits),
-    ]
-    return f"zsh -lc {shlex.quote('; '.join(inner))}"
 
 
 def _claude_control_canary(artifact: Mapping[str, Any]) -> dict[str, Any]:
@@ -752,23 +714,16 @@ class ClaudeCodeHarnessAdapter(UniversalProviderAdapter):
         if failure is not None:
             return failure
         assert binary is not None
-        provider_session_id = "11111111-1111-1111-1111-111111111111"
-        longhouse_session_id = "22222222-2222-4222-8222-222222222222"
-        cwd = str(package.path("workspace"))
-        command = _build_claude_channel_resume_command(
-            provider_session_id=provider_session_id,
-            longhouse_session_id=longhouse_session_id,
-            cwd=cwd,
-            claude_command=str(binary),
-        )
+        # The Runtime Host test checks this fixture against the actual attach
+        # command. The launcher resolves the native ID and workspace on resume.
+        fixture = json.loads(Path(__file__).with_name("claude_attach.json").read_text())
+        provider_session_id = fixture["provider_session_id"]
+        longhouse_session_id = fixture["session_id"]
+        command = fixture["exec"]
         assertions = {
-            "uses_resume_flag": f"--resume {provider_session_id}" in command,
-            "does_not_use_session_id_flag": f"--session-id {provider_session_id}" not in command,
-            "exports_longhouse_session_id": f"LONGHOUSE_CHANNEL_SESSION_ID={longhouse_session_id}" in command,
-            "exports_provider_session_id": f"LONGHOUSE_PROVIDER_SESSION_ID={provider_session_id}" in command,
-            "loads_development_channel": _CLAUDE_CHANNEL_DEVELOPMENT_FLAG in command,
-            "loads_longhouse_channel_server": f"server:{_CLAUDE_CHANNEL_SERVER_NAME}" in command,
-            "changes_to_workspace": cwd in command,
+            "resumes_through_launcher": shlex.split(command) == ["exec", "longhouse", "claude", "--resume", longhouse_session_id],
+            "no_identity_exports": "LONGHOUSE_" not in command,
+            "no_raw_provider_id": provider_session_id not in command,
         }
         passed = all(assertions.values())
         raw_path = package.write_json(
@@ -777,7 +732,6 @@ class ClaudeCodeHarnessAdapter(UniversalProviderAdapter):
                 "command": command,
                 "provider_session_id": provider_session_id,
                 "longhouse_session_id": longhouse_session_id,
-                "cwd": cwd,
                 "assertions": assertions,
             },
         )

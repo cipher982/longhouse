@@ -2065,13 +2065,9 @@ def test_resume_reattach_uses_claude_command_shape_and_types_antigravity_as_work
     assert claude["data"]["operation_evidence"]["reattach"]["level"] == "hermetic"
     assert claude["data"]["operation_evidence"]["reattach"]["canary"] == "claude_channel_resume_command_shape"
     assert claude["data"]["assertions"] == {
-        "changes_to_workspace": True,
-        "does_not_use_session_id_flag": True,
-        "exports_longhouse_session_id": True,
-        "exports_provider_session_id": True,
-        "loads_development_channel": True,
-        "loads_longhouse_channel_server": True,
-        "uses_resume_flag": True,
+        "resumes_through_launcher": True,
+        "no_identity_exports": True,
+        "no_raw_provider_id": True,
     }
     assert Path(claude["data"]["raw_resume_command_path"]).is_file()
     antigravity = by_provider["antigravity"]
