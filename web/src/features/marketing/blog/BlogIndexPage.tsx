@@ -31,7 +31,7 @@ export default function BlogIndexPage() {
               <time dateTime="2026-07-18">July 18, 2026</time>
             </div>
             <h2>Longhouse Provider Integrations</h2>
-            <p>Parsing and managed-control paths for Claude Code, Codex CLI, Cursor Agent, OpenCode, Pi Agent, Oh My Pi, and Antigravity CLI.</p>
+            <p>Parsing and managed-control paths for Claude Code, Codex CLI, Cursor Agent, OpenCode, Pi Agent, Oh My Pi, and Antigravity CLI, plus Grok Build session import.</p>
             <span className="blog-post-card-link">Read post <span aria-hidden="true">→</span></span>
           </Link>
         </section>

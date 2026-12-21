@@ -11,6 +11,7 @@ const SUPPORTED_PROVIDERS = [
   "pi",
   "omp",
   "antigravity",
+  "grok",
 ] as const;
 
 function hasFallbackMark(container: HTMLElement): boolean {
@@ -39,7 +40,7 @@ describe("ProviderGlyph", () => {
     expect(screen.getByRole("img", { name: "OMP" })).toBeInTheDocument();
     expect(hasFallbackMark(container)).toBe(false);
   });
-  it.each(["oh-my-pi", "oh my pi", "ohmypi", "cursor-agent", "agy"])("brands provider aliases: %s", (provider) => {
+  it.each(["oh-my-pi", "oh my pi", "ohmypi", "cursor-agent", "agy", "grok-build"])("brands provider aliases: %s", (provider) => {
     const { container } = render(<ProviderGlyph provider={provider} />);
 
     expect(screen.getByRole("img")).toBeInTheDocument();

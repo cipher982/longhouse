@@ -192,6 +192,7 @@ public struct ProviderGlyph: View {
         case "opencode": return "ProviderOpencode"
         case "antigravity": return "ProviderAntigravity"
         case "cursor": return "ProviderCursor"
+        case "grok": return "ProviderGrok"
         default: return nil
         }
     }

@@ -1,15 +1,16 @@
 /**
- * Provider support. Every chip and sentence derives from the generated
- * provider contract: a chip is lit when the contract says Longhouse implements
- * that capability for the provider. This component only turns those facts into
- * copy.
+ * Provider support. For the agents Longhouse launches, every chip and sentence
+ * derives from the generated provider contract: a chip is lit when the contract
+ * says Longhouse implements that capability. Search-only agents are not in the
+ * contract and light the Search chip alone. This component only turns those
+ * facts into copy.
  */
 
-import { getLaunchProviderSupportList, type LaunchProviderSupport } from "@/shared/lib/providers";
+import { getSupportedProviderList, type SupportedProvider } from "@/shared/lib/providers";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 
 type ChipKey = "search" | "launchAndSend" | "interrupt" | "steerMidTurn" | "resume";
-type Claims = Pick<LaunchProviderSupport, ChipKey>;
+type Claims = Pick<SupportedProvider, ChipKey>;
 
 type Capability = {
   key: "search" | "launch" | "interrupt" | "steer" | "resume";
@@ -49,7 +50,7 @@ export function providerSummary(claims: Claims): string {
     return "Send, interrupt, steer during a turn and resume.";
   }
   const unsupported = `${capitalize(joinClause(missing))} ${missing.length === 1 ? "is" : "are"} not supported.`;
-  if (have.length === 0) return unsupported;
+  if (have.length === 0) return `Search only. ${unsupported}`;
   return `${capitalize(joinClause(have))}. ${unsupported}`;
 }
 
@@ -57,7 +58,7 @@ function capitalize(text: string): string {
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
 }
 
-function CapabilityChip({ capability, provider }: { capability: Capability; provider: LaunchProviderSupport }) {
+function CapabilityChip({ capability, provider }: { capability: Capability; provider: SupportedProvider }) {
   const supported = provider[capability.chip];
   const description = supported ? "supported" : "not supported";
   return (
@@ -74,7 +75,7 @@ function CapabilityChip({ capability, provider }: { capability: Capability; prov
 }
 
 export function IntegrationsSection() {
-  const providers = getLaunchProviderSupportList();
+  const providers = getSupportedProviderList();
 
   return (
     <section id="providers" className="landing-providers">

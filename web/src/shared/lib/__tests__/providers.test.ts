@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   getLaunchProviderSupport,
   getLaunchProviderSupportList,
+  getSupportedProviderList,
   getProviderLabel,
   getProviderColor,
   type LaunchProviderId,
@@ -91,6 +92,25 @@ describe("providers launch support", () => {
         .filter((provider) => ["claude", "codex", "cursor", "opencode", "antigravity"].includes(provider.id))
         .every((provider) => provider.launchAndSend),
     ).toBe(true);
+  });
+
+  it("lists search-only agents after the launchable ones and claims no control for them", () => {
+    const launchable = getLaunchProviderSupportList().map((provider) => provider.id);
+    const supported = getSupportedProviderList();
+    expect(supported.map((provider) => provider.id)).toEqual([...launchable, "grok"]);
+    expect(supported.at(-1)).toEqual({
+      id: "grok",
+      marketingName: "Grok Build",
+      search: true,
+      launchAndSend: false,
+      interrupt: false,
+      steerMidTurn: false,
+      resume: false,
+      nativeLaunchCommand: null,
+    });
+    // An agent with a launch contract must not also be listed as search only.
+    const contracted = loadContracts().providers.map((provider) => provider.provider);
+    expect(contracted).not.toContain("grok");
   });
 
   it("mirrors the managed provider contract capability matrix", () => {

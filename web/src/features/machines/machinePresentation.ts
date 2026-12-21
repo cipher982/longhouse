@@ -64,6 +64,7 @@ const ACTIVITY_COLORS: Record<string, string> = {
   pi: "#F1BE58",
   antigravity: "#4F87ED",
   zai: "#B06E8A",
+  grok: "#5FA8A0",
 };
 
 export function activityColor(provider: string): string {

@@ -85,6 +85,7 @@
   /* Cursor cream mark (#EDECEC) — readable on Longhouse dark UI; ink plate is #14120B. */
   --color-provider-cursor: #EDECEC;
   --color-provider-zai: #B06E8A;
+  --color-provider-grok: #F2F2F2;
   --color-provider-default: #9A8F7E;
 
   /* Text Colors */

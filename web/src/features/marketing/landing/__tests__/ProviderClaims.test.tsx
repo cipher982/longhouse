@@ -37,6 +37,16 @@ describe("landing provider claims", () => {
     }
   });
 
+  it("shows Grok Build as search only", () => {
+    renderRails();
+    const rail = screen.getAllByRole("listitem").find((item) => item.getAttribute("data-provider") === "grok")!;
+    const lit = Array.from(rail.querySelectorAll('[data-supported="true"]'), (chip) => chip.textContent);
+    expect(lit).toEqual(["Search"]);
+    expect(rail.querySelector("p")?.textContent).toBe(
+      "Search only. Launch and send, interrupt, mid-turn steering, and resume are not supported.",
+    );
+  });
+
   it("makes no claim about proof or certification", () => {
     renderRails();
     expect(screen.queryAllByText(/certif|proven|proof/i)).toHaveLength(0);

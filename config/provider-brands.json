@@ -92,7 +92,13 @@
    "aliases": ["grok-build"],
    "display_name": "Grok Build",
    "marketing_name": "Grok Build",
-   "brand": "#8B8F98"
+   "brand": "#050505",
+   "glyph_style": "template",
+   "mark_color": "#FFFFFFEB",
+   "chip": {
+    "fill": {"type": "solid", "color": "#050505"},
+    "stroke": {"type": "solid", "color": "#FFFFFF47", "width": 0.5}
+   }
   },
   "pi": {
    "aliases": ["pi-agent"],

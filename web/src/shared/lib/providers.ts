@@ -130,6 +130,8 @@ export function getProviderColor(provider: string): string {
       return "var(--color-provider-omp)";
     case "zai":
       return "var(--color-provider-zai)";
+    case "grok":
+      return "var(--color-provider-grok)";
     default:
       return "var(--color-provider-default)";
   }
@@ -146,7 +148,7 @@ export function getLaunchProviderSupport(provider: string): LaunchProviderSuppor
   return (LAUNCH_PROVIDER_SUPPORT as Record<string, LaunchProviderSupport | undefined>)[key] ?? null;
 }
 
-/** Ordered list for landing/docs surfaces, sorted by capability depth. */
+/** Agents Longhouse can launch, sorted by capability depth. */
 export function getLaunchProviderSupportList(): LaunchProviderSupport[] {
   return [
     LAUNCH_PROVIDER_SUPPORT.claude,
@@ -156,5 +158,33 @@ export function getLaunchProviderSupportList(): LaunchProviderSupport[] {
     LAUNCH_PROVIDER_SUPPORT.pi,
     LAUNCH_PROVIDER_SUPPORT.omp,
     LAUNCH_PROVIDER_SUPPORT.antigravity,
+  ];
+}
+
+/** What the landing page and docs say about an agent, launchable or not. */
+export type SupportedProvider = Pick<
+  LaunchProviderSupport,
+  "marketingName" | "search" | "launchAndSend" | "interrupt" | "steerMidTurn" | "resume" | "nativeLaunchCommand"
+> & { id: string };
+
+// Agents the Machine Agent imports but Longhouse cannot launch or control. They
+// have no entry in schemas/managed_providers.yml. When one gains a launch path
+// it moves into that contract and leaves this list.
+const SEARCH_ONLY_PROVIDER_IDS = ["grok"] as const;
+
+/** Every agent whose sessions Longhouse syncs: the launchable ones, then the search-only ones. */
+export function getSupportedProviderList(): SupportedProvider[] {
+  return [
+    ...getLaunchProviderSupportList(),
+    ...SEARCH_ONLY_PROVIDER_IDS.map((id) => ({
+      id,
+      marketingName: lookupProviderBrand(id).marketingName,
+      search: true,
+      launchAndSend: false,
+      interrupt: false,
+      steerMidTurn: false,
+      resume: false,
+      nativeLaunchCommand: null,
+    })),
   ];
 }

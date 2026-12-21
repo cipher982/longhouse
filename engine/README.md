@@ -12,7 +12,8 @@ Where it sits in the system: [`ARCHITECTURE.md`](../ARCHITECTURE.md).
   a sibling module.
 - Provider modules are named by provider (`codex_*`, `claude_*`, `cursor_*`,
   `opencode_*`, `pi_*`, `omp_*`, `antigravity_*`); `managed_*` is the
-  provider-neutral managed-session layer.
+  provider-neutral managed-session layer. Grok Build has no modules of its own:
+  it writes Cursor's store format, so `cursor_store.rs` reads both.
 - `src/managed_phase_contract.rs`, `src/managed_identity_contract.rs` and
   `src/*.generated.json` are generated; never edit them (ARCHITECTURE.md,
   "Generated files").

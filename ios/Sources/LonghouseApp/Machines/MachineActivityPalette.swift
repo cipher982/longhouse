@@ -14,6 +14,7 @@ enum MachineActivityPalette {
         case "pi": return Ember.dynamic(dark: 0xF1BE58, light: 0xF1BE58)
         case "antigravity": return Ember.dynamic(dark: 0x4F87ED, light: 0x4F87ED)
         case "zai": return Ember.dynamic(dark: 0xB06E8A, light: 0xB06E8A)
+        case "grok": return Ember.dynamic(dark: 0x5FA8A0, light: 0x5FA8A0)
         default: return Ember.dynamic(dark: 0x8A7862, light: 0x8A7862)
         }
     }

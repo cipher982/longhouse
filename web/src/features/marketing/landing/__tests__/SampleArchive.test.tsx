@@ -52,7 +52,7 @@ describe("Sample archive", () => {
     expect(screen.getByText("4 matches")).toBeVisible();
     for (const [word, duration, next, providers] of [
       ["flaky", 380, "c", ["Claude Code", "Codex", "Cursor"]],
-      ["cart.ts", 710, "g", ["OpenCode", "Claude Code", "Pi"]],
+      ["cart.ts", 710, "g", ["OpenCode", "Grok Build", "Pi"]],
       ["git bisect", 970, "f", ["Codex", "Antigravity", "Oh My Pi"]],
     ] as const) {
       advance(duration);

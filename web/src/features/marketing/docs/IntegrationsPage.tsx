@@ -1,11 +1,11 @@
 import { usePageMeta } from "@/shared/hooks/usePageMeta";
-import { getLaunchProviderSupportList } from "@/shared/lib/providers";
+import { getSupportedProviderList } from "@/shared/lib/providers";
 import { CodeBlock } from "./CodeBlock";
 
 /**
  * Where the Machine Agent looks for each provider's own history, from
- * engine/src/discovery.rs. Capability claims are NOT here — those come from the
- * contract via getLaunchProviderSupportList().
+ * engine/src/discovery.rs. Capability claims are NOT here. Those come from the
+ * contract via getSupportedProviderList().
  */
 const IMPORT_SOURCES: Record<string, { binary: string; paths: string[] }> = {
   claude: { binary: "claude", paths: ["~/.claude/projects/"] },
@@ -21,13 +21,14 @@ const IMPORT_SOURCES: Record<string, { binary: string; paths: string[] }> = {
     binary: "agy",
     paths: ["~/.gemini/antigravity-cli/brain/", "~/.gemini/antigravity/brain/", "~/.gemini/tmp/"],
   },
+  grok: { binary: "grok", paths: ["~/.grok/agent-host/sessions/"] },
 };
 
-// The docs describe the seven providers with an entry in IMPORT_SOURCES above.
-// A launch provider added to the contract without docs prose stays off this page
+// The docs describe the eight providers with an entry in IMPORT_SOURCES above.
+// A provider added to the contract without docs prose stays off this page
 // rather than crashing it (Oh My Pi did, which took /docs/integrations down);
 // add its IMPORT_SOURCES entry together with its prose and the count words.
-const PROVIDERS = getLaunchProviderSupportList().filter((provider) => provider.id in IMPORT_SOURCES);
+const PROVIDERS = getSupportedProviderList().filter((provider) => provider.id in IMPORT_SOURCES);
 
 function yesNo(value: boolean) {
   return value ? "Yes" : "No";
@@ -37,7 +38,7 @@ export default function IntegrationsPage() {
   usePageMeta({
     title: "Integrations - Longhouse Docs",
     description:
-      "The seven CLI agents Longhouse launches and controls: Claude Code, Codex CLI, Cursor Agent, OpenCode, Pi Agent, Oh My Pi, and Antigravity CLI.",
+      "The eight CLI agents Longhouse supports: Claude Code, Codex CLI, Cursor Agent, OpenCode, Pi Agent, Oh My Pi, Antigravity CLI, and Grok Build.",
   });
 
   return (
@@ -52,14 +53,14 @@ export default function IntegrationsPage() {
         users on.
       </p>
 
-      <h2>Seven providers ship today</h2>
+      <h2>Eight supported agents</h2>
       <p>
-        All seven launch through the native <code>longhouse</code> CLI and land in
-        the same timeline. What they can do after launch differs, and the
-        difference is not cosmetic: it is what each provider&apos;s own CLI
-        exposes. The table is generated from{" "}
-        <code>schemas/managed_providers.yml</code>, the same contract the
-        runtime reads, so it cannot drift from what the product will let you do.
+        Sessions from all eight land in the same timeline. Seven launch through
+        the native <code>longhouse</code> CLI, and what they can do after launch
+        depends on what each provider&apos;s own CLI exposes. Their rows are
+        generated from <code>schemas/managed_providers.yml</code>, the same
+        contract the runtime reads. Grok Build is search only: Longhouse syncs
+        its sessions but cannot launch or control them yet.
       </p>
       <table>
         <thead>
@@ -188,6 +189,15 @@ longhouse omp`}
         start if its Longhouse hook is not installed rather than opening an
         unmanaged session wearing a managed session id, and send stays gated per
         session on observed hook readiness.
+      </p>
+      <p>
+        <strong>Grok Build</strong> is search only. Longhouse syncs sessions from
+        Grok Build 2.x and does not read history from the older Grok CLI. Each
+        message is dated from the start of its session for now, because Grok
+        Build does not save a time with each prompt. Installing Grok Build can
+        also point the <code>cursor-agent</code> command at Grok. If that
+        happens, <code>longhouse cursor</code> stops before launch and tells you
+        how to use the Cursor CLI again.
       </p>
 
       <h2>Import an existing machine</h2>

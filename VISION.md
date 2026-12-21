@@ -20,8 +20,8 @@ codename and stays out of product copy.
 ## Thesis
 
 1. **Session sync and memory are table stakes.** A user can pull up any Claude,
-   Codex, Cursor, OpenCode, Pi, Oh My Pi, or Antigravity session from the web or
-   CLI without hunting through local logs.
+   Codex, Cursor, OpenCode, Pi, Oh My Pi, Antigravity, or Grok Build session from
+   the web or CLI without hunting through local logs.
 2. **The wedge is remote control over real sessions on user-owned machines.**
    The product becomes compelling when the user can steer work after launch, not
    just read a transcript.
@@ -119,7 +119,7 @@ platform, or a product that needs an execution-home taxonomy in its user story.
 
 **Launch core:**
 
-- session ingest for Claude Code, Codex CLI, Cursor Agent, OpenCode, Pi Agent, Oh My Pi and Antigravity CLI
+- session ingest for Claude Code, Codex CLI, Cursor Agent, OpenCode, Pi Agent, Oh My Pi, Antigravity CLI and Grok Build
 - timeline, search, session detail and recall
 - the `/api/agents/*` machine surface with CLI parity
 - managed-local launch and remote control on user-owned machines

@@ -553,8 +553,9 @@
     .field-section { padding-block: 32px 40px; gap: 22px; }
     .field-section h2 { font-size: 30px; }
     .field-windows { margin-top: 18px; }
-    .landing-page .hero-agents { gap: 14px; font-size: clamp(12px, 3.46vw, 15px); }
-    .hero-agent-row { gap: clamp(10px, 3.3vw, 20px); }
+    /* Four names fit on each line down to 320px. */
+    .landing-page .hero-agents { gap: 14px; font-size: clamp(12px, 3.2vw, 15px); }
+    .hero-agent-row { gap: clamp(8px, 2.9vw, 20px); }
     .cabin { max-width: 550px; justify-self: center; }
     .sample { display: block; max-width: 540px; padding-top: 36px; }
     .sample h2 { font-size: clamp(29px, 7.7vw, 35px); margin-top: 0; }
@@ -590,10 +591,10 @@
     .field-header nav { gap: 13px; font-size: 12px; }
     .field-actions { gap: 17px; }
     .hero-agent { gap: 3px; }
-    .hero-agent-row { gap: 8px; }
+    .hero-agent-row { gap: 7px; }
     .sample h2 { font-size: 27px; }
     .sample-by { font-size: 13px; }
-    .landing-page .hero-agents { font-size: 12px; }
+    .landing-page .hero-agents { font-size: clamp(11px, 3.45vw, 12px); }
   }
   @media (width <= 400px) {
     .landing-footer-cta-buttons { gap: 12px; flex-wrap: wrap; }

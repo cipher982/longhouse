@@ -1,11 +1,11 @@
-import { getLaunchProviderSupportList } from "@/shared/lib/providers";
+import { getSupportedProviderList } from "@/shared/lib/providers";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 import { trackAcquisitionEvent } from "../analytics";
 import { Cabin } from "./Cabin";
 import { SIGNUP_URL } from "./links";
 
 export function HeroSection() {
-  const providers = getLaunchProviderSupportList();
+  const providers = getSupportedProviderList();
   return (
     <section className="landing-section-inner" id="landing-install">
       <div className="landing-hero">
@@ -30,7 +30,7 @@ export function HeroSection() {
         <Cabin />
       </div>
       <a className="hero-agents" href="#providers" aria-label="Compare supported agents">
-        {[providers.slice(0, 3), providers.slice(3)].map((row, index) => (
+        {[providers.slice(0, 4), providers.slice(4)].map((row, index) => (
           <span className="hero-agent-row" key={index}>
             {row.map(({ id, marketingName }) => (
               <span className="hero-agent" key={id} title={marketingName} data-provider={id}>

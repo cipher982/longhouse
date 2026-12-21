@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { getLaunchProviderSupport } from "@/shared/lib/providers";
+import { lookupProviderBrand } from "@/generated/provider-brands";
 import { SearchIcon } from "@/shared/ui/icons";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 
@@ -11,7 +11,7 @@ const samples = [
   ["codex", "devbox", "Last week", "The login test is flaky on Safari."],
   ["cursor", "studio", "Mar 12", "Uploads get flaky on hotel Wi-Fi."],
   ["opencode", "homelab", "Yesterday", "Move the tax calculation into cart.ts."],
-  ["claude", "macbook", "3 days ago", "Where does cart.ts round the total?"],
+  ["grok", "macbook", "3 days ago", "Where does cart.ts round the total?"],
   ["pi", "studio", "Feb 28", "The coupon fix is in cart.ts."],
   ["codex", "devbox", "Yesterday", "Run git bisect to find the first bad commit."],
   ["antigravity", "studio", "6 days ago", "I used git bisect to track down the crash."],
@@ -111,7 +111,7 @@ export function SampleArchive() {
             <li key={text}>
               <div className="sample-by" data-provider={provider}>
                 <ProviderGlyph provider={provider} variant="bare" tone="mono" size={24} />
-                <b>{getLaunchProviderSupport(provider)?.marketingName.replace(/ (CLI|Agent)$/, "")}</b>
+                <b>{lookupProviderBrand(provider).marketingName.replace(/ (CLI|Agent)$/, "")}</b>
                 <span>on {machine}</span>
                 <span className="sample-time">{time}</span>
               </div>

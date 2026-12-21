@@ -88,8 +88,9 @@ longhouse antigravity`}
       </table>
       <p>
         Bare <code>claude</code>, <code>codex</code>, <code>cursor-agent</code>,{" "}
-        <code>opencode</code>, <code>pi</code>, <code>omp</code>, and{" "}
-        <code>agy</code> runs still import into the timeline. They stay Shadow
+        <code>opencode</code>, <code>pi</code>, <code>omp</code>,{" "}
+        <code>agy</code>, and <code>grok</code> runs still import into the
+        timeline. They stay Shadow
         sessions: searchable and observable, with no control path, because
         Longhouse never owned one.
       </p>
@@ -163,8 +164,9 @@ longhouse machine scope --prompt             # ask (needs a terminal)`}
       </CodeBlock>
       <p>
         A session belongs to a folder when the working directory it recorded is
-        that folder or below it (Claude, Codex, OpenCode, Pi, OMP and Cursor
-        record one; Antigravity history is covered by the date rule only).
+        that folder or below it (Claude, Codex, OpenCode, Pi, OMP, Cursor and
+        Grok Build record one; Antigravity history is covered by the date rule
+        only).
         A session&apos;s start is its file&apos;s creation time (last
         modification where the file system keeps none), or the session&apos;s
         own first timestamp when that is earlier. Narrowing the scope stops

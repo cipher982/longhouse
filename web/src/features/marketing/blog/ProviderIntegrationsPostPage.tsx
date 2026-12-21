@@ -19,7 +19,7 @@ export default function ProviderIntegrationsPostPage() {
   usePageMeta({
     title: "Longhouse Provider Integrations - Longhouse",
     description:
-      "Parsing and managed-control paths for Claude Code, Codex CLI, Cursor Agent, OpenCode, Pi Agent, Oh My Pi, and Antigravity CLI.",
+      "Parsing and managed-control paths for Claude Code, Codex CLI, Cursor Agent, OpenCode, Pi Agent, Oh My Pi, and Antigravity CLI, plus Grok Build session import.",
   });
 
   return (
@@ -33,7 +33,8 @@ export default function ProviderIntegrationsPostPage() {
             <h1>Longhouse Provider Integrations</h1>
             <p className="blog-article-dek">
               Parsing and managed-control paths for Claude Code, Codex CLI, Cursor Agent,
-              OpenCode, Pi Agent, Oh My Pi, and Antigravity CLI.
+              OpenCode, Pi Agent, Oh My Pi, and Antigravity CLI, plus Grok Build
+              session import.
             </p>
             <div className="blog-byline">
               <div className="blog-byline-mark" aria-hidden="true">C</div>
@@ -47,7 +48,7 @@ export default function ProviderIntegrationsPostPage() {
           <section>
             <p>
               Longhouse provides one session archive and capability model for Claude Code, Codex CLI,
-              Cursor Agent, OpenCode, Pi Agent, Oh My Pi, and Antigravity CLI. It does not replace
+              Cursor Agent, OpenCode, Pi Agent, Oh My Pi, Antigravity CLI, and Grok Build. It does not replace
               provider CLIs, their terminal UIs, or their native session identities.
             </p>
             <p>
@@ -78,6 +79,7 @@ export default function ProviderIntegrationsPostPage() {
                   <tr><td>Cursor Agent</td><td><code>store.db</code> blob DAG</td><td>Ordered source blobs are retained and rendered; unknown blobs remain typed render gaps.</td></tr>
                   <tr><td>Pi Agent</td><td><code>~/.pi/agent/sessions/</code> JSONL</td><td>The session header supplies the canonical UUID and source identity.</td></tr>
                   <tr><td>Oh My Pi</td><td><code>~/.omp/agent/sessions/</code> and <code>~/.local/share/omp/sessions/</code> JSONL</td><td>Session headers identify the native session and parent-session edges.</td></tr>
+                  <tr><td>Grok Build</td><td><code>~/.grok/agent-host/sessions/</code> SQLite</td><td>Each session has its own database with the same blob format as Cursor Agent, so both share one reader.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -98,7 +100,7 @@ export default function ProviderIntegrationsPostPage() {
               <div>
                 <h3>SQLite needs live-safe reads</h3>
                 <p>
-                  OpenCode and Cursor write while Longhouse is reading. Their adapters are read-only and WAL-aware. Filesystem events on WAL and shared-memory sidecars are mapped back to the canonical database rather than treated as independent sessions.
+                  OpenCode, Cursor and Grok Build write while Longhouse is reading. Their adapters are read-only and WAL-aware. Filesystem events on WAL and shared-memory sidecars are mapped back to the canonical database rather than treated as independent sessions.
                 </p>
               </div>
               <div>
@@ -196,6 +198,15 @@ export default function ProviderIntegrationsPostPage() {
             <CapabilityList>
               <li>Supports Helm and Console launch, send, interrupt, active-turn steer, terminate, and reattach.</li>
               <li>Cursor Console sessions run its headless <code>--print</code> mode, which does not accept slash commands.</li>
+            </CapabilityList>
+          </section>
+
+          <section>
+            <h2>Grok Build</h2>
+            <p>Grok Build sessions are Shadow only. Longhouse archives and searches them from <code>~/.grok/agent-host/sessions/</code> and has no launch command for them yet. A Cursor chat continued in Grok Build appears as a separate Grok Build session.</p>
+            <CapabilityList>
+              <li>Supports search and session detail.</li>
+              <li>Installing Grok Build can point <code>cursor-agent</code> at Grok. Cursor launches check for this and refuse to start a Grok session as Cursor.</li>
             </CapabilityList>
           </section>
 

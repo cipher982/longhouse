@@ -14,7 +14,7 @@ it("shows the name, the cross-agent archive and the phone workflow before setup"
   expect(screen.getByRole("link", { name: "How it works" })).toHaveAttribute("href", "#execution");
   const agents = screen.getByRole("link", { name: "Compare supported agents" });
   expect(agents).toHaveAttribute("href", "#providers");
-  for (const name of ["Claude Code", "Codex", "Cursor", "OpenCode", "Pi", "Oh My Pi", "Antigravity"]) {
+  for (const name of ["Claude Code", "Codex", "Cursor", "OpenCode", "Pi", "Oh My Pi", "Antigravity", "Grok Build"]) {
     expect(agents).toHaveTextContent(name);
   }
 });

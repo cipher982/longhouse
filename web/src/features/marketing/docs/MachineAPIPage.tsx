@@ -52,7 +52,7 @@ curl -H "X-Agents-Token: $LONGHOUSE_DEVICE_TOKEN" \\
 #   limit              - max results (default 20, max 100)
 #   offset             - pagination offset
 #   project            - filter by project name
-#   provider           - filter by provider id (claude, codex, cursor, opencode, pi, omp, antigravity)
+#   provider           - filter by provider id (claude, codex, cursor, opencode, pi, omp, antigravity, grok)
 #   environment        - filter by environment (production, development, test, e2e)
 #   device_id          - filter by device ID
 #   days_back          - look back N days; with a query, omit to search all

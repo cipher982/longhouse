@@ -37,6 +37,8 @@ struct ProviderGlyph: View {
             return ("antigravity", "ProviderAssets.xcassets/ProviderAntigravity.imageset")
         case "cursor":
             return ("cursor", "ProviderAssets.xcassets/ProviderCursor.imageset")
+        case "grok":
+            return ("grok", "ProviderAssets.xcassets/ProviderGrok.imageset")
         default: return nil
         }
     }

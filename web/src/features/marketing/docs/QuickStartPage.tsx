@@ -133,8 +133,8 @@ longhouse machine scope --since all            # everything, newest first (the d
       <h2>4. Find a session</h2>
       <p>
         Start a session in Claude Code, Codex, Cursor Agent, OpenCode, Pi, Oh My
-        Pi, or Antigravity, then look for it in the timeline or search. A
-        session you start after setup appears within seconds.
+        Pi, Antigravity, or Grok Build, then look for it in the timeline or
+        search. A session you start after setup appears within seconds.
       </p>
       <div className="docs-callout">
         <p>
@@ -171,8 +171,9 @@ longhouse antigravity  # Antigravity CLI`}
       </CodeBlock>
       <p>
         When Longhouse launches the session, it owns the session record and
-        local observation path. All seven providers ship today; what they can do
-        after launch differs. Which control actions each provider offers
+        local observation path. Longhouse launches these seven agents; what they
+        can do after launch differs. Grok Build has no launch command yet, so its
+        sessions are search only. Which control actions each provider offers
         is generated from the managed-provider declarations. OpenCode Helm
         supports managed send, interrupt, terminate, pause-answer, and
         active-turn steer that lands at the next step boundary. Antigravity

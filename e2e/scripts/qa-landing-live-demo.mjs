@@ -230,7 +230,7 @@ try {
         for (const name of await result.jsonValue()) agents.add(name);
         await result.dispose();
       }
-      check(`${viewport.name}: automatic search loop shows all seven agents`, agents.size === 7);
+      check(`${viewport.name}: automatic search loop shows all eight agents`, agents.size === 8);
       await page.screenshot({ path: path.join(shotsDir, `${viewport.name}-search.png`) });
 
       // Leave one row visible as the first letter gives way to the offscreen still.
