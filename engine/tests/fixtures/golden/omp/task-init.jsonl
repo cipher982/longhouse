@@ -1,0 +1,4 @@
+{"type":"session","version":3,"id":"native-task-worker","timestamp":"2026-12-21T17:37:56.351Z","cwd":"/tmp/omp-task","parentSession":"/tmp/omp-task/parent.jsonl","forkTrigger":"task"}
+{"type":"model_change","id":"model-1","parentId":null,"timestamp":"2026-12-21T17:37:56.352Z","model":"mock/mock-model"}
+{"type":"session_init","id":"init-1","parentId":"model-1","timestamp":"2026-12-21T17:37:56.353Z","runtime":{"version":"19.8.6"},"systemPrompt":"Private system text","task":"Inspect parser","context":"Private context","agent":"task","resolvedModel":"mock/mock-model","parentToolCallId":"call-worker-1"}
+{"type":"message","id":"child-assistant","parentId":"init-1","timestamp":"2026-12-21T17:37:59.000Z","message":{"role":"assistant","content":[{"type":"text","text":"task output"}]}}

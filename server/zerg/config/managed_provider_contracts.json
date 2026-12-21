@@ -6524,11 +6524,12 @@
           "trigger": "turn_end"
         },
         "delegation.spawn": {
-          "disposition": "not_implemented",
-          "raw_source": "session_header/parentSession",
+          "disposition": "implemented",
+          "raw_source": "Child session.parentSession with forkTrigger=task and session_init.parentToolCallId supplies the spawning call via delegation.metadata. Other parentSession edges supply lineage only.",
+          "fixture": "engine/tests/fixtures/golden/omp/task-init.jsonl",
+          "first_seen_version": "19.8.6",
           "canary": "omp_orchestration_signals",
-          "trigger": "spawn_subagent",
-          "owner_action": "parentSession supplies archive lineage for tasks and forks alike. Require a task-specific child identifier before emitting a parent spawn."
+          "trigger": "spawn_subagent"
         },
         "delegation.background": {
           "disposition": "not_implemented",

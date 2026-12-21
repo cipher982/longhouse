@@ -536,6 +536,9 @@ fn parse_source_clocked(
                 result.metadata.is_sidechain = true;
             }
         }
+        if native_flavor == Some(NativeFlavor::Omp) {
+            pi_omp::apply_omp_task_init(&mut result, scanned);
+        }
         if native_flavor != Some(NativeFlavor::Omp) && Uuid::parse_str(&scanned.session_id).is_ok()
         {
             result.metadata.session_id = scanned.session_id.clone();

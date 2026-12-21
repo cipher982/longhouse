@@ -433,7 +433,7 @@
    "shape": "model_change",
    "version": null,
    "classified": true,
-   "line": "{\"type\":\"model_change\",\"id\":\"omp-model-01\",\"parentId\":\"omp-title-01\",\"timestamp\":\"2026-09-09T00:00:04.500Z\",\"role\":\"assistant\",\"model\":\"gpt-5.2\"}"
+   "line": "{\"type\":\"model_change\",\"id\":\"model-1\",\"parentId\":null,\"timestamp\":\"2026-12-21T17:37:56.352Z\",\"model\":\"mock/mock-model\"}"
   },
   {
    "provider": "omp",

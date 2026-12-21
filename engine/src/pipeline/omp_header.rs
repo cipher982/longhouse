@@ -19,6 +19,7 @@ pub struct OmpSessionHeader {
     pub cwd: String,
     pub timestamp: Option<String>,
     pub parent_session: Option<String>,
+    pub task_child: bool,
 }
 
 fn parse_record(line: &str) -> Option<Value> {
@@ -143,6 +144,7 @@ pub fn read_session_header_from(
             .ok_or_else(|| anyhow::anyhow!("OMP session header has no cwd"))?
             .to_string();
         return Ok(OmpSessionHeader {
+            task_child: value.get("forkTrigger").and_then(Value::as_str) == Some("task"),
             cwd,
             timestamp: value
                 .get("timestamp")

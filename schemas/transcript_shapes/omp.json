@@ -1236,7 +1236,8 @@
    ]
   },
   "session_init": {
-   "classification": "state:session_init",
+   "classification": "signal:delegation.metadata",
+   "evidence": "On a task child, parentToolCallId names the parent task call; agent, resolvedModel and task describe the assignment.",
    "first_seen_version": "19.5.1",
    "last_seen_version": "19.8.6",
    "entrypoints": [],

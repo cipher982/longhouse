@@ -854,6 +854,56 @@ fn delegation_omp_header_distinguishes_archive_lineage_from_active_tasks() {
 }
 
 #[test]
+fn delegation_omp_task_init_names_the_parent_call_even_in_a_later_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("child.jsonl");
+    let fixture = include_str!("../../../tests/fixtures/golden/omp/task-init.jsonl");
+    let offset = fixture.find(r#"{"type":"session_init""#).unwrap() as u64;
+    std::fs::write(&path, fixture).unwrap();
+    for start in [0, offset] {
+        let result = parse_session_file_with_provider(&path, start, Some("omp")).unwrap();
+        assert_eq!(
+            result.metadata.subagent_tool_use_id.as_deref(),
+            Some("call-worker-1")
+        );
+        let fact = result
+            .provider_facts
+            .iter()
+            .find(|f| f.kind == "delegation.metadata" && f.source_offset == offset)
+            .expect("the child identifies its assignment on the init record");
+        assert_eq!(fact.payload["provider_session_id"], "native-task-worker");
+        assert_eq!(
+            fact.payload["parent_provider_session_id"],
+            "/tmp/omp-task/parent.jsonl"
+        );
+        assert_eq!(
+            fact.payload["metadata"],
+            json!({
+                "source":"session_init/parentToolCallId", "parent_tool_call_id":"call-worker-1",
+                "agent_type":"task", "description":"Inspect parser", "model":"mock/mock-model"
+            })
+        );
+        assert!(!result
+            .provider_facts
+            .iter()
+            .any(|f| matches!(f.kind.as_str(), "delegation.spawn" | "delegation.activity")));
+    }
+    for invalid in [
+        fixture.replace("call-worker-1", "  "),
+        fixture.replace("parentSession", "noParent"),
+        fixture.replace(r#""forkTrigger":"task""#, r#""forkTrigger":"fork""#),
+    ] {
+        std::fs::write(&path, invalid).unwrap();
+        let result = parse_session_file_with_provider(&path, 0, Some("omp")).unwrap();
+        assert!(result.metadata.subagent_tool_use_id.is_none());
+        assert!(!result
+            .provider_facts
+            .iter()
+            .any(|f| f.payload["metadata"].get("parent_tool_call_id").is_some()));
+    }
+}
+
+#[test]
 fn omp_unknown_and_malformed_records_never_leave_the_omp_lane() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("adversarial.jsonl");

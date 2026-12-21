@@ -22,6 +22,7 @@ pub(super) struct ScannedPiSessionHeader {
     pub(super) cwd: Option<String>,
     pub(super) timestamp: Option<String>,
     pub(super) parent_session: Option<String>,
+    pub(super) task_child: bool,
 }
 
 /// Recover Pi's canonical session identity and header metadata when an
@@ -63,6 +64,7 @@ pub(super) fn scan_pi_session_header(source: &dyn SourceBytes) -> Option<Scanned
                 .and_then(Value::as_str)
                 .map(str::to_string),
             parent_session: None,
+            task_child: false,
         });
     }
     None
@@ -77,7 +79,62 @@ pub(super) fn scan_omp_session_header(
         cwd: Some(header.cwd),
         timestamp: header.timestamp,
         parent_session: header.parent_session,
+        task_child: header.task_child,
     })
+}
+
+/// OMP 19.8.6 writes the exact parent call id in the child's session_init.
+/// The header is also scanned on incremental reads, so this works across an
+/// envelope boundary. A job handle or a fork alone never names a task call.
+pub(super) fn apply_omp_task_init(
+    result: &mut super::ParseResult,
+    header: &ScannedPiSessionHeader,
+) {
+    let Some(parent) = header.parent_session.as_ref().filter(|_| header.task_child) else {
+        return;
+    };
+    let Some(init) = result
+        .events
+        .iter()
+        .find(|e| e.raw_type == "omp_session_init")
+    else {
+        return;
+    };
+    let Some(row) = init
+        .raw_line
+        .as_deref()
+        .and_then(|line| serde_json::from_str::<Value>(line).ok())
+    else {
+        return;
+    };
+    let field = |key: &str| {
+        row.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let Some(call_id) = field("parentToolCallId").filter(|id| id.len() <= 256) else {
+        return;
+    };
+    result.metadata.subagent_tool_use_id = Some(call_id.to_string());
+    let mut metadata =
+        json!({"source":"session_init/parentToolCallId","parent_tool_call_id":call_id});
+    for (source, target, max) in [
+        ("task", "description", 255),
+        ("agent", "agent_type", 64),
+        ("resolvedModel", "model", 128),
+    ] {
+        if let Some(value) = field(source) {
+            metadata[target] = Value::from(bounded_text(value, max));
+        }
+    }
+    push_bounded_provider_fact(
+        &mut result.provider_facts,
+        "delegation.metadata",
+        init.timestamp,
+        init.source_offset,
+        json!({"provider_session_id": header.session_id, "parent_provider_session_id":parent, "metadata":metadata}),
+    );
 }
 
 fn is_pi_line(obj: &RawLine) -> bool {
