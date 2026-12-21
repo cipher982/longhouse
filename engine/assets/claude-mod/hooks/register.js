@@ -588,7 +588,7 @@ export function register(on) {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     engine = await $.env.get('LONGHOUSE_OWNER_INPUT_ENGINE')
-    sessionId = await $.env.get('LONGHOUSE_CHANNEL_SESSION_ID')
+    sessionId = await $.session.id()
     if (engine && sessionId) watch($, 0)
     try {
       const socket = await $.env.get('LONGHOUSE_CLAUDE_LIVE_SOCKET')

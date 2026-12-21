@@ -8,6 +8,18 @@ use super::managed_token::{MANAGED_SESSION_SCOPE_HOOK, MANAGED_SESSION_TOKEN_LIF
 use super::*;
 
 #[test]
+fn claude_attach_uses_the_managed_launcher_and_its_conversation_lock() {
+    let command = super::console::build_managed_local_attach_command(
+        "claude_channel_bridge",
+        "session-1",
+        "/project",
+    );
+    assert!(command.contains("exec longhouse claude --resume"));
+    assert!(command.contains("session-1"));
+    assert!(!command.contains("LONGHOUSE_"));
+}
+
+#[test]
 fn machine_control_capability_names_match_engine_manifest() {
     assert_eq!(
         machine_control_capability_for_command("codex", MANAGED_CONTROL_COMMAND_SEND_TEXT)

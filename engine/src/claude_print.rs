@@ -434,14 +434,15 @@ pub async fn start_claude_print_turn(
         }
     };
     let launch_id = Uuid::new_v4().to_string();
-    let conversation_lock = crate::conversation_lock::ConversationLock::acquire_after_own_release(
-        &crate::config::get_longhouse_home()?,
-        "claude",
-        &config.session_id,
-        Some(&provider_thread_id),
-        crate::conversation_lock::OWN_RELEASE_WAIT,
-    )
-    .await?;
+    let mut conversation_lock =
+        crate::conversation_lock::ConversationLock::acquire_after_own_release(
+            &crate::config::get_longhouse_home()?,
+            "claude",
+            &config.session_id,
+            Some(&provider_thread_id),
+            crate::conversation_lock::OWN_RELEASE_WAIT,
+        )
+        .await?;
     let lock = acquire_conversation_lock(&claude_managed_root()?, &provider_thread_id)?;
     let run_dir = crate::config::get_agent_dir()?
         .join("claude-console")
@@ -483,18 +484,23 @@ pub async fn start_claude_print_turn(
         &stderr_path,
         &argv,
     );
-    if let Err(error) = registry.mark_spawned_invocation(
-        &config.run_id,
-        pid,
-        process_group_id,
-        crate::turn_claims::process_start_time_for_pid(Some(pid)),
-        CLAUDE_PRINT_ADAPTER,
-        &launch_id,
-        Some(&provider_thread_id),
-        &stdout_path.to_string_lossy(),
-        &stderr_path.to_string_lossy(),
-        result,
-    ) {
+    if let Err(error) = conversation_lock
+        .publish_hook_owner(&config.run_id, pid)
+        .and_then(|_| {
+            registry.mark_spawned_invocation(
+                &config.run_id,
+                pid,
+                process_group_id,
+                crate::turn_claims::process_start_time_for_pid(Some(pid)),
+                CLAUDE_PRINT_ADAPTER,
+                &launch_id,
+                Some(&provider_thread_id),
+                &stdout_path.to_string_lossy(),
+                &stderr_path.to_string_lossy(),
+                result,
+            )
+        })
+    {
         crate::process_group::shutdown_owned_child(
             &mut child,
             Some(process_group_id),
@@ -1993,9 +1999,7 @@ fn spawn_claude(
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr));
-    ManagedIdentity::new(ManagedProvider::Claude, &config.session_id)
-        .with_run_id(&config.run_id)
-        .apply(&mut command, &[]);
+    ManagedIdentity::new(ManagedProvider::Claude, &config.session_id).apply(&mut command, &[]);
     // Claude then reports `session_state_changed` (idle | running |
     // requires_action). It withholds idle while a background task runs or a
     // finished task's notification is still queued, so the engine closes the
@@ -3734,7 +3738,9 @@ if prompt.startswith("scenario=orphan"):
     time.sleep(0.6)
 # What the UserPromptSubmit lifecycle hook does when Claude takes the prompt:
 # it marks the Longhouse session (not Claude's own session id) active.
-managed = __import__("os").environ.get("LONGHOUSE_MANAGED_SESSION_ID", "")
+assert not __import__("os").environ.get("LONGHOUSE_MANAGED_SESSION_ID")
+owner = pathlib.Path(__import__("os").environ.get("LONGHOUSE_HOME", pathlib.Path.home() / ".longhouse")) / "managed-local/conversation-locks/native" / f"claude-{session_id}.lock"
+managed = json.loads(owner.read_text())["session_id"]
 active = pathlib.Path.home() / ".claude" / "channels" / "longhouse" / "sessions" / f"{managed}.turn-active.json"
 if managed:
     active.parent.mkdir(parents=True, exist_ok=True)

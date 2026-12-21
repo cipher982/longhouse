@@ -6,6 +6,8 @@
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
+#[cfg(test)]
+mod agent_state_guard;
 #[path = "build_identity.rs"]
 mod build_identity;
 // Shared with longhouse-engine, which runs the queue; the launcher only decides
@@ -61,7 +63,6 @@ mod plaintext_http;
 // belongs to the engine's Cursor and Claude Helm.
 #[path = "antigravity_helm_pty.rs"]
 mod antigravity_helm_pty;
-#[cfg(all(target_os = "linux", not(test)))]
 #[allow(dead_code)]
 #[path = "process_identity.rs"]
 mod process_identity;
@@ -2606,6 +2607,9 @@ impl Drop for PrivateTempFile {
 /// this binary does not link it.
 fn write_claude_mcp_config(
     session_id: &str,
+    run_id: &str,
+    native: &str,
+    cwd: &Path,
     coordination_token: Option<&str>,
 ) -> anyhow::Result<PrivateTempFile> {
     let path = longhouse_home()?
@@ -2613,7 +2617,6 @@ fn write_claude_mcp_config(
         .join(format!("{session_id}-{}.json", Uuid::new_v4()));
     let mut coordination_env = json!({
         "LONGHOUSE_MCP_ROLE": "coordination",
-        "LONGHOUSE_MANAGED_SESSION_ID": session_id,
     });
     if let Some(token) = coordination_token
         .map(str::trim)
@@ -2621,21 +2624,32 @@ fn write_claude_mcp_config(
     {
         coordination_env["LONGHOUSE_COORDINATION_TOKEN"] = json!(token);
     }
+    let args = json!([
+        "claude-channel",
+        "serve",
+        "--session-id",
+        session_id,
+        "--run-id",
+        run_id,
+        "--provider-session-id",
+        native,
+        "--cwd",
+        cwd
+    ]);
     let config = json!({
         "mcpServers": {
             "longhouse-channel": {
                 "type": "stdio",
                 "command": paired_engine_path()?,
-                "args": ["claude-channel", "serve"],
+                "args": args,
                 "env": {
                     "LONGHOUSE_MCP_ROLE": "channel",
-                    "LONGHOUSE_MANAGED_SESSION_ID": session_id,
                 },
             },
             "longhouse-coordination": {
                 "type": "stdio",
                 "command": paired_engine_path()?,
-                "args": ["claude-channel", "serve"],
+                "args": args,
                 "env": coordination_env,
             }
         }
@@ -2735,7 +2749,7 @@ fn launch_managed_claude(args: ClaudeLaunchArgs) -> anyhow::Result<()> {
         .as_ref()
         .map(|target| acquire_provider_session_lock("claude", &target.session_id))
         .transpose()?;
-    let _resume_conversation_lock = resume_target
+    let resume_conversation_lock = resume_target
         .as_ref()
         .map(|target| {
             conversation_lock::ConversationLock::acquire(
@@ -2909,15 +2923,14 @@ fn launch_managed_claude(args: ClaudeLaunchArgs) -> anyhow::Result<()> {
     let provider_session_id =
         resolve_claude_provider_session_id(response.as_ref(), resume_target.as_ref(), &payload)
             .context("Longhouse did not return a Claude provider session")?;
-    let _fresh_conversation_lock = if resume_target.is_none() {
-        Some(conversation_lock::ConversationLock::acquire(
+    let mut conversation_lock = match resume_conversation_lock {
+        Some(lock) => lock,
+        None => conversation_lock::ConversationLock::acquire(
             &longhouse_home()?,
             "claude",
             &session_id,
             Some(&provider_session_id),
-        )?)
-    } else {
-        None
+        )?,
     };
     let mut launch_transaction = response.as_ref().map(|response| {
         ManagedLaunchTransaction::new(
@@ -2947,7 +2960,13 @@ fn launch_managed_claude(args: ClaudeLaunchArgs) -> anyhow::Result<()> {
         .as_ref()
         .and_then(|response| response.coordination_token())
         .map(str::to_owned);
-    let mcp_config = write_claude_mcp_config(&session_id, coordination_token.as_deref())?;
+    let mcp_config = write_claude_mcp_config(
+        &session_id,
+        &run_id,
+        &provider_session_id,
+        &cwd,
+        coordination_token.as_deref(),
+    )?;
     let mut command = crate::spawn_responsibility::provider_command(&binary);
     let engine_path = paired_engine_path()?.display().to_string();
     if owner_input_route.uses_mod() {
@@ -2989,14 +3008,9 @@ fn launch_managed_claude(args: ClaudeLaunchArgs) -> anyhow::Result<()> {
         ])
         .arg(&mcp_config.path)
         .current_dir(&cwd);
-    // Claude's own keys, handed to the overlay rather than set afterwards: the
-    // channel server reads them, and inheriting another session's would point
-    // this one at the wrong channel.
-    let cwd_string = cwd.to_string_lossy().into_owned();
+    // Channel identity goes only to the two MCP servers via their argv.
+    // Hooks and the mod resolve the native conversation lock independently.
     let mut identity_env: Vec<(&str, &str)> = vec![
-        ("LONGHOUSE_CHANNEL_SESSION_ID", &session_id),
-        ("LONGHOUSE_PROVIDER_SESSION_ID", &provider_session_id),
-        ("LONGHOUSE_CHANNEL_CWD", &cwd_string),
         ("LONGHOUSE_HOOK_URL", &url),
         (
             "LONGHOUSE_PERMISSION_HOOK_ENABLED",
@@ -3023,9 +3037,7 @@ fn launch_managed_claude(args: ClaudeLaunchArgs) -> anyhow::Result<()> {
     if let Some(relay) = &live_relay {
         identity_env.push((CLAUDE_LIVE_SOCKET_ENV, relay.socket.as_str()));
     }
-    ManagedIdentity::new(ManagedProvider::Claude, &session_id)
-        .with_run_id(&run_id)
-        .apply(&mut command, &identity_env);
+    ManagedIdentity::new(ManagedProvider::Claude, &session_id).apply(&mut command, &identity_env);
     let contract_path = claude_contract_path(&session_id)?;
     let retained_contract_existed = contract_path.is_file();
     let connection_id = Uuid::new_v4().to_string();
@@ -3047,7 +3059,8 @@ fn launch_managed_claude(args: ClaudeLaunchArgs) -> anyhow::Result<()> {
     let confirm_agent_dir = managed_launch_agent_dir();
     let confirm_notices = deferred_notices.clone();
     let run_started = std::time::Instant::now();
-    let run_result = run_foreground_command_after_spawn(&mut command, || {
+    let run_result = run_foreground_command_after_spawn(&mut command, |pid| {
+        conversation_lock.publish_hook_owner(&run_id, pid)?;
         let provider_alive = degraded_provider_alive_for_spawn.clone();
         if let Some(alive) = provider_alive.as_ref() {
             alive.store(true, Ordering::Release);
@@ -5329,7 +5342,7 @@ fn run_managed_provider_trampoline(_args: ManagedProviderTrampolineArgs) -> anyh
 
 #[cfg(unix)]
 fn run_foreground_command(command: &mut Command) -> anyhow::Result<i32> {
-    run_foreground_command_after_spawn(command, || Ok(()))
+    run_foreground_command_after_spawn(command, |_| Ok(()))
 }
 
 #[cfg(unix)]
@@ -5340,7 +5353,7 @@ static FOREGROUND_CHILD_PGRP: std::sync::atomic::AtomicI32 = std::sync::atomic::
 
 fn run_foreground_command_after_spawn(
     command: &mut Command,
-    after_spawn: impl FnOnce() -> anyhow::Result<()>,
+    after_spawn: impl FnOnce(u32) -> anyhow::Result<()>,
 ) -> anyhow::Result<i32> {
     use std::os::unix::io::AsRawFd;
     use std::os::unix::process::CommandExt;
@@ -5457,7 +5470,7 @@ fn run_foreground_command_after_spawn(
         libc::setpgid(child_pgrp, child_pgrp);
     }
     FOREGROUND_CHILD_PGRP.store(child_pgrp, std::sync::atomic::Ordering::Release);
-    if let Err(error) = after_spawn() {
+    if let Err(error) = after_spawn(child.id()) {
         unsafe {
             libc::close(release_fds[1]);
         }
@@ -5589,16 +5602,16 @@ fn run_foreground_command_after_spawn(
 
 #[cfg(not(unix))]
 fn run_foreground_command(command: &mut Command) -> anyhow::Result<i32> {
-    run_foreground_command_after_spawn(command, || Ok(()))
+    run_foreground_command_after_spawn(command, |_| Ok(()))
 }
 
 #[cfg(not(unix))]
 fn run_foreground_command_after_spawn(
     command: &mut Command,
-    after_spawn: impl FnOnce() -> anyhow::Result<()>,
+    after_spawn: impl FnOnce(u32) -> anyhow::Result<()>,
 ) -> anyhow::Result<i32> {
     let mut child = command.spawn()?;
-    if let Err(error) = after_spawn() {
+    if let Err(error) = after_spawn(child.id()) {
         terminate_child(&mut child, None);
         let _ = child.wait();
         return Err(error);
@@ -8100,6 +8113,9 @@ mod tests {
             || {
                 let config = write_claude_mcp_config(
                     "11111111-1111-4111-8111-111111111111",
+                    "run",
+                    "native",
+                    Path::new("/project"),
                     Some("session-secret"),
                 )
                 .unwrap();
@@ -8110,9 +8126,25 @@ mod tests {
                     payload["mcpServers"]["longhouse-channel"]["env"],
                     json!({
                         "LONGHOUSE_MCP_ROLE": "channel",
-                        "LONGHOUSE_MANAGED_SESSION_ID": "11111111-1111-4111-8111-111111111111",
                     })
                 );
+                for server in ["longhouse-channel", "longhouse-coordination"] {
+                    assert_eq!(
+                        payload["mcpServers"][server]["args"],
+                        json!([
+                            "claude-channel",
+                            "serve",
+                            "--session-id",
+                            "11111111-1111-4111-8111-111111111111",
+                            "--run-id",
+                            "run",
+                            "--provider-session-id",
+                            "native",
+                            "--cwd",
+                            "/project"
+                        ])
+                    );
+                }
                 let coordination = &payload["mcpServers"]["longhouse-coordination"]["env"];
                 assert_eq!(coordination["LONGHOUSE_MCP_ROLE"], "coordination");
                 assert_eq!(
@@ -8180,11 +8212,20 @@ mod tests {
             || {
                 let registered = write_claude_mcp_config(
                     "11111111-1111-4111-8111-111111111111",
+                    "run",
+                    "native",
+                    Path::new("/project"),
                     Some("session-secret"),
                 )
                 .unwrap();
-                let pending =
-                    write_claude_mcp_config("11111111-1111-4111-8111-111111111111", None).unwrap();
+                let pending = write_claude_mcp_config(
+                    "11111111-1111-4111-8111-111111111111",
+                    "run",
+                    "native",
+                    Path::new("/project"),
+                    None,
+                )
+                .unwrap();
                 let read = |path: &Path| -> serde_json::Value {
                     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
                 };

@@ -294,51 +294,15 @@ pub(super) fn build_shell_prelude(required_commands: &[&str]) -> String {
 pub(super) fn build_managed_local_attach_command(
     transport: &str,
     session_id: &str,
-    provider_session_id: Option<&str>,
     cwd: &str,
-    permission_mode: &str,
 ) -> String {
     match transport {
         "claude_channel_bridge" => {
-            let psid = provider_session_id.unwrap_or(session_id);
-            let mut cmd_bits = vec!["claude".to_string()];
-            if permission_mode == "bypass" {
-                cmd_bits.push("--dangerously-skip-permissions".to_string());
-            }
-            cmd_bits.extend([
-                "--resume".to_string(),
-                psid.to_string(),
-                "--dangerously-load-development-channels".to_string(),
-                "server:longhouse-channel".to_string(),
-            ]);
-            let perm_env = if permission_mode == "remote_approve" {
-                "export LONGHOUSE_PERMISSION_HOOK_ENABLED=1"
-            } else {
-                "export LONGHOUSE_PERMISSION_HOOK_ENABLED=0"
-            };
-            let exec_cmd = format!(
-                "exec {}",
-                cmd_bits
-                    .iter()
-                    .map(|p| shlex_quote(p))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            );
+            // The launcher checks the retained native conversation, workspace
+            // and permission mode, and acquires the execution lock on resume.
             let inner = [
-                build_shell_prelude(&["claude"]),
-                format!("cd {}", shlex_quote(cwd)),
-                format!(
-                    "export LONGHOUSE_MANAGED_SESSION_ID={}",
-                    shlex_quote(session_id)
-                ),
-                format!(
-                    "export LONGHOUSE_CHANNEL_SESSION_ID={}",
-                    shlex_quote(session_id)
-                ),
-                format!("export LONGHOUSE_PROVIDER_SESSION_ID={}", shlex_quote(psid)),
-                format!("export LONGHOUSE_CHANNEL_CWD={}", shlex_quote(cwd)),
-                perm_env.to_string(),
-                exec_cmd,
+                build_shell_prelude(&["longhouse", "claude"]),
+                format!("exec longhouse claude --resume {}", shlex_quote(session_id)),
             ]
             .join("; ");
             format!("zsh -lc {}", shlex_quote(&inner))
@@ -583,13 +547,7 @@ pub async fn launch_managed_local_this_device_handler(
         .to_string();
     let fallback_name = format!("{provider}-{}", &session_uuid.simple().to_string()[..8]);
     let managed_session_name = sanitize_managed_session_name(&display_name, &fallback_name);
-    let attach_command = build_managed_local_attach_command(
-        managed_transport,
-        &session_id,
-        provider_session_id.as_deref(),
-        cwd,
-        &permission_mode,
-    );
+    let attach_command = build_managed_local_attach_command(managed_transport, &session_id, cwd);
 
     let now = Utc::now();
     let expires_at = now + ChronoDuration::seconds(MANAGED_LOCAL_HOT_LAUNCH_LEASE_SECS);

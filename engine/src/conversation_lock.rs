@@ -109,6 +109,7 @@ fn released() -> &'static tokio::sync::Notify {
 struct HeldFile {
     path: PathBuf,
     file: Option<File>,
+    published: bool,
 }
 
 impl Drop for HeldFile {
@@ -116,6 +117,11 @@ impl Drop for HeldFile {
         // Close (and so unlock) before saying it is free. Record the release
         // before forgetting the holder, so a start that looks in between sees
         // one or the other, never neither.
+        if self.published {
+            if let Some(file) = &self.file {
+                let _ = file.set_len(0);
+            }
+        }
         drop(self.file.take());
         {
             let mut recent = recently_released()
@@ -132,7 +138,83 @@ impl Drop for HeldFile {
     }
 }
 
+/// Written through the descriptor that holds the exclusive native lock.
+/// Hooks run in separate processes. An environment variable would reach
+/// every other provider invocation started by the agent's shell as well.
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
+pub struct HookOwner {
+    pub session_id: String,
+    pub run_id: String,
+    native_id: String,
+    pid: u32,
+    start: String,
+}
+
+fn process_start(pid: u32) -> Option<String> {
+    crate::process_identity::try_collect_process_start_keys(&[pid])?.remove(&pid)
+}
+
+impl HookOwner {
+    pub fn for_callback(home: &Path, provider: &str, native: &str) -> Option<Self> {
+        let path = home
+            .join("managed-local/conversation-locks/native")
+            .join(format!(
+                "{}-{}.lock",
+                sanitize_key(provider),
+                sanitize_key(native)
+            ));
+        let owner: Self = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        if owner.native_id != native {
+            return None;
+        }
+        // A hook may be invoked through a shell. Never walk through a
+        // second provider to find a matching ancestor. In particular, a
+        // nested --resume of the same UUID still has a different owner.
+        let mut pid = unsafe { libc::getppid() } as u32;
+        for _ in 0..8 {
+            if pid == owner.pid {
+                // A crash can leave bytes in a released lock. Verify the
+                // original process is still alive even on a reused PID.
+                return (process_start(pid)? == owner.start).then_some(owner);
+            }
+            let (command, parent) = crate::process_identity::process_comm_and_parent(pid)?;
+            match Path::new(&command).file_name()?.to_str()? {
+                "sh" | "bash" | "dash" | "zsh" | "fish" => pid = parent,
+                _ => return None,
+            }
+        }
+        None
+    }
+}
+
 impl ConversationLock {
+    /// Publish before the first prompt. Retries and resumes replace the
+    /// record only after acquiring both the session and native locks.
+    pub fn publish_hook_owner(&mut self, run_id: &str, pid: u32) -> Result<()> {
+        use std::io::{Seek, Write};
+        let (native, held) = self
+            .native_lock
+            .as_mut()
+            .context("missing native conversation lock")?;
+        let owner = HookOwner {
+            session_id: self.session_id.clone(),
+            run_id: run_id.to_owned(),
+            native_id: native.clone(),
+            pid,
+            start: process_start(pid).context("cannot verify the provider process start time")?,
+        };
+        let bytes = serde_json::to_vec(&owner)?;
+        let file = held
+            .file
+            .as_mut()
+            .context("native conversation lock closed")?;
+        file.rewind()?;
+        file.set_len(0)?;
+        held.published = true;
+        file.write_all(&bytes)?;
+        Ok(())
+    }
+
     /// Acquire the shared conversation lock under `<longhouse_home>/managed-local/conversation-locks`.
     pub fn acquire(
         longhouse_home: &Path,
@@ -374,12 +456,42 @@ fn try_flock(
     Ok(HeldFile {
         path: path.to_path_buf(),
         file: Some(file),
+        published: false,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn callback_requires_the_exact_native_conversation_and_process_birth() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let mut lock = ConversationLock::acquire(home, "claude", "parent", Some("native")).unwrap();
+        let lookup = |native| HookOwner::for_callback(home, "claude", native);
+        let pid = unsafe { libc::getppid() } as u32;
+        lock.publish_hook_owner("first", pid).unwrap();
+        assert_eq!(lookup("native").unwrap().session_id, "parent");
+        assert!(lookup("nested").is_none());
+        assert!(HookOwner::for_callback(home, "codex", "native").is_none());
+        lock.publish_hook_owner("other", std::process::id())
+            .unwrap();
+        assert!(lookup("native").is_none());
+        lock.publish_hook_owner("second", pid).unwrap();
+        let mut stale = lookup("native").unwrap();
+        stale.start = "a previous occupant of this pid".into();
+        std::fs::write(
+            &lock.native_lock.as_ref().unwrap().1.path,
+            serde_json::to_vec(&stale).unwrap(),
+        )
+        .unwrap();
+        assert!(lookup("native").is_none());
+        lock.publish_hook_owner("third", pid).unwrap();
+        assert_eq!(lookup("native").unwrap().run_id, "third");
+        drop(lock);
+        assert!(lookup("native").is_none());
+    }
 
     #[test]
     fn blocks_concurrent_owner_on_same_session_or_native_id() {

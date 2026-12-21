@@ -856,7 +856,7 @@ mod tests {
         // Spawns a subprocess or reads the process table: hold the shared
         // agent-state lock, so a concurrent test cannot empty PATH or move a
         // global tree under it.
-        let _guard = crate::console_adapter::agent_state_guard();
+        let _guard = crate::agent_state_guard::agent_state_guard();
         let mut command = Command::new("sh");
         command.args(["-c", "printf '%262144s' ready; printf diagnostic >&2"]);
         let output = output_with_timeout(command, Duration::from_secs(1)).unwrap();
@@ -877,7 +877,7 @@ mod tests {
         // Spawns a subprocess or reads the process table: hold the shared
         // agent-state lock, so a concurrent test cannot empty PATH or move a
         // global tree under it.
-        let _guard = crate::console_adapter::agent_state_guard();
+        let _guard = crate::agent_state_guard::agent_state_guard();
         let mut command = Command::new("/usr/sbin/taskpolicy");
         command
             .arg("-b")
@@ -900,7 +900,7 @@ mod tests {
         // Spawns a subprocess or reads the process table: hold the shared
         // agent-state lock, so a concurrent test cannot empty PATH or move a
         // global tree under it.
-        let _guard = crate::console_adapter::agent_state_guard();
+        let _guard = crate::agent_state_guard::agent_state_guard();
         // The claim is "gives up long before the child would finish", so the
         // gap between the two has to be big enough that a loaded shared CI
         // runner cannot close it. A 1s sleep against a 500ms bound left 500ms
@@ -923,7 +923,7 @@ mod tests {
         // Spawns a subprocess or reads the process table: hold the shared
         // agent-state lock, so a concurrent test cannot empty PATH or move a
         // global tree under it.
-        let _guard = crate::console_adapter::agent_state_guard();
+        let _guard = crate::agent_state_guard::agent_state_guard();
         let mut command = Command::new("sh");
         command.args(["-c", "sleep 1 & exit 0"]);
         let started = Instant::now();
@@ -1033,7 +1033,7 @@ mod tests {
         // Spawns a subprocess or reads the process table: hold the shared
         // agent-state lock, so a concurrent test cannot empty PATH or move a
         // global tree under it.
-        let _guard = crate::console_adapter::agent_state_guard();
+        let _guard = crate::agent_state_guard::agent_state_guard();
         let pid = std::process::id();
         let targeted = try_collect_process_fact(pid).expect("targeted process identity");
         let inventory = try_collect_process_facts_by_pid().expect("full process inventory");
@@ -1144,7 +1144,7 @@ mod tests {
     fn macos_libproc_inventory_matches_ps_and_lsof() {
         use std::os::fd::AsRawFd;
 
-        let _guard = crate::console_adapter::agent_state_guard();
+        let _guard = crate::agent_state_guard::agent_state_guard();
         let ps_started = Instant::now();
 
         fn identity_matches(actual: &ProcessFact, expected: &ProcessFact) -> bool {
@@ -1352,7 +1352,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_procfs_inventory_matches_ps() {
-        let _guard = crate::console_adapter::agent_state_guard();
+        let _guard = crate::agent_state_guard::agent_state_guard();
 
         fn identity_matches(actual: &ProcessFact, expected: &ProcessFact) -> bool {
             actual.pid == expected.pid

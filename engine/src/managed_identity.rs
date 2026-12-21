@@ -12,11 +12,9 @@
 //!   so a hook could not tell whose claim it was reading.
 //! - Cursor Console and OpenCode Console set no identity at all.
 //!
-//! The contract, in one sentence: **a `LONGHOUSE_*` identity key is set by this
-//! launcher or it is absent — never inherited.** Applying the overlay scrubs
-//! every such key, then writes the two the launcher must always carry. A
-//! launcher that legitimately owns more (Claude's channel ids, Antigravity's
-//! inbox dirs, the hook credentials) sets them back afterwards.
+//! Scrub the parent's keys at every launch. Claude hooks resolve their
+//! owner through the native conversation lock. Providers still using the
+//! environment receive only their own launcher's identity.
 //!
 //! This is deliberately an overlay and not a launch-env constructor. The
 //! launchers are not one function: Cursor Helm builds `Vec<CString>` for a raw
@@ -27,31 +25,6 @@
 use crate::managed_identity_contract::{
     ManagedProvider, NEVER_INHERITED_KEYS, REQUIRED_IDENTITY_KEYS,
 };
-
-/// Whether an ambient managed-session claim is owned by the provider currently
-/// handling the callback. Older launchers did not set the owner tag, so an
-/// absent tag remains compatible; an explicit different tag is a provable
-/// contradiction and must be ignored.
-pub(crate) fn managed_claim_belongs_to(provider: ManagedProvider) -> bool {
-    match std::env::var("LONGHOUSE_MANAGED_PROVIDER") {
-        Ok(value) => {
-            let value = value.trim();
-            value.is_empty() || value.eq_ignore_ascii_case(provider.as_str())
-        }
-        Err(_) => true,
-    }
-}
-
-/// Read a managed session claim only when its optional owner tag belongs to the
-/// provider consuming it. This keeps provider hooks from adopting an ambient
-/// session launched by a different managed provider.
-pub(crate) fn managed_session_id_for(provider: ManagedProvider) -> Option<String> {
-    let session_id = std::env::var("LONGHOUSE_MANAGED_SESSION_ID")
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())?;
-    managed_claim_belongs_to(provider).then_some(session_id)
-}
 
 /// Somewhere an environment can be written. The launchers spawn through three
 /// different mechanisms -- `std::process::Command`, `tokio::process::Command`,
@@ -109,6 +82,9 @@ impl ManagedIdentity {
     /// The keys this identity sets, in order. Everything else in
     /// `NEVER_INHERITED_KEYS` is scrubbed.
     fn overlay(&self) -> Vec<(&'static str, String)> {
+        if self.provider == ManagedProvider::Claude {
+            return Vec::new();
+        }
         let mut pairs = vec![
             ("LONGHOUSE_MANAGED_SESSION_ID", self.session_id.clone()),
             ("LONGHOUSE_MANAGED_PROVIDER", self.provider.as_str().into()),
@@ -194,7 +170,7 @@ impl ManagedIdentity {
     }
 }
 
-/// Every key the overlay guarantees is present. Exposed for conformance tests.
+/// Required keys for providers using environment identity. Exposed for conformance tests.
 #[cfg(test)]
 pub fn required_keys() -> &'static [&'static str] {
     REQUIRED_IDENTITY_KEYS
@@ -227,7 +203,7 @@ mod tests {
     }
 
     #[test]
-    fn overlay_sets_the_two_keys_every_managed_process_carries() {
+    fn cursor_overlay_sets_both_identity_keys() {
         let identity = ManagedIdentity::new(ManagedProvider::Cursor, "session-123");
         let env = applied(&identity, &[("PATH", "/usr/bin")]);
         assert_eq!(env["LONGHOUSE_MANAGED_SESSION_ID"], "session-123");
@@ -264,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn every_identity_key_appears_exactly_once() {
+    fn claude_exports_no_session_identity_even_inside_a_managed_session() {
         // A duplicate key in an exec environment resolves to whichever copy comes
         // first, which would hand the child its parent's identity.
         let inherited: Vec<(&str, &str)> = never_inherited_keys()
@@ -282,7 +258,9 @@ mod tests {
             assert!(count <= 1, "{key} appears {count} times");
         }
         let env = applied(&identity, &inherited);
-        assert_eq!(env["LONGHOUSE_RUN_ID"], "run-456");
+        for key in never_inherited_keys() {
+            assert!(!env.contains_key(*key), "Claude inherited {key}");
+        }
     }
 
     #[test]
@@ -378,7 +356,11 @@ mod tests {
         for provider in crate::managed_identity_contract::ALL_MANAGED_PROVIDERS {
             let identity = ManagedIdentity::new(*provider, "session-123");
             let env = applied(&identity, &[]);
-            assert_eq!(env["LONGHOUSE_MANAGED_PROVIDER"], provider.as_str());
+            if *provider == ManagedProvider::Claude {
+                assert!(env.is_empty());
+            } else {
+                assert_eq!(env["LONGHOUSE_MANAGED_PROVIDER"], provider.as_str());
+            }
         }
     }
 }

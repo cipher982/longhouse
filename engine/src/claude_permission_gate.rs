@@ -28,10 +28,17 @@ pub fn run() -> anyhow::Result<()> {
         Ok(value) => value,
         Err(_) => return Ok(()),
     };
-    let session_id = crate::managed_identity::managed_session_id_for(
-        crate::managed_identity_contract::ManagedProvider::Claude,
-    )
-    .or_else(|| input.get("session_id").and_then(trimmed_value_string));
+    let Some(owner) = input
+        .get("session_id")
+        .and_then(Value::as_str)
+        .and_then(crate::claude_lifecycle_hook::owner)
+    else {
+        emit((
+            "deny".into(),
+            "Longhouse could not verify the requesting Claude process".into(),
+        ));
+        return Ok(());
+    };
     let tool_use_id = input.get("tool_use_id").and_then(trimmed_value_string);
     let tool_name = input
         .get("tool_name")
@@ -42,13 +49,13 @@ pub fn run() -> anyhow::Result<()> {
         .filter(|value| value.is_object())
         .cloned()
         .unwrap_or_else(|| json!({}));
-    let (Some(session_id), Some(tool_use_id)) = (session_id, tool_use_id) else {
+    let Some(tool_use_id) = tool_use_id else {
         return Ok(());
     };
     let decision = crate::permission_gate::remote_decision(
         base_url.trim_end_matches('/'),
         &std::env::var("LONGHOUSE_HOOK_TOKEN").unwrap_or_default(),
-        &session_id,
+        &owner.session_id,
         &tool_use_id,
         &tool_name,
         tool_input,

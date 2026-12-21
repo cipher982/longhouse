@@ -22,26 +22,13 @@ pub fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Whether the inherited managed-session claim actually belongs to Claude.
-///
-/// `LONGHOUSE_MANAGED_SESSION_ID` is ambient authority: every child process
-/// inherits it, and nothing in the value binds it to the process that should
-/// hold it. A `claude` launched from inside a managed Codex session therefore
-/// inherited that session's id and bound its transcripts to it — four Claude
-/// transcripts ended up owned by one Codex session on the author's machine, and
-/// the Runtime Host correctly refused every upload because the envelope claimed
-/// `provider=claude` for a session it knows is `provider=codex`. That refusal
-/// held local health red indefinitely, and deleting the queued rows only made
-/// the engine rebuild the identical envelope from the same binding.
-///
-/// Every launcher now tags the claim with its owner, so a mismatch is provable.
-/// Absence is not: an older launcher predates the tag, and treating "no tag" as
-/// "not mine" would silently unmanage live sessions across an upgrade. So this
-/// fails closed only on a contradiction, which is the case that caused harm.
-#[cfg(test)]
-fn managed_claim_belongs_to_claude() -> bool {
-    crate::managed_identity::managed_claim_belongs_to(
-        crate::managed_identity_contract::ManagedProvider::Claude,
+/// The launcher maps Claude's native UUID to the session for hooks,
+/// permission requests and the owner input mod.
+pub(crate) fn owner(native: &str) -> Option<crate::conversation_lock::HookOwner> {
+    crate::conversation_lock::HookOwner::for_callback(
+        &crate::config::get_longhouse_home().ok()?,
+        "claude",
+        native,
     )
 }
 
@@ -391,10 +378,9 @@ fn evaluate_input_outcome(
     } else {
         string(input, "cwd")
     };
-    let managed_session_id = crate::managed_identity::managed_session_id_for(
-        crate::managed_identity_contract::ManagedProvider::Claude,
-    );
     let provider_session_id = string(input, "session_id");
+    let hook_owner = provider_session_id.as_deref().and_then(owner);
+    let managed_session_id = hook_owner.as_ref().map(|o| o.session_id.clone());
     let session_id = managed_session_id
         .clone()
         .or_else(|| provider_session_id.clone());
@@ -481,21 +467,19 @@ fn evaluate_input_outcome(
             hook_output.extend(map);
         }
     }
-    // A subagent's tool events fire these same hooks and carry `agent_id`
-    // (with `agent_type` beside it). Presence is keyed by session id, and a
-    // managed child inherits `LONGHOUSE_MANAGED_SESSION_ID`, so without this
-    // guard a child's PreToolUse writes the *parent's* activity head: the
-    // parent reads "Using Bash" while its own turn sits idle waiting on that
-    // child. Suppress rather than retarget, because at PreToolUse there is
-    // usually no child run to key to yet — the child arrives as a nested
-    // session after ingest. Turn control above stays: it is what honours an
-    // interrupt at a tool boundary, and it writes control-plane markers
-    // rather than served state.
+    // Claude's native subagents share the process and report agent_id.
+    // Their tools cannot drive the main conversation's activity.
     let child_origin = string(input, "agent_id").is_some();
     if child_origin && registry.is_none() && lifecycle_update.is_none() {
         return (non_empty_output(hook_output), Ok(()));
     }
-    let transcript_path = string(input, "transcript_path");
+    // Only Claude's own root file can become the managed transcript.
+    // Subagent sidecars and mismatched paths are left to discovery.
+    let transcript_path = string(input, "transcript_path").filter(|path| {
+        managed_session_id.is_none()
+            || Path::new(path).file_stem().and_then(|s| s.to_str())
+                == provider_session_id.as_deref()
+    });
     // A bare Claude session that started before the machine's import scope, or
     // in a second account nobody turned on, is not shipped, so it is not
     // announced either: presence carries the
@@ -541,17 +525,8 @@ fn evaluate_input_outcome(
     if !child_origin {
         payload["state"] = json!(observation.status);
     }
-    // Managed launchers carry the launch-time run generation in the
-    // environment, but a Console `claude --print` process outlives its first
-    // run when background tasks or follow-up turns open newer runs under the
-    // same `launch_id`. Resolve the current run from turn claims when the env
-    // run belongs to a Console launch; otherwise preserve `LONGHOUSE_RUN_ID`.
-    if let Some(session_id) = managed_session_id.as_deref() {
-        let env_run_id = std::env::var("LONGHOUSE_RUN_ID")
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty());
-        if let Some(run_id) = resolve_managed_run_id(session_id, env_run_id.as_deref()) {
+    if let Some(owner) = hook_owner {
+        if let Some(run_id) = resolve_managed_run_id(&owner.session_id, Some(&owner.run_id)) {
             payload["run_id"] = json!(run_id);
         }
     }
@@ -759,24 +734,24 @@ fn attach_provider_session_id(
 
 /// Resolve the active run id for a managed Claude hook.
 ///
-/// A Console `claude --print` process keeps its launch-time `LONGHOUSE_RUN_ID`
-/// in env even after background tasks or follow-up turns open newer runs under
-/// the same `launch_id`. Read the single env claim first (O(1) ENOENT for Helm
-/// sessions that have no turn claims); only when that claim belongs to a
-/// Console `launch_id` do we look up the newest run for that launch.
-fn resolve_managed_run_id(managed_session_id: &str, env_run_id: Option<&str>) -> Option<String> {
-    let env_id = env_run_id?;
+/// A Console process may outlive several turns. Resolve the newest turn
+/// of this exact launch, retaining the registered run for Helm.
+fn resolve_managed_run_id(
+    managed_session_id: &str,
+    initial_run_id: Option<&str>,
+) -> Option<String> {
+    let initial_id = initial_run_id?;
     let Ok(registry) = crate::turn_claims::default_registry() else {
-        return Some(env_id.to_string());
+        return Some(initial_id.to_string());
     };
-    let Ok(env_claim) = registry.read(env_id) else {
-        return Some(env_id.to_string());
+    let Ok(initial_claim) = registry.read(initial_id) else {
+        return Some(initial_id.to_string());
     };
-    let Some(launch_id) = env_claim.launch_id.as_deref() else {
-        return Some(env_id.to_string());
+    let Some(launch_id) = initial_claim.launch_id.as_deref() else {
+        return Some(initial_id.to_string());
     };
     let Ok(claims) = registry.list_all_shared() else {
-        return Some(env_id.to_string());
+        return Some(initial_id.to_string());
     };
     let matching = claims.iter().rev().filter(|claim| {
         claim.provider == "claude"
@@ -792,7 +767,7 @@ fn resolve_managed_run_id(managed_session_id: &str, env_run_id: Option<&str>) ->
     if let Some(latest) = matching.into_iter().next() {
         return Some(latest.run_id.clone());
     }
-    Some(env_id.to_string())
+    Some(initial_id.to_string())
 }
 
 /// Claude executes hooks through a shell, so its direct parent is not reliably
@@ -2633,28 +2608,6 @@ mod tests {
         assert!(session_start_awareness().contains("`peers`"));
     }
 
-    // Serialized because these mutate process-wide environment.
-    // Poison-tolerant on purpose: every mutation under this lock is made through an
-    // RAII guard whose Drop restores the previous value, and Drop runs while unwinding.
-    // So a panicking test leaves the environment clean, and the poison flag carries no
-    // information -- it only converts one real failure into a wall of PoisonError noise
-    // from every other test that shares the lock.
-
-    fn with_provider<T>(value: Option<&str>, body: impl FnOnce() -> T) -> T {
-        let _guard = crate::console_adapter::agent_state_guard();
-        let previous = std::env::var_os("LONGHOUSE_MANAGED_PROVIDER");
-        match value {
-            Some(value) => std::env::set_var("LONGHOUSE_MANAGED_PROVIDER", value),
-            None => std::env::remove_var("LONGHOUSE_MANAGED_PROVIDER"),
-        }
-        let result = body();
-        match previous {
-            Some(value) => std::env::set_var("LONGHOUSE_MANAGED_PROVIDER", value),
-            None => std::env::remove_var("LONGHOUSE_MANAGED_PROVIDER"),
-        }
-        result
-    }
-
     fn retained_native_lifecycle_rows() -> Vec<Value> {
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -2666,32 +2619,76 @@ mod tests {
     }
 
     #[test]
-    fn a_claude_run_inside_a_managed_codex_session_is_not_that_session() {
-        // The exact impersonation: `claude` launched from inside managed Codex
-        // inherits LONGHOUSE_MANAGED_SESSION_ID and, before this check, bound
-        // its transcripts to the Codex session. The Runtime Host then refused
-        // every upload because the envelope claimed provider=claude for a
-        // session it knows is provider=codex.
-        assert!(
-            !with_provider(Some("codex"), managed_claim_belongs_to_claude),
-            "a Codex-owned managed claim must not be adopted by Claude"
-        );
-        assert!(with_provider(
-            Some("claude"),
-            managed_claim_belongs_to_claude
-        ));
-        assert!(with_provider(
-            Some("CLAUDE"),
-            managed_claim_belongs_to_claude
-        ));
+    fn nested_claude_cannot_claim_a_parent_via_the_environment() {
+        let home = tempfile::tempdir().unwrap();
+        crate::import_scope::ImportScope::all("cli")
+            .save(&home.path().join("machine"))
+            .unwrap();
+        with_owner(home.path(), "parent", "parent-native", || {
+            for provider in ["claude", "codex", ""] {
+                temp_env::with_var("LONGHOUSE_MANAGED_PROVIDER", Some(provider), || {
+                    let child = format!("child-{provider}");
+                    assert!(owner(&child).is_none());
+                    handle_input(&json!({
+                        "hook_event_name": "UserPromptSubmit",
+                        "session_id": child,
+                        "transcript_path": write_transcript(home.path(), &format!("{child}.jsonl")),
+                        "prompt": "Reply OK"
+                    }))
+                    .unwrap();
+                });
+            }
+            let rows = std::fs::read_dir(home.path().join("agent/outbox"))
+                .unwrap()
+                .map(|p| {
+                    serde_json::from_slice::<Value>(&std::fs::read(p.unwrap().path()).unwrap())
+                        .unwrap()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(rows.len(), 3);
+            for row in rows {
+                assert!(row["session_id"].as_str().unwrap().starts_with("child-"));
+                assert_eq!(row["control_path"], "unmanaged");
+                assert_eq!(
+                    Path::new(row["transcript_path"].as_str().unwrap())
+                        .file_stem()
+                        .unwrap()
+                        .to_str(),
+                    row["session_id"].as_str()
+                );
+                assert!(row.get("run_id").is_none());
+            }
+        });
     }
 
     #[test]
-    fn an_untagged_claim_is_still_honoured() {
-        // Absence means "launcher older than the tag", not "not mine". Treating
-        // it as a mismatch would silently unmanage live sessions on upgrade.
-        assert!(with_provider(None, managed_claim_belongs_to_claude));
-        assert!(with_provider(Some("  "), managed_claim_belongs_to_claude));
+    fn a_managed_claude_hook_cannot_bind_an_unrelated_transcript() {
+        let home = tempfile::tempdir().unwrap();
+        with_owner(home.path(), "parent", "native", || {
+            for file in ["native.jsonl", "other.jsonl"] {
+                handle_input(&tool_use_payload(json!({
+                    "session_id": "native",
+                    "transcript_path": write_transcript(home.path(), file)
+                })))
+                .unwrap();
+            }
+            let rows = std::fs::read_dir(home.path().join("agent/outbox"))
+                .unwrap()
+                .map(|p| {
+                    serde_json::from_slice::<Value>(&std::fs::read(p.unwrap().path()).unwrap())
+                        .unwrap()
+                })
+                .collect::<Vec<_>>();
+            assert!(rows.iter().all(|row| row["session_id"] == "parent"));
+            let sources: Vec<_> = rows
+                .iter()
+                .filter_map(|row| row["transcript_path"].as_str())
+                .collect();
+            assert_eq!(
+                sources,
+                [home.path().join("native.jsonl").to_str().unwrap()]
+            );
+        });
     }
 
     #[test]
@@ -3602,10 +3599,10 @@ mod tests {
             stop["background_tasks"][0]["id"], start["agent_id"],
             "terminal callback must match the prior running registry identity"
         );
-        let carrier = with_managed_home(
+        let carrier = with_owner(
             root.path(),
             "managed-native-parent",
-            "run-native-parent",
+            stop["session_id"].as_str().unwrap(),
             || {
                 handle_input(&stop_input).unwrap();
                 let path = root
@@ -3677,7 +3674,7 @@ mod tests {
             br#"{"toolUseId":"toolu_parent_child_1"}"#,
         )
         .unwrap();
-        let payload = with_managed_home(home.path(), "longhouse-parent", "run-parent-1", || {
+        let payload = with_owner(home.path(), "longhouse-parent", "native-parent", || {
             handle_input(&json!({
                 "hook_event_name": "SubagentStop",
                 "session_id": "native-parent",
@@ -3706,7 +3703,7 @@ mod tests {
         });
         assert_eq!(payload["session_id"], "longhouse-parent");
         assert_eq!(payload["provider_session_id"], "native-parent");
-        assert_eq!(payload["run_id"], "run-parent-1");
+        assert_eq!(payload["run_id"], "registered-run");
         assert!(payload.get("state").is_none());
         assert_eq!(payload["delegation"]["count"], 1);
         assert_eq!(
@@ -3747,7 +3744,7 @@ mod tests {
             .unwrap();
         };
 
-        // First run (launch env) closed; a background wake opened run_2 on the
+        // First run closed; a background wake opened run_2 on the
         // same live process (`launch-1`). Real run ids are UUIDs.
         let run_1 = "11111111-1111-4111-8111-111111111111";
         let run_2 = "22222222-2222-4222-8222-222222222222";
@@ -3755,7 +3752,7 @@ mod tests {
         write_claim(run_1, "terminal", "2026-12-01T19:00:00Z", "launch-1");
         write_claim(run_2, "spawned", "2026-12-01T19:05:00Z", "launch-1");
 
-        let resolved = with_managed_home(home.path(), "longhouse-console-session", run_1, || {
+        let resolved = with_owner(home.path(), "longhouse-console-session", "native", || {
             resolve_managed_run_id("longhouse-console-session", Some(run_1))
         });
         assert_eq!(resolved.as_deref(), Some(run_2));
@@ -3763,35 +3760,43 @@ mod tests {
         // Even once run_2 marks terminal right before Stop hook fires, stay on run_2.
         write_claim(run_2, "terminal", "2026-12-01T19:05:00Z", "launch-1");
         let resolved_after_stop =
-            with_managed_home(home.path(), "longhouse-console-session", run_1, || {
+            with_owner(home.path(), "longhouse-console-session", "native", || {
                 resolve_managed_run_id("longhouse-console-session", Some(run_1))
             });
         assert_eq!(resolved_after_stop.as_deref(), Some(run_2));
 
         // A Helm run id that is not in turn-claims must NOT be overwritten by
         // older Console claims for the same session.
-        let helm_resolved =
-            with_managed_home(home.path(), "longhouse-console-session", helm_run, || {
-                resolve_managed_run_id("longhouse-console-session", Some(helm_run))
-            });
+        let helm_resolved = with_owner(home.path(), "longhouse-console-session", "native", || {
+            resolve_managed_run_id("longhouse-console-session", Some(helm_run))
+        });
         assert_eq!(helm_resolved.as_deref(), Some(helm_run));
     }
 
-    fn with_managed_home<T>(
+    fn with_owner<T>(
         home: &std::path::Path,
         session_id: &str,
-        run_id: &str,
+        native: &str,
         body: impl FnOnce() -> T,
     ) -> T {
         let _guard = crate::console_adapter::agent_state_guard();
+        let mut lock = crate::conversation_lock::ConversationLock::acquire(
+            home,
+            "claude",
+            session_id,
+            Some(native),
+        )
+        .unwrap();
+        lock.publish_hook_owner("registered-run", unsafe { libc::getppid() } as u32)
+            .unwrap();
         temp_env::with_vars(
             [
                 ("LONGHOUSE_HOME", Some(home.as_os_str())),
                 (
                     "LONGHOUSE_MANAGED_SESSION_ID",
-                    Some(std::ffi::OsStr::new(session_id)),
+                    Some(std::ffi::OsStr::new("wrong-parent")),
                 ),
-                ("LONGHOUSE_RUN_ID", Some(std::ffi::OsStr::new(run_id))),
+                ("LONGHOUSE_RUN_ID", Some(std::ffi::OsStr::new("wrong-run"))),
                 (
                     "LONGHOUSE_MANAGED_PROVIDER",
                     Some(std::ffi::OsStr::new("claude")),
@@ -4432,7 +4437,7 @@ mod tests {
     #[test]
     fn warp_terminal_sequence_outputs_single_valid_json_when_tty_unavailable() {
         let home = tempfile::tempdir().unwrap();
-        with_managed_home(home.path(), "lh-warp-sess", "run-warp-1", || {
+        with_owner(home.path(), "lh-warp-sess", "native-warp", || {
             let start = evaluate_input(
                 &json!({
                     "hook_event_name": "SessionStart",
@@ -4615,7 +4620,7 @@ mod tests {
     fn warp_state_file_records_claude_session_outside_warp() {
         let home = tempfile::tempdir().unwrap();
         let warp_state_path = home.path().join("remote-claude.warp.json");
-        with_managed_home(home.path(), "lh-remote-claude", "run-remote-1", || {
+        with_owner(home.path(), "lh-remote-claude", "native-id", || {
             temp_env::with_var(
                 crate::warp_cli_agent::WARP_STATE_FILE_ENV,
                 Some(warp_state_path.to_str().unwrap()),
@@ -4794,7 +4799,7 @@ mod tests {
         )
         .unwrap();
 
-        with_managed_home(home.path(), "longhouse-rich", "run-rich", || {
+        with_owner(home.path(), "longhouse-rich", "native-rich", || {
             // Monitor PreToolUse records its description for later upgrade.
             handle_input(&json!({
                 "hook_event_name": "PreToolUse",
@@ -4962,7 +4967,7 @@ mod tests {
         )
         .unwrap();
 
-        with_managed_home(home.path(), "longhouse-sync", "run-sync", || {
+        with_owner(home.path(), "longhouse-sync", "sess-sync", || {
             handle_input(&json!({
                 "hook_event_name": "ClaudeModState",
                 "session_id": "sess-sync",

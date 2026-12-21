@@ -1,5 +1,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
+#[cfg(test)]
+mod agent_state_guard;
 mod antigravity_acp;
 mod antigravity_channel_control;
 mod antigravity_failure_watch;
@@ -211,13 +213,13 @@ fn parse_json_value_cli_arg(
 
 fn run_claude_owner_input(command: ClaudeOwnerInputCommands) -> anyhow::Result<()> {
     let dir = |session: &str, state_root: Option<PathBuf>| -> anyhow::Result<PathBuf> {
-        let session = uuid::Uuid::parse_str(session)
-            .map_err(|_| anyhow::anyhow!("--session must be a session UUID"))?;
+        let owner = claude_lifecycle_hook::owner(session)
+            .ok_or_else(|| anyhow::anyhow!("no matching Claude owner for this native session"))?;
         let root = match state_root {
             Some(root) => root,
             None => claude_channel_control::default_state_root().map_err(anyhow::Error::msg)?,
         };
-        Ok(claude_owner_input::spool_dir(&root, &session.to_string()))
+        Ok(claude_owner_input::spool_dir(&root, &owner.session_id))
     };
     match command {
         ClaudeOwnerInputCommands::Watch {

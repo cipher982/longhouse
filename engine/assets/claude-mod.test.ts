@@ -54,7 +54,6 @@ async function loadMod(
       get: async (name: string) =>
         ({
           LONGHOUSE_OWNER_INPUT_ENGINE: "/opt/longhouse-engine",
-          LONGHOUSE_CHANNEL_SESSION_ID: "session-1",
           LONGHOUSE_CLAUDE_LIVE_SOCKET: options.liveSocket,
         })[name],
     },
@@ -220,7 +219,7 @@ describe("Longhouse Claude mod", () => {
       "claude-owner-input",
       "watch",
       "--session",
-      "session-1",
+      "provider-1",
       "--instance",
     ]);
     // Each copy of the module names itself, so a reload drops what the last copy held.
@@ -238,9 +237,9 @@ describe("Longhouse Claude mod", () => {
     mod.resolveTurn();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(mod.acks()).toEqual([
-      "claim --id cmd-1 --session session-1",
-      "ack --id cmd-1 --state submitted --session session-1",
-      "ack --id cmd-1 --state delivered --turn-id turn-7 --session session-1",
+      "claim --id cmd-1 --session provider-1",
+      "ack --id cmd-1 --state submitted --session provider-1",
+      "ack --id cmd-1 --state delivered --turn-id turn-7 --session provider-1",
     ]);
   });
 
@@ -251,9 +250,9 @@ describe("Longhouse Claude mod", () => {
     mod.resolveTurn({ drop: "the prompt was removed from the queue before it ran" });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(mod.acks()).toEqual([
-      "claim --id cmd-1 --session session-1",
-      "ack --id cmd-1 --state submitted --session session-1",
-      "ack --id cmd-1 --state failed --detail the prompt was removed from the queue before it ran --session session-1",
+      "claim --id cmd-1 --session provider-1",
+      "ack --id cmd-1 --state submitted --session provider-1",
+      "ack --id cmd-1 --state failed --detail the prompt was removed from the queue before it ran --session provider-1",
     ]);
   });
 
@@ -264,8 +263,8 @@ describe("Longhouse Claude mod", () => {
     await mod.fire("session.start");
     await mod.settle();
     expect(mod.acks()).toEqual([
-      "claim --id cmd-1 --session session-1",
-      "ack --id cmd-1 --state failed --detail Error: prompt.submit: the turn is held --session session-1",
+      "claim --id cmd-1 --session provider-1",
+      "ack --id cmd-1 --state failed --detail Error: prompt.submit: the turn is held --session provider-1",
     ]);
   });
 
@@ -276,7 +275,7 @@ describe("Longhouse Claude mod", () => {
     await mod.fire("session.start");
     await mod.settle();
     expect(mod.submits).toEqual([]);
-    expect(mod.acks()).toEqual(["claim --id cmd-1 --session session-1"]);
+    expect(mod.acks()).toEqual(["claim --id cmd-1 --session provider-1"]);
   });
 
   it("never resubmits what an earlier copy submitted, and records its turn when it starts", async () => {
@@ -286,7 +285,7 @@ describe("Longhouse Claude mod", () => {
     expect(mod.submits).toEqual([]);
     await mod.fire("turn.start", { turnId: "turn-2", text: "earlier" });
     await mod.settle();
-    expect(mod.acks()).toEqual(["ack --id old --state delivered --turn-id turn-2 --session session-1"]);
+    expect(mod.acks()).toEqual(["ack --id old --state delivered --turn-id turn-2 --session provider-1"]);
   });
 
   it("runs an owner slash command as typed and reports a command that started no turn", async () => {
@@ -298,8 +297,8 @@ describe("Longhouse Claude mod", () => {
     expect(mod.submits).toEqual([]);
     expect(mod.commandRuns).toEqual([{ command: "rename", args: "my session" }]);
     expect(mod.acks()).toEqual([
-      "claim --id cmd-1 --session session-1",
-      "ack --id cmd-1 --state command_ran --detail rename --session session-1",
+      "claim --id cmd-1 --session provider-1",
+      "ack --id cmd-1 --state command_ran --detail rename --session provider-1",
     ]);
   });
 
@@ -319,15 +318,15 @@ describe("Longhouse Claude mod", () => {
     await mod.fire("session.start");
     await mod.settle();
     expect(mod.acks()).toEqual([
-      "claim --id cmd-5 --session session-1",
-      "ack --id cmd-5 --state submitted --session session-1",
+      "claim --id cmd-5 --session provider-1",
+      "ack --id cmd-5 --state submitted --session provider-1",
     ]);
     finish();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(mod.acks()).toEqual([
-      "claim --id cmd-5 --session session-1",
-      "ack --id cmd-5 --state submitted --session session-1",
-      "ack --id cmd-5 --state command_ran --detail compact --session session-1",
+      "claim --id cmd-5 --session provider-1",
+      "ack --id cmd-5 --state submitted --session provider-1",
+      "ack --id cmd-5 --state command_ran --detail compact --session provider-1",
     ]);
   });
 
@@ -350,9 +349,9 @@ describe("Longhouse Claude mod", () => {
     finish();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(mod.acks()).toEqual([
-      "claim --id cmd-7 --session session-1",
-      "ack --id cmd-7 --state submitted --session session-1",
-      "ack --id cmd-7 --state command_ran --detail compact --session session-1",
+      "claim --id cmd-7 --session provider-1",
+      "ack --id cmd-7 --state submitted --session provider-1",
+      "ack --id cmd-7 --state command_ran --detail compact --session provider-1",
     ]);
   });
 
@@ -364,8 +363,8 @@ describe("Longhouse Claude mod", () => {
     await mod.fire("session.start");
     await mod.settle();
     expect(mod.acks()).toEqual([
-      "claim --id cmd-6 --session session-1",
-      "ack --id cmd-6 --state failed --detail Claude Code could not run /compact: Error: compaction is switched off in this session --session session-1",
+      "claim --id cmd-6 --session provider-1",
+      "ack --id cmd-6 --state failed --detail Claude Code could not run /compact: Error: compaction is switched off in this session --session provider-1",
     ]);
   });
 
@@ -382,8 +381,8 @@ describe("Longhouse Claude mod", () => {
     await mod.fire("session.start");
     await mod.settle();
     expect(mod.acks()).toEqual([
-      "claim --id cmd-2 --session session-1",
-      "ack --id cmd-2 --state delivered --turn-id turn-7 --session session-1",
+      "claim --id cmd-2 --session provider-1",
+      "ack --id cmd-2 --state delivered --turn-id turn-7 --session provider-1",
     ]);
   });
 
@@ -412,8 +411,8 @@ describe("Longhouse Claude mod", () => {
     await mod.settle();
     expect(mod.aborts).toEqual(["turn-3"]);
     expect(mod.acks()).toEqual([
-      "claim --id a-1 --session session-1",
-      "ack --id a-1 --state aborted --turn-id turn-3 --session session-1",
+      "claim --id a-1 --session provider-1",
+      "ack --id a-1 --state aborted --turn-id turn-3 --session provider-1",
     ]);
 
     const idle = await loadMod([line({ id: "a-2", kind: "abort", state: "pending" })]);
@@ -421,8 +420,8 @@ describe("Longhouse Claude mod", () => {
     await idle.settle();
     expect(idle.aborts).toEqual([]);
     expect(idle.acks()).toEqual([
-      "claim --id a-2 --session session-1",
-      "ack --id a-2 --state no_turn --session session-1",
+      "claim --id a-2 --session provider-1",
+      "ack --id a-2 --state no_turn --session provider-1",
     ]);
   });
 
@@ -741,10 +740,10 @@ describe("Longhouse Claude mod: questions answered from the app", () => {
     expect(passedToTerminal).toEqual([{ tool: "AskUserQuestion", tool_use_id: "toolu_q1", questions: QUESTIONS }]);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(mod.acks()).toEqual([
-      `question-open --tool-use-id toolu_q1 --instance <copy> --session session-1 stdin=${JSON.stringify(QUESTIONS)}`,
-      "claim --id cmd-a --session session-1",
-      "ack --id cmd-a --state answered --session session-1",
-      "question-close --tool-use-id toolu_q1 --session session-1",
+      `question-open --tool-use-id toolu_q1 --instance <copy> --session provider-1 stdin=${JSON.stringify(QUESTIONS)}`,
+      "claim --id cmd-a --session provider-1",
+      "ack --id cmd-a --state answered --session provider-1",
+      "question-close --tool-use-id toolu_q1 --session provider-1",
     ]);
     // Longhouse hears the question closed even if Claude's PostToolUse never fires.
     const reported = mod.runs.find((argv) => argv[1] === "claude-lifecycle-hook");
@@ -781,7 +780,7 @@ describe("Longhouse Claude mod: questions answered from the app", () => {
     const { mod, call } = await askWith([], Promise.resolve(fromTerminal));
     expect(await call).toBe(fromTerminal);
     expect(mod.runs.some((argv) => argv[1] === "claude-lifecycle-hook")).toBe(false);
-    expect(mod.acks().at(-1)).toBe("question-close --tool-use-id toolu_q1 --session session-1");
+    expect(mod.acks().at(-1)).toBe("question-close --tool-use-id toolu_q1 --session provider-1");
   });
 
   it("refuses an answer for a question that is no longer open", async () => {
@@ -791,8 +790,8 @@ describe("Longhouse Claude mod: questions answered from the app", () => {
     await mod.fire("session.start");
     await mod.settle();
     expect(mod.acks()).toEqual([
-      "claim --id cmd-late --session session-1",
-      "ack --id cmd-late --state failed --detail the question was already answered in the terminal --session session-1",
+      "claim --id cmd-late --session provider-1",
+      "ack --id cmd-late --state failed --detail the question was already answered in the terminal --session provider-1",
     ]);
   });
 
@@ -835,9 +834,9 @@ describe("Longhouse Claude mod: questions answered from the app", () => {
     await mod.settle();
     expect(await call).toBe(fromTerminal);
     expect(mod.acks()).toContain(
-      "ack --id cmd-late --state failed --detail the question was already answered in the terminal --session session-1",
+      "ack --id cmd-late --state failed --detail the question was already answered in the terminal --session provider-1",
     );
-    expect(mod.acks()).not.toContain("ack --id cmd-late --state answered --session session-1");
+    expect(mod.acks()).not.toContain("ack --id cmd-late --state answered --session provider-1");
   });
 
   it("tells the sender when an earlier copy took the answer and reloaded", async () => {
@@ -847,7 +846,7 @@ describe("Longhouse Claude mod: questions answered from the app", () => {
     await mod.fire("session.start");
     await mod.settle();
     expect(mod.acks()).toEqual([
-      "ack --id cmd-old --state failed --detail the Longhouse mod reloaded before answering --session session-1",
+      "ack --id cmd-old --state failed --detail the Longhouse mod reloaded before answering --session provider-1",
     ]);
   });
 

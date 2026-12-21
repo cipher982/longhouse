@@ -720,12 +720,23 @@ if sys.argv[1:2] == ["--version"]:
     raise SystemExit(0)
 
 print("CLAUDE_LIFECYCLE_PTY_OK", flush=True)
-print("LONGHOUSE_FAKE_SESSION_ID=" + os.environ.get("LONGHOUSE_MANAGED_SESSION_ID", ""), flush=True)
+mcp_path = pathlib.Path(sys.argv[sys.argv.index("--mcp-config") + 1])
+mcp = json.loads(mcp_path.read_text())["mcpServers"]["longhouse-channel"]
+# The compatibility lane also runs this fake under the previous release.
+if "--session-id" in mcp["args"]:
+    for key in ("LONGHOUSE_MANAGED_SESSION_ID", "LONGHOUSE_MANAGED_PROVIDER", "LONGHOUSE_CHANNEL_SESSION_ID", "LONGHOUSE_PROVIDER_SESSION_ID", "LONGHOUSE_RUN_ID"):
+        assert key not in os.environ, key
+    managed_id = mcp["args"][mcp["args"].index("--session-id") + 1]
+    provider_session_id = mcp["args"][mcp["args"].index("--provider-session-id") + 1]
+elif os.environ.get("LIFECYCLE_PREVIOUS_RELEASE_DIR"):
+    managed_id = os.environ["LONGHOUSE_MANAGED_SESSION_ID"]
+    provider_session_id = os.environ["LONGHOUSE_PROVIDER_SESSION_ID"]
+else:
+    raise AssertionError("Claude launcher did not scope identity to MCP")
+print("LONGHOUSE_FAKE_SESSION_ID=" + managed_id, flush=True)
 if os.environ.get("LONGHOUSE_FAKE_CLAUDE_CONTROL") != "1":
     raise SystemExit(int(os.environ.get("LONGHOUSE_FAKE_CLAUDE_EXIT", "0")))
 
-mcp_path = pathlib.Path(sys.argv[sys.argv.index("--mcp-config") + 1])
-mcp = json.loads(mcp_path.read_text())["mcpServers"]["longhouse-channel"]
 bridge_env = os.environ.copy()
 bridge_env.update(mcp.get("env") or mcp.get("environment") or {})
 bridge_env["LONGHOUSE_CHANNEL_PARENT_PID"] = str(os.getpid())
@@ -755,7 +766,6 @@ bridge.stdin.flush()
 
 running = threading.Event()
 running.set()
-provider_session_id = os.environ["LONGHOUSE_PROVIDER_SESSION_ID"]
 transcript = pathlib.Path.home() / ".claude/projects/lifecycle" / f"{provider_session_id}.jsonl"
 transcript.parent.mkdir(parents=True, exist_ok=True)
 
@@ -820,7 +830,7 @@ def run_mod(plugin_dir):
 
     assert (pathlib.Path(plugin_dir) / "hooks/register.js").is_file(), plugin_dir
     engine = os.environ["LONGHOUSE_OWNER_INPUT_ENGINE"]
-    session = os.environ["LONGHOUSE_CHANNEL_SESSION_ID"]
+    session = os.environ.get("LONGHOUSE_CHANNEL_SESSION_ID", provider_session_id)
 
     def owner_input(*args):
         return subprocess.run([engine, "claude-owner-input", *args, "--session", session], check=False)
