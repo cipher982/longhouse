@@ -40,6 +40,9 @@ class Check:
     # A workflow run for the exact SHA that main's supersede logic cancelled and no newer main run
     # covers yet: --redispatch-superseded may rerun it (gh run rerun keeps the exact SHA).
     rerun_id: str | None = None
+    # The (run, attempt) behind a failed workflow check: --redispatch-superseded reruns its jobs when GitHub never
+    # found a machine for them (runner_shortage), which says nothing about the commit.
+    failed_run: tuple[int, int] | None = None
 
     @property
     def ok(self) -> bool:
@@ -272,7 +275,7 @@ def check_workflows(repo: str, sha: str, required: tuple[str, ...], accept_cover
             "--limit",
             "100",
             "--json",
-            "databaseId,workflowName,status,conclusion,headSha,url,event",
+            "databaseId,workflowName,status,conclusion,headSha,url,event,attempt",
         ]
     )
     runs = [item for item in json.loads(proc.stdout or "[]") if item.get("headSha") == sha and item.get("workflowName") != RELEASE]
@@ -323,6 +326,7 @@ def check_workflows(repo: str, sha: str, required: tuple[str, ...], accept_cover
                 f"workflow:{workflow}",
                 "succeeded" if ok else ("failed" if terminal else "pending"),
                 detail,
+                failed_run=(int(run_id), int(run_info.get("attempt") or 1)) if terminal else None,
             )
         )
     return checks
@@ -577,32 +581,46 @@ def _expire_missing_workflows(checks: list[Check]) -> list[Check]:
 RERUN_REGISTER_GRACE_S = 300  # GitHub may still report the old attempt as cancelled for a while after a rerun
 
 
+def runner_shortage(run_id: int, attempt: int) -> bool:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cut_release
+
+    return cut_release.runner_shortage(run_id, attempt)
+
+
 def _redispatch_superseded(args: argparse.Namespace, sha: str, checks: list[Check], redispatched: dict[str, dict]) -> list[Check]:
-    """Rerun each cancelled, uncovered exact-SHA run (bounded per workflow) and wait on it instead of failing.
+    """Rerun each cancelled, uncovered exact-SHA run (bounded per workflow) and wait on it instead of failing, and
+    likewise the jobs GitHub never gave a machine: two Mac jobs nobody ran failed v0.1.110's release (2026-12-21).
     A rerun counts as in flight until the run is seen not cancelled, or RERUN_REGISTER_GRACE_S passes, so a
     lagging status cannot spend the whole budget back to back."""
     out = []
     for check in checks:
         state = redispatched.setdefault(check.name, {"count": 0, "at": None})
-        if check.state != "failed" or not check.rerun_id:
+        if check.state != "failed" or not (check.rerun_id or check.failed_run):
             state["at"] = None  # the rerun registered (or was never needed)
             out.append(check)
             continue
         if state["at"] is not None and time.monotonic() - state["at"] < RERUN_REGISTER_GRACE_S:
             out.append(replace(check, state="pending", detail=f"{check.detail}; waiting for the rerun to register"))
             continue
+        if check.failed_run and not runner_shortage(*check.failed_run):
+            out.append(check)
+            continue
         count = state["count"]
         if count >= args.redispatch_superseded:
             out.append(replace(check, detail=f"{check.detail}; re-dispatched {count} time(s) already"))
             continue
-        proc = run(["gh", "run", "rerun", check.rerun_id, "-R", args.repo], check=False)
+        rerun_id = check.rerun_id or str(check.failed_run[0])
+        only_failed = ["--failed"] if check.failed_run else []
+        proc = run(["gh", "run", "rerun", rerun_id, "-R", args.repo, *only_failed], check=False)
         state.update(count=count + 1, at=time.monotonic())
         if proc.returncode != 0:
-            print(f"Re-dispatch of {check.name} run {check.rerun_id} for {sha[:12]} failed: {(proc.stderr or proc.stdout).strip()}",
+            print(f"Re-dispatch of {check.name} run {rerun_id} for {sha[:12]} failed: {(proc.stderr or proc.stdout).strip()}",
                   file=sys.stderr)
             out.append(check)
             continue
-        print(f"{check.name}: run {check.rerun_id} for {sha[:12]} was cancelled by a newer push and nothing newer covers it; "
+        why = "had jobs GitHub found no machine for" if check.failed_run else "was cancelled by a newer push and nothing newer covers it"
+        print(f"{check.name}: run {rerun_id} for {sha[:12]} {why}; "
               f"re-dispatched it for the exact SHA ({count + 1}/{args.redispatch_superseded})", file=sys.stderr)
         out.append(replace(check, state="pending", detail=f"{check.detail}; re-dispatched ({count + 1}/{args.redispatch_superseded})"))
     return out

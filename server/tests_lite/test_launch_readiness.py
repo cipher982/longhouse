@@ -106,11 +106,7 @@ def test_required_workflow_must_succeed(monkeypatch):
     checks = mod.check_workflows("cipher982/longhouse", sha, ("Launch Gate",))
 
     assert checks == [
-        mod.Check(
-            "workflow:Launch Gate",
-            "failed",
-            "run 12 completed/skipped https://example.test/run/12",
-        )
+        mod.Check("workflow:Launch Gate", "failed", "run 12 completed/skipped https://example.test/run/12", failed_run=(12, 1))
     ]
 
 
@@ -761,6 +757,49 @@ def test_wait_mode_passes_once_a_rerun_succeeds(monkeypatch, capsys):
 
     assert rc == 0, capsys.readouterr().err
     assert reruns == ["37650853995"]
+
+
+@pytest.mark.parametrize("no_machine", [True, False])
+def test_wait_mode_reruns_jobs_github_never_ran_and_nothing_else(monkeypatch, capsys, no_machine):
+    mod = _load_module()
+    failed = {**_cancelled(), "conclusion": "failure", "attempt": 1}
+    # The finished first attempt is still listed for a poll after the rerun; it must not spend a second one.
+    states = iter(
+        [
+            failed,
+            failed,
+            {**failed, "status": "in_progress", "conclusion": None, "attempt": 2},
+            {**failed, "conclusion": "success", "attempt": 2},
+        ]
+    )
+    current = {"run": next(states)}
+    reruns: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["gh", "run", "rerun"]:
+            reruns.append(cmd[3:])
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if "--branch" in cmd:
+            return SimpleNamespace(returncode=0, stdout="[]", stderr="")
+        out = json.dumps([current["run"]])
+        current["run"] = next(states, current["run"])
+        return SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+    monkeypatch.setattr(mod, "run", fake_run)
+    monkeypatch.setattr(mod, "runner_shortage", lambda run_id, attempt: no_machine)
+    monkeypatch.setattr(mod, "resolve_sha", lambda root, rev: CANDIDATE)
+    clock = _FakeClock()
+    monkeypatch.setattr(mod.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(mod.time, "sleep", clock.sleep)
+    skip = ["--skip-live", "--skip-release", "--skip-runtime-artifacts"]
+    wait = ["--wait", "--timeout", "7200", "--poll", "30"]
+    rc = mod.main(["--sha", CANDIDATE, "--repo", "r/x", "--required-workflow", "CI", *skip, "--redispatch-superseded", "2", *wait])
+
+    if no_machine:
+        assert rc == 0, capsys.readouterr().err
+        assert reruns == [["37650853995", "-R", "r/x", "--failed"]]
+    else:
+        assert rc == 1 and reruns == []
 
 
 def test_release_tag_checks_the_named_prerelease_not_latest(monkeypatch):
