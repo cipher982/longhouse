@@ -5893,7 +5893,7 @@ describe("SessionChat composer status", () => {
     );
 
     const toggle = screen.getByTestId("session-background-work-toggle");
-    expect(toggle).toHaveTextContent("1 agent, 1 monitor running (1 waiting on its own work)");
+    expect(toggle).toHaveTextContent("1 agent (1 waiting), 1 monitor");
     expect(composerHead()).not.toHaveTextContent("monitor");
 
     fireEvent.click(toggle);

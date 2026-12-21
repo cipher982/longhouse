@@ -98,6 +98,9 @@
   "golden/omp/task-child.jsonl@start": [
     "git_info"
   ],
+  "golden/omp/task-init.jsonl@start": [
+    "git_info"
+  ],
   "golden/omp/task-parent.jsonl@start": [
     "git_info"
   ],

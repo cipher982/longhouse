@@ -102,11 +102,19 @@ const distAssetsDir = path.join(distDir, 'assets');
 // with the lazy modal picker (`ModelPicker.css`, 3.76 KiB gzip; zero
 // web/package.json dependency changes). CSS cap bumped from 76 KiB to 82 KiB
 // (76.9 + ~5 KiB headroom, matching the prior +4-5 KiB CSS headroom rule).
+//
+// Re-measured 2026-12-21 (CI run 50866847925, d9b9e7c07): 594.7 KiB JS total
+// gzip (0.3 KiB under the 595 KiB cap), 154.9 KiB entry JS, 78.5 KiB CSS,
+// 673.2 KiB combined (3.2 KiB over the 670 KiB cap). Per chunk against the
+// last green commit (cf0cb3cec), the subagent panel (bb87f2c5d) added 3.3 KiB
+// to SessionDetailPage (JS +2.6, CSS +0.7) and nothing else moved by more than
+// 0.2. No dependency change. Same margin rule: jsTotalGzip 594.7 + 16.6 =
+// 611.3 -> 615 KiB; totalGzip 673.2 + 16.6 = 689.8 -> 690 KiB.
 const budgets = {
-  jsTotalGzip: 595 * 1024,
+  jsTotalGzip: 615 * 1024,
   entryGzip: 160 * 1024,
   cssTotalGzip: 82 * 1024,
-  totalGzip: 670 * 1024,
+  totalGzip: 690 * 1024,
   largestJsGzip: 280 * 1024,
 };
 
