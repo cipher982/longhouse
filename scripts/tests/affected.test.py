@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from threading import Barrier, Event
 from typing import Any
 from unittest.mock import patch
 
@@ -347,14 +348,41 @@ def test_ship_precheck_runs_the_fast_tests_before_rust_and_stops_on_failure() ->
     ), patch.object(guest, "normalizer", lambda *_: calls.append("normalizer")):
         guest.run_selected(ROOT, selected)
         assert calls == ["web", "backend", "normalizer"]
-        with patch.object(guest, "web", side_effect=SystemExit("failed")):
+        with patch.object(guest, "web", side_effect=SystemExit("failed")), patch("builtins.print") as emit:
             try:
                 guest.run_selected(ROOT, selected)
             except SystemExit:
-                pass
+                emit.assert_called_once_with("focused tests failed: failed", flush=True)
             else:
                 raise AssertionError("web failure was swallowed")
         assert calls == ["web", "backend", "normalizer"]
+
+
+def test_mixed_catalog_check_overlaps_web_and_propagates_failure() -> None:
+    both_started = Barrier(2, timeout=5)
+    reported = Event()
+    observed = []
+
+    def slow_web(*_args) -> None:
+        both_started.wait()
+        observed.append(reported.wait(timeout=5))
+
+    def broken_catalog() -> None:
+        both_started.wait()
+        raise SystemExit("catalog failed")
+
+    with patch.object(guest, "web", slow_web), patch.object(guest, "catalog", broken_catalog), patch(
+        "builtins.print", side_effect=lambda *_args, **_kwargs: reported.set()
+    ) as emit, patch.object(guest, "normalizer") as parser:
+        try:
+            guest.run_selected(ROOT, ["web", "catalog", "normalizer"])
+        except SystemExit as exc:
+            assert str(exc) == "catalog failed"
+            emit.assert_called_once_with("focused tests failed: catalog failed", flush=True)
+            parser.assert_not_called()
+            assert observed == [True], "failure must reach the host before the slower worker finishes"
+        else:
+            raise AssertionError("catalog failure was swallowed")
 
 
 def test_ship_precheck_recovers_the_failure_printed_during_timeout_cleanup() -> None:

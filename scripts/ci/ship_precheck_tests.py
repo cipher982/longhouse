@@ -8,7 +8,9 @@ import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from threading import Event
 
 FIXTURE = Path("tests/fixtures/transcript-payload/continuity.json")
 WEB_TESTS = (
@@ -143,17 +145,37 @@ def catalog() -> None:
         raise SystemExit("Expected both catalog test suites to run")
 
 
-def run_selected(tmp: Path, selected: list[str]) -> None:
-    # Leave the Rust build last so a slow compile cannot hide a broken fast test.
+def client_and_parser(tmp: Path, selected: list[str], stop: Event) -> None:
+    # Let a fast failure stop the parser build.
     if "web" in selected:
         web(tmp)
     tests = [arg for arg in selected if arg.startswith("server/tests_lite/")]
-    if tests:
+    if tests and not stop.is_set():
         backend(tmp, tests)
-    if "normalizer" in selected:
+    if "normalizer" in selected and not stop.is_set():
         normalizer(tmp)
-    if "catalog" in selected:
-        catalog()
+
+
+def run_selected(tmp: Path, selected: list[str]) -> None:
+    # Catalog uses a separate Cargo target directory. Overlap that build with
+    # the other checks inside the same guest, CPU quota and wall-clock limit.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        stop = Event()
+        checks = [pool.submit(client_and_parser, tmp, selected, stop)]
+        if "catalog" in selected:
+            checks.append(pool.submit(catalog))
+        failures = []
+        for check in as_completed(checks):
+            try:
+                check.result()
+            except (Exception, SystemExit) as error:
+                stop.set()
+                # Emit before joining the other check. Its timeout must never
+                # turn an observed failure into a skip.
+                print(f"focused tests failed: {error}", flush=True)
+                failures.append(str(error))
+        if failures:
+            raise SystemExit("\n".join(failures))
 
 
 if __name__ == "__main__":
@@ -163,10 +185,5 @@ if __name__ == "__main__":
     if subprocess.call(["python3", "scripts/qa/test_boundary.py"]):
         raise SystemExit("Run through ship_precheck.py in the isolated test environment")
     with tempfile.TemporaryDirectory() as tmp:
-        try:
-            run_selected(Path(tmp), selected)
-        except (Exception, SystemExit):
-            # Even a timeout in guest cleanup must preserve a failure already observed.
-            print("focused tests failed", flush=True)
-            raise
+        run_selected(Path(tmp), selected)
     print("focused tests complete")
