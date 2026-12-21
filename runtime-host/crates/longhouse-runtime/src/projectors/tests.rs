@@ -898,6 +898,31 @@ async fn transcript_continuity_retries_a_checked_empty_chunk_and_promotes_the_co
     assert_eq!(link, format!("ev-{end}"));
     commit_claude_line(&state, sid, epoch, Some(new), next, "third").await;
     assert_eq!(served(), (new.to_string(), 3));
+
+    // A stale pending render calls local commands user messages. The current
+    // semantic index accounts for each event but marks it as a non-turn.
+    db.execute(
+        "UPDATE render_generations SET state='pending' WHERE generation_id=?1",
+        [old.0.to_string()],
+    )
+    .unwrap();
+    let current_source = "generation_id=?1 AND source_envelope_id IN
+        (SELECT source_envelope_id FROM render_objects WHERE generation_id=?2 AND user_messages>0)";
+    db.execute(
+        &format!(
+            "UPDATE render_objects SET user_messages=0,
+        user_turns=json_array(json_object('turn',json('false'))) WHERE {current_source}"
+        ),
+        rusqlite::params![new.to_string(), old.0.to_string()],
+    )
+    .unwrap();
+    assert_eq!(health().await.unwrap()["fidelity_anomalies"], json!([]));
+    db.execute(
+        &format!("UPDATE render_objects SET user_turns=NULL WHERE {current_source}"),
+        rusqlite::params![new.to_string(), old.0.to_string()],
+    )
+    .unwrap();
+    assert_eq!(health().await.unwrap()["fidelity_anomalies"][0]["count"], 1);
     tenant.shutdown();
 }
 

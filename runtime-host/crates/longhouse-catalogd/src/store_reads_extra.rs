@@ -671,8 +671,9 @@ impl CatalogReadStore {
             // A partial generation can hide messages in either direction during a
             // parser change. Sample recent sessions, give the normal sweep five
             // minutes, then count sessions by provider. The timestamps are source
-            // object creation times. A later parser may legitimately reclassify a
-            // superseded message as a system event, but cannot drop its source.
+            // object creation times. The live semantic index can classify local
+            // commands as non-turns even while the pending parser counts them
+            // as messages. Require all those records to be accounted for.
             let mut stmt = conn.prepare(
                 "WITH recent AS MATERIALIZED (
                     SELECT s.session_id, s.provider, s.current_render_generation
@@ -692,7 +693,9 @@ impl CatalogReadStore {
                         WHERE live.generation_id = s.current_render_generation
                           AND live.source_envelope_id = o.source_envelope_id AND live.retired_at IS NULL
                           AND (live.user_messages > 0 OR live.assistant_messages > 0
-                               OR (g.state = 'superseded' AND live.event_count > 0))
+                               OR (g.state = 'superseded' AND live.event_count > 0)
+                               OR (o.assistant_messages = 0 AND live.event_count = o.event_count
+                                   AND json_array_length(live.user_turns) >= o.user_messages))
                       )
                       AND EXISTS (
                         SELECT 1 FROM raw_objects r WHERE r.envelope_id = o.source_envelope_id
