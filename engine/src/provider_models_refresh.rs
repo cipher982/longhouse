@@ -84,6 +84,13 @@ fn binary_for_provider(provider: &str) -> Option<OsString> {
     let candidate = std::env::var_os(env_key)
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| OsString::from(default_bin));
+    // A `cursor-agent` that Grok Build replaced lists Grok's models, not Cursor's.
+    if provider == "cursor"
+        && crate::cursor_helm_launcher::grok_build_behind_cursor_bin(&candidate.to_string_lossy())
+            .is_some()
+    {
+        return None;
+    }
     if command_exists_in_path(&candidate) {
         Some(candidate)
     } else {

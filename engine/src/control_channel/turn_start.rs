@@ -625,7 +625,9 @@ pub(super) async fn execute_turn_start(
         let use_legacy_print = resume_provider_thread_id
             .as_deref()
             .is_some_and(crate::cursor_acp::is_legacy_cursor_chat_store);
-        if use_legacy_print {
+        if let Err(error) = crate::cursor_helm_launcher::refuse_grok_build_as_cursor(&cursor_bin) {
+            Err(error)
+        } else if use_legacy_print {
             start_cursor_print_turn(CursorPrintRunConfig {
                 session_id: session_id.to_string(),
                 thread_id: thread_id.clone(),

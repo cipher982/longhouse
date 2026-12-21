@@ -452,19 +452,59 @@ fn resolve_bin(explicit: Option<String>) -> anyhow::Result<String> {
         .or_else(|| std::env::var("LONGHOUSE_CURSOR_BIN").ok())
         .unwrap_or_else(|| "cursor-agent".into());
     if value.contains('/') {
-        return Path::new(&value)
+        let bin = Path::new(&value)
             .is_file()
             .then_some(value)
-            .context("--cursor-bin is not an executable file");
+            .context("--cursor-bin is not an executable file")?;
+        refuse_grok_build_as_cursor(&bin)?;
+        return Ok(bin);
     }
     for path in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
         let candidate = path.join(&value);
         if candidate.is_file() {
-            return Ok(candidate.display().to_string());
+            let bin = candidate.display().to_string();
+            refuse_grok_build_as_cursor(&bin)?;
+            return Ok(bin);
         }
     }
     anyhow::bail!("cursor-agent executable not found. Install Cursor's CLI or set --cursor-bin.")
 }
+
+/// The Grok Build program a Cursor binary name resolves to, if it is one.
+///
+/// Grok Build 2.x installs one program, `$GROK_HOME/downloads/agent-host-<version>-<platform>`,
+/// and its installer links `grok`, `agent` and `cursor-agent` to it (measured on a fresh
+/// Grok 2.0.25 install, 2026-12-20). That program accepts Cursor's flags but writes Grok's
+/// store, so a Cursor launch through it would never see the conversation it started.
+pub(crate) fn grok_build_behind_cursor_bin(bin: &str) -> Option<PathBuf> {
+    let path = if bin.contains('/') {
+        PathBuf::from(bin)
+    } else {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|dir| dir.join(bin))
+            .find(|candidate| candidate.is_file())?
+    };
+    let target = path.canonicalize().ok()?;
+    target
+        .file_name()?
+        .to_str()?
+        .starts_with("agent-host")
+        .then_some(target)
+}
+
+/// Refuse to launch a Cursor session through a binary that is really Grok Build.
+pub(crate) fn refuse_grok_build_as_cursor(bin: &str) -> anyhow::Result<()> {
+    if let Some(target) = grok_build_behind_cursor_bin(bin) {
+        anyhow::bail!(
+            "{bin} on this machine runs Grok Build ({}), not the Cursor CLI. Longhouse imports \
+             Grok Build sessions but cannot launch them yet. To launch Cursor here, run \
+             `cursor-agent update --channel cursor` or set LONGHOUSE_CURSOR_BIN to a Cursor CLI.",
+            target.display()
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn create_cursor_chat(bin: &str, cwd: &Path) -> anyhow::Result<String> {
     // Cursor 2026.07.23-e383d2b prints the conversation UUID but keeps the
     // create-chat process alive. Waiting for Command::output() therefore
@@ -2052,6 +2092,33 @@ mod tests {
 
     use super::*;
     use std::os::fd::FromRawFd;
+
+    #[test]
+    fn a_cursor_agent_that_links_to_grok_build_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let grok = dir.path().join("agent-host-2.0.25-linux-x86_64");
+        fs::write(&grok, "#!/bin/sh\n").unwrap();
+        let linked = dir.path().join("cursor-agent");
+        std::os::unix::fs::symlink(&grok, &linked).unwrap();
+        let linked = linked.display().to_string();
+        assert_eq!(
+            grok_build_behind_cursor_bin(&linked),
+            Some(grok.canonicalize().unwrap())
+        );
+        let refusal = refuse_grok_build_as_cursor(&linked)
+            .unwrap_err()
+            .to_string();
+        assert!(refusal.contains("runs Grok Build"), "{refusal}");
+        assert!(refusal.contains("--channel cursor"), "{refusal}");
+
+        let cursor = dir.path().join("real").join("cursor-agent");
+        fs::create_dir_all(cursor.parent().unwrap()).unwrap();
+        fs::write(&cursor, "#!/bin/sh\n").unwrap();
+        let cursor = cursor.display().to_string();
+        assert_eq!(grok_build_behind_cursor_bin(&cursor), None);
+        refuse_grok_build_as_cursor(&cursor).unwrap();
+        assert_eq!(grok_build_behind_cursor_bin("/missing/cursor-agent"), None);
+    }
 
     #[test]
     fn the_launch_prompt_counts_as_drawn_only_after_the_trust_dialog_and_a_quiet_moment() {
