@@ -991,37 +991,23 @@ struct SessionModelsTests {
     }
 
     @Test
-    func runtimeTailLinePrefixesOnlyAServedShellCommand() throws {
-        let json = apiSessionJSON()
-            .replacingOccurrences(of: #""activity": {"state": "quiescent"}"#, with: #""activity": {"state": "executing"}"#)
-        let detail = try JSONDecoder.snakeCase
-            .decodeSessionFixture(APISessionResponse.self, from: Data(json.utf8))
-            .sessionDetail
-        func tail(_ toolName: String, _ input: [String: JSONValue]) -> String? {
-            detail.replacingTranscriptPreview(
-                SessionTranscriptPreview(
-                    eventId: 1,
-                    text: "",
-                    role: "assistant",
-                    toolName: toolName,
-                    toolInputJSON: input,
-                    toolOutputText: nil,
-                    toolCallId: "c1",
-                    toolCallState: .running,
-                    eventOrigin: "live_provisional",
-                    timestamp: "2026-12-02T12:00:00Z",
-                    isProvisional: true,
-                    isComplete: false,
-                    contentCursor: nil,
-                    isStale: false,
-                    staleReason: nil
-                )
-            ).runtimeTailLine
+    func headlineIsTheServedStateWithoutTheRunningCall() throws {
+        func headline(_ primary: String) throws -> String {
+            let json = apiSessionJSON()
+                .replacingOccurrences(of: #""activity": {"state": "quiescent"}"#, with: #""activity": {"state": "executing"}"#)
+            var detail = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+            var facts = try #require(detail["session_state"] as? [String: Any])
+            var presentation = facts["presentation"] as? [String: Any] ?? [:]
+            presentation["primary"] = try JSONSerialization.jsonObject(with: Data(primary.utf8))
+            facts["presentation"] = presentation
+            detail["session_state"] = facts
+            return try JSONDecoder.snakeCase
+                .decodeSessionFixture(APISessionResponse.self, from: JSONSerialization.data(withJSONObject: detail))
+                .sessionDetail.runtimeHeadline
         }
-
-        #expect(detail.isSessionExecuting)
-        #expect(tail("run_command", ["command": .string("pkill -f train.py\nmore")]) == "$ pkill -f train.py")
-        #expect(tail("manage_task", ["summary": .string("Stop task-22740")]) == "Stop task-22740")
+        #expect(try headline(#"{"key": "executing", "label": "3 calls running · 1 subagent", "main_label": "Working", "tone": "running"}"#) == "Working")
+        // A server that does not serve the short label yet.
+        #expect(try headline(#"{"key": "executing", "label": "Running a command", "tone": "running"}"#) == "Running a command")
     }
 
     @Test

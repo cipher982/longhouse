@@ -244,14 +244,16 @@ struct WebTranscriptView: UIViewRepresentable {
             retryRevision: retryRevision,
             sourceRevision: sourceRevision,
             sourceOperation: sourceOperation,
-            liteBodies: liteBodies
+            liteBodies: liteBodies,
+            atRest: sessionActivityState == "quiescent"
         )
         context.coordinator.send(
             contentIdentity: ContentIdentity(
                 serverURL: serverURL,
                 revision: contentRevision,
                 transcriptReadThrough: transcriptReadThrough,
-                retryRevision: retryRevision
+                retryRevision: retryRevision,
+                atRest: preparationInput.atRest
             ),
             preparationInput: preparationInput,
             to: webView,
@@ -272,6 +274,7 @@ struct WebTranscriptView: UIViewRepresentable {
         let revision: UInt64
         let transcriptReadThrough: String?
         let retryRevision: UInt64
+        var atRest = false
     }
 
     static let bridgeName = "longhouse"

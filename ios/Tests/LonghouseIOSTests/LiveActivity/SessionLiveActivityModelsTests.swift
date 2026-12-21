@@ -269,7 +269,6 @@ struct SessionLiveActivityModelsTests {
         let detail = try JSONDecoder.snakeCase.decodeSessionFixture(SessionDetail.self, from: data)
         #expect(detail.isCompactingContext)
         #expect(!detail.isWaitingOnBackgroundWork)
-        #expect(detail.runtimeTailLine == nil)
         let state = detail.liveActivityContentState(updatedAt: Date(timeIntervalSince1970: 1_777_140_000))
         #expect(state.presenceState == "compacting")
         #expect(state.compactStateLabel == "Compact")

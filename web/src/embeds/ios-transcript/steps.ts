@@ -2,7 +2,7 @@
 // the rows inside only when it is opened (a long turn holds hundreds).
 import { escapeHtml } from "./escape";
 import { renderItem } from "./rows";
-import { failurePreviewNote } from "./toolCards";
+import { failurePreviewNote, runningOutputTail } from "./toolCards";
 import type { TranscriptItem } from "./types";
 
 type Attach = (scope: ParentNode) => void;
@@ -10,16 +10,17 @@ type Attach = (scope: ParentNode) => void;
 const rowsOf = new WeakMap<Element, TranscriptItem[]>();
 
 export function stepsRow(item: TranscriptItem): string {
-  const failed = item.status ? `<span class="steps-failed">${escapeHtml(item.status)}</span>` : "";
+  const tone = item.status?.endsWith("running") ? "steps-running" : "steps-failed";
+  const status = item.status ? `<span class="${tone}">${escapeHtml(item.status)}</span>` : "";
   return `
         <details class="steps row" data-testid="session-steps" data-open-key="${escapeHtml(item.id)}">
           <summary>
             <span class="steps-count">${escapeHtml(item.title || "")}</span>
             <span class="steps-hint">${escapeHtml(item.subtitle || "")}</span>
-            ${failed}
+            ${status}
           </summary>
           <div class="steps-body"></div>
-        </details>${failurePreviewNote(item)}
+        </details>${runningOutputTail(item.output)}${failurePreviewNote(item)}
       `;
 }
 

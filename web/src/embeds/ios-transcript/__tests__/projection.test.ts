@@ -166,8 +166,36 @@ describe("renderTranscript with a served projection", () => {
       expect(text()).not.toContain("The build is green again.");
     });
 
-    it("draws no row for a live call", () => {
-      render({ projection: { items: [asked("a"), { ...ev({ id: "synthetic:preview:9:call" as unknown as number, role: "assistant", tool_name: "Bash", tool_call_id: "c", tool_call_state: "running", event_origin: "live_provisional" }), session_id: "a" } as AgentSessionProjectionItem] } });
+    it("shows the running call and what it prints, until its saved row does", () => {
+      const event = (over: object) => ({ ...ev({ timestamp: "2026-11-15T10:00:30Z", ...over } as never), session_id: "a" }) as AgentSessionProjectionItem;
+      const live = event({
+        id: "synthetic:preview:9:call", role: "assistant", tool_name: "Bash", tool_call_id: "c", tool_call_state: "running",
+        tool_intent: "Run the tests", tool_intent_source: "authored", tool_output_text: "ok 1\nok 2\nok 3", event_origin: "live_provisional",
+      });
+      const stack = () => root().querySelector("details.steps > summary")?.textContent?.replace(/\s+/g, " ").trim();
+      const tail = () => root().querySelector(".running-output-tail")?.textContent;
+      render({ projection: { items: [asked("a"), live] } });
+      expect(stack()).toBe("1 action Run the tests 1 running");
+      expect(tail()).toBe("ok 2\nok 3");
+      // A quiet command sends nothing for minutes; it still runs, until the agent is known to rest.
+      render({ projection: { items: [asked("a")] } });
+      expect(stack()).toContain("1 running");
+      render({ projection: { items: [asked("a")], atRest: true } });
+      expect(stack()).not.toContain("running");
+      expect(tail()).toBeUndefined();
+      const saved = [
+        event({ id: 2, role: "assistant", tool_name: "Bash", tool_call_id: "c", tool_call_state: "completed", tool_intent: "Run the tests", tool_intent_source: "authored" }),
+        event({ id: 3, role: "tool", tool_call_id: "c", tool_output_text: "ok" }),
+      ];
+      render({ projection: { items: [asked("a"), ...saved] } });
+      expect(root().children).toHaveLength(2);
+      expect(stack()).toBe("1 action Run the tests");
+    });
+
+    it("draws no row for the result of a call it never saw start", () => {
+      const result = (id: string) =>
+        ({ ...ev({ id: "synthetic:preview:10:result" as unknown as number, role: "tool", tool_name: "Bash", tool_call_id: id, tool_call_state: "completed", tool_output_text: "ok", event_origin: "live_provisional", timestamp: "2026-11-15T10:00:31Z" }), session_id: "a" }) as AgentSessionProjectionItem;
+      render({ projection: { items: [asked("a"), result("x")] } });
       expect(root().children).toHaveLength(1);
     });
   });

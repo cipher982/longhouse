@@ -43,6 +43,12 @@ export function formatRunningElapsed(startedAtMs: number, nowMs: number = Date.n
   return `${minutes}:${pad(seconds)}`;
 }
 
+/** The last two lines a running call printed, under its row or the stack that holds it. */
+export function runningOutputTail(output: string | null | undefined): string {
+  const tail = runningTailPreview(output);
+  return tail ? '<div class="running-output-tail"><pre><code>' + escapeHtml(tail) + "</code></pre></div>" : "";
+}
+
 function runningTailPreview(output: string | null | undefined): string {
   const lines = (output || "")
     .replace(/\r\n?/g, "\n")
@@ -176,10 +182,7 @@ export function toolDetails(item: TranscriptItem): string {
     output = "<p>The tool failed without recording any output.</p>";
   }
   const preview = failurePreviewNote(item);
-  const liveTail = item.status === "running" ? runningTailPreview(item.output) : "";
-  const runningTail = liveTail
-    ? '<div class="running-output-tail"><pre><code>' + escapeHtml(liveTail) + "</code></pre></div>"
-    : "";
+  const runningTail = item.status === "running" ? runningOutputTail(item.output) : "";
   return `
         <details class="tool row${item.narrationTrail ? " trail" : ""}"${bodyAttributes(item)}>
           <summary>

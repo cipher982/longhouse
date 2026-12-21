@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEvent, AgentSessionProjectionItem } from "@/shared/api/agents";
 import { buildTimelineModel } from "./timelineModel";
-import { holdLive, unsavedLive, withLive } from "./liveItems";
+import { holdLive, unsavedLive, withLive, withLiveOutput } from "./liveItems";
 
 let id = 1;
 const at = (second: number) => `2026-12-11T10:00:${String(second).padStart(2, "0")}Z`;
@@ -22,7 +22,7 @@ const frame = (text: string, second: number, seq = 1) =>
   ({ event_id: seq, text, timestamp: at(second), role: "assistant", event_origin: "live_provisional", is_provisional: true, kind: "reply" }) as never;
 const texts = (items: AgentSessionProjectionItem[]) => items.map((item) => item.event?.content_text);
 const drawn = (saved: AgentSessionProjectionItem[], held: ReturnType<typeof holdLive>, provider?: string) =>
-  withLive(saved, unsavedLive(held, saved), "s", { rows: false, provider });
+  withLive(saved, unsavedLive(held, saved, provider), "s", { provider });
 
 describe("a live reply becomes its saved row in place", () => {
   const prompt = user("Check the config.", 0);
@@ -39,7 +39,7 @@ describe("a live reply becomes its saved row in place", () => {
     // Claude, Codex, Pi and OMP stamp a row when they write it, after the reply's last word.
     // A steer the page has while the reply is still live was written first, so the saved reply sorts below it.
     const steer = user("Also check the tests.", 8);
-    expect(texts(withLive([prompt, steer], streaming, "s", { rows: false, provider: "claude" }))).toEqual([
+    expect(texts(withLive([prompt, steer], streaming, "s", { provider: "claude" }))).toEqual([
       "Check the config.",
       "Also check the tests.",
       "The config names three repos.",
@@ -179,5 +179,57 @@ describe("a live reply becomes its saved row in place", () => {
     } as never);
     expect(stale).toBe(completed);
     expect(stale[0]?.is_complete).toBe(true);
+  });
+});
+
+describe("a live call from a provider that saves within seconds", () => {
+  const prompt = user("Check the build.", 0);
+  const call = (toolCallId: string, target: string, second: number, state = "running", over: object = {}) =>
+    ({
+      event_id: second, text: target, timestamp: at(second), role: "assistant", event_origin: "live_provisional", is_provisional: true,
+      kind: "tool", tool_name: "exec_command", tool_call_id: toolCallId, tool_call_state: state, tool_target: target, ...over,
+    }) as never;
+  const savedCall = (toolCallId: string, target: string, second: number, state = "running") =>
+    row("assistant", second, { tool_name: "exec", tool_call_id: toolCallId, tool_call_state: state as never, tool_target: target });
+  const left = (saved: AgentSessionProjectionItem[], provider = "codex") => unsavedLive(holdLive([], call("live", "make check", 5)), saved, provider);
+
+  it("shows until its saved row does, under whatever id that has", () => {
+    expect(left([prompt])).toHaveLength(1);
+    // The script around it is saved and still runs.
+    expect(left([prompt, savedCall("script", "text(run())", 4)])).toHaveLength(0);
+    // The same command, saved and already done.
+    expect(left([prompt, savedCall("other", "make check", 4, "completed")])).toHaveLength(0);
+    // Anything the agent did after it.
+    expect(left([prompt, savedCall("later", "ls", 9, "completed")])).toHaveLength(0);
+  });
+
+  it("is not hidden by an earlier call, or by the last turn's", () => {
+    expect(left([prompt, savedCall("before", "ls", 4, "completed")])).toHaveLength(1);
+    expect(left([savedCall("old", "make check", 0), user("again", 2)])).toHaveLength(1);
+  });
+
+  it("waits for its own id when the provider keeps one", () => {
+    expect(left([prompt, savedCall("other", "make check", 6)], "omp")).toHaveLength(1);
+    expect(left([prompt, savedCall("live", "make check", 6)], "omp")).toHaveLength(0);
+  });
+
+  it("stops running when the agent did", () => {
+    const held = holdLive([], call("live", "make check", 5));
+    const state = (stoppedAt: number) => withLive([prompt], held, "s", { stoppedAt })[1].event?.tool_call_state;
+    expect(state(Date.parse(at(4)))).toBe("running");
+    expect(state(Date.parse(at(9)))).toBe("completed");
+  });
+
+  it("lends its output to the saved row that runs it", () => {
+    const output = (saved: AgentSessionProjectionItem[], preview: never) =>
+      withLiveOutput(saved, preview).map((item) => item.event?.tool_output_text ?? null);
+    const printing = call("live", "make check", 5, "running", { tool_output_text: "ok 1" });
+    const [first, second] = [savedCall("a", "ls", 3), savedCall("b", "make check", 4)];
+    expect(output([prompt, first, second], printing)).toEqual([null, null, "ok 1"]);
+    expect(output([prompt, first], printing)).toEqual([null, "ok 1"]);
+    // Two run and neither is it: no guess.
+    expect(output([prompt, first, savedCall("c", "pwd", 4)], printing)).toEqual([null, null, null]);
+    const rows = [prompt, first];
+    expect(withLiveOutput(rows, call("a", "ls", 5, "completed", { tool_output_text: "x" }))).toBe(rows);
   });
 });

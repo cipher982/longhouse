@@ -79,7 +79,7 @@ const INIT = `
     const strip = plan?.closest(".session-status-strip");
     const planFloats = Boolean(strip && getComputedStyle(strip).position === "absolute");
     const planHeight = plan && !planFloats ? plan.getBoundingClientRect().height + (parseFloat(getComputedStyle(plan.parentElement).rowGap) || 0) : 0;
-    const live = document.querySelector("[data-testid=session-live-box]") || document.querySelector(".session-chat-composer__head-label");
+    const live = document.querySelector(".session-chat-composer__head-label");
     const head = document.querySelector("[data-testid=session-chat-composer-head]");
     const turnEnds = Array.from(document.querySelectorAll("[data-testid=session-turn-end]")).map((el) => ({
       outcome: el.getAttribute("data-turn-outcome") || "",

@@ -343,7 +343,7 @@ describe("shared transcript preview fixtures", () => {
   it.each(loadTranscriptPreviewFixture().cases)("$name", (fixtureCase) => {
     const session = makeSession(fixtureCase.session);
     const saved = fixtureCase.projection.items;
-    const items = withLive(saved, unsavedLive(holdLive([], session.transcript_preview), saved), session.id, { rows: false });
+    const items = withLive(saved, unsavedLive(holdLive([], session.transcript_preview), saved), session.id);
     const model = buildTimelineModel(items);
     const messages = model.items.filter((item) => item.kind === "message");
 

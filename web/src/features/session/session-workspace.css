@@ -6561,7 +6561,7 @@ button.tl-task-stream__line {
   left: 14px;
   right: 14px;
   top: var(--ticker-top, 9px);
-  bottom: 9px;
+  bottom: var(--ticker-bottom, 9px);
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
@@ -6610,6 +6610,29 @@ button.tl-task-stream__line {
 }
 .tl-work-window__target {
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The burst's calls that are out of view and still run. */
+.tl-work-window__more {
+  flex-shrink: 0;
+  margin-left: auto;
+  color: var(--color-brand-accent, #f0a854);
+}
+/* The running call's newest output, two lines at most, cut at the edge. */
+.tl-work-window__output {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 9px;
+  max-height: 32px;
+  padding-left: 9px;
+  border-left: 1px solid rgba(246, 235, 214, 0.12);
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+  line-height: 16px;
+  color: rgba(246, 235, 214, 0.4);
+  white-space: pre;
   overflow: hidden;
   text-overflow: ellipsis;
 }

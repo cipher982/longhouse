@@ -343,13 +343,13 @@ struct SessionDetail: Codable, Identifiable, Sendable {
         return placeholder
     }
 
-    /// The served primary label, or the neutral unknown label when the server
+    /// The served state in a word or two, or the neutral unknown label when the server
     /// deliberately makes no runtime claim (a session with no run and no
     /// applicable launch/ready/interaction state). An empty headline rendered a
     /// blank status row, which is the one thing "unknown is information" cannot
-    /// mean.
+    /// mean. Which call is running is the transcript's to say.
     var runtimeHeadline: String {
-        let label = stateFacts.primary?.label.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let label = (stateFacts.primary?.mainLabel ?? stateFacts.primary?.label)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return label.isEmpty ? "Activity unknown" : label
     }
 

@@ -2,7 +2,7 @@ import type { AgentEvent } from "../../web/src/shared/api/agents";
 
 /**
  * Fixture-side stand-in for the server's `resolve_call_text`
- * (server/zerg/services/tool_presentation.py): the call text a real API
+ * (longhouse-catalog-core/src/transcript/tools.rs): the call text a real API
  * serves on every tool call. Clients never derive it, so a hand-built
  * fixture event must carry it. Covers the shapes these fixtures use; the
  * server is the authority.
@@ -21,6 +21,12 @@ function text(value: unknown): string | null {
 
 function firstLine(value: string): string | null {
   return value.split("\n").map((line) => line.split(/\s+/).filter(Boolean).join(" ")).find(Boolean) ?? null;
+}
+
+/** The server's rule (shell_headline.rs) for the plain commands fixtures use: past the `cd`, first command, 80 characters. */
+function commandHeadline(command: string): string | null {
+  const line = firstLine(command.replace(/^\s*cd \S+\s*(?:&&|;|\n)\s*/, ""))?.split(/\s(?:&&|\|\|?|;)\s/)[0] ?? null;
+  return line && line.length > 80 ? `${line.slice(0, 79).trimEnd()}…` : line;
 }
 
 function pathTail(path: string): string {
@@ -53,7 +59,7 @@ export function servedCallText(
   if (authored) return { tool_intent: authored, tool_intent_source: "authored", tool_target: target };
   if (NO_TEXT_TOOLS.has(name)) return { ...none, tool_target: target };
   let derived: string | null = null;
-  if (command) derived = firstLine(command);
+  if (command) derived = commandHeadline(command);
   else if (SEARCH_TOOLS.has(name)) derived = pattern ?? path;
   else if (WEB_TOOLS.has(name)) derived = url ?? pattern;
   else if (path) derived = pathTail(path);

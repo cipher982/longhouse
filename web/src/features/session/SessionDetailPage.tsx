@@ -1479,7 +1479,7 @@ function SessionDetailWorkspaceRoute({
                   <SessionChat
                     key={sessionChatTarget.id}
                     session={sessionChatTarget}
-                    liveActivity={workspace.liveActivity}
+                    streamThinkingAt={workspace.streamThinkingAt}
                     chatMode={
                       interaction.mode === "managed_local"
                         ? "managed_local"

@@ -27,7 +27,10 @@ SNAP = r"""(() => {
       command: e.querySelector(".tl-action__head")?.title || "", tool: txt(e.querySelector(".tl-action__name")), tail: (e.querySelector(".tl-run__tail")?.innerText || ""), full: txt(e)})),
     rows: q("[data-row-kind]").map((e) => ({id: e.id, kind: e.dataset.rowKind, live: e.dataset.live || "", text: txt(e).slice(0, 200)})),
     // The state strip: header pill and composer ledger on desktop; at phone width the header only shows a dot, so the composer's own text counts.
-    live: txt(document.querySelector('[data-testid="session-live-box"]')),
+    // NOW: the state in a word or two. The call itself, and what it prints, are the work box's.
+    live: txt(document.querySelector(".session-chat-composer__head-label")),
+    work: q('[data-testid="session-work-window"] .tl-work-window__call.is-running').map((e) => ({text: txt(e), tool: txt(e.querySelector(".tl-work-window__name")) || (txt(e.querySelector(".tl-work-window__icon")) === "$" ? "Shell" : ""), command: e.title})),
+    workOutput: txt(document.querySelector('[data-testid="session-work-output"]')),
     workSaid: txt(document.querySelector('[data-testid="session-work-said"]')),
     ribbon: [...["session-control-strip", "live-work-ribbon", "session-activity-strip"]
       .map((id) => txt(document.querySelector(`[data-testid="${id}"]`))), txt(document.querySelector('[class*="composer"]')).slice(0, 160)].filter(Boolean).join(" || "),
@@ -82,14 +85,14 @@ def contact_sheet():
 
 
 def film_frame(s, t):
-    sig = (s["live"], s["ribbon"], len(s["thinking"]), len(s["run"]), tuple(r["text"] for r in s["rows"][-6:]))
+    sig = (s["live"], json.dumps(s["work"]), s["workOutput"], s["ribbon"], len(s["thinking"]), len(s["run"]), tuple(r["text"] for r in s["rows"][-6:]))
     if sig == film_last["sig"] and t - film_last["t"] < FILM_FLOOR_S:
         return
     path = f"{FILM_DIR}/{len(film):04d}-{int(t * 1000):06d}ms.png"
     capture_screenshot(path)
     film_last.update(sig=sig, t=t)
     film.append({
-        "t": t, "frame": os.path.basename(path), "live": s["live"], "ribbon": s["ribbon"],
+        "t": t, "frame": os.path.basename(path), "live": s["live"], "work": s["work"], "output": s["workOutput"], "ribbon": s["ribbon"],
         "thinking_rows": len(s["thinking"]), "run_rows": len(s["run"]),
         "last_rows": [(r["kind"], r["live"], r["text"][:120]) for r in s["rows"][-4:]],
         "stream_frames": js("(window.__sse || []).length"),
@@ -152,7 +155,7 @@ reply_words = markers["reply"]
 tail_words = markers["tool_output"]
 call_marker = (markers["tool_started"] or [""])[0]
 thinking_words = markers["thinking"]
-panel_checked = False
+now_leaks = set()
 
 
 def seen(key):
@@ -215,25 +218,18 @@ while not os.path.exists(C["stop_file"]) and time.monotonic() - ready_t < 120:
     if any(w and w in s.get("workSaid", "") for w in thinking_words):
         seen("thinking_window")
         first.setdefault("thinking_window_text", s["workSaid"][:200])
-    if any(w and w in s["live"] for w in thinking_words):
-        seen("thinking_line")
-        first.setdefault("thinking_line_text", s["live"][:200])
-    # The composer's live line is where a running call shows while it runs (the transcript groups it as "1 running"):
-    # it names the command, and opening it shows the output so far, as a person would see it.
-    if call_marker and call_marker in s["live"]:
-        seen("run_row")
-        row_tools.add(s["live"].split(" : ")[0].strip())
-        tool_names.add(s["live"][:200])
-        if not panel_checked and time.monotonic() - ready_t >= first["run_row"] + MID_AFTER_S:
-            panel_checked = True
-            js("document.querySelector('[data-testid=\"session-live-box\"]').click(); 0")
-            time.sleep(0.3)
-            panel = js("(document.querySelector('[data-testid=\"session-live-panel\"]') || {}).innerText || ''")
-            first["live_panel"] = panel[-300:]
-            if any(w and w in panel for w in tail_words):
-                seen("tool_tail")
-            shot("mid-tool-panel")
-            js("document.querySelector('[data-testid=\"session-live-box\"]').click(); 0")
+    # The work box is where a running call shows while it runs, with its newest output under it. NOW never repeats either.
+    said = [w for w in (call_marker, *tail_words, *thinking_words) if w and w in s["live"]]
+    if said:
+        now_leaks.add(f"{said} in {s['live'][:120]!r}")
+    for call in s["work"]:
+        if call_marker and call_marker in call["text"] + call["command"]:
+            seen("run_row")
+            if call["tool"]:
+                row_tools.add(call["tool"])
+            tool_names.add(f"{call['text'][:120]} | {call['command'][:200]}")
+    if any(w and w in s["workOutput"] for w in tail_words):
+        seen("tool_tail")
     started_at = first.get("run_row", first.get("subagent_label"))
     if scenario in ("tool", "subagent") and not mid_shot and started_at is not None and time.monotonic() - ready_t >= started_at + MID_AFTER_S:
         shot("mid-" + scenario)
@@ -276,11 +272,13 @@ for w, n in marker_counts.items():
 if reply_words and not any(n >= 1 for n in marker_counts.values()):
     failures.append("durable reply never reached the page after the turn")
 
+if now_leaks:
+    failures.append(f"the composer's NOW line repeated the work: {sorted(now_leaks)}")
 if max_run_rows > 1:
     failures.append(f"{max_run_rows} running-call rows at once for a turn with one call (the live preview drew a second row for the durable call)")
 if scenario == "thinking":
-    if "thinking_row" not in first and "thinking_window" not in first and "thinking_line" not in first:
-        failures.append("the thought in progress never showed: no live Thinking row, work window thought, or live line carried its words")
+    if "thinking_row" not in first and "thinking_window" not in first:
+        failures.append("the thought in progress never showed: no live Thinking row or work window thought carried its words")
     elif "thinking_row" in first and not C.get("no_press"):
         row = thinking_before_press
         if row["expanded"] or row["body"]:
@@ -294,19 +292,16 @@ if scenario == "thinking":
 elif scenario == "tool":
     want = {"claude": "Bash", "antigravity": "run_command", "omp": "bash", "pi": "bash", "codex": "exec"}.get(C["provider"], "")
     if "run_row" not in first:
-        failures.append("no running call appeared during the turn (no running row, and the live line never named the command)")
+        failures.append("no running call appeared during the turn (no running row, and the work box never named the command)")
     else:
-        # The row names its tool in a label, or is headlined by it when it has nothing better. Antigravity's display name for run_command is
-        # "Shell"; the state strip carries the raw name.
+        # The row names its tool in a label, or is headlined by it when it has nothing better.
         # A shell tool's display name is "Shell" in every provider; the raw name also counts.
         names = {want.lower(), "shell"}
         named = {t.lower() for t in row_tools} | {t.split(" | ")[0].lower() for t in tool_names}
         if not names & named:
             failures.append(f"the running call does not name its tool ({' or '.join(sorted(names))}): {sorted(named)}")
-        if want and not any(n in b.lower() for b in ribbons for n in names):
-            failures.append(f"the state strip never said it was using {want!r}: {ribbons}")
     if "run_row" in first and "tool_tail" not in first and (C["provider"], C["mode"]) in TAIL_CELLS:
-        failures.append(f"the running call never showed any of the command's output lines (live panel: {first.get('live_panel', '')!r})")
+        failures.append(f"the running call never showed any of the command's output lines")
 elif scenario == "subagent":
     # Claude carries the spawn marker in the agent description; OMP's label is the task's agent name.
     spawn = "TtSub" if C["provider"] == "omp" else markers["subagent_started"][0]

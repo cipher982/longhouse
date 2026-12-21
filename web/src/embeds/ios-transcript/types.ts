@@ -181,6 +181,8 @@ export interface TranscriptProjection {
   subagents?: SubagentChild[];
   serverUrl?: string | null;
   provider?: string | null;
+  /** The agent is known to be at rest: a call still marked running here is not. */
+  atRest?: boolean;
   liteBodies?: LiteBodiesPayload;
   overlay?: OverlayRow[];
 }

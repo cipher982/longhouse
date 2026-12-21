@@ -56,9 +56,9 @@ import {
   buildTimelineModel,
   getPreferredSelectionKey,
   holdLive,
-  LIVE_ROW_PROVIDERS,
   unsavedLive,
   withLive,
+  withLiveOutput,
   shouldRenderTranscriptPreview,
   timelineItemContainsSelection,
   transcriptPreviewKind,
@@ -203,19 +203,18 @@ export function useSessionWorkspace(
     SessionTranscriptPreview | null | undefined
   >(undefined);
   // Every live item this page saw and the transcript does not show yet:
-  // replies and thoughts for all providers, plus calls for LIVE_ROW_PROVIDERS.
+  // replies, thoughts and calls.
   // Fed frame by frame, so two frames in one render both count; frames
   // that come before the session has loaded are held too.
   const [live, setLive] = useState<{ sessionId: string | null; held: readonly SessionTranscriptPreview[] }>({
     sessionId: null,
     held: [],
   });
-  const holdRowsRef = useRef(true);
   const observeLive = useCallback(
     (preview: SessionTranscriptPreview | null | undefined) => {
       setLive((current) => {
         const held = current.sessionId === sessionId ? current.held : [];
-        const next = holdLive(held, preview, { rows: holdRowsRef.current, thoughts: true });
+        const next = holdLive(held, preview);
         return next === current.held && current.sessionId === sessionId ? current : { sessionId, held: next };
       });
     },
@@ -1269,53 +1268,45 @@ export function useSessionWorkspace(
         : null,
     [previewSessionId, previewPayload],
   );
-  holdRowsRef.current = !rawSession?.provider || LIVE_ROW_PROVIDERS.has(rawSession.provider);
   // The server's read of this session joins what the stream sent; the merged
   // session may still carry the session just left for one render.
   const readPreview = rawSession?.id === sessionId ? (rawSession.transcript_preview ?? null) : null;
   useEffect(() => observeLive(readPreview), [readPreview, observeLive]);
 
-  // The saved rows, then every live item they do not show yet. A call or a
-  // thought is drawn from the stream for providers whose saved file lags
-  // (OMP over Cursor writes nothing until the turn ends) and its saved row
-  // replaces it under the same work row. A closed session runs nothing.
+  // The saved rows, then every live item they do not show yet: the transcript
+  // is the one place the page says what the agent does, and a saved row
+  // replaces its live one under the same work row (OMP over Cursor writes
+  // nothing until the turn ends). A closed session runs nothing.
+  const provider = session?.provider;
   const liveItems = useMemo(
-    () => (live.sessionId === sessionId ? unsavedLive(live.held, settledProjectionItems) : []),
-    [live, sessionId, settledProjectionItems],
+    () => (live.sessionId === sessionId ? unsavedLive(live.held, settledProjectionItems, provider) : []),
+    [live, sessionId, settledProjectionItems, provider],
   );
   // What the transcript now shows leaves the store, so it does not grow for the session's life.
   useEffect(() => {
     setLive((current) =>
       current.sessionId === sessionId && current.held !== liveItems && current.held.length > liveItems.length
-        ? { sessionId, held: unsavedLive(current.held, settledProjectionItems) }
+        ? { sessionId, held: unsavedLive(current.held, settledProjectionItems, provider) }
         : current,
     );
-  }, [liveItems, sessionId, settledProjectionItems]);
-  const liveThoughts = settleMode === "open";
-  const liveRows = liveThoughts && LIVE_ROW_PROVIDERS.has(session?.provider ?? "");
-  const runEnded = session?.session_state?.run?.lifecycle === "ended";
+  }, [liveItems, sessionId, settledProjectionItems, provider]);
+  const activity = session?.session_state?.activity;
+  const stoppedAt =
+    session?.session_state?.run?.lifecycle === "ended"
+      ? Number.POSITIVE_INFINITY
+      : activity?.state === "quiescent"
+        ? Date.parse(activity.observed_at ?? "") || 0
+        : 0;
   const visibleProjectionItems = useMemo(
     () =>
       previewSessionId
-        ? withLive(settledProjectionItems, liveItems, previewSessionId, {
-            rows: liveRows,
-            thoughts: liveThoughts,
-            runEnded,
-            provider: session?.provider,
-          })
+        ? withLiveOutput(
+            withLive(settledProjectionItems, liveItems, previewSessionId, { repliesOnly: settleMode !== "open", stoppedAt, provider }),
+            settleMode === "open" ? previewPayload : null,
+          )
         : settledProjectionItems,
-    [settledProjectionItems, liveItems, previewSessionId, liveRows, liveThoughts, runEnded, session?.provider],
-  );
-  const liveActivity = useMemo(
-    () => ({
-      thinkingAt: streamThinkingAt,
-      call:
-        previewKey !== null && previewPayload?.tool_name && shouldRenderTranscriptPreview(previewPayload)
-          ? previewPayload
-          : null,
-    }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- previewKey is the payload's identity
-    [streamThinkingAt, previewKey],
+    [settledProjectionItems, liveItems, previewSessionId, stoppedAt, provider, settleMode, previewKey],
   );
   const { data: subagentsData } = useQuery({
     queryKey: ["session-subagents", sessionId],
@@ -1613,7 +1604,7 @@ export function useSessionWorkspace(
   );
 
   return {
-    liveActivity,
+    streamThinkingAt,
     session,
     sessionLoading,
     sessionError,

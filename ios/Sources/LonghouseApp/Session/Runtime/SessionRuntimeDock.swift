@@ -401,7 +401,7 @@ struct SessionRuntimeDock: View {
         // not spend.
         let parts: [String] = [
             "\(shouldExpand)", "\(evidenceDisclosure)", "\(noticeIsVisible)",
-            headline(for: state), state == .working ? "working" : operationLine(for: state) ?? "",
+            headline(for: state),
             subline(for: state, asOf: providerEvidenceNow) ?? "",
             delegationSummaryLabel ?? "",
             delegationRosterPreview ?? "",
@@ -496,20 +496,6 @@ struct SessionRuntimeDock: View {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     primaryHeadline(for: state)
-                    // While the session works this line is always there and one
-                    // line tall: calls start and end without resizing the dock.
-                    if state == .working || operationLine(for: state) != nil {
-                        let operation = operationLine(for: state)
-                        Text(operation ?? " ")
-                            .font(.caption.monospaced())
-                            .foregroundStyle(state == .uncertain ? Ember.textSecondary : Ember.text.opacity(0.82))
-                            .lineLimit(state == .working ? 1 : (typeSize.isAccessibilitySize ? 3 : 2))
-                            .truncationMode(.tail)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .transaction { $0.animation = nil }
-                            .accessibilityHidden(operation == nil)
-                            .accessibilityIdentifier("session-runtime-operation")
-                    }
                     if (state == .working || (state == .quiet && detail.stateFacts.lastResultAt != nil)) && typeSize.isAccessibilitySize {
                         elapsed(asOf: now, state: state)
                     }
@@ -527,7 +513,7 @@ struct SessionRuntimeDock: View {
                     elapsed(asOf: now, state: state)
                         .fixedSize(horizontal: true, vertical: false)
                 }
-                if isOpen || detail.runtimeTailLine != nil || detail.runtimeCapabilityLabel != nil {
+                if isOpen || detail.runtimeCapabilityLabel != nil {
                     Button {
                         evidenceDisclosure.toggle()
                     } label: {
@@ -670,39 +656,6 @@ struct SessionRuntimeDock: View {
         return RuntimeElapsed.ageLabel(from: observed, to: targetNow)
     }
 
-    /// Whole-word match, so "Bash" does not count as named by "Bashful".
-    static func headlineNamesTool(_ headline: String, tool: String) -> Bool {
-        headline.range(of: "\\b\(NSRegularExpression.escapedPattern(for: tool))\\b", options: [.regularExpression, .caseInsensitive]) != nil
-    }
-
-    private func operationLine(for state: SessionLedgerEvidence) -> String? {
-        if let tail = detail.runtimeTailLine,
-           !tail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return state == .uncertain ? "Last observed: \(tail)" : tail
-        }
-        // One running call: what it is for, in the transcript's own words, as
-        // web's composer leads with. Several read as the served headline's
-        // count ("3 calls running"), so no single call is named.
-        if state == .working,
-           detail.stateFacts.activityState == "executing",
-           detail.stateFacts.turn?.activeCallCount == 1,
-           let lead = detail.stateFacts.turn?.leadCallHeadline?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !lead.isEmpty {
-            return lead
-        }
-        // The server's normalized display label for the tool, not the raw
-        // activity fact: one vocabulary with web's runtime strip.
-        guard let tool = detail.runtimeDisplay.compactToolLabel,
-              !tool.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return nil
-        }
-        // "Using Bash" over "Tool: Bash" says the same thing twice. Keep the
-        // line when the headline does not name the tool (it is then the only
-        // place the tool shows).
-        if state != .uncertain, Self.headlineNamesTool(headline(for: state), tool: tool) { return nil }
-        return state == .uncertain ? "Last observed tool: \(tool)" : "Tool: \(tool)"
-    }
-
     /// The connection half is exception-first and often absent, which leaves the
     /// age standing alone. That is the right emphasis for a quiet session.
     private func subline(for state: SessionLedgerEvidence, asOf now: Date) -> String? {
@@ -802,14 +755,6 @@ struct SessionRuntimeDock: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
-            }
-            if evidenceDisclosure, let tail = detail.runtimeTailLine, !typeSize.isAccessibilitySize {
-                Text(tail)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(2)
-                    .truncationMode(tail.hasPrefix("$ ") ? .tail : .head)
-                    .accessibilityIdentifier("session-runtime-tail")
             }
             if evidenceDisclosure {
                 capabilityChip
@@ -993,7 +938,6 @@ struct SessionRuntimeDock: View {
         } else if state == .quiet, detail.stateFacts.lastResultAt != nil, let lastTurn = detail.lastTurn {
             parts.append(RuntimeElapsed.label(seconds: Double(lastTurn.durationMs) / 1000, precise: true))
         }
-        if let detailLabel = operationLine(for: state) { parts.append(detailLabel) }
         if !usesPrimaryDelegationHeadline(for: state), let backgroundSummary = delegationSummaryLabel { parts.append(backgroundSummary) }
         if style.capability != .live, let label = detail.runtimeCapabilityLabel { parts.append(label) }
         if evidenceDisclosure || state == .uncertain || transportFailureVisible {

@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-E1TPcpFLAycYwhrxlNXI1wPfhk9pHBTsy723lfdLqwc='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-he1y+d8MAMpCr+k20txg/EtR3SBD7Up+f1BBqQDnyiU='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -1151,10 +1151,15 @@ details.steps .steps-count {
   color: var(--secondary);
 }
 
-details.steps .steps-failed {
+details.steps .steps-failed,
+details.steps .steps-running {
   flex: none;
   color: var(--attention);
   font-size: 11px;
+}
+
+details.steps .steps-running {
+  color: var(--secondary);
 }
 
 details.steps .steps-hint {
@@ -5794,6 +5799,11 @@ summary:has(> .run-dot) {
 		if (hours > 0) return `${hours}:${pad(minutes)}:${pad(seconds)}`;
 		return `${minutes}:${pad(seconds)}`;
 	}
+	/** The last two lines a running call printed, under its row or the stack that holds it. */
+	function runningOutputTail(output) {
+		const tail = runningTailPreview(output);
+		return tail ? "<div class=\"running-output-tail\"><pre><code>" + escapeHtml$1(tail) + "</code></pre></div>" : "";
+	}
 	function runningTailPreview(output) {
 		const lines = (output || "").replace(/\r\n?/g, "\n").split("\n").map((line) => line.trimEnd()).filter((line) => line.trim().length > 0);
 		if (!lines.length) return "";
@@ -5858,8 +5868,7 @@ summary:has(> .run-dot) {
 		else if (item.status === "dropped") output = "<p>No result recorded, likely dropped during ingest.</p>";
 		else if (item.status === "failed" && !item.failurePreview) output = "<p>The tool failed without recording any output.</p>";
 		const preview = failurePreviewNote(item);
-		const liveTail = item.status === "running" ? runningTailPreview(item.output) : "";
-		const runningTail = liveTail ? "<div class=\"running-output-tail\"><pre><code>" + escapeHtml$1(liveTail) + "</code></pre></div>" : "";
+		const runningTail = item.status === "running" ? runningOutputTail(item.output) : "";
 		return `
         <details class="tool row${item.narrationTrail ? " trail" : ""}"${bodyAttributes(item)}>
           <summary>
@@ -5927,16 +5936,17 @@ summary:has(> .run-dot) {
 	// src/embeds/ios-transcript/steps.ts
 	var rowsOf = /* @__PURE__ */ new WeakMap();
 	function stepsRow(item) {
-		const failed = item.status ? `<span class="steps-failed">${escapeHtml$1(item.status)}</span>` : "";
+		const tone = item.status?.endsWith("running") ? "steps-running" : "steps-failed";
+		const status = item.status ? `<span class="${tone}">${escapeHtml$1(item.status)}</span>` : "";
 		return `
         <details class="steps row" data-testid="session-steps" data-open-key="${escapeHtml$1(item.id)}">
           <summary>
             <span class="steps-count">${escapeHtml$1(item.title || "")}</span>
             <span class="steps-hint">${escapeHtml$1(item.subtitle || "")}</span>
-            ${failed}
+            ${status}
           </summary>
           <div class="steps-body"></div>
-        </details>${failurePreviewNote(item)}
+        </details>${runningOutputTail(item.output)}${failurePreviewNote(item)}
       `;
 	}
 	function rememberSteps(nodes, item, attach) {
@@ -6638,7 +6648,14 @@ summary:has(> .run-dot) {
 		if (row.kind === "activityGroup") return row.calls?.length ?? 0;
 		return row.kind === "tool" ? 1 : 0;
 	}
+	/** The newest call still running, wherever it is grouped. */
+	function runningCall(rows) {
+		return rows.flatMap((row) => row.kind === "activityGroup" && row.calls ? row.calls : [row]).filter((call) => call.status === "running").at(-1);
+	}
+	/** What the agent is running now, else its newest thought, else the last thing it did. */
 	function hint(rows) {
+		const running = runningCall(rows);
+		if (running) return running.toolIntent || running.subtitle || running.title || "";
 		for (let i = rows.length - 1; i >= 0; i--) {
 			if (rows[i].kind !== "reasoning") continue;
 			const line = thoughtProse(rows[i].body || "").trim().split("\n")[0];
@@ -6704,6 +6721,7 @@ summary:has(> .run-dot) {
 		const running = rows.filter((row) => row.status === "running").length;
 		if (failed) item.status = `${failed} failed`;
 		else if (running) item.status = `${running} running`;
+		item.output = runningCall(rows)?.output;
 		const last = rows[rows.length - 1];
 		if (last.turnEnd) item.turnEnd = last.turnEnd;
 		if (last.turnEnd && last.failurePreview) item.failurePreview = last.failurePreview;
@@ -10257,6 +10275,18 @@ summary:has(> .run-dot) {
 	* what is drawn.
 	*/
 	/**
+	* Providers whose live calls carry the same id as their saved call rows, so a
+	* live call waits for exactly that row. Pi and OMP name a call once
+	* (`toolCallId`) for the stream, the `tool_execution_start` record and the
+	* saved message, and may save it minutes later. Any other provider saves a call
+	* within seconds, sometimes under another id (a Codex `exec` script and the
+	* command it runs), so there a live call also gives way by order and by text
+	* (`callCovered`).
+	*/
+	var SAME_CALL_ID_PROVIDERS = /* @__PURE__ */ new Set(["omp", "pi"]);
+	/** A live call's first frame can trail its saved row's stamp by a little. */
+	var SAME_CALL_MS = 1e4;
+	/**
 	* Providers that stamp a saved reply with the time it started: OpenCode a
 	* part, Antigravity a step (measured on david010, 2026-12-11: Antigravity's
 	* saved reply is 5 to 23 s older than the stream's last frame). Every other
@@ -10332,10 +10362,8 @@ summary:has(> .run-dot) {
 	}
 	/**
 	* `held` with this live frame in it. Same array back when nothing changed.
-	* Replies are always held; `thoughts` holds live thinking for the transcript's
-	* work window, and `rows` holds live tool/subagent calls.
 	*/
-	function holdLive(held, preview, { rows = true, thoughts = rows } = {}) {
+	function holdLive(held, preview) {
 		if (!preview || preview.is_stale || !preview.timestamp) return held;
 		const kind = transcriptPreviewKind(preview);
 		if (kind === "reply") {
@@ -10349,7 +10377,6 @@ summary:has(> .run-dot) {
 			return now.length < was.length && was.startsWith(now) ? held : grow(held, index, preview);
 		}
 		if (kind === "thinking") {
-			if (!thoughts) return held;
 			const text = squash(preview.text);
 			if (!text) return held;
 			const replay = (item) => transcriptPreviewKind(item) === "thinking" && (squash(item.text) === text || text.length >= SAME_WORDS && squash(item.text).startsWith(text));
@@ -10357,18 +10384,15 @@ summary:has(> .run-dot) {
 			const index = held.length - 1;
 			return index >= 0 && transcriptPreviewKind(held[index]) === "thinking" && sameThought(held[index], preview) ? grow(held, index, preview) : [...held, preview];
 		}
-		if (!rows) return held;
-		if (isCall(preview)) {
-			const id = preview.tool_call_id;
-			if (!id || !preview.tool_name) return held;
-			const index = held.findIndex((item) => isCall(item) && item.tool_call_id === id);
-			return index < 0 ? [...held, preview] : grow(held, index, preview);
-		}
-		return held;
+		const id = preview.tool_call_id;
+		if (!id || !preview.tool_name) return held;
+		const index = held.findIndex((item) => isCall(item) && item.tool_call_id === id);
+		return index < 0 ? [...held, preview] : grow(held, index, preview);
 	}
 	function readSaved(items) {
 		const saved = {
 			callIds: /* @__PURE__ */ new Set(),
+			calls: [],
 			newestAgentAt: 0,
 			newestAgentRowAt: 0,
 			userAts: [],
@@ -10385,6 +10409,11 @@ summary:has(> .run-dot) {
 			if (event.role === "assistant" || isReasoningEvent(event)) saved.newestAgentRowAt = Math.max(saved.newestAgentRowAt, stamp);
 			if (event.tool_name) {
 				if (event.tool_call_id && event.item?.kind !== "tool_start") saved.callIds.add(event.tool_call_id);
+				if (event.role === "assistant") saved.calls.push({
+					at: stamp,
+					text: callText(event),
+					running: event.tool_call_state === "running"
+				});
 				continue;
 			}
 			if (isReasoningEvent(event)) {
@@ -10420,22 +10449,36 @@ summary:has(> .run-dot) {
 		const nextUser = saved.userAts.find((userAt) => userAt > stamp);
 		return nextUser !== void 0 && saved.newestAgentRowAt > nextUser;
 	}
-	function drawn(item, saved) {
+	/** What a call does, in the server's words: the same for its live frame and its saved row. */
+	var callText = (call) => squash(call.tool_target || call.tool_intent || call.tool_name);
+	/**
+	* Whether a saved call under another id stands for this live one: one that
+	* still runs (a Codex script around it, or the row of a call in the same
+	* batch), one written after it started, or the same words just before.
+	*/
+	function callCovered(item, saved) {
+		const stamp = at(item.timestamp);
+		const turnStart = saved.userAts.filter((userAt) => userAt <= stamp).at(-1) ?? 0;
+		return saved.calls.some((call) => call.at >= turnStart && (call.running || call.at >= stamp || call.text === callText(item) && call.at >= stamp - SAME_CALL_MS));
+	}
+	function drawn(item, saved, sameCallIds) {
 		const kind = transcriptPreviewKind(item);
 		const stamp = at(item.timestamp);
 		if (kind === "reply") return replyDrawn(item, saved);
 		if (saved.newestAgentAt > stamp) return true;
-		if (isCall(item)) return saved.callIds.has(item.tool_call_id ?? "");
+		if (isCall(item)) return saved.callIds.has(item.tool_call_id ?? "") || !sameCallIds && callCovered(item, saved);
 		const opening = squash(stripLegacyReasoningPrefix(item.text ?? "")).slice(0, 40);
 		const turnStart = saved.userAts.filter((userAt) => userAt <= stamp).at(-1) ?? 0;
 		if (saved.thoughts.some((thought) => thought.at >= turnStart && thought.text.includes(opening))) return true;
 		const nextUser = saved.userAts.find((userAt) => userAt > stamp);
 		return nextUser !== void 0 && saved.newestAgentRowAt > nextUser;
 	}
-	function unsavedLive(held, items) {
+	/** Whether every call row the page will get carries its live call's id. An unknown provider is not guessed at. */
+	var hasSameCallIds = (provider) => !provider || SAME_CALL_ID_PROVIDERS.has(provider);
+	function unsavedLive(held, items, provider) {
 		if (held.length === 0) return held;
 		const saved = readSaved(items);
-		const next = held.filter((item) => !drawn(item, saved));
+		const next = held.filter((item) => !drawn(item, saved, hasSameCallIds(provider)));
 		return next.length === held.length ? held : next;
 	}
 	function liveEvent(item, over) {
@@ -10452,7 +10495,7 @@ summary:has(> .run-dot) {
 			...over
 		};
 	}
-	function liveEvents(item, runEnded) {
+	function liveEvents(item, stoppedAt) {
 		const kind = transcriptPreviewKind(item);
 		if (kind === "reply") return [liveEvent(item, {
 			id: `synthetic:live-reply:${item.timestamp}:${item.event_id}`,
@@ -10473,7 +10516,7 @@ summary:has(> .run-dot) {
 		})];
 		const id = item.tool_call_id;
 		const held = item.tool_call_state ?? "running";
-		const state = runEnded && held === "running" ? "completed" : held;
+		const state = held === "running" && stoppedAt >= at(item.timestamp) ? "completed" : held;
 		const call = liveEvent(item, {
 			id: `synthetic:live-call:${id}`,
 			role: "assistant",
@@ -10486,7 +10529,10 @@ summary:has(> .run-dot) {
 			tool_intent_source: item.tool_intent_source ?? null,
 			tool_target: item.tool_target ?? null
 		});
-		if (state === "running") return [call];
+		if (state === "running") return [{
+			...call,
+			tool_output_text: item.tool_output_text ?? null
+		}];
 		return [call, liveEvent(item, {
 			id: `synthetic:live-result:${id}`,
 			role: "tool",
@@ -10504,14 +10550,12 @@ summary:has(> .run-dot) {
 	* a row the page has while an item is live was written first and sorts above
 	* it, a steer saved mid-reply included, so live items go last. A provider in
 	* SAVED_AT_START_PROVIDERS stamps the item when it started: it goes before the
-	* first saved user row newer than its first frame. Calls only with `rows`;
-	* thoughts with `thoughts` (defaulting to `rows`); replies always.
+	* first saved user row newer than its first frame. `repliesOnly` is
+	* for a session whose work is over; `stoppedAt` is when the agent was last
+	* known to be at rest.
 	*/
-	function withLive(items, held, sessionId, { rows, thoughts = rows, runEnded = false, provider }) {
-		const shown = held.filter((item) => {
-			const kind = transcriptPreviewKind(item);
-			return kind === "reply" || (kind === "thinking" ? thoughts : rows);
-		});
+	function withLive(items, held, sessionId, { repliesOnly = false, stoppedAt = 0, provider } = {}) {
+		const shown = repliesOnly ? held.filter((item) => transcriptPreviewKind(item) === "reply") : held;
 		if (shown.length === 0) return items;
 		const anchorAt = (item) => {
 			if (SAVED_AT_START_PROVIDERS.has(provider ?? "")) return at(item.timestamp);
@@ -10531,7 +10575,7 @@ summary:has(> .run-dot) {
 			const index = stamp !== null ? users.find((user) => user.at > stamp)?.index ?? items.length : items.length;
 			let slot = before.get(index);
 			if (!slot) before.set(index, slot = []);
-			for (const event of liveEvents(item, runEnded)) slot.push({
+			for (const event of liveEvents(item, stoppedAt)) slot.push({
 				kind: "event",
 				session_id: sessionId,
 				timestamp: event.timestamp,
@@ -10546,6 +10590,24 @@ summary:has(> .run-dot) {
 		});
 		out.push(...before.get(items.length) ?? []);
 		return out;
+	}
+	/**
+	* The rows with the live call's output so far on the saved row that runs it:
+	* the row with its id, else the one with its words, else the only one running.
+	*/
+	function withLiveOutput(items, preview) {
+		const output = preview?.tool_output_text;
+		if (!preview || !output?.trim() || !isCall(preview) || preview.tool_call_state !== "running" || preview.is_stale) return items;
+		const running = items.filter(({ event }) => event?.role === "assistant" && event.tool_call_state === "running" && event.tool_name);
+		const target = running.find(({ event }) => event.tool_call_id === preview.tool_call_id) ?? running.filter(({ event }) => callText(event) === callText(preview)).at(-1) ?? (running.length === 1 ? running[0] : void 0);
+		if (!target || target.event.tool_output_text === output) return items;
+		return items.map((item) => item === target ? {
+			...item,
+			event: {
+				...item.event,
+				tool_output_text: output
+			}
+		} : item);
 	}
 	// src/shared/session/model/messagePreview.ts
 	var MAX_BYTES = 1048576;
@@ -12073,36 +12135,44 @@ summary:has(> .run-dot) {
 		const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
 		return JSON.parse(new TextDecoder().decode(bytes));
 	}
-	function withoutLiveWork(items, provider) {
+	function withHeldLive({ items, provider, atRest }) {
 		const saved = items.filter((item) => !isLivePreviewEvent(item.event));
-		const live = items.find((item) => isLivePreviewEvent(item.event) && !item.event?.tool_name && item.event?.role === "assistant");
 		const sessionId = items[items.length - 1]?.session_id ?? "";
 		const before = heldLive?.sessionId === sessionId ? heldLive.held : [];
-		const event = live?.event;
-		const held = unsavedLive(holdLive(before, event ? {
+		const event = items.find((item) => isLivePreviewEvent(item.event))?.event;
+		const isDrawable = event?.role === "assistant" || before.some((item) => item.tool_call_id === event?.tool_call_id);
+		const preview = event && isDrawable ? {
 			event_id: Number(/\d+/.exec(String(event.id))?.[0] ?? 0),
 			text: event.content_text ?? "",
-			role: event.role,
+			role: "assistant",
 			event_origin: "live_provisional",
 			timestamp: event.timestamp,
 			is_provisional: true,
 			is_complete: false,
 			is_stale: false,
-			tool_name: null
-		} : null), saved);
+			tool_name: event.tool_name ?? null,
+			tool_input_json: event.tool_input_json,
+			tool_call_id: event.tool_call_id ?? null,
+			tool_call_state: event.tool_call_state ?? null,
+			tool_output_text: event.tool_output_text ?? null,
+			tool_intent: event.tool_intent ?? null,
+			tool_intent_source: event.tool_intent_source ?? null,
+			tool_target: event.tool_target ?? null
+		} : null;
+		const held = unsavedLive(holdLive(before, preview), saved, provider);
 		heldLive = {
 			sessionId,
 			held
 		};
-		return withLive(saved, held, sessionId, {
-			rows: false,
-			provider
-		});
+		return withLiveOutput(withLive(saved, held, sessionId, {
+			provider,
+			stoppedAt: atRest && !event ? Number.POSITIVE_INFINITY : 0
+		}), preview);
 	}
 	function presentProjection(projection) {
 		const lite = projection.liteBodies;
 		return presentTranscriptWithTimes({
-			items: withoutLiveWork(projection.items, projection.provider),
+			items: withHeldLive(projection),
 			subagents: projection.subagents,
 			serverUrl: projection.serverUrl ? "lh-media://server" : void 0,
 			provider: projection.provider,

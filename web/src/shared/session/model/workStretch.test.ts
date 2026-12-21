@@ -144,12 +144,11 @@ describe("live items", () => {
     expect(unsavedLive(held, [next, item("system", { interaction_kind: "provider_reasoning", item: { kind: "reasoning" } as never, content_text: "On it.", timestamp: "2026-12-02T10:01:02Z" })])).toHaveLength(0);
   });
 
-  it("draws calls only for LIVE_ROW_PROVIDERS, thoughts when enabled, and replies always", () => {
-    const held = holdLive(holdLive(holdLive([], liveThought("Weighing it."), { rows: false, thoughts: true }), liveCall("a", "running")), preview("Done."));
+  it("draws every live item, and replies alone once the session's work is over", () => {
+    const held = holdLive(holdLive(holdLive([], liveThought("Weighing it.")), liveCall("a", "running")), preview("Done."));
     const kinds = (items: AgentSessionProjectionItem[]) => items.map((entry) => entry.event?.role);
-    expect(kinds(withLive([], held, "s", { rows: false }))).toEqual(["assistant"]);
-    expect(kinds(withLive([], held, "s", { rows: false, thoughts: true }))).toEqual(["system", "assistant"]);
-    expect(kinds(withLive([], held, "s", { rows: true }))).toEqual(["system", "assistant", "assistant"]);
+    expect(kinds(withLive([], held, "s"))).toEqual(["system", "assistant", "assistant"]);
+    expect(kinds(withLive([], held, "s", { repliesOnly: true }))).toEqual(["assistant"]);
   });
 
   it("holds one row per call, updated in place by its id", () => {
@@ -188,7 +187,7 @@ describe("live items", () => {
     let held = holdLive([], liveThought("Reading the config first."));
     held = holdLive(held, liveCall("a", "completed"));
     held = holdLive(held, liveCall("b", "running"));
-    const items = withLive([user], unsavedLive(held, [user]), "s", { rows: true });
+    const items = withLive([user], unsavedLive(held, [user]), "s");
     expect(shape(items)).toEqual(["message", "work:2"]);
     const model = buildTimelineModel(items);
     expect(model.items.filter(isLivePreviewTimelineItem)).toHaveLength(3);
@@ -236,13 +235,13 @@ describe("live items", () => {
 
   it("settles a call still running here when the run ended", () => {
     const held = holdLive([], liveCall("a", "running"));
-    const [callRow] = withLive([], held, "s", { rows: true, runEnded: true });
+    const [callRow] = withLive([], held, "s", { stoppedAt: Infinity });
     expect(callRow.event?.tool_call_state).toBe("completed");
   });
 
   it("draws one row for a call OMP saved a start for and the stream finished", () => {
     const start = item("assistant", { tool_name: "bash", tool_call_id: "a", tool_call_state: "running", item: { kind: "tool_start" } as never, timestamp: "2026-12-02T10:00:06Z" });
-    const items = withLive([start], unsavedLive(holdLive([], liveCall("a", "completed")), [start]), "s", { rows: true });
+    const items = withLive([start], unsavedLive(holdLive([], liveCall("a", "completed")), [start]), "s");
     const calls = buildTimelineModel(items).items.filter((entry) => entry.kind === "tool");
     expect(calls).toHaveLength(1);
     expect(calls[0].kind === "tool" && calls[0].interaction.callEvent?.tool_call_state).toBe("completed");
@@ -253,7 +252,7 @@ describe("live items", () => {
     const steer = item("user", { content_text: "also check the tests", timestamp: "2026-12-02T10:00:20Z" });
     const held = holdLive(holdLive([], liveThought("Reading the config first.")), liveCall("late", "running", "2026-12-02T10:00:25Z"));
     const order = (provider: string) =>
-      withLive([user, steer], held, "s", { rows: true, provider }).map((entry) => entry.event?.content_text ?? entry.event?.tool_call_id);
+      withLive([user, steer], held, "s", { provider }).map((entry) => entry.event?.content_text ?? entry.event?.tool_call_id);
     // OMP and Pi stamp an entry when they append it: the steer, saved first, sorts above the work.
     expect(order("omp")).toEqual(["go", "also check the tests", "Reading the config first.", "late"]);
     // A provider that stamps an item when it started keeps it at that time.

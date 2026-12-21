@@ -22,6 +22,10 @@ describe("stackSteps", () => {
     const grown = stackSteps([prose("p0"), tool("t1"), thought("r1"), tool("t2", { status: "running" })], null).items;
     expect(ids(grown)).toEqual(["p0", "steps:t1"]);
     expect(grown[1]).toMatchObject({ title: "2 actions", status: "1 running" });
+    // The dock names only the state, so the row says which call runs and what it prints.
+    const live = stackSteps([thought("r1"), tool("t1", { status: "running", toolIntent: "Run the tests", output: "ok 1" }), thought("r2")], null).items;
+    expect(live[0]).toMatchObject({ subtitle: "Run the tests", output: "ok 1" });
+    expect(stackSteps([tool("t1", { toolIntent: "Run the tests", output: "ok 1" })], null).items[0].output).toBeUndefined();
   });
 
   it("says what a group of calls did and unpacks its calls directly into steps", () => {

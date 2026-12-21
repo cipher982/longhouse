@@ -23,6 +23,7 @@ extension WebTranscriptView {
         let sourceRevision: Int?
         let sourceOperation: String?
         var liteBodies = LiteBodyState()
+        var atRest = false
     }
 
     nonisolated static func preparedPayload(
@@ -37,7 +38,8 @@ extension WebTranscriptView {
         retryRevision: UInt64 = 0,
         sourceRevision: Int? = nil,
         sourceOperation: String? = nil,
-        liteBodies: LiteBodyState = LiteBodyState()
+        liteBodies: LiteBodyState = LiteBodyState(),
+        atRest: Bool = false
     ) -> WebTranscriptPreparedPayload {
         let startedAt = Date()
         let data = payloadData(
@@ -47,7 +49,8 @@ extension WebTranscriptView {
             subagents: subagents,
             submittedInputs: submittedInputs,
             errorMessage: errorMessage,
-            liteBodies: liteBodies
+            liteBodies: liteBodies,
+            atRest: atRest
         )
         return WebTranscriptPreparedPayload(
             base64: data.base64EncodedString(),
@@ -79,7 +82,8 @@ extension WebTranscriptView {
             retryRevision: input.retryRevision,
             sourceRevision: input.sourceRevision,
             sourceOperation: input.sourceOperation,
-            liteBodies: input.liteBodies
+            liteBodies: input.liteBodies,
+            atRest: input.atRest
         )
     }
 
@@ -92,7 +96,7 @@ extension WebTranscriptView {
         return String(format: "%016llx", hash)
     }
 
-    /// `{"errorMessage": ..., "projection": {items, subagents, serverUrl, liteBodies, overlay}}`.
+    /// `{"errorMessage": ..., "projection": {items, subagents, serverUrl, provider, atRest, liteBodies, overlay}}`.
     /// The served models are encoded to the wire's snake_case; the envelope and
     /// the overlay rows are the document's own camelCase contract, so the
     /// parts are encoded separately and joined.
@@ -103,7 +107,8 @@ extension WebTranscriptView {
         subagents: [SessionSubagent],
         submittedInputs: [SubmittedInput],
         errorMessage: String?,
-        liteBodies: LiteBodyState
+        liteBodies: LiteBodyState,
+        atRest: Bool = false
     ) -> Data {
         let wire = JSONEncoder.wire
         let plain = JSONEncoder()
@@ -121,6 +126,8 @@ extension WebTranscriptView {
         out.append(part(serverURL, plain))
         out.append(Data(",\"provider\":".utf8))
         out.append(part(provider, plain))
+        out.append(Data(",\"atRest\":".utf8))
+        out.append(part(atRest, plain))
         out.append(Data(",\"liteBodies\":".utf8))
         out.append(part(WebTranscriptLiteBodies(liteBodies), wire))
         out.append(Data(",\"overlay\":".utf8))

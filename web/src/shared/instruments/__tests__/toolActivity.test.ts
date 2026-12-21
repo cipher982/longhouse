@@ -4,7 +4,6 @@ import {
   countToolCallsThisTurn,
   getRunningTurnStartMs,
   servedRunningCall,
-  servedRunningCallCount,
 } from "../toolActivity";
 
 function toolInteraction(overrides: Partial<ToolInteraction> = {}): ToolInteraction {
@@ -113,7 +112,6 @@ describe("getRunningTurnStartMs", () => {
 describe("servedRunningCall", () => {
   it("returns null when the server names no running call", () => {
     expect(servedRunningCall({ turn: { active_call_count: 0, lead_call: null } } as never)).toBeNull();
-    expect(servedRunningCallCount({ turn: { active_call_count: null } } as never)).toBe(0);
   });
 
   it("labels the lead call by its headline, else its status phrase", () => {
@@ -121,12 +119,10 @@ describe("servedRunningCall", () => {
     expect(servedRunningCall({ turn: { active_call_count: 2, lead_call: lead } } as never)).toEqual({
       toolName: "exec_command",
       label: "Running a command",
-      hasHeadline: false,
     });
     expect(
       servedRunningCall({ turn: { active_call_count: 1, lead_call: { ...lead, headline: "Run the unit tests" } } } as never),
-    ).toEqual({ toolName: "exec_command", label: "Run the unit tests", hasHeadline: true });
-    expect(servedRunningCallCount({ turn: { active_call_count: 2 } } as never)).toBe(2);
+    ).toEqual({ toolName: "exec_command", label: "Run the unit tests" });
   });
 });
 

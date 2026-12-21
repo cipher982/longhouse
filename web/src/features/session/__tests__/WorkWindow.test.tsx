@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from "vitest";
 import { TimelinePane } from "../TimelinePane";
 import type { TimelineLiveness } from "../RunningCallRow";
 import { saidOf } from "../WorkWindow";
-import { LiveLine } from "../chat/LiveLine";
 import { makeSessionStateFacts } from "@/shared/test/sessionState";
 import type { TimelineItem, ToolInteraction } from "@/shared/session/model";
 import type { AgentEvent } from "@/shared/api/agents";
@@ -125,6 +124,26 @@ describe("work window", () => {
     expect(three).toBeGreaterThan(two);
     rerender(pane([...many.slice(0, 4), bash(23, "ls d", "d"), bash(24, "ls e", null)]));
     expect(height()).toBe(three);
+  });
+
+  it("counts the calls of a burst that run out of view", () => {
+    const burst = Array.from({ length: 7 }, (_, i) => bash(20 + i, `make part-${i}`, null));
+    const view = render(pane([turn[0], ...burst], working));
+    expect(screen.getByTestId("session-work-more")).toHaveTextContent("+4 more running");
+    expect(within(screen.getByTestId("session-work-window")).getByText("make part-6")).toBeInTheDocument();
+    view.rerender(pane([turn[0], ...burst.slice(0, 3)], working));
+    expect(screen.queryByTestId("session-work-more")).toBeNull();
+  });
+
+  it("shows the newest output of a running call, and drops it when the call returns", () => {
+    const running = bash(20, "make test", null);
+    if (running.kind !== "tool") throw new Error("fixture");
+    running.interaction.callEvent!.tool_output_text = "one\ntwo\n\nthree\n";
+    const view = render(pane([turn[0], running], working));
+    expect(screen.getByTestId("session-work-output").textContent).toBe("two\nthree");
+    expect(screen.getByText("make test").closest(".tl-work-window__call")).toHaveAttribute("title", "make test");
+    view.rerender(pane([turn[0], bash(20, "make test", "one\ntwo\nthree")], working));
+    expect(screen.queryByTestId("session-work-output")).toBeNull();
   });
 
   it("opens the work row on click and steps aside while it is open", () => {
@@ -348,53 +367,6 @@ describe("work window", () => {
 
     fireEvent.click(workRow.querySelector("button.tl-work__head")!);
     expect(workRow).not.toHaveClass("is-expanded");
-  });
-});
-
-describe("LiveLine", () => {
-  it("shortens bare absolute file paths while keeping the full path in the tooltip", () => {
-    render(
-      <LiveLine
-        label="Working"
-        labelAt={null}
-        running={null}
-        activity={{
-          thinkingAt: null,
-          call: {
-            kind: "tool",
-            role: "assistant",
-            event_id: -1,
-            tool_name: "read_file",
-            tool_call_state: "running",
-            text: "/Users/davidrose/git/_wt/longhouse-launch-popover-polish/scripts/ui/ui-gallery.ts",
-            timestamp: "2026-12-08T23:00:00Z",
-          },
-        }}
-      />,
-    );
-    const live = screen.getByTestId("session-live-box");
-    expect(live).toHaveTextContent("Read ui/ui-gallery.ts");
-    expect(live).toHaveAttribute(
-      "title",
-      "Read /Users/davidrose/git/_wt/longhouse-launch-popover-polish/scripts/ui/ui-gallery.ts",
-    );
-  });
-
-  it("shows the runtime label while thinking and stays non-interactive without tool output", () => {
-    render(
-      <LiveLine
-        label="Thinking"
-        labelAt={null}
-        running={null}
-        activity={{
-          thinkingAt: "2026-12-11T16:32:24Z",
-          call: null,
-        }}
-      />,
-    );
-    const live = screen.getByTestId("session-live-box");
-    expect(live).toHaveTextContent("Thinking");
-    expect(live).toBeDisabled();
   });
 });
 

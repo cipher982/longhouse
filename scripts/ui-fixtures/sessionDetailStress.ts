@@ -3262,6 +3262,41 @@ export function buildSessionRunningCallFixture(expired: boolean): SessionDetailF
 }
 
 /**
+ * An agent that writes no thoughts and starts seven calls at once (Codex,
+ * Antigravity): the work box holds calls alone, says how many run out of view,
+ * and shows what the newest one prints from the live stream.
+ */
+export function buildSessionCallBurstFixture(): SessionDetailFixture {
+  const fixture = buildSessionRunningCallFixture(false);
+  const sessionId = fixture.session.id;
+  const at = "2026-04-15T16:11:50Z";
+  const commands = [
+    "cd /Users/example/git/formula-lab && git status --short",
+    "rg -n 'basis_cost' scripts/",
+    "ssh lab-1 'nvidia-smi'",
+    "ls runs/round4",
+    "sed -n 1,120p scripts/basis_search_l0.py",
+    "uv run ruff check scripts/ --output-format concise --config /Users/example/git/formula-lab/pyproject.toml",
+    "uv run pytest -q tests/",
+  ];
+  const calls = commands.map((command, index) =>
+    makeEvent(8200 + index, "assistant", at, {
+      tool_name: "exec_command", tool_input_json: { cmd: command }, tool_call_id: `burst-${index}`, tool_call_state: "running",
+    }),
+  );
+  const items = [fixture.projection.items[0]!, ...calls.map((event) => projectionEvent(event, sessionId))];
+  fixture.session.provider = "codex";
+  fixture.session.transcript_preview = {
+    kind: "tool", event_id: 9, role: "assistant", text: commands[6]!, tool_name: "exec_command", tool_call_id: "burst-6", tool_call_state: "running",
+    tool_output_text: "collected 212 items\ntests/test_basis.py ........................ [ 11%]\ntests/test_grammar.py .................... [ 21%]\n",
+    event_origin: "live_provisional", timestamp: at, is_provisional: true, is_complete: false, is_stale: false,
+  } as SessionDetailFixture["session"]["transcript_preview"];
+  fixture.projection = { ...fixture.projection, items, total: items.length };
+  fixture.workspace = { ...fixture.workspace, session: fixture.session, projection: fixture.projection };
+  return fixture;
+}
+
+/**
  * The same Claude session after its Bash call returned, while Claude compacts
  * its context mid-turn (PreCompact seen, PostCompact not yet): the live state
  * says "Compacting context", not a silent "Thinking", and the finished
@@ -3283,7 +3318,6 @@ export function buildSessionCompactingFixture(): SessionDetailFixture {
         label: "Compacting context",
         tone: "thinking",
         observed_at: observedAt,
-        main_label: "Compacting context",
       },
       access: { key: "live_control", label: "Live control", tone: "live", observed_at: observedAt },
       transcript: null,

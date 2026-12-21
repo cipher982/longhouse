@@ -31,7 +31,6 @@ export {
   getFailurePreview,
   getPreferredSelectionKey,
   getInteractionDisplayInfo,
-  getToolDisplayInfo,
   getToolDuration,
   getToolExitCode,
   getToolInputRecord,
@@ -95,7 +94,7 @@ export {
 export { describeCompaction } from "./compaction";
 export { foldWork, stretchCalls } from "./workStretch";
 export type { FoldedItem, WorkStretch } from "./workStretch";
-export { holdLive, LIVE_ROW_PROVIDERS, unsavedLive, withLive } from "./liveItems";
+export { holdLive, unsavedLive, withLive, withLiveOutput } from "./liveItems";
 export {
   isReadingPromptEvent,
   isSessionRunningState,

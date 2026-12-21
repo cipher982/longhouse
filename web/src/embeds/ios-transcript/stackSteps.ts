@@ -2,7 +2,7 @@
 // (shared/session/model/workStretch.ts): it stands from the first thought or
 // call and counts up in place, so nothing folds or unfolds around the reader.
 import { thoughtProse } from "../../shared/session/model/thoughtProse";
-import type { TranscriptItem } from "./types";
+import type { ToolCall, TranscriptItem } from "./types";
 
 /** Row id to the stack it was drawn in, or null when it stood on its own. */
 export type StepLayout = Map<string, string | null>;
@@ -21,7 +21,18 @@ function callCount(row: TranscriptItem): number {
   return row.kind === "tool" ? 1 : 0;
 }
 
+/** The newest call still running, wherever it is grouped. */
+function runningCall(rows: TranscriptItem[]): TranscriptItem | ToolCall | undefined {
+  return rows
+    .flatMap((row): Array<TranscriptItem | ToolCall> => (row.kind === "activityGroup" && row.calls ? row.calls : [row]))
+    .filter((call) => call.status === "running")
+    .at(-1);
+}
+
+/** What the agent is running now, else its newest thought, else the last thing it did. */
 function hint(rows: TranscriptItem[]): string {
+  const running = runningCall(rows);
+  if (running) return running.toolIntent || running.subtitle || running.title || "";
   for (let i = rows.length - 1; i >= 0; i--) {
     if (rows[i].kind !== "reasoning") continue;
     const line = thoughtProse(rows[i].body || "").trim().split("\n")[0];
@@ -98,6 +109,7 @@ function stack(id: string, rows: TranscriptItem[]): TranscriptItem {
   const running = rows.filter((row) => row.status === "running").length;
   if (failed) item.status = `${failed} failed`;
   else if (running) item.status = `${running} running`;
+  item.output = runningCall(rows)?.output;
   const last = rows[rows.length - 1];
   if (last.turnEnd) item.turnEnd = last.turnEnd;
   // The work stopped on this failure: nothing was said after it.

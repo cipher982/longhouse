@@ -45,7 +45,6 @@ import type { SessionActivityFeed } from "../sessionActivityFeed";
 import { useComposerDraft, useComposerSendRequests } from "./composerDraft";
 import { useComposerAttachments } from "./useComposerAttachments";
 import { AttachmentTray } from "./AttachmentTray";
-import type { LiveActivity } from "./LiveLine";
 import { lastUserMessageText } from "./inputOutboxStorage";
 import { useManagedLocalOutbox } from "./useManagedLocalOutbox";
 import type { InputRow } from "@/shared/session/model/inputRows";
@@ -105,8 +104,8 @@ interface SessionChatProps {
   timelineItems?: TimelineItem[];
   /** The server's input rows from the loaded projection, in its order. */
   inputRows?: readonly InputRow[];
-  /** The call and thought in progress, from the live stream. */
-  liveActivity?: LiveActivity | null;
+  /** When the live stream last showed the model thinking. */
+  streamThinkingAt?: string | null;
   /** Live per-frame stream feed; drives the composer top-edge pulse on real packets. */
   activityFeed?: SessionActivityFeed | null;
   /**
@@ -174,7 +173,7 @@ export function SessionChat({
   canSteerActiveTurn = false,
   timelineItems,
   inputRows = NO_INPUT_ROWS,
-  liveActivity,
+  streamThinkingAt,
   activityFeed = null,
   composerHeaderAccessory,
   onOutboxChange,
@@ -805,7 +804,7 @@ export function SessionChat({
     session,
     activityNowMs,
     timelineItems,
-    liveActivity,
+    streamThinkingAt,
     composerPlaceholder,
   });
   const leafRef = useComposerLeafPulse(activityFeed, statusState.leafLive);
@@ -945,7 +944,6 @@ export function SessionChat({
     <ComposerStatusLine
       session={session}
       activityNowMs={activityNowMs}
-      liveActivity={liveActivity}
       accessoryInToolbar={accessoryInToolbar}
       showComposerUnavailableState={showComposerUnavailableState}
       showMachineChip={showMachineChip}
@@ -957,12 +955,9 @@ export function SessionChat({
       composerHeaderAccessory={composerHeaderAccessory}
       composerState={statusState.composerState}
       isDelegatedWork={statusState.isDelegatedWork}
-      executing={statusState.executing}
-      runningRow={statusState.runningRow}
-      runningCallCount={statusState.runningCallCount}
       streamAhead={statusState.streamAhead}
       composerElapsedSeconds={statusState.composerElapsedSeconds}
-      composerLeadLabel={statusState.composerLeadLabel}
+      composerStateLabel={statusState.composerStateLabel}
       composerObservedClock={statusState.composerObservedClock}
       startingLabel={
         providerStarting

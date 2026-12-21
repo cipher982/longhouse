@@ -39,7 +39,8 @@ struct SessionTranscriptPreview: Codable, Hashable, Sendable {
             contentText: toolName == nil ? text : nil,
             toolName: toolName,
             toolInputJSON: toolInputJSON,
-            toolOutputText: nil,
+            // Output so far; a finished call carries it on its result below.
+            toolOutputText: toolCallState == .running ? toolOutputText : nil,
             toolCallId: toolCallId,
             toolCallState: toolCallState,
             timestamp: timestamp ?? "",

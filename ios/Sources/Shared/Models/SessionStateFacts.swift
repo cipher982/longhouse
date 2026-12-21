@@ -6,6 +6,9 @@ struct SessionStateLabel: Hashable, Codable, Sendable {
     let label: String
     let tone: String
     let observedAt: String?
+    /// The state in a word or two ("Working"), without which tool or how many;
+    /// nil on older servers and caches.
+    var mainLabel: String? = nil
 }
 
 struct SessionStateAction: Hashable, Codable, Sendable {
@@ -158,8 +161,6 @@ struct SessionTurnState: Hashable, Codable, Sendable {
     let startedAt: String?
     /// Running tool calls in this turn; nil is unknown, never zero.
     let activeCallCount: Int?
-    /// What the oldest running call is for, in the transcript's own words.
-    let leadCallHeadline: String?
 }
 
 /// One named unit of provider-reported background work. The provider owns the

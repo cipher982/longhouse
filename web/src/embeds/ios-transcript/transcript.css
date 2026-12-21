@@ -1144,10 +1144,15 @@ details.steps .steps-count {
   color: var(--secondary);
 }
 
-details.steps .steps-failed {
+details.steps .steps-failed,
+details.steps .steps-running {
   flex: none;
   color: var(--attention);
   font-size: 11px;
+}
+
+details.steps .steps-running {
+  color: var(--secondary);
 }
 
 details.steps .steps-hint {

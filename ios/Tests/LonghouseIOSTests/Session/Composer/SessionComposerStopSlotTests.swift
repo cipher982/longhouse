@@ -42,12 +42,4 @@ struct SessionComposerStopSlotTests {
         #expect(SessionComposerControlState.stopConfirmWindow >= 2)
         #expect(SessionComposerControlState.stopConfirmWindow <= 5)
     }
-
-    @Test
-    func headlineNamesToolOnlyAsAWord() {
-        #expect(SessionRuntimeDock.headlineNamesTool("Using Bash", tool: "Bash"))
-        #expect(SessionRuntimeDock.headlineNamesTool("using bash", tool: "Bash"))
-        #expect(!SessionRuntimeDock.headlineNamesTool("Bashful thinking", tool: "Bash"))
-        #expect(!SessionRuntimeDock.headlineNamesTool("Thinking", tool: "Bash"))
-    }
 }

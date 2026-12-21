@@ -88,21 +88,11 @@ export interface RunningToolInfo {
    * status phrase. Can run 60+ characters, so callers must clamp it
    * themselves rather than growing a capsule to fit it. */
   label: string;
-  /** True when the label is the call's own headline rather than a phrase
-   * for its tool. */
-  hasHeadline: boolean;
 }
 
 /** The lead running call of the current turn, as the server serves it. */
 export function servedRunningCall(state: SessionStateFacts | null | undefined): RunningToolInfo | null {
   const lead = state?.turn?.lead_call;
   if (!lead) return null;
-  const headline = lead.headline?.trim();
-  return { toolName: lead.tool, label: headline || lead.status, hasHeadline: Boolean(headline) };
-}
-
-/** How many tool calls the current turn is running, as the server counts
- * them (parallel calls, subagents); 0 when unknown. */
-export function servedRunningCallCount(state: SessionStateFacts | null | undefined): number {
-  return state?.turn?.active_call_count ?? 0;
+  return { toolName: lead.tool, label: lead.headline?.trim() || lead.status };
 }

@@ -24,13 +24,16 @@ type Preview = NonNullable<AgentSession["transcript_preview"]>;
 
 /**
  * Providers whose live calls carry the same id as their saved call rows, so a
- * live call is replaced by its saved row rather than drawn twice. Pi and OMP
- * name a call once (`toolCallId`) for the stream, the `tool_execution_start`
- * record and the saved message. Thoughts are retired by text and turn, so all
- * providers draw live thoughts in the transcript (`WorkWindow`); only live
- * calls wait for matching ids.
+ * live call waits for exactly that row. Pi and OMP name a call once
+ * (`toolCallId`) for the stream, the `tool_execution_start` record and the
+ * saved message, and may save it minutes later. Any other provider saves a call
+ * within seconds, sometimes under another id (a Codex `exec` script and the
+ * command it runs), so there a live call also gives way by order and by text
+ * (`callCovered`).
  */
-export const LIVE_ROW_PROVIDERS: ReadonlySet<string> = new Set(["omp", "pi"]);
+const SAME_CALL_ID_PROVIDERS: ReadonlySet<string> = new Set(["omp", "pi"]);
+/** A live call's first frame can trail its saved row's stamp by a little. */
+const SAME_CALL_MS = 10_000;
 
 /**
  * Providers that stamp a saved reply with the time it started: OpenCode a
@@ -120,13 +123,10 @@ function grow(held: readonly HeldPreview[], index: number, preview: Preview): re
 
 /**
  * `held` with this live frame in it. Same array back when nothing changed.
- * Replies are always held; `thoughts` holds live thinking for the transcript's
- * work window, and `rows` holds live tool/subagent calls.
  */
 export function holdLive(
   held: readonly HeldPreview[],
   preview: Preview | null | undefined,
-  { rows = true, thoughts = rows }: { rows?: boolean; thoughts?: boolean } = {},
 ): readonly HeldPreview[] {
   if (!preview || preview.is_stale || !preview.timestamp) return held;
   const kind = transcriptPreviewKind(preview);
@@ -142,7 +142,6 @@ export function holdLive(
     return now.length < was.length && was.startsWith(now) ? held : grow(held, index, preview);
   }
   if (kind === "thinking") {
-    if (!thoughts) return held;
     const text = squash(preview.text);
     if (!text) return held;
     // A frame again (a reconnect, a replayed batch): the thought it belongs to is held already.
@@ -155,20 +154,17 @@ export function holdLive(
       ? grow(held, index, preview)
       : [...held, preview];
   }
-  if (!rows) return held;
-  if (isCall(preview)) {
-    const id = preview.tool_call_id;
-    if (!id || !preview.tool_name) return held;
-    const index = held.findIndex((item) => isCall(item) && item.tool_call_id === id);
-    return index < 0 ? [...held, preview] : grow(held, index, preview);
-  }
-  return held;
+  const id = preview.tool_call_id;
+  if (!id || !preview.tool_name) return held;
+  const index = held.findIndex((item) => isCall(item) && item.tool_call_id === id);
+  return index < 0 ? [...held, preview] : grow(held, index, preview);
 }
 
 /** What the saved rows say, read once per pass: every held item is checked against it. */
 interface Saved {
   /** Calls saved in full. A provisional start OMP saves mid-turn says less than the live call, so it is not one. */
   callIds: Set<string>;
+  calls: Array<{ at: number; text: string; running: boolean }>;
   /** The newest thing the agent said or thought. Calls and results do not count: a parallel call can finish while another runs. */
   newestAgentAt: number;
   /** The newest row the agent wrote, calls included: after a user row, the agent answered it. */
@@ -181,7 +177,7 @@ interface Saved {
 }
 
 function readSaved(items: readonly AgentSessionProjectionItem[]): Saved {
-  const saved: Saved = { callIds: new Set(), newestAgentAt: 0, newestAgentRowAt: 0, userAts: [], replies: [], thoughts: [] };
+  const saved: Saved = { callIds: new Set(), calls: [], newestAgentAt: 0, newestAgentRowAt: 0, userAts: [], replies: [], thoughts: [] };
   for (const { event } of items) {
     if (!event || isLivePreviewEvent(event)) continue;
     const stamp = at(event.timestamp);
@@ -192,6 +188,7 @@ function readSaved(items: readonly AgentSessionProjectionItem[]): Saved {
     if (event.role === "assistant" || isReasoningEvent(event)) saved.newestAgentRowAt = Math.max(saved.newestAgentRowAt, stamp);
     if (event.tool_name) {
       if (event.tool_call_id && event.item?.kind !== "tool_start") saved.callIds.add(event.tool_call_id);
+      if (event.role === "assistant") saved.calls.push({ at: stamp, text: callText(event), running: event.tool_call_state === "running" });
       continue;
     }
     if (isReasoningEvent(event)) {
@@ -226,12 +223,31 @@ function replyDrawn(item: Preview, saved: Saved): boolean {
   return nextUser !== undefined && saved.newestAgentRowAt > nextUser;
 }
 
-function drawn(item: Preview, saved: Saved): boolean {
+/** What a call does, in the server's words: the same for its live frame and its saved row. */
+const callText = (call: Pick<AgentEvent, "tool_name" | "tool_target" | "tool_intent">) =>
+  squash(call.tool_target || call.tool_intent || call.tool_name);
+
+/**
+ * Whether a saved call under another id stands for this live one: one that
+ * still runs (a Codex script around it, or the row of a call in the same
+ * batch), one written after it started, or the same words just before.
+ */
+function callCovered(item: Preview, saved: Saved): boolean {
+  const stamp = at(item.timestamp);
+  const turnStart = saved.userAts.filter((userAt) => userAt <= stamp).at(-1) ?? 0;
+  return saved.calls.some(
+    (call) =>
+      call.at >= turnStart &&
+      (call.running || call.at >= stamp || (call.text === callText(item) && call.at >= stamp - SAME_CALL_MS)),
+  );
+}
+
+function drawn(item: Preview, saved: Saved, sameCallIds: boolean): boolean {
   const kind = transcriptPreviewKind(item);
   const stamp = at(item.timestamp);
   if (kind === "reply") return replyDrawn(item, saved);
   if (saved.newestAgentAt > stamp) return true;
-  if (isCall(item)) return saved.callIds.has(item.tool_call_id ?? "");
+  if (isCall(item)) return saved.callIds.has(item.tool_call_id ?? "") || (!sameCallIds && callCovered(item, saved));
   // A thought: its saved row in this turn, by its words, whatever the saved row's time.
   const opening = squash(stripLegacyReasoningPrefix(item.text ?? "")).slice(0, 40);
   const turnStart = saved.userAts.filter((userAt) => userAt <= stamp).at(-1) ?? 0;
@@ -243,10 +259,17 @@ function drawn(item: Preview, saved: Saved): boolean {
   return nextUser !== undefined && saved.newestAgentRowAt > nextUser;
 }
 
-export function unsavedLive(held: readonly Preview[], items: readonly AgentSessionProjectionItem[]): readonly Preview[] {
+/** Whether every call row the page will get carries its live call's id. An unknown provider is not guessed at. */
+const hasSameCallIds = (provider: string | null | undefined) => !provider || SAME_CALL_ID_PROVIDERS.has(provider);
+
+export function unsavedLive(
+  held: readonly Preview[],
+  items: readonly AgentSessionProjectionItem[],
+  provider?: string | null,
+): readonly Preview[] {
   if (held.length === 0) return held;
   const saved = readSaved(items);
-  const next = held.filter((item) => !drawn(item, saved));
+  const next = held.filter((item) => !drawn(item, saved, hasSameCallIds(provider)));
   return next.length === held.length ? held : next;
 }
 
@@ -265,7 +288,7 @@ function liveEvent(item: Preview, over: Partial<AgentEvent> & Pick<AgentEvent, "
   };
 }
 
-function liveEvents(item: Preview, runEnded: boolean): AgentEvent[] {
+function liveEvents(item: Preview, stoppedAt: number): AgentEvent[] {
   const kind = transcriptPreviewKind(item);
   if (kind === "reply") {
     // Keyed by its first frame: Claude, Pi and OMP Helm number every message's frames from 1, so the
@@ -292,9 +315,9 @@ function liveEvents(item: Preview, runEnded: boolean): AgentEvent[] {
     ];
   }
   const id = item.tool_call_id!;
-  // A run that ended with a call still running here finished it; its saved row is on the way.
+  // An agent that stopped after this call started is not running it: its saved row is on the way, or never comes.
   const held = item.tool_call_state ?? "running";
-  const state = runEnded && held === "running" ? "completed" : held;
+  const state = held === "running" && stoppedAt >= at(item.timestamp) ? "completed" : held;
   const call = liveEvent(item, {
     id: `synthetic:live-call:${id}`,
     role: "assistant",
@@ -307,7 +330,7 @@ function liveEvents(item: Preview, runEnded: boolean): AgentEvent[] {
     tool_intent_source: item.tool_intent_source ?? null,
     tool_target: item.tool_target ?? null,
   });
-  if (state === "running") return [call];
+  if (state === "running") return [{ ...call, tool_output_text: item.tool_output_text ?? null }];
   const result = liveEvent(item, {
     id: `synthetic:live-result:${id}`,
     role: "tool",
@@ -327,19 +350,17 @@ function liveEvents(item: Preview, runEnded: boolean): AgentEvent[] {
  * a row the page has while an item is live was written first and sorts above
  * it, a steer saved mid-reply included, so live items go last. A provider in
  * SAVED_AT_START_PROVIDERS stamps the item when it started: it goes before the
- * first saved user row newer than its first frame. Calls only with `rows`;
- * thoughts with `thoughts` (defaulting to `rows`); replies always.
+ * first saved user row newer than its first frame. `repliesOnly` is
+ * for a session whose work is over; `stoppedAt` is when the agent was last
+ * known to be at rest.
  */
 export function withLive(
   items: AgentSessionProjectionItem[],
   held: readonly HeldPreview[],
   sessionId: string,
-  { rows, thoughts = rows, runEnded = false, provider }: { rows: boolean; thoughts?: boolean; runEnded?: boolean; provider?: string | null },
+  { repliesOnly = false, stoppedAt = 0, provider }: { repliesOnly?: boolean; stoppedAt?: number; provider?: string | null } = {},
 ): AgentSessionProjectionItem[] {
-  const shown = held.filter((item) => {
-    const kind = transcriptPreviewKind(item);
-    return kind === "reply" || (kind === "thinking" ? thoughts : rows);
-  });
+  const shown = repliesOnly ? held.filter((item) => transcriptPreviewKind(item) === "reply") : held;
   if (shown.length === 0) return items;
   // OpenCode and Antigravity stamp saved replies at start; other providers
   // stamp at write/completion (except OMP over Cursor, which flushes the whole
@@ -365,7 +386,7 @@ export function withLive(
       : items.length;
     let slot = before.get(index);
     if (!slot) before.set(index, (slot = []));
-    for (const event of liveEvents(item, runEnded)) slot.push({ kind: "event", session_id: sessionId, timestamp: event.timestamp, event });
+    for (const event of liveEvents(item, stoppedAt)) slot.push({ kind: "event", session_id: sessionId, timestamp: event.timestamp, event });
   }
   const out: AgentSessionProjectionItem[] = [];
   items.forEach((item, index) => {
@@ -375,4 +396,20 @@ export function withLive(
   });
   out.push(...(before.get(items.length) ?? []));
   return out;
+}
+
+/**
+ * The rows with the live call's output so far on the saved row that runs it:
+ * the row with its id, else the one with its words, else the only one running.
+ */
+export function withLiveOutput(items: AgentSessionProjectionItem[], preview: Preview | null | undefined): AgentSessionProjectionItem[] {
+  const output = preview?.tool_output_text;
+  if (!preview || !output?.trim() || !isCall(preview) || preview.tool_call_state !== "running" || preview.is_stale) return items;
+  const running = items.filter(({ event }) => event?.role === "assistant" && event.tool_call_state === "running" && event.tool_name);
+  const target =
+    running.find(({ event }) => event!.tool_call_id === preview.tool_call_id) ??
+    running.filter(({ event }) => callText(event!) === callText(preview)).at(-1) ??
+    (running.length === 1 ? running[0] : undefined);
+  if (!target || target.event!.tool_output_text === output) return items;
+  return items.map((item) => (item === target ? { ...item, event: { ...item.event!, tool_output_text: output } } : item));
 }

@@ -503,7 +503,7 @@ describe("useSessionWorkspace", () => {
       });
     });
     expect(result.current.session?.transcript_preview ?? null).toBeNull();
-    expect(result.current.liveActivity.thinkingAt).toBe("2026-03-22T22:00:05Z");
+    expect(result.current.streamThinkingAt).toBe("2026-03-22T22:00:05Z");
     const reasoning = result.current.items.filter((item) => item.kind === "reasoning");
     expect(reasoning).toHaveLength(1);
     expect(reasoning[0].kind === "reasoning" ? reasoning[0].event.content_text : null).toBe("weighing options");
@@ -535,7 +535,7 @@ describe("useSessionWorkspace", () => {
         },
       });
     });
-    expect(result.current.liveActivity.thinkingAt).toBe("2026-03-22T22:00:05Z");
+    expect(result.current.streamThinkingAt).toBe("2026-03-22T22:00:05Z");
     expect(result.current.items.some((item) => item.kind === "reasoning" && item.event.content_text === "weighing options")).toBe(true);
     // The durable prompt is ingested after thinking has started (Claude writes it late).
     act(() => {
@@ -551,7 +551,7 @@ describe("useSessionWorkspace", () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
-    expect(result.current.liveActivity.thinkingAt).toBe("2026-03-22T22:00:05Z");
+    expect(result.current.streamThinkingAt).toBe("2026-03-22T22:00:05Z");
     expect(result.current.items.some((item) => item.kind === "reasoning" && item.event.content_text === "weighing options")).toBe(true);
   });
 
@@ -594,7 +594,7 @@ describe("useSessionWorkspace", () => {
         }),
       );
     });
-    expect(result.current.liveActivity.thinkingAt).toBe("2026-03-22T22:00:05Z");
+    expect(result.current.streamThinkingAt).toBe("2026-03-22T22:00:05Z");
     expect(result.current.items.some((item) => item.kind === "reasoning" && item.event.content_text === "weighing options")).toBe(true);
     expect(result.current.session?.transcript_preview?.tool_call_id).toBe("call-1");
   });
@@ -608,6 +608,8 @@ describe("useSessionWorkspace", () => {
       return vi.fn();
     });
     const { result } = renderHook(() => useSessionWorkspace(baseSession.id));
+    const runningCallIds = () =>
+      result.current.items.flatMap((item) => (item.kind === "tool" ? [item.interaction.callEvent?.tool_call_id] : []));
     act(() => {
       handlers?.onWorkspaceChanged?.({
         session_id: baseSession.id,
@@ -630,7 +632,7 @@ describe("useSessionWorkspace", () => {
         },
       });
     });
-    expect(result.current.liveActivity.call?.tool_call_id).toBe("call-1");
+    expect(runningCallIds()).toEqual(["call-1"]);
     act(() => {
       handlers?.onWorkspaceChanged?.({
         session_id: baseSession.id,
@@ -643,7 +645,7 @@ describe("useSessionWorkspace", () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
-    expect(result.current.liveActivity.call?.tool_call_id).toBe("call-1");
+    expect(runningCallIds()).toEqual(["call-1"]);
   });
 
   it("keeps runtime wakes off transcript query families", () => {

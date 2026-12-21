@@ -25,12 +25,9 @@ function renderLine(startingLabel: string | null, tone: "cool" | "attention" = "
       stopInterruptButton={null}
       composerState={{ tone, text: tone === "attention" ? "Needs an answer" : "Idle since 9:21" } as never}
       isDelegatedWork={false}
-      executing={false}
-      runningRow={null}
-      runningCallCount={0}
       streamAhead={false}
       composerElapsedSeconds={null}
-      composerLeadLabel={null}
+      composerStateLabel="Working"
       composerObservedClock={null}
       startingLabel={startingLabel}
     />,

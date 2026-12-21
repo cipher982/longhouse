@@ -5467,13 +5467,13 @@ describe("SessionChat composer status", () => {
     };
     renderSessionChat({
       session: makeSession({ session_state: state }),
-      liveActivity: { call: null, thinkingAt: new Date(now - 1000).toISOString() },
+      streamThinkingAt: new Date(now - 1000).toISOString(),
     }, { queryClient: lockedClient() });
 
     expect(composerHead()).toHaveTextContent("Run failed");
   });
 
-  it("leads with the served running call and counts the turn from the served start", async () => {
+  it("names the state, never the running call, and counts the turn from the served start", async () => {
     const now = Date.now();
     const facts = makeSessionStateFacts({
       access: "live_control",
@@ -5491,10 +5491,15 @@ describe("SessionChat composer status", () => {
       started_at: new Date(now - 5_000).toISOString(),
     };
     const turnStartedAt = new Date(now - 125_000).toISOString();
+    const primary = (label: string) => ({ key: "executing", label, main_label: "Working", tone: "running", observed_at: null });
     const { rerender, queryClient, onOutboxChange } = renderSessionChat(
       {
         session: makeSession({
-          session_state: { ...facts, turn: { started_at: turnStartedAt, active_call_count: 1, lead_call: lead } },
+          session_state: {
+            ...facts,
+            presentation: { ...facts.presentation, primary: primary("Running a command · 2 subagents") },
+            turn: { started_at: turnStartedAt, active_call_count: 1, lead_call: lead },
+          },
         }),
         // The loaded thread knows nothing about this turn; the server does.
         timelineItems: [],
@@ -5502,10 +5507,11 @@ describe("SessionChat composer status", () => {
       { queryClient: lockedClient() },
     );
 
-    expect(composerHead()).toHaveTextContent("Run the driving unit tests");
+    const state = () => composerHead().querySelector(".session-chat-composer__head-label");
+    expect(state()).toHaveTextContent(/^Working$/);
     expect(screen.getByTestId("session-chat-composer-turn-clock")).toHaveTextContent(/turn 2m [45]s/);
 
-    // Several calls: the server's label speaks for all of them.
+    // A burst is still one word: the transcript's work box counts the calls.
     rerender(
       <QueryClientProvider client={queryClient}>
         <SessionChat
@@ -5515,7 +5521,7 @@ describe("SessionChat composer status", () => {
               ...facts,
               presentation: {
                 ...facts.presentation,
-                primary: { key: "executing", label: "3 calls running", tone: "running", observed_at: null },
+                primary: primary("3 calls running"),
               },
               turn: { started_at: turnStartedAt, active_call_count: 3, lead_call: lead },
             },
@@ -5524,9 +5530,32 @@ describe("SessionChat composer status", () => {
         />
       </QueryClientProvider>,
     );
-    // Each line stays up long enough to read before the next replaces it.
-    await waitFor(() => expect(composerHead()).toHaveTextContent("3 calls running"), { timeout: 2_000 });
-    expect(composerHead()).not.toHaveTextContent("Run the driving unit tests");
+    expect(state()).toHaveTextContent(/^Working$/);
+    expect(composerHead()).not.toHaveTextContent("calls running");
+  });
+
+  it("says Working when a call off the stream is newer than the served thinking", async () => {
+    const now = Date.now();
+    const at = (ms: number) => new Date(now + ms).toISOString();
+    const facts = makeSessionStateFacts({
+      access: "live_control", activity: "thinking", observedAt: at(-5_000), activityValidUntil: at(60_000),
+    });
+    const primary = { key: "thinking", label: "Thinking", main_label: "Thinking", tone: "thinking", observed_at: at(-5_000) };
+    const session = makeSession({ session_state: { ...facts, presentation: { ...facts.presentation, primary } } });
+    const running = {
+      kind: "tool",
+      interaction: { key: "c1", timestamp: at(-1_000), callEvent: { tool_name: "Bash", tool_call_state: "running", timestamp: at(-1_000), tool_intent: "make test" } },
+    } as never;
+    const { rerender, queryClient, onOutboxChange } = renderSessionChat({ session, timelineItems: [running] }, { queryClient: lockedClient() });
+    expect(composerHead()).toHaveTextContent("Working");
+    expect(composerHead()).not.toHaveTextContent("make test");
+    // The model thinks again: the line follows, after its minimum hold.
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <SessionChat onOutboxChange={onOutboxChange} session={session} timelineItems={[]} streamThinkingAt={at(-500)} />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(composerHead()).toHaveTextContent("Thinking"), { timeout: 2_000 });
   });
 
   it("keeps the status line at rest, so nothing the agent does moves the dock", () => {

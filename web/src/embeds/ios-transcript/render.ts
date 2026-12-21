@@ -13,7 +13,7 @@ import {
   showRowAt,
 } from "./scroll";
 import { stackSteps, type StepLayout } from "./stackSteps";
-import { holdLive, unsavedLive, withLive } from "../../shared/session/model/liveItems";
+import { holdLive, unsavedLive, withLive, withLiveOutput } from "../../shared/session/model/liveItems";
 import { isLivePreviewEvent } from "../../shared/session/model/timelineModel";
 import type { AgentSessionProjectionItem } from "../../shared/api/agents";
 import { presentTranscriptWithTimes } from "../../shared/session/model/presentTranscript";
@@ -138,36 +138,42 @@ export function decodePayload(base64: string): TranscriptPayload {
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 
-/// The live preview native sends along with the saved rows. A reply is held
-/// until its saved row is drawn; a call or thought in progress is the dock's
-/// and never adds a row.
-function withoutLiveWork(items: AgentSessionProjectionItem[], provider?: string | null): AgentSessionProjectionItem[] {
+/// Native appends the live preview to the saved rows as one event: a reply, a
+/// call, or the result of a call that just ended. It is held until its saved
+/// row is drawn, by the same rules as the web page.
+function withHeldLive({ items, provider, atRest }: TranscriptProjection): AgentSessionProjectionItem[] {
   const saved = items.filter((item) => !isLivePreviewEvent(item.event));
-  const live = items.find((item) => isLivePreviewEvent(item.event) && !item.event?.tool_name && item.event?.role === "assistant");
   const sessionId = items[items.length - 1]?.session_id ?? "";
   const before = heldLive?.sessionId === sessionId ? heldLive.held : [];
-  const event = live?.event;
-  const held = unsavedLive(
-    holdLive(
-      before,
-      event
-        ? {
-            event_id: Number(/\d+/.exec(String(event.id))?.[0] ?? 0),
-            text: event.content_text ?? "",
-            role: event.role,
-            event_origin: "live_provisional",
-            timestamp: event.timestamp,
-            is_provisional: true,
-            is_complete: false,
-            is_stale: false,
-            tool_name: null,
-          }
-        : null,
-    ),
-    saved,
-  );
+  const event = items.find((item) => isLivePreviewEvent(item.event))?.event;
+  // A result names no arguments, so on its own it is no row; it ends the call held from before.
+  const isDrawable = event?.role === "assistant" || before.some((item) => item.tool_call_id === event?.tool_call_id);
+  const preview: Parameters<typeof holdLive>[1] =
+    event && isDrawable
+      ? {
+          event_id: Number(/\d+/.exec(String(event.id))?.[0] ?? 0),
+          text: event.content_text ?? "",
+          role: "assistant",
+          event_origin: "live_provisional",
+          timestamp: event.timestamp,
+          is_provisional: true,
+          is_complete: false,
+          is_stale: false,
+          tool_name: event.tool_name ?? null,
+          tool_input_json: event.tool_input_json as Record<string, unknown> | null,
+          tool_call_id: event.tool_call_id ?? null,
+          tool_call_state: event.tool_call_state ?? null,
+          tool_output_text: event.tool_output_text ?? null,
+          tool_intent: event.tool_intent ?? null,
+          tool_intent_source: event.tool_intent_source ?? null,
+          tool_target: event.tool_target ?? null,
+        }
+      : null;
+  const held = unsavedLive(holdLive(before, preview), saved, provider);
   heldLive = { sessionId, held };
-  return withLive(saved, held, sessionId, { rows: false, provider });
+  // The stream runs ahead of the state read, so a live event outranks a resting state.
+  const stoppedAt = atRest && !event ? Number.POSITIVE_INFINITY : 0;
+  return withLiveOutput(withLive(saved, held, sessionId, { provider, stoppedAt }), preview);
 }
 
 /// Native sends served events and its own state; the shared model builds the
@@ -175,7 +181,7 @@ function withoutLiveWork(items: AgentSessionProjectionItem[], provider?: string 
 function presentProjection(projection: TranscriptProjection): { items: TranscriptItem[]; rowTimes: Map<string, number> } {
   const lite = projection.liteBodies;
   return presentTranscriptWithTimes({
-    items: withoutLiveWork(projection.items, projection.provider),
+    items: withHeldLive(projection),
     subagents: projection.subagents,
     serverUrl: projection.serverUrl ? "lh-media://server" : undefined,
     provider: projection.provider,

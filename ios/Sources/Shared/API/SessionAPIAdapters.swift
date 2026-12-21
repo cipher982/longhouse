@@ -96,7 +96,7 @@ private extension APISessionActionAvailability {
 
 private extension APISessionPresentationLabel {
     var sessionStateLabel: SessionStateLabel {
-        SessionStateLabel(key: key, label: label, tone: tone, observedAt: observedAt)
+        SessionStateLabel(key: key, label: label, tone: tone, observedAt: observedAt, mainLabel: mainLabel)
     }
 }
 
@@ -149,8 +149,7 @@ private extension APISessionStateFacts {
             turn: turn.map {
                 SessionTurnState(
                     startedAt: $0.startedAt,
-                    activeCallCount: $0.activeCallCount,
-                    leadCallHeadline: $0.leadCall?.headline
+                    activeCallCount: $0.activeCallCount
                 )
             }
         )

@@ -326,13 +326,14 @@ function compatRuntimeDisplay(state: SessionStateFacts): Record<string, unknown>
 
 
 /**
- * Mirror of the server's `session_state_contract._signal`. Fixtures stand in for
- * a real host, so every session state they serve carries the attention axis
- * the host would, recomputed from the headline after any hand edit.
+ * Mirror of the server's `assemble_presentation` (state_projector.rs). Fixtures
+ * stand in for a real host, so every session state they serve carries the
+ * attention axis and the short `main_label` the host would, recomputed from the
+ * headline after any hand edit.
  */
 export function withServedSignal<T>(state: T): T {
   const facts = state as unknown as {
-    presentation?: { primary?: { key: string; tone: string } | null } & Record<string, unknown>;
+    presentation?: { primary?: { key: string; label: string; tone: string } | null } & Record<string, unknown>;
     activity?: { state?: string | null; valid_until?: string | null } | null;
     delegation?: { valid_until?: string | null } | null;
   };
@@ -358,7 +359,9 @@ export function withServedSignal<T>(state: T): T {
   } else if (primary.key === "idle" || primary.key === "ready" || primary.key === "ended") {
     signal = { state: "quiet", valid_until: null };
   } else signal = { state: "unknown", valid_until: null };
-  return { ...facts, presentation: { ...facts.presentation, signal } } as unknown as T;
+  const mainLabels: Record<string, string> = { executing: "Working", thinking: "Thinking", compacting: "Compacting context" };
+  const served = primary && { ...primary, main_label: mainLabels[primary.key] ?? primary.label };
+  return { ...facts, presentation: { ...facts.presentation, primary: served, signal } } as unknown as T;
 }
 
 function makeSession(overrides: Partial<AgentSession> = {}): AgentSession {

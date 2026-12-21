@@ -2,19 +2,11 @@ import { useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import type { TimelineItem } from "@/shared/session/model";
 import {
   formatTurnDuration,
-  getInteractionDisplayInfo,
-  getToolIntentLabel,
-  getToolSummary,
-  isToolIntentAuthored,
   isToolInteractionRunning,
 } from "@/shared/session/model";
 import { isSessionClosed, sessionHasFailedRun } from "@/shared/session/sessionRuntime";
 import { StatusBulb } from "@/shared/instruments/StatusLamp";
-import {
-  getRunningTurnStartMs,
-  servedRunningCall,
-  servedRunningCallCount,
-} from "@/shared/instruments/toolActivity";
+import { getRunningTurnStartMs } from "@/shared/instruments/toolActivity";
 import { BEAT_MS } from "@/shared/hooks/useHeartbeat";
 import { getWindowActivity } from "@/shared/hooks/useWindowActivity";
 import { delegatedWorkLabel, headlineIsLastObservedBackground, mainLoopStatusLabel } from "@/shared/session/sessionStatus";
@@ -24,7 +16,7 @@ import {
 } from "../sessionHeaderState";
 import type { SessionActivityFeed } from "../sessionActivityFeed";
 import { BackgroundWorkLine, longestRunningWork } from "../BackgroundTaskRoster";
-import { LiveLine, type LiveActivity } from "./LiveLine";
+import { useHeldText } from "./useHeldText";
 import type { SessionChatTarget } from "./SessionChat";
 
 export function useComposerLeafPulse(
@@ -91,17 +83,18 @@ export function useComposerStatusState({
   session,
   activityNowMs,
   timelineItems,
-  liveActivity,
+  streamThinkingAt,
   composerPlaceholder,
 }: {
   session: SessionChatTarget;
   activityNowMs: number;
   timelineItems?: TimelineItem[];
-  liveActivity?: LiveActivity | null;
+  /** When the stream last showed the model thinking, until it says something. */
+  streamThinkingAt?: string | null;
   composerPlaceholder?: string;
 }) {
   const activity = session.session_state.activity;
-  // Composer status line: ember + the server's working label + a mono timer
+  // Composer status line: ember + the state in a word or two + a mono timer
   // while a turn is active, ember + the server's attention copy when a
   // provider question is pending; at rest on an open session it folds into
   // the placeholder (a closed one keeps the caller's). Shares its
@@ -126,58 +119,40 @@ export function useComposerStatusState({
     composerState.tone === "live" &&
     delegatedWorkLabel(session.session_state, activityNowMs) !== null;
 
-  // The newest saved call still running, unless the model spoke after it.
-  const runningRow = useMemo(() => {
+  // The newest call still running, unless the model spoke after it.
+  const runningAt = useMemo(() => {
     for (let index = (timelineItems?.length ?? 0) - 1; index >= 0; index -= 1) {
       const item = timelineItems![index];
-      if (item.kind === "message" || item.kind === "reasoning") return null;
+      if (item.kind === "message" || item.kind === "reasoning") return 0;
       if (item.kind === "tool" && isToolInteractionRunning(item.interaction)) {
-        const said = getToolIntentLabel(item.interaction) ?? getToolSummary(item.interaction);
-        return {
-          text: isToolIntentAuthored(item.interaction)
-            ? said
-            : `${getInteractionDisplayInfo(item.interaction).displayName} ${said}`,
-          at: item.interaction.timestamp,
-        };
+        return Date.parse(item.interaction.timestamp) || 0;
       }
     }
-    return null;
+    return 0;
   }, [timelineItems]);
+  const thinkingAt = Date.parse(streamThinkingAt ?? "") || 0;
 
   // The stream shows a call or a thought before the state read says so.
-  const streamAheadAt = Math.max(
-    Date.parse(liveActivity?.thinkingAt ?? "") || 0,
-    Date.parse(runningRow?.at ?? "") || 0,
-    liveActivity?.call?.tool_call_state === "running" ? Date.parse(liveActivity.call.timestamp ?? "") || 0 : 0,
-  );
+  const streamIsNewer = Math.max(thinkingAt, runningAt) > (Date.parse(activity.observed_at ?? "") || 0);
   const streamAhead =
     composerState.tone === "cool" &&
     !isSessionClosed(session) &&
     !sessionHasFailedRun(session) &&
-    streamAheadAt > (Date.parse(activity.observed_at ?? "") || 0);
+    streamIsNewer;
   const composerElapsedSeconds =
     composerState.tone === "live" && !isDelegatedWork && turnStartMs != null
       ? Math.max(0, Math.floor((activityNowMs - turnStartMs) / 1_000))
       : null;
-  // The server's label, verbatim, exactly as the session header shows it. It
-  // only renders while the header's freshness gate calls the session live.
-  const composerWorkingLabel = mainLoopStatusLabel(session.session_state);
-  // The server counts the turn's running calls and names the lead one, so
-  // the line reads the same here as on the phone. They are transcript
-  // evidence, so they speak only while the activity axis says a tool runs.
-  const executing = session.session_state?.activity?.state === "executing";
-  const runningCall = servedRunningCall(session.session_state);
-  const runningCallCount = servedRunningCallCount(session.session_state);
-  const composerForegroundDetail =
-    composerState.tone === "live" && executing && runningCallCount === 1 && runningCall?.hasHeadline
-      ? runningCall.label
-      : null;
-  // The line leads with what is happening in the transcript's own words: the
-  // running call's headline when one is running ("Run the driving unit
-  // tests"), "Thinking" if the stream moved ahead of a resting state read, or
-  // the server's label otherwise (which already reads "3 calls running" when
-  // several run at once).
-  const composerLeadLabel = composerForegroundDetail || (streamAhead ? "Thinking" : composerWorkingLabel);
+  // NOW is a state, never a call: which command runs, and what it prints, is
+  // in the transcript's work box (WorkWindow). The server words the state
+  // (`main_label`); the stream only picks between thinking and working when it
+  // is ahead of the served one.
+  const servedKey = session.session_state.presentation.primary?.key;
+  const isPlainWork = servedKey === "thinking" || servedKey === "executing";
+  const composerStateLabel =
+    streamAhead || (streamIsNewer && isPlainWork)
+      ? runningAt >= thinkingAt ? "Working" : "Thinking"
+      : mainLoopStatusLabel(session.session_state);
   const leafLive = composerState.tone === "live" && !isDelegatedWork;
   // The time of what the headline describes, which is the activity's only when
   // the headline is about the main loop.
@@ -194,12 +169,9 @@ export function useComposerStatusState({
   return {
     composerState,
     isDelegatedWork,
-    executing,
-    runningRow,
-    runningCallCount,
     streamAhead,
     composerElapsedSeconds,
-    composerLeadLabel,
+    composerStateLabel,
     composerObservedClock,
     leafLive,
     dockPlaceholder,
@@ -209,7 +181,6 @@ export function useComposerStatusState({
 interface ComposerStatusLineProps {
   session: SessionChatTarget;
   activityNowMs: number;
-  liveActivity?: LiveActivity | null;
   accessoryInToolbar: boolean;
   showComposerUnavailableState: boolean;
   showMachineChip: boolean;
@@ -221,12 +192,9 @@ interface ComposerStatusLineProps {
   composerHeaderAccessory?: ReactNode;
   composerState: ReturnType<typeof getSessionHeaderState>;
   isDelegatedWork: boolean;
-  executing: boolean;
-  runningRow: { text: string; at: string } | null;
-  runningCallCount: number;
   streamAhead: boolean;
   composerElapsedSeconds: number | null;
-  composerLeadLabel: string | null;
+  composerStateLabel: string;
   composerObservedClock: string | null;
   /** "Starting OMP on cube": a Console turn is starting its provider for a
    * send the provider does not hold yet. */
@@ -236,7 +204,6 @@ interface ComposerStatusLineProps {
 export function ComposerStatusLine({
   session,
   activityNowMs,
-  liveActivity,
   accessoryInToolbar,
   showComposerUnavailableState,
   showMachineChip,
@@ -248,15 +215,13 @@ export function ComposerStatusLine({
   composerHeaderAccessory,
   composerState,
   isDelegatedWork,
-  executing,
-  runningRow,
-  runningCallCount,
   streamAhead,
   composerElapsedSeconds,
-  composerLeadLabel,
+  composerStateLabel,
   composerObservedClock,
   startingLabel = null,
 }: ComposerStatusLineProps) {
+  const heldStateLabel = useHeldText(composerStateLabel);
   // The status strip above the composer: live state only, outside the
   // composer's border, because nothing in it edits the next message. One line
   // per source, each only when it has something to say: NEEDS YOU, then NOW
@@ -317,8 +282,8 @@ export function ComposerStatusLine({
             {waitingOnWork ? (
               <>
                 <StatusBulb state="waiting" />
-                <span className="session-chat-composer__head-label" title={composerLeadLabel ?? undefined}>
-                  {composerLeadLabel}
+                <span className="session-chat-composer__head-label" title={composerStateLabel}>
+                  {composerStateLabel}
                 </span>
                 {waitingLongest ? (
                   <span
@@ -348,12 +313,7 @@ export function ComposerStatusLine({
             ) : (
               <>
                 <StatusBulb state="working" />
-                <LiveLine
-                  label={composerLeadLabel || composerState.text}
-                  labelAt={executing ? session.session_state?.turn?.lead_call?.started_at ?? null : null}
-                  running={runningCallCount > 1 ? null : runningRow}
-                  activity={runningCallCount > 1 ? null : liveActivity}
-                />
+                <span className="session-chat-composer__head-label">{heldStateLabel}</span>
                 {composerElapsedSeconds != null ? (
                   <span
                     className="session-chat-composer__turn-clock"
