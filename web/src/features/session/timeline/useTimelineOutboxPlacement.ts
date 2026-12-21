@@ -153,7 +153,8 @@ export function useTimelineOutboxPlacement({
   // How many live rows stand above a tail send. One the server put at the
   // tail (queued, failed, a steer still waiting) and one that waits or failed
   // stay below every row; a send the server has no row for yet, which the
-  // provider may be answering, stands below the replies that came before it.
+  // provider may be answering, stands below the last live row that came before
+  // it, and so below everything above that one, a thought included.
   const tailPosition = (entry: OutboxEntry): number => {
     const answered =
       entry.state === "sending" ||
@@ -163,8 +164,7 @@ export function useTimelineOutboxPlacement({
       entry.state === "delivered" ||
       entry.state === "unconfirmed";
     if (!answered || entry.placement === "tail") return livePreviewItems.length;
-    const at = livePreviewItems.findIndex((item) => !previewPrecedesSend(item, entry));
-    return at < 0 ? livePreviewItems.length : at;
+    return livePreviewItems.reduce((below, item, index) => (previewPrecedesSend(item, entry) ? index + 1 : below), 0);
   };
 
   // Anchored inputs, in the server's order. They are user messages, so the
