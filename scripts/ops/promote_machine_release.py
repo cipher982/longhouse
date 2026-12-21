@@ -20,9 +20,10 @@ The assets are the same bytes the candidate machines ran; nothing is rebuilt.
     release, installed with the real installer, took this candidate through the engine's own self-update on a fresh
     macOS and Linux runner, restarted by its supervisor on its own, came back on the candidate's version and still
     shipped a session;
-  - the candidate machines' health says no regression (machine_signal_problems): each is reporting, not broken, not
-    erroring on updates, not pinned below the candidate (a pin below the candidate is the rollback lever, so it holds
-    the release), and one that applies releases runs the candidate.
+  - the candidate machines' health says no regression (machine_signal_problems): at least one is reporting, and each is
+    not broken, not erroring on updates, not pinned below the candidate (a pin below the candidate is the rollback
+    lever, so it holds the release), and one that applies releases is reporting and runs the candidate. A silent
+    machine on a dev build is skipped: it never ran the candidate, and a closed laptop is not a regression.
 The machine signal is read from the maintainer's Runtime Host (MACHINE_SUMMARY_URL, MACHINE_SUMMARY_TOKEN). Without
 it the gate fails closed; `--signal-override REASON` is the recorded human decision to promote without one.
 
@@ -155,7 +156,10 @@ def machine_signal_problems(
     summary: dict[str, Any] | None, version: str, candidate_machines: set[str], now: datetime
 ) -> list[str]:
     """Reasons the candidate machines' health says "hold". `summary` is the Runtime Host's machines summary
-    (MachinesSummaryResponse). `candidate_machines` are the machine names that follow the candidate channel."""
+    (MachinesSummaryResponse). `candidate_machines` are the machine names that follow the candidate channel.
+
+    Silence is evidence only from a machine that applies releases: going dark after taking the candidate is what a bad
+    self-update looks like. A dev build never takes a release, so a silent one says its computer is asleep."""
     if summary is None:
         return ["no machine signal: MACHINE_SUMMARY_URL and MACHINE_SUMMARY_TOKEN are not set or the host did not answer"]
     if not candidate_machines:
@@ -168,6 +172,7 @@ def machine_signal_problems(
             if directory.get(key):
                 by_name[str(directory[key]).lower()] = entry
     problems: list[str] = []
+    asleep: list[str] = []
     for name in sorted(candidate_machines):
         entry = by_name.get(name.lower())
         if entry is None:
@@ -177,11 +182,16 @@ def machine_signal_problems(
         if not sync:
             problems.append(f"{name}: no shipping heartbeat on record")
             continue
-        if sync.get("stale") or (sync.get("report_age_seconds") or 0) > MAX_REPORT_AGE_SECONDS:
-            problems.append(f"{name}: last heartbeat is {sync.get('report_age_seconds')} s old")
-        if sync.get("status") in ("broken", "offline", "unknown"):
-            problems.append(f"{name}: machine health is {sync.get('status')} ({sync.get('status_reason')})")
         update = sync.get("update")
+        dev_build = (update or {}).get("blocked_reason") == "non_release_build"
+        silent = bool(sync.get("stale")) or (sync.get("report_age_seconds") or 0) > MAX_REPORT_AGE_SECONDS
+        if silent and dev_build:
+            asleep.append(f"{name}: last heartbeat is {sync.get('report_age_seconds')} s old")
+        else:
+            if silent:
+                problems.append(f"{name}: last heartbeat is {sync.get('report_age_seconds')} s old")
+            if sync.get("status") in ("broken", "offline", "unknown"):
+                problems.append(f"{name}: machine health is {sync.get('status')} ({sync.get('status_reason')})")
         if update is None:
             problems.append(f"{name}: reports no update state")
             continue
@@ -192,11 +202,13 @@ def machine_signal_problems(
             problems.append(f"{name}: pinned to {pinned}, below the candidate (a rollback in force)")
         # A dev build follows main and never applies a release: its health above is the signal. Any machine that
         # does apply releases must have taken the candidate and still be running it.
-        if update.get("blocked_reason") != "non_release_build":
+        if not dev_build:
             installed = update.get("installed_version")
             if not installed or version_key(installed) < version_key(bare):
                 reason = update.get("blocked_reason")
                 problems.append(f"{name}: runs {installed}, has not taken {version}" + (f" ({reason})" if reason else ""))
+    if len(asleep) == len(candidate_machines):
+        problems += [f"{line} (no candidate machine is reporting)" for line in asleep]
     return problems
 
 

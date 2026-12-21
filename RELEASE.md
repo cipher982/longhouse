@@ -133,7 +133,7 @@ plane directly: `curl -fsSL 'https://control.longhouse.ai/install.sh?ref=main' |
 A release is cut as a GitHub **prerelease** and promoted after a soak
 (`promote-machine-release.yml`, hourly: 24 h installable, the candidate's engine
 passed against the oldest server still serving users, the candidate machines
-healthy). Until then `releases/latest`, the installer and every stable Machine Agent
+healthy; a sleeping machine on a dev build is skipped while another reports). Until then `releases/latest`, the installer and every stable Machine Agent
 keep the previous release. `"channel": "candidate"` in `update-control.json` makes
 a machine take the newest release, prerelease included, at its next check.
 

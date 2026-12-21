@@ -137,8 +137,28 @@ class MachineSignal(unittest.TestCase):
     def test_a_broken_machine_holds(self):
         self.assertTrue(any("broken" in p for p in self.problems([machine("cinder", status="broken", update=DEV_UPDATE)])))
 
-    def test_a_stale_heartbeat_holds(self):
-        self.assertTrue(self.problems([machine("cinder", stale=True, age=9999, update=DEV_UPDATE)]))
+    def test_a_sleeping_dev_machine_does_not_hold_when_another_reports(self):
+        asleep = machine("cinder", status="offline", stale=True, age=9999, update=DEV_UPDATE)
+        awake = machine("cube-ws", update=DEV_UPDATE)
+        self.assertEqual(self.problems([asleep, awake], names=("cinder", "cube-ws")), [])
+        broken = machine("cube-ws", status="broken", update=DEV_UPDATE)
+        self.assertTrue(self.problems([asleep, broken], names=("cinder", "cube-ws")))
+
+    def test_a_sleeping_dev_machine_still_holds_for_its_pin_or_update_error(self):
+        awake = machine("cube-ws", update=DEV_UPDATE)
+        for change in ({"pinned_version": "0.1.94"}, {"last_error": "download failed"}):
+            asleep = machine("cinder", status="offline", stale=True, age=9999, update={**DEV_UPDATE, **change})
+            self.assertTrue(self.problems([asleep, awake], names=("cinder", "cube-ws")))
+
+    def test_every_machine_silent_holds(self):
+        asleep = [machine(name, status="offline", stale=True, age=9999, update=DEV_UPDATE) for name in ("cinder", "cube-ws")]
+        problems = self.problems(asleep, names=("cinder", "cube-ws"))
+        self.assertTrue(any("no candidate machine is reporting" in p for p in problems))
+
+    def test_a_machine_that_went_dark_after_taking_the_candidate_holds(self):
+        took = {"policy": "apply", "installed_version": "0.1.96", "blocked_reason": None}
+        dark = machine("cinder", status="offline", stale=True, age=9999, update=took)
+        self.assertTrue(self.problems([dark, machine("cube-ws", update=DEV_UPDATE)], names=("cinder", "cube-ws")))
 
     def test_an_update_error_holds(self):
         self.assertTrue(any("update error" in p for p in self.problems([machine("cinder", update={**DEV_UPDATE, "last_error": "download failed"})])))
