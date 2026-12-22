@@ -253,12 +253,42 @@ pub fn stderr_tail(path: &Path) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
+/// Re-check whether a claim is still eligible to be settled as `Gone` after
+/// an initial liveness scan. Prevents a periodic recovery pass from falsely
+/// failing a turn that was just claimed/started or already settled in this
+/// process.
+pub fn recovery_claim_still_unowned_for_settlement(
+    registry: &crate::turn_claims::TurnClaimRegistry,
+    claim: &TurnClaim,
+) -> bool {
+    if crate::turn_claims::monitor_is_active(&claim.run_id) {
+        return false;
+    }
+    if claim
+        .launch_id
+        .as_deref()
+        .is_some_and(|id| crate::console_lifecycle::lookup_launch(id).is_some())
+    {
+        return false;
+    }
+    match registry.peek(&claim.run_id) {
+        Ok(Some(fresh)) => {
+            if fresh.state == "terminal" && fresh.invocation_state.as_deref() != Some("parked") {
+                return false;
+            }
+            fresh.state == claim.state && fresh.pid == claim.pid
+        }
+        Ok(None) | Err(_) => false,
+    }
+}
+
 /// Shut down a Console turn's process group, reporting whether the group is
 /// proven gone (`true`) or a running member outlived SIGKILL (`false`).
 /// `shutdown_group` polls for group exit rather than assuming a fixed grace
 /// window, which is how orphans used to get left behind: a child in
 /// uninterruptible I/O outlives an ad-hoc SIGTERM/sleep/SIGKILL and nobody
 /// finds out. `tag` is the adapter's log prefix, e.g. `claude-print`.
+#[must_use = "preserve the ConversationLock owner record if cleanup leaves survivors"]
 pub async fn cleanup_process_group(tag: &str, process_group_id: Option<i32>) -> bool {
     let Some(pgid) = process_group_id else {
         return true;

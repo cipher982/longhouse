@@ -663,6 +663,68 @@ impl std::fmt::Display for RpcControlError {
     }
 }
 
+async fn wait_for_stdout_control_reply(
+    fifo: &Path,
+    stdout_path: &Path,
+    invocation: &ConsoleInvocation,
+    label: &str,
+    envelope: &Value,
+    timeout: Duration,
+    find_and_parse: impl Fn(&Path, u64) -> Option<std::result::Result<Value, RpcControlError>>,
+) -> std::result::Result<Value, RpcControlError> {
+    let start = std::fs::metadata(stdout_path)
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    if let Err(error) = write_command(fifo, envelope).await {
+        return Err(RpcControlError::Uncertain(format!(
+            "writing {label}: {error}"
+        )));
+    }
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if let Some(reply) = find_and_parse(stdout_path, start) {
+            return reply;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(RpcControlError::Uncertain(format!(
+                "timed out waiting for {label} confirmation"
+            )));
+        }
+        tokio::select! {
+            _ = invocation.wait_stopped() => {
+                // One final check in case the response landed right before exit.
+                if let Some(reply) = find_and_parse(stdout_path, start) {
+                    return reply;
+                }
+                return Err(RpcControlError::Uncertain(format!(
+                    "provider process exited before {label} settled"
+                )));
+            }
+            _ = tokio::time::sleep(Duration::from_millis(25)) => {}
+        }
+    }
+}
+
+fn parse_rpc_command_response(
+    response: &Value,
+    command_type: &str,
+) -> std::result::Result<Value, RpcControlError> {
+    if response.get("success").and_then(Value::as_bool) == Some(true) {
+        Ok(response.get("data").cloned().unwrap_or(Value::Null))
+    } else {
+        let message = response
+            .get("error")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("provider rejected RPC command")
+            .to_string();
+        Err(RpcControlError::Rejected(format!(
+            "provider rejected {command_type}: {message}"
+        )))
+    }
+}
+
 /// Write a Pi/OMP RPC command with a fresh `id` to `fifo` and wait for its
 /// matching `type == "response"` frame in `stdout_path`.
 pub async fn send_rpc_command(
@@ -674,65 +736,23 @@ pub async fn send_rpc_command(
     timeout: Duration,
 ) -> std::result::Result<Value, RpcControlError> {
     let request_id = format!("longhouse-{command_type}-{}", Uuid::new_v4());
-    let start = std::fs::metadata(stdout_path)
-        .map(|meta| meta.len())
-        .unwrap_or(0);
     if let Some(obj) = command.as_object_mut() {
         obj.insert("id".to_string(), Value::String(request_id.clone()));
         obj.insert("type".to_string(), Value::String(command_type.to_string()));
     }
-    if let Err(error) = write_command(fifo, &command).await {
-        return Err(RpcControlError::Uncertain(format!(
-            "writing {command_type} RPC command: {error}"
-        )));
-    }
-    let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-        if let Some(response) = find_response(stdout_path, start, &request_id) {
-            if response.get("success").and_then(Value::as_bool) == Some(true) {
-                return Ok(response.get("data").cloned().unwrap_or(Value::Null));
-            }
-            let message = response
-                .get("error")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or("provider rejected RPC command")
-                .to_string();
-            return Err(RpcControlError::Rejected(format!(
-                "provider rejected {command_type}: {message}"
-            )));
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(RpcControlError::Uncertain(format!(
-                "timed out waiting for {command_type} RPC confirmation"
-            )));
-        }
-        tokio::select! {
-            _ = invocation.wait_stopped() => {
-                // One final check in case the response landed right before exit.
-                if let Some(response) = find_response(stdout_path, start, &request_id) {
-                    if response.get("success").and_then(Value::as_bool) == Some(true) {
-                        return Ok(response.get("data").cloned().unwrap_or(Value::Null));
-                    }
-                    let message = response
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                        .unwrap_or("provider rejected RPC command")
-                        .to_string();
-                    return Err(RpcControlError::Rejected(format!(
-                        "provider rejected {command_type}: {message}"
-                    )));
-                }
-                return Err(RpcControlError::Uncertain(format!(
-                    "provider process exited before {command_type} settled"
-                )));
-            }
-            _ = tokio::time::sleep(Duration::from_millis(25)) => {}
-        }
-    }
+    wait_for_stdout_control_reply(
+        fifo,
+        stdout_path,
+        invocation,
+        &format!("{command_type} RPC command"),
+        &command,
+        timeout,
+        |path, start| {
+            find_response(path, start, &request_id)
+                .map(|response| parse_rpc_command_response(&response, command_type))
+        },
+    )
+    .await
 }
 
 /// Write a Claude `control_request` to `fifo` and wait for its matching
@@ -746,41 +766,24 @@ pub async fn send_claude_control_request(
     timeout: Duration,
 ) -> std::result::Result<Value, RpcControlError> {
     let request_id = Uuid::new_v4().to_string();
-    let start = std::fs::metadata(stdout_path)
-        .map(|meta| meta.len())
-        .unwrap_or(0);
     let envelope = json!({
         "type": "control_request",
         "request_id": request_id,
         "request": request,
     });
-    if let Err(error) = write_command(fifo, &envelope).await {
-        return Err(RpcControlError::Uncertain(format!(
-            "writing Claude {subtype} control_request: {error}"
-        )));
-    }
-    let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-        if let Some(frame) = find_claude_control_response(stdout_path, start, &request_id) {
-            return parse_claude_control_response(&frame, subtype);
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(RpcControlError::Uncertain(format!(
-                "timed out waiting for Claude {subtype} confirmation"
-            )));
-        }
-        tokio::select! {
-            _ = invocation.wait_stopped() => {
-                if let Some(frame) = find_claude_control_response(stdout_path, start, &request_id) {
-                    return parse_claude_control_response(&frame, subtype);
-                }
-                return Err(RpcControlError::Uncertain(format!(
-                    "Claude Console process exited before {subtype} settled"
-                )));
-            }
-            _ = tokio::time::sleep(Duration::from_millis(25)) => {}
-        }
-    }
+    wait_for_stdout_control_reply(
+        fifo,
+        stdout_path,
+        invocation,
+        &format!("Claude {subtype} control_request"),
+        &envelope,
+        timeout,
+        |path, start| {
+            find_claude_control_response(path, start, &request_id)
+                .map(|frame| parse_claude_control_response(&frame, subtype))
+        },
+    )
+    .await
 }
 
 fn parse_claude_control_response(
@@ -860,9 +863,10 @@ impl AppliedSettings {
 
     /// Load the durable settings file from `run_dir`.
     ///
-    /// Returns `Ok(None)` when the file does not exist yet (e.g. a process
-    /// started before this file existed), and `Err` / `AppliedSettings::default()`
-    /// (both `Unknown`) if the file exists but cannot be read or parsed.
+    /// Calls `fallback_if_missing` when the file does not exist yet (e.g. a
+    /// process started before this file existed), and returns
+    /// `AppliedSettings::default()` (both `Unknown`) if the file exists but
+    /// cannot be read or parsed.
     pub fn load_or_fallback(
         run_dir: &Path,
         fallback_if_missing: impl FnOnce() -> AppliedSettings,

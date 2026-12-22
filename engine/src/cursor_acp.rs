@@ -1331,9 +1331,12 @@ pub async fn recover_cursor_acp_turns(
     local_db_path: Option<PathBuf>,
 ) -> Result<usize> {
     let registry = crate::turn_claims::default_registry()?;
+    // List claims BEFORE collecting the process inventory so a process spawned
+    // concurrently cannot appear missing from the inventory.
+    let claims = registry.list_nonterminal()?;
     let inventory = crate::process_identity::try_collect_process_facts_by_pid();
     let mut recovered = 0;
-    for claim in registry.list_nonterminal()? {
+    for claim in claims {
         if claim.adapter.as_deref() != Some(CURSOR_ACP_ADAPTER)
             || claim.state != "spawned"
             || crate::turn_claims::monitor_is_active(&claim.run_id)
@@ -1381,6 +1384,11 @@ pub async fn recover_cursor_acp_turns(
                 continue;
             }
             ClaimLiveness::Gone => {
+                if !crate::console_adapter::recovery_claim_still_unowned_for_settlement(
+                    &registry, &claim,
+                ) {
+                    continue;
+                }
                 let final_state = if claim.cancel_requested_at.is_some() {
                     "run_cancelled"
                 } else {

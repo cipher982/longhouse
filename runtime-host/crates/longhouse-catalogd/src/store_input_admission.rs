@@ -683,6 +683,19 @@ mod tests {
             wake_turn["provider_config"]["effort"], "low",
             "wake turn must inherit previous invocation effort, not unsent PATCH"
         );
+
+        // Even though the wake row was created AFTER the PATCH and carries the
+        // old invocation's Sonnet/low config, a subsequent user send that omits
+        // model/effort must still inherit the user's PATCHed Opus/max config.
+        let follow_up = desk.enqueue("human-after-wake", json!({}));
+        assert_eq!(
+            follow_up["turn"]["provider_config"]["model"], "claude-opus-5-5",
+            "wake turn must not discard the user's PATCHed model: {follow_up}"
+        );
+        assert_eq!(
+            follow_up["turn"]["provider_config"]["effort"], "max",
+            "wake turn must not discard the user's PATCHed effort: {follow_up}"
+        );
     }
 
     #[test]

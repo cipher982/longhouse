@@ -408,13 +408,27 @@ fn staged_images(image_paths: &[PathBuf]) -> Vec<crate::input_attachments::Stage
         .collect()
 }
 
+/// Effective model string for an OpenCode prompt or command. When resuming an
+/// existing OpenCode session with Default (`None`), explicitly pass OpenCode's
+/// configured default model so OpenCode does not fall back to the session's
+/// prior override.
+fn effective_opencode_model(config: &OpenCodeRunConfig) -> Option<String> {
+    if let Some(explicit) = normalized_optional(&config.model) {
+        return Some(explicit);
+    }
+    if normalized_optional(&config.resume_provider_thread_id).is_some() {
+        return crate::provider_models::configured_default("opencode").0;
+    }
+    None
+}
+
 fn prompt_body(config: &OpenCodeRunConfig) -> Result<Value> {
     let images = staged_images(&config.image_paths);
     // Attachment-only turns send no blank text part.
     let text = config.prompt.trim();
     let parts = crate::opencode_control::prompt_parts(text, &images)?;
     let mut body = json!({ "parts": parts });
-    if let Some(model) = normalized_optional(&config.model) {
+    if let Some(model) = effective_opencode_model(config) {
         let resolved = model_ref(&model).with_context(|| {
             format!("OpenCode model {model:?} must be in 'provider/model' format")
         })?;
@@ -1123,7 +1137,9 @@ async fn start_reserved_turn(
     let state = match started {
         Ok(state) => state,
         Err(error) => {
-            cleanup_process_group(Some(process_group_id)).await;
+            if !cleanup_process_group(Some(process_group_id)).await {
+                conversation_lock.handoff_for_restart();
+            }
             return Err(error);
         }
     };
@@ -1377,7 +1393,7 @@ async fn submit_console_prompt(
         if served {
             let mut body = json!({"command": command.name, "arguments": command.args});
             // The command route takes the model as "provider/model".
-            if let Some(model) = normalized_optional(&config.model) {
+            if let Some(model) = effective_opencode_model(config) {
                 if model_ref(&model).is_none() {
                     anyhow::bail!("OpenCode model {model:?} must be in 'provider/model' format");
                 }
@@ -1761,11 +1777,12 @@ pub async fn recover_opencode_run_turns(
     local_db_path: Option<PathBuf>,
 ) -> Result<usize> {
     let registry = crate::turn_claims::default_registry()?;
-    // One coherent inventory for the pass; `None` means `ps` was unreadable,
-    // which must leave claims alone rather than settle them.
+    // List claims BEFORE collecting the process inventory so a process spawned
+    // concurrently cannot appear missing from the inventory.
+    let claims = registry.list_nonterminal()?;
     let inventory = crate::process_identity::try_collect_process_facts_by_pid();
     let mut recovered = 0;
-    for claim in registry.list_nonterminal()? {
+    for claim in claims {
         if claim.adapter.as_deref() != Some(OPENCODE_RUN_ADAPTER)
             || claim.state != "spawned"
             || crate::turn_claims::monitor_is_active(&claim.run_id)
@@ -1837,6 +1854,11 @@ pub async fn recover_opencode_run_turns(
                 recovered += 1;
             }
             ClaimLiveness::Gone => {
+                if !crate::console_adapter::recovery_claim_still_unowned_for_settlement(
+                    &registry, &claim,
+                ) {
+                    continue;
+                }
                 sink.post_terminal(
                     "run_failed",
                     None,
@@ -2646,6 +2668,7 @@ fn validate_provider_thread_id(value: &str) -> Result<()> {
     Ok(())
 }
 
+#[must_use]
 async fn cleanup_process_group(process_group_id: Option<i32>) -> bool {
     crate::console_adapter::cleanup_process_group("opencode-run", process_group_id).await
 }
@@ -4950,6 +4973,46 @@ mod tests {
         assert!(
             err.to_string().contains("provider/model"),
             "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn opencode_resume_with_none_model_uses_configured_default() {
+        let _guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let oc_cfg = temp.path().join("xdg-config/opencode");
+        std::fs::create_dir_all(&oc_cfg).unwrap();
+        std::fs::write(
+            oc_cfg.join("opencode.json"),
+            r#"{"model":"anthropic/claude-opus-5-5"}"#,
+        )
+        .unwrap();
+        temp_env::with_var(
+            "XDG_CONFIG_HOME",
+            Some(temp.path().join("xdg-config")),
+            || {
+                let config = OpenCodeRunConfig {
+                    session_id: Uuid::new_v4().to_string(),
+                    thread_id: Uuid::new_v4().to_string(),
+                    turn_id: None,
+                    run_id: Uuid::new_v4().to_string(),
+                    client_request_id: None,
+                    cwd: temp.path().to_path_buf(),
+                    opencode_bin: "opencode".to_string(),
+                    prompt: "hello".to_string(),
+                    image_paths: Vec::new(),
+                    model: None,
+                    effort: None,
+                    resume_provider_thread_id: Some("ses_123456".to_string()),
+                    machine_name: "test".to_string(),
+                    local_db_path: None,
+                };
+                let body = prompt_body(&config).unwrap();
+                assert_eq!(
+                    body["model"],
+                    json!({"providerID": "anthropic", "modelID": "claude-opus-5-5"})
+                );
+            },
         );
     }
 }

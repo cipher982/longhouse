@@ -223,6 +223,19 @@ pub async fn start_antigravity_acp_turn(
     if let Some(turn_id) = normalized_optional(&config.turn_id) {
         validate_uuid(&turn_id, "turn_id")?;
     }
+    // Hold an active monitor lease across the entire launch window (lock wait,
+    // staging, spawn, handshake) so a concurrent periodic recovery pass never
+    // mistakes an in-flight launch for an orphaned unrecorded spawn.
+    let monitor = crate::turn_claims::register_monitor(&config.run_id);
+    if crate::turn_claims::default_registry()?
+        .peek(&config.run_id)?
+        .is_some_and(|claim| claim.state == "terminal")
+    {
+        anyhow::bail!(
+            "Antigravity Console turn {} was already settled before launch",
+            config.run_id
+        );
+    }
     // The conversation id must be the full UUID: agy silently starts a new
     // conversation when given a prefix.
     let resume_id = normalized_optional(&config.conversation_id);
@@ -355,14 +368,18 @@ pub async fn start_antigravity_acp_turn(
             )
         })
     {
-        abandon_turn(&mut child, Some(process_group_id), &fifo).await;
+        if !abandon_turn(&mut child, Some(process_group_id), &fifo).await {
+            conversation_lock.handoff_for_restart();
+        }
         return Err(error).context("persisting Antigravity Console spawn identity");
     }
 
     let session_id = match handshake(&config, &stdout_path, resume_id.as_deref()).await {
         Ok(session_id) => session_id,
         Err(error) => {
-            abandon_turn(&mut child, Some(process_group_id), &fifo).await;
+            if !abandon_turn(&mut child, Some(process_group_id), &fifo).await {
+                conversation_lock.handoff_for_restart();
+            }
             let tail = stderr_tail(&stderr_path)
                 .map(|tail| format!(": {tail}"))
                 .unwrap_or_default();
@@ -370,7 +387,9 @@ pub async fn start_antigravity_acp_turn(
         }
     };
     if let Err(error) = conversation_lock.bind_native(&session_id) {
-        abandon_turn(&mut child, Some(process_group_id), &fifo).await;
+        if !abandon_turn(&mut child, Some(process_group_id), &fifo).await {
+            conversation_lock.handoff_for_restart();
+        }
         return Err(error);
     }
     sink.bind_session(&session_id, false).await;
@@ -382,7 +401,6 @@ pub async fn start_antigravity_acp_turn(
         config.run_id.clone(),
         launch_id.clone(),
     ));
-    let monitor = crate::turn_claims::register_monitor(&config.run_id);
     let monitor_task = tokio::spawn(async move {
         let mut conversation_lock = Some(conversation_lock);
         monitor_acp_turn(
@@ -415,11 +433,14 @@ pub async fn start_antigravity_acp_turn(
 }
 
 /// A launch that failed before its monitor existed: leave nothing running.
-async fn abandon_turn(child: &mut Child, process_group_id: Option<i32>, fifo: &Path) {
-    cleanup_process_group(process_group_id).await;
+/// Returns `true` if the process group is proven gone.
+#[must_use]
+async fn abandon_turn(child: &mut Child, process_group_id: Option<i32>, fifo: &Path) -> bool {
+    let gone = cleanup_process_group(process_group_id).await;
     let _ = child.kill().await;
     let _ = child.wait().await;
     let _ = std::fs::remove_file(fifo);
+    gone
 }
 
 fn rpc_request(id: i64, method: &str, params: Value) -> Value {
@@ -743,7 +764,7 @@ pub async fn interrupt_antigravity_acp_turn(
         None => false,
     };
     if !delivered {
-        cleanup_process_group(Some(pgid)).await;
+        let _ = cleanup_process_group(Some(pgid)).await;
     }
     Ok(())
 }
@@ -1096,15 +1117,26 @@ pub async fn recover_antigravity_acp_turns(
     machine_name: &str,
     local_db_path: Option<PathBuf>,
 ) -> Result<usize> {
+    recover_antigravity_acp_turns_with_mode(machine_name, local_db_path, true).await
+}
+
+pub async fn recover_antigravity_acp_turns_with_mode(
+    machine_name: &str,
+    local_db_path: Option<PathBuf>,
+    include_unrecorded_spawns: bool,
+) -> Result<usize> {
     let registry = crate::turn_claims::default_registry()?;
     let agent_dir = crate::config::get_agent_dir()?;
-    // One coherent inventory for recorded PIDs. Unrecorded spawns are checked
-    // against their inherited stdout instead of treating a missing PID as dead.
+    // List claims BEFORE collecting the process inventory so a process spawned
+    // concurrently cannot appear missing from the inventory.
+    let claims = registry.list_nonterminal()?;
     let inventory = crate::process_identity::try_collect_process_facts_by_pid();
     let mut recovered = 0;
-    for claim in registry.list_nonterminal()? {
-        let unrecorded_spawn =
-            claim.provider == "antigravity" && claim.state == "claimed" && claim.adapter.is_none();
+    for claim in claims {
+        let unrecorded_spawn = include_unrecorded_spawns
+            && claim.provider == "antigravity"
+            && claim.state == "claimed"
+            && claim.adapter.is_none();
         if (!unrecorded_spawn && (!is_antigravity_acp_claim(&claim) || claim.state != "spawned"))
             || crate::turn_claims::monitor_is_active(&claim.run_id)
         {
@@ -1144,6 +1176,11 @@ pub async fn recover_antigravity_acp_turns(
         }
         match liveness {
             ClaimLiveness::Gone => {
+                if !crate::console_adapter::recovery_claim_still_unowned_for_settlement(
+                    &registry, &claim,
+                ) {
+                    continue;
+                }
                 settle_recovered_dead_claim(&claim, &stderr_path, &sink).await;
             }
             ClaimLiveness::Live | ClaimLiveness::Unknown => {
@@ -2816,6 +2853,7 @@ impl AntigravityAcpSink {
     }
 }
 
+#[must_use]
 async fn cleanup_process_group(process_group_id: Option<i32>) -> bool {
     crate::console_adapter::cleanup_process_group("antigravity-acp", process_group_id).await
 }
@@ -5304,5 +5342,67 @@ while True:
             };
             assert_eq!(receipt[key]["terminal_state"], expected, "{key}: {receipt}");
         }
+    }
+
+    #[tokio::test]
+    async fn periodic_recovery_skips_unrecorded_claimed_antigravity_turn_while_startup_settles_it()
+    {
+        let _guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let prev_home = std::env::var_os("LONGHOUSE_HOME");
+        unsafe {
+            std::env::set_var("LONGHOUSE_HOME", temp.path().join("longhouse"));
+        }
+        struct RestoreHome(Option<std::ffi::OsString>);
+        impl Drop for RestoreHome {
+            fn drop(&mut self) {
+                unsafe {
+                    match &self.0 {
+                        Some(v) => std::env::set_var("LONGHOUSE_HOME", v),
+                        None => std::env::remove_var("LONGHOUSE_HOME"),
+                    }
+                }
+            }
+        }
+        let _restore = RestoreHome(prev_home);
+
+        let registry = crate::turn_claims::default_registry().unwrap();
+        let run_id = Uuid::new_v4().to_string();
+        let session_id = Uuid::new_v4().to_string();
+        let thread_id = Uuid::new_v4().to_string();
+        registry
+            .claim(&run_id, &session_id, &thread_id, None, None, "antigravity")
+            .unwrap();
+
+        // Periodic retry (`include_unrecorded_spawns = false`) must leave an
+        // in-flight `claimed` turn untouched.
+        assert_eq!(
+            recover_antigravity_acp_turns_with_mode("test", None, false)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(registry.read(&run_id).unwrap().state, "claimed");
+
+        // Even during startup recovery (`include_unrecorded_spawns = true`),
+        // an active monitor lease protects the in-flight launch.
+        let monitor = crate::turn_claims::register_monitor(&run_id);
+        assert_eq!(
+            recover_antigravity_acp_turns_with_mode("test", None, true)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(registry.read(&run_id).unwrap().state, "claimed");
+        drop(monitor);
+
+        // Startup recovery with no monitor lease settles the orphaned claim.
+        assert_eq!(
+            recover_antigravity_acp_turns_with_mode("test", None, true)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(registry.read(&run_id).unwrap().state, "terminal");
     }
 }

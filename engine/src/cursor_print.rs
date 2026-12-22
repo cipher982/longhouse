@@ -349,7 +349,9 @@ pub async fn start_cursor_print_turn(
         )
     });
     if let Err(error) = claimed {
-        cleanup_process_group(Some(process_group_id)).await;
+        if !cleanup_process_group(Some(process_group_id)).await {
+            conversation_lock.handoff_for_restart();
+        }
         let _ = child.kill().await;
         rollback_binding(&state_root, &config.session_id, &launch_id);
         return Err(error).context("persisting Cursor Console spawn identity");
@@ -398,11 +400,12 @@ pub async fn recover_cursor_print_turns(
     local_db_path: Option<PathBuf>,
 ) -> Result<usize> {
     let registry = crate::turn_claims::default_registry()?;
-    // One coherent inventory for the pass; `None` means `ps` was unreadable,
-    // which must leave claims alone rather than settle them.
+    // List claims BEFORE collecting the process inventory so a process spawned
+    // concurrently cannot appear missing from the inventory.
+    let claims = registry.list_nonterminal()?;
     let inventory = crate::process_identity::try_collect_process_facts_by_pid();
     let mut recovered = 0;
-    for claim in registry.list_nonterminal()? {
+    for claim in claims {
         if claim.adapter.as_deref() != Some(CURSOR_PRINT_ADAPTER)
             || claim.state != "spawned"
             || crate::turn_claims::monitor_is_active(&claim.run_id)
@@ -500,6 +503,11 @@ pub async fn recover_cursor_print_turns(
                 recovered += 1;
             }
             ClaimLiveness::Gone => {
+                if !crate::console_adapter::recovery_claim_still_unowned_for_settlement(
+                    &registry, &claim,
+                ) {
+                    continue;
+                }
                 settle_recovered_dead_claim(&claim, &stdout_path, &stderr_path, &sink).await;
             }
             ClaimLiveness::Unknown => tracing::warn!(
@@ -815,7 +823,7 @@ async fn settle_recovered_dead_claim(
     // Only reap a same-boot group after confirming its leader PID is absent.
     // A live PID with a different start time may be an unrelated reused PID.
     if recovered_group_can_be_signalled(claim) {
-        cleanup_process_group(sink.process_group_id).await;
+        let _ = cleanup_process_group(sink.process_group_id).await;
     }
     sink.post_terminal(&terminal, None, stderr_tail(stderr_path))
         .await;
@@ -828,6 +836,7 @@ fn persist_projection_checkpoint(run_id: &str, read_offset: u64, pending_len: us
     }
 }
 
+#[must_use]
 async fn cleanup_process_group(process_group_id: Option<i32>) -> bool {
     crate::console_adapter::cleanup_process_group("cursor-print", process_group_id).await
 }

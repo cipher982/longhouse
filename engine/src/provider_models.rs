@@ -515,7 +515,7 @@ fn overlay_cached_models(out: &mut ProviderModels, cached: &CachedProviderCatalo
 /// that tier for the signed-in account, so they never go stale.
 const CLAUDE_ALIASES: &[&str] = &["opus", "sonnet", "haiku"];
 const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
-const OMP_EFFORTS: &[&str] = &[
+pub(crate) const OMP_EFFORTS: &[&str] = &[
     "off", "minimal", "low", "medium", "high", "xhigh", "max", "auto",
 ];
 pub(crate) const PI_EFFORTS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];

@@ -1257,13 +1257,16 @@ pub async fn recover_claude_print_turns(
 ) -> Result<usize> {
     let registry = crate::turn_claims::default_registry()?;
     let outbox_dir = crate::config::get_agent_runtime_events_outbox_dir()?;
+    // List claims BEFORE collecting the process inventory so a process spawned
+    // concurrently cannot appear missing from the inventory.
+    let claims = registry.list_all()?;
     let Some(inventory) = crate::process_identity::try_collect_process_facts_by_pid() else {
         tracing::warn!("Process inventory unavailable; leaving Claude Console claims untouched");
         return Ok(0);
     };
     let mut seen_launches = std::collections::HashSet::new();
     let mut recovered = 0;
-    for claim in registry.list_all()?.into_iter().rev() {
+    for claim in claims.into_iter().rev() {
         if claim.adapter.as_deref() != Some(CLAUDE_PRINT_ADAPTER) {
             continue;
         }
@@ -1289,6 +1292,11 @@ pub async fn recover_claude_print_turns(
                 continue;
             }
             ClaimLiveness::Gone => {
+                if !crate::console_adapter::recovery_claim_still_unowned_for_settlement(
+                    &registry, &claim,
+                ) {
+                    continue;
+                }
                 settle_recovered_dead_claude_claim(
                     &registry,
                     &outbox_dir,

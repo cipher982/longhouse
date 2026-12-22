@@ -360,12 +360,16 @@ pub async fn start_pi_print_turn(config: PiPrintRunConfig) -> Result<PiPrintRunS
             )
         })
     {
-        cleanup_process_group(Some(process_group_id)).await;
+        if !cleanup_process_group(Some(process_group_id)).await {
+            conversation_lock.handoff_for_restart();
+        }
         let _ = child.kill().await;
         return Err(error).context("persisting Pi Console spawn identity");
     }
     if let Err(error) = registry.record_invocation_turn(&config.run_id, "user", false) {
-        cleanup_process_group(Some(process_group_id)).await;
+        if !cleanup_process_group(Some(process_group_id)).await {
+            conversation_lock.handoff_for_restart();
+        }
         let _ = child.kill().await;
         let _ = registry.mark_failed(&config.run_id, &error.to_string());
         return Err(error).context("recording Pi Console turn origin");
@@ -385,7 +389,9 @@ pub async fn start_pi_print_turn(config: PiPrintRunConfig) -> Result<PiPrintRunS
         Arc::new(crate::console_rpc::ConsoleRpcInput::new(rpc_stdin.clone())),
     ));
     if let Err(error) = crate::console_lifecycle::register(invocation.clone()) {
-        cleanup_process_group(Some(process_group_id)).await;
+        if !cleanup_process_group(Some(process_group_id)).await {
+            conversation_lock.handoff_for_restart();
+        }
         let _ = child.kill().await;
         let _ = registry.mark_failed(&config.run_id, &error.to_string());
         return Err(error);
@@ -403,7 +409,9 @@ pub async fn start_pi_print_turn(config: PiPrintRunConfig) -> Result<PiPrintRunS
     ];
     for command in commands {
         if let Err(error) = crate::console_rpc::write_command(&rpc_stdin, &command).await {
-            cleanup_process_group(Some(process_group_id)).await;
+            if !cleanup_process_group(Some(process_group_id)).await {
+                conversation_lock.handoff_for_restart();
+            }
             let _ = child.kill().await;
             invocation.process_exited();
             crate::console_lifecycle::unregister(&launch_id);
@@ -512,10 +520,13 @@ pub async fn recover_pi_print_turns(
 ) -> Result<usize> {
     let registry = crate::turn_claims::default_registry()?;
     let outbox_dir = crate::config::get_agent_runtime_events_outbox_dir()?;
+    // List claims BEFORE collecting the process inventory so a process spawned
+    // concurrently cannot appear missing from the inventory.
+    let claims = registry.list_all()?;
     let inventory = crate::process_identity::try_collect_process_facts_by_pid();
     let mut seen_launches = std::collections::HashSet::new();
     let mut recovered = 0;
-    for claim in registry.list_all()?.into_iter().rev() {
+    for claim in claims.into_iter().rev() {
         if claim.adapter.as_deref() != Some(PI_PRINT_ADAPTER) {
             continue;
         }
@@ -622,9 +633,19 @@ pub async fn recover_pi_print_turns(
                 recovered += 1;
             }
             ClaimLiveness::Gone if active => {
+                if !crate::console_adapter::recovery_claim_still_unowned_for_settlement(
+                    &registry, &claim,
+                ) {
+                    continue;
+                }
                 settle_recovered_dead_claim(&claim, &stderr_path, &sink).await;
             }
             ClaimLiveness::Gone if parked && claim.pending_count > 0 => {
+                if !crate::console_adapter::recovery_claim_still_unowned_for_settlement(
+                    &registry, &claim,
+                ) {
+                    continue;
+                }
                 let stopped = crate::console_lifecycle::stopped_items_for_claim(&claim);
                 crate::console_lifecycle::publish_invocation_closed(
                     &registry,
@@ -701,7 +722,7 @@ pub async fn interrupt_pi_print_turn(
     } else {
         None
     };
-    cleanup_process_group(Some(pgid)).await;
+    let _ = cleanup_process_group(Some(pgid)).await;
     if let Err(error) = abort_result {
         return Err(error).context("aborting the Pi Console response");
     }
@@ -734,7 +755,9 @@ async fn monitor_pi_print(
         )
         .await
         {
-            cleanup_process_group(sink.process_group_id).await;
+            if !cleanup_process_group(sink.process_group_id).await {
+                invocation.handoff_conversation_lock_for_restart();
+            }
             if let Some(outcome) = invocation.idle(IdleSignal {
                 terminal_state: "run_failed".to_string(),
                 exit_code: None,
@@ -756,7 +779,7 @@ async fn monitor_pi_print(
         }
         if !settled_shutdown && (projection.agent_settled || projection.rpc_rejected) {
             settled_shutdown = projection.agent_settled;
-            cleanup_process_group(sink.process_group_id).await;
+            let _ = cleanup_process_group(sink.process_group_id).await;
         }
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -784,7 +807,9 @@ async fn monitor_pi_print(
                             .await;
                     }
                 }
-                cleanup_process_group(sink.process_group_id).await;
+                if !cleanup_process_group(sink.process_group_id).await {
+                    invocation.handoff_conversation_lock_for_restart();
+                }
                 let (terminal_state, reason) = terminal_state_for_projection(
                     &projection,
                     if status.success() || settled_shutdown {
@@ -824,7 +849,9 @@ async fn monitor_pi_print(
             }
             Ok(None) => tokio::time::sleep(Duration::from_millis(100)).await,
             Err(error) => {
-                cleanup_process_group(sink.process_group_id).await;
+                if !cleanup_process_group(sink.process_group_id).await {
+                    invocation.handoff_conversation_lock_for_restart();
+                }
                 if let Some(outcome) = invocation.idle(IdleSignal {
                     terminal_state: "run_failed".to_string(),
                     exit_code: None,
@@ -867,8 +894,10 @@ async fn monitor_recovered_claim(
     loop {
         if invocation.state() == InvocationState::Closed {
             let _ = invocation.close_input().await;
-            if crate::console_adapter::claim_owns_live_process_group(&claim) {
-                cleanup_process_group(sink.process_group_id).await;
+            if crate::console_adapter::claim_owns_live_process_group(&claim)
+                && !cleanup_process_group(sink.process_group_id).await
+            {
+                invocation.handoff_conversation_lock_for_restart();
             }
             invocation.process_exited();
             let _ = crate::turn_claims::default_registry().and_then(|registry| {
@@ -957,8 +986,10 @@ async fn monitor_recovered_claim(
             }
             if invocation.state() == InvocationState::Closed {
                 let _ = invocation.close_input().await;
-                if crate::console_adapter::claim_owns_live_process_group(&claim) {
-                    cleanup_process_group(sink.process_group_id).await;
+                if crate::console_adapter::claim_owns_live_process_group(&claim)
+                    && !cleanup_process_group(sink.process_group_id).await
+                {
+                    invocation.handoff_conversation_lock_for_restart();
                 }
                 invocation.process_exited();
                 let _ = crate::turn_claims::default_registry().and_then(|registry| {
@@ -1022,7 +1053,7 @@ async fn settle_recovered_dead_claim(
         }
     }
     if crate::console_adapter::claim_owns_live_process_group(claim) {
-        cleanup_process_group(sink.process_group_id).await;
+        let _ = cleanup_process_group(sink.process_group_id).await;
     }
     let (terminal_state, reason) = terminal_state_for_projection(
         &projection,
@@ -1725,8 +1756,9 @@ impl PiPrintSink {
     async fn wake_transcript_shipper(&self, _source_path: &Path, _provider_session_id: &str) {}
 }
 
-async fn cleanup_process_group(process_group_id: Option<i32>) {
-    crate::console_adapter::cleanup_process_group("pi-print", process_group_id).await;
+#[must_use]
+async fn cleanup_process_group(process_group_id: Option<i32>) -> bool {
+    crate::console_adapter::cleanup_process_group("pi-print", process_group_id).await
 }
 
 fn private_output_file(path: &Path) -> Result<File> {

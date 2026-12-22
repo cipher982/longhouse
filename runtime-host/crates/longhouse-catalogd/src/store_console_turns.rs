@@ -14,9 +14,7 @@ use uuid::Uuid;
 use crate::store::StoreError;
 use crate::store_console::live_thread_source_path;
 use crate::store_input_admission::{refuse_automated_input, ORIGIN_AUTOMATION};
-use crate::store_inputs::{
-    console_turns_with_reporting_run, load_full_receipt_dto, TurnBrief,
-};
+use crate::store_inputs::{console_turns_with_reporting_run, load_full_receipt_dto, TurnBrief};
 use crate::store_visibility_ws::{
     console_turn_from_row, live_console_turn_dto, ConsoleTurnRow, CONSOLE_TURN_COLS,
     CONSOLE_TURN_COL_COUNT, CONSOLE_TURN_T_COLS,
@@ -64,7 +62,8 @@ pub(crate) fn resolve_effective_thread_config(
     let latest_turn_meta: Option<(Option<String>, Option<String>, Option<String>)> = conn
         .query_row(
             "SELECT model, effort, created_at FROM live_console_turns \
-             WHERE thread_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1",
+             WHERE thread_id = ?1 AND COALESCE(origin, 'user') <> 'wake' \
+             ORDER BY created_at DESC, id DESC LIMIT 1",
             [thread_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
@@ -267,7 +266,9 @@ pub(crate) fn record_console_command_answer(
     if !name_ok
         || !obj.get("ran").is_some_and(Value::is_boolean)
         || obj.get("turn_started").is_some_and(|v| !v.is_boolean())
-        || obj.keys().any(|k| !matches!(k.as_str(), "name" | "ran" | "turn_started"))
+        || obj
+            .keys()
+            .any(|k| !matches!(k.as_str(), "name" | "ran" | "turn_started"))
     {
         return Ok(false);
     }
@@ -1487,7 +1488,8 @@ impl CatalogWriteStore {
                 let latest_turn: Option<(Option<String>, Option<String>)> = conn
                     .query_row(
                         "SELECT model, effort FROM live_console_turns \
-                         WHERE thread_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1",
+                         WHERE thread_id = ?1 AND COALESCE(origin, 'user') <> 'wake' \
+                         ORDER BY created_at DESC, id DESC LIMIT 1",
                         [&thread_id],
                         |r| Ok((r.get(0)?, r.get(1)?)),
                     )
@@ -2009,7 +2011,11 @@ mod tests {
                 json!({"progress_kind": longhouse_catalog_core::runtime_events::PROMPT_DELIVERED_PROGRESS_KIND}),
             ),
         );
-        assert_eq!(receipt(&db).0, "delivered", "the late signal changes nothing");
+        assert_eq!(
+            receipt(&db).0,
+            "delivered",
+            "the late signal changes nothing"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2028,7 +2034,10 @@ mod tests {
         .unwrap();
         drop(conn);
         let mut writer = CatalogWriteStore::open(&db, None).unwrap();
-        assert_eq!(writer.sweep_stale_delivering_inputs(10).unwrap()["swept"], 0);
+        assert_eq!(
+            writer.sweep_stale_delivering_inputs(10).unwrap()["swept"],
+            0
+        );
         assert_eq!(receipt(&db).0, "delivering");
         Connection::open(&db)
             .unwrap()

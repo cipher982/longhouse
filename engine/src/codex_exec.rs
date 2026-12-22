@@ -94,6 +94,7 @@ enum CodexConsoleInputControl {
 struct CodexConsoleInput {
     sender: mpsc::UnboundedSender<CodexConsoleInputControl>,
     next_turn: AsyncMutex<Option<CodexExecRunConfig>>,
+    applied_settings: Arc<Mutex<crate::console_rpc::AppliedSettings>>,
 }
 
 impl CodexConsoleInput {
@@ -1904,6 +1905,7 @@ async fn start_new_codex_exec(config: CodexExecRunConfig) -> Result<CodexExecRun
         )
         .await;
         if !shutdown.is_gone() {
+            conversation_lock.handoff_for_restart();
             retain_surviving_codex_invocation(&launch_id);
             tracing::warn!(
                 pid = worker.pid.unwrap_or_default(),
@@ -1936,6 +1938,22 @@ async fn adopt_parked_codex_turn(
 ) -> Result<CodexExecRunSummary> {
     let input = codex_console_input(&invocation.launch_id)
         .context("parked Codex invocation has no app-server input channel")?;
+    // Validate and resolve reset-to-Default settings BEFORE mutating turn
+    // claims or transitioning `invocation` out of `Parked`, so a refusal keeps
+    // live background work intact and leaves the worker ready for another turn.
+    let req_model = normalized_optional(&config.model);
+    let req_effort = normalized_optional(&config.effort).map(|effort| effort.to_ascii_lowercase());
+    {
+        let current_applied = input
+            .applied_settings
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        resolve_codex_turn_settings(
+            &current_applied,
+            req_model.as_deref(),
+            req_effort.as_deref(),
+        )?;
+    }
     let previous =
         crate::turn_claims::default_registry()?.read(&invocation.latest_turn().run_id)?;
     let argv = claim_argv(&previous);
@@ -2225,12 +2243,15 @@ async fn recover_codex_exec_turns_with_credentials(
 ) -> Result<usize> {
     let registry = crate::turn_claims::default_registry()?;
     let outbox_dir = crate::config::get_agent_runtime_events_outbox_dir()?;
+    // List claims BEFORE collecting the process inventory so a worker spawned
+    // concurrently cannot appear missing from the inventory.
+    let live_candidates = codex_recovery_claims(&registry)?;
     let Some(process_facts) = crate::process_identity::try_collect_process_facts_by_pid() else {
         tracing::warn!("Process inventory unavailable; leaving Codex Console claims untouched");
         return Ok(0);
     };
-    let adopted = recover_live_codex_exec_claims(
-        &registry,
+    let adopted = recover_live_codex_exec_claims_with_list(
+        live_candidates,
         machine_name,
         &process_facts,
         local_db_path.clone(),
@@ -2247,8 +2268,10 @@ async fn recover_codex_exec_turns_with_credentials(
         )
         .await;
     }
-    let reconciled = reconcile_codex_exec_claims(
+    let reconcile_claims = codex_recovery_claims(&registry)?;
+    let reconciled = reconcile_codex_exec_claims_with_list(
         &registry,
+        reconcile_claims,
         &outbox_dir,
         machine_name,
         crate::process_identity::try_collect_process_facts_by_pid(),
@@ -2340,6 +2363,7 @@ fn recovered_codex_config(
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 async fn recover_live_codex_exec_claims(
     registry: &crate::turn_claims::TurnClaimRegistry,
     machine_name: &str,
@@ -2348,8 +2372,28 @@ async fn recover_live_codex_exec_claims(
     api_url: &str,
     api_token: &str,
 ) -> Result<usize> {
+    let candidates = codex_recovery_claims(registry)?;
+    recover_live_codex_exec_claims_with_list(
+        candidates,
+        machine_name,
+        process_facts,
+        local_db_path,
+        api_url,
+        api_token,
+    )
+    .await
+}
+
+async fn recover_live_codex_exec_claims_with_list(
+    candidates: Vec<crate::turn_claims::TurnClaim>,
+    machine_name: &str,
+    process_facts: &std::collections::HashMap<u32, crate::process_identity::ProcessFact>,
+    local_db_path: Option<PathBuf>,
+    api_url: &str,
+    api_token: &str,
+) -> Result<usize> {
     let mut adopted = 0;
-    for claim in codex_recovery_claims(registry)? {
+    for claim in candidates {
         let CodexExecProcessIdentity::Alive = codex_exec_process_identity(&claim, process_facts)
         else {
             tracing::warn!(
@@ -2531,6 +2575,7 @@ async fn recover_live_codex_exec_claims(
             )
             .await;
             if !outcome.is_gone() {
+                conversation_lock.handoff_for_restart();
                 retain_surviving_codex_invocation(&launch_id);
                 tracing::warn!(
                     run_id = %task_run_id,
@@ -2637,6 +2682,7 @@ fn settle_codex_restart_claim(
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn reconcile_codex_exec_claims(
     registry: &crate::turn_claims::TurnClaimRegistry,
     outbox_dir: &Path,
@@ -2644,6 +2690,16 @@ fn reconcile_codex_exec_claims(
     process_facts: Option<std::collections::HashMap<u32, crate::process_identity::ProcessFact>>,
 ) -> Result<usize> {
     let claims = codex_recovery_claims(registry)?;
+    reconcile_codex_exec_claims_with_list(registry, claims, outbox_dir, machine_name, process_facts)
+}
+
+fn reconcile_codex_exec_claims_with_list(
+    registry: &crate::turn_claims::TurnClaimRegistry,
+    claims: Vec<crate::turn_claims::TurnClaim>,
+    outbox_dir: &Path,
+    machine_name: &str,
+    process_facts: Option<std::collections::HashMap<u32, crate::process_identity::ProcessFact>>,
+) -> Result<usize> {
     // One coherent inventory for the whole pass. `try_collect_process_fact` per
     // claim cannot tell an absent pid from a `ps` that failed to run or parse,
     // and this is a caller reconciling durable state -- exactly what
@@ -2672,6 +2728,11 @@ fn reconcile_codex_exec_claims(
                 );
             }
             CodexExecProcessIdentity::Gone(reason) => {
+                if !crate::console_adapter::recovery_claim_still_unowned_for_settlement(
+                    registry, &claim,
+                ) {
+                    continue;
+                }
                 let detail =
                     format!("Codex Console worker stopped during Machine Agent restart ({reason})");
                 if settle_codex_restart_claim(registry, outbox_dir, machine_name, &claim, &detail) {
@@ -2907,6 +2968,65 @@ async fn start_app_server_thread(
     ))
 }
 
+/// Resolve the wire `(model, effort)` to pass in Codex `turn/start`.
+///
+/// Codex persists `model` and `effort` across subsequent turns on the same
+/// thread and ignores omitted/`null` fields. When resetting from an explicit
+/// override (`Known(Some(_))`) or an uncertain state (`Unknown`) back to
+/// Default (`None`), pass the resolved default explicitly. When an explicit
+/// override is in force and no default is known, fail explicitly rather than
+/// silently running on the old override.
+fn resolve_codex_turn_settings(
+    applied_settings: &crate::console_rpc::AppliedSettings,
+    req_model: Option<&str>,
+    req_effort: Option<&str>,
+) -> Result<(Option<String>, Option<String>)> {
+    let (configured_model, configured_effort) = if req_model.is_none() || req_effort.is_none() {
+        crate::provider_models::configured_default("codex")
+    } else {
+        (None, None)
+    };
+    let wire_model = match req_model {
+        Some(model) => Some(model.to_string()),
+        None => match &applied_settings.model {
+            crate::console_rpc::AppliedSetting::Known(None) => None,
+            crate::console_rpc::AppliedSetting::Known(Some(_)) => {
+                let default_model =
+                    configured_model.or_else(|| applied_settings.initial_default_model.clone());
+                match default_model {
+                    Some(model) => Some(model),
+                    None => anyhow::bail!(
+                        "Cannot reset this Codex session to the default model while keeping its live worker because no default model is configured; pick a model explicitly or wait for background work to finish."
+                    ),
+                }
+            }
+            crate::console_rpc::AppliedSetting::Unknown => {
+                configured_model.or_else(|| applied_settings.initial_default_model.clone())
+            }
+        },
+    };
+    let wire_effort = match req_effort {
+        Some(effort) => Some(effort.to_string()),
+        None => match &applied_settings.effort {
+            crate::console_rpc::AppliedSetting::Known(None) => None,
+            crate::console_rpc::AppliedSetting::Known(Some(_)) => {
+                let default_effort =
+                    configured_effort.or_else(|| applied_settings.initial_default_effort.clone());
+                match default_effort {
+                    Some(effort) => Some(effort),
+                    None => anyhow::bail!(
+                        "Cannot reset this Codex session's reasoning effort to default while keeping its live worker because no default effort is configured; pick an effort level explicitly or wait for background work to finish."
+                    ),
+                }
+            }
+            crate::console_rpc::AppliedSetting::Unknown => {
+                configured_effort.or_else(|| applied_settings.initial_default_effort.clone())
+            }
+        },
+    };
+    Ok((wire_model, wire_effort))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_codex_invocation(
     rpc: &mut AppServerRpc,
@@ -2986,12 +3106,43 @@ async fn run_codex_invocation(
         )
     };
     rpc.owner_thread = Some(provider_thread_id.clone());
+    let is_fresh_thread = config.resume_thread_id.is_none() && config.fork_thread_id.is_none();
+    let run_dir = stdout_path.parent();
+    let mut applied_settings = if recovered_claim.is_some() {
+        run_dir
+            .map(|dir| {
+                crate::console_rpc::AppliedSettings::load_or_fallback(
+                    dir,
+                    crate::console_rpc::AppliedSettings::default,
+                )
+            })
+            .unwrap_or_default()
+    } else if is_fresh_thread {
+        let mut settings = crate::console_rpc::AppliedSettings::initial(None, None);
+        settings.initial_default_model = initial_default_model;
+        settings.initial_default_effort = initial_default_effort;
+        if let Some(dir) = run_dir {
+            let _ = settings.save(dir);
+        }
+        settings
+    } else {
+        // `thread/resume` and `thread/fork` return the prior thread's last
+        // override, not the machine's default. Start as `Unknown` and never
+        // record resumed values as `initial_default_*`.
+        let settings = crate::console_rpc::AppliedSettings::default();
+        if let Some(dir) = run_dir {
+            let _ = settings.save(dir);
+        }
+        settings
+    };
+    let shared_applied_settings = Arc::new(Mutex::new(applied_settings.clone()));
     let pid = pid.context("Codex app-server worker has no process id")?;
     let process_group_id = pgid.context("Codex app-server worker has no process-group id")?;
     let (control_tx, mut control_rx) = mpsc::unbounded_channel();
     let input = Arc::new(CodexConsoleInput {
         sender: control_tx,
         next_turn: AsyncMutex::new(None),
+        applied_settings: shared_applied_settings.clone(),
     });
     let invocation = if let Some(claim) = recovered_claim.as_ref() {
         Arc::new(ConsoleInvocation::from_claim(claim, input.clone())?)
@@ -3061,28 +3212,10 @@ async fn run_codex_invocation(
     let mut current_warm_hit = warm_hit;
     let mut current_leased_at = leased_at;
     let mut next_start_reply = None;
-    let run_dir = stdout_path.parent();
-    let mut applied_settings = if recovered_claim.is_some() {
-        run_dir
-            .map(|dir| {
-                crate::console_rpc::AppliedSettings::load_or_fallback(
-                    dir,
-                    crate::console_rpc::AppliedSettings::default,
-                )
-            })
-            .unwrap_or_default()
-    } else {
-        let mut settings = crate::console_rpc::AppliedSettings::initial(None, None);
-        settings.initial_default_model = initial_default_model;
-        settings.initial_default_effort = initial_default_effort;
-        if let Some(dir) = run_dir {
-            let _ = settings.save(dir);
-        }
-        settings
-    };
     let mut next_starting = starting;
     let mut resumed_turn_id = resumed_turn_id;
     let mut parked = invocation.state() == InvocationState::Parked;
+    let mut pre_resolved_turn_wire: Option<(Option<String>, Option<String>)> = None;
     'turns: loop {
         if !parked {
             let turn_result = async {
@@ -3091,49 +3224,13 @@ async fn run_codex_invocation(
                 let req_effort = normalized_optional(&current_config.effort)
                     .map(|effort| effort.to_ascii_lowercase());
                 let (wire_model, wire_effort) = if is_fresh_turn {
-                    // Codex `turn/start` persists `model` and `effort` across
-                    // subsequent turns on the same thread (and ignores omitted
-                    // or `null` fields). When resetting from an explicit
-                    // override back to Default (`None`), pass the resolved
-                    // default explicitly so the turn never runs on the old
-                    // override.
-                    let (configured_model, configured_effort) =
-                        if req_model.is_none() || req_effort.is_none() {
-                            crate::provider_models::configured_default("codex")
-                        } else {
-                            (None, None)
-                        };
-                    let wire_model = match req_model.clone() {
-                        Some(model) => Some(model),
-                        None if applied_settings.model
-                            != crate::console_rpc::AppliedSetting::Known(None) =>
-                        {
-                            let default_model = configured_model
-                                .or_else(|| applied_settings.initial_default_model.clone());
-                            match default_model {
-                                Some(model) => Some(model),
-                                None => anyhow::bail!(
-                                    "Cannot reset this Codex session to the default model while keeping its live worker because no default model is configured; pick a model explicitly or wait for background work to finish."
-                                ),
-                            }
-                        }
-                        None => None,
-                    };
-                    let wire_effort = match req_effort.clone() {
-                        Some(effort) => Some(effort),
-                        None if applied_settings.effort
-                            != crate::console_rpc::AppliedSetting::Known(None) =>
-                        {
-                            let default_effort = configured_effort
-                                .or_else(|| applied_settings.initial_default_effort.clone());
-                            match default_effort {
-                                Some(effort) => Some(effort),
-                                None => anyhow::bail!(
-                                    "Cannot reset this Codex session's reasoning effort to default while keeping its live worker because no default effort is configured; pick an effort level explicitly or wait for background work to finish."
-                                ),
-                            }
-                        }
-                        None => None,
+                    let resolved = match pre_resolved_turn_wire.take() {
+                        Some(pair) => pair,
+                        None => resolve_codex_turn_settings(
+                            &applied_settings,
+                            req_model.as_deref(),
+                            req_effort.as_deref(),
+                        )?,
                     };
                     if applied_settings.model
                         != crate::console_rpc::AppliedSetting::Known(req_model.clone())
@@ -3145,10 +3242,13 @@ async fn run_codex_invocation(
                     {
                         applied_settings.effort = crate::console_rpc::AppliedSetting::Unknown;
                     }
+                    *shared_applied_settings
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner()) = applied_settings.clone();
                     if let Some(dir) = run_dir {
                         let _ = applied_settings.save(dir);
                     }
-                    (wire_model, wire_effort)
+                    resolved
                 } else {
                     (None, None)
                 };
@@ -3172,6 +3272,9 @@ async fn run_codex_invocation(
                 if is_fresh_turn {
                     applied_settings.model = crate::console_rpc::AppliedSetting::Known(req_model);
                     applied_settings.effort = crate::console_rpc::AppliedSetting::Known(req_effort);
+                    *shared_applied_settings
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner()) = applied_settings.clone();
                     if let Some(dir) = run_dir {
                         let _ = applied_settings.save(dir);
                     }
@@ -3276,6 +3379,30 @@ async fn run_codex_invocation(
                 message = control_rx.recv() => {
                     match message {
                         Some(CodexConsoleInputControl::Start(start)) => {
+                            // Validate and resolve reset-to-Default settings
+                            // BEFORE accepting a fresh turn or tearing down the
+                            // previous runtime turn, so a refusal keeps the
+                            // invocation Parked and never kills live background
+                            // work. Wake turns bind an already-running native
+                            // turn and do not call `turn/start`.
+                            let resolved = if resumed_turn_id.is_none() {
+                                let req_model = normalized_optional(&start.config.model);
+                                let req_effort = normalized_optional(&start.config.effort)
+                                    .map(|effort| effort.to_ascii_lowercase());
+                                match resolve_codex_turn_settings(
+                                    &applied_settings,
+                                    req_model.as_deref(),
+                                    req_effort.as_deref(),
+                                ) {
+                                    Ok(pair) => Some(pair),
+                                    Err(error) => {
+                                        let _ = start.reply.send(Err(error.to_string()));
+                                        continue;
+                                    }
+                                }
+                            } else {
+                                None
+                            };
                             finish_runtime_turn(runtime, &current_config.session_id, &current_config.run_id).await;
                             current_config = start.config;
                             runtime = match start_runtime_turn(&current_config) {
@@ -3288,6 +3415,7 @@ async fn run_codex_invocation(
                             current_warm_hit = false;
                             current_leased_at = std::time::Instant::now();
                             parked = false;
+                            pre_resolved_turn_wire = resolved;
                             next_start_reply = Some(start.reply);
                             continue 'turns;
                         }
@@ -8932,5 +9060,123 @@ for raw in sys.stdin:
         assert_eq!(model.as_deref(), Some("gpt-5.4"));
         assert_eq!(effort.as_deref(), Some("low"));
         let _ = shutdown_worker_process_group(&mut worker.child, worker.pgid).await;
+    }
+
+    #[test]
+    fn codex_reset_to_default_resolves_configured_default_and_refuses_when_unknown() {
+        let _guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let codex_home = temp.path().join("codex-home");
+        std::fs::create_dir_all(&codex_home).unwrap();
+
+        // Without config.toml and with no initial_default_effort, resetting an
+        // explicit effort override back to Default fails cleanly (so the parked
+        // Start handler rejects without killing background work).
+        temp_env::with_var("CODEX_HOME", Some(&codex_home), || {
+            let applied = crate::console_rpc::AppliedSettings {
+                model: crate::console_rpc::AppliedSetting::Known(Some("gpt-5.4-mini".to_string())),
+                effort: crate::console_rpc::AppliedSetting::Known(Some("high".to_string())),
+                initial_default_model: Some("gpt-5.4".to_string()),
+                initial_default_effort: None,
+            };
+            let err = resolve_codex_turn_settings(&applied, None, None).unwrap_err();
+            assert!(format!("{err:#}").contains("reasoning effort"), "{err:#}");
+
+            // With an initial default effort, resetting passes both defaults explicitly.
+            let mut with_defaults = applied.clone();
+            with_defaults.initial_default_effort = Some("low".to_string());
+            let (m, e) = resolve_codex_turn_settings(&with_defaults, None, None).unwrap();
+            assert_eq!(m.as_deref(), Some("gpt-5.4"));
+            assert_eq!(e.as_deref(), Some("low"));
+
+            // With config.toml defaults, even an Unknown (cold-resume) state passes them.
+            std::fs::write(
+                codex_home.join("config.toml"),
+                "model = \"gpt-5.4\"\nmodel_reasoning_effort = \"medium\"\n",
+            )
+            .unwrap();
+            let resumed = crate::console_rpc::AppliedSettings::default();
+            let (rm, re) = resolve_codex_turn_settings(&resumed, None, None).unwrap();
+            assert_eq!(rm.as_deref(), Some("gpt-5.4"));
+            assert_eq!(re.as_deref(), Some("medium"));
+        });
+    }
+
+    #[tokio::test]
+    async fn parked_codex_refuses_unknown_default_reset_without_killing_worker_and_accepts_followup(
+    ) {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let _home = IsolatedLonghouseHome::set(&temp.path().join("longhouse"));
+        let empty_codex_home = temp.path().join("codex-home");
+        std::fs::create_dir_all(&empty_codex_home).unwrap();
+        let previous_codex_home = std::env::var_os("CODEX_HOME");
+        unsafe {
+            std::env::set_var("CODEX_HOME", &empty_codex_home);
+        }
+
+        let (fake, log) = fake_app_server_for_scenario(temp.path(), "UserSend");
+        let (url, mut received) = spawn_runtime_capture_server().await;
+
+        let mut turn1 = scenario_run_config(temp.path(), &url, &fake, "turn one");
+        turn1.model = Some("gpt-5.4-mini".to_string());
+        turn1.effort = Some("high".to_string());
+        let session_id = turn1.session_id.clone();
+        let thread_id = turn1.thread_id.clone();
+        claim_codex_test_run(&turn1);
+        let run1 = start_codex_exec_once(turn1).await.unwrap();
+        let mut events = Vec::new();
+        wait_for_captured_event(&mut received, &mut events, |event| {
+            event["run_id"] == run1.run_id && event["kind"] == "terminal_signal"
+        })
+        .await;
+        let first_claim = crate::turn_claims::default_registry()
+            .unwrap()
+            .read(&run1.run_id)
+            .unwrap();
+        assert_eq!(first_claim.invocation_state.as_deref(), Some("parked"));
+
+        // Turn 2 asks to reset to Default (None/None), which cannot be honored
+        // because neither thread/start nor CODEX_HOME provided defaults.
+        let mut turn2 = scenario_run_config(temp.path(), &url, &fake, "turn two reset");
+        turn2.session_id = session_id.clone();
+        turn2.thread_id = thread_id.clone();
+        turn2.resume_thread_id = Some("provider-thread".to_string());
+        turn2.model = None;
+        turn2.effort = None;
+        claim_codex_test_run(&turn2);
+        let err = start_codex_exec_once(turn2).await.unwrap_err();
+        assert!(format!("{err:#}").contains("default model"), "{err:#}");
+
+        // The parked worker must still be live and parked, and must accept a
+        // subsequent turn with explicit settings on the same PID.
+        let live_invocation = crate::console_lifecycle::lookup("codex", "provider-thread")
+            .expect("parked Codex worker should stay registered after reset refusal");
+        assert_eq!(live_invocation.state(), InvocationState::Parked);
+
+        let mut turn3 = scenario_run_config(temp.path(), &url, &fake, "turn three explicit");
+        turn3.session_id = session_id;
+        turn3.thread_id = thread_id;
+        turn3.resume_thread_id = Some("provider-thread".to_string());
+        turn3.model = Some("gpt-5.4-mini".to_string());
+        turn3.effort = Some("medium".to_string());
+        claim_codex_test_run(&turn3);
+        let run3 = start_codex_exec_once(turn3).await.unwrap();
+        assert_eq!(run3.pid, run1.pid, "must reuse the same live parked worker");
+        let final_terminal = wait_for_captured_event(&mut received, &mut events, |event| {
+            event["run_id"] == run3.run_id && event["kind"] == "terminal_signal"
+        })
+        .await;
+        assert_eq!(final_terminal["payload"]["terminal_state"], "run_completed");
+        assert_fake_process_group_gone(run1.process_group_id.unwrap()).await;
+        assert_eq!(
+            fs::read_to_string(log).unwrap(),
+            "turn one\nturn three explicit\n"
+        );
+
+        match previous_codex_home {
+            Some(value) => unsafe { std::env::set_var("CODEX_HOME", value) },
+            None => unsafe { std::env::remove_var("CODEX_HOME") },
+        }
     }
 }

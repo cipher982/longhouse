@@ -3,7 +3,18 @@
 
 use super::*;
 
-pub(super) async fn recover_all_console_turns(config: &ShipperConfig) {
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub(super) async fn recover_all_console_turns(
+    config: &ShipperConfig,
+    include_unrecorded_spawns: bool,
+) {
     match crate::codex_exec::recover_codex_exec_turns(&config.machine_name, config.db_path.clone())
         .await
     {
@@ -69,9 +80,10 @@ pub(super) async fn recover_all_console_turns(config: &ShipperConfig) {
         Ok(_) => {}
         Err(error) => tracing::warn!(%error, "Failed to reconcile OMP Console turn claims"),
     }
-    match crate::antigravity_acp::recover_antigravity_acp_turns(
+    match crate::antigravity_acp::recover_antigravity_acp_turns_with_mode(
         &config.machine_name,
         config.db_path.clone(),
+        include_unrecorded_spawns,
     )
     .await
     {
@@ -109,21 +121,23 @@ pub fn spawn_control_channel(
     status.set_disconnected(None, None, None, None);
 
     Some(tokio::spawn(async move {
-        recover_all_console_turns(&config).await;
+        recover_all_console_turns(&config, true).await;
         // Periodically retry recovery so claims skipped during a transient
         // process-inventory or lock outage are reconciled without waiting for
         // another daemon restart. Every adapter skips turns this daemon
-        // already owns.
+        // already owns, and periodic passes skip startup-only unrecorded
+        // spawn heuristics. Tied to this task via AbortOnDrop so shutdown
+        // stops it cleanly.
         let retry_config = config.clone();
-        tokio::spawn(async move {
+        let _retry_guard = AbortOnDrop(tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(60));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             interval.tick().await; // initial pass already ran above
             loop {
                 interval.tick().await;
-                recover_all_console_turns(&retry_config).await;
+                recover_all_console_turns(&retry_config, false).await;
             }
-        });
+        }));
         crate::provider_models_refresh::spawn_background_refresh_loop();
         run_reconnect_loop(config, status, host_link).await;
     }))

@@ -53,12 +53,6 @@ use crate::managed_identity_contract::ManagedProvider;
 pub const OMP_PRINT_ADAPTER: &str = "omp_print";
 const OMP_RUNTIME_SOURCE: &str = "omp_console";
 const OMP_ASYNC_WORK_PLACEHOLDER_ID: &str = "omp:async-work";
-/// Thinking levels OMP's `--thinking` and RPC `set_thinking_level` accept.
-/// Stock OMP 19.8.6 silently returns `success: true` for unknown levels, so
-/// Longhouse validates them before writing `set_thinking_level`.
-const OMP_EFFORT_LEVELS: [&str; 8] = [
-    "off", "minimal", "low", "medium", "high", "xhigh", "max", "auto",
-];
 /// How long a parked follow-up waits for OMP to answer `set_model`,
 /// `set_thinking_level`, or `get_available_models`.
 const OMP_RPC_CONTROL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -435,10 +429,34 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
     };
     let (initial_model, initial_effort) =
         requested_omp_model_and_effort(config.model.as_deref(), config.effort.as_deref())?;
-    let _ = AppliedSettings::initial(initial_model, initial_effort).save(&run_dir);
+    // Cold `--resume` on stock OMP restores the session file's last model and
+    // thinking level when flags are omitted. When resuming with Default
+    // (`None`), explicitly pass OMP's configured defaults from `config.yml`
+    // so the resumed turn never silently keeps the prior override.
+    let (mut launch_model, mut launch_effort) = (initial_model.clone(), initial_effort.clone());
+    let mut initial_settings =
+        AppliedSettings::initial(initial_model.clone(), initial_effort.clone());
+    if session_file.is_some() && (launch_model.is_none() || launch_effort.is_none()) {
+        let (default_model, default_effort) = crate::provider_models::configured_default("omp");
+        if launch_model.is_none() {
+            if let Some(model) = default_model {
+                launch_model = Some(model);
+            } else {
+                initial_settings.model = AppliedSetting::Unknown;
+            }
+        }
+        if launch_effort.is_none() {
+            if let Some(effort) = default_effort {
+                launch_effort = Some(effort);
+            } else {
+                initial_settings.effort = AppliedSetting::Unknown;
+            }
+        }
+    }
+    let _ = initial_settings.save(&run_dir);
     let args = build_omp_args(
-        config.model.as_deref(),
-        config.effort.as_deref(),
+        launch_model.as_deref(),
+        launch_effort.as_deref(),
         config.profile.as_deref(),
         explicit_session_dir.then_some(session_dir.as_path()),
         session_file.as_deref(),
@@ -543,7 +561,9 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
             )
         })
     {
-        cleanup_process_group(Some(process_group_id)).await;
+        if !cleanup_process_group(Some(process_group_id)).await {
+            conversation_lock.handoff_for_restart();
+        }
         let _ = child.kill().await;
         let _ = registry.mark_failed(&config.run_id, &error.to_string());
         return Err(error).context("persisting OMP Console spawn identity");
@@ -782,8 +802,13 @@ async fn prepare_omp_delivery(
         .and_then(Value::as_str)
         .map(str::to_string)
         .context("OMP get_state reported no sessionId")?;
-    if let Some(run_dir) = stdout_path.parent() {
-        record_omp_initial_defaults_from_state(run_dir, &state);
+    // Only capture `initial_default_*` from a fresh session's `get_state`: a
+    // cold `--resume` reports the resumed session's last override, not the
+    // machine's default.
+    if expected_provider_thread_id.is_none() {
+        if let Some(run_dir) = stdout_path.parent() {
+            record_omp_initial_defaults_from_state(run_dir, &state);
+        }
     }
     if let Some(expected) = expected_provider_thread_id {
         anyhow::ensure!(
@@ -1592,7 +1617,7 @@ fn requested_omp_model_and_effort(
         Some(raw) => {
             let level = raw.to_ascii_lowercase();
             anyhow::ensure!(
-                OMP_EFFORT_LEVELS.contains(&level.as_str()),
+                crate::provider_models::OMP_EFFORTS.contains(&level.as_str()),
                 "OMP does not support reasoning effort {raw:?}"
             );
             Some(level)
@@ -1609,7 +1634,7 @@ fn requested_omp_model_and_effort(
         (Some(raw), None) => {
             if let Some((base, suffix)) = raw.rsplit_once(':') {
                 let lower = suffix.trim().to_ascii_lowercase();
-                if OMP_EFFORT_LEVELS.contains(&lower.as_str()) {
+                if crate::provider_models::OMP_EFFORTS.contains(&lower.as_str()) {
                     let base = base.trim();
                     let clean = (!base.is_empty()).then(|| base.to_string());
                     return Ok((clean, Some(lower)));
@@ -1661,7 +1686,7 @@ fn record_omp_initial_defaults_from_state(run_dir: &Path, state: &Value) {
             .pointer("/data/thinkingLevel")
             .and_then(Value::as_str)
             .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| OMP_EFFORT_LEVELS.contains(&s.as_str()))
+            .filter(|s| crate::provider_models::OMP_EFFORTS.contains(&s.as_str()))
         {
             settings.initial_default_effort = Some(level);
             changed = true;
@@ -1751,6 +1776,7 @@ async fn apply_requested_omp_settings(
         requested_omp_model_and_effort(config.model.as_deref(), config.effort.as_deref())?;
     let mut current = load_omp_applied_settings(run);
 
+    let prev_effort_was_explicit = !matches!(current.effort, AppliedSetting::Known(None));
     if current.model != AppliedSetting::Known(requested_model.clone()) {
         let target_spec = match requested_model.clone() {
             Some(spec) => spec,
@@ -1782,6 +1808,10 @@ async fn apply_requested_omp_settings(
         {
             Ok(_) => {
                 current.model = AppliedSetting::Known(requested_model);
+                // OMP can clamp or reset the active thinking level when
+                // switching models, so force `set_thinking_level` to be
+                // reconciled after every `set_model`.
+                current.effort = AppliedSetting::Unknown;
                 let _ = current.save(run_dir);
             }
             Err(RpcControlError::Rejected(message)) => {
@@ -1797,41 +1827,56 @@ async fn apply_requested_omp_settings(
 
     if current.effort != AppliedSetting::Known(requested_effort.clone()) {
         let wire_level = match requested_effort.clone() {
-            Some(level) => level,
-            None => crate::provider_models::configured_default("omp")
-                .1
-                .or_else(|| current.initial_default_effort.clone())
-                .context(
-                    "Cannot reset this parked OMP session's reasoning effort to default while background work is active because no default effort is known; pick a reasoning level explicitly or stop the background work first.",
-                )?,
+            Some(level) => Some(level),
+            None => {
+                let default_level = crate::provider_models::configured_default("omp")
+                    .1
+                    .or_else(|| current.initial_default_effort.clone());
+                match default_level {
+                    Some(level) => Some(level),
+                    None if prev_effort_was_explicit => {
+                        anyhow::bail!(
+                            "Cannot reset this parked OMP session's reasoning effort to default while background work is active because no default effort is known; pick a reasoning level explicitly or stop the background work first."
+                        );
+                    }
+                    // No explicit override was active before `set_model` and
+                    // no configured/initial default is known: keep Default.
+                    None => None,
+                }
+            }
         };
-        let prev_effort = current.effort.clone();
-        current.effort = AppliedSetting::Unknown;
-        let _ = current.save(run_dir);
-        match crate::console_rpc::send_rpc_command(
-            &fifo,
-            &run.stdout_path,
-            invocation,
-            "set_thinking_level",
-            json!({
-                "level": wire_level,
-            }),
-            OMP_RPC_CONTROL_TIMEOUT,
-        )
-        .await
-        {
-            Ok(_) => {
-                current.effort = AppliedSetting::Known(requested_effort);
-                let _ = current.save(run_dir);
+        if let Some(wire_level) = wire_level {
+            let prev_effort = current.effort.clone();
+            current.effort = AppliedSetting::Unknown;
+            let _ = current.save(run_dir);
+            match crate::console_rpc::send_rpc_command(
+                &fifo,
+                &run.stdout_path,
+                invocation,
+                "set_thinking_level",
+                json!({
+                    "level": wire_level,
+                }),
+                OMP_RPC_CONTROL_TIMEOUT,
+            )
+            .await
+            {
+                Ok(_) => {
+                    current.effort = AppliedSetting::Known(requested_effort);
+                    let _ = current.save(run_dir);
+                }
+                Err(RpcControlError::Rejected(message)) => {
+                    current.effort = prev_effort;
+                    let _ = current.save(run_dir);
+                    anyhow::bail!(message);
+                }
+                Err(RpcControlError::Uncertain(message)) => {
+                    anyhow::bail!(message);
+                }
             }
-            Err(RpcControlError::Rejected(message)) => {
-                current.effort = prev_effort;
-                let _ = current.save(run_dir);
-                anyhow::bail!(message);
-            }
-            Err(RpcControlError::Uncertain(message)) => {
-                anyhow::bail!(message);
-            }
+        } else {
+            current.effort = AppliedSetting::Known(None);
+            let _ = current.save(run_dir);
         }
     }
 
@@ -2165,8 +2210,10 @@ pub async fn recover_omp_print_turns(
 ) -> Result<usize> {
     let registry = crate::turn_claims::default_registry()?;
     let outbox_dir = crate::config::get_agent_runtime_events_outbox_dir()?;
-    let inventory = crate::process_identity::try_collect_process_facts_by_pid();
+    // List claims BEFORE taking the process inventory so a process spawned
+    // concurrently after `list_all()` cannot appear missing and look dead.
     let claims = registry.list_all()?;
+    let inventory = crate::process_identity::try_collect_process_facts_by_pid();
     let mut undelivered = Vec::new();
     let mut followed_launches = std::collections::HashSet::new();
     for claim in claims.iter().rev() {
@@ -2256,7 +2303,11 @@ pub async fn recover_omp_print_turns(
                 continue;
             }
             ClaimLiveness::Gone => {
-                if cleanup_only {
+                if cleanup_only
+                    || !crate::console_adapter::recovery_claim_still_unowned_for_settlement(
+                        &registry, &claim,
+                    )
+                {
                     continue;
                 }
                 if claim.state == "spawned" {
@@ -4871,12 +4922,13 @@ impl OmpPrintSink {
     }
 }
 
+#[must_use]
 async fn cleanup_process_group(process_group_id: Option<i32>) -> bool {
     let Some(pgid) = process_group_id else {
         return false;
     };
-    crate::console_adapter::cleanup_process_group("omp-print", Some(pgid)).await;
-    !crate::process_group::running_member_off_runtime(pgid).await
+    let gone = crate::console_adapter::cleanup_process_group("omp-print", Some(pgid)).await;
+    gone && !crate::process_group::running_member_off_runtime(pgid).await
 }
 
 fn live_process_group_is_safe(claim: &crate::turn_claims::TurnClaim, pgid: i32) -> bool {
@@ -5509,7 +5561,7 @@ mod tests {
         assert!(history.matches(&marker).count() >= 3, "{history}");
 
         for turn in [&first, &second] {
-            crate::console_adapter::cleanup_process_group(
+            let _ = crate::console_adapter::cleanup_process_group(
                 "omp-console-canary",
                 turn.summary.process_group_id,
             )
@@ -7370,7 +7422,7 @@ for line in sys.stdin:
         );
         crate::console_lifecycle::stop_test_monitor(&started.launch_id).await;
         crate::console_lifecycle::unregister(&started.launch_id);
-        cleanup_process_group(started.process_group_id).await;
+        let _ = cleanup_process_group(started.process_group_id).await;
         restore_test_longhouse_home(previous_home);
     }
 
@@ -7417,7 +7469,7 @@ for line in sys.stdin:
         let process_group_id = started.process_group_id.unwrap();
         crate::console_lifecycle::stop_test_monitor(&started.launch_id).await;
         crate::console_lifecycle::unregister(&started.launch_id);
-        cleanup_process_group(Some(process_group_id)).await;
+        let _ = cleanup_process_group(Some(process_group_id)).await;
         restore_test_longhouse_home(previous_home);
     }
 
@@ -10255,7 +10307,9 @@ for line in sys.stdin:
         .unwrap_err();
         assert!(format!("{err:#}").contains("Model not found"), "{err:#}");
 
-        // Turn 3b: bare model id (`gpt-5.4`) resolves via `get_available_models`!
+        // Turn 3b: bare model id (`gpt-5.4`) resolves via `get_available_models`
+        // AND re-sends `set_thinking_level` because OMP can clamp thinking level
+        // when switching models!
         let before_bare = read_rpcs().len();
         let run3_bare = Uuid::new_v4().to_string();
         registry
@@ -10273,9 +10327,12 @@ for line in sys.stdin:
         .unwrap();
         assert_eq!(bare.pid, first.pid);
         let rpcs = read_rpcs();
-        assert_eq!(rpcs.len(), before_bare + 1, "{rpcs:?}");
-        assert_eq!(rpcs.last().unwrap()["provider"], "openai");
-        assert_eq!(rpcs.last().unwrap()["modelId"], "gpt-5.4");
+        assert_eq!(rpcs.len(), before_bare + 2, "{rpcs:?}");
+        assert_eq!(rpcs[before_bare]["type"], "set_model");
+        assert_eq!(rpcs[before_bare]["provider"], "openai");
+        assert_eq!(rpcs[before_bare]["modelId"], "gpt-5.4");
+        assert_eq!(rpcs[before_bare + 1]["type"], "set_thinking_level");
+        assert_eq!(rpcs[before_bare + 1]["level"], "high");
         wait_parked(run3_bare.clone()).await;
 
         // Graceful daemon restart: owner record and `applied-settings.json` survive!
