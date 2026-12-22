@@ -1337,10 +1337,18 @@ async fn done_with_a_running_turn_is_a_conflict_that_advises_stop() {
         .unwrap()
         .contains("Stop it first"));
 
-    let (status, body) = patch(false).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
     bench.settle("completed").await;
     let (status, body) = patch(true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = patch(false).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let reopen = HttpRequest::builder()
+        .method("PATCH")
+        .uri(format!("/api/timeline/sessions/{}/preferences", bench.session_id))
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"done":false}).to_string()))
+        .unwrap();
+    let (status, body) = json_response(app.clone().oneshot(reopen).await.unwrap()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     drop(app);
     bench.close();
