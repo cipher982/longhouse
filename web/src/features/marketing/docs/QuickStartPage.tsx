@@ -1,7 +1,7 @@
 import { Link } from "react-router";
 import { usePageMeta } from "@/shared/hooks/usePageMeta";
 import { CodeBlock } from "./CodeBlock";
-import { SIGNUP_URL } from "../landing/links";
+import { BILLING_URL, SIGNUP_URL } from "../landing/links";
 
 export default function QuickStartPage() {
   usePageMeta({
@@ -19,11 +19,11 @@ export default function QuickStartPage() {
 
       <h2>0. Get a Longhouse address</h2>
       <p>
-        Connecting a machine needs a Longhouse to connect to. A hosted one is
-        free during the alpha: <a href={SIGNUP_URL}>sign up at longhouse.ai/signup</a>,
-        verify your email, then launch your free Longhouse from the dashboard.
-        It lives at <code>yourname.longhouse.ai</code>; when it is ready,
-        continue to step 1. Already have a Longhouse? Skip to step 1.
+        <a href={SIGNUP_URL}>Sign up for free</a>, verify your email and launch your
+        workspace at <code>yourname.longhouse.ai</code>. Then skip to step 1.
+        After you see your first session, you can stay free during the alpha or
+        open <a href={BILLING_URL}>Plan and billing</a> and choose <strong>Switch to paid</strong>.
+        Hosted costs $20 a month from the day you subscribe. You keep the same workspace.
       </p>
       <h3 id="self-host">Try the Runtime Host on Linux or macOS</h3>
       <p>
@@ -74,7 +74,7 @@ longhouse machine repair --repair-service`}
       <h2>1. Connect a machine</h2>
       <p>
         Run this on the machine where you use Claude Code, Codex, or another
-        coding agent (macOS, Linux, or WSL), with your Longhouse address in
+        coding agent (Apple silicon Mac, Linux or WSL), with your Longhouse address in
         place of the example. An empty timeline shows this line with its own
         address filled in.
       </p>

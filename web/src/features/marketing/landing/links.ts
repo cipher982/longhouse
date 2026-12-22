@@ -11,6 +11,7 @@ export const MAC_DOWNLOAD_URL =
 // paths on longhouse.ai). Absolute, and always a full page load: the marketing
 // pages also render on self-hosted servers, which have no account pages.
 export const SIGNUP_URL = "https://longhouse.ai/signup";
+export const BILLING_URL = "https://longhouse.ai/dashboard?manage=1";
 export const SIGN_IN_URL = "https://longhouse.ai/login";
 
 // The legal pages are the control plane's too, for the same reason.

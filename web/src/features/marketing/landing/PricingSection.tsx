@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { CheckCircleIcon } from "@/shared/ui/icons";
 import { trackAcquisitionEvent } from "../analytics";
-import { SELF_HOST_GUIDE_PATH, SIGNUP_URL } from "./links";
+import { BILLING_URL, SELF_HOST_GUIDE_PATH, SIGNUP_URL } from "./links";
 
 interface PricingTier {
   name: string;
@@ -16,20 +16,27 @@ interface PricingTier {
   highlighted?: boolean;
 }
 
-export function PricingSection() {
+export function PricingSection({ standalone = false }: { standalone?: boolean }) {
+  const Heading = standalone ? "h1" : "h2";
   const tiers: PricingTier[] = [
     {
       name: "Hosted",
-      callout: "Free during the alpha",
+      callout: "$20/month · Free to try during the alpha",
       description:
-        "We run a private Longhouse for you at yourname.longhouse.ai. No card needed.",
+        "Start free at yourname.longhouse.ai. No card required. Subscribe to keep the same workspace and history after the alpha.",
       features: [
-        "Sign up, launch it from your dashboard, then run one Terminal command on each computer you code on",
+        "Launch your workspace and connect an Apple silicon Mac, Linux computer or Windows with WSL",
         "Choose which history to upload during setup",
         "Read synced history while your computer sleeps",
         "We run and patch the server",
       ],
-      note: "We’ll email you before we start charging. You can export your history or move to your own server.",
+      note: (
+        <>
+          Once you see your first session, open <a href={BILLING_URL}>Plan and billing</a> and
+          choose <strong>Switch to paid</strong>. Billing starts when you subscribe.
+          You can cancel anytime or stay free through the alpha.
+        </>
+      ),
       ctaText: "Get started free",
       ctaHref: SIGNUP_URL,
       onCtaClick: () =>
@@ -64,9 +71,7 @@ export function PricingSection() {
   return (
     <section id="pricing" className="landing-pricing">
       <div className="landing-section-inner">
-        <h2 className="landing-pricing-heading">
-          Where your transcripts live
-        </h2>
+        <Heading className="landing-pricing-heading">Pricing</Heading>
         <p className="landing-pricing-subhead">
           The server stores your session archive. Your agents run on your computers either way.
         </p>

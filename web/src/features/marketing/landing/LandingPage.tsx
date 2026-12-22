@@ -27,10 +27,12 @@ export default function LandingPage() {
   usePublicPageScroll();
   useLandingAnalytics(config.demoMode);
   useRootUiEffects(false);
+  const pricingOnly = location.pathname === "/pricing";
   usePageMeta({
-    title: "Longhouse | Search and control coding sessions across machines",
-    description:
-      "Search Claude Code, Codex CLI, Cursor, OpenCode, Pi, Oh My Pi, Antigravity, and Grok Build sessions across machines. Control the ones you launch with Longhouse from your browser or phone. Self-host or try the free alpha.",
+    title: pricingOnly ? "Pricing | Longhouse" : "Longhouse | Search and control coding sessions across machines",
+    description: pricingOnly
+      ? "Start free during the alpha. Hosted costs $20 a month if you subscribe. Self-host for free."
+      : "Search Claude Code, Codex CLI, Cursor, OpenCode, Pi, Oh My Pi, Antigravity, and Grok Build sessions across machines. Control the ones you launch with Longhouse from your browser or phone. Self-host or try the free alpha.",
   });
 
   // Auth only matters when it can redirect us to /timeline. When no redirect
@@ -39,7 +41,7 @@ export default function LandingPage() {
   // visitors on a spinner.
   const isPreviewRoute = location.pathname === "/landing";
   const redirectPossible =
-    config.authEnabled && !config.demoMode && !isPreviewRoute;
+    config.authEnabled && !config.demoMode && !isPreviewRoute && !pricingOnly;
 
   if (isLoading && redirectPossible) {
     return (
@@ -60,6 +62,7 @@ export default function LandingPage() {
           <LonghouseLogo size={31} />
         </a>
         <nav aria-label="Main">
+          <a href={pricingOnly ? "/" : "/pricing"}>{pricingOnly ? "Home" : "Pricing"}</a>
           <a href={SELF_HOST_GUIDE_PATH} onClick={() => trackAcquisitionEvent("self_host_cta_click", {
             surface: "landing", placement: "header",
           })}>Self-host</a>
@@ -68,12 +71,16 @@ export default function LandingPage() {
         </nav>
       </header>
       <main className="landing-main">
-        <HeroSection />
-        <MachineSurfaceSection />
-        <DemoSection />
-        <SampleArchive />
-        <IntegrationsSection />
-        <PricingSection />
+        {!pricingOnly && (
+          <>
+            <HeroSection />
+            <MachineSurfaceSection />
+            <DemoSection />
+            <SampleArchive />
+            <IntegrationsSection />
+          </>
+        )}
+        <PricingSection standalone={pricingOnly} />
         <TrustSection />
       </main>
       <FooterCTA />

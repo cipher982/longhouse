@@ -98,7 +98,7 @@ longhouse-server config show --json
 
 ## Self-host on an always-on box
 
-A laptop Runtime Host stops when the laptop sleeps. For durability, run it on a VPS, homelab, or Mac mini and point your dev machines at it. Hosted instances (we run the Runtime Host) are free during the alpha at https://longhouse.ai/signup.
+A laptop Runtime Host stops when the laptop sleeps. For durability, run it on a VPS, homelab, or Mac mini and point your dev machines at it. Start free at https://longhouse.ai/signup. You can stay free during the alpha or subscribe to Hosted for $20 a month at https://longhouse.ai/dashboard?manage=1.
 
 On the always-on box:
 

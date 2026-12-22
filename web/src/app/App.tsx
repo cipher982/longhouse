@@ -143,6 +143,14 @@ export function buildAppRoutes({ demoMode, singleTenant: _singleTenant }: Routin
       ),
     },
     {
+      path: "/pricing",
+      element: (
+        <ErrorBoundary>
+          <LandingPage />
+        </ErrorBoundary>
+      ),
+    },
+    {
       path: "/security",
       element: (
         <ErrorBoundary>
