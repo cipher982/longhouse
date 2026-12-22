@@ -158,15 +158,18 @@ fn resolve_control_response(event: &Value) -> bool {
 }
 
 /// Real Claude emits a synthetic `isReplay` user row carrying
-/// `local_command_run` (for example `<local-command-stdout>Set model to ...`)
-/// right before `control_response`. It is internal control output, never a
-/// user prompt acknowledgement or a transcript event on the previous turn.
-fn is_local_command_replay(event: &Value) -> bool {
+/// `local_command_run: {"command": "model", ...}` right before `control_response`
+/// for `set_model`. Other slash commands (such as `/compact`) rely on their own
+/// `local_command_run` replay row to acknowledge user input, so filter only
+/// `"model"` here.
+fn is_set_model_replay(event: &Value) -> bool {
     event.get("type").and_then(Value::as_str) == Some("user")
         && event.get("isReplay").and_then(Value::as_bool) == Some(true)
         && event
             .get("local_command_run")
-            .is_some_and(|value| !value.is_null())
+            .and_then(|value| value.get("command"))
+            .and_then(Value::as_str)
+            == Some("model")
 }
 
 async fn send_claude_control_request(
@@ -289,6 +292,10 @@ async fn apply_requested_claude_settings(
                 }
             }
         }
+    }
+
+    if crate::slash_input::command(&config.prompt).is_some_and(|cmd| cmd.name == "model") {
+        update_applied_model(&invocation.launch_id, argv, AppliedSetting::Unknown);
     }
 
     Ok(())
@@ -1714,7 +1721,7 @@ async fn monitor_recovered_claude_claim(
                     continue;
                 }
             };
-            if resolve_control_response(&event) || is_local_command_replay(&event) {
+            if resolve_control_response(&event) || is_set_model_replay(&event) {
                 continue;
             }
             if let Err(error) = validate_stream_identity(&event, &invocation.provider_thread_id) {
@@ -2092,7 +2099,7 @@ async fn monitor_claude_print(
                     continue;
                 }
             };
-            if resolve_control_response(&event) || is_local_command_replay(&event) {
+            if resolve_control_response(&event) || is_set_model_replay(&event) {
                 continue;
             }
             if let Err(error) = validate_stream_identity(&event, &invocation.provider_thread_id) {
@@ -2820,7 +2827,7 @@ fn is_replayed_user_input(event: &Value) -> bool {
     event.get("type").and_then(Value::as_str) == Some("user")
         && event.get("isReplay").and_then(Value::as_bool) == Some(true)
         && event.get("origin").is_none_or(Value::is_null)
-        && !is_local_command_replay(event)
+        && !is_set_model_replay(event)
 }
 
 /// The last busy report in a Claude stdout file, read once at adoption.
@@ -4182,6 +4189,17 @@ for next_raw in sys.stdin:
                     "local_command_run": {"command": "model"},
                 })
             emit({"type": "control_response", "response": {"subtype": "success", "request_id": req_id, "response": {}}})
+        continue
+    content = next_request["message"].get("content", "")
+    if isinstance(content, str) and content.strip() == "/compact":
+        emit({
+            "type": "user",
+            "isReplay": True,
+            "message": {"role": "user", "content": "<local-command-stdout>Compacted</local-command-stdout>"},
+            "local_command_run": {"command": "compact"},
+        })
+        emit({"type": "system", "subtype": "background_tasks_changed", "tasks": [task]})
+        emit({"type": "result", "subtype": "success", "is_error": False})
         continue
     emit({"type": "user", "message": next_request["message"], "isReplay": True})
     next_text = next((part.get("text", "") for part in next_request["message"].get("content", []) if isinstance(part, dict) and part.get("type") == "text"), "")
@@ -6447,6 +6465,45 @@ for _ in sys.stdin:
             Some("parked")
         );
 
+        // Turn 3d: a parked `/compact` slash command whose only replay row
+        // carries `local_command_run: {"command": "compact"}` must still be
+        // acknowledged and settle cleanly (regression for overbroad filtering).
+        let run3d = Uuid::new_v4().to_string();
+        crate::turn_claims::default_registry()
+            .unwrap()
+            .claim(&run3d, &session_id, &thread_id, None, None, "claude")
+            .unwrap();
+        let compacted = start_claude_print_turn(ClaudePrintRunConfig {
+            session_id: session_id.clone(),
+            thread_id: thread_id.clone(),
+            turn_id: None,
+            run_id: run3d.clone(),
+            client_request_id: None,
+            cwd: home.root.path().to_path_buf(),
+            claude_bin: fake.bin.to_string_lossy().to_string(),
+            prompt: "/compact".to_string(),
+            image_paths: Vec::new(),
+            resume_provider_thread_id: Some(first.provider_thread_id.clone()),
+            fork_source_file: None,
+            model: Some("claude-sonnet-5-6".to_string()),
+            effort: Some("medium".to_string()),
+            origin: "user".to_string(),
+            wake_id: None,
+            invocation_id: None,
+            machine_name: "fake-box".to_string(),
+            local_db_path: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(compacted.pid, first.pid);
+        assert_eq!(
+            wait_for_terminal(&compacted.run_id)
+                .await
+                .invocation_state
+                .as_deref(),
+            Some("parked")
+        );
+
         // Simulate a graceful restart and verify model switching works through
         // the recovered monitor as well.
         crate::console_lifecycle::handoff_locks_for_daemon_restart();
@@ -6509,16 +6566,26 @@ for _ in sys.stdin:
             "internal control_response frames must not be published as transcript stream events"
         );
         assert!(
-            !events
-                .iter()
-                .any(|event| event["payload"]["event"].get("local_command_run").is_some()),
-            "synthetic local_command_run replay rows from set_model must not leak into transcript stream events"
+            !events.iter().any(|event| {
+                event["payload"]["event"]
+                    .get("local_command_run")
+                    .and_then(|v| v.get("command"))
+                    .and_then(Value::as_str)
+                    == Some("model")
+            }),
+            "synthetic set_model local_command_run replay rows must not leak into transcript stream events"
         );
         assert!(!is_replayed_user_input(&json!({
             "type": "user",
             "isReplay": true,
             "message": {"role": "user", "content": "<local-command-stdout>Set model to claude-sonnet-5-6</local-command-stdout>"},
             "local_command_run": {"command": "model"}
+        })));
+        assert!(is_replayed_user_input(&json!({
+            "type": "user",
+            "isReplay": true,
+            "message": {"role": "user", "content": "<local-command-stdout>Compacted</local-command-stdout>"},
+            "local_command_run": {"command": "compact"}
         })));
         assert_fake_groups_gone(&fake).await;
     }

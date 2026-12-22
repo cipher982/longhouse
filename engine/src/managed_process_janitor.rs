@@ -48,19 +48,58 @@ fn orphan_group(owner: &ExecutionOwner, fact: &ProcessFact) -> Option<i32> {
     .then_some(group)
 }
 
-/// Sessions whose durable turn claim is still active or parked waiting on
-/// background work. A clean restart preserves parked processes for recovery;
-/// the janitor must never kill them if recovery skipped or has not yet run.
-fn protected_claim_sessions() -> anyhow::Result<HashSet<String>> {
-    let claims = crate::turn_claims::default_registry()?.list_all()?;
-    Ok(claims
-        .into_iter()
-        .filter(|claim| {
-            !matches!(claim.state.as_str(), "terminal" | "failed")
-                || claim.invocation_state.as_deref() == Some("parked")
+/// Active (non-terminal) session claims and live parked Console invocations
+/// tracked by durable turn claims.
+///
+/// Only the newest claim per `launch_id` counts as parked, and it protects
+/// only the exact `(session_id, pid, start, boot)` process it describes so
+/// historical parked claims from earlier turns never shield later orphans.
+struct ProtectedClaims {
+    nonterminal_sessions: HashSet<String>,
+    parked_owners: HashSet<(String, u32, String, String)>,
+}
+
+impl ProtectedClaims {
+    fn load() -> anyhow::Result<Self> {
+        let claims = crate::turn_claims::default_registry()?.list_all()?;
+        let mut nonterminal_sessions = HashSet::new();
+        let mut parked_owners = HashSet::new();
+        let mut seen_launches = HashSet::new();
+        for claim in claims.into_iter().rev() {
+            if !matches!(claim.state.as_str(), "terminal" | "failed") {
+                nonterminal_sessions.insert(claim.session_id.clone());
+            }
+            let launch_key = claim
+                .launch_id
+                .clone()
+                .unwrap_or_else(|| claim.run_id.clone());
+            if seen_launches.insert(launch_key)
+                && claim.invocation_state.as_deref() == Some("parked")
+            {
+                if let (Some(pid), Some(start), Some(boot)) = (
+                    claim.pid,
+                    claim.process_start_time.clone(),
+                    claim.boot_id.clone(),
+                ) {
+                    parked_owners.insert((claim.session_id, pid, start, boot));
+                }
+            }
+        }
+        Ok(Self {
+            nonterminal_sessions,
+            parked_owners,
         })
-        .map(|claim| claim.session_id)
-        .collect())
+    }
+
+    fn protects(&self, owner: &ExecutionOwner) -> bool {
+        self.nonterminal_sessions.contains(&owner.session_id)
+            || self.parked_owners.contains(&(
+                owner.session_id.clone(),
+                owner.pid,
+                owner.start.clone(),
+                owner.boot.clone(),
+            ))
+    }
 }
 
 pub fn find_orphan_processes(
@@ -75,7 +114,7 @@ pub fn find_orphan_processes(
     let Ok(providers) = std::fs::read_dir(root) else {
         return candidates;
     };
-    let Ok(protected_sessions) = protected_claim_sessions() else {
+    let Ok(protected) = ProtectedClaims::load() else {
         return candidates;
     };
     for provider in providers.flatten() {
@@ -95,7 +134,7 @@ pub fn find_orphan_processes(
                 continue;
             };
             if retained.contains(&owner.session_id)
-                || protected_sessions.contains(&owner.session_id)
+                || protected.protects(&owner)
                 || !fact.start_time.is_some_and(|start| {
                     now.signed_duration_since(start)
                         .to_std()
@@ -138,10 +177,10 @@ pub async fn reconcile(orphans: &[OrphanProcess]) {
         {
             continue;
         }
-        let Ok(protected_sessions) = protected_claim_sessions() else {
+        let Ok(protected) = ProtectedClaims::load() else {
             continue;
         };
-        if protected_sessions.contains(&item.session_id) {
+        if protected.protects(&owner) {
             continue;
         }
         let Some(fact) = crate::process_identity::try_collect_process_fact(item.pid) else {
@@ -239,8 +278,23 @@ mod tests {
 
         let registry = crate::turn_claims::default_registry().unwrap();
         let thread_id = uuid::Uuid::new_v4().to_string();
+        let launch_id = uuid::Uuid::new_v4().to_string();
         registry
             .claim(&run_id, &session_id, &thread_id, None, None, "claude")
+            .unwrap();
+        registry
+            .mark_spawned_invocation(
+                &run_id,
+                pid,
+                pid as i32,
+                Some(owner.start.clone()),
+                "claude_print",
+                &launch_id,
+                None,
+                "/tmp/stdout.jsonl",
+                "/tmp/stderr.log",
+                serde_json::json!({}),
+            )
             .unwrap();
         registry
             .mark_terminal(&run_id, "run_completed", None)
@@ -259,15 +313,77 @@ mod tests {
             find_orphan_processes(home.path(), &facts, &HashSet::new(), future, ORPHAN_GRACE);
         assert!(
             found.is_empty(),
-            "parked Console claim must protect its live process from orphan reaping"
+            "live parked Console process matching its newest launch claim must be protected"
         );
 
+        // Once a later turn on the same launch closes, the older parked turn
+        // claim must no longer shield the process.
+        let run2 = uuid::Uuid::new_v4().to_string();
         registry
-            .record_invocation_state(&run_id, "closed", 0)
+            .claim(&run2, &session_id, &thread_id, None, None, "claude")
             .unwrap();
-        let after_close =
+        registry
+            .mark_spawned_invocation(
+                &run2,
+                pid,
+                pid as i32,
+                Some(owner.start.clone()),
+                "claude_print",
+                &launch_id,
+                None,
+                "/tmp/stdout.jsonl",
+                "/tmp/stderr.log",
+                serde_json::json!({}),
+            )
+            .unwrap();
+        registry
+            .mark_terminal(&run2, "run_completed", None)
+            .unwrap();
+        registry
+            .record_invocation_state(&run2, "closed", 0)
+            .unwrap();
+        let after_later_turn_closed =
             find_orphan_processes(home.path(), &facts, &HashSet::new(), future, ORPHAN_GRACE);
-        assert_eq!(after_close.len(), 1);
+        assert_eq!(
+            after_later_turn_closed.len(),
+            1,
+            "an earlier parked turn on a closed launch must not shield an orphan"
+        );
+
+        // Even an unclosed historical parked claim for a DIFFERENT (dead) PID
+        // in the same session must not shield a later orphaned process.
+        let old_run = uuid::Uuid::new_v4().to_string();
+        let old_launch = uuid::Uuid::new_v4().to_string();
+        registry
+            .claim(&old_run, &session_id, &thread_id, None, None, "claude")
+            .unwrap();
+        registry
+            .mark_spawned_invocation(
+                &old_run,
+                pid.saturating_add(9999),
+                pid.saturating_add(9999) as i32,
+                Some("Mon Jan  1 00:00:00 2020".into()),
+                "claude_print",
+                &old_launch,
+                None,
+                "/tmp/old.jsonl",
+                "/tmp/old.log",
+                serde_json::json!({}),
+            )
+            .unwrap();
+        registry
+            .mark_terminal(&old_run, "run_completed", None)
+            .unwrap();
+        registry
+            .record_invocation_state(&old_run, "parked", 1)
+            .unwrap();
+        let with_historical_parked =
+            find_orphan_processes(home.path(), &facts, &HashSet::new(), future, ORPHAN_GRACE);
+        assert_eq!(
+            with_historical_parked.len(),
+            1,
+            "a historical parked claim for another PID must not shield a newer orphan in the same session"
+        );
 
         let _ = child.kill();
         child.wait().unwrap();

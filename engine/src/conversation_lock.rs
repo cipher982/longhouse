@@ -495,11 +495,11 @@ impl ConversationLock {
     /// a graceful Machine Agent restart that leaves the live provider process
     /// running for the next daemon to adopt.
     ///
-    /// Unlike [`Self::hand_off`], this keeps `detached = false` so if the
-    /// daemon never comes back the orphan janitor can still reap it after its
-    /// grace period; once the restarted daemon runs recovery, `adopt_recovered`
-    /// plus `publish_owner`/`publish_channel` refreshes `supervisor` to the new
-    /// daemon PID.
+    /// Unlike [`Self::hand_off`], this keeps `detached = false`; once the
+    /// restarted daemon runs recovery, `adopt_recovered` plus
+    /// `publish_owner`/`publish_channel` refreshes `supervisor` to the new
+    /// daemon PID. Once the invocation's newest claim is closed (or no matching
+    /// parked claim exists), the orphan janitor can still reap a survivor.
     pub fn handoff_for_restart(&mut self) {
         if let Some(publication) = self._session_lock.published.as_mut() {
             publication.preserve_on_drop.store(true, Ordering::Release);
