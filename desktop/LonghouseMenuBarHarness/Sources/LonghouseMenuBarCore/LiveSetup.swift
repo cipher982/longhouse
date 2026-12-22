@@ -151,6 +151,28 @@ struct LiveSetup: SetupBackend {
     }
 }
 
+/// Waits for a child process from Swift concurrency. `waitUntilExit` waits on the
+/// calling thread's run loop, and there it can miss the exit and never return.
+struct ProcessExit: Sendable {
+    private let process: Process
+    private let exited: AsyncStream<Never>
+
+    /// Create this before `process.run()`.
+    init(of process: Process) {
+        let (exited, exit) = AsyncStream.makeStream(of: Never.self)
+        process.terminationHandler = { _ in exit.finish() }
+        self.process = process
+        self.exited = exited
+    }
+
+    func status() async throws -> Int32 {
+        for await _ in exited {}
+        // Cancelling also ends the wait, before there is a status to read.
+        try Task.checkCancellation()
+        return process.terminationStatus
+    }
+}
+
 /// A child process that ends when its task is cancelled.
 struct Command: Sendable {
     struct Result: Sendable {
@@ -186,6 +208,7 @@ struct Command: Sendable {
         process.standardOutput = output
         process.standardError = errors
         process.standardInput = input == nil ? FileHandle.nullDevice : stdin
+        let exit = ProcessExit(of: process)
         try Task.checkCancellation()
         try process.run()
         if let input {
@@ -200,9 +223,7 @@ struct Command: Sendable {
         } onCancel: {
             process.terminate()
         }
-        process.waitUntilExit()
-        try Task.checkCancellation()
-        return Result(status: process.terminationStatus, output: outData, errorOutput: errData)
+        return Result(status: try await exit.status(), output: outData, errorOutput: errData)
     }
 
     private static func drain(_ handle: FileHandle) async -> Data {

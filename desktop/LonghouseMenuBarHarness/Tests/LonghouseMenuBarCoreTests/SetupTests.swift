@@ -173,6 +173,14 @@ struct SetupTests {
         #expect(result.text.contains("bad"))
     }
 
+    /// Waiting on a run loop here lost some exits and hung setup for good.
+    @Test(.timeLimit(.minutes(1))) func everyCommandReportsItsExit() async throws {
+        try await withThrowingTaskGroup(of: Int32.self) { group in
+            for _ in 0 ..< 200 { group.addTask { try await Command("/usr/bin/true", []).run().status } }
+            for try await status in group { #expect(status == 0) }
+        }
+    }
+
     @Test func cancellingACommandEndsIt() async throws {
         let started = ContinuousClock.now
         let task = Task { try await Command("/bin/sleep", ["30"]).run() }

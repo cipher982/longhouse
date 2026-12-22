@@ -177,6 +177,7 @@ final class LocalHistory: ObservableObject {
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
+        let exit = ProcessExit(of: process)
         do { try process.run() } catch {
             failure = "The local reader could not start. Reinstall Longhouse from the Mac download."
             return
@@ -190,8 +191,7 @@ final class LocalHistory: ObservableObject {
                 try await LocalReader.read(pipe.fileHandleForReading) { records in
                     await self.accept(records, scanID: scanID)
                 }
-                process.waitUntilExit()
-                await self.finish(scanID, failed: process.terminationStatus != 0)
+                await self.finish(scanID, failed: try exit.status() != 0)
             } catch {
                 await self.finish(scanID, failed: true)
             }
