@@ -219,14 +219,15 @@ pub async fn start_cursor_print_turn(
     // synthetic `<conversation_history>` wrapper into the user's prompt.
     let provider_prompt = config.prompt.clone();
     let launch_id = Uuid::new_v4().to_string();
-    let conversation_lock = crate::conversation_lock::ConversationLock::acquire_after_own_release(
-        &crate::config::get_longhouse_home()?,
-        "cursor",
-        &config.session_id,
-        Some(&provider_thread_id),
-        crate::conversation_lock::OWN_RELEASE_WAIT,
-    )
-    .await?;
+    let mut conversation_lock =
+        crate::conversation_lock::ConversationLock::acquire_after_own_release(
+            &crate::config::get_longhouse_home()?,
+            "cursor",
+            &config.session_id,
+            Some(&provider_thread_id),
+            crate::conversation_lock::OWN_RELEASE_WAIT,
+        )
+        .await?;
     let state_root = cursor_managed_root()?;
     let runtime_events_outbox_dir = crate::config::get_agent_runtime_events_outbox_dir()?;
     let lock = acquire_conversation_lock(&state_root, &provider_thread_id)?;
@@ -335,6 +336,7 @@ pub async fn start_cursor_print_turn(
         "argv": argv,
     });
     let claimed = crate::turn_claims::default_registry().and_then(|registry| {
+        conversation_lock.publish_owner(&config.run_id, pid)?;
         registry.mark_spawned_invocation(
             &config.run_id,
             pid,

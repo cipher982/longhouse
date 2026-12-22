@@ -338,18 +338,23 @@ pub async fn start_antigravity_acp_turn(
         "machine_name": config.machine_name,
         "argv": argv,
     });
-    if let Err(error) = crate::turn_claims::default_registry()?.mark_spawned_invocation(
-        &config.run_id,
-        pid,
-        process_group_id,
-        crate::turn_claims::process_start_time_for_pid(Some(pid)),
-        ANTIGRAVITY_ACP_ADAPTER,
-        &launch_id,
-        resume_id.as_deref(),
-        &stdout_path.to_string_lossy(),
-        &stderr_path.to_string_lossy(),
-        result,
-    ) {
+    if let Err(error) = conversation_lock
+        .publish_owner(&config.run_id, pid)
+        .and_then(|_| {
+            crate::turn_claims::default_registry()?.mark_spawned_invocation(
+                &config.run_id,
+                pid,
+                process_group_id,
+                crate::turn_claims::process_start_time_for_pid(Some(pid)),
+                ANTIGRAVITY_ACP_ADAPTER,
+                &launch_id,
+                resume_id.as_deref(),
+                &stdout_path.to_string_lossy(),
+                &stderr_path.to_string_lossy(),
+                result,
+            )
+        })
+    {
         abandon_turn(&mut child, Some(process_group_id), &fifo).await;
         return Err(error).context("persisting Antigravity Console spawn identity");
     }

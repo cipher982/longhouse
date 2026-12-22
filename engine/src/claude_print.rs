@@ -485,7 +485,7 @@ pub async fn start_claude_print_turn(
         &argv,
     );
     if let Err(error) = conversation_lock
-        .publish_owner(&config.run_id, pid)
+        .publish_channel(&config.run_id, pid, json!({}))
         .and_then(|_| {
             registry.mark_spawned_invocation(
                 &config.run_id,

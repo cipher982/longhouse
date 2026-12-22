@@ -1046,7 +1046,7 @@ async fn start_reserved_turn(
     resume_provider_thread_id: Option<String>,
     launch_id: String,
     lock: File,
-    conversation_lock: crate::conversation_lock::ConversationLock,
+    mut conversation_lock: crate::conversation_lock::ConversationLock,
 ) -> Result<OpenCodeRunSummary> {
     let run_dir = crate::config::get_agent_dir()?
         .join("opencode-console")
@@ -1080,6 +1080,7 @@ async fn start_reserved_turn(
         argv,
     } = spawned;
     let started = async {
+        conversation_lock.publish_owner(&config.run_id, pid)?;
         let state = ServeState {
             server_url: server.url.clone(),
             username: server.username.clone(),
@@ -1165,9 +1166,9 @@ async fn start_reserved_turn(
             sink,
             turn_config,
             lock,
+            conversation_lock,
         )
         .await;
-        drop(conversation_lock);
     });
     #[cfg(test)]
     crate::console_lifecycle::track_test_monitor(test_monitor_launch_id, monitor_task);
@@ -1197,11 +1198,20 @@ async fn drive_turn(
     sink: OpenCodeRunSink,
     config: OpenCodeRunConfig,
     _lock: File,
+    mut conversation_lock: crate::conversation_lock::ConversationLock,
 ) {
     let (frames_tx, mut frames) = mpsc::channel::<Frame>(256);
     let mut pump = None;
     let begun = begin_turn(
-        &mut child, &server, &mut state, &run_dir, &sink, &config, &frames_tx, &mut pump,
+        &mut child,
+        &server,
+        &mut state,
+        &run_dir,
+        &sink,
+        &config,
+        &frames_tx,
+        &mut pump,
+        &mut conversation_lock,
     )
     .await;
     let (provider_session_id, posted_at) = match begun {
@@ -1269,6 +1279,7 @@ async fn begin_turn(
     config: &OpenCodeRunConfig,
     frames: &mpsc::Sender<Frame>,
     pump: &mut Option<tokio::task::JoinHandle<()>>,
+    conversation_lock: &mut crate::conversation_lock::ConversationLock,
 ) -> Result<(String, Instant)> {
     crate::opencode_server::wait_ready(server, child).await?;
     let mut known = HashSet::new();
@@ -1303,6 +1314,7 @@ async fn begin_turn(
             id
         }
     };
+    conversation_lock.bind_native(&provider_session_id)?;
     promote_binding(sink, &provider_session_id)?;
     crate::turn_claims::default_registry()?.mark_provider_binding(
         &sink.run_id,

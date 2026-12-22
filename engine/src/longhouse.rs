@@ -1777,8 +1777,7 @@ fn configure_cursor_hooks(cursor_dir: Option<PathBuf>) -> anyhow::Result<()> {
 /// The hook body, the one file `longhouse-server onboard` installs from too.
 const ANTIGRAVITY_HOOK_TEMPLATE: &str = include_str!("../../config/longhouse-antigravity-hook.sh");
 
-/// `shlex.quote`, so the launcher and the Python installer render identical
-/// bytes and never rewrite each other's copy.
+/// Quote a path for a shell assignment, including spaces and single quotes.
 fn shell_quote(value: &str) -> String {
     if value.is_empty() {
         return "''".to_string();
@@ -1793,11 +1792,19 @@ fn shell_quote(value: &str) -> String {
     }
 }
 
-fn antigravity_hook_content(longhouse_home: &Path) -> String {
-    ANTIGRAVITY_HOOK_TEMPLATE.replace(
-        "__LONGHOUSE_HOME__",
-        &shell_quote(&longhouse_home.to_string_lossy()),
-    )
+fn antigravity_hook_content(longhouse_home: &Path) -> anyhow::Result<String> {
+    // A provider's shell can have a different PATH from the launcher. Only
+    // the paired engine knows how to read this version of the process claim.
+    let engine = paired_engine_path()?;
+    Ok(ANTIGRAVITY_HOOK_TEMPLATE
+        .replace(
+            "__LONGHOUSE_ENGINE__",
+            &shell_quote(&engine.to_string_lossy()),
+        )
+        .replace(
+            "__LONGHOUSE_HOME__",
+            &shell_quote(&longhouse_home.to_string_lossy()),
+        ))
 }
 
 /// Every place a Longhouse Antigravity hook script has been installed: the
@@ -1821,7 +1828,7 @@ fn antigravity_hook_script_copies(home: &Path, longhouse_home: &Path) -> Vec<Pat
 /// copies, so a launch that merely checked the file existed kept running
 /// whatever version onboarding last wrote.
 fn refresh_antigravity_hook_copies(home: &Path, longhouse_home: &Path) -> anyhow::Result<()> {
-    let content = antigravity_hook_content(longhouse_home);
+    let content = antigravity_hook_content(longhouse_home)?;
     let copies = antigravity_hook_script_copies(home, longhouse_home);
     for (index, script) in copies.iter().enumerate() {
         // The first copy is the one the global hooks file runs; it is created
@@ -6249,7 +6256,12 @@ mod tests {
 
         refresh_antigravity_hook_copies(&home, &longhouse_home).unwrap();
 
-        let expected = antigravity_hook_content(&longhouse_home);
+        let expected = antigravity_hook_content(&longhouse_home).unwrap();
+        let engine = paired_engine_path().unwrap();
+        assert!(expected.contains(&format!(
+            "ENGINE={}",
+            shell_quote(&engine.to_string_lossy())
+        )));
         assert!(expected.contains(&format!("LONGHOUSE_HOME={}", longhouse_home.display())));
         assert!(expected.contains("inherited_child_conversation"));
         assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), expected);

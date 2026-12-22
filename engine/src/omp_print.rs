@@ -243,14 +243,15 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         .resume_provider_thread_id
         .clone()
         .filter(|value| !value.trim().is_empty());
-    let conversation_lock = crate::conversation_lock::ConversationLock::acquire_after_own_release(
-        &crate::config::get_longhouse_home()?,
-        "omp",
-        &config.session_id,
-        expected_provider_thread_id.as_deref(),
-        crate::conversation_lock::OWN_RELEASE_WAIT,
-    )
-    .await?;
+    let mut conversation_lock =
+        crate::conversation_lock::ConversationLock::acquire_after_own_release(
+            &crate::config::get_longhouse_home()?,
+            "omp",
+            &config.session_id,
+            expected_provider_thread_id.as_deref(),
+            crate::conversation_lock::OWN_RELEASE_WAIT,
+        )
+        .await?;
     let exact_file = match (&config.resume_session_file, &expected_provider_thread_id) {
         (None, Some(native)) => {
             let id = native.clone();
@@ -463,18 +464,23 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         "argv": argv,
         "prompt_delivered": false,
     });
-    if let Err(error) = registry.mark_spawned_invocation(
-        &config.run_id,
-        pid,
-        process_group_id,
-        crate::turn_claims::process_start_time_for_pid(Some(pid)),
-        OMP_PRINT_ADAPTER,
-        &launch_id,
-        expected_provider_thread_id.as_deref(),
-        &stdout_path.to_string_lossy(),
-        &stderr_path.to_string_lossy(),
-        result,
-    ) {
+    if let Err(error) = conversation_lock
+        .publish_owner(&config.run_id, pid)
+        .and_then(|_| {
+            registry.mark_spawned_invocation(
+                &config.run_id,
+                pid,
+                process_group_id,
+                crate::turn_claims::process_start_time_for_pid(Some(pid)),
+                OMP_PRINT_ADAPTER,
+                &launch_id,
+                expected_provider_thread_id.as_deref(),
+                &stdout_path.to_string_lossy(),
+                &stderr_path.to_string_lossy(),
+                result,
+            )
+        })
+    {
         cleanup_process_group(Some(process_group_id)).await;
         let _ = child.kill().await;
         let _ = registry.mark_failed(&config.run_id, &error.to_string());
@@ -802,7 +808,7 @@ async fn deliver_omp_turn(delivery: OmpDelivery) -> Result<OmpPrintRunSummary> {
         monitor,
         mut child,
         mut sink,
-        conversation_lock,
+        mut conversation_lock,
         rpc_stdin,
         stdout_path,
         stderr_path,
@@ -833,6 +839,9 @@ async fn deliver_omp_turn(delivery: OmpDelivery) -> Result<OmpPrintRunSummary> {
             return abandon_delivery(&mut child, &sink, fresh_source_reserved, error).await;
         }
     };
+    if let Err(error) = conversation_lock.bind_native(&ready.provider_thread_id) {
+        return abandon_delivery(&mut child, &sink, fresh_source_reserved, error).await;
+    }
     let registry = match crate::turn_claims::default_registry().and_then(|registry| {
         registry.record_invocation_turn(&config.run_id, "user", false)?;
         Ok(registry)

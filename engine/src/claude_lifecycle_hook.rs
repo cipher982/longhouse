@@ -3820,8 +3820,12 @@ mod tests {
             Some(native),
         )
         .unwrap();
-        lock.publish_owner("registered-run", unsafe { libc::getppid() } as u32)
-            .unwrap();
+        lock.publish_channel(
+            "registered-run",
+            unsafe { libc::getppid() } as u32,
+            json!({}),
+        )
+        .unwrap();
         temp_env::with_vars(
             [
                 ("LONGHOUSE_HOME", Some(home.as_os_str())),

@@ -1777,14 +1777,15 @@ async fn wait_until_not_responding(invocation: &ConsoleInvocation, wait: Duratio
 }
 
 async fn start_new_codex_exec(config: CodexExecRunConfig) -> Result<CodexExecRunSummary> {
-    let conversation_lock = crate::conversation_lock::ConversationLock::acquire_after_own_release(
-        &crate::config::get_longhouse_home()?,
-        "codex",
-        &config.session_id,
-        config.resume_thread_id.as_deref(),
-        crate::conversation_lock::OWN_RELEASE_WAIT,
-    )
-    .await?;
+    let mut conversation_lock =
+        crate::conversation_lock::ConversationLock::acquire_after_own_release(
+            &crate::config::get_longhouse_home()?,
+            "codex",
+            &config.session_id,
+            config.resume_thread_id.as_deref(),
+            crate::conversation_lock::OWN_RELEASE_WAIT,
+        )
+        .await?;
     let starting = ConsoleStartingGuard::new(&config.run_id);
     let warm_compatible = warm_pool_compatible(&config);
     let (mut worker, warm_hit) = start_console_worker_by(
@@ -1820,18 +1821,23 @@ async fn start_new_codex_exec(config: CodexExecRunConfig) -> Result<CodexExecRun
     // Record the invocation before the worker is registered as active, so a
     // shutdown can leave it for the next engine without a window where the
     // running process has no durable identity to adopt.
-    if let Err(error) = record_codex_run(
-        &config,
-        &launch_id,
-        pid,
-        process_group_id,
-        config.resume_thread_id.as_deref(),
-        None,
-        &worker.stdout_path,
-        &worker.stderr_path,
-        &worker.argv,
-        false,
-    ) {
+    if let Err(error) = conversation_lock
+        .publish_owner(&config.run_id, pid)
+        .and_then(|_| {
+            record_codex_run(
+                &config,
+                &launch_id,
+                pid,
+                process_group_id,
+                config.resume_thread_id.as_deref(),
+                None,
+                &worker.stdout_path,
+                &worker.stderr_path,
+                &worker.argv,
+                false,
+            )
+        })
+    {
         let _ = shutdown_worker_process_group(&mut worker.child, worker.pgid).await;
         unregister_active_worker(Some(pid)).await;
         return Err(error);
@@ -1870,7 +1876,6 @@ async fn start_new_codex_exec(config: CodexExecRunConfig) -> Result<CodexExecRun
         launch_id.clone(),
     ));
     let monitor_task = tokio::spawn(async move {
-        let _conversation_lock = conversation_lock;
         let mut worker = worker;
         if let Err(error) = run_codex_invocation(
             &mut worker.rpc,
@@ -1886,6 +1891,7 @@ async fn start_new_codex_exec(config: CodexExecRunConfig) -> Result<CodexExecRun
             leased_at,
             Some(starting),
             None,
+            Some(&mut conversation_lock),
         )
         .await
         {
@@ -2495,6 +2501,7 @@ async fn recover_live_codex_exec_claims(
                 Instant::now(),
                 Some(starting),
                 Some(resume),
+                None,
             )
             .await
             {
@@ -2890,6 +2897,7 @@ async fn run_codex_invocation(
     leased_at: std::time::Instant,
     starting: Option<ConsoleStartingGuard>,
     resume: Option<CodexInvocationResume>,
+    conversation_lock: Option<&mut crate::conversation_lock::ConversationLock>,
 ) -> Result<()> {
     let (provider_thread_id, thread_path, resumed_turn_id, recovered_claim, mut projection) =
         if let Some(resume) = resume {
@@ -2903,7 +2911,14 @@ async fn run_codex_invocation(
         } else {
             let mut projection = AppServerProjection::default();
             let (provider_thread_id, thread_path) =
-                match start_app_server_thread(rpc, &runtime.sink, &mut projection, &config).await {
+                match start_app_server_thread(rpc, &runtime.sink, &mut projection, &config)
+                    .await
+                    .and_then(|binding| {
+                        conversation_lock
+                            .context("missing Codex launch lock")?
+                            .bind_native(&binding.0)?;
+                        Ok(binding)
+                    }) {
                     Ok(binding) => binding,
                     Err(error) => {
                         let stopped = error.is::<CodexTurnInterrupted>();

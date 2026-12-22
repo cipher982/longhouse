@@ -6,11 +6,10 @@
 //! serialize normal requests, but a waking laptop or a parked Console invocation
 //! can race a terminal launch on the same machine.
 //!
-//! Taking one non-blocking `flock` keyed on `(provider, session_id)` and, when
-//! known, `(provider, provider_session_id)` under one shared directory prevents
-//! two Longhouse-owned processes from ever writing the same native conversation
-//! at once. The OS kernel releases the lock automatically on normal exit, crash,
-//! or SIGKILL.
+//! A session has one owner across all providers. Native ids are scoped to a
+//! provider. The session flock lasts for the run. A native flock protects the
+//! initial claim until a live owner is published, then serializes changes to it.
+//! A launcher without a published owner keeps both locks until it exits.
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
@@ -250,7 +249,8 @@ impl ExecutionOwner {
             let path = owner_path(root, provider, pid);
             if let Some(owner) = Self::read(&path) {
                 // A crash can leave a file. A recycled PID has no claim.
-                return (pid == owner.pid && owner.is_alive()).then_some((path, owner));
+                return (pid == owner.pid && !owner.channel.is_null() && owner.is_alive())
+                    .then_some((path, owner));
             }
             let (command, parent) = crate::process_identity::process_comm_and_parent(pid)?;
             match Path::new(&command)
@@ -388,6 +388,8 @@ fn lock_native(
 impl ConversationLock {
     /// Publish before the first prompt. Retries and resumes replace the
     /// record only after acquiring both the session and native locks.
+    /// A process claim without a hook or coordination channel cannot
+    /// authorize callbacks, including callbacks which rotate the native id.
     pub fn publish_owner(&mut self, run_id: &str, pid: u32) -> Result<()> {
         self.publish_channel(run_id, pid, serde_json::Value::Null)
     }
@@ -399,6 +401,10 @@ impl ConversationLock {
         channel: serde_json::Value,
     ) -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
+        anyhow::ensure!(
+            self._session_lock.published.is_none(),
+            "this launch already owns a provider process"
+        );
         let supervisor = std::process::id();
         let owner = ExecutionOwner {
             generation: uuid::Uuid::new_v4().to_string(),
@@ -442,6 +448,10 @@ impl ConversationLock {
             path,
             generation: owner.generation,
         });
+        // The published PID now excludes competing acquisitions. A hook runs
+        // in another process and must be able to lock this id again if the
+        // user switches away and then back to the original conversation.
+        self.native_lock = None;
         Ok(())
     }
 
@@ -546,12 +556,11 @@ impl ConversationLock {
         session_id: &str,
         provider_session_id: Option<&str>,
     ) -> Result<Self> {
-        let provider_norm = sanitize_key(provider);
         let session_norm = sanitize_key(session_id);
         let session_dir = root.join("session");
         let ending = Arc::new(Ending::default());
         let session_lock = try_flock(
-            &session_dir.join(format!("{provider_norm}-{session_norm}.lock")),
+            &session_dir.join(format!("{session_norm}.lock")),
             &ending,
             || {
                 format!(
@@ -562,14 +571,22 @@ impl ConversationLock {
 
         // A supervisor can crash while the provider still owns the session.
         // The flock alone would then allow a second, concurrent launch.
-        let owners = root.join("owners").join(&provider_norm);
+        let owners = root.join("owners");
         if owners.try_exists()? {
-            for entry in std::fs::read_dir(owners)? {
-                let path = entry?.path();
-                if path.extension().is_some_and(|ext| ext == "json") {
-                    if let Some(owner) = ExecutionOwner::read(&path) {
-                        anyhow::ensure!(owner.session_id != session_id || !owner.is_alive(),
-                            "{provider} conversation {session_id} still has a live provider process");
+            for directory in std::fs::read_dir(owners)? {
+                let directory = directory?;
+                if !directory.file_type()?.is_dir() {
+                    continue;
+                }
+                for entry in std::fs::read_dir(directory.path())? {
+                    let path = entry?.path();
+                    if path.extension().is_some_and(|ext| ext == "json") {
+                        if let Some(owner) = ExecutionOwner::read(&path) {
+                            anyhow::ensure!(
+                                owner.session_id != session_id || !owner.is_alive(),
+                                "{provider} conversation {session_id} still has a live provider process"
+                            );
+                        }
                     }
                 }
             }
@@ -609,7 +626,6 @@ impl ConversationLock {
                 return Ok(());
             }
         }
-        let file = lock_native(&self.root, &self.provider, trimmed, &self.ending)?;
         if let Some(publication) = self._session_lock.published.as_ref() {
             let _update = lock_owner_update(&publication.path)?;
             let mut owner = ExecutionOwner::read(&publication.path).context("owner disappeared")?;
@@ -617,10 +633,15 @@ impl ConversationLock {
                 owner.generation == publication.generation,
                 "owner changed during native binding"
             );
-            owner.native_id = trimmed.to_string();
-            owner.publish(&publication.path)?;
+            if owner.native_id != trimmed {
+                let _guard = lock_native(&self.root, &self.provider, trimmed, &self.ending)?;
+                owner.native_id = trimmed.to_string();
+                owner.publish(&publication.path)?;
+            }
+        } else {
+            let file = lock_native(&self.root, &self.provider, trimmed, &self.ending)?;
+            self.native_lock = Some((trimmed.to_string(), file));
         }
-        self.native_lock = Some((trimmed.to_string(), file));
         Ok(())
     }
 }
@@ -744,13 +765,17 @@ mod tests {
         let mut lock = ConversationLock::acquire(home, "claude", "parent", Some("native")).unwrap();
         let lookup = |native| ExecutionOwner::for_callback(home, "claude", native);
         let pid = unsafe { libc::getppid() } as u32;
-        lock.publish_owner("first", pid).unwrap();
+        lock.publish_channel("first", pid, serde_json::json!({}))
+            .unwrap();
         assert_eq!(lookup("native").unwrap().session_id, "parent");
         assert!(lookup("nested").is_none());
         assert!(ExecutionOwner::for_callback(home, "codex", "native").is_none());
-        lock.publish_owner("other", std::process::id()).unwrap();
+        assert!(lock.publish_owner("other", std::process::id()).is_err());
+        drop(lock);
         assert!(lookup("native").is_none());
-        lock.publish_owner("second", pid).unwrap();
+        let mut lock = ConversationLock::acquire(home, "claude", "parent", Some("native")).unwrap();
+        lock.publish_channel("second", pid, serde_json::json!({}))
+            .unwrap();
         let mut stale = lookup("native").unwrap();
         stale.start = "a previous occupant of this pid".into();
         std::fs::write(
@@ -759,7 +784,10 @@ mod tests {
         )
         .unwrap();
         assert!(lookup("native").is_none());
-        lock.publish_owner("third", pid).unwrap();
+        drop(lock);
+        let mut lock = ConversationLock::acquire(home, "claude", "parent", Some("native")).unwrap();
+        lock.publish_channel("third", pid, serde_json::json!({}))
+            .unwrap();
         assert_eq!(lookup("native").unwrap().run_id, "third");
         let other = ConversationLock::acquire(home, "claude", "other", Some("busy")).unwrap();
         assert!(ExecutionOwner::after_clear(home, "claude", "busy").is_none());
@@ -769,9 +797,52 @@ mod tests {
         assert!(lookup("native").is_none());
         assert_eq!(lookup("replacement").unwrap().run_id, "third");
         assert!(ConversationLock::acquire(home, "claude", "other", Some("replacement")).is_err());
-        drop(lock);
+        let competing = ConversationLock::acquire(home, "claude", "other", Some("native")).unwrap();
+        assert!(ExecutionOwner::after_clear(home, "claude", "native").is_none());
+        drop(competing);
+        assert_eq!(
+            ExecutionOwner::after_clear(home, "claude", "native")
+                .unwrap()
+                .run_id,
+            "third"
+        );
+        assert!(ConversationLock::acquire(home, "claude", "other", Some("native")).is_err());
         assert!(lookup("replacement").is_none());
+        assert!(lookup("native").is_some());
+        drop(lock);
+        assert!(lookup("native").is_none());
         ConversationLock::acquire(home, "claude", "parent", Some("replacement")).unwrap();
+    }
+
+    #[test]
+    fn a_process_only_claim_excludes_restarts_but_cannot_authorize_a_hook() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        for provider in [
+            "claude",
+            "cursor",
+            "codex",
+            "pi",
+            "omp",
+            "opencode",
+            "antigravity",
+        ] {
+            let mut lock = ConversationLock::acquire(home, provider, "parent", None).unwrap();
+            let pid = unsafe { libc::getppid() } as u32;
+            lock.publish_owner("run", pid).unwrap();
+            lock.bind_native("native").unwrap();
+            lock.bind_native("native").unwrap();
+            assert!(ExecutionOwner::after_clear(home, provider, "new").is_none());
+            assert!(ExecutionOwner::for_process(home, provider).is_none());
+            // Simulate a dead supervisor. Its kernel locks have gone, the
+            // provider is alive and the record still names its exact birth.
+            let publication = lock._session_lock.published.take().unwrap();
+            drop(lock);
+            assert!(ConversationLock::acquire(home, provider, "other", Some("native")).is_err());
+            assert!(ConversationLock::acquire(home, "codex", "parent", None).is_err());
+            drop(publication);
+            ConversationLock::acquire(home, provider, "parent", Some("native")).unwrap();
+        }
     }
 
     #[test]
@@ -795,8 +866,10 @@ mod tests {
             .to_string()
             .contains("already has an active Longhouse owner"));
 
-        // Different provider does not collide.
-        let _other = ConversationLock::acquire(home, "codex", "sess-1", Some("thread-1"))
+        // Provider selection cannot bypass a Longhouse session's owner.
+        assert!(ConversationLock::acquire(home, "codex", "sess-1", None).is_err());
+        // The same native id can mean different things to different providers.
+        let _other = ConversationLock::acquire(home, "codex", "sess-2", Some("thread-1"))
             .expect("different provider succeeds");
 
         drop(guard);
@@ -862,7 +935,7 @@ mod tests {
         // A flock this process's guards did not take: another process's.
         let path = home
             .join("managed-local/conversation-locks/session")
-            .join("claude-sess-1.lock");
+            .join("sess-1.lock");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let foreign = File::create(&path).unwrap();
         {

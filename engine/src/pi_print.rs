@@ -176,14 +176,15 @@ pub async fn start_pi_print_turn(config: PiPrintRunConfig) -> Result<PiPrintRunS
         config.resume_session_file.as_deref(),
     )?;
     let provider_thread_id = target.provider_thread_id.clone();
-    let conversation_lock = crate::conversation_lock::ConversationLock::acquire_after_own_release(
-        &crate::config::get_longhouse_home()?,
-        "pi",
-        &config.session_id,
-        Some(&provider_thread_id),
-        crate::conversation_lock::OWN_RELEASE_WAIT,
-    )
-    .await?;
+    let mut conversation_lock =
+        crate::conversation_lock::ConversationLock::acquire_after_own_release(
+            &crate::config::get_longhouse_home()?,
+            "pi",
+            &config.session_id,
+            Some(&provider_thread_id),
+            crate::conversation_lock::OWN_RELEASE_WAIT,
+        )
+        .await?;
     let exact_session_file = target.session_file.clone();
     let session_dir = target.session_dir.clone();
     std::fs::create_dir_all(&session_dir)?;
@@ -305,18 +306,23 @@ pub async fn start_pi_print_turn(config: PiPrintRunConfig) -> Result<PiPrintRunS
         "argv": argv,
     });
     let registry = crate::turn_claims::default_registry()?;
-    if let Err(error) = registry.mark_spawned_invocation(
-        &config.run_id,
-        pid,
-        process_group_id,
-        crate::turn_claims::process_start_time_for_pid(Some(pid)),
-        PI_PRINT_ADAPTER,
-        &launch_id,
-        Some(&target.provider_thread_id),
-        &stdout_path.to_string_lossy(),
-        &stderr_path.to_string_lossy(),
-        result,
-    ) {
+    if let Err(error) = conversation_lock
+        .publish_owner(&config.run_id, pid)
+        .and_then(|_| {
+            registry.mark_spawned_invocation(
+                &config.run_id,
+                pid,
+                process_group_id,
+                crate::turn_claims::process_start_time_for_pid(Some(pid)),
+                PI_PRINT_ADAPTER,
+                &launch_id,
+                Some(&target.provider_thread_id),
+                &stdout_path.to_string_lossy(),
+                &stderr_path.to_string_lossy(),
+                result,
+            )
+        })
+    {
         cleanup_process_group(Some(process_group_id)).await;
         let _ = child.kill().await;
         return Err(error).context("persisting Pi Console spawn identity");

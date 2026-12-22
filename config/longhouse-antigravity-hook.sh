@@ -19,7 +19,10 @@ emit_default_response() {
 
 # Resolve the hook from the provider process before Python starts. A nested
 # CLI has a different parent and receives no channel.
-ENGINE="$(command -v longhouse-engine || printf '%s' "$HOME/.local/bin/longhouse-engine")"
+ENGINE=__LONGHOUSE_ENGINE__
+if [ ! -x "$ENGINE" ]; then
+  ENGINE="$(command -v longhouse-engine || printf '%s' "$HOME/.local/bin/longhouse-engine")"
+fi
 LONGHOUSE_HOOK_INPUT="$INPUT" \
 LONGHOUSE_HOOK_EVENT="$EVENT" \
 LONGHOUSE_HOOK_HOME="$LONGHOUSE_HOME" \
