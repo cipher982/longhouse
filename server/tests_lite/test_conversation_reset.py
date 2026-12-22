@@ -11,9 +11,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+from zerg.provider_contract.antigravity_hook_inbox import _ANTIGRAVITY_HOOK_SCRIPT
+from zerg.qa import antigravity_conversation_reset
 from zerg.qa.antigravity_conversation_reset import ISOLATED_WORKER_ENABLE_ENV
 from zerg.qa.antigravity_conversation_reset import _accept_workspace_trust_if_prompted
 from zerg.qa.antigravity_conversation_reset import run as run_antigravity_reset
+from zerg.qa.antigravity_hook_fixture import install_hook_resolver
 from zerg.qa.conversation_reset import classify_identity_transition
 from zerg.qa.conversation_reset import evaluate_reset_observation
 from zerg.qa.conversation_reset import execution_summary
@@ -36,7 +40,6 @@ from zerg.qa.provider_build_store import ProviderBuildRef
 from zerg.qa.universal_agent_harness import AdapterConfig
 from zerg.qa.universal_agent_harness import UniversalProviderAdapter
 from zerg.qa.universal_agent_harness import run_scenario
-from zerg.provider_contract.antigravity_hook_inbox import _ANTIGRAVITY_HOOK_SCRIPT
 
 
 def _build(provider: str, root: Path, *, provenance: str = "generated_fake") -> ProviderBuildRef:
@@ -430,6 +433,34 @@ def test_strict_profile_reports_stale_longhouse_alias_independently(tmp_path: Pa
     assert [item.outcome.value for item in assertions] == ["pass", "pass", "semantic_fail"]
 
 
+def test_antigravity_reset_resumes_via_the_launcher_without_inheriting_an_owner(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv(ISOLATED_WORKER_ENABLE_ENV, "1")
+    for key in ("LONGHOUSE_MANAGED_SESSION_ID", "LONGHOUSE_MANAGED_PROVIDER", "LONGHOUSE_RUN_ID"):
+        monkeypatch.setenv(key, "other-owner")
+    provider = tmp_path / "agy"
+    provider.write_text("#!/bin/sh\necho fixture-version\n", encoding="utf-8")
+    provider.chmod(0o700)
+    args = antigravity_conversation_reset.build_parser().parse_args(
+        ["--provider-bin", str(provider), "--longhouse-session-id", "factory-session", "--artifact-root", str(tmp_path)]
+    )
+
+    def observe(**kwargs):
+        assert kwargs["argv"] == [
+            "longhouse",
+            "antigravity",
+            "--antigravity-bin",
+            str(provider.resolve()),
+            "--resume-session",
+            "factory-session",
+        ]
+        assert not {"LONGHOUSE_MANAGED_SESSION_ID", "LONGHOUSE_MANAGED_PROVIDER", "LONGHOUSE_RUN_ID"} & kwargs["env"].keys()
+        raise RuntimeError("observed managed launch")
+
+    monkeypatch.setattr(antigravity_conversation_reset.ProviderPtySession, "start", observe)
+    with pytest.raises(RuntimeError, match="observed managed launch"):
+        run_antigravity_reset(args)
+
+
 def test_antigravity_live_reset_fails_closed_outside_isolated_worker(monkeypatch) -> None:
     monkeypatch.delenv(ISOLATED_WORKER_ENABLE_ENV, raising=False)
 
@@ -482,6 +513,20 @@ def test_antigravity_hook_keeps_provider_running_when_local_hook_fails(tmp_path:
     assert "continuing provider execution" in completed.stderr
 
 
+_HOOK_SESSION = "11111111-1111-4111-8111-111111111111"
+
+
+def _antigravity_hook_env(root: Path, session_id: str | None = _HOOK_SESSION) -> dict[str, str]:
+    resolver = install_hook_resolver(root / "test-engine", session_id)
+    return {
+        **os.environ,
+        "PATH": f"{resolver}{os.pathsep}{os.environ['PATH']}",
+        "LONGHOUSE_HOME": str(root),
+        "LONGHOUSE_MANAGED_PROVIDER": "antigravity",
+        "LONGHOUSE_MANAGED_SESSION_ID": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    }
+
+
 def test_antigravity_stop_with_background_tasks_still_running_ends_the_turn(tmp_path: Path) -> None:
     """agy's Stop says fullyIdle false while a background shell runs; the turn is still over."""
     script = tmp_path / "hook.sh"
@@ -492,11 +537,7 @@ def test_antigravity_stop_with_background_tasks_still_running_ends_the_turn(tmp_
     script.chmod(0o755)
     transcript = tmp_path / "conversation.json"
     transcript.write_text("{}", encoding="utf-8")
-    env = os.environ.copy()
-    env["LONGHOUSE_MANAGED_SESSION_ID"] = "11111111-1111-4111-8111-111111111111"
-    env["LONGHOUSE_MANAGED_PROVIDER"] = "antigravity"
-    env["LONGHOUSE_HOME"] = str(tmp_path)
-    env["LONGHOUSE_HOOK_ENGINE"] = str(tmp_path / "must-not-run")
+    env = _antigravity_hook_env(tmp_path)
 
     completed = subprocess.run(
         [str(script), "Stop"],
@@ -517,13 +558,13 @@ def test_antigravity_stop_with_background_tasks_still_running_ends_the_turn(tmp_
     assert completed.returncode == 0, completed.stderr
     [outbox] = list((tmp_path / "agent" / "outbox").glob("prs.*.json"))
     assert json.loads(outbox.read_text())["state"] == "idle"
-    [state_file] = list(tmp_path.rglob(f"{env['LONGHOUSE_MANAGED_SESSION_ID']}.json"))
+    [state_file] = list(tmp_path.rglob(f"{_HOOK_SESSION}.json"))
     state = json.loads(state_file.read_text())
     assert state["state"] == "idle"
     assert state["last_hook_event"] == "Stop"
 
 
-def test_antigravity_hook_publishes_managed_binding_intent_without_running_engine(tmp_path: Path) -> None:
+def test_antigravity_hook_uses_verified_channel_for_managed_binding_intent(tmp_path: Path) -> None:
     script = tmp_path / "hook.sh"
     script.write_text(
         _ANTIGRAVITY_HOOK_SCRIPT.replace("__LONGHOUSE_HOME__", str(tmp_path)),
@@ -532,11 +573,7 @@ def test_antigravity_hook_publishes_managed_binding_intent_without_running_engin
     script.chmod(0o755)
     transcript = tmp_path / "conversation.json"
     transcript.write_text("{}", encoding="utf-8")
-    env = os.environ.copy()
-    env["LONGHOUSE_MANAGED_SESSION_ID"] = "11111111-1111-4111-8111-111111111111"
-    env["LONGHOUSE_MANAGED_PROVIDER"] = "antigravity"
-    env["LONGHOUSE_HOME"] = str(tmp_path)
-    env["LONGHOUSE_HOOK_ENGINE"] = str(tmp_path / "must-not-run")
+    env = _antigravity_hook_env(tmp_path)
 
     completed = subprocess.run(
         [str(script), "Stop"],
@@ -559,7 +596,8 @@ def test_antigravity_hook_publishes_managed_binding_intent_without_running_engin
     assert len(outbox) == 1
     payload = json.loads(outbox[0].read_text())
     assert payload["control_path"] == "managed"
-    assert payload["session_id"] == env["LONGHOUSE_MANAGED_SESSION_ID"]
+    assert payload["session_id"] == _HOOK_SESSION
+    assert payload["session_id"] != env["LONGHOUSE_MANAGED_SESSION_ID"]
 
 
 def test_antigravity_stop_mirror_hint_keeps_wake_and_binding_on_canonical_source(tmp_path: Path) -> None:
@@ -578,14 +616,8 @@ def test_antigravity_stop_mirror_hint_keeps_wake_and_binding_on_canonical_source
     with tempfile.TemporaryDirectory(prefix="lh-agy-") as home:
         agent = Path(home) / "agent"
         agent.mkdir()
-        env = os.environ.copy()
-        env.update(
-            LONGHOUSE_HOME=home,
-            LONGHOUSE_MANAGED_PROVIDER="antigravity",
-            LONGHOUSE_MANAGED_SESSION_ID="11111111-1111-4111-8111-111111111111",
-            LONGHOUSE_ANTIGRAVITY_STATE_DIR=str(Path(home) / "sessions"),
-            LONGHOUSE_ANTIGRAVITY_INBOX_DIR=str(Path(home) / "inbox"),
-        )
+        env = _antigravity_hook_env(Path(home))
+        env["LONGHOUSE_ANTIGRAVITY_STATE_DIR"] = str(Path(home) / "sessions")
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
             listener.bind(str(agent / "transcript-wake.sock"))
             listener.listen(1)
@@ -609,12 +641,13 @@ def test_antigravity_stop_mirror_hint_keeps_wake_and_binding_on_canonical_source
         assert wake["file_len_hint"] == transcript.stat().st_size
         payload = json.loads(next((agent / "outbox").glob("prs.*.json")).read_text())
         assert payload["transcript_path"] == str(transcript)
-        state = json.loads((Path(home) / "sessions" / f"{env['LONGHOUSE_MANAGED_SESSION_ID']}.json").read_text())
+        state = json.loads((Path(home) / "sessions" / f"{_HOOK_SESSION}.json").read_text())
         assert state["transcript_path"] == str(transcript)
         assert mirror.read_bytes() == mirror_bytes
 
 
-def test_antigravity_hook_ignores_managed_identity_from_another_provider(tmp_path: Path) -> None:
+@pytest.mark.parametrize("parent_provider", ["claude", "antigravity"])
+def test_antigravity_hook_ignores_unverified_inherited_identity(tmp_path: Path, parent_provider: str) -> None:
     script = tmp_path / "hook.sh"
     script.write_text(
         _ANTIGRAVITY_HOOK_SCRIPT.replace("__LONGHOUSE_HOME__", str(tmp_path)),
@@ -624,11 +657,8 @@ def test_antigravity_hook_ignores_managed_identity_from_another_provider(tmp_pat
     transcript = tmp_path / "conversation.json"
     transcript.write_text("{}", encoding="utf-8")
     conversation_id = "22222222-2222-4222-8222-222222222222"
-    env = os.environ.copy()
-    env["LONGHOUSE_MANAGED_SESSION_ID"] = "11111111-1111-4111-8111-111111111111"
-    env["LONGHOUSE_MANAGED_PROVIDER"] = "claude"
-    env["LONGHOUSE_HOME"] = str(tmp_path)
-    env["LONGHOUSE_HOOK_ENGINE"] = str(tmp_path / "must-not-run")
+    env = _antigravity_hook_env(tmp_path, None)
+    env["LONGHOUSE_MANAGED_PROVIDER"] = parent_provider
 
     completed = subprocess.run(
         [str(script), "Stop"],
@@ -649,6 +679,8 @@ def test_antigravity_hook_ignores_managed_identity_from_another_provider(tmp_pat
     assert completed.returncode == 0
     state = json.loads((tmp_path / "managed-local" / "antigravity" / "sessions" / f"{conversation_id}.json").read_text())
     assert state["session_id"] == conversation_id
+    [outbox] = (tmp_path / "agent" / "outbox").glob("prs.*.json")
+    assert json.loads(outbox.read_text())["control_path"] == "unmanaged"
 
 
 def test_antigravity_hook_skips_managed_state_in_acp_console_mode(tmp_path: Path) -> None:
@@ -661,13 +693,8 @@ def test_antigravity_hook_skips_managed_state_in_acp_console_mode(tmp_path: Path
     transcript = tmp_path / "brain" / "22222222-2222-4222-8222-222222222222" / ".system_generated" / "logs" / "transcript_full.jsonl"
     transcript.parent.mkdir(parents=True)
     transcript.write_text("{}\n", encoding="utf-8")
-    env = os.environ.copy()
-    env.update(
-        LONGHOUSE_HOME=str(tmp_path),
-        LONGHOUSE_MANAGED_PROVIDER="antigravity",
-        LONGHOUSE_MANAGED_SESSION_ID="11111111-1111-4111-8111-111111111111",
-        LONGHOUSE_ANTIGRAVITY_ACP_MODE="1",
-    )
+    env = _antigravity_hook_env(tmp_path)
+    env["LONGHOUSE_ANTIGRAVITY_ACP_MODE"] = "1"
 
     completed = subprocess.run(
         [str(script), "PreInvocation"],
@@ -714,14 +741,7 @@ def test_antigravity_hook_does_not_let_swarm_worker_hijack_bound_helm_session(tm
     pending_msg.write_text(json.dumps({"id": "msg-1", "text": "coordinator only", "intent": "send"}), encoding="utf-8")
     pending_msg.chmod(0o600)
 
-    env = os.environ.copy()
-    env.update(
-        LONGHOUSE_HOME=str(tmp_path),
-        LONGHOUSE_MANAGED_PROVIDER="antigravity",
-        LONGHOUSE_MANAGED_SESSION_ID=managed_session_id,
-        LONGHOUSE_ANTIGRAVITY_STATE_DIR=str(state_dir),
-        LONGHOUSE_ANTIGRAVITY_INBOX_DIR=str(inbox_dir),
-    )
+    env = _antigravity_hook_env(tmp_path, managed_session_id)
 
     # First hook binds the Helm session to its primary conversation id.
     first = subprocess.run(

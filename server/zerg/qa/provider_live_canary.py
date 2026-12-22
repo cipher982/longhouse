@@ -1482,10 +1482,9 @@ def _run_antigravity_hook_inbox_contract(root: Path) -> dict[str, Any]:
     try:
         from zerg.provider_contract.antigravity_hook_inbox import _ANTIGRAVITY_HOOK_SCRIPT_NAME
         from zerg.provider_contract.antigravity_hook_inbox import _ensure_antigravity_runtime_plugin
-        from zerg.provider_contract.antigravity_hook_inbox import antigravity_inbox_dir
-        from zerg.provider_contract.antigravity_hook_inbox import antigravity_state_dir
         from zerg.provider_contract.antigravity_hook_inbox import enqueue_antigravity_message
         from zerg.provider_contract.antigravity_hook_inbox import wait_for_antigravity_message_claim
+        from zerg.qa.antigravity_hook_fixture import install_hook_resolver
     except Exception as exc:
         return _fail("antigravity_hook_import_failed", f"{type(exc).__name__}: {exc}")
 
@@ -1513,18 +1512,16 @@ def _run_antigravity_hook_inbox_contract(root: Path) -> dict[str, Any]:
         )
 
     session_id = f"antigravity-provider-live-{secrets.token_hex(6)}"
-    inbox_dir = antigravity_inbox_dir(session_id, config_dir)
-    state_dir = antigravity_state_dir(config_dir)
-    env = os.environ.copy()
-    env.update(
-        {
+
+    def hook_env(directory: str, owner: str) -> dict[str, str]:
+        resolver = install_hook_resolver(contract_root / directory, owner)
+        return {
             "LONGHOUSE_HOOK_PYTHON": sys.executable,
-            "LONGHOUSE_MANAGED_SESSION_ID": session_id,
-            "LONGHOUSE_ANTIGRAVITY_INBOX_DIR": str(inbox_dir),
-            "LONGHOUSE_ANTIGRAVITY_STATE_DIR": str(state_dir),
-            "PATH": os.defpath,
+            "LONGHOUSE_HOME": str(contract_root / ".longhouse"),
+            "PATH": os.pathsep.join((str(resolver), str(Path(sys.executable).parent), os.defpath)),
         }
-    )
+
+    env = hook_env("test-engine", session_id)
 
     def event_payload(step: int) -> dict[str, Any]:
         return {
@@ -1623,10 +1620,7 @@ def _run_antigravity_hook_inbox_contract(root: Path) -> dict[str, Any]:
         )
 
     empty_session_id = f"{session_id}-empty"
-    empty_env = dict(env)
-    empty_env["LONGHOUSE_MANAGED_SESSION_ID"] = empty_session_id
-    empty_env["LONGHOUSE_ANTIGRAVITY_INBOX_DIR"] = str(antigravity_inbox_dir(empty_session_id, config_dir))
-    empty_env["LONGHOUSE_ANTIGRAVITY_STATE_DIR"] = str(antigravity_state_dir(config_dir))
+    empty_env = hook_env("empty-engine", empty_session_id)
     empty_stop_result, empty_stop_response = _invoke_antigravity_hook(
         hook_script=hook_script,
         event="Stop",

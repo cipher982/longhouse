@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from zerg.provider_contract.antigravity_hook_inbox import _ANTIGRAVITY_HOOK_SCRIPT
+from zerg.qa.antigravity_hook_fixture import install_hook_resolver
 
 SESSION_ID = "11111111-1111-4111-8111-111111111111"
 
@@ -42,15 +43,7 @@ def _run_hook(tmp_path: Path, event: str, intent: str | None, text: str = "queue
         path = inbox / "msg-msg1.json"
         path.write_text(json.dumps(message), encoding="utf-8")
         path.chmod(0o600)
-    resolver = tmp_path / "longhouse-engine"
-    resolver.write_text(f"""#!/bin/sh
-[ "$*" = "managed-channel antigravity" ] || exit 1
-if [ -r "/proc/$PPID/comm" ]; then
-  [ "$(cat /proc/$PPID/comm)" = bash ] || exit 1
-fi
-echo '{{"sessionId":"{SESSION_ID}"}}'
-""")
-    resolver.chmod(0o700)
+    install_hook_resolver(tmp_path, SESSION_ID)
     env = os.environ.copy()
     env.update(
         PATH=f"{tmp_path}:{env['PATH']}",

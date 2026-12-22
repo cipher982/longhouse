@@ -161,33 +161,24 @@ if "--print" not in args:
     print("unexpected fake agy args: " + json.dumps(args), file=sys.stderr)
     raise SystemExit(2)
 
-# Resolve the inbox the way the shipped hook does in a managed launch.
-assert os.environ.get("LONGHOUSE_MANAGED_PROVIDER") == "antigravity"
-inbox = (
-    pathlib.Path(os.environ["LONGHOUSE_HOME"])
-    / "managed-local"
-    / "antigravity"
-    / "inbox"
-    / os.environ["LONGHOUSE_MANAGED_SESSION_ID"]
+# Exercise the installed command. The fake provider must never claim the
+# inbox itself or learn a session id from the shell.
+import shlex
+import subprocess
+
+assert "LONGHOUSE_MANAGED_SESSION_ID" not in os.environ
+assert "LONGHOUSE_MANAGED_PROVIDER" not in os.environ
+hooks = json.loads((pathlib.Path.home() / ".gemini/config/hooks.json").read_text())
+command = hooks["longhouse-runtime"]["PreInvocation"][0]["command"]
+reply = subprocess.run(
+    shlex.split(command),
+    input=json.dumps({{"conversationId": "fake-conversation", "workspacePaths": [os.getcwd()]}}),
+    text=True,
+    capture_output=True,
+    check=True,
 )
-pending = sorted(inbox.glob("msg-*.json"))
-if not pending:
-    print("NO_PENDING_INPUT")
-    raise SystemExit(0)
-path = pending[0]
-payload = json.loads(path.read_text())
-claim_dir = inbox / "claimed"
-claim_dir.mkdir(parents=True, exist_ok=True)
-payload.update({{
-    "claimed_at": "2026-01-01T00:00:00Z",
-    "claimed_by": "fake-agy",
-    "hook_event": "PreInvocation",
-    "conversation_id": "fake-conversation",
-    "step_index": "",
-}})
-(claim_dir / ("claimed-" + path.name)).write_text(json.dumps(payload))
-path.unlink()
-match = re.search(r"reply exactly ([A-Za-z0-9_]+)", payload.get("text", ""))
+message = json.loads(reply.stdout)["injectSteps"][0]["userMessage"]
+match = re.search(r"reply exactly ([A-Za-z0-9_]+)", message)
 marker = match.group(1) if match else "MISSING_MARKER"
 {stdout_expr}
 """,
@@ -504,6 +495,7 @@ def test_antigravity_real_agy_send_canary_requires_model_visible_marker() -> Non
         assert agy["marker_in_stdout"] is True
         assert agy["baseline_in_stdout"] is False
         assert agy["matching_claim"]["hook_event"] == "PreInvocation"
+        assert agy["channel_resolver"] == "fixture"
         assert agy["pending_files_after"] == []
         # The run must own a HOME the shadow scanner does not watch, or the
         # canary files its own conversations into the curated timeline.
