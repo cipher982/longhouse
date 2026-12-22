@@ -755,6 +755,8 @@ export interface AgentEvent {
   tool_intent_source?: "authored" | "derived" | null;
   /** The call's literal target (full command, path, pattern or URL); shown on hover. */
   tool_target?: string | null;
+  /** The call returned because its work moved to the background: the provider's task id, as in `delegation.items`. */
+  background_task_id?: string | null;
   message_phase?: "commentary" | "final_answer" | null;
   reasoning_withheld?: boolean;
   task_notification?: TaskNotificationPayload | null;

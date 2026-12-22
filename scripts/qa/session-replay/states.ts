@@ -11,8 +11,17 @@ const T0 = TAPE_EPOCH;
 let nextId = 700_000;
 const ts = (ms: number) => new Date(T0 + ms).toISOString();
 
-const row = (role: string, at: number, over: Record<string, unknown>): Item =>
-  projectionEvent(makeEvent(nextId++, role, ts(at), over as never), SESSION_ID);
+/** The host serves a shell call's literal command beside what the agent says it is for. */
+const row = (role: string, at: number, over: Record<string, unknown>): Item => {
+  const command = role === "assistant" ? (over.tool_input_json as { command?: string } | undefined)?.command : undefined;
+  return projectionEvent(makeEvent(nextId++, role, ts(at), { ...(command ? { tool_target: command } : {}), ...over } as never), SESSION_ID);
+};
+
+const POOL = {
+  command: "ssh -o ConnectTimeout=15 cube 'grep -vE \"^#|^$\" /usr/lib/udev/rules.d/64-btrfs.rules; udevadm info /dev/sda1 | grep SYSTEMD_READY'\nsudo systemctl start mnt-storage.mount",
+  description: "Allow the single-drive pool to mount, then restart its services",
+  timeout: 400_000,
+};
 
 interface CallSpec { tool: string; input: Record<string, unknown>; output: string; failed?: boolean; intent?: string }
 
@@ -175,6 +184,21 @@ export function stateTapes(): Tape[] {
     tape("long_silent_call", "One call runs for a long time with no output.", (b) => {
       b.think("This build takes a while.").push({ kind: "activity", state: "executing", headline: "Build the release image" }, 10);
       b.call({ tool: "Bash", input: { command: "make image", description: "Build the release image" }, output: "built", intent: "Build the release image" }, 4_000).say(FINAL).end();
+    }),
+    tape("near_timeout", "A long command, 8 seconds from its declared timeout.", (b) => {
+      const call = (over: Record<string, unknown>) => row("assistant", b.clock - 392_000, { tool_name: "Bash", tool_input_json: POOL, tool_call_id: "replay-pool", tool_intent: POOL.description, tool_intent_source: "authored", ...over });
+      b.call(bash(1)).push({ kind: "activity", state: "executing" }, 10).push({ kind: "ingest", items: [call({ tool_call_state: "running" })] }, 3_000);
+      b.push({ kind: "ingest", items: [row("tool", b.clock, { tool_name: "Bash", tool_call_id: "replay-pool", tool_output_text: "ok", tool_call_state: "completed" })] }, 100).say(FINAL).end();
+    }),
+    tape("background_command", "A command moves to the background; the agent works on, then stops to wait for it.", (b) => {
+      const call = row("assistant", b.clock, { tool_name: "Bash", tool_input_json: POOL, tool_call_id: "replay-pool", tool_call_state: "running", tool_intent: POOL.description, tool_intent_source: "authored" });
+      b.push({ kind: "activity", state: "executing" }, 10).push({ kind: "ingest", items: [call] }, 600);
+      b.push({ kind: "ingest", items: [
+        { ...call, event: { ...call.event!, tool_call_state: "completed", background_task_id: "b1" } } as Item,
+        row("tool", b.clock, { tool_name: "Bash", tool_call_id: "replay-pool", tool_output_text: "Command running in background with ID: b1", tool_call_state: "completed" }),
+      ] }, 50);
+      b.push({ kind: "activity", state: "thinking" }, 2_500).push({ kind: "activity", state: "thinking", waitsOn: { id: "b1", description: POOL.description } }, 3_000);
+      b.push({ kind: "activity", state: "thinking" }, 200).say(FINAL).end();
     }),
     tape("subagents", "Three workers start, run and finish; the agent waits on them.", (b) => {
       b.call(read(1)).push({ kind: "activity", state: "executing", headline: "Waiting on 3 agents", agents: ["Audit web", "Audit iOS", "Audit server"] }, 500);

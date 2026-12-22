@@ -1149,6 +1149,172 @@ details.trail .tool-meta {
   font-size: 13.5px;
 }
 
+/* The live line (liveLine.ts): one height whatever the agent does, and at rest,
+   so no step moves the page. It warms for ten minutes in coarse steps: the
+   phone repaints it a few times a minute, not every frame. */
+.live.row {
+  margin-bottom: 0;
+  color: #d4a359;
+}
+
+.live[data-step="tool"] {
+  animation: live-heat 600s steps(60) var(--live-age, 0s) both;
+}
+
+@keyframes live-heat {
+  to { color: #ff8420; }
+}
+
+.live .live-line {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  min-height: 0;
+  padding: 0 2px;
+  list-style: none;
+  white-space: nowrap;
+  background: none;
+}
+
+.live summary.live-line::-webkit-details-marker,
+.live summary.live-line::before,
+.live summary.live-line::after {
+  display: none;
+}
+
+.live.is-new .live-line {
+  animation: live-in 200ms ease both;
+}
+
+@keyframes live-in {
+  from { opacity: 0; }
+}
+
+.live-node {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  border: 1.5px solid currentColor;
+}
+
+.live[data-step="tool"] .live-node {
+  background: currentColor;
+  box-shadow: 0 0 8px currentColor;
+}
+
+.live[data-step="writing"] .live-node {
+  width: 3px;
+  height: 14px;
+  margin: 0 3px;
+  border: 0;
+  border-radius: 2px;
+  background: var(--text);
+}
+
+.live[data-step="rest"] .live-line {
+  visibility: hidden;
+}
+
+.live-prompt {
+  flex: none;
+  font: 13px ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+.live-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+  font-size: 14px;
+}
+
+.live-text.is-command {
+  font: 13px ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+.live[data-step="thinking"] .live-text {
+  color: var(--secondary);
+  font-style: italic;
+}
+
+.live-note {
+  flex: none;
+  color: var(--secondary);
+  font-size: 12px;
+}
+
+.live-clock {
+  flex: none;
+  font: 12px ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.live[data-step="thinking"] .live-clock,
+.live[data-step="writing"] .live-clock,
+.live-timeout {
+  color: var(--tertiary);
+}
+
+.live-bar {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  bottom: 1px;
+  height: 1px;
+  background: currentColor;
+  transform: scaleX(0);
+  transform-origin: 0 0;
+  animation: live-bar var(--live-timeout) steps(120) var(--live-age, 0s) both;
+}
+
+@keyframes live-bar {
+  to { transform: scaleX(1); }
+}
+
+.live-body {
+  padding: 2px 0 8px 19px;
+  color: var(--secondary);
+}
+
+.live-body p {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+
+.live-call + .live-call {
+  margin-top: 12px;
+}
+
+.live-body pre {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  font-size: 12px;
+}
+
+.live-body pre,
+.live-body pre code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.live-body .live-output {
+  margin-top: 6px;
+  padding-left: 9px;
+  border-left: 1.5px solid var(--trace);
+  color: var(--tertiary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live.is-new .live-line {
+    animation: none;
+  }
+}
+
 /* A run of thoughts and calls between messages, stacked into one row. */
 details.steps {
   margin-left: 2px;

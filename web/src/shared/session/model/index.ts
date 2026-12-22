@@ -92,7 +92,7 @@ export {
 } from "./providerNotice";
 
 export { describeCompaction } from "./compaction";
-export { foldWork, stretchCalls } from "./workStretch";
+export { foldWork, stretchCalls, stretchWithout } from "./workStretch";
 export type { FoldedItem, WorkStretch } from "./workStretch";
 export { holdLive, unsavedLive, withLive, withLiveOutput } from "./liveItems";
 export {
@@ -106,3 +106,16 @@ export {
   timelineItemTime,
 } from "./readingMemory";
 export type { ReadingMemory, ReadingRow } from "./readingMemory";
+
+export {
+  backgroundRunningCalls,
+  callText,
+  currentRunningCalls,
+  declaredTimeoutSeconds,
+  LIVE_LINE_ID,
+  LIVE_OUTPUT_LINES,
+  liveOutput,
+  liveStep,
+  type CallText,
+  type LiveStep,
+} from "./liveStep";

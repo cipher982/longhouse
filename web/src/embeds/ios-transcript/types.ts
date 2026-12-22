@@ -86,6 +86,20 @@ export interface AttachmentSummary {
   thumbDataUrl?: string | null;
 }
 
+/** What the agent is on right now (shared/session/model/liveStep.ts). */
+export interface LiveRow {
+  step: "tool" | "writing" | "background" | "thinking" | "rest";
+  /** Changes when the step does. */
+  key: string;
+  text: string;
+  /** `text` is a literal command, drawn after a `$`. */
+  isCommand?: boolean;
+  note?: string | null;
+  sinceMs?: number | null;
+  timeoutSeconds?: number | null;
+  calls: { text: string | null; target: string | null; isCommand: boolean; output: string | null }[];
+}
+
 export interface TranscriptItem {
   id: string;
   kind: string;
@@ -146,6 +160,8 @@ export interface TranscriptItem {
   narrationTrail?: boolean;
   /** Rows stacked in a `steps` row (`stackSteps.ts`). */
   steps?: TranscriptItem[];
+  /** The line that closes the transcript (`live` rows). */
+  live?: LiveRow | null;
   /** Slash-command chip, receipt line and tap-for-details info on a user row. */
   command?: CommandPresentation | null;
   /** Divider shown under an assistant reply that ended an active `/goal`. */
@@ -175,6 +191,17 @@ export interface LiteBodiesPayload {
   unavailable?: string[];
 }
 
+/** Native's reading of the session's state (`TranscriptWork` in WebTranscriptPayloadBuilder.swift). */
+export interface TranscriptWork {
+  working: boolean;
+  waiting: boolean;
+  turnStartedAt?: string | null;
+  thinkingLabel?: string | null;
+  /** The registry of background work: when it was read, and what it lists. */
+  registryObservedAt?: string | null;
+  tasks?: { id: string; status: string; description?: string | null; startedAt?: string | null }[];
+}
+
 /** Served events and native state: the renderer builds the rows. */
 export interface TranscriptProjection {
   items: AgentSessionProjectionItem[];
@@ -183,6 +210,8 @@ export interface TranscriptProjection {
   provider?: string | null;
   /** The agent is known to be at rest: a call still marked running here is not. */
   atRest?: boolean;
+  /** The agent's state, for the line that closes an open session's transcript. */
+  work?: TranscriptWork | null;
   liteBodies?: LiteBodiesPayload;
   overlay?: OverlayRow[];
 }

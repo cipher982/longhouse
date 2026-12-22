@@ -27,10 +27,11 @@ SNAP = r"""(() => {
       command: e.querySelector(".tl-action__head")?.title || "", tool: txt(e.querySelector(".tl-action__name")), tail: (e.querySelector(".tl-run__tail")?.innerText || ""), full: txt(e)})),
     rows: q("[data-row-kind]").map((e) => ({id: e.id, kind: e.dataset.rowKind, live: e.dataset.live || "", text: txt(e).slice(0, 200)})),
     // The state strip: header pill and composer ledger on desktop; at phone width the header only shows a dot, so the composer's own text counts.
-    // NOW: the state in a word or two. The call itself, and what it prints, are the work box's.
-    live: txt(document.querySelector(".session-chat-composer__head-label")),
-    work: q('[data-testid="session-work-window"] .tl-work-window__call.is-running').map((e) => ({text: txt(e), tool: txt(e.querySelector(".tl-work-window__name")) || (txt(e.querySelector(".tl-work-window__icon")) === "$" ? "Shell" : ""), command: e.title})),
-    workOutput: txt(document.querySelector('[data-testid="session-work-output"]')),
+    // What the agent is on is the line that closes the transcript; the composer has the turn.
+    live: txt(document.querySelector('[data-testid="session-live-line"] .tl-live__row:not(.is-leaving)')) || txt(document.querySelector(".session-chat-composer__head-label")),
+    work: q('[data-testid="session-live-line"][data-step="tool"] .tl-live__row:not(.is-leaving)').map((e) => ({text: txt(e), tool: txt(e.querySelector(".tl-live__name")) || (e.querySelector(".tl-live__prompt") ? "Shell" : ""), command: txt(e.querySelector(".tl-live__command"))})),
+    composer: txt(document.querySelector('[data-testid="session-chat-composer-head"]')),
+    workOutput: txt(document.querySelector('[data-testid="session-live-output"]')),
     workSaid: txt(document.querySelector('[data-testid="session-work-said"]')),
     ribbon: [...["session-control-strip", "live-work-ribbon", "session-activity-strip"]
       .map((id) => txt(document.querySelector(`[data-testid="${id}"]`))), txt(document.querySelector('[class*="composer"]')).slice(0, 160)].filter(Boolean).join(" || "),
@@ -218,10 +219,12 @@ while not os.path.exists(C["stop_file"]) and time.monotonic() - ready_t < 120:
     if any(w and w in s.get("workSaid", "") for w in thinking_words):
         seen("thinking_window")
         first.setdefault("thinking_window_text", s["workSaid"][:200])
-    # The work box is where a running call shows while it runs, with its newest output under it. NOW never repeats either.
-    said = [w for w in (call_marker, *tail_words, *thinking_words) if w and w in s["live"]]
+    # The live line is where a running call shows while it runs; opened, it has the newest output. The composer never repeats either.
+    said = [w for w in (call_marker, *tail_words, *thinking_words) if w and w in s["composer"]]
     if said:
-        now_leaks.add(f"{said} in {s['live'][:120]!r}")
+        now_leaks.add(f"{said} in {s['composer'][:120]!r}")
+    if s["work"]:
+        js("""document.querySelector('[data-testid="session-live-line"] .tl-live__line[aria-expanded="false"]')?.click()""")
     for call in s["work"]:
         if call_marker and call_marker in call["text"] + call["command"]:
             seen("run_row")
@@ -292,7 +295,7 @@ if scenario == "thinking":
 elif scenario == "tool":
     want = {"claude": "Bash", "antigravity": "run_command", "omp": "bash", "pi": "bash", "codex": "exec"}.get(C["provider"], "")
     if "run_row" not in first:
-        failures.append("no running call appeared during the turn (no running row, and the work box never named the command)")
+        failures.append("no running call appeared during the turn (no running row, and the live line never named the command)")
     else:
         # The row names its tool in a label, or is headlined by it when it has nothing better.
         # A shell tool's display name is "Shell" in every provider; the raw name also counts.

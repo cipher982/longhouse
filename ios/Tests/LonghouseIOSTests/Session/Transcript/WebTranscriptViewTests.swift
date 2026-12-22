@@ -99,6 +99,22 @@ final class WebTranscriptViewTests: XCTestCase {
         XCTAssertEqual(overlay.first?["phase"] as? String, "queued")
     }
 
+    /// The document draws its live line from `work`; without a session it draws none.
+    func testPayloadCarriesWorkOnlyForALoadedSession() throws {
+        XCTAssertNil(WebTranscriptView.TranscriptWork(detail: nil))
+        let data = WebTranscriptView.payloadData(
+            serverURL: nil,
+            projectionItems: [],
+            subagents: [],
+            submittedInputs: [],
+            errorMessage: nil,
+            liteBodies: LiteBodyState()
+        )
+        let root = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let projection = try XCTUnwrap(root["projection"] as? [String: Any])
+        XCTAssertTrue(projection["work"] is NSNull)
+    }
+
     func testOverlayDropsSubmittedInputWhenDurableEventHasSameSessionInputId() {
         let rows = WebTranscriptView.overlayRows(
             projectionItems: [projectionItem(makeUserEvent(

@@ -16,6 +16,8 @@ import { stackSteps, type StepLayout } from "./stackSteps";
 import { holdLive, unsavedLive, withLive, withLiveOutput } from "../../shared/session/model/liveItems";
 import { isLivePreviewEvent } from "../../shared/session/model/timelineModel";
 import type { AgentSessionProjectionItem } from "../../shared/api/agents";
+import { parseUTC } from "../../shared/lib/dateUtils";
+import type { LiveStepState } from "../../shared/session/model/liveStep";
 import { presentTranscriptWithTimes } from "../../shared/session/model/presentTranscript";
 import {
   isSessionRunningState,
@@ -176,6 +178,24 @@ function withHeldLive({ items, provider, atRest }: TranscriptProjection): AgentS
   return withLiveOutput(withLive(saved, held, sessionId, { provider, stoppedAt }), preview);
 }
 
+function liveState({ work }: TranscriptProjection): LiveStepState | null {
+  if (!work) return null;
+  const time = (stamp: string | null | undefined) => (stamp ? parseUTC(stamp).getTime() || null : null);
+  return {
+    working: work.working,
+    waiting: work.waiting,
+    // Native says at rest only once it knows, so a live row always outranks it (as in withHeldLive).
+    observedAtMs: null,
+    turnStartMs: time(work.turnStartedAt),
+    thinkingLabel: work.thinkingLabel,
+    delegation: {
+      state: work.registryObservedAt ? (work.tasks?.length ? "pending" : "none") : "unknown",
+      observed_at: work.registryObservedAt,
+      items: (work.tasks ?? []).map((task) => ({ id: task.id, kind: "task", status: task.status, description: task.description, started_at: task.startedAt })),
+    } as LiveStepState["delegation"],
+  };
+}
+
 /// Native sends served events and its own state; the shared model builds the
 /// rows, so this document and the web timeline cannot disagree.
 function presentProjection(projection: TranscriptProjection): { items: TranscriptItem[]; rowTimes: Map<string, number> } {
@@ -186,6 +206,7 @@ function presentProjection(projection: TranscriptProjection): { items: Transcrip
     serverUrl: projection.serverUrl ? "lh-media://server" : undefined,
     provider: projection.provider,
     overlay: projection.overlay,
+    work: liveState(projection),
     liteBodies: lite
       ? {
           bodies: new Map((lite.bodies ?? []).map((body) => [body.cursor, body])),
@@ -447,11 +468,13 @@ export function renderTranscript(
     });
   });
   transcriptFrames.set(sequence, frame);
+  // The live line is not a row of the transcript: native waits for the row it sent.
+  const lastRow = currentItems.filter((item) => item.kind !== "live").at(-1);
   return {
     decode_ms: decodeMs,
     present_ms: presentMs,
-    row_count: currentItems.length,
-    latest_item_id: currentItems.length > 0 ? currentItems[currentItems.length - 1].id : null,
+    row_count: currentItems.filter((item) => item.kind !== "live").length,
+    latest_item_id: lastRow?.id ?? null,
     html_ms: result.html_ms,
     dom_ms: result.dom_ms,
     stick_to_bottom: isStickingToBottom(),

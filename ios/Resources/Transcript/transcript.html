@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-uN8jLN96U0UH3S3KmbSP8pRvLrMSVw5d/nB/Eywsd/U='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-znXI7XwHlha2cEa/lf+5ea/U1SAUnNJi2WhgmLKRHaQ='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -1154,6 +1154,172 @@ details.trail .tool-meta {
 .message.assistant.commentary .message-content {
   color: var(--secondary);
   font-size: 13.5px;
+}
+
+/* The live line (liveLine.ts): one height whatever the agent does, and at rest,
+   so no step moves the page. It warms for ten minutes in coarse steps: the
+   phone repaints it a few times a minute, not every frame. */
+.live.row {
+  margin-bottom: 0;
+  color: #d4a359;
+}
+
+.live[data-step="tool"] {
+  animation: live-heat 600s steps(60) var(--live-age, 0s) both;
+}
+
+@keyframes live-heat {
+  to { color: #ff8420; }
+}
+
+.live .live-line {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  min-height: 0;
+  padding: 0 2px;
+  list-style: none;
+  white-space: nowrap;
+  background: none;
+}
+
+.live summary.live-line::-webkit-details-marker,
+.live summary.live-line::before,
+.live summary.live-line::after {
+  display: none;
+}
+
+.live.is-new .live-line {
+  animation: live-in 200ms ease both;
+}
+
+@keyframes live-in {
+  from { opacity: 0; }
+}
+
+.live-node {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  border: 1.5px solid currentColor;
+}
+
+.live[data-step="tool"] .live-node {
+  background: currentColor;
+  box-shadow: 0 0 8px currentColor;
+}
+
+.live[data-step="writing"] .live-node {
+  width: 3px;
+  height: 14px;
+  margin: 0 3px;
+  border: 0;
+  border-radius: 2px;
+  background: var(--text);
+}
+
+.live[data-step="rest"] .live-line {
+  visibility: hidden;
+}
+
+.live-prompt {
+  flex: none;
+  font: 13px ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+.live-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+  font-size: 14px;
+}
+
+.live-text.is-command {
+  font: 13px ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+.live[data-step="thinking"] .live-text {
+  color: var(--secondary);
+  font-style: italic;
+}
+
+.live-note {
+  flex: none;
+  color: var(--secondary);
+  font-size: 12px;
+}
+
+.live-clock {
+  flex: none;
+  font: 12px ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.live[data-step="thinking"] .live-clock,
+.live[data-step="writing"] .live-clock,
+.live-timeout {
+  color: var(--tertiary);
+}
+
+.live-bar {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  bottom: 1px;
+  height: 1px;
+  background: currentColor;
+  transform: scaleX(0);
+  transform-origin: 0 0;
+  animation: live-bar var(--live-timeout) steps(120) var(--live-age, 0s) both;
+}
+
+@keyframes live-bar {
+  to { transform: scaleX(1); }
+}
+
+.live-body {
+  padding: 2px 0 8px 19px;
+  color: var(--secondary);
+}
+
+.live-body p {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+
+.live-call + .live-call {
+  margin-top: 12px;
+}
+
+.live-body pre {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  font-size: 12px;
+}
+
+.live-body pre,
+.live-body pre code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.live-body .live-output {
+  margin-top: 6px;
+  padding-left: 9px;
+  border-left: 1.5px solid var(--trace);
+  color: var(--tertiary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live.is-new .live-line {
+    animation: none;
+  }
 }
 
 /* A run of thoughts and calls between messages, stacked into one row. */
@@ -5832,7 +5998,8 @@ summary:has(> .run-dot) {
 		for (const el of nodes) {
 			const raw = Number(el.getAttribute("data-started-at-ms"));
 			if (isStaleRunningStart(raw, nowMs)) continue;
-			el.textContent = formatRunningElapsed(raw, nowMs);
+			const from = Number(el.getAttribute("data-clock-from") ?? 0);
+			el.textContent = nowMs - raw >= from * 1e3 ? formatRunningElapsed(raw, nowMs) : "";
 			updated += 1;
 		}
 		return updated;
@@ -5949,6 +6116,40 @@ summary:has(> .run-dot) {
           ${options ? `<div class="question-options" aria-label="Answer options">${options}</div>` : ""}
         </article>
       `;
+	}
+	// src/embeds/ios-transcript/liveLine.ts
+	/** A step shorter than this never shows a clock, unless it has a timeout. */
+	var CLOCK_FROM_S = 2;
+	var shownKey = null;
+	function liveLine(item, nowMs = Date.now()) {
+		const live = item.live;
+		if (!live) return "";
+		const isNew = shownKey !== null && shownKey !== live.key;
+		shownKey = live.key;
+		const seconds = live.sinceMs != null ? Math.max(0, (nowMs - live.sinceMs) / 1e3) : null;
+		const since = seconds != null ? ` style="--live-age:-${seconds.toFixed(1)}s;--live-timeout:${live.timeoutSeconds ?? 0}s"` : "";
+		const from = live.timeoutSeconds ? 0 : CLOCK_FROM_S;
+		const clock = live.sinceMs != null ? `<span class="live-clock"><span data-started-at-ms="${Math.round(live.sinceMs)}" data-clock-from="${from}">${seconds >= from ? formatRunningElapsed(live.sinceMs, nowMs) : ""}</span>${live.timeoutSeconds ? `<span class="live-timeout"> / ${formatRunningElapsed(0, live.timeoutSeconds * 1e3)}</span>` : ""}</span>` : "";
+		const line = `
+            <span class="live-node" aria-hidden="true"></span>
+            ${live.isCommand ? "<span class=\"live-prompt\" aria-hidden=\"true\">$</span>" : ""}
+            <span class="live-text${live.isCommand ? " is-command" : ""}">${escapeHtml$1(live.text)}</span>
+            ${live.note ? `<span class="live-note">${escapeHtml$1(live.note)}</span>` : ""}
+            ${clock}
+            ${live.timeoutSeconds ? "<span class=\"live-bar\" aria-hidden=\"true\"></span>" : ""}`;
+		const attributes = `class="live row${isNew ? " is-new" : ""}" data-testid="session-live-line" data-step="${live.step}"${since}`;
+		if (live.calls.length === 0) return `<div ${attributes}><div class="live-line">${line}</div></div>`;
+		const calls = live.calls.map((call) => `
+            <div class="live-call">
+              ${call.text ? `<p>${escapeHtml$1(call.text)}</p>` : ""}
+              ${call.target ? `<pre><code>${call.isCommand ? "$ " : ""}${escapeHtml$1(call.target)}</code></pre>` : ""}
+              ${call.output ? `<pre class="live-output"><code>${escapeHtml$1(call.output)}</code></pre>` : ""}
+            </div>`).join("");
+		return `
+        <details ${attributes} data-open-key="${escapeHtml$1(live.key)}">
+          <summary class="live-line">${line}</summary>
+          <div class="live-body">${calls}</div>
+        </details>`;
 	}
 	// src/embeds/ios-transcript/steps.ts
 	var rowsOf = /* @__PURE__ */ new WeakMap();
@@ -6256,6 +6457,7 @@ summary:has(> .run-dot) {
 		if (item.kind === "tool") return toolDetails(item);
 		if (item.kind === "activityGroup") return activityGroup(item);
 		if (item.kind === "steps") return stepsRow(item);
+		if (item.kind === "live") return liveLine(item);
 		return "";
 	}
 	function renderItem(item, index, recovered = false) {
@@ -6735,7 +6937,8 @@ summary:has(> .run-dot) {
 			subtitle: hint(rows),
 			steps: flattenSteps(rows)
 		};
-		const running = rows.filter((row) => row.status === "running").length;
+		const isRunning = (call) => call.status === "running" || call.status === "still running";
+		const running = rows.flatMap((row) => row.kind === "activityGroup" && row.calls ? row.calls : [row]).filter(isRunning).length;
 		if (failed) item.status = `${failed} failed`;
 		else if (running) item.status = `${running} running`;
 		item.output = runningCall(rows)?.output;
@@ -8635,6 +8838,19 @@ summary:has(> .run-dot) {
 			color: "success"
 		}
 	};
+	var COLOR_TOKEN_TO_CSS = {
+		brand: "var(--color-brand-primary)",
+		cyan: "var(--color-neon-cyan)",
+		success: "var(--color-intent-success)",
+		warning: "var(--color-intent-warning)",
+		secondary: "var(--color-neon-secondary)",
+		tertiary: "var(--color-text-tertiary)",
+		accent: "var(--color-brand-accent)",
+		muted: "var(--color-text-secondary)"
+	};
+	function colorTokenToCss(token) {
+		return COLOR_TOKEN_TO_CSS[token];
+	}
 	function parseMcp(name) {
 		const parts = name.split("__");
 		if (parts.length === 3 && parts[0] === "mcp") return {
@@ -9438,9 +9654,32 @@ summary:has(> .run-dot) {
 		"invoke_subagent",
 		"swarm"
 	]);
+	/**
+	* Return the provider's human-readable intent, when one was supplied: OMP's
+	* `i`/`intent` on any tool, and Claude's `description` on a shell call (on
+	* other tools `description` is often the tool's own payload, so it is not
+	* read there).
+	*/
+	/**
+	* True when the row's intent text is a purpose the agent wrote ("Run the
+	* driving unit tests"), false when Longhouse built it from the arguments (a
+	* path, a pattern, the command's first line). The two read differently: a
+	* purpose is prose, a target is literal machine text.
+	*/
+	function isToolIntentAuthored(interaction) {
+		return Boolean(getToolIntentLabel(interaction)) && interaction.callEvent?.tool_intent_source === "authored";
+	}
 	/** True for a call that starts a subagent (Agent, Task, spawn_agent). */
 	function isAgentLaunchInteraction(interaction) {
 		return [interaction.toolName, interaction.presentation?.tool_name].filter((n) => typeof n === "string").map((n) => n.toLowerCase()).some((n) => AGENT_LAUNCH_TOOLS.has(n));
+	}
+	/**
+	* The literal target behind a purpose row (the command, the path), for the
+	* row's hover title. Null when the arguments carry neither.
+	*/
+	function getToolTargetText(interaction) {
+		const target = interaction.callEvent?.tool_target;
+		return typeof target === "string" && target.trim() ? target.trim() : null;
 	}
 	function getToolIntentLabel(interaction) {
 		const callIntent = interaction.callEvent?.tool_intent;
@@ -9573,6 +9812,28 @@ summary:has(> .run-dot) {
 			parts.push(`Ran ${joinWithAnd(visible)}`);
 		}
 		return parts.map((part, index) => index === 0 ? part : lowerFirst(part)).join(", ");
+	}
+	/** Back-compat display info with CSS color strings for inline styles. */
+	function getToolDisplayInfo(toolName) {
+		const info = resolveToolInfo(toolName);
+		return {
+			icon: info.icon,
+			color: colorTokenToCss(info.color),
+			displayName: info.label,
+			mcpNamespace: info.mcpNamespace,
+			tier: info.tier
+		};
+	}
+	function getInteractionDisplayInfo(interaction) {
+		const presentation = interaction.presentation;
+		if (!presentation) return getToolDisplayInfo(interaction.toolName);
+		return {
+			icon: presentation.icon,
+			color: colorTokenToCss(presentation.color),
+			displayName: presentation.label,
+			mcpNamespace: presentation.mcp_namespace ?? void 0,
+			tier: presentation.tier
+		};
 	}
 	function buildTimelineSeam(item) {
 		const childOrigin = item.origin_label || "Local";
@@ -10318,7 +10579,7 @@ summary:has(> .run-dot) {
 	var squash = (text) => (text ?? "").replace(/\s+/g, " ").trim();
 	/** Text with no whitespace at all: the stream and the saved row may break lines differently (Codex joins parts with none live, with newlines saved). */
 	var bare = (text) => (text ?? "").replace(/\s+/g, "");
-	var at = (stamp) => stamp ? parseUTC(stamp).getTime() || 0 : 0;
+	var at$1 = (stamp) => stamp ? parseUTC(stamp).getTime() || 0 : 0;
 	/** Longer than this, a thought may reach the stream's live-text cap and lose its start. */
 	var LONG_THOUGHT = 1e3;
 	/** A frame this long that an older held thought starts with is a replay of it, not a new block. */
@@ -10422,7 +10683,7 @@ summary:has(> .run-dot) {
 		};
 		for (const { event } of items) {
 			if (!event || isLivePreviewEvent(event)) continue;
-			const stamp = at(event.timestamp);
+			const stamp = at$1(event.timestamp);
 			if (event.role === "user") {
 				saved.userAts.push(stamp);
 				continue;
@@ -10433,7 +10694,7 @@ summary:has(> .run-dot) {
 				if (event.tool_call_id && event.tool_call_state === "running" && event.item?.kind !== "tool_start") saved.runningIds.add(event.tool_call_id);
 				if (event.role === "assistant") saved.calls.push({
 					at: stamp,
-					text: callText(event),
+					text: callText$1(event),
 					runsScript: event.tool_name === "exec" && event.tool_call_state === "running"
 				});
 				continue;
@@ -10465,27 +10726,27 @@ summary:has(> .run-dot) {
 	* a steer saved while the reply streams must not take it away.
 	*/
 	function replyDrawn(item, saved) {
-		const stamp = at(item.timestamp);
+		const stamp = at$1(item.timestamp);
 		const text = bare(item.text);
 		if (saved.replies.some((reply) => reply.at > stamp || reply.text.length > 1 && (reply.text.startsWith(text) || text.startsWith(reply.text)))) return true;
 		const nextUser = saved.userAts.find((userAt) => userAt > stamp);
 		return nextUser !== void 0 && saved.newestAgentRowAt > nextUser;
 	}
 	/** What a call does, in the server's words: the same for its live frame and its saved row. */
-	var callText = (call) => squash(call.tool_target || call.tool_intent || call.tool_name);
+	var callText$1 = (call) => squash(call.tool_target || call.tool_intent || call.tool_name);
 	/**
 	* Whether a saved call under another id stands for this live one: a Codex
 	* `exec` script still running around it, a call written after it started, or
 	* the same words just before.
 	*/
 	function callCovered(item, saved) {
-		const stamp = at(item.timestamp);
+		const stamp = at$1(item.timestamp);
 		const turnStart = saved.userAts.filter((userAt) => userAt <= stamp).at(-1) ?? 0;
-		return saved.calls.some((call) => call.at >= turnStart && (call.runsScript || call.at >= stamp || call.text === callText(item) && call.at >= stamp - SAME_CALL_MS));
+		return saved.calls.some((call) => call.at >= turnStart && (call.runsScript || call.at >= stamp || call.text === callText$1(item) && call.at >= stamp - SAME_CALL_MS));
 	}
 	function drawn(item, saved, sameCallIds) {
 		const kind = transcriptPreviewKind(item);
-		const stamp = at(item.timestamp);
+		const stamp = at$1(item.timestamp);
 		if (kind === "reply") return replyDrawn(item, saved);
 		const nextUser = saved.userAts.find((userAt) => userAt > stamp);
 		if (nextUser !== void 0 && saved.newestAgentRowAt > nextUser) return true;
@@ -10542,7 +10803,7 @@ summary:has(> .run-dot) {
 		})];
 		const id = item.tool_call_id;
 		const held = item.tool_call_state ?? "running";
-		const state = held === "running" && stoppedAt >= at(item.timestamp) ? "completed" : held;
+		const state = held === "running" && stoppedAt >= at$1(item.timestamp) ? "completed" : held;
 		const call = liveEvent(item, {
 			id: `synthetic:live-call:${id}`,
 			role: "assistant",
@@ -10584,24 +10845,24 @@ summary:has(> .run-dot) {
 		const shown = repliesOnly ? held.filter((item) => transcriptPreviewKind(item) === "reply") : held;
 		if (shown.length === 0) return items;
 		const anchorAt = (item) => {
-			if (SAVED_AT_START_PROVIDERS.has(provider ?? "")) return at(item.timestamp);
-			if (provider !== "omp" && transcriptPreviewKind(item) === "reply" && item.is_complete === true) return at(item.completed_at ?? item.timestamp);
+			if (SAVED_AT_START_PROVIDERS.has(provider ?? "")) return at$1(item.timestamp);
+			if (provider !== "omp" && transcriptPreviewKind(item) === "reply" && item.is_complete === true) return at$1(item.completed_at ?? item.timestamp);
 			return null;
 		};
 		const users = [];
 		if (shown.some((item) => anchorAt(item) !== null)) items.forEach(({ event }, index) => {
 			if (event?.role === "user" && !isLivePreviewEvent(event)) users.push({
 				index,
-				at: at(event.timestamp)
+				at: at$1(event.timestamp)
 			});
 		});
 		const didNext = (item) => {
-			const index = items.findIndex(({ event }) => event?.role === "assistant" && !isLivePreviewEvent(event) && at(event.timestamp) > at(item.timestamp));
+			const index = items.findIndex(({ event }) => event?.role === "assistant" && !isLivePreviewEvent(event) && at$1(event.timestamp) > at$1(item.timestamp));
 			return index < 0 ? items.length : index;
 		};
 		const startAt = /* @__PURE__ */ new Map();
 		items.forEach(({ event }, index) => {
-			if (event?.item?.kind === "tool_start" && event.tool_call_id) startAt.set(event.tool_call_id, index);
+			if ((event?.item?.kind === "tool_start" || event?.role === "assistant" && event.tool_name && event.tool_call_state === "running") && event?.tool_call_id) startAt.set(event.tool_call_id, index);
 		});
 		const filled = /* @__PURE__ */ new Map();
 		const before = /* @__PURE__ */ new Map();
@@ -10660,13 +10921,13 @@ summary:has(> .run-dot) {
 	function withLiveOutput(items, preview) {
 		if (!preview || !isCall(preview) || preview.tool_call_state !== "running" || preview.is_stale) return items;
 		const running = items.filter(({ event }) => event?.role === "assistant" && event.tool_call_state === "running" && event.tool_name);
-		const target = running.find(({ event }) => event.tool_call_id === preview.tool_call_id) ?? running.filter(({ event }) => callText(event) === callText(preview)).at(-1) ?? (running.length === 1 ? running[0] : void 0);
+		const target = running.find(({ event }) => event.tool_call_id === preview.tool_call_id) ?? running.filter(({ event }) => callText$1(event) === callText$1(preview)).at(-1) ?? (running.length === 1 ? running[0] : void 0);
 		if (!target) return items;
 		const event = target.event;
 		const over = {};
 		const output = preview.tool_output_text;
 		if (output?.trim() && output !== event.tool_output_text) over.tool_output_text = output;
-		if (isUnnamedScript(event) && preview.tool_target && at(preview.timestamp) >= at(event.timestamp)) {
+		if (isUnnamedScript(event) && preview.tool_target && at$1(preview.timestamp) >= at$1(event.timestamp)) {
 			over.tool_name = preview.tool_name;
 			over.tool_presentation = null;
 			over.tool_intent = preview.tool_intent ?? null;
@@ -11281,6 +11542,177 @@ summary:has(> .run-dot) {
 		if ((activeCallCount ?? 0) > 0) return true;
 		const activity = activityState?.toLowerCase();
 		return activity === "thinking" || activity === "executing" || activity === "stalled";
+	}
+	// src/shared/session/model/workStretch.ts
+	function stretchCalls(items) {
+		return items.flatMap((item) => item.kind === "tool" ? [item.interaction] : item.kind === "activity_group" ? item.group.interactions : []);
+	}
+	// src/shared/session/model/liveStep.ts
+	/** The line's id, in the page and in the phone's document. */
+	var LIVE_LINE_ID = "session-live-line";
+	var at = (stamp) => {
+		const ms = stamp ? parseUTC(stamp).getTime() : NaN;
+		return Number.isFinite(ms) ? ms : null;
+	};
+	var latest = (...times) => {
+		const known = times.filter((ms) => ms !== null);
+		return known.length > 0 ? Math.max(...known) : null;
+	};
+	/** Running calls the model has not moved past: nothing was thought or said after them. */
+	function currentRunningCalls(items) {
+		const calls = [];
+		for (let index = items.length - 1; index >= 0; index -= 1) {
+			const item = items[index];
+			if (item.kind === "reasoning" || item.kind === "message") break;
+			if (item.kind === "tool" && isToolInteractionRunning(item.interaction)) calls.unshift(item.interaction);
+		}
+		return calls;
+	}
+	var ENDED_TASK = /* @__PURE__ */ new Set([
+		"completed",
+		"failed",
+		"stopped",
+		"killed",
+		"cancelled",
+		"canceled",
+		"error"
+	]);
+	/** Which background tasks have reported their end in the loaded transcript. */
+	function endedTasks(items) {
+		const ended = /* @__PURE__ */ new Set();
+		for (const item of items) {
+			if (item.kind !== "provider_notification") continue;
+			for (const event of item.stream ?? [item.event]) {
+				const notice = event.task_notification;
+				if (!notice) continue;
+				for (const entry of [notice, ...notice.additional_items ?? []]) if (entry.task_id && ENDED_TASK.has((entry.status ?? "").toLowerCase())) ended.add(entry.task_id);
+			}
+		}
+		return ended;
+	}
+	/**
+	* Calls that returned because their command moved to the background and still
+	* runs there, by interaction key. The provider's registry says which tasks run,
+	* but Claude reports it only when a turn stops, so a call newer than the
+	* registry runs until its own notice says it ended.
+	*/
+	function backgroundRunningCalls(items, delegation) {
+		const running = /* @__PURE__ */ new Set();
+		const calls = stretchCalls(items).filter((call) => call.callEvent?.background_task_id);
+		if (calls.length === 0) return running;
+		const ended = endedTasks(items);
+		const listed = new Map((delegation?.items ?? []).map((task) => [task.id, (task.status ?? "").toLowerCase()]));
+		const registryMs = delegation?.state === "unknown" ? null : at(delegation?.observed_at);
+		for (const call of calls) {
+			const task = call.callEvent.background_task_id;
+			if (ended.has(task)) continue;
+			const status = listed.get(task);
+			const movedMs = at(call.resultEvent?.timestamp ?? call.timestamp);
+			if (status !== void 0 ? !ENDED_TASK.has(status) : registryMs === null || movedMs !== null && movedMs > registryMs) running.add(call.key);
+		}
+		return running;
+	}
+	function endOf(item) {
+		if (item.kind === "tool" || item.kind === "activity_group") return latest(...stretchCalls([item]).map((call) => at(call.resultEvent?.timestamp ?? call.timestamp)));
+		return "event" in item ? at(item.event.timestamp) : null;
+	}
+	var turnEndOf = (item) => {
+		if (!item) return null;
+		if ("event" in item) return item.event.turn_end;
+		const last = stretchCalls([item]).at(-1);
+		return last?.resultEvent?.turn_end ?? last?.callEvent?.turn_end;
+	};
+	/** The step the agent is on, or null when it is on none: at rest, ended, or waiting for the user. */
+	function liveStep(items, state) {
+		const last = items.at(-1);
+		const current = currentRunningCalls(items);
+		const isAhead = last !== void 0 && isLivePreviewTimelineItem(last) && (endOf(last) ?? 0) > (state.observedAtMs ?? 0) || state.observedAtMs !== null && current.some((call) => (at(call.timestamp) ?? 0) > state.observedAtMs);
+		const working = state.working || isAhead;
+		const running = working || state.waiting ? current : [];
+		if (running.some(isHumanInteraction)) return null;
+		if (running.length > 0) return {
+			kind: "tool",
+			calls: running,
+			sinceMs: at(running[0].callEvent?.timestamp ?? running[0].timestamp),
+			label: null
+		};
+		if (state.waiting) {
+			const inBackground = backgroundRunningCalls(items, state.delegation);
+			const calls = stretchCalls(items).filter((call) => inBackground.has(call.key));
+			if (calls.length > 0) return {
+				kind: "background",
+				calls,
+				sinceMs: at(calls[0].timestamp),
+				label: null
+			};
+			const task = (state.delegation?.items ?? []).find((item) => !ENDED_TASK.has((item.status ?? "").toLowerCase()));
+			return {
+				kind: "background",
+				calls: [],
+				sinceMs: at(task?.started_at ?? task?.first_observed_at),
+				label: task?.description?.trim() || "Waiting on background work"
+			};
+		}
+		if (!working) return null;
+		if (last?.kind === "message" && last.event.role === "assistant" && isLivePreviewTimelineItem(last)) return {
+			kind: "writing",
+			calls: [],
+			sinceMs: at(last.event.timestamp),
+			label: null
+		};
+		const endedMs = at(turnEndOf(last)?.ended_at);
+		if (endedMs !== null && (state.turnStartMs ?? 0) <= endedMs) return null;
+		let index = items.length - 1;
+		while (index >= 0 && items[index].kind === "reasoning") index -= 1;
+		return {
+			kind: "thinking",
+			calls: [],
+			sinceMs: latest(index >= 0 ? endOf(items[index]) : null, state.turnStartMs),
+			label: state.thinkingLabel ?? null
+		};
+	}
+	/** A call in one line: a command and what it is for, or what another tool does. */
+	function callText(call) {
+		const info = getInteractionDisplayInfo(call);
+		const intent = getToolIntentLabel(call);
+		const authored = intent !== null && isToolIntentAuthored(call);
+		const target = getToolTargetText(call);
+		if (info.icon === "$" && info.displayName !== "Script" && call.toolName !== "write_stdin" && target) return {
+			command: target.replace(/\s*\n\s*/g, " ↵ "),
+			name: null,
+			text: authored ? intent : null
+		};
+		return {
+			command: null,
+			name: authored || info.icon === "$" ? null : info.displayName,
+			text: intent ?? getToolSummary(call)
+		};
+	}
+	/**
+	* A declared timeout in seconds, only where the unit is known: `timeout_ms`
+	* anywhere; Claude Code's Bash `timeout` (milliseconds in its tool schema);
+	* OMP's bash `timeout` (seconds — a 240 budget around three 60 s sleeps in
+	* server/tests_lite/fixtures/omp_background_result). Anything else draws no
+	* track rather than a guessed one.
+	*/
+	function declaredTimeoutSeconds(interaction, provider) {
+		const input = getToolInputRecord(interaction.callEvent?.tool_input_json);
+		if (!input) return null;
+		const positive = (value) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+		const ms = positive(input.timeout_ms);
+		if (ms != null) return ms / 1e3;
+		const timeout = positive(input.timeout);
+		if (timeout == null) return null;
+		if (provider === "claude") return timeout / 1e3;
+		if (provider === "omp") return timeout;
+		return null;
+	}
+	/** The last non-blank lines of a running call's output so far, when the live preview supplied it. */
+	function liveOutput(interaction, count) {
+		const text = interaction.callEvent?.tool_output_text || interaction.resultEvent?.tool_output_text;
+		if (typeof text !== "string" || !text.trim()) return null;
+		const lines = text.replace(/\r\n?/g, "\n").split("\n").map((line) => line.trimEnd()).filter((line) => line.trim().length > 0);
+		return lines.length ? lines.slice(-count).join("\n") : null;
 	}
 	// src/shared/session/model/presentTranscript.ts
 	/** A lite preview is already the collapsed row's 2+8 lines, cut one past this. */
@@ -12051,6 +12483,62 @@ summary:has(> .run-dot) {
 		out.push(...placed.map((entry) => entry.row), ...remaining.map((entry) => entry.row), ...overlay.filter((entry) => tail.has(entry)).map((entry) => entry.row));
 		return out;
 	}
+	/** The line that closes an open session's transcript (`liveStep.ts`), as a row. */
+	function liveRow(step, provider) {
+		const row = baseRow(LIVE_LINE_ID, "live");
+		if (!step) {
+			row.live = {
+				step: "rest",
+				key: "rest",
+				text: "",
+				calls: []
+			};
+			return row;
+		}
+		const [first] = step.calls;
+		const { command, name, text } = first ? callText(first) : {
+			command: null,
+			name: null,
+			text: step.label
+		};
+		const said = text ? [name, text].filter(Boolean).join(" ") : null;
+		row.live = {
+			step: step.kind,
+			key: `${step.kind}:${first?.key ?? ""}`,
+			text: said ?? command ?? (step.kind === "writing" ? "Writing" : "Thinking"),
+			isCommand: said === null && command !== null,
+			note: step.calls.length > 1 ? `+${step.calls.length - 1} more` : step.kind === "background" ? "in background" : null,
+			sinceMs: step.sinceMs,
+			timeoutSeconds: step.kind === "tool" ? declaredTimeoutSeconds(first, provider ?? null) : null,
+			calls: step.calls.map((call) => {
+				const line = callText(call);
+				return {
+					text: line.text,
+					target: getToolTargetText(call),
+					isCommand: line.command !== null,
+					output: liveOutput(call, 12)
+				};
+			})
+		};
+		return row;
+	}
+	/** A send the agent has not taken up stands under the line; every other row above it. */
+	function withLiveRow(items, live, overlay, tail) {
+		const waiting = new Set(overlay.filter((entry) => tail.has(entry) || !ANSWERED_PHASES.has(entry.phase) || entry.row.status?.split(" ").includes("waitingForAgent")).map((entry) => entry.row.id));
+		let index = items.length;
+		while (index > 0 && waiting.has(items[index - 1].id)) index -= 1;
+		return [
+			...items.slice(0, index),
+			live,
+			...items.slice(index)
+		];
+	}
+	/** Phases of a send the agent has, or is about to. */
+	var ANSWERED_PHASES = /* @__PURE__ */ new Set([
+		"submitting",
+		"working",
+		"sent"
+	]);
 	function isLiveAssistantRow(item) {
 		return item.kind === "message" && item.event.role !== "user" && isLivePreviewEvent(item.event);
 	}
@@ -12103,12 +12591,23 @@ summary:has(> .run-dot) {
 		}
 		const rows = [];
 		const rowTimes = /* @__PURE__ */ new Map();
+		const step = input.work ? liveStep(model.items, input.work) : null;
+		const onLine = new Set(step?.kind === "tool" ? step.calls : []);
+		const inBackground = input.work ? backgroundRunningCalls(model.items, input.work.delegation) : null;
 		model.items.forEach((item, at) => {
+			if (item.kind === "tool" && onLine.has(item.interaction)) return;
 			const id = rowId(item);
 			if (id === null) return;
 			const row = mapItem(item, id, input, clock, goalEnds);
 			if (!row) return;
 			if (trail.has(timelineItemIdentity(item))) row.narrationTrail = true;
+			(item.kind === "tool" ? [item.interaction] : item.kind === "activity_group" ? item.group.interactions : []).forEach((call, index) => {
+				if (!inBackground?.has(call.key)) return;
+				const entry = item.kind === "tool" ? row : row.calls?.[index];
+				if (!entry) return;
+				entry.status = "still running";
+				delete entry.duration;
+			});
 			if (!isLivePreviewTimelineItem(item)) {
 				const time = timelineItemTime(item);
 				if (time !== null) rowTimes.set(row.id, time);
@@ -12120,8 +12619,12 @@ summary:has(> .run-dot) {
 				at
 			});
 		});
+		const overlay = input.overlay ?? [];
+		const where = overlay.length ? overlayPlacement(overlay, split, model.items) : null;
+		let placed = where ? placeOverlay(rows, overlay, where) : rows.map((entry) => entry.row);
+		if (input.work && placed.length + onLine.size > 0) placed = withLiveRow(placed, liveRow(step, input.provider), overlay, new Set(where?.tail ?? []));
 		return {
-			items: collapsingProviderNotifications(input.overlay?.length ? placeOverlay(rows, input.overlay, overlayPlacement(input.overlay, split, model.items)) : rows.map((entry) => entry.row), rowTimes),
+			items: collapsingProviderNotifications(placed, rowTimes),
 			rowTimes
 		};
 	}
@@ -12243,6 +12746,28 @@ summary:has(> .run-dot) {
 			stoppedAt: atRest && !event ? Number.POSITIVE_INFINITY : 0
 		}), preview);
 	}
+	function liveState({ work }) {
+		if (!work) return null;
+		const time = (stamp) => stamp ? parseUTC(stamp).getTime() || null : null;
+		return {
+			working: work.working,
+			waiting: work.waiting,
+			observedAtMs: null,
+			turnStartMs: time(work.turnStartedAt),
+			thinkingLabel: work.thinkingLabel,
+			delegation: {
+				state: work.registryObservedAt ? work.tasks?.length ? "pending" : "none" : "unknown",
+				observed_at: work.registryObservedAt,
+				items: (work.tasks ?? []).map((task) => ({
+					id: task.id,
+					kind: "task",
+					status: task.status,
+					description: task.description,
+					started_at: task.startedAt
+				}))
+			}
+		};
+	}
 	function presentProjection(projection) {
 		const lite = projection.liteBodies;
 		return presentTranscriptWithTimes({
@@ -12251,6 +12776,7 @@ summary:has(> .run-dot) {
 			serverUrl: projection.serverUrl ? "lh-media://server" : void 0,
 			provider: projection.provider,
 			overlay: projection.overlay,
+			work: liveState(projection),
 			liteBodies: lite ? {
 				bodies: new Map((lite.bodies ?? []).map((body) => [body.cursor, body])),
 				loading: new Set(lite.loading ?? []),
@@ -12442,11 +12968,12 @@ summary:has(> .run-dot) {
 			});
 		});
 		transcriptFrames.set(sequence, frame);
+		const lastRow = currentItems.filter((item) => item.kind !== "live").at(-1);
 		return {
 			decode_ms: decodeMs,
 			present_ms: presentMs,
-			row_count: currentItems.length,
-			latest_item_id: currentItems.length > 0 ? currentItems[currentItems.length - 1].id : null,
+			row_count: currentItems.filter((item) => item.kind !== "live").length,
+			latest_item_id: lastRow?.id ?? null,
 			html_ms: result.html_ms,
 			dom_ms: result.dom_ms,
 			stick_to_bottom: isStickingToBottom(),

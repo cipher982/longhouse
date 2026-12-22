@@ -126,24 +126,44 @@ describe("work window", () => {
     expect(height()).toBe(three);
   });
 
-  it("counts the calls of a burst that run out of view", () => {
-    const burst = Array.from({ length: 7 }, (_, i) => bash(20 + i, `make part-${i}`, null));
-    const view = render(pane([turn[0], ...burst], working));
-    expect(screen.getByTestId("session-work-more")).toHaveTextContent("+4 more running");
-    expect(within(screen.getByTestId("session-work-window")).getByText("make part-6")).toBeInTheDocument();
-    view.rerender(pane([turn[0], ...burst.slice(0, 3)], working));
-    expect(screen.queryByTestId("session-work-more")).toBeNull();
+  it("leaves what runs now to the live line and takes a call in when it returns", () => {
+    const burst = Array.from({ length: 3 }, (_, i) => bash(20 + i, `make part-${i}`, null));
+    const view = render(pane([turn[0], bash(10, "make setup", "ok"), ...burst], working));
+    const line = () => screen.getByTestId("session-live-line");
+    // Oldest first: that is the one the agent has waited on longest.
+    expect(line()).toHaveTextContent("make part-0");
+    expect(line()).toHaveTextContent("+2 more running");
+    expect(screen.getByTestId("session-work-row")).toHaveAttribute("data-action-count", "1");
+    expect(screen.getByTestId("session-work-row")).not.toHaveTextContent("make part");
+    view.rerender(pane([turn[0], bash(10, "make setup", "ok"), bash(20, "make part-0", "done"), ...burst.slice(1)], working));
+    expect(line()).toHaveTextContent("make part-1");
+    expect(within(screen.getByTestId("session-work-window")).getByText("make part-0")).toBeInTheDocument();
   });
 
-  it("shows the newest output of a running call, and drops it when the call returns", () => {
-    const running = bash(20, "make test", null);
-    if (running.kind !== "tool") throw new Error("fixture");
-    running.interaction.callEvent!.tool_output_text = "one\ntwo\n\nthree\n";
-    const view = render(pane([turn[0], running], working));
-    expect(screen.getByTestId("session-work-output").textContent).toBe("two\nthree");
-    expect(screen.getByText("make test").closest(".tl-work-window__call")).toHaveAttribute("title", "make test");
-    view.rerender(pane([turn[0], bash(20, "make test", "one\ntwo\nthree")], working));
-    expect(screen.queryByTestId("session-work-output")).toBeNull();
+  it("draws `$` before the command only, and the description as text", () => {
+    const described = bash(20, "ssh cube 'systemctl start mnt-storage.mount'", "ok");
+    if (described.kind !== "tool") throw new Error("fixture");
+    Object.assign(described.interaction.callEvent!, { tool_intent: "Mount the drive", tool_intent_source: "authored" });
+    render(pane([turn[0], described]));
+    const why = within(screen.getByTestId("session-work-window")).getByText("Mount the drive");
+    const row = why.closest(".tl-work-window__call")!;
+    expect(row.querySelector(".tl-work-window__icon")!.nextElementSibling).toHaveTextContent("ssh cube 'systemctl start mnt-storage.mount'");
+    expect(why).toHaveClass("tl-work-window__why");
+  });
+
+  it("says a command that moved to the background still runs, until its task ends", () => {
+    const moved = bash(20, "make bench", "Command running in background with ID: b1");
+    if (moved.kind !== "tool") throw new Error("fixture");
+    moved.interaction.callEvent!.background_task_id = "b1";
+    const view = render(pane([turn[0], moved], working));
+    expect(screen.getByTestId("session-work-row")).toHaveTextContent("still running");
+    expect(screen.getByTestId("session-live-line")).toHaveAttribute("data-step", "thinking");
+    const notice: TimelineItem = {
+      kind: "provider_notification",
+      event: event(55, { role: "system", task_notification: { task_id: "b1", status: "completed" } }),
+    };
+    view.rerender(pane([turn[0], moved, notice], working));
+    expect(screen.getByTestId("session-work-row")).not.toHaveTextContent("still running");
   });
 
   it("opens the work row on click and steps aside while it is open", () => {
@@ -194,7 +214,7 @@ describe("work window", () => {
     const view = render(pane(items, working));
     expect(screen.queryByTestId("session-work-window")).toBeNull();
     expect(screen.getByText("The disk is full; checking which run filled it.")).toBeInTheDocument();
-    view.rerender(pane([...items, bash(6, "du -sh /mnt/data/*", null)], working));
+    view.rerender(pane([...items, bash(6, "du -sh /mnt/data/*", "120G")], working));
     expect(screen.getByText("The disk is full; checking which run filled it.")).toBeInTheDocument();
     expect(screen.getAllByTestId("session-work-row")).toHaveLength(2);
   });

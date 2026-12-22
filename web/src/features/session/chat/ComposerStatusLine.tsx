@@ -143,16 +143,12 @@ export function useComposerStatusState({
     composerState.tone === "live" && !isDelegatedWork && turnStartMs != null
       ? Math.max(0, Math.floor((activityNowMs - turnStartMs) / 1_000))
       : null;
-  // NOW is a state, never a call: which command runs, and what it prints, is
-  // in the transcript's work box (WorkWindow). The server words the state
-  // (`main_label`); the stream only picks between thinking and working when it
-  // is ahead of the served one.
+  // Thinking, writing and which command runs are the transcript's last line
+  // (LiveLine). This line has the turn: how long it has run. It names a state
+  // only when the live line has no word for it.
   const servedKey = session.session_state.presentation.primary?.key;
-  const isPlainWork = servedKey === "thinking" || servedKey === "executing";
-  const composerStateLabel =
-    streamAhead || (streamIsNewer && isPlainWork)
-      ? runningAt >= thinkingAt ? "Working" : "Thinking"
-      : mainLoopStatusLabel(session.session_state);
+  const isPlainWork = servedKey === "thinking" || servedKey === "executing" || servedKey === "compacting" || streamAhead;
+  const composerStateLabel = isPlainWork ? null : mainLoopStatusLabel(session.session_state);
   const leafLive = composerState.tone === "live" && !isDelegatedWork;
   // The time of what the headline describes, which is the activity's only when
   // the headline is about the main loop.
@@ -194,7 +190,8 @@ interface ComposerStatusLineProps {
   isDelegatedWork: boolean;
   streamAhead: boolean;
   composerElapsedSeconds: number | null;
-  composerStateLabel: string;
+  /** A working state the transcript's live line does not show; null in a plain turn. */
+  composerStateLabel: string | null;
   composerObservedClock: string | null;
   /** "Starting OMP on cube": a Console turn is starting its provider for a
    * send the provider does not hold yet. */
@@ -221,13 +218,14 @@ export function ComposerStatusLine({
   composerObservedClock,
   startingLabel = null,
 }: ComposerStatusLineProps) {
-  const heldStateLabel = useHeldText(composerStateLabel);
+  const turnClock = composerElapsedSeconds != null ? formatTurnDuration(composerElapsedSeconds * 1_000) : null;
+  const heldStateLabel = useHeldText(composerStateLabel ?? (turnClock ? "" : "Working"));
   // The status strip above the composer: live state only, outside the
   // composer's border, because nothing in it edits the next message. One line
-  // per source, each only when it has something to say: NEEDS YOU, then NOW
-  // (the main agent itself), with background work folded into its right side.
-  // It is the page's one status sentence: the header carries none, so NOW
-  // also speaks when the composer itself is unavailable (an observed session).
+  // per source, each only when it has something to say: NEEDS YOU, then TURN
+  // (how long the agent has worked on it) or NOW (any other state), with
+  // background work folded into its right side. It also speaks when the
+  // composer itself is unavailable (an observed session).
   // Durable intent (goal, plan) lives in the header, not here.
   // A headline that is only the last background report is the background
   // trigger's to say, with its age; saying it here too repeats it.
@@ -241,10 +239,12 @@ export function ComposerStatusLine({
   // Waiting on background work, the headline already counts it ("Waiting on 2
   // commands · 1 task"); the line adds how long the oldest piece has run, and
   // the background trigger keeps only Show and what the headline lacks.
+  const waitingLabel = waitingOnWork ? mainLoopStatusLabel(session.session_state) : undefined;
   const waitingLongest =
     waitingOnWork && !isMobileComposer ? longestRunningWork(session.session_state?.delegation, activityNowMs) : null;
   const backgroundInNowLine = Boolean(waitingOnWork) || !isMobileComposer;
   const showAttentionLine = !showComposerUnavailableState && composerState.tone === "attention";
+  const isTurn = showNowLine && !waitingOnWork && composerState.tone !== "unknown";
   // At rest the line names the resting state ("Idle since 9:21", "Run
   // failed") unless the machine chip already speaks for the session; delegated
   // work at rest is the BACKGROUND line's to say.
@@ -277,13 +277,13 @@ export function ComposerStatusLine({
       ) : null}
       {showNowLine ? (
         <div className="status-strip-line" data-testid="session-status-now">
-          <span className="status-strip-line__label">Now</span>
+          <span className="status-strip-line__label">{isTurn ? "Turn" : "Now"}</span>
           <div className="session-chat-composer__head" data-testid="session-chat-composer-head">
             {waitingOnWork ? (
               <>
                 <StatusBulb state="waiting" />
-                <span className="session-chat-composer__head-label" title={composerStateLabel}>
-                  {composerStateLabel}
+                <span className="session-chat-composer__head-label" title={waitingLabel}>
+                  {waitingLabel}
                 </span>
                 {waitingLongest ? (
                   <span
@@ -313,16 +313,16 @@ export function ComposerStatusLine({
             ) : (
               <>
                 <StatusBulb state="working" />
-                <span className="session-chat-composer__head-label">{heldStateLabel}</span>
-                {composerElapsedSeconds != null ? (
+                {turnClock ? (
                   <span
                     className="session-chat-composer__turn-clock"
                     title="Time in this turn"
                     data-testid="session-chat-composer-turn-clock"
                   >
-                    turn {formatTurnDuration(composerElapsedSeconds * 1_000)}
+                    {turnClock}
                   </span>
                 ) : null}
+                {heldStateLabel ? <span className="session-chat-composer__head-label">{heldStateLabel}</span> : null}
               </>
             )}
           </div>

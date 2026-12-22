@@ -6617,33 +6617,31 @@ button.tl-task-stream__line {
 .tl-work-window__name {
   flex-shrink: 0;
 }
-.tl-work-window__target {
+/* The command, then what it is for in plain text, then how it ended. */
+.tl-work-window__command {
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* The burst's calls that are out of view and still run. */
-.tl-work-window__more {
-  flex-shrink: 0;
-  margin-left: auto;
-  color: var(--color-brand-accent, #f0a854);
-}
-/* The running call's newest output, two lines at most, cut at the edge. */
-.tl-work-window__output {
-  position: absolute;
-  left: 14px;
-  right: 14px;
-  bottom: 9px;
-  max-height: 32px;
-  padding-left: 9px;
-  border-left: 1px solid rgba(246, 235, 214, 0.12);
-  font-family: var(--font-family-mono);
-  font-size: 11px;
-  line-height: 16px;
-  color: rgba(246, 235, 214, 0.4);
-  white-space: pre;
+.tl-work-window__why {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  font-family: var(--font-family-base);
+  font-size: 12.5px;
+}
+.tl-work-window__command + .tl-work-window__why {
+  max-width: 42%;
+}
+.tl-work-window__outcome {
+  flex-shrink: 0;
+  min-width: 44px;
+  margin-left: auto;
+  padding-left: 6px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 .tl-work-window__call.is-running {
   color: var(--color-brand-accent, #f0a854);
@@ -6652,7 +6650,8 @@ button.tl-task-stream__line {
   opacity: 1;
 }
 .tl-work-window__call.is-failed .tl-work-window__name,
-.tl-work-window__call.is-failed .tl-work-window__icon {
+.tl-work-window__call.is-failed .tl-work-window__icon,
+.tl-work-window__call.is-failed .tl-work-window__outcome {
   color: var(--color-intent-error, #e5645a) !important;
   opacity: 1;
 }
@@ -6688,6 +6687,302 @@ button.tl-task-stream__line {
   .tl-work-window__stage,
   .tl-work-window__rule,
   .tl-work-window__ticker {
+    transition: none;
+  }
+}
+
+/* ===== The live line (LiveLine.tsx) =====
+   Closes an open session's transcript at one height, whatever the agent does
+   and at rest. `--live-heat` (0 to 1) is how long a call has run. */
+.tl-live {
+  --live-color: color-mix(in srgb, #d4a359, #ff8420 calc(var(--live-heat, 0) * 100%));
+  --live-text-left: 45px;
+  --live-node-left: calc(-1 * var(--trace-inset, 8px));
+  position: relative;
+  max-width: var(--tl-tool-max);
+  width: 100%;
+  margin-inline: auto;
+}
+.timeline-pane__rows > .tl-live {
+  contain: none;
+}
+.tl-live__line {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 38px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #f6ebd6;
+  font: 14px/1.5 var(--font-family-base);
+  text-align: left;
+  cursor: pointer;
+}
+.tl-live__line:disabled {
+  cursor: default;
+}
+.tl-live__line:focus-visible {
+  outline: 2px solid var(--color-focus-ring, rgba(240, 138, 36, 0.6));
+  outline-offset: -2px;
+  border-radius: var(--radius-md);
+}
+/* The warmth of a long call spreads right from the rail. */
+.tl-live__line::before {
+  content: "";
+  position: absolute;
+  inset: -10px 25% -10px calc(var(--live-node-left) - 9px);
+  background: radial-gradient(ellipse 60% 50% at 9px 50%, rgba(255, 120, 20, 0.34), rgba(255, 120, 20, 0.1) 45%, transparent 100%);
+  opacity: 0;
+  transition: opacity 240ms ease;
+  pointer-events: none;
+}
+.tl-live[data-step="tool"] .tl-live__line::before {
+  opacity: var(--live-heat, 0);
+}
+.tl-live__node {
+  position: absolute;
+  left: var(--live-node-left);
+  top: 19px;
+  width: 0;
+  height: 0;
+}
+.tl-live__node i {
+  position: absolute;
+  opacity: 0;
+  transform: scale(0.4);
+  transition:
+    opacity 200ms ease,
+    transform 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.tl-live__node .tl-live__glow {
+  left: -11px;
+  top: -11.5px;
+  width: 23px;
+  height: 23px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 140, 40, 0.8), rgba(255, 120, 20, 0.25) 48%, transparent 72%);
+}
+.tl-live__node .tl-live__ring,
+.tl-live__node .tl-live__pip {
+  left: -4px;
+  top: -4.5px;
+  width: 9px;
+  height: 9px;
+  box-sizing: border-box;
+  border-radius: 50%;
+}
+.tl-live__node .tl-live__ring {
+  border: 1.5px solid var(--live-color);
+  background: #140e0b;
+}
+.tl-live__node .tl-live__pip {
+  background: radial-gradient(circle, color-mix(in srgb, var(--live-color), #fff2d8 calc(var(--live-heat, 0) * 90%)) 15%, var(--live-color) 65%);
+}
+.tl-live__node .tl-live__nib {
+  left: -1px;
+  top: -7px;
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: #f6ebd6;
+}
+.tl-live[data-step="tool"] .tl-live__pip,
+.tl-live[data-step="thinking"] .tl-live__ring,
+.tl-live[data-step="background"] .tl-live__ring,
+.tl-live[data-step="writing"] .tl-live__nib {
+  opacity: 1;
+  transform: none;
+}
+.tl-live[data-step="tool"] .tl-live__glow {
+  opacity: calc(0.25 + var(--live-heat, 0) * 0.75);
+  transform: scale(calc(0.55 + var(--live-heat, 0) * 0.45));
+}
+.tl-live[data-step="background"] .tl-live__glow {
+  opacity: 0.3;
+  transform: scale(0.6);
+}
+.tl-live__spur {
+  position: absolute;
+  left: calc(var(--live-node-left) + 7px);
+  top: 19px;
+  width: 36px;
+  height: 1px;
+  background: linear-gradient(90deg, var(--live-color), transparent);
+  opacity: 0.65;
+}
+.tl-live[data-step="rest"] .tl-live__spur {
+  opacity: 0;
+}
+.tl-live__row {
+  position: absolute;
+  inset: 0 22px 0 var(--live-text-left);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  white-space: nowrap;
+  animation: tl-live-in 200ms ease both;
+}
+.tl-live__row.is-leaving {
+  animation: tl-live-out 120ms ease both;
+}
+@keyframes tl-live-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes tl-live-out {
+  to {
+    opacity: 0;
+  }
+}
+.tl-live__prompt,
+.tl-live__command,
+.tl-live__name {
+  font-family: var(--font-family-mono);
+  font-size: 13px;
+}
+.tl-live__prompt,
+.tl-live__name {
+  flex: none;
+  color: var(--live-color);
+}
+.tl-live__command {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tl-live__text {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tl-live[data-step="thinking"] .tl-live__text {
+  font-style: italic;
+  color: rgba(246, 235, 214, 0.78);
+}
+.tl-live__why {
+  flex: 0 1 auto;
+  max-width: 42%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  color: rgba(246, 235, 214, 0.68);
+}
+.tl-live__note {
+  flex: none;
+  font-size: 12px;
+  color: rgba(246, 235, 214, 0.74);
+}
+.tl-live__clock {
+  flex: none;
+  margin-left: auto;
+  padding-left: 6px;
+  font: 13px/1 var(--font-family-mono);
+  font-variant-numeric: tabular-nums;
+  color: rgba(246, 235, 214, 0.62);
+}
+.tl-live[data-step="tool"] .tl-live__clock,
+.tl-live[data-step="background"] .tl-live__clock {
+  color: var(--live-color);
+}
+.tl-live[data-unsure] .tl-live__clock {
+  color: rgba(246, 235, 214, 0.5);
+}
+.tl-live .tl-live__timeout {
+  color: rgba(246, 235, 214, 0.5);
+}
+.tl-live[data-near] .tl-live__timeout {
+  color: #ffc58f;
+}
+.tl-live__bar {
+  position: absolute;
+  left: var(--live-text-left);
+  right: 22px;
+  bottom: 2px;
+  height: 1px;
+  background: rgba(246, 235, 214, 0.17);
+}
+.tl-live__bar i {
+  display: block;
+  height: 100%;
+  transform-origin: 0 0;
+  background: linear-gradient(90deg, rgba(212, 163, 89, 0.35), var(--live-color));
+}
+.tl-live__detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 2px 22px 8px var(--live-text-left);
+}
+.tl-live__purpose {
+  margin: 0 0 4px;
+  font-size: 13px;
+  color: rgba(246, 235, 214, 0.68);
+}
+.tl-live__full,
+.tl-live__output {
+  max-height: 240px;
+  margin: 0;
+  overflow: auto;
+  font: 12px/1.55 var(--font-family-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: rgba(246, 235, 214, 0.86);
+}
+.tl-live__output {
+  margin-top: 6px;
+  padding-left: 9px;
+  border-left: 1px solid rgba(246, 235, 214, 0.12);
+  color: rgba(246, 235, 214, 0.55);
+}
+/* The rail runs down to the node, and stops at the last row when the agent rests. */
+.timeline-pane__rows:has(> .tl-live:last-child)::before {
+  bottom: 19px;
+}
+.timeline-pane__rows:has(> .tl-live[data-step="rest"]:last-child)::before {
+  bottom: 62px;
+}
+@media (max-width: 640px) {
+  .tl-live {
+    --live-node-left: 12px;
+    --live-text-left: 23px;
+  }
+  /* A narrow line reads better as what the step is for; a tap opens the command. */
+  .tl-live__spur,
+  .tl-live__prompt:has(~ .tl-live__why),
+  .tl-live__command:has(+ .tl-live__why) {
+    display: none;
+  }
+  .tl-live__why {
+    flex: 1 1 0;
+    max-width: none;
+    font-size: 14px;
+    color: inherit;
+  }
+  .tl-live__bar {
+    left: 12px;
+  }
+  .tl-work-window__icon:has(~ .tl-work-window__why),
+  .tl-work-window__command:has(+ .tl-work-window__why) {
+    display: none;
+  }
+  .tl-work-window__command + .tl-work-window__why {
+    max-width: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tl-live__row,
+  .tl-live__row.is-leaving {
+    animation: none;
+  }
+  .tl-live__row.is-leaving {
+    display: none;
+  }
+  .tl-live__node i,
+  .tl-live__line::before {
     transition: none;
   }
 }

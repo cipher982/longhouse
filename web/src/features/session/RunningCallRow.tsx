@@ -5,13 +5,14 @@ import { useHeartbeat } from "@/shared/hooks/useHeartbeat";
 import { useWindowActivity } from "@/shared/hooks/useWindowActivity";
 import { parseUTC } from "@/shared/lib/dateUtils";
 import {
+  declaredTimeoutSeconds,
   getInteractionDisplayInfo,
-  getToolInputRecord,
   getToolTargetText,
   getToolIntentLabel,
   isToolIntentAuthored,
   isAgentLaunchInteraction,
   getToolSummary,
+  liveOutput,
   type ToolInteraction,
 } from "@/shared/session/model";
 import { sessionIsWorking, workClaimExpired } from "@/shared/session/sessionStatus";
@@ -57,27 +58,7 @@ export function useTimelineLiveness(): LivenessContextValue {
   return useContext(TimelineLivenessContext);
 }
 
-/**
- * A declared timeout in seconds, only where the unit is known: `timeout_ms`
- * anywhere; Claude Code's Bash `timeout` (milliseconds in its tool schema);
- * OMP's bash `timeout` (seconds — a 240 budget around three 60 s sleeps in
- * server/tests_lite/fixtures/omp_background_result). Anything else draws no
- * track rather than a guessed one.
- */
-export function declaredTimeoutSeconds(interaction: ToolInteraction, provider: string | null): number | null {
-  const input = getToolInputRecord(interaction.callEvent?.tool_input_json);
-  if (!input) return null;
-  const positive = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null);
-  const ms = positive(input.timeout_ms);
-  if (ms != null) return ms / 1_000;
-  const timeout = positive(input.timeout);
-  if (timeout == null) return null;
-  if (provider === "claude") return timeout / 1_000;
-  if (provider === "omp") return timeout;
-  return null;
-}
-
-function agoWords(seconds: number): string {
+export function agoWords(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
   if (s < 60) return `${s} s`;
   if (s < 3_600) return `${Math.round(s / 60)} min`;
@@ -148,18 +129,6 @@ export function useRunningCallState(interaction: ToolInteraction) {
 
 const LIVE_TAIL_LINES = 2;
 
-/** The last non-blank lines of a running call's output so far, when the live preview supplied it. */
-export function liveOutputTail(interaction: ToolInteraction): string | null {
-  const text = interaction.callEvent?.tool_output_text || interaction.resultEvent?.tool_output_text;
-  if (typeof text !== "string" || !text.trim()) return null;
-  const lines = text
-    .replace(/\r\n?/g, "\n")
-    .split("\n")
-    .map((line) => line.trimEnd())
-    .filter((line) => line.trim().length > 0);
-  return lines.length ? lines.slice(-LIVE_TAIL_LINES).join("\n") : null;
-}
-
 /** The budget shows once half of it is spent: a fast call never needs it. */
 const BUDGET_VISIBLE_FRACTION = 0.5;
 
@@ -204,7 +173,7 @@ export function RunningCallRow({
     run.timeoutSeconds != null && run.elapsedSeconds != null ? run.elapsedSeconds / run.timeoutSeconds : null;
   const showBudget = run.timeoutSeconds != null && fraction != null && fraction >= BUDGET_VISIBLE_FRACTION;
   const detailId = `${rowId}-detail`;
-  const tail = expanded || preview ? null : liveOutputTail(interaction);
+  const tail = expanded || preview ? null : liveOutput(interaction, LIVE_TAIL_LINES);
   const note = run.note;
 
   return (

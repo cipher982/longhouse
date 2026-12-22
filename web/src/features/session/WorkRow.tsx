@@ -12,6 +12,8 @@ import {
 import { InlineAgents } from "./SubagentPanel";
 import { WorkWindow } from "./WorkWindow";
 
+const NO_CALLS: ReadonlySet<string> = new Set();
+
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
 /** Generic one-call category labels ("Ran 1 command", "Read 1 file") that say less than the call itself. */
@@ -49,6 +51,7 @@ export function WorkRow({
   earlierCount = 0,
   earlier = null,
   forceShowEarlier = false,
+  background = NO_CALLS,
   children,
 }: {
   stretch: WorkStretch;
@@ -64,6 +67,8 @@ export function WorkRow({
   earlier?: ReactNode;
   /** Reveal hidden earlier rows when a deep link targets one of them. */
   forceShowEarlier?: boolean;
+  /** Calls whose command still runs in the background, by key. */
+  background?: ReadonlySet<string>;
   children: ReactNode;
 }) {
   const [showEarlier, setShowEarlier] = useState(false);
@@ -76,6 +81,7 @@ export function WorkRow({
 
   const { calls, thoughts, visibleThoughts, running } = stretch;
   const ids = [...new Set(calls.flatMap(call => call.children?.map(child => child.session_id) ?? []))];
+  const runningCount = running.length + calls.filter((call) => background.has(call.key) && !running.includes(call)).length;
   const failed = stretch.failed.length + stretch.failedTasks;
   const isSingleCall = calls.length === 1 && visibleThoughts === 0 && stretch.taskNotices === 0;
   const summary =
@@ -118,14 +124,14 @@ export function WorkRow({
           <span className="tl-work__thoughts">{plural(visibleThoughts, "thought")}</span>
         ) : null}
         {failed > 0 ? <span className="tl-work__failed">{failed} failed</span> : null}
-        {running.length > 0 ? <span className="tl-work__running">{running.length} running</span> : null}
+        {runningCount > 0 ? <span className="tl-work__running">{runningCount} running</span> : null}
         <span className="tl-noise__summary tl-work__summary">{expanded ? "" : summary}</span>
       </button>
       <InlineAgents ids={ids} />
       {failurePreview && !expanded ? (
         <pre className="tl-work__failure" role="note" data-testid="work-failure">{failurePreview}</pre>
       ) : tail && !expanded ? (
-        <WorkWindow stretch={stretch} onOpen={onToggle} controls={`${rowId}-list`} />
+        <WorkWindow stretch={stretch} background={background} onOpen={onToggle} controls={`${rowId}-list`} />
       ) : null}
       {expanded ? (
         <div className="tl-noise__list tl-work__list" id={`${rowId}-list`}>

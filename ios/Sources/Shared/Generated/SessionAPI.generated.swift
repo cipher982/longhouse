@@ -857,6 +857,7 @@ struct APIEventResponse: Codable, Hashable, Sendable {
     let toolOutputTruncated: Bool?
     let toolPresentation: APIToolPresentationResponse?
     let toolTarget: String?
+    let backgroundTaskId: String?
     let turnEnd: APITurnEndResponse?
     let waitingBackgroundAgents: Int?
 }

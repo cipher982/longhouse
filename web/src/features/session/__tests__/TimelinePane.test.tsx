@@ -1846,6 +1846,7 @@ describe("TimelinePane turn footers", () => {
     };
     const liveness = {
       facts: {
+        disposition: { state: "open" },
         activity: { state: "quiescent", observed_at: "2026-12-07T23:34:01Z" },
         delegation: {
           state: "pending",

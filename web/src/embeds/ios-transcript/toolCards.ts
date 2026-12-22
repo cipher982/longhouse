@@ -65,7 +65,8 @@ export function updateRunningTimers(scope: ParentNode = document, nowMs: number 
   for (const el of nodes) {
     const raw = Number(el.getAttribute("data-started-at-ms"));
     if (isStaleRunningStart(raw, nowMs)) continue;
-    el.textContent = formatRunningElapsed(raw, nowMs);
+    const from = Number(el.getAttribute("data-clock-from") ?? 0);
+    el.textContent = nowMs - raw >= from * 1000 ? formatRunningElapsed(raw, nowMs) : "";
     updated += 1;
   }
   return updated;

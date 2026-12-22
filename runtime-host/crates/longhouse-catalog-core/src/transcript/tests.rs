@@ -733,6 +733,66 @@ fn tool_error_prefix_can_end_inside_a_utf8_character() {
 /// read that serves the row, so a client retires its own copy of the send on
 /// that row instead of drawing the message twice until the receipt poll lands.
 #[test]
+fn project_page_items_names_the_background_task_a_call_became() {
+    let sid = Uuid::new_v4();
+    let call = |role: &str, id: &str, position: i64| {
+        json!({
+            "event_id": format!("{role}-{id}"),
+            "served_id": format!("{role}-{id}"),
+            "cursor": format!("c{position}"),
+            "timestamp": "2026-12-22T10:00:00Z",
+            "role": role,
+            "tool_name": "Bash",
+            "tool_call_id": id,
+            "tool_input_json": {"command": "make bench"},
+            "raw_locator": {"source_position": position, "event_subordinal": 0}
+        })
+    };
+    let page = RenderPageResult {
+        session_id: sid.to_string(),
+        generation_id: Uuid::new_v4().to_string(),
+        branch_mode: "head".to_string(),
+        events: vec![
+            call("assistant", "moved", 0),
+            call("tool", "moved", 10),
+            call("assistant", "done", 20),
+            call("tool", "done", 30),
+        ],
+        total: 4,
+        has_more: false,
+        next_cursor: None,
+        abandoned_events: 0,
+    };
+    let facts = [json!({
+        "kind": "delegation.background",
+        "at": "2026-12-22T10:00:00Z",
+        "source_position": 10,
+        "payload": {"task_id": "b1", "tool_name": "Bash", "tool_use_id": "moved"}
+    })];
+    let (items, _) = project_page_items(
+        sid,
+        Some("claude"),
+        false,
+        false,
+        Some(&page),
+        "tail",
+        None,
+        &facts,
+        &[],
+        &[],
+        None,
+        &HashMap::new(),
+    );
+    let task = |id: &str| {
+        items.iter().find(|i| i["event"]["id"] == id).unwrap()["event"]["background_task_id"]
+            .clone()
+    };
+    assert_eq!(task("assistant-moved"), json!("b1"));
+    assert!(task("tool-moved").is_null());
+    assert!(task("assistant-done").is_null());
+}
+
+#[test]
 fn project_page_items_stamps_linked_send_request_id_on_its_user_row() {
     let sid = Uuid::new_v4();
     let page = RenderPageResult {

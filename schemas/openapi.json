@@ -2270,6 +2270,18 @@
             "description": "The literal target of this call: the full command, file path(s), pattern or URL. Clients show it on hover or as a mono line under an authored purpose; never a summary.",
             "title": "Tool Target"
           },
+          "background_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set on a call that returned because its work moved to the background: the provider's task id, as in session_state.delegation.items.",
+            "title": "Background Task Id"
+          },
           "turn_end": {
             "anyOf": [
               {

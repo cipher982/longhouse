@@ -891,6 +891,7 @@ struct SessionView: View {
                     errorMessage: viewModel.errorMessage,
                     sessionUnread: viewModel.detail?.stateFacts.unread == true,
                     sessionActivityState: viewModel.detail?.stateFacts.activityState,
+                    work: .init(detail: viewModel.detail),
                     sessionActiveCallCount: viewModel.detail?.stateFacts.turn?.activeCallCount,
                     sessionFactsLoaded: viewModel.hasFreshSessionFacts,
                     contentRevision: viewModel.transcriptRevision,

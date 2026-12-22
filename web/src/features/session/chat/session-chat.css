@@ -158,22 +158,24 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* The turn clock is context, not the live signal (the running row's clock
-   is): plain muted digits right after the label, "Thinking · 4:42". It does
-   not push to the line's end: that space belongs to the evidence icon. */
-.session-chat-composer__turn-clock,
 .session-chat-composer__longest {
   flex-shrink: 0;
-  /* The head's 10px gap is too wide for "label · 4:42"; pull in to 6px. */
+  /* The head's 10px gap is too wide for "Waiting on 2 commands · longest 4m"; pull in to 6px. */
   margin-left: -4px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--color-text-muted);
 }
-.session-chat-composer__turn-clock::before,
 .session-chat-composer__longest::before {
   content: "\00b7";
   margin-right: 6px;
+}
+/* A plain turn's whole line: how long it has run. The step is the transcript's last line. */
+.session-chat-composer__turn-clock {
+  flex-shrink: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
 }
 .session-chat-composer__head-detail {
   min-width: 0;

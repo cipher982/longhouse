@@ -19,6 +19,8 @@ export interface Frame {
   rows: RowSample[];
   dock: number;
   live: string;
+  /** Height of the line that closes the transcript, when there is one. */
+  lineHeight?: number;
   composerHead?: string;
   usage?: string;
   headerHeight?: number;
@@ -68,10 +70,14 @@ const INIT = `
       const send = (el.hasAttribute("data-outbox-state") ? el : el.querySelector("[data-outbox-state]"))?.getAttribute("data-outbox-state") || undefined;
       return { node: ids.get(el), kind, send, text: flat(el).slice(0, 4000), count, top: r.top, height: r.height };
     });
-    // Calls drawn as still running: rows of their own, and the "N running" of closed work rows.
+    // What the agent is on: the line that closes the transcript, without the text fading out of it.
+    const line = document.querySelector("[data-testid=session-live-line]");
+    const live = line?.querySelector(".tl-live__row:not(.is-leaving)");
+    // Calls drawn as still running: the live line's, rows of their own, and the "N running" of closed work rows.
     const loose = Array.from(document.querySelectorAll('.timeline-pane__rows [data-status="pending"][id]')).filter((el) => !el.closest(".tl-work"));
+    const inLine = line?.getAttribute("data-step") === "tool" ? 1 + (parseInt((flat(live).match(/\\+(\\d+) more running/) || [])[1], 10) || 0) : 0;
     const pending = loose.map((el) => el.id);
-    const running = loose.length + Array.from(document.querySelectorAll(".timeline-pane__rows .tl-work__running")).reduce((n, el) => n + (parseInt(el.textContent, 10) || 0), 0);
+    const running = loose.length + inLine + Array.from(document.querySelectorAll(".timeline-pane__rows .tl-work__running")).reduce((n, el) => n + (parseInt(el.textContent, 10) || 0), 0);
     const dock = document.querySelector(".timeline-pane__dock");
     // The plan is its own row in the dock: it comes with the agent's first plan and stays.
     // When the status strip floats above the dock (position: absolute), the plan does not
@@ -80,14 +86,13 @@ const INIT = `
     const strip = plan?.closest(".session-status-strip");
     const planFloats = Boolean(strip && getComputedStyle(strip).position === "absolute");
     const planHeight = plan && !planFloats ? plan.getBoundingClientRect().height + (parseFloat(getComputedStyle(plan.parentElement).rowGap) || 0) : 0;
-    const live = document.querySelector(".session-chat-composer__head-label");
     const head = document.querySelector("[data-testid=session-chat-composer-head]");
     const turnEnds = Array.from(document.querySelectorAll("[data-testid=session-turn-end]")).map((el) => ({
       outcome: el.getAttribute("data-turn-outcome") || "",
       tone: el.getAttribute("data-turn-tone") || "",
       text: flat(el),
     }));
-    return { t: performance.now() - t0, rows, dock: dock ? dock.getBoundingClientRect().height - planHeight : 0, live: flat(live),
+    return { t: performance.now() - t0, rows, dock: dock ? dock.getBoundingClientRect().height - planHeight : 0, live: flat(live), lineHeight: line?.querySelector(".tl-live__line")?.getBoundingClientRect().height,
       composerHead: flat(head), turnEnds, pending, running,
       headerHeight: document.querySelector("[data-testid=session-timeline-header]")?.getBoundingClientRect().height,
       syncWarning: Boolean(document.querySelector("[data-testid=session-sync-warning-banner]")),
@@ -182,12 +187,20 @@ export class Player {
         ? { started_at: base.turn?.started_at ?? now, active_call_count: step.state === "executing" && step.headline && !agents.length ? 1 : 0,
             lead_call: step.state === "executing" && step.headline && !agents.length ? { tool_call_id: "lead", tool: "Bash", status: "Running a command", headline: step.headline, started_at: now } : null }
         : null,
-      delegation: { ...base.delegation, state: agents.length ? "pending" : "none", count: agents.length, kinds: agents.length ? { subagent: agents.length } : {}, observed_at: now, valid_until: agents.length ? until : null,
+      delegation: { ...base.delegation, state: agents.length ? "pending" : "none", count: agents.length, kinds: agents.length ? { subagent: agents.length } : {}, observed_at: working && !step.agents ? (base.delegation?.observed_at ?? null) : now, valid_until: agents.length ? until : null,
         items: agents.map((name, i) => ({ id: `agent-${name}`, kind: "subagent", status: "running", description: name, first_observed_at: now, started_at: now, last_activity_at: now, session_id: null, tool_calls: i + 1 })) },
       pending_interaction: null,
       presentation: { ...base.presentation, primary: { key: working ? step.state : "idle", label, tone: step.state === "executing" ? "running" : working ? "thinking" : "idle", observed_at: now } },
     });
     if (step.present) session.session_state = withServedSignal({ ...session.session_state, presentation: { ...base.presentation, primary: { key: step.present, label: step.present.replaceAll("_", " "), tone: PRESENT_TONE[step.present] ?? "idle", observed_at: now } } });
+    if (step.waitsOn) {
+      session.session_state = withServedSignal({
+        ...session.session_state,
+        delegation: { ...session.session_state.delegation, state: "pending", count: 1, kinds: { shell: 1 }, blocks_parent: true, observed_at: now, valid_until: until,
+          items: [{ ...step.waitsOn, kind: "shell", status: "running", first_observed_at: now, started_at: now, last_activity_at: now, session_id: null }] },
+        presentation: { ...base.presentation, primary: { key: "delegated_work", label: "Waiting on 1 command", tone: "active", observed_at: now } },
+      });
+    }
     if (step.planTotal) {
       session.checklist = { state: step.planDone === step.planTotal ? "complete" : "active", current_title: `Step ${step.planDone}`, counts: { done: step.planDone, total: step.planTotal },
         items: Array.from({ length: step.planTotal }, (_, i) => ({ id: `${i}`, title: `Step ${i}`, status: i < step.planDone! ? "completed" : i === step.planDone ? "in_progress" : "pending" })) };
@@ -434,7 +447,7 @@ export class Player {
     await this.page.evaluate(() => (window as unknown as Win).__film.start());
     this.t0 = Date.now();
     const shift = (_key: string, value: unknown) => {
-      if (typeof value !== "string" || !value.startsWith("2030-01-01T")) return value;
+      if (typeof value !== "string" || !/^(?:2029-12-31|2030-01-01)T/.test(value)) return value;
       return new Date(Date.parse(value) - TAPE_EPOCH + this.t0).toISOString();
     };
     this.tape.steps = JSON.parse(JSON.stringify(this.tape.steps), shift);

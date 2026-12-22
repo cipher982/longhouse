@@ -982,4 +982,61 @@ export const scenarios: Scenario[] = [
       ];
     },
   },
+  {
+    name: "live_line_steps",
+    about: "The line that closes the transcript goes from rest through thinking, a command, several and writing at one height, at the bottom.",
+    async run(h) {
+      const now = Date.now();
+      let id = 0;
+      const ev = (role: string, agoS: number, extra: Record<string, unknown>) => {
+        const timestamp = new Date(now - agoS * 1000).toISOString();
+        return {
+          kind: "event",
+          session_id: "s-line",
+          timestamp,
+          event: { id: ++id, role, timestamp, in_active_context: true, content_text: null, tool_input_json: null, tool_output_text: null, tool_call_id: null, ...extra },
+        };
+      };
+      const command = (call: string, agoS: number, text: string, target: string, extra: Record<string, unknown> = {}) =>
+        ev("assistant", agoS, { tool_name: "Bash", tool_call_id: call, tool_call_state: "running", tool_target: target, tool_intent: text, tool_intent_source: "authored", tool_input_json: { command: target, ...(extra.input as object) } });
+      const history = Array.from({ length: 10 }, (_, i) => [
+        ev("user", 4_000 - i * 10, { content_text: `Earlier prompt ${i}` }),
+        ev("assistant", 3_995 - i * 10, { content_text: `Earlier reply ${i}. Enough text to fill the screen above the line.` }),
+      ]).flat();
+      const ask = ev("user", 600, { content_text: "Mount the drive on its own." });
+      const pool = command("c1", 392, "Allow the single-drive pool to mount, then restart its services", "ssh -o ConnectTimeout=15 cube 'sudo systemctl start mnt-storage.mount'", { input: { timeout_ms: 400_000 } });
+      const work = { working: true, waiting: false, turnStartedAt: ask.timestamp };
+      const steps: Array<[Record<string, unknown>[], Record<string, unknown>]> = [
+        [[...history, ask], { ...work, working: false }],
+        [[...history, ask], work],
+        [[...history, ask, pool], work],
+        [[...history, ask, pool, command("c2", 20, "Watch the logs", "journalctl -f")], work],
+        [[...history, ask, ev("assistant", 3, { content_text: "The drive is mounted", event_origin: "live_provisional" })], work],
+        [[...history, ask, ev("assistant", 3, { content_text: "The drive is mounted." })], { ...work, working: false }],
+      ];
+      const heights: number[] = [];
+      let gap = 0;
+      let missing = 0;
+      for (const [items, state] of steps) {
+        await h.renderProjection(items, true, null, state);
+        await h.settle(3);
+        const at = await h.page.evaluate(() => {
+          const line = document.querySelector('[data-testid="session-live-line"]');
+          return { height: line?.getBoundingClientRect().height ?? null, gap: Math.max(0, document.documentElement.scrollHeight - window.innerHeight - window.scrollY) };
+        });
+        if (at.height === null) missing += 1;
+        else heights.push(at.height);
+        gap = Math.max(gap, at.gap);
+      }
+      // The picture this scenario leaves: a long command, opened.
+      await h.renderProjection(steps[2][0], true, null, work);
+      await h.page.click('[data-testid="session-live-line"] summary');
+      await h.settle(3);
+      return [
+        le("steps with no line", missing, 0, "steps"),
+        le("line height change", Math.max(...heights) - Math.min(...heights), 0.5, "pt"),
+        le("gap from bottom", gap, 2, "pt"),
+      ];
+    },
+  },
 ];

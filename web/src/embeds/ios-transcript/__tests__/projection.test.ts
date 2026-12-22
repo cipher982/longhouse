@@ -72,6 +72,60 @@ describe("renderTranscript with a served projection", () => {
     expect(finalAnswer?.textContent).toContain("The build is green.");
   });
 
+  describe("the live line", () => {
+    const work = { working: true, waiting: false, turnStartedAt: "2026-11-15T10:00:01Z" };
+    const line = () => root().querySelector<HTMLElement>('[data-testid="session-live-line"]')!;
+    const running = ev({ id: 6, role: "assistant", tool_name: "Bash", tool_call_id: "b", tool_call_state: "running",
+      tool_input_json: { command: "make bench", description: "Run the benchmark" }, ...servedShellText({ command: "make bench", description: "Run the benchmark" }) });
+
+    it("closes an open session's transcript, at rest too, and is no row of it", () => {
+      const metrics = render({ projection: { items: narrated, work: { ...work, working: false } } });
+      expect(line().dataset.step).toBe("rest");
+      expect(root().lastElementChild).toBe(line());
+      expect(metrics.latest_item_id).toBe("prose:5");
+      expect(metrics.row_count).toBe(4);
+      render({ projection: { items: narrated } });
+      expect(line()).toBeNull();
+    });
+
+    it("says what the running command is for, opens to the command, and no row repeats it", () => {
+      render({ projection: { items: [...narrated.slice(0, 2), running], work } });
+      expect(line().dataset.step).toBe("tool");
+      expect(line().querySelector(".live-text")!.textContent).toBe("Run the benchmark");
+      expect(line().querySelector(".live-prompt")).toBeNull();
+      expect(line().querySelector(".live-body")!.textContent).toContain("$ make bench");
+      expect(root().querySelector("details.steps")).toBeNull();
+    });
+
+    it("draws `$` before a command nobody described", () => {
+      const bare = { ...running, event: { ...running.event!, ...servedShellText({ command: "make bench" }) } };
+      render({ projection: { items: [narrated[0], bare], work } });
+      expect(line().querySelector(".live-prompt")!.textContent).toBe("$");
+      expect(line().querySelector(".live-text.is-command")!.textContent).toBe("make bench");
+    });
+
+    it("stands above a message the agent has not taken up, and below one it is answering", () => {
+      const overlay = (phase: string): OverlayRow[] => [
+        { row: { id: "submitted:1", kind: "submitted", body: "also the docs" }, createdAtMs: Date.parse("2026-11-15T10:01:00Z"), phase },
+      ];
+      render({ projection: { items: narrated, work, overlay: overlay("queued") } });
+      expect(line().nextElementSibling?.textContent).toContain("also the docs");
+      render({ projection: { items: narrated, work, overlay: overlay("working") } });
+      expect(line().previousElementSibling?.textContent).toContain("also the docs");
+    });
+
+    it("keeps a command that moved to the background marked as running", () => {
+      const moved = { ...narrated[2], event: { ...narrated[2].event!, background_task_id: "b1" } };
+      const projection = { items: [narrated[0], moved, narrated[3]], work: { ...work, tasks: [{ id: "b1", status: "running" }], registryObservedAt: "2026-11-15T10:02:00Z" } };
+      render({ projection });
+      expect(line().dataset.step).toBe("thinking");
+      expect(root().querySelector("details.steps")!.textContent).toContain("1 running");
+      render({ projection: { ...projection, work: { ...projection.work, working: false, waiting: true } } });
+      expect(line().dataset.step).toBe("background");
+      expect(line().querySelector(".live-text")!.textContent).toBe("List recent CI runs");
+    });
+  });
+
   describe("rows native owns", () => {
     const inputItem = (id: string, placement: "anchored" | "tail", createdAt = "2026-11-15T09:59:00Z") =>
       ({

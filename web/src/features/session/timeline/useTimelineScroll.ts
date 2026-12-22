@@ -471,8 +471,9 @@ export function useTimelineScroll({
   // The work window leaves when a reply follows its work or a failure takes
   // its place, and both are usually shorter. A reader pinned to the bottom
   // would see the scroller clamp to the shorter transcript and every line on
-  // screen drop by the difference, so the space it took stays under the rows
-  // until rows after its work fill it. History loading above never uses it
+  // screen drop by the difference, so the space it took stays above the live
+  // line (under the rows, where no line closes them) until rows after its work
+  // fill it: the line itself holds still. History loading above never uses it
   // up. This runs before the prepend compensation below reads any layout, so
   // that reads the held height and nothing is clamped first.
   const windowHoldRef = useRef<{ shown: boolean; height: number; space: number; work: HTMLElement | null; pad: number; below: number }>({
@@ -493,40 +494,41 @@ export function useTimelineScroll({
     const box = rows.querySelector<HTMLElement>('[data-testid="session-work-window"]');
     // A filter or search reads rows flat: nothing to hold for.
     const flat = flatRowsRef.current;
+    const line = rows.querySelector<HTMLElement>(':scope > [data-testid="session-live-line"]');
+    const setPad = (px: number) => {
+      const value = px > 0 ? `${px}px` : "";
+      if (line) line.style.marginTop = value;
+      rows.style.paddingBottom = line ? "" : value;
+    };
+    // Without the held space, which stands above the line.
     const contentBottom = () => {
       const last = rows.lastElementChild as HTMLElement | null;
-      return last ? last.offsetTop + last.offsetHeight : 0;
+      return last ? last.offsetTop + last.offsetHeight - (parseFloat(line?.style.marginTop ?? "") || 0) : 0;
     };
     // The row itself, not its id: the id follows its first item, which
     // changes when finished calls regroup.
     const workBottom = () => (memo.work?.isConnected && rows.contains(memo.work) ? memo.work.offsetTop + memo.work.offsetHeight : null);
     if (memo.shown && !box && !flat && wasAtBottomRef.current && memo.height > 0) {
-      rows.style.paddingBottom = "0px";
+      setPad(0);
+      memo.pad = 0;
       // Only the box's own space: whatever else shrank in the same commit
       // (a plan, a live preview) is not the box's to hold.
       const pad = Math.min(memo.space, memo.height - rows.offsetHeight);
       const bottom = workBottom();
       if (pad > 0 && bottom !== null) {
-        rows.style.paddingBottom = `${pad}px`;
+        setPad(pad);
         memo.pad = pad;
         memo.below = contentBottom() - bottom;
         // Reading layout above may have clamped the scroller to the shorter
         // rows; the last recorded position is from before this commit.
         const scroller = scrollContainerRef.current;
         if (scroller && scroller.scrollTop < lastScrollTopRef.current) scroller.scrollTop = lastScrollTopRef.current;
-      } else {
-        rows.style.paddingBottom = "";
-        memo.pad = 0;
       }
     } else if (memo.pad > 0) {
       const bottom = workBottom();
       const pad = flat || bottom === null ? 0 : memo.pad - (contentBottom() - bottom - memo.below);
-      if (pad <= 0) {
-        rows.style.paddingBottom = "";
-        memo.pad = 0;
-      } else {
-        rows.style.paddingBottom = `${pad}px`;
-      }
+      setPad(Math.max(0, pad));
+      if (pad <= 0) memo.pad = 0;
     }
     memo.shown = box !== null;
     if (box) {

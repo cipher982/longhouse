@@ -62,6 +62,7 @@ struct SessionEvent: Codable, Identifiable, Sendable {
     let toolIntentSource: String?
     /// The call's literal target (full command, path, pattern or URL), served.
     let toolTarget: String?
+    let backgroundTaskId: String?
     let messagePhase: String?
     let reasoningWithheld: Bool
     let taskNotification: [String: JSONValue]?
@@ -104,6 +105,7 @@ struct SessionEvent: Codable, Identifiable, Sendable {
         toolIntent: String? = nil,
         toolIntentSource: String? = nil,
         toolTarget: String? = nil,
+        backgroundTaskId: String? = nil,
         messagePhase: String? = nil,
         reasoningWithheld: Bool = false,
         taskNotification: [String: JSONValue]? = nil,
@@ -122,6 +124,7 @@ struct SessionEvent: Codable, Identifiable, Sendable {
         self.toolIntent = toolIntent
         self.toolIntentSource = toolIntentSource
         self.toolTarget = toolTarget
+        self.backgroundTaskId = backgroundTaskId
         self.messagePhase = messagePhase
         self.reasoningWithheld = reasoningWithheld
         self.taskNotification = taskNotification
@@ -178,6 +181,7 @@ struct SessionEvent: Codable, Identifiable, Sendable {
         toolIntent: String? = nil,
         toolIntentSource: String? = nil,
         toolTarget: String? = nil,
+        backgroundTaskId: String? = nil,
         messagePhase: String? = nil,
         reasoningWithheld: Bool = false,
         taskNotification: [String: JSONValue]? = nil,
@@ -212,6 +216,7 @@ struct SessionEvent: Codable, Identifiable, Sendable {
             toolIntent: toolIntent,
             toolIntentSource: toolIntentSource,
             toolTarget: toolTarget,
+            backgroundTaskId: backgroundTaskId,
             messagePhase: messagePhase,
             reasoningWithheld: reasoningWithheld,
             taskNotification: taskNotification,
@@ -266,6 +271,7 @@ struct SessionEvent: Codable, Identifiable, Sendable {
         toolIntent = try container.decodeIfPresent(String.self, forKey: .toolIntent)
         toolIntentSource = try container.decodeIfPresent(String.self, forKey: .toolIntentSource)
         toolTarget = try container.decodeIfPresent(String.self, forKey: .toolTarget)
+        backgroundTaskId = try container.decodeIfPresent(String.self, forKey: .backgroundTaskId)
         messagePhase = try container.decodeIfPresent(String.self, forKey: .messagePhase)
         reasoningWithheld = try container.decodeIfPresent(Bool.self, forKey: .reasoningWithheld) ?? false
         taskNotification = try container.decodeIfPresent([String: JSONValue].self, forKey: .taskNotification)
@@ -305,6 +311,7 @@ struct SessionEvent: Codable, Identifiable, Sendable {
         try container.encodeIfPresent(toolIntent, forKey: .toolIntent)
         try container.encodeIfPresent(toolIntentSource, forKey: .toolIntentSource)
         try container.encodeIfPresent(toolTarget, forKey: .toolTarget)
+        try container.encodeIfPresent(backgroundTaskId, forKey: .backgroundTaskId)
         try container.encodeIfPresent(messagePhase, forKey: .messagePhase)
         if reasoningWithheld { try container.encode(true, forKey: .reasoningWithheld) }
         try container.encodeIfPresent(taskNotification, forKey: .taskNotification)
@@ -344,6 +351,7 @@ struct SessionEvent: Codable, Identifiable, Sendable {
         case toolIntent
         case toolIntentSource
         case toolTarget
+        case backgroundTaskId
         case messagePhase
         case reasoningWithheld
         case taskNotification

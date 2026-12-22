@@ -1,11 +1,11 @@
 import type { AgentEvent, AgentEventTurnEnd } from "@/shared/api/agents";
 import type { ActivityGroup, SubagentChild, TimelineItem, ToolInteraction } from "@/shared/session/model";
 import {
+  currentRunningCalls,
   describeCompaction,
   formatToolInput,
   isBareWithheldReasoning,
   isToolInteractionFailed,
-  isToolInteractionRunning,
   narrationTrail,
   timelineItemIdentity,
 } from "@/shared/session/model";
@@ -124,6 +124,17 @@ export function livePreviewSignature(item: TimelineItem): string {
 /** The React key a send and its transcript echo share. */
 export function sendKey(clientRequestId: string): string {
   return `send:${clientRequestId}`;
+}
+
+/** A send the agent has not taken up: it waits, was never read, or failed. */
+export function isUnreadSend(entry: OutboxEntry): boolean {
+  const answered =
+    entry.state === "sending" ||
+    entry.state === "saved" ||
+    entry.state === "offline" ||
+    entry.state === "delivered" ||
+    entry.state === "unconfirmed";
+  return !answered || entry.placement === "tail";
 }
 
 export function outboxEntryIdentity(entry: OutboxEntry): string {
@@ -295,16 +306,7 @@ export function computeNarration(filteredItems: TimelineItem[]) {
     }
     lastMs = ms;
   }
-  // A running call is current until the model speaks again after it; one
-  // it has moved past is not what the work claim is about.
-  const currentRunning = new Set<string>();
-  for (let index = filteredItems.length - 1; index >= 0; index -= 1) {
-    const item = filteredItems[index];
-    if (item.kind === "reasoning" || item.kind === "message") break;
-    if (item.kind === "tool" && isToolInteractionRunning(item.interaction)) {
-      currentRunning.add(item.interaction.key);
-    }
-  }
+  const currentRunning = new Set(currentRunningCalls(filteredItems).map((call) => call.key));
   return { trail, thoughtTimes, currentRunning };
 }
 

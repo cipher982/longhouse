@@ -1593,6 +1593,18 @@ pub fn project_page_items(
         })
         .collect();
 
+    // A call that returned because its command moved to the background, by its
+    // id: a client reads whether the task still runs from the delegation facts.
+    let background_tasks: HashMap<String, Value> = facts
+        .iter()
+        .filter(|f| f.get("kind").and_then(Value::as_str) == Some("delegation.background"))
+        .filter_map(fact_payload_obj)
+        .filter_map(|payload| {
+            let call = payload.get("tool_use_id").and_then(Value::as_str)?;
+            Some((call.to_string(), payload.get("task_id")?.clone()))
+        })
+        .collect();
+
     let total = page.map(|p| p.total).unwrap_or(0);
     let page_is_tail = (anchor == "tail" && cursor.is_none())
         || (page.is_some() && events.len() >= total)
@@ -1943,7 +1955,7 @@ pub fn project_page_items(
             None => Value::Null,
         };
 
-        let projected = json!({
+        let mut projected = json!({
             "kind": "event",
             "session_id": session_id.to_string(),
             "timestamp": ts_val,
@@ -1995,6 +2007,11 @@ pub fn project_page_items(
             "branched_from_event_id": Value::Null,
         });
 
+        if role == "assistant" {
+            if let Some(task) = tool_call_id.and_then(|id| background_tasks.get(id)) {
+                projected["event"]["background_task_id"] = task.clone();
+            }
+        }
         projected_with_ts.push((ev_ts, idx, projected));
     }
 

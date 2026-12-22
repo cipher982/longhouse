@@ -7,9 +7,13 @@ import {
 } from "./RunningCallRow";
 import type { SubagentChild, TimelineItem } from "@/shared/session/model";
 import {
+  backgroundRunningCalls,
   countTimelineItems,
   formatTranscriptSummary,
   isSessionRunningState,
+  isToolInteractionRunning,
+  liveStep,
+  stretchCalls,
   timelineItemContainsSelection,
 } from "@/shared/session/model";
 import { useDebouncedValue } from "@/shared/hooks/useDebouncedValue";
@@ -27,6 +31,8 @@ import {
 import { useTimelineScroll } from "./timeline/useTimelineScroll";
 import { useTimelineOutboxPlacement } from "./timeline/useTimelineOutboxPlacement";
 import { buildTimelineRows } from "./timeline/buildTimelineRows";
+import { getRunningTurnStartMs } from "@/shared/instruments/toolActivity";
+import { sessionHasFailedRun } from "@/shared/session/sessionRuntime";
 import { requestComposerSend } from "./chat/composerDraft";
 import {
   TimelineFilterBar,
@@ -261,6 +267,31 @@ export const TimelinePane = memo(function TimelinePane({
     debouncedSearch,
   });
 
+  const facts = liveness?.facts ?? null;
+  const background = useMemo(() => backgroundRunningCalls(items, facts?.delegation), [items, facts?.delegation]);
+  const finishedRef = useRef(new Set<string>());
+  useEffect(() => {
+    for (const call of stretchCalls(items)) if (!isToolInteractionRunning(call)) finishedRef.current.add(call.key);
+  }, [items]);
+  // The line that closes an open session's transcript. A filter or a search
+  // reads history, and a closed session has no next step.
+  const live = useMemo(() => {
+    if (!facts || !foldsWork || facts.disposition.state !== "open") return undefined;
+    if (sessionHasFailedRun({ session_state: facts })) return null;
+    const isDelegated = facts.presentation.primary?.key === "delegated_work";
+    // Freshness is the line's own to judge: it says when it can no longer vouch for the step.
+    const isWorking = facts.presentation.signal?.state === "working";
+    return liveStep(items, {
+      working: isWorking && !isDelegated,
+      waiting: isWorking && isDelegated && facts.delegation?.blocks_parent === true,
+      observedAtMs: Date.parse(facts.activity.observed_at ?? "") || null,
+      turnStartMs: getRunningTurnStartMs(facts, items),
+      delegation: facts.delegation,
+      finished: finishedRef.current,
+      thinkingLabel: facts.presentation.primary?.key === "compacting" ? facts.presentation.primary.main_label : null,
+    });
+  }, [facts, foldsWork, items]);
+
   const showScopedLoading = loading && filteredItems.length === 0;
   const showScopedError = !loading && !!error && filteredItems.length === 0;
   const emptyTimeline =
@@ -292,6 +323,8 @@ export const TimelinePane = memo(function TimelinePane({
           renderMedia,
           provider,
           liveness,
+          live,
+          background,
           subagentByTaskKey,
           onContinue: continueSessionId ? () => requestComposerSend(continueSessionId, "continue") : undefined,
           continueEventId,

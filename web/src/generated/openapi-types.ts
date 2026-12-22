@@ -4431,6 +4431,11 @@ export interface components {
              * @description The literal target of this call: the full command, file path(s), pattern or URL. Clients show it on hover or as a mono line under an authored purpose; never a summary.
              */
             tool_target?: string | null;
+            /**
+             * Background Task Id
+             * @description Set on a call that returned because its work moved to the background: the provider's task id, as in session_state.delegation.items.
+             */
+            background_task_id?: string | null;
             /** @description Set on the event a provider-reported turn ended on: 'Worked for 2m 9s · done 9:15 AM' */
             turn_end?: components["schemas"]["TurnEndResponse"] | null;
             /**

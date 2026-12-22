@@ -24,6 +24,41 @@ extension WebTranscriptView {
         let sourceOperation: String?
         var liteBodies = LiteBodyState()
         var atRest = false
+        var work: TranscriptWork?
+    }
+
+    /// The session's state as the document's live line reads it
+    /// (`TranscriptWork` in types.ts). Nil where no line closes the transcript:
+    /// the facts are not loaded, or the session is closed.
+    struct TranscriptWork: Hashable, Encodable, Sendable {
+        struct Task: Hashable, Encodable, Sendable {
+            let id: String
+            let status: String
+            let description: String?
+            let startedAt: String?
+        }
+
+        let working: Bool
+        let waiting: Bool
+        let turnStartedAt: String?
+        let thinkingLabel: String?
+        let registryObservedAt: String?
+        let tasks: [Task]
+
+        init?(detail: SessionDetail?, asOf now: Date = Date()) {
+            guard let detail, !detail.isClosed else { return nil }
+            let facts = detail.stateFacts
+            let isWorking = detail.ledgerEvidence(asOf: now) == .working
+            let isDelegated = facts.primary?.key == "delegated_work"
+            working = isWorking && !isDelegated
+            waiting = isWorking && isDelegated && facts.delegation?.blocksParent == true
+            turnStartedAt = [facts.turn?.startedAt, facts.lastUserInputAt].compactMap { $0 }.max()
+            thinkingLabel = facts.primary?.key == "compacting" ? facts.primary?.mainLabel : nil
+            registryObservedAt = facts.delegation?.state == "unknown" ? nil : facts.delegation?.observedAt
+            tasks = (facts.delegation?.items ?? []).map {
+                Task(id: $0.id, status: $0.status, description: $0.description, startedAt: $0.startedAt ?? $0.firstObservedAt)
+            }
+        }
     }
 
     nonisolated static func preparedPayload(
@@ -39,7 +74,8 @@ extension WebTranscriptView {
         sourceRevision: Int? = nil,
         sourceOperation: String? = nil,
         liteBodies: LiteBodyState = LiteBodyState(),
-        atRest: Bool = false
+        atRest: Bool = false,
+        work: TranscriptWork? = nil
     ) -> WebTranscriptPreparedPayload {
         let startedAt = Date()
         let data = payloadData(
@@ -50,7 +86,8 @@ extension WebTranscriptView {
             submittedInputs: submittedInputs,
             errorMessage: errorMessage,
             liteBodies: liteBodies,
-            atRest: atRest
+            atRest: atRest,
+            work: work
         )
         return WebTranscriptPreparedPayload(
             base64: data.base64EncodedString(),
@@ -83,7 +120,8 @@ extension WebTranscriptView {
             sourceRevision: input.sourceRevision,
             sourceOperation: input.sourceOperation,
             liteBodies: input.liteBodies,
-            atRest: input.atRest
+            atRest: input.atRest,
+            work: input.work
         )
     }
 
@@ -96,7 +134,7 @@ extension WebTranscriptView {
         return String(format: "%016llx", hash)
     }
 
-    /// `{"errorMessage": ..., "projection": {items, subagents, serverUrl, provider, atRest, liteBodies, overlay}}`.
+    /// `{"errorMessage": ..., "projection": {items, subagents, serverUrl, provider, atRest, work, liteBodies, overlay}}`.
     /// The served models are encoded to the wire's snake_case; the envelope and
     /// the overlay rows are the document's own camelCase contract, so the
     /// parts are encoded separately and joined.
@@ -108,7 +146,8 @@ extension WebTranscriptView {
         submittedInputs: [SubmittedInput],
         errorMessage: String?,
         liteBodies: LiteBodyState,
-        atRest: Bool = false
+        atRest: Bool = false,
+        work: TranscriptWork? = nil
     ) -> Data {
         let wire = JSONEncoder.wire
         let plain = JSONEncoder()
@@ -128,6 +167,8 @@ extension WebTranscriptView {
         out.append(part(provider, plain))
         out.append(Data(",\"atRest\":".utf8))
         out.append(part(atRest, plain))
+        out.append(Data(",\"work\":".utf8))
+        out.append(part(work, plain))
         out.append(Data(",\"liteBodies\":".utf8))
         out.append(part(WebTranscriptLiteBodies(liteBodies), wire))
         out.append(Data(",\"overlay\":".utf8))

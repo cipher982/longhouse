@@ -8,6 +8,7 @@ import { anchoredIndex, type TranscriptOrder } from "@/shared/session/model/inpu
 import {
   type EventFilter,
   FIRST_SIGHT_LIMIT,
+  isUnreadSend,
   livePreviewSignature,
   outboxEntryIdentity,
   PREVIEW_CLOCK_SKEW_MS,
@@ -156,13 +157,7 @@ export function useTimelineOutboxPlacement({
   // provider may be answering, stands below the last live row that came before
   // it, and so below everything above that one, a thought included.
   const tailPosition = (entry: OutboxEntry): number => {
-    const answered =
-      entry.state === "sending" ||
-      entry.state === "saved" ||
-      entry.state === "offline" ||
-      entry.state === "delivered" ||
-      entry.state === "unconfirmed";
-    if (!answered || entry.placement === "tail") return livePreviewItems.length;
+    if (isUnreadSend(entry)) return livePreviewItems.length;
     return livePreviewItems.reduce((below, item, index) => (previewPrecedesSend(item, entry) ? index + 1 : below), 0);
   };
 

@@ -88,6 +88,34 @@ export function stretchCalls(items: readonly TimelineItem[]): ToolInteraction[] 
 /** Minimum consecutive standalone task notices before folding into a group. */
 const STANDALONE_TASK_NOTICE_GROUP_MIN = 3;
 
+function makeStretch(key: string, items: TimelineItem[]): WorkStretch {
+  const calls = stretchCalls(items);
+  return {
+    key,
+    items,
+    calls,
+    thoughts: items.filter((item) => item.kind === "reasoning").length,
+    visibleThoughts: items.filter((item) => item.kind === "reasoning" && !isBareWithheldReasoning(item.event)).length,
+    taskNotices: items.filter(isTaskNotice).length,
+    failed: calls.filter(isToolInteractionFailed),
+    running: calls.filter(isToolInteractionRunning),
+    failedTasks: items
+      .flatMap((item) => (item.kind === "provider_notification" ? (item.stream ?? [item.event]) : []))
+      .filter((event) => event.task_notification?.status === "failed").length,
+  };
+}
+
+/**
+ * The stretch without the calls the live line shows, or null when they were all
+ * of it. A call joins the row when it returns, so the row holds what is done
+ * and no call is drawn twice.
+ */
+export function stretchWithout(stretch: WorkStretch, live: ReadonlySet<string>): WorkStretch | null {
+  if (!stretch.running.some((call) => live.has(call.key))) return stretch;
+  const items = stretch.items.filter((item) => item.kind !== "tool" || !live.has(item.interaction.key));
+  return items.length > 0 ? makeStretch(stretch.key, items) : null;
+}
+
 export function foldWork(items: readonly TimelineItem[], options: FoldOptions = {}): FoldedItem[] {
   const out: FoldedItem[] = [];
   let run: TimelineItem[] = [];
@@ -97,23 +125,6 @@ export function foldWork(items: readonly TimelineItem[], options: FoldOptions = 
   const identity = options.identity ?? timelineItemIdentity;
   let after = "start";
 
-  const makeStretch = (stretchItems: TimelineItem[], keyAfter: string): WorkStretch => {
-    const calls = stretchCalls(stretchItems);
-    return {
-      key: `work:${keyAfter}`,
-      items: stretchItems,
-      calls,
-      thoughts: stretchItems.filter((item) => item.kind === "reasoning").length,
-      visibleThoughts: stretchItems.filter((item) => item.kind === "reasoning" && !isBareWithheldReasoning(item.event)).length,
-      taskNotices: stretchItems.filter(isTaskNotice).length,
-      failed: calls.filter(isToolInteractionFailed),
-      running: calls.filter(isToolInteractionRunning),
-      failedTasks: stretchItems
-        .flatMap((item) => (item.kind === "provider_notification" ? (item.stream ?? [item.event]) : []))
-        .filter((event) => event.task_notification?.status === "failed").length,
-    };
-  };
-
   const flushNoticeRun = () => {
     if (noticeRun.length === 0) return;
     if (noticeRun.length >= STANDALONE_TASK_NOTICE_GROUP_MIN) {
@@ -121,8 +132,8 @@ export function foldWork(items: readonly TimelineItem[], options: FoldOptions = 
         kind: "work",
         index: noticeRun[0].index,
         stretch: makeStretch(
+          `work:notices:${after}`,
           noticeRun.map((entry) => entry.item),
-          `notices:${after}`,
         ),
       });
     } else {
@@ -140,7 +151,7 @@ export function foldWork(items: readonly TimelineItem[], options: FoldOptions = 
     out.push({
       kind: "work",
       index: start,
-      stretch: makeStretch(run, after),
+      stretch: makeStretch(`work:${after}`, run),
     });
     run = [];
   };

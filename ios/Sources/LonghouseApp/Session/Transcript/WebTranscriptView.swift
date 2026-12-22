@@ -19,6 +19,7 @@ struct WebTranscriptView: UIViewRepresentable {
     /// Raw values travel into the shared TS `isSessionRunningState` helper.
     let sessionUnread: Bool
     let sessionActivityState: String?
+    let work: TranscriptWork?
     let sessionActiveCallCount: Int?
     let sessionFactsLoaded: Bool
     /// Changes exactly when the payload inputs above change. `updateUIView` runs
@@ -72,6 +73,7 @@ struct WebTranscriptView: UIViewRepresentable {
         errorMessage: String?,
         sessionUnread: Bool = false,
         sessionActivityState: String? = nil,
+        work: TranscriptWork? = nil,
         sessionActiveCallCount: Int? = nil,
         sessionFactsLoaded: Bool = false,
         contentRevision: UInt64,
@@ -101,6 +103,7 @@ struct WebTranscriptView: UIViewRepresentable {
         self.subagents = subagents
         self.sessionUnread = sessionUnread
         self.sessionActivityState = sessionActivityState
+        self.work = work
         self.sessionActiveCallCount = sessionActiveCallCount
         self.sessionFactsLoaded = sessionFactsLoaded
         self.onRefresh = onRefresh
@@ -245,7 +248,8 @@ struct WebTranscriptView: UIViewRepresentable {
             sourceRevision: sourceRevision,
             sourceOperation: sourceOperation,
             liteBodies: liteBodies,
-            atRest: sessionActivityState == "quiescent"
+            atRest: sessionActivityState == "quiescent",
+            work: work
         )
         context.coordinator.send(
             contentIdentity: ContentIdentity(
@@ -253,7 +257,8 @@ struct WebTranscriptView: UIViewRepresentable {
                 revision: contentRevision,
                 transcriptReadThrough: transcriptReadThrough,
                 retryRevision: retryRevision,
-                atRest: preparationInput.atRest
+                atRest: preparationInput.atRest,
+                work: preparationInput.work
             ),
             preparationInput: preparationInput,
             to: webView,
@@ -275,6 +280,7 @@ struct WebTranscriptView: UIViewRepresentable {
         let transcriptReadThrough: String?
         let retryRevision: UInt64
         var atRest = false
+        var work: TranscriptWork?
     }
 
     static let bridgeName = "longhouse"

@@ -922,7 +922,7 @@ describe("SessionDetailPage", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("keeps unresolved live tool calls pending from the row into the inspector", () => {
+  it("closes the transcript with the call that runs, and opens its whole command", () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date("2026-03-22T22:04:30Z"));
@@ -972,23 +972,13 @@ describe("SessionDetailPage", () => {
         .querySelector<HTMLElement>(".timeline-pane__rows");
       if (!transcriptList) throw new Error("Expected transcript rows");
 
-      // A running call is the one-line row with the command as its label (no
-      // description was given) and a clock; expanded, it says why there is
-      // no output yet.
-      openWork();
-      const row = transcriptList.querySelector<HTMLElement>('[data-row-kind="tool"]');
-      if (!row) throw new Error("Expected the running call row");
-      expect(row).toHaveAttribute("data-status", "pending");
-      expect(row).toHaveTextContent("git status --short");
-      expect(within(row).getByTestId("running-call-clock")).toBeInTheDocument();
+      const line = within(transcriptList).getByTestId("session-live-line");
+      expect(line).toHaveTextContent("$git status --short");
+      expect(within(line).getByTestId("session-live-clock")).toHaveTextContent("0:30");
+      expect(within(transcriptList).queryByTestId("session-work-row")).toBeNull();
 
-      fireEvent.click(within(row).getByRole("button", { expanded: false }));
-
-      expect(row).not.toHaveTextContent("Result not recorded yet.");
-      expect(row).toHaveTextContent(/Waiting for return|Unconfirmed|No output recorded/);
-      expect(row).not.toHaveTextContent(
-        "Tool call dropped. No result was ever recorded.",
-      );
+      fireEvent.click(within(line).getByRole("button", { expanded: false }));
+      expect(within(line).getByTestId("session-live-detail")).toHaveTextContent("$ git status --short");
     } finally {
       vi.useRealTimers();
     }

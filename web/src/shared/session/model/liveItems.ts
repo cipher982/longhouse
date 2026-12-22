@@ -393,10 +393,12 @@ export function withLive(
   };
   // A call whose start is saved has its place: the live copy fills that row in
   // and never stands in for it. A second row would leave the server's order,
-  // and what the server placed by that order (an input) would move with it.
+  // and what the server placed by that order (an input) would move with it. So
+  // does the live end of a call whose saved row still says it runs.
   const startAt = new Map<string, number>();
   items.forEach(({ event }, index) => {
-    if (event?.item?.kind === "tool_start" && event.tool_call_id) startAt.set(event.tool_call_id, index);
+    const isUnfinished = event?.item?.kind === "tool_start" || (event?.role === "assistant" && event.tool_name && event.tool_call_state === "running");
+    if (isUnfinished && event?.tool_call_id) startAt.set(event.tool_call_id, index);
   });
   const filled = new Map<number, AgentSessionProjectionItem[]>();
   const before = new Map<number, AgentSessionProjectionItem[]>();

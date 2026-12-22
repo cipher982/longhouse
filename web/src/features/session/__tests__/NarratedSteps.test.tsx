@@ -2,7 +2,8 @@ import { render as renderClosed, screen, within } from "@testing-library/react";
 import { openWork } from "./openWork";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TimelinePane } from "../TimelinePane";
-import { declaredTimeoutSeconds, type TimelineLiveness } from "../RunningCallRow";
+import type { TimelineLiveness } from "../RunningCallRow";
+import { declaredTimeoutSeconds } from "@/shared/session/model";
 import { getToolIntentLabel, type TimelineItem, type ToolInteraction } from "@/shared/session/model";
 import type { AgentEvent } from "@/shared/api/agents";
 import { makeSessionStateFacts } from "@/shared/test/sessionState";
@@ -157,35 +158,19 @@ describe("a running call", () => {
       "2026-04-15T15:30:07Z",
     );
 
-  it("is the same one-line row it settles into: the description, a live clock, no health note", () => {
+  it("holds the live line: the command, what it is for, and a clock against its timeout", () => {
     vi.useFakeTimers();
     vi.setSystemTime(now);
     renderPane([longCall()], liveness("2026-04-15T16:20:00Z", "2026-04-15T16:11:56Z"));
 
-    const row = screen.getByTestId("session-timeline-row");
-    expect(row).toHaveAttribute("data-run-state", "live");
-    expect(row).toHaveClass("tl-action");
-    expect(row).toHaveTextContent("Run Stage A basis search");
-    // The command sits dim beside the purpose on the same line, not as a second line.
-    expect(within(row).getByTestId("row-target")).toHaveTextContent("basis_search_l0.py --procs 6");
-    expect(row.querySelectorAll(".tl-run__tail")).toHaveLength(0);
-    expect(within(row).getByTestId("row-target")).toHaveAttribute(
-      "title",
-      "uv run python scripts/basis_search_l0.py --procs 6",
-    );
-    // 41:53 of a one-hour budget is past half, so the budget shows.
-    expect(screen.getByTestId("running-call-clock")).toHaveTextContent("41:53 / 1:00:00");
-    // Live, the composer carries session health; the row says nothing more.
-    expect(screen.queryByTestId("running-call-note")).toBeNull();
-  });
-
-  it("hides the timeout budget while less than half of it is spent", () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(Date.parse("2026-04-15T15:40:07Z"));
-    renderPane([longCall()], liveness("2026-04-15T15:50:00Z", "2026-04-15T15:40:05Z"));
-    const clock = screen.getByTestId("running-call-clock");
-    expect(clock).toHaveTextContent("10:00");
-    expect(clock).not.toHaveTextContent("/");
+    const line = screen.getByTestId("session-live-line");
+    expect(line).toHaveAttribute("data-step", "tool");
+    expect(line.querySelector(".tl-live__command")).toHaveTextContent("uv run python scripts/basis_search_l0.py --procs 6");
+    expect(line.querySelector(".tl-live__why")).toHaveTextContent("Run Stage A basis search");
+    expect(within(line).getByTestId("session-live-clock")).toHaveTextContent("41:53 / 1:00:00");
+    expect(line).not.toHaveTextContent("no signal");
+    // It is on the line, so no row repeats it.
+    expect(screen.queryByTestId("session-work-row")).toBeNull();
   });
 
   it("goes still and says it cannot confirm once the claim lapses", () => {
@@ -193,11 +178,10 @@ describe("a running call", () => {
     vi.setSystemTime(now);
     renderPane([longCall()], liveness("2026-04-15T16:10:00Z", "2026-04-15T16:09:00Z"));
 
-    const row = screen.getByTestId("session-timeline-row");
-    expect(row).toHaveAttribute("data-run-state", "uncertain");
+    const line = screen.getByTestId("session-live-line");
     // The clock stops at the last signal rather than running on inference.
-    expect(screen.getByTestId("running-call-clock")).toHaveTextContent("38:53");
-    expect(screen.getByTestId("running-call-note")).toHaveTextContent("no signal from cinder for 3 min");
+    expect(within(line).getByTestId("session-live-clock")).toHaveTextContent("38:53");
+    expect(line).toHaveTextContent("no signal from cinder for 3 min");
   });
 
   it("does not animate a call the model has already moved past", () => {

@@ -2522,13 +2522,6 @@
       ]
     },
     {
-      "path": "web/src/features/session/RunningCallRow.tsx",
-      "providers": [
-        "claude",
-        "omp"
-      ]
-    },
-    {
       "path": "web/src/features/session/__tests__/BackgroundTaskRoster.test.tsx",
       "providers": [
         "claude",
@@ -2680,6 +2673,13 @@
         "omp",
         "opencode",
         "pi"
+      ]
+    },
+    {
+      "path": "web/src/shared/session/model/liveStep.ts",
+      "providers": [
+        "claude",
+        "omp"
       ]
     },
     {

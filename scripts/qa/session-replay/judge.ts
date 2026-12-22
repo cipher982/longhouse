@@ -11,6 +11,8 @@ const LEGACY_DELEGATION_COUNT_RE = /\b\d+\s+(?:subagents?|shells?)\b/i;
 /** Words only: the page renders markdown, so its marks never match. */
 const squash = (s: string) => s.replace(/[^\p{L}\p{N}\s]/gu, "").replace(/\s+/g, " ").trim();
 const isMessage = (r: RowSample) => r.kind === "message" || r.kind.startsWith("session-outbox");
+/** The line that closes the transcript: it is there from the start and holds no history. */
+const isLine = (r: RowSample) => r.kind === "live-line";
 const isWaiting = (r: RowSample) => r.kind === "question" || r.kind === "approval";
 /** Enough of a row to recognise it under a new node; clocks and counters tick. */
 const gist = (r: RowSample) => squash(r.text).replace(/\d+/g, "#").slice(0, 60);
@@ -97,7 +99,7 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
     for (const f of frames) {
       const at = f.rows.findIndex(isSteer);
       if (at < 0) continue;
-      const below = f.rows.slice(at + 1).filter((r) => !r.send);
+      const below = f.rows.slice(at + 1).filter((r) => !r.send && !isLine(r));
       if (f.rows[at].send) {
         above = new Set(f.rows.slice(0, at).map((r) => r.node));
         if (below.length) jumps.push({ t: f.t, what: `${below[0].kind} "${squash(below[0].text).slice(0, 60)}" below a steer the agent has not read` });
@@ -133,6 +135,8 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
     for (const r of frames[i].rows) {
       const p = prev.get(r.node);
       if (!p || !history.has(r.node) && tape.reader === "away") continue;
+      // A steer waits under the line; once read it stands above, and the line takes the end again.
+      if (tape.sends && isLine(r)) continue;
       if (p.top < 0 || p.top > 900) continue;
       const d = tape.reader === "away" ? Math.abs(r.top - p.top) : r.top - p.top;
       if (d > moved) { moved = d; where = `${Math.round(frames[i].t)} ms: "${squash(r.text).slice(0, 50)}"`; }
@@ -168,19 +172,22 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
   });
   add("frames working unseen", quiet.length, 0, "frames", first(quiet));
 
-  // ...by its state alone. The transcript says which work it is, for every
-  // provider: NOW never repeats a call, its headline or a thought.
+  // ...on a line that never changes height, so no step moves the page.
+  const lines = frames.flatMap((f) => (f.lineHeight ? [f.lineHeight] : []));
+  add("live line height change", lines.length ? Math.max(...lines) - Math.min(...lines) : 0, 0.5, "px");
+
+  // The composer's strip has the turn, not the step: it never repeats a call, its headline or a thought.
   const leaked: Array<{ t: number; what: string }> = [];
   const workTexts = truth.flatMap(({ step }) =>
     step.kind === "activity" && step.state === "executing" && !step.agents?.length ? [step.headline]
       : step.kind === "preview" && step.preview.kind !== "reply" ? [step.preview.tool_intent || step.preview.text]
       : []).map((text) => squash(text ?? "").slice(0, 30)).filter((text) => text.length > 3);
   for (const f of frames) {
-    const said = squash(f.live);
+    const said = squash(f.composerHead ?? "");
     const text = workTexts.find((work) => said.includes(work));
-    if (text) leaked.push({ t: f.t, what: `NOW says "${f.live}", which repeats "${text}"` });
+    if (text) leaked.push({ t: f.t, what: `the composer says "${f.composerHead}", which repeats "${text}"` });
   }
-  add("frames naming work in NOW", leaked.length, 0, "frames", first(leaked));
+  add("frames naming work in the composer", leaked.length, 0, "frames", first(leaked));
 
   // A live item reaches the transcript within 2.5 s of drawing time and stays
   // until the next one or the turn's end.
@@ -204,7 +211,7 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
     const since = drawnSince(item.t);
     frames.forEach((f, n) => {
       if (since(n) <= 2_500 || f.t >= until) return;
-      if (!f.rows.some((r) => !history.has(r.node) && squash(r.text).includes(want))) {
+      if (!f.rows.some((r) => (isLine(r) || !history.has(r.node)) && squash(r.text).includes(want))) {
         unshown.push({ t: f.t, what: `no row says "${want}"` });
       }
     });
@@ -234,7 +241,7 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
   for (const f of frames) {
     let run = 0;
     for (const r of f.rows) {
-      if (history.has(r.node) || isWaiting(r)) continue;
+      if (history.has(r.node) || isWaiting(r) || isLine(r)) continue;
       // A notice that arrives on its own started this work, as a message would.
       run = isMessage(r) || r.kind === "provider-notification" ? 0 : run + 1;
       if (run > pile) { pile = run; pileAt = `${Math.round(f.t)} ms`; }

@@ -5,22 +5,27 @@ import {
   foldWork,
   getFailurePreview,
   isToolInteractionFailed,
+  LIVE_LINE_ID,
   splitExplorationOverflow,
+  stretchWithout,
   timelineItemContainsSelection,
   timelineItemIdentity,
   type FoldedItem,
+  type LiveStep,
   type WorkStretch,
 } from "@/shared/session/model";
 import { parseUTC } from "@/shared/lib/dateUtils";
 import { OutboxRow, type OutboxEntry } from "../OutboxRow";
 import { ProviderNoticeRow } from "../ProviderNoticeRow";
 import { ReasoningRow } from "../ReasoningRow";
+import { LiveLine } from "../LiveLine";
 import type { TimelineLiveness } from "../RunningCallRow";
 import { WorkRow } from "../WorkRow";
 import {
   computeLastAssistantReplyIndex,
   isTerminalApiError,
   isTier3MechanicalItem,
+  isUnreadSend,
   outboxEntryIdentity,
   resolveTaskNotificationSubagentId,
   sendKey,
@@ -56,6 +61,10 @@ interface BuildTimelineRowsOptions {
   renderMedia: boolean;
   provider: string | null;
   liveness: TimelineLiveness | null;
+  /** What the agent is on right now; undefined where no line closes the transcript. */
+  live: LiveStep | null | undefined;
+  /** Calls whose command still runs in the background, by key. */
+  background: ReadonlySet<string>;
   subagentByTaskKey: ReadonlyMap<string, string>;
   /** Sends "continue" through the composer; absent when the session cannot take a message. */
   onContinue?: () => void;
@@ -101,6 +110,8 @@ export function buildTimelineRows({
   renderMedia,
   provider,
   liveness,
+  live,
+  background,
   subagentByTaskKey,
   onContinue,
   continueEventId = null,
@@ -388,6 +399,7 @@ export function buildTimelineRows({
           onToggle={() => toggleGroup(stretch.key)}
           failurePreview={stoppedOnFailure ? getFailurePreview(last) : null}
           tail={tail}
+          background={background}
           earlierCount={earlier.length}
           earlier={earlier.length > 0 ? earlier.map((entry) => entry.node) : null}
           forceShowEarlier={forceShowEarlier}
@@ -458,6 +470,8 @@ export function buildTimelineRows({
   const tailEntry = folded.at(-1) ?? null;
   const tailStretch = tailEntry?.kind === "work" ? tailEntry : null;
 
+  const liveCalls: ReadonlySet<string> = new Set(live?.kind === "tool" ? live.calls.map((call) => call.key) : []);
+
   for (const entry of folded) {
     const item = entry.kind === "work" ? entry.stretch.items[0] : entry.item;
     const idx = entry.index;
@@ -469,8 +483,10 @@ export function buildTimelineRows({
     if (entry.kind === "work") {
       flushTier3Run();
       const rowId = entry.stretch.key.replace(/[^\w-]/g, "-");
-      for (const workItem of entry.stretch.items) rowIdByItem.set(timelineItemIdentity(workItem), rowId);
-      rows.push(renderWork(entry.stretch, entry.index, entry === tailStretch));
+      const done = stretchWithout(entry.stretch, liveCalls);
+      for (const workItem of entry.stretch.items) rowIdByItem.set(timelineItemIdentity(workItem), LIVE_LINE_ID);
+      for (const workItem of done?.items ?? []) rowIdByItem.set(timelineItemIdentity(workItem), rowId);
+      if (done) rows.push(renderWork(done, entry.index, entry === tailStretch));
     } else if (isTier3MechanicalItem(item, idx, lastProgressIndex)) {
       tier3Run.push({ item, index: idx });
     } else {
@@ -482,6 +498,13 @@ export function buildTimelineRows({
   }
   flushTier3Run();
   // Every break starts a folded entry, so only sends after the last row are left.
-  for (const send of splits.get(filteredItems.length) ?? []) rows.push(renderOutboxEntry(send));
+  // The line closes what the agent does: it stands below a send the agent is
+  // answering and above one it has not read.
+  const lastSends = splits.get(filteredItems.length) ?? [];
+  const line =
+    live === undefined || !liveness ? null : <LiveLine key={LIVE_LINE_ID} step={live} liveness={liveness} provider={provider} />;
+  for (const send of lastSends) if (!isUnreadSend(send)) rows.push(renderOutboxEntry(send));
+  if (line) rows.push(line);
+  for (const send of lastSends) if (isUnreadSend(send)) rows.push(renderOutboxEntry(send));
   return { rows, rowIdByItem, selectedWorkKey };
 }

@@ -2,20 +2,19 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useHeartbeat } from "@/shared/hooks/useHeartbeat";
 import {
   getInteractionDisplayInfo,
-  getToolIntentLabel,
-  getToolSummary,
+  callText,
+  getToolDuration,
   getToolTargetText,
   isBareWithheldReasoning,
   isToolInteractionFailed,
   isToolInteractionRunning,
-  isToolIntentAuthored,
   stretchCalls,
   timelineItemIdentity,
+  type CallText,
   type TimelineItem,
   type ToolInteraction,
   type WorkStretch,
 } from "@/shared/session/model";
-import { liveOutputTail } from "./RunningCallRow";
 import { stripLegacyReasoningPrefix, thoughtProse } from "@/shared/session/model/thoughtProse";
 
 /** Calls kept in the ticker: three in view and some to slide out. */
@@ -38,9 +37,6 @@ const STAGE_TOP_PX = 10;
 const STAGE_GAP_PX = 15;
 const STAGE_MAX_PX = 59;
 const BORDER_PX = 1;
-/** What the running call prints, two lines under the calls. */
-const OUTPUT_PX = 32;
-const OUTPUT_GAP_PX = 5;
 
 export interface Said {
   key: string;
@@ -79,27 +75,29 @@ interface Call {
   key: string;
   icon: string;
   color: string;
-  name: string | null;
-  text: string;
+  line: CallText;
   /** The whole command or path, on hover. */
   target: string | undefined;
   tone: "ok" | "running" | "failed";
+  /** How it ended, or that it did not: "0.6s", "failed 58s", "still running". */
+  outcome: string | null;
 }
 
-function callOf(interaction: ToolInteraction): Call {
+function callOf(interaction: ToolInteraction, inBackground: boolean): Call {
   const info = getInteractionDisplayInfo(interaction);
-  const intent = getToolIntentLabel(interaction);
-  // An authored purpose names the step on its own; a built target keeps the tool's
-  // name, except a command, which its `$` already names.
-  const purpose = intent !== null && isToolIntentAuthored(interaction);
+  const line = callText(interaction);
+  const isRunning = inBackground || isToolInteractionRunning(interaction);
+  const isFailed = !isRunning && isToolInteractionFailed(interaction);
+  const duration = getToolDuration(interaction.callEvent, interaction.resultEvent);
   return {
     key: `call:${interaction.key}`,
-    icon: info.icon,
+    // `$` belongs to a command; prose never follows it.
+    icon: line.command === null && info.icon === "$" ? "" : info.icon,
     color: info.color,
-    name: purpose || info.icon === "$" ? null : info.displayName,
-    text: intent ?? getToolSummary(interaction),
+    line,
     target: getToolTargetText(interaction) ?? undefined,
-    tone: isToolInteractionRunning(interaction) ? "running" : isToolInteractionFailed(interaction) ? "failed" : "ok",
+    tone: isRunning ? "running" : isFailed ? "failed" : "ok",
+    outcome: isRunning ? "still running" : isFailed ? ["failed", duration].filter(Boolean).join(" ") : duration || null,
   };
 }
 
@@ -160,15 +158,25 @@ function SaidLine({ said, state }: { said: Said; state: "shown" | "entering" | "
 /**
  * The work at the end of the transcript, closed, in a box: on top the newest
  * thought or update, which crossfades to the next; under it the last three
- * calls ticking past, the running ones in amber, with the newest output of the
- * one that prints. This is the page's one place for what the agent is doing:
- * the composer's NOW line only names the state. The box is as tall as what it
- * has shown so far and never shrinks while the work runs: one call is one
+ * calls ticking past. What runs right now is not here but on the line under it
+ * (LiveLine); a call enters when it returns. One whose command still runs in the
+ * background stays in amber. The box is as tall as what it has shown so far and never shrinks while the work runs: one call is one
  * line, and the stage opens over the calls when the agent first says
  * something. It grows at the end of the transcript, so nothing above it
  * moves. A click opens the row.
  */
-export function WorkWindow({ stretch, onOpen, controls }: { stretch: WorkStretch; onOpen: () => void; controls: string }) {
+export function WorkWindow({
+  stretch,
+  background,
+  onOpen,
+  controls,
+}: {
+  stretch: WorkStretch;
+  /** Calls whose command still runs in the background, by key. */
+  background: ReadonlySet<string>;
+  onOpen: () => void;
+  controls: string;
+}) {
   const latest = useMemo(() => {
     for (let i = stretch.items.length - 1; i >= 0; i--) {
       const said = saidOf(stretch.items[i]);
@@ -176,16 +184,10 @@ export function WorkWindow({ stretch, onOpen, controls }: { stretch: WorkStretch
     }
     return null;
   }, [stretch.items]);
-  const { calls, output, runningAbove } = useMemo(() => {
-    const all = stretchCalls(stretch.items);
-    const running = all.filter(isToolInteractionRunning);
-    const inView = new Set(all.slice(-CALL_LINES));
-    return {
-      calls: all.slice(-CALLS_SHOWN).map(callOf),
-      output: running.map(liveOutputTail).filter((tail) => tail !== null).at(-1) ?? null,
-      runningAbove: running.filter((call) => !inView.has(call)).length,
-    };
-  }, [stretch.items]);
+  const calls = useMemo(
+    () => stretchCalls(stretch.items).slice(-CALLS_SHOWN).map((call) => callOf(call, background.has(call.key))),
+    [stretch.items, background],
+  );
   const shown = useDwell(latest);
   const leaving = useLeaving(shown);
   const firstShown = useRef(shown?.key ?? null);
@@ -234,7 +236,7 @@ export function WorkWindow({ stretch, onOpen, controls }: { stretch: WorkStretch
     const lines = Math.min(calls.length, CALL_LINES);
     const ticker = lines > 0 ? lines * LINE_PX + (lines - 1) * GAP_PX : 0;
     const top = stage > 0 ? STAGE_TOP_PX + stage + (ticker > 0 ? STAGE_GAP_PX : 0) : PAD_PX;
-    const bottom = (ticker > 0 ? PAD_PX : STAGE_TOP_PX) + (output ? OUTPUT_GAP_PX + OUTPUT_PX : 0);
+    const bottom = ticker > 0 ? PAD_PX : STAGE_TOP_PX;
     const height = Math.max(grown.current, top + ticker + bottom + 2 * BORDER_PX);
     grown.current = height;
     box.style.height = `${height}px`;
@@ -278,22 +280,14 @@ export function WorkWindow({ stretch, onOpen, controls }: { stretch: WorkStretch
               <span className="tl-work-window__icon" style={{ color: call.color }} aria-hidden="true">
                 {call.icon}
               </span>
-              {call.name ? <span className="tl-work-window__name">{call.name}</span> : null}
-              <span className="tl-work-window__target">{call.text}</span>
-              {runningAbove > 0 && call.key === newest ? (
-                <span className="tl-work-window__more" data-testid="session-work-more">
-                  +{runningAbove} more running
-                </span>
-              ) : null}
+              {call.line.name ? <span className="tl-work-window__name">{call.line.name}</span> : null}
+              {call.line.command ? <span className="tl-work-window__command">{call.line.command}</span> : null}
+              {call.line.text ? <span className="tl-work-window__why">{call.line.text}</span> : null}
+              {call.outcome ? <span className="tl-work-window__outcome">{call.outcome}</span> : null}
             </span>
           ))}
         </span>
       </span>
-      {output ? (
-        <span className="tl-work-window__output" data-testid="session-work-output">
-          {output}
-        </span>
-      ) : null}
     </button>
   );
 }

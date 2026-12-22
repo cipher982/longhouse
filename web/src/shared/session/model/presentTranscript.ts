@@ -60,6 +60,7 @@ import {
   getToolExitCode,
   getToolIntentLabel,
   getToolSummary,
+  getToolTargetText,
   isChecklistWriteInteraction,
   isEditInteraction,
   isLivePreviewEvent,
@@ -71,6 +72,17 @@ import {
 } from "./timelineModel";
 import { resolveToolInfo } from "./toolTiers.generated";
 import { timelineItemTime } from "./readingMemory";
+import {
+  backgroundRunningCalls,
+  callText,
+  declaredTimeoutSeconds,
+  LIVE_LINE_ID,
+  LIVE_OUTPUT_LINES,
+  liveOutput,
+  liveStep,
+  type LiveStep,
+  type LiveStepState,
+} from "./liveStep";
 import type { ActivityGroup, SubagentChild, TimelineItem, ToolInteraction } from "./types";
 
 /**
@@ -98,6 +110,8 @@ export interface PresentTranscriptInput {
   liteBodies?: LiteBodyState;
   /** Rows native owns (optimistic inputs), merged in before wake notices collapse. */
   overlay?: OverlayRow[];
+  /** What native knows of the agent's state; absent where no line closes the transcript. */
+  work?: LiveStepState | null;
   /** Clock for turn-end copy ("Turn finished 9:15 AM"). */
   now?: Date;
   /** Locale and zone for turn-end copy; the device's own when omitted. */
@@ -1077,6 +1091,48 @@ function placeOverlay(rows: PresentedRow[], overlay: OverlayRow[], where: Overla
   return out;
 }
 
+/** The line that closes an open session's transcript (`liveStep.ts`), as a row. */
+function liveRow(step: LiveStep | null, provider: string | null | undefined): PresentedTranscriptItem {
+  const row = baseRow(LIVE_LINE_ID, "live");
+  if (!step) {
+    row.live = { step: "rest", key: "rest", text: "", calls: [] };
+    return row;
+  }
+  const [first] = step.calls;
+  const { command, name, text } = first ? callText(first) : { command: null, name: null, text: step.label };
+  const said = text ? [name, text].filter(Boolean).join(" ") : null;
+  row.live = {
+    step: step.kind,
+    key: `${step.kind}:${first?.key ?? ""}`,
+    text: said ?? command ?? (step.kind === "writing" ? "Writing" : "Thinking"),
+    // A phone's line has room for one: what the step is for, else the command.
+    isCommand: said === null && command !== null,
+    note: step.calls.length > 1 ? `+${step.calls.length - 1} more` : step.kind === "background" ? "in background" : null,
+    sinceMs: step.sinceMs,
+    timeoutSeconds: step.kind === "tool" ? declaredTimeoutSeconds(first, provider ?? null) : null,
+    calls: step.calls.map((call) => {
+      const line = callText(call);
+      return { text: line.text, target: getToolTargetText(call), isCommand: line.command !== null, output: liveOutput(call, LIVE_OUTPUT_LINES) };
+    }),
+  };
+  return row;
+}
+
+/** A send the agent has not taken up stands under the line; every other row above it. */
+function withLiveRow(items: PresentedTranscriptItem[], live: PresentedTranscriptItem, overlay: OverlayRow[], tail: ReadonlySet<OverlayRow>) {
+  const waiting = new Set(
+    overlay
+      .filter((entry) => tail.has(entry) || !ANSWERED_PHASES.has(entry.phase) || entry.row.status?.split(" ").includes("waitingForAgent"))
+      .map((entry) => entry.row.id),
+  );
+  let index = items.length;
+  while (index > 0 && waiting.has(items[index - 1].id)) index -= 1;
+  return [...items.slice(0, index), live, ...items.slice(index)];
+}
+
+/** Phases of a send the agent has, or is about to. */
+const ANSWERED_PHASES: ReadonlySet<string> = new Set(["submitting", "working", "sent"]);
+
 function isLiveAssistantRow(item: TimelineItem): boolean {
   return item.kind === "message" && item.event.role !== "user" && isLivePreviewEvent(item.event);
 }
@@ -1135,21 +1191,37 @@ export function presentTranscriptWithTimes(input: PresentTranscriptInput): Prese
   }
   const rows: PresentedRow[] = [];
   const rowTimes = new Map<string, number>();
+  const step = input.work ? liveStep(model.items, input.work) : null;
+  const onLine: ReadonlySet<ToolInteraction> = new Set(step?.kind === "tool" ? step.calls : []);
+  const inBackground = input.work ? backgroundRunningCalls(model.items, input.work.delegation) : null;
   model.items.forEach((item, at) => {
+    if (item.kind === "tool" && onLine.has(item.interaction)) return;
     const id = rowId(item);
     if (id === null) return;
     const row = mapItem(item, id, input, clock, goalEnds);
     if (!row) return;
     if (trail.has(timelineItemIdentity(item))) row.narrationTrail = true;
+    const calls = item.kind === "tool" ? [item.interaction] : item.kind === "activity_group" ? item.group.interactions : [];
+    calls.forEach((call, index) => {
+      if (!inBackground?.has(call.key)) return;
+      const entry = item.kind === "tool" ? row : row.calls?.[index];
+      if (!entry) return;
+      entry.status = "still running";
+      delete entry.duration;
+    });
     if (!isLivePreviewTimelineItem(item)) {
       const time = timelineItemTime(item);
       if (time !== null) rowTimes.set(row.id, time);
     }
     rows.push({ row, live: isLiveAssistantRow(item), liveMs: sortMs(item) ?? Number.NEGATIVE_INFINITY, at });
   });
-  const placed = input.overlay?.length
-    ? placeOverlay(rows, input.overlay, overlayPlacement(input.overlay, split, model.items))
-    : rows.map((entry) => entry.row);
+  const overlay = input.overlay ?? [];
+  const where = overlay.length ? overlayPlacement(overlay, split, model.items) : null;
+  let placed = where ? placeOverlay(rows, overlay, where) : rows.map((entry) => entry.row);
+  // An empty transcript keeps its own message.
+  if (input.work && placed.length + onLine.size > 0) {
+    placed = withLiveRow(placed, liveRow(step, input.provider), overlay, new Set(where?.tail ?? []));
+  }
   return { items: collapsingProviderNotifications(placed, rowTimes), rowTimes };
 }
 

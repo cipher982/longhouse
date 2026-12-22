@@ -18,7 +18,7 @@ export type Step =
   | { kind: "header"; usage: boolean }
   | { kind: "state_delta" }
   /** The server's work claim: what the dock may say. `null` lead: thinking. */
-  | { kind: "activity"; state: "thinking" | "executing" | "quiescent"; headline?: string; waiting?: "question" | "approval"; agents?: string[]; planDone?: number; planTotal?: number; /** Present this state key as is. */ present?: string }
+  | { kind: "activity"; state: "thinking" | "executing" | "quiescent"; headline?: string; waiting?: "question" | "approval"; agents?: string[]; /** The agent stopped to wait on this background task. */ waitsOn?: { id: string; description: string }; planDone?: number; planTotal?: number; /** Present this state key as is. */ present?: string }
   /** A provisional frame (tool, thinking or reply text) ahead of its saved row. */
   | { kind: "preview"; preview: Preview }
   /**
@@ -60,6 +60,8 @@ export interface Preview {
   tool_call_id?: string;
   tool_call_state?: "running" | "completed";
   tool_intent?: string | null;
+  tool_intent_source?: "authored" | "derived" | null;
+  tool_target?: string | null;
   tool_output_text?: string | null;
   timestamp: string;
 }
@@ -164,6 +166,8 @@ export function toolPreview(event: AgentEvent, state: "running" | "completed", o
     tool_name: event.tool_name!,
     tool_call_id: event.tool_call_id ?? undefined,
     tool_call_state: state,
+    tool_target: event.tool_target ?? null,
+    tool_intent_source: event.tool_intent_source ?? null,
     tool_intent: event.tool_intent ?? null,
     tool_output_text: output ?? null,
     timestamp: event.timestamp,

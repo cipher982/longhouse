@@ -106,7 +106,8 @@ function stack(id: string, rows: TranscriptItem[]): TranscriptItem {
     subtitle: hint(rows),
     steps: flattenSteps(rows),
   };
-  const running = rows.filter((row) => row.status === "running").length;
+  const isRunning = (call: TranscriptItem | ToolCall) => call.status === "running" || call.status === "still running";
+  const running = rows.flatMap((row): Array<TranscriptItem | ToolCall> => (row.kind === "activityGroup" && row.calls ? row.calls : [row])).filter(isRunning).length;
   if (failed) item.status = `${failed} failed`;
   else if (running) item.status = `${running} running`;
   item.output = runningCall(rows)?.output;
