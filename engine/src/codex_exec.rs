@@ -3304,9 +3304,11 @@ async fn run_codex_invocation(
         // `Unknown` and never record resumed values as `initial_default_*`,
         // while storing the concrete thread-open `active_model`/`active_effort`
         // so parked slash-command checks agree before and after recovery.
-        let mut settings = crate::console_rpc::AppliedSettings::default();
-        settings.active_model = initial_default_model;
-        settings.active_effort = initial_default_effort;
+        let settings = crate::console_rpc::AppliedSettings {
+            active_model: initial_default_model,
+            active_effort: initial_default_effort,
+            ..Default::default()
+        };
         if let Some(dir) = run_dir {
             let _ = settings.save(dir);
         }
