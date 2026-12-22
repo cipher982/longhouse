@@ -79,6 +79,12 @@ describe("liveStep", () => {
     expect(liveStep([said(1, "user", "Go"), live], rest)?.kind).toBe("writing");
   });
 
+  it("keeps thinking on the stream's word between a saved thought and a slow state read", () => {
+    const rest: LiveStepState = { ...working, working: false, observedAtMs: ms(2) };
+    expect(liveStep([said(1, "user", "Go"), thought(4)], rest)).toBeNull();
+    expect(liveStep([said(1, "user", "Go"), thought(4)], { ...rest, streamAtMs: ms(3) })?.kind).toBe("thinking");
+  });
+
   it("ends with the turn when the transcript knows first, and starts with the next", () => {
     const reply = said(5, "assistant", "Done.", { turn_end: { duration_ms: 4_000, ended_at: stamp(5) } });
     expect(liveStep([said(1, "user", "Go"), reply], working)).toBeNull();

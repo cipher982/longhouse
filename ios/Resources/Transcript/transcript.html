@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-znXI7XwHlha2cEa/lf+5ea/U1SAUnNJi2WhgmLKRHaQ='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-dNJk1YIUdsDRUOND4uVlWJU+6/8hVMIxR/JMj1efXBU='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -11558,13 +11558,17 @@ summary:has(> .run-dot) {
 		const known = times.filter((ms) => ms !== null);
 		return known.length > 0 ? Math.max(...known) : null;
 	};
-	/** Running calls the model has not moved past: nothing was thought or said after them. */
-	function currentRunningCalls(items) {
+	/**
+	* Running calls the model has not moved past: nothing was thought or said after
+	* them. One in `finished` was drawn finished before, and a call never runs
+	* twice: the row that says so arrived late.
+	*/
+	function currentRunningCalls(items, finished) {
 		const calls = [];
 		for (let index = items.length - 1; index >= 0; index -= 1) {
 			const item = items[index];
 			if (item.kind === "reasoning" || item.kind === "message") break;
-			if (item.kind === "tool" && isToolInteractionRunning(item.interaction)) calls.unshift(item.interaction);
+			if (item.kind === "tool" && isToolInteractionRunning(item.interaction) && !finished?.has(item.interaction.key)) calls.unshift(item.interaction);
 		}
 		return calls;
 	}
@@ -11625,8 +11629,8 @@ summary:has(> .run-dot) {
 	/** The step the agent is on, or null when it is on none: at rest, ended, or waiting for the user. */
 	function liveStep(items, state) {
 		const last = items.at(-1);
-		const current = currentRunningCalls(items);
-		const isAhead = last !== void 0 && isLivePreviewTimelineItem(last) && (endOf(last) ?? 0) > (state.observedAtMs ?? 0) || state.observedAtMs !== null && current.some((call) => (at(call.timestamp) ?? 0) > state.observedAtMs);
+		const current = currentRunningCalls(items, state.finished);
+		const isAhead = last !== void 0 && isLivePreviewTimelineItem(last) && (endOf(last) ?? 0) > (state.observedAtMs ?? 0) || (state.streamAtMs ?? 0) > (state.observedAtMs ?? 0) || state.observedAtMs !== null && current.some((call) => (at(call.timestamp) ?? 0) > state.observedAtMs);
 		const working = state.working || isAhead;
 		const running = working || state.waiting ? current : [];
 		if (running.some(isHumanInteraction)) return null;
@@ -12522,23 +12526,16 @@ summary:has(> .run-dot) {
 		};
 		return row;
 	}
-	/** A send the agent has not taken up stands under the line; every other row above it. */
-	function withLiveRow(items, live, overlay, tail) {
-		const waiting = new Set(overlay.filter((entry) => tail.has(entry) || !ANSWERED_PHASES.has(entry.phase) || entry.row.status?.split(" ").includes("waitingForAgent")).map((entry) => entry.row.id));
+	/** A send made while the agent works waits under the line; every other row stands above it. */
+	function withLiveRow(items, live, below) {
 		let index = items.length;
-		while (index > 0 && waiting.has(items[index - 1].id)) index -= 1;
+		while (index > 0 && below?.has(items[index - 1].id)) index -= 1;
 		return [
 			...items.slice(0, index),
 			live,
 			...items.slice(index)
 		];
 	}
-	/** Phases of a send the agent has, or is about to. */
-	var ANSWERED_PHASES = /* @__PURE__ */ new Set([
-		"submitting",
-		"working",
-		"sent"
-	]);
 	function isLiveAssistantRow(item) {
 		return item.kind === "message" && item.event.role !== "user" && isLivePreviewEvent(item.event);
 	}
@@ -12622,7 +12619,7 @@ summary:has(> .run-dot) {
 		const overlay = input.overlay ?? [];
 		const where = overlay.length ? overlayPlacement(overlay, split, model.items) : null;
 		let placed = where ? placeOverlay(rows, overlay, where) : rows.map((entry) => entry.row);
-		if (input.work && placed.length + onLine.size > 0) placed = withLiveRow(placed, liveRow(step, input.provider), overlay, new Set(where?.tail ?? []));
+		if (input.work && placed.length + onLine.size > 0) placed = withLiveRow(placed, liveRow(step, input.provider), input.belowLine);
 		return {
 			items: collapsingProviderNotifications(placed, rowTimes),
 			rowTimes
@@ -12643,6 +12640,7 @@ summary:has(> .run-dot) {
 	// src/embeds/ios-transcript/render.ts
 	var RETURN_STICK_THRESHOLD = 24;
 	var currentItems = [];
+	var sendSides = /* @__PURE__ */ new Map();
 	var heldLive = null;
 	var stepLayout = null;
 	var activeSessionKey = null;
@@ -12768,6 +12766,12 @@ summary:has(> .run-dot) {
 			}
 		};
 	}
+	function sendsBelowLine({ overlay, work }) {
+		const shown = currentItems.find((item) => item.kind === "live")?.live?.step;
+		const isBusy = shown ? shown !== "rest" : Boolean(work?.working || work?.waiting);
+		for (const { row } of overlay ?? []) if (!sendSides.has(row.id)) sendSides.set(row.id, isBusy);
+		return new Set([...sendSides].flatMap(([id, below]) => below ? [id] : []));
+	}
 	function presentProjection(projection) {
 		const lite = projection.liteBodies;
 		return presentTranscriptWithTimes({
@@ -12777,6 +12781,7 @@ summary:has(> .run-dot) {
 			provider: projection.provider,
 			overlay: projection.overlay,
 			work: liveState(projection),
+			belowLine: sendsBelowLine(projection),
 			liteBodies: lite ? {
 				bodies: new Map((lite.bodies ?? []).map((body) => [body.cursor, body])),
 				loading: new Set(lite.loading ?? []),
@@ -12901,6 +12906,8 @@ summary:has(> .run-dot) {
 		const nextSessionKey = returnContext?.sessionKey ?? (payload.projection?.items.at(-1)?.session_id || null);
 		if (Boolean(returnContext?.reset) || returnContext?.sessionKey != null && returnContext.sessionKey !== activeSessionKey) {
 			heldLive = null;
+			sendSides = /* @__PURE__ */ new Map();
+			currentItems = [];
 			stepLayout = null;
 			activeSessionKey = nextSessionKey;
 			clearReturnExpiryTimer();

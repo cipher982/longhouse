@@ -40,6 +40,8 @@ export interface LiveStepState {
   waiting: boolean;
   /** When the host last observed the activity. */
   observedAtMs: number | null;
+  /** When the stream last showed the model at work, where that is known apart from the rows. */
+  streamAtMs?: number | null;
   turnStartMs: number | null;
   delegation?: Delegation;
   /** Calls already drawn finished, by key. */
@@ -142,6 +144,7 @@ export function liveStep(items: readonly TimelineItem[], state: LiveStepState): 
   // The page often has a call, a thought or a reply before the state read says so.
   const isAhead =
     (last !== undefined && isLivePreviewTimelineItem(last) && (endOf(last) ?? 0) > (state.observedAtMs ?? 0)) ||
+    (state.streamAtMs ?? 0) > (state.observedAtMs ?? 0) ||
     (state.observedAtMs !== null && current.some((call) => (at(call.timestamp) ?? 0) > state.observedAtMs!));
   const working = state.working || isAhead;
 

@@ -112,6 +112,8 @@ export interface PresentTranscriptInput {
   overlay?: OverlayRow[];
   /** What native knows of the agent's state; absent where no line closes the transcript. */
   work?: LiveStepState | null;
+  /** Overlay rows that stand under the live line, by row id. */
+  belowLine?: ReadonlySet<string>;
   /** Clock for turn-end copy ("Turn finished 9:15 AM"). */
   now?: Date;
   /** Locale and zone for turn-end copy; the device's own when omitted. */
@@ -1118,20 +1120,12 @@ function liveRow(step: LiveStep | null, provider: string | null | undefined): Pr
   return row;
 }
 
-/** A send the agent has not taken up stands under the line; every other row above it. */
-function withLiveRow(items: PresentedTranscriptItem[], live: PresentedTranscriptItem, overlay: OverlayRow[], tail: ReadonlySet<OverlayRow>) {
-  const waiting = new Set(
-    overlay
-      .filter((entry) => tail.has(entry) || !ANSWERED_PHASES.has(entry.phase) || entry.row.status?.split(" ").includes("waitingForAgent"))
-      .map((entry) => entry.row.id),
-  );
+/** A send made while the agent works waits under the line; every other row stands above it. */
+function withLiveRow(items: PresentedTranscriptItem[], live: PresentedTranscriptItem, below: ReadonlySet<string> | undefined) {
   let index = items.length;
-  while (index > 0 && waiting.has(items[index - 1].id)) index -= 1;
+  while (index > 0 && below?.has(items[index - 1].id)) index -= 1;
   return [...items.slice(0, index), live, ...items.slice(index)];
 }
-
-/** Phases of a send the agent has, or is about to. */
-const ANSWERED_PHASES: ReadonlySet<string> = new Set(["submitting", "working", "sent"]);
 
 function isLiveAssistantRow(item: TimelineItem): boolean {
   return item.kind === "message" && item.event.role !== "user" && isLivePreviewEvent(item.event);
@@ -1220,7 +1214,7 @@ export function presentTranscriptWithTimes(input: PresentTranscriptInput): Prese
   let placed = where ? placeOverlay(rows, overlay, where) : rows.map((entry) => entry.row);
   // An empty transcript keeps its own message.
   if (input.work && placed.length + onLine.size > 0) {
-    placed = withLiveRow(placed, liveRow(step, input.provider), overlay, new Set(where?.tail ?? []));
+    placed = withLiveRow(placed, liveRow(step, input.provider), input.belowLine);
   }
   return { items: collapsingProviderNotifications(placed, rowTimes), rowTimes };
 }

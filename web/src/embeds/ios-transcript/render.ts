@@ -37,6 +37,9 @@ import type { FrameMetrics, RenderMetrics, TranscriptItem, TranscriptPayload, Tr
 const RETURN_STICK_THRESHOLD = 24;
 
 let currentItems: TranscriptItem[] = [];
+/// Sends made while the agent worked, by row id: they wait under the live line.
+/// Decided at first sight, so a receipt that changes state never moves one across it.
+let sendSides = new Map<string, boolean>();
 let heldLive: { sessionId: string; held: ReturnType<typeof holdLive> } | null = null;
 let stepLayout: StepLayout | null = null;
 let activeSessionKey: string | null = null;
@@ -107,6 +110,7 @@ function syncRunningTimerInterval(root: ParentNode): void {
 export function resetTranscriptStateForTesting(): void {
   currentItems = [];
   heldLive = null;
+  sendSides = new Map();
   stepLayout = null;
   activeSessionKey = null;
   returnState = null;
@@ -196,6 +200,13 @@ function liveState({ work }: TranscriptProjection): LiveStepState | null {
   };
 }
 
+function sendsBelowLine({ overlay, work }: TranscriptProjection): Set<string> {
+  const shown = currentItems.find((item) => item.kind === "live")?.live?.step;
+  const isBusy = shown ? shown !== "rest" : Boolean(work?.working || work?.waiting);
+  for (const { row } of overlay ?? []) if (!sendSides.has(row.id)) sendSides.set(row.id, isBusy);
+  return new Set([...sendSides].flatMap(([id, below]) => (below ? [id] : [])));
+}
+
 /// Native sends served events and its own state; the shared model builds the
 /// rows, so this document and the web timeline cannot disagree.
 function presentProjection(projection: TranscriptProjection): { items: TranscriptItem[]; rowTimes: Map<string, number> } {
@@ -207,6 +218,7 @@ function presentProjection(projection: TranscriptProjection): { items: Transcrip
     provider: projection.provider,
     overlay: projection.overlay,
     work: liveState(projection),
+    belowLine: sendsBelowLine(projection),
     liteBodies: lite
       ? {
           bodies: new Map((lite.bodies ?? []).map((body) => [body.cursor, body])),
@@ -379,6 +391,8 @@ export function renderTranscript(
 
   if (isSessionSwitch) {
     heldLive = null;
+    sendSides = new Map();
+    currentItems = [];
     stepLayout = null;
     activeSessionKey = nextSessionKey;
     clearReturnExpiryTimer();

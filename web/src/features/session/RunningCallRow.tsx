@@ -29,6 +29,8 @@ export type TimelineLiveness = {
   facts: SessionStateFacts;
   /** Where the work runs ("cinder"), for "last signal from cinder". */
   host: string | null;
+  /** When the stream last showed the model thinking, until it says something. */
+  streamThinkingAt?: string | null;
 };
 
 type LivenessContextValue = {

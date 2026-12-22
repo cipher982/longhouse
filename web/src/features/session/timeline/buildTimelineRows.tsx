@@ -25,7 +25,6 @@ import {
   computeLastAssistantReplyIndex,
   isTerminalApiError,
   isTier3MechanicalItem,
-  isUnreadSend,
   outboxEntryIdentity,
   resolveTaskNotificationSubagentId,
   sendKey,
@@ -63,6 +62,8 @@ interface BuildTimelineRowsOptions {
   liveness: TimelineLiveness | null;
   /** What the agent is on right now; undefined where no line closes the transcript. */
   live: LiveStep | null | undefined;
+  /** Whether a send at the end stands under the live line. */
+  isBelowLine: (entry: OutboxEntry) => boolean;
   /** Calls whose command still runs in the background, by key. */
   background: ReadonlySet<string>;
   subagentByTaskKey: ReadonlyMap<string, string>;
@@ -111,6 +112,7 @@ export function buildTimelineRows({
   provider,
   liveness,
   live,
+  isBelowLine,
   background,
   subagentByTaskKey,
   onContinue,
@@ -498,13 +500,13 @@ export function buildTimelineRows({
   }
   flushTier3Run();
   // Every break starts a folded entry, so only sends after the last row are left.
-  // The line closes what the agent does: it stands below a send the agent is
-  // answering and above one it has not read.
+  // The line closes what the agent does: a send made at rest starts the work
+  // on it, and one made while the agent works waits under it to be read.
   const lastSends = splits.get(filteredItems.length) ?? [];
   const line =
     live === undefined || !liveness ? null : <LiveLine key={LIVE_LINE_ID} step={live} liveness={liveness} provider={provider} />;
-  for (const send of lastSends) if (!isUnreadSend(send)) rows.push(renderOutboxEntry(send));
+  for (const send of lastSends) if (!isBelowLine(send)) rows.push(renderOutboxEntry(send));
   if (line) rows.push(line);
-  for (const send of lastSends) if (isUnreadSend(send)) rows.push(renderOutboxEntry(send));
+  for (const send of lastSends) if (isBelowLine(send)) rows.push(renderOutboxEntry(send));
   return { rows, rowIdByItem, selectedWorkKey };
 }

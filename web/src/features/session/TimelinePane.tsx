@@ -26,6 +26,7 @@ import {
   computeNarration,
   filterTimelineItems,
   hasAnyLiteBodies,
+  outboxEntryIdentity,
   type EventFilter,
 } from "./timeline/timelineHelpers";
 import { useTimelineScroll } from "./timeline/useTimelineScroll";
@@ -285,12 +286,24 @@ export const TimelinePane = memo(function TimelinePane({
       working: isWorking && !isDelegated,
       waiting: isWorking && isDelegated && facts.delegation?.blocks_parent === true,
       observedAtMs: Date.parse(facts.activity.observed_at ?? "") || null,
+      streamAtMs: Date.parse(liveness?.streamThinkingAt ?? "") || null,
       turnStartMs: getRunningTurnStartMs(facts, items),
       delegation: facts.delegation,
       finished: finishedRef.current,
       thinkingLabel: facts.presentation.primary?.key === "compacting" ? facts.presentation.primary.main_label : null,
     });
-  }, [facts, foldsWork, items]);
+  }, [facts, foldsWork, items, liveness?.streamThinkingAt]);
+
+  // Decided once, by what the agent was doing when the send was made: a receipt
+  // that changes state later never moves the row across the line.
+  const belowLineRef = useRef(new Map<string, boolean>());
+  const isBelowLine = (entry: OutboxEntry): boolean => {
+    const id = outboxEntryIdentity(entry);
+    const known = belowLineRef.current.get(id);
+    if (known !== undefined) return known;
+    belowLineRef.current.set(id, live != null);
+    return live != null;
+  };
 
   const showScopedLoading = loading && filteredItems.length === 0;
   const showScopedError = !loading && !!error && filteredItems.length === 0;
@@ -324,6 +337,7 @@ export const TimelinePane = memo(function TimelinePane({
           provider,
           liveness,
           live,
+          isBelowLine,
           background,
           subagentByTaskKey,
           onContinue: continueSessionId ? () => requestComposerSend(continueSessionId, "continue") : undefined,

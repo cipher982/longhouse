@@ -46,6 +46,8 @@ import {
   projectionEvent,
 } from "../ui-fixtures/sessionDetailStress";
 
+/** The live line's row (LiveLine.tsx): 38 px and the gap under it. */
+const LIVE_LINE_PX = 46;
 const arg = (name: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.split("=")[1];
 const only = arg("only")?.split(",").filter(Boolean);
 const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15);
@@ -845,6 +847,7 @@ function judge(frames: Frame[]): { checks: Check[]; story: string[] } {
   const jumps: number[] = [];
   const heads: string[][] = [];
   const prevTop: Array<number | null> = [];
+  const wasUnderLine: boolean[] = [];
   const nodes = new Set<number>();
   const story: string[] = [];
   let lastSig = "";
@@ -870,8 +873,13 @@ function judge(frames: Frame[]): { checks: Check[]; story: string[] } {
         heads[i] ??= [];
         if (heads[i].at(-1) !== head) heads[i].push(head);
         const was = prevTop[i] ?? null;
-        if (was !== null) jumps[i] = Math.max(jumps[i] ?? 0, Math.abs(one.docTop - was));
+        // A message sent while the agent works waits under the live line and goes above it once read: the one move it makes.
+        const tail = f.tail.split(",");
+        const isUnderLine = tail.includes("live-line") && tail.indexOf("live-line") < tail.length - 1 - one.fromEnd;
+        const crossed = wasUnderLine[i] === true && !isUnderLine ? LIVE_LINE_PX : 0;
+        if (was !== null) jumps[i] = Math.max(jumps[i] ?? 0, Math.abs(one.docTop - was + crossed));
         prevTop[i] = one.docTop;
+        wasUnderLine[i] = isUnderLine;
       });
     }
     const sig = f.shown.length === 0 ? "(nothing)" : f.shown.map((s) => `#${s.node} ${s.kind} "${s.head}"${s.status ? ` [${s.status}]` : ""} y=${s.docTop} h=${s.height} fromEnd=${s.fromEnd}`).join(" + ");

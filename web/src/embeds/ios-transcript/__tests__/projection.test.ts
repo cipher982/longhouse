@@ -104,14 +104,20 @@ describe("renderTranscript with a served projection", () => {
       expect(line().querySelector(".live-text.is-command")!.textContent).toBe("make bench");
     });
 
-    it("stands above a message the agent has not taken up, and below one it is answering", () => {
-      const overlay = (phase: string): OverlayRow[] => [
-        { row: { id: "submitted:1", kind: "submitted", body: "also the docs" }, createdAtMs: Date.parse("2026-11-15T10:01:00Z"), phase },
+    it("stands above a message sent while the agent works, whatever its receipt says next, and below one sent at rest", () => {
+      const overlay = (id: string, phase: string): OverlayRow[] => [
+        { row: { id, kind: "submitted", body: "also the docs" }, createdAtMs: Date.parse("2026-11-15T10:01:00Z"), phase },
       ];
-      render({ projection: { items: narrated, work, overlay: overlay("queued") } });
-      expect(line().nextElementSibling?.textContent).toContain("also the docs");
-      render({ projection: { items: narrated, work, overlay: overlay("working") } });
-      expect(line().previousElementSibling?.textContent).toContain("also the docs");
+      render({ projection: { items: narrated, work } });
+      for (const phase of ["submitting", "queued", "working"]) {
+        render({ projection: { items: narrated, work, overlay: overlay("submitted:1", phase) } });
+        expect(line().nextElementSibling?.textContent).toContain("also the docs");
+      }
+      render({ projection: { items: narrated, work: { ...work, working: false } } });
+      for (const working of [false, true]) {
+        render({ projection: { items: narrated, work: { ...work, working }, overlay: overlay("submitted:2", "submitting") } });
+        expect(line().previousElementSibling?.textContent).toContain("also the docs");
+      }
     });
 
     it("keeps a command that moved to the background marked as running", () => {

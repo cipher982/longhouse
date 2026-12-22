@@ -476,11 +476,12 @@ export function useTimelineScroll({
   // fill it: the line itself holds still. History loading above never uses it
   // up. This runs before the prepend compensation below reads any layout, so
   // that reads the held height and nothing is clamped first.
-  const windowHoldRef = useRef<{ shown: boolean; height: number; space: number; work: HTMLElement | null; pad: number; below: number }>({
+  const windowHoldRef = useRef<{ shown: boolean; height: number; space: number; work: HTMLElement | null; heldAfter: HTMLElement | null; pad: number; below: number }>({
     shown: false,
     height: 0,
     space: 0,
     work: null,
+    heldAfter: null,
     pad: 0,
     below: 0,
   });
@@ -495,6 +496,7 @@ export function useTimelineScroll({
     // A filter or search reads rows flat: nothing to hold for.
     const flat = flatRowsRef.current;
     const line = rows.querySelector<HTMLElement>(':scope > [data-testid="session-live-line"]');
+    const heldNow = () => parseFloat((line ? line.style.marginTop : rows.style.paddingBottom) || "0");
     const setPad = (px: number) => {
       const value = px > 0 ? `${px}px` : "";
       if (line) line.style.marginTop = value;
@@ -507,10 +509,16 @@ export function useTimelineScroll({
     };
     // The row itself, not its id: the id follows its first item, which
     // changes when finished calls regroup.
-    const workBottom = () => (memo.work?.isConnected && rows.contains(memo.work) ? memo.work.offsetTop + memo.work.offsetHeight : null);
+    // The space is held after the work whose box left, even once later work has
+    // a box of its own: that work is what fills it.
+    const workBottom = () => {
+      const work = memo.heldAfter;
+      return work?.isConnected && rows.contains(work) ? work.offsetTop + work.offsetHeight : null;
+    };
     if (memo.shown && !box && !flat && wasAtBottomRef.current && memo.height > 0) {
       setPad(0);
       memo.pad = 0;
+      memo.heldAfter = memo.work;
       // Only the box's own space: whatever else shrank in the same commit
       // (a plan, a live preview) is not the box's to hold.
       const pad = Math.min(memo.space, memo.height - rows.offsetHeight);
@@ -535,7 +543,7 @@ export function useTimelineScroll({
       // The box grows by a CSS transition: count it at the height it is going to.
       const style = getComputedStyle(box);
       const target = parseFloat(box.style.height) || box.offsetHeight;
-      memo.space = target + parseFloat(style.marginTop) + parseFloat(style.marginBottom);
+      memo.space = target + parseFloat(style.marginTop) + parseFloat(style.marginBottom) + heldNow();
       memo.height = rows.offsetHeight - box.offsetHeight + target;
       memo.work = box.closest<HTMLElement>('[data-row-kind="work"]');
     }

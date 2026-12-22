@@ -1242,7 +1242,7 @@ function SessionDetailWorkspaceRoute({
             provider={displaySession.provider}
             outbox={outboxEntries}
             transcriptOrder={transcriptOrder}
-            liveness={{ facts: displaySession.session_state, host: identityHost }}
+            liveness={{ facts: displaySession.session_state, host: identityHost, streamThinkingAt: workspace.streamThinkingAt }}
             topBanner={
               branchedFromSessionId ||
               Boolean(displaySession.sync_warning) ||
