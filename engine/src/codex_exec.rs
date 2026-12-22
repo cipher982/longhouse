@@ -1953,20 +1953,19 @@ async fn adopt_parked_codex_turn(
 ) -> Result<CodexExecRunSummary> {
     let input = codex_console_input(&invocation.launch_id)
         .context("parked Codex invocation has no app-server input channel")?;
-    // Validate and resolve reset-to-Default settings BEFORE mutating turn
-    // claims or transitioning `invocation` out of `Parked`, so a refusal keeps
-    // live background work intact and leaves the worker ready for another turn.
-    let req_model = normalized_optional(&config.model);
-    let req_effort = normalized_optional(&config.effort).map(|effort| effort.to_ascii_lowercase());
+    // Validate and resolve reset-to-Default settings (and slash-command config
+    // compatibility) BEFORE mutating turn claims or transitioning `invocation`
+    // out of `Parked`, so a refusal keeps live background work intact and leaves
+    // the worker ready for another turn.
     {
         let current_applied = input
             .applied_settings
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        resolve_codex_turn_settings(
+        resolve_codex_turn_settings_for_config(
+            &invocation.provider_thread_id,
             &current_applied,
-            req_model.as_deref(),
-            req_effort.as_deref(),
+            &config,
         )?;
     }
     let previous =
@@ -3022,6 +3021,49 @@ fn codex_request_changes_applied_settings(
         || applied_settings.effort != crate::console_rpc::AppliedSetting::Known(req_effort)
 }
 
+/// Returns `Some(turn)` when `prompt` routes to a Codex app-server slash
+/// command (skipping `turn/start`), or `None` for a normal message.
+fn codex_slash_command_mode(provider_thread_id: &str, prompt: &str) -> Option<Option<bool>> {
+    match crate::slash_input::command(prompt)
+        .map(|command| crate::codex_slash::route(provider_thread_id, &command))
+    {
+        Some(crate::codex_slash::CodexSlash::Request { turn, .. }) => Some(turn),
+        _ => None,
+    }
+}
+
+/// Resolve the wire `(model, effort)` for a Codex turn config.
+///
+/// Returns `Ok(Some((wire_model, wire_effort)))` for normal turns that will
+/// call `turn/start`, and `Ok(None)` for slash commands that skip `turn/start`.
+/// Slash commands that can start a model turn without `turn/start` (e.g.
+/// `/goal <objective>`) are refused when the requested model/effort differs
+/// from the worker's currently applied settings.
+fn resolve_codex_turn_settings_for_config(
+    provider_thread_id: &str,
+    applied_settings: &crate::console_rpc::AppliedSettings,
+    config: &CodexExecRunConfig,
+) -> Result<Option<(Option<String>, Option<String>)>> {
+    if let Some(turn_flag) = codex_slash_command_mode(provider_thread_id, &config.prompt) {
+        if turn_flag != Some(false)
+            && codex_request_changes_applied_settings(applied_settings, config)
+        {
+            anyhow::bail!(
+                "Cannot run this Codex command with a different model or reasoning effort while reusing a live worker because Codex commands cannot change model or effort; switch back to the current settings or send a normal message first."
+            );
+        }
+        return Ok(None);
+    }
+    let req_model = normalized_optional(&config.model);
+    let req_effort = normalized_optional(&config.effort).map(|effort| effort.to_ascii_lowercase());
+    resolve_codex_turn_settings(
+        applied_settings,
+        req_model.as_deref(),
+        req_effort.as_deref(),
+    )
+    .map(Some)
+}
+
 /// Resolve the wire `(model, effort)` to pass in Codex `turn/start`.
 ///
 /// Codex persists `model` and `effort` across subsequent turns on the same
@@ -3269,7 +3311,7 @@ async fn run_codex_invocation(
     let mut next_starting = starting;
     let mut resumed_turn_id = resumed_turn_id;
     let mut parked = invocation.state() == InvocationState::Parked;
-    let mut pre_resolved_turn_wire: Option<(Option<String>, Option<String>)> = None;
+    let mut pre_resolved_turn_wire: Option<Option<(Option<String>, Option<String>)>> = None;
     'turns: loop {
         if !parked {
             let turn_result = async {
@@ -3277,35 +3319,38 @@ async fn run_codex_invocation(
                 let req_model = normalized_optional(&current_config.model);
                 let req_effort = normalized_optional(&current_config.effort)
                     .map(|effort| effort.to_ascii_lowercase());
-                let (wire_model, wire_effort) = if is_fresh_turn {
+                let turn_wire = if is_fresh_turn {
                     let resolved = match pre_resolved_turn_wire.take() {
-                        Some(pair) => pair,
-                        None => resolve_codex_turn_settings(
+                        Some(resolved) => resolved,
+                        None => resolve_codex_turn_settings_for_config(
+                            &provider_thread_id,
                             &applied_settings,
-                            req_model.as_deref(),
-                            req_effort.as_deref(),
+                            &current_config,
                         )?,
                     };
-                    if applied_settings.model
-                        != crate::console_rpc::AppliedSetting::Known(req_model.clone())
-                    {
-                        applied_settings.model = crate::console_rpc::AppliedSetting::Unknown;
-                    }
-                    if applied_settings.effort
-                        != crate::console_rpc::AppliedSetting::Known(req_effort.clone())
-                    {
-                        applied_settings.effort = crate::console_rpc::AppliedSetting::Unknown;
-                    }
-                    *shared_applied_settings
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner()) = applied_settings.clone();
-                    if let Some(dir) = run_dir {
-                        let _ = applied_settings.save(dir);
+                    if resolved.is_some() {
+                        if applied_settings.model
+                            != crate::console_rpc::AppliedSetting::Known(req_model.clone())
+                        {
+                            applied_settings.model = crate::console_rpc::AppliedSetting::Unknown;
+                        }
+                        if applied_settings.effort
+                            != crate::console_rpc::AppliedSetting::Known(req_effort.clone())
+                        {
+                            applied_settings.effort = crate::console_rpc::AppliedSetting::Unknown;
+                        }
+                        *shared_applied_settings
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner()) = applied_settings.clone();
+                        if let Some(dir) = run_dir {
+                            let _ = applied_settings.save(dir);
+                        }
                     }
                     resolved
                 } else {
-                    (None, None)
+                    None
                 };
+                let (wire_model, wire_effort) = turn_wire.clone().unwrap_or((None, None));
                 let boundary = run_app_server_turn(
                     rpc,
                     &provider_thread_id,
@@ -3321,7 +3366,7 @@ async fn run_codex_invocation(
                     next_start_reply.take(),
                     next_starting.take(),
                     resumed_turn_id.take(),
-                    is_fresh_turn.then(|| {
+                    turn_wire.is_some().then(|| {
                         let req_model = req_model.clone();
                         let req_effort = req_effort.clone();
                         let shared = shared_applied_settings.clone();
@@ -3338,16 +3383,13 @@ async fn run_codex_invocation(
                     }),
                 )
                 .await?;
-                if is_fresh_turn {
-                    applied_settings.model = crate::console_rpc::AppliedSetting::Known(req_model);
-                    applied_settings.effort = crate::console_rpc::AppliedSetting::Known(req_effort);
-                    *shared_applied_settings
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner()) = applied_settings.clone();
-                    if let Some(dir) = run_dir {
-                        let _ = applied_settings.save(dir);
-                    }
-                }
+                // Sync local `applied_settings` from `shared_applied_settings`
+                // so only a real `turn/start` ack updates it; slash commands
+                // that skip `turn/start` leave the previous settings intact.
+                applied_settings = shared_applied_settings
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone();
                 observe_codex_boundary(
                     rpc,
                     &provider_thread_id,
@@ -3455,15 +3497,12 @@ async fn run_codex_invocation(
                             // work. Wake turns bind an already-running native
                             // turn and do not call `turn/start`.
                             let resolved = if resumed_turn_id.is_none() {
-                                let req_model = normalized_optional(&start.config.model);
-                                let req_effort = normalized_optional(&start.config.effort)
-                                    .map(|effort| effort.to_ascii_lowercase());
-                                match resolve_codex_turn_settings(
+                                match resolve_codex_turn_settings_for_config(
+                                    &provider_thread_id,
                                     &applied_settings,
-                                    req_model.as_deref(),
-                                    req_effort.as_deref(),
+                                    &start.config,
                                 ) {
-                                    Ok(pair) => Some(pair),
+                                    Ok(resolved) => Some(resolved),
                                     Err(error) => {
                                         let _ = start.reply.send(Err(error.to_string()));
                                         continue;
@@ -9318,5 +9357,116 @@ for raw in sys.stdin:
             "changed-model user send must never steer into a pending wake: {recorded}"
         );
         assert_eq!(recorded, "turn one\nuser changed model\n");
+    }
+
+    #[tokio::test]
+    async fn codex_slash_command_preserves_applied_settings_and_refuses_model_turn_command_on_mismatch(
+    ) {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let _home = IsolatedLonghouseHome::set(&temp.path().join("longhouse"));
+        let (fake, _log) = fake_app_server_for_scenario(temp.path(), "UserSend");
+        let (url, mut received) = spawn_runtime_capture_server().await;
+
+        // Turn 1: park on explicit `gpt-5.4-mini` / `high`.
+        let mut turn1 = scenario_run_config(temp.path(), &url, &fake, "turn one");
+        turn1.model = Some("gpt-5.4-mini".to_string());
+        turn1.effort = Some("high".to_string());
+        let session_id = turn1.session_id.clone();
+        let thread_id = turn1.thread_id.clone();
+        claim_codex_test_run(&turn1);
+        let run1 = start_codex_exec_once(turn1).await.unwrap();
+        let mut events = Vec::new();
+        wait_for_captured_event(&mut received, &mut events, |event| {
+            event["run_id"] == run1.run_id && event["kind"] == "terminal_signal"
+        })
+        .await;
+        let claim1 = crate::turn_claims::default_registry()
+            .unwrap()
+            .read(&run1.run_id)
+            .unwrap();
+        assert_eq!(claim1.invocation_state.as_deref(), Some("parked"));
+        let run_dir = PathBuf::from(claim1.stdout_path.as_deref().unwrap())
+            .parent()
+            .unwrap()
+            .to_path_buf();
+
+        // Turn 2: `/goal clear` with DIFFERENT model/effort (`gpt-5.4` / `low`)
+        // skips `turn/start`, so `applied-settings.json` must remain
+        // `gpt-5.4-mini` / `high` (never clobbered by the unsent model).
+        let mut turn2 = scenario_run_config(temp.path(), &url, &fake, "/goal clear");
+        turn2.session_id = session_id.clone();
+        turn2.thread_id = thread_id.clone();
+        turn2.resume_thread_id = Some("provider-thread".to_string());
+        turn2.model = Some("gpt-5.4".to_string());
+        turn2.effort = Some("low".to_string());
+        claim_codex_test_run(&turn2);
+        let run2 = start_codex_exec_once(turn2).await.unwrap();
+        assert_eq!(run2.pid, run1.pid);
+        wait_for_captured_event(&mut received, &mut events, |event| {
+            event["run_id"] == run2.run_id && event["kind"] == "terminal_signal"
+        })
+        .await;
+        let saved_after_cmd = crate::console_rpc::AppliedSettings::load_or_fallback(
+            &run_dir,
+            crate::console_rpc::AppliedSettings::default,
+        );
+        assert_eq!(
+            saved_after_cmd.model,
+            crate::console_rpc::AppliedSetting::Known(Some("gpt-5.4-mini".to_string()))
+        );
+        assert_eq!(
+            saved_after_cmd.effort,
+            crate::console_rpc::AppliedSetting::Known(Some("high".to_string()))
+        );
+
+        // Turn 3: `/goal finish audit` CAN start a model turn without
+        // `turn/start`, so requesting a different model must refuse cleanly
+        // without killing the parked worker.
+        let mut turn3 = scenario_run_config(temp.path(), &url, &fake, "/goal finish audit");
+        turn3.session_id = session_id.clone();
+        turn3.thread_id = thread_id.clone();
+        turn3.resume_thread_id = Some("provider-thread".to_string());
+        turn3.model = Some("gpt-5.4".to_string());
+        turn3.effort = Some("high".to_string());
+        claim_codex_test_run(&turn3);
+        let err = start_codex_exec_once(turn3).await.unwrap_err();
+        assert!(
+            format!("{err:#}").contains("Codex commands cannot change model or effort"),
+            "{err:#}"
+        );
+        let live_invocation = crate::console_lifecycle::lookup("codex", "provider-thread")
+            .expect("parked Codex worker should stay live after command mismatch refusal");
+        assert_eq!(live_invocation.state(), InvocationState::Parked);
+
+        // Turn 4: normal message with `gpt-5.4` / `low` runs `turn/start`,
+        // updates applied settings, and completes cleanly on the same worker.
+        let mut turn4 = scenario_run_config(temp.path(), &url, &fake, "final message");
+        turn4.session_id = session_id;
+        turn4.thread_id = thread_id;
+        turn4.resume_thread_id = Some("provider-thread".to_string());
+        turn4.model = Some("gpt-5.4".to_string());
+        turn4.effort = Some("low".to_string());
+        claim_codex_test_run(&turn4);
+        let run4 = start_codex_exec_once(turn4).await.unwrap();
+        assert_eq!(run4.pid, run1.pid);
+        let final_terminal = wait_for_captured_event(&mut received, &mut events, |event| {
+            event["run_id"] == run4.run_id && event["kind"] == "terminal_signal"
+        })
+        .await;
+        assert_eq!(final_terminal["payload"]["terminal_state"], "run_completed");
+        let saved_after_turn4 = crate::console_rpc::AppliedSettings::load_or_fallback(
+            &run_dir,
+            crate::console_rpc::AppliedSettings::default,
+        );
+        assert_eq!(
+            saved_after_turn4.model,
+            crate::console_rpc::AppliedSetting::Known(Some("gpt-5.4".to_string()))
+        );
+        assert_eq!(
+            saved_after_turn4.effort,
+            crate::console_rpc::AppliedSetting::Known(Some("low".to_string()))
+        );
+        assert_fake_process_group_gone(run1.process_group_id.unwrap()).await;
     }
 }

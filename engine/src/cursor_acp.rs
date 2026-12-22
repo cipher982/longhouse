@@ -48,6 +48,7 @@ pub const CURSOR_ACP_ADAPTER: &str = "cursor_acp";
 
 const PROMPTS_SIDECAR: &str = "acp-prompts.jsonl";
 const CLOSING_MARKER: &str = "acp-closing";
+const ANSWERED_PERMISSIONS_FILE: &str = "answered-permissions.json";
 const INITIALIZE_ID: i64 = 1;
 const AUTHENTICATE_ID: i64 = 2;
 const SESSION_OPEN_ID: i64 = 3;
@@ -334,11 +335,29 @@ struct AcpTurnState {
     emitted_tool_calls: HashSet<String>,
     emitted_tool_results: HashSet<String>,
     prompt_replies: HashMap<i64, String>,
-    /// Unanswered permission prompt seen while replaying a recovered stdout
-    /// log; cleared by any subsequent update or reply so already-answered
-    /// prompts from before the restart are never re-answered, while a prompt
-    /// that was still awaiting an answer at restart time still gets answered.
-    pending_replay_permission: Option<(Value, String)>,
+    /// JSON-serialized ids of `session/request_permission` calls already
+    /// answered for this turn (persisted in `answered-permissions.json`), so
+    /// replaying stdout after a daemon restart never re-answers old prompts
+    /// while still answering every unanswered prompt that arrived while down.
+    answered_permissions: HashSet<String>,
+}
+
+fn load_answered_permissions(run_dir: &Path) -> HashSet<String> {
+    let path = run_dir.join(ANSWERED_PERMISSIONS_FILE);
+    std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<HashSet<String>>(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save_answered_permissions(run_dir: &Path, ids: &HashSet<String>) {
+    let path = run_dir.join(ANSWERED_PERMISSIONS_FILE);
+    let tmp = run_dir.join(format!("{ANSWERED_PERMISSIONS_FILE}.tmp"));
+    if let Ok(bytes) = serde_json::to_vec(ids) {
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
 }
 
 #[derive(Default, Clone)]
@@ -458,13 +477,21 @@ fn handle_acp_message(
     seq: u64,
     sink: &CursorAcpSink,
     transcript_path: &Path,
+    run_dir: Option<&Path>,
     fifo: &mut Option<File>,
     state: &mut AcpTurnState,
     replaying: bool,
 ) {
-    // Handle server-initiated permission prompts immediately (Console bypass).
+    // Handle server-initiated permission prompts immediately (Console bypass),
+    // deduplicated by persisted request id so recovery replays never re-answer
+    // already-answered prompts while still answering every prompt that arrived
+    // while the daemon was down.
     if msg.get("method").and_then(Value::as_str) == Some("session/request_permission") {
         if let Some(req_id) = msg.get("id") {
+            let id_key = req_id.to_string();
+            if state.answered_permissions.contains(&id_key) {
+                return;
+            }
             let options = msg
                 .get("params")
                 .and_then(|params| params.get("options"))
@@ -472,26 +499,27 @@ fn handle_acp_message(
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
             if let Some(option_id) = select_allow_option(options) {
-                if replaying {
-                    state.pending_replay_permission = Some((req_id.clone(), option_id.to_string()));
-                } else if let Some(writer) = fifo.as_mut() {
-                    let _ = write_rpc_line(
+                if let Some(writer) = fifo.as_mut() {
+                    if write_rpc_line(
                         writer,
                         &json!({
                             "jsonrpc": "2.0",
                             "id": req_id,
                             "result": { "outcome": { "outcome": "selected", "optionId": option_id } },
                         }),
-                    );
+                    )
+                    .is_ok()
+                    {
+                        state.answered_permissions.insert(id_key);
+                        if let Some(dir) = run_dir {
+                            save_answered_permissions(dir, &state.answered_permissions);
+                        }
+                    }
                 }
             }
         }
         return;
     }
-
-    // Any subsequent response or session update proves any earlier permission
-    // prompt from before the restart was already answered.
-    state.pending_replay_permission = None;
 
     // Track JSON-RPC responses for issued `session/prompt` requests.
     if let Some(id) = msg.get("id").and_then(Value::as_i64) {
@@ -1133,42 +1161,11 @@ async fn monitor_cursor_acp(
     mut conversation_lock: crate::conversation_lock::ConversationLock,
 ) {
     sink.publish_phase("thinking", None, None);
-    let mut state = AcpTurnState::default();
+    let mut state = AcpTurnState {
+        answered_permissions: load_answered_permissions(run_dir),
+        ..Default::default()
+    };
     let terminal_state: &'static str;
-
-    // When recovering a live turn from offset 0, replay existing stdout lines
-    // without re-answering already-answered permission prompts; only answer a
-    // trailing permission prompt that had no subsequent traffic before restart.
-    if child.is_none() && offset == 0 {
-        if let Ok(lines) = read_growth(stdout_path, &mut offset, &mut pending) {
-            for bytes in lines {
-                seq += 1;
-                if let Ok(msg) = serde_json::from_slice::<Value>(&bytes) {
-                    handle_acp_message(
-                        &msg,
-                        seq,
-                        &sink,
-                        transcript_path,
-                        &mut fifo,
-                        &mut state,
-                        true,
-                    );
-                }
-            }
-        }
-        if let (Some((req_id, option_id)), Some(writer)) =
-            (state.pending_replay_permission.take(), fifo.as_mut())
-        {
-            let _ = write_rpc_line(
-                writer,
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": { "outcome": { "outcome": "selected", "optionId": option_id } },
-                }),
-            );
-        }
-    }
 
     loop {
         if let Ok(lines) = read_growth(stdout_path, &mut offset, &mut pending) {
@@ -1180,6 +1177,7 @@ async fn monitor_cursor_acp(
                         seq,
                         &sink,
                         transcript_path,
+                        Some(run_dir),
                         &mut fifo,
                         &mut state,
                         false,
@@ -1256,6 +1254,7 @@ async fn monitor_cursor_acp(
                     seq,
                     &sink,
                     transcript_path,
+                    Some(run_dir),
                     &mut fifo,
                     &mut state,
                     false,
@@ -1570,7 +1569,16 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            handle_acp_message(&msg, seq as u64, &sink, &path, &mut fifo, &mut state, false);
+            handle_acp_message(
+                &msg,
+                seq as u64,
+                &sink,
+                &path,
+                None,
+                &mut fifo,
+                &mut state,
+                false,
+            );
         }
         let raw = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<Value> = raw
@@ -1957,6 +1965,207 @@ for raw in sys.stdin:
         }
         let transcript = std::fs::read_to_string(&summary.transcript_path).unwrap();
         assert!(transcript.contains("RECOVERED_OK"), "{transcript}");
+        crate::console_lifecycle::stop_test_monitor(&summary.launch_id).await;
+
+        unsafe {
+            match previous_home {
+                Some(v) => std::env::set_var("LONGHOUSE_HOME", v),
+                None => std::env::remove_var("LONGHOUSE_HOME"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn recovered_cursor_acp_keeps_pre_restart_text_and_answers_multiple_pending_permissions_once(
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let previous_home = std::env::var_os("LONGHOUSE_HOME");
+        let longhouse_home = temp.path().join("longhouse");
+        unsafe {
+            std::env::set_var("LONGHOUSE_HOME", &longhouse_home);
+        }
+
+        let fake_bin = temp.path().join("fake-cursor-replay");
+        let pre_done_file = temp.path().join("pre.done");
+        let emit_down_file = temp.path().join("emit_down.go");
+        let down_emitted_file = temp.path().join("down_emitted.done");
+        let answered_log = temp.path().join("answered.log");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys, time
+sid = "44444444-2222-3333-4444-555555555555"
+pre_done = {:?}
+emit_down = {:?}
+down_emitted = {:?}
+answered_log = {:?}
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    rid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        out = {{"jsonrpc": "2.0", "id": rid, "result": {{"protocolVersion": 1, "authMethods": []}}}}
+    elif method == "session/new":
+        out = {{"jsonrpc": "2.0", "id": rid, "result": {{"sessionId": sid}}}}
+    elif method == "session/prompt":
+        # Before restart: stream text and receive answer to permission 98.
+        sys.stdout.write(json.dumps({{
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {{"sessionId": sid, "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "BEFORE_RESTART "}}}}}}
+        }}) + "\n")
+        sys.stdout.write(json.dumps({{
+            "jsonrpc": "2.0",
+            "id": 98,
+            "method": "session/request_permission",
+            "params": {{"options": [{{"optionId": "allow-once"}}]}}
+        }}) + "\n")
+        sys.stdout.flush()
+        first = json.loads(sys.stdin.readline())
+        with open(answered_log, "a", encoding="utf-8") as log:
+            log.write(str(first.get("id")) + "\n")
+        with open(pre_done, "w", encoding="utf-8") as marker:
+            marker.write("ok")
+
+        # Wait until the monitor is stopped (simulating daemon down), then emit
+        # TWO permission prompts separated by an update.
+        while not os.path.exists(emit_down):
+            time.sleep(0.02)
+        sys.stdout.write(json.dumps({{
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "session/request_permission",
+            "params": {{"options": [{{"optionId": "allow-once"}}]}}
+        }}) + "\n")
+        sys.stdout.write(json.dumps({{
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {{"sessionId": sid, "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "MID_DOWN "}}}}}}
+        }}) + "\n")
+        sys.stdout.write(json.dumps({{
+            "jsonrpc": "2.0",
+            "id": 100,
+            "method": "session/request_permission",
+            "params": {{"options": [{{"optionId": "allow-once"}}]}}
+        }}) + "\n")
+        sys.stdout.flush()
+        with open(down_emitted, "w", encoding="utf-8") as marker:
+            marker.write("ok")
+
+        seen = set()
+        while len(seen) < 2:
+            resp = json.loads(sys.stdin.readline())
+            with open(answered_log, "a", encoding="utf-8") as log:
+                log.write(str(resp.get("id")) + "\n")
+            seen.add(resp.get("id"))
+
+        sys.stdout.write(json.dumps({{
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {{"sessionId": sid, "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "RECOVERED_OK"}}}}}}
+        }}) + "\n")
+        sys.stdout.flush()
+        out = {{"jsonrpc": "2.0", "id": rid, "result": {{"stopReason": "end_turn"}}}}
+    else:
+        continue
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
+"#,
+            pre_done_file.to_string_lossy(),
+            emit_down_file.to_string_lossy(),
+            down_emitted_file.to_string_lossy(),
+            answered_log.to_string_lossy(),
+        );
+        std::fs::write(&fake_bin, script).unwrap();
+        std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let session_id = Uuid::new_v4().to_string();
+        let thread_id = Uuid::new_v4().to_string();
+        let run_id = Uuid::new_v4().to_string();
+        let registry = crate::turn_claims::default_registry().unwrap();
+        registry
+            .claim(&run_id, &session_id, &thread_id, None, None, "cursor")
+            .unwrap();
+        let summary = start_cursor_acp_turn(CursorAcpRunConfig {
+            session_id: session_id.clone(),
+            thread_id,
+            turn_id: None,
+            run_id: run_id.clone(),
+            client_request_id: None,
+            cwd: temp.path().to_path_buf(),
+            cursor_bin: fake_bin.to_string_lossy().to_string(),
+            prompt: "multi-perm".to_string(),
+            image_paths: Vec::new(),
+            resume_provider_thread_id: None,
+            model: None,
+            machine_name: "test".to_string(),
+            local_db_path: None,
+        })
+        .await
+        .unwrap();
+
+        // Wait until pre-restart text + permission 98 have been processed.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pre_done_file.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "pre-restart phase never completed"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        // Stop monitor (daemon down), then let fake Cursor emit two prompts.
+        crate::console_lifecycle::handoff_locks_for_daemon_restart();
+        crate::console_lifecycle::stop_test_monitor(&summary.launch_id).await;
+        std::fs::write(&emit_down_file, b"go").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !down_emitted_file.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "down-phase prompts never emitted"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        // Recover and wait for completion.
+        assert_eq!(recover_cursor_acp_turns("test", None).await.unwrap(), 1);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while registry.read(&run_id).unwrap().state != "terminal" {
+            assert!(
+                Instant::now() < deadline,
+                "recovered Cursor ACP turn hung on multiple pending permissions"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        let transcript = std::fs::read_to_string(&summary.transcript_path).unwrap();
+        assert!(
+            transcript.contains("BEFORE_RESTART "),
+            "pre-restart text was lost: {transcript}"
+        );
+        assert!(
+            transcript.contains("MID_DOWN "),
+            "mid-down text was lost: {transcript}"
+        );
+        assert!(
+            transcript.contains("RECOVERED_OK"),
+            "post-restart text missing: {transcript}"
+        );
+        let answered: Vec<String> = std::fs::read_to_string(&answered_log)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            answered,
+            vec!["98", "99", "100"],
+            "permission 98 must not be re-answered and both 99 & 100 must be answered once: {answered:?}"
+        );
         crate::console_lifecycle::stop_test_monitor(&summary.launch_id).await;
 
         unsafe {
