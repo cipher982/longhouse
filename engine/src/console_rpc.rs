@@ -845,6 +845,14 @@ pub struct AppliedSettings {
     pub initial_default_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_default_effort: Option<String>,
+    /// Concrete `(model, effort)` currently active on the live thread (set at
+    /// thread open and updated whenever a turn sends an explicit wire model or
+    /// effort), persisted so parked slash-command checks agree before and
+    /// after recovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_effort: Option<String>,
 }
 
 impl AppliedSettings {
@@ -854,6 +862,8 @@ impl AppliedSettings {
             effort: AppliedSetting::Known(effort),
             initial_default_model: None,
             initial_default_effort: None,
+            active_model: None,
+            active_effort: None,
         }
     }
 

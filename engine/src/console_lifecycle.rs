@@ -690,6 +690,24 @@ impl ConsoleInvocation {
         self.write_turn_input(text, images, client_request_id.as_deref())
             .await
     }
+
+    /// Roll back a `send_user_input` transition back to `Parked` when the
+    /// worker loop refused the start before taking ownership of the turn.
+    pub fn revert_parked_start(&self, rejected_run_id: &str, previous_latest: TurnBinding) {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if state.phase == InvocationState::Responding
+            && !state.closing
+            && state
+                .current_turn
+                .as_ref()
+                .is_some_and(|binding| binding.run_id == rejected_run_id)
+        {
+            state.phase = InvocationState::Parked;
+            state.current_turn = None;
+            state.latest_turn = previous_latest;
+            state.awaiting_input_ack = false;
+        }
+    }
     pub async fn queue_user_input(
         &self,
         binding: TurnBinding,

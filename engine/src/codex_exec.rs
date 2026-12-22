@@ -1965,12 +1965,11 @@ async fn adopt_parked_codex_turn(
         resolve_codex_turn_settings_for_config(
             &invocation.provider_thread_id,
             &current_applied,
-            None,
             &config,
         )?;
     }
-    let previous =
-        crate::turn_claims::default_registry()?.read(&invocation.latest_turn().run_id)?;
+    let previous_latest = invocation.latest_turn();
+    let previous = crate::turn_claims::default_registry()?.read(&previous_latest.run_id)?;
     let argv = claim_argv(&previous);
     let (stdout_path, stderr_path, _, thread_path) = codex_claim_io_paths(&previous)?;
     let (pid, process_group_id) = invocation.process_identity();
@@ -1988,9 +1987,15 @@ async fn adopt_parked_codex_turn(
     )?;
     let starting = ConsoleStartingGuard::new(&config.run_id);
     input.set_next_turn(config.clone()).await;
-    invocation
+    if let Err(error) = invocation
         .send_user_input(turn_binding(&config), &config.prompt, &config.image_paths)
-        .await?;
+        .await
+    {
+        if !error.is::<crate::console_lifecycle::InvocationNotParked>() {
+            invocation.revert_parked_start(&config.run_id, previous_latest);
+        }
+        return Err(error);
+    }
     drop(starting);
     Ok(CodexExecRunSummary {
         session_id: config.session_id,
@@ -3038,7 +3043,6 @@ fn codex_slash_command_mode(provider_thread_id: &str, prompt: &str) -> Option<Op
 /// under a different model or effort than the thread's active settings.
 fn codex_slash_command_mismatches_settings(
     applied_settings: &crate::console_rpc::AppliedSettings,
-    thread_open_settings: Option<&(Option<String>, Option<String>)>,
     config: &CodexExecRunConfig,
 ) -> bool {
     let req_model = normalized_optional(&config.model);
@@ -3049,8 +3053,8 @@ fn codex_slash_command_mismatches_settings(
         (None, None)
     };
     let setting_mismatches = |applied: &crate::console_rpc::AppliedSetting,
+                              active_wire: Option<&str>,
                               initial_default: Option<&str>,
-                              thread_open: Option<&str>,
                               configured_default: Option<&str>,
                               requested: Option<&str>|
      -> bool {
@@ -3062,43 +3066,42 @@ fn codex_slash_command_mismatches_settings(
             },
             crate::console_rpc::AppliedSetting::Known(None) => match requested {
                 None => false,
-                // Thread is on Default; mismatch only if Codex told us what
-                // Default resolved to and it differs from the explicit request.
-                Some(req) => match initial_default.or(thread_open) {
-                    Some(actual_default) => !actual_default.eq_ignore_ascii_case(req),
+                // Active setting came from a Default turn (or fresh Default
+                // thread); compare against the concrete model/effort currently
+                // active on the thread (`active_wire`, falling back to
+                // `initial_default`).
+                Some(req) => match active_wire.or(initial_default) {
+                    Some(actual) => !actual.eq_ignore_ascii_case(req),
                     None => false,
                 },
             },
             crate::console_rpc::AppliedSetting::Unknown => {
                 // Cold resume/fork (no `turn/start` yet on this worker):
-                // compare against the `model` / `reasoningEffort` reported by
+                // compare against the concrete `active_wire` reported by
                 // `thread/resume` / `thread/fork`, when available.
-                let Some(active) = thread_open else {
+                let Some(actual) = active_wire else {
                     return false;
                 };
                 match requested {
-                    Some(req) => !active.eq_ignore_ascii_case(req),
+                    Some(req) => !actual.eq_ignore_ascii_case(req),
                     None => match configured_default {
-                        Some(def) => !active.eq_ignore_ascii_case(def),
+                        Some(def) => !actual.eq_ignore_ascii_case(def),
                         None => false,
                     },
                 }
             }
         }
     };
-    let (open_model, open_effort) = thread_open_settings
-        .map(|(m, e)| (m.as_deref(), e.as_deref()))
-        .unwrap_or((None, None));
     setting_mismatches(
         &applied_settings.model,
+        applied_settings.active_model.as_deref(),
         applied_settings.initial_default_model.as_deref(),
-        open_model,
         configured_model.as_deref(),
         req_model.as_deref(),
     ) || setting_mismatches(
         &applied_settings.effort,
+        applied_settings.active_effort.as_deref(),
         applied_settings.initial_default_effort.as_deref(),
-        open_effort,
         configured_effort.as_deref(),
         req_effort.as_deref(),
     )
@@ -3114,16 +3117,11 @@ fn codex_slash_command_mismatches_settings(
 fn resolve_codex_turn_settings_for_config(
     provider_thread_id: &str,
     applied_settings: &crate::console_rpc::AppliedSettings,
-    thread_open_settings: Option<&(Option<String>, Option<String>)>,
     config: &CodexExecRunConfig,
 ) -> Result<Option<(Option<String>, Option<String>)>> {
     if let Some(turn_flag) = codex_slash_command_mode(provider_thread_id, &config.prompt) {
         if turn_flag != Some(false)
-            && codex_slash_command_mismatches_settings(
-                applied_settings,
-                thread_open_settings,
-                config,
-            )
+            && codex_slash_command_mismatches_settings(applied_settings, config)
         {
             anyhow::bail!(
                 "Cannot run this Codex command with a different model or reasoning effort because Codex commands cannot change model or effort; switch back to the thread's active settings or send a normal message to apply the new settings first."
@@ -3279,10 +3277,6 @@ async fn run_codex_invocation(
         )
     };
     rpc.owner_thread = Some(provider_thread_id.clone());
-    let thread_open_settings = (
-        initial_default_model.clone(),
-        initial_default_effort.clone(),
-    );
     let is_fresh_thread = config.resume_thread_id.is_none() && config.fork_thread_id.is_none();
     let run_dir = stdout_path.parent();
     let mut applied_settings = if recovered_claim.is_some() {
@@ -3296,17 +3290,23 @@ async fn run_codex_invocation(
             .unwrap_or_default()
     } else if is_fresh_thread {
         let mut settings = crate::console_rpc::AppliedSettings::initial(None, None);
-        settings.initial_default_model = initial_default_model;
-        settings.initial_default_effort = initial_default_effort;
+        settings.initial_default_model = initial_default_model.clone();
+        settings.initial_default_effort = initial_default_effort.clone();
+        settings.active_model = initial_default_model;
+        settings.active_effort = initial_default_effort;
         if let Some(dir) = run_dir {
             let _ = settings.save(dir);
         }
         settings
     } else {
         // `thread/resume` and `thread/fork` return the prior thread's last
-        // override, not the machine's default. Start as `Unknown` and never
-        // record resumed values as `initial_default_*`.
-        let settings = crate::console_rpc::AppliedSettings::default();
+        // override, not the machine's default. Keep `model`/`effort` as
+        // `Unknown` and never record resumed values as `initial_default_*`,
+        // while storing the concrete thread-open `active_model`/`active_effort`
+        // so parked slash-command checks agree before and after recovery.
+        let mut settings = crate::console_rpc::AppliedSettings::default();
+        settings.active_model = initial_default_model;
+        settings.active_effort = initial_default_effort;
         if let Some(dir) = run_dir {
             let _ = settings.save(dir);
         }
@@ -3406,7 +3406,6 @@ async fn run_codex_invocation(
                         None => resolve_codex_turn_settings_for_config(
                             &provider_thread_id,
                             &applied_settings,
-                            Some(&thread_open_settings),
                             &current_config,
                         )?,
                     };
@@ -3451,6 +3450,8 @@ async fn run_codex_invocation(
                     turn_wire.is_some().then(|| {
                         let req_model = req_model.clone();
                         let req_effort = req_effort.clone();
+                        let wire_model_sent = wire_model.clone();
+                        let wire_effort_sent = wire_effort.clone();
                         let shared = shared_applied_settings.clone();
                         let run_dir = run_dir.map(Path::to_path_buf);
                         Box::new(move || {
@@ -3458,6 +3459,12 @@ async fn run_codex_invocation(
                                 shared.lock().unwrap_or_else(|error| error.into_inner());
                             guard.model = crate::console_rpc::AppliedSetting::Known(req_model);
                             guard.effort = crate::console_rpc::AppliedSetting::Known(req_effort);
+                            if let Some(model) = wire_model_sent {
+                                guard.active_model = Some(model);
+                            }
+                            if let Some(effort) = wire_effort_sent {
+                                guard.active_effort = Some(effort);
+                            }
                             if let Some(dir) = run_dir.as_deref() {
                                 let _ = guard.save(dir);
                             }
@@ -3582,7 +3589,6 @@ async fn run_codex_invocation(
                                 match resolve_codex_turn_settings_for_config(
                                     &provider_thread_id,
                                     &applied_settings,
-                                    Some(&thread_open_settings),
                                     &start.config,
                                 ) {
                                     Ok(resolved) => Some(resolved),
@@ -6870,7 +6876,7 @@ for line in sys.stdin:
         thread_result = {"thread": {
             "id": "provider-thread", "path": "/tmp/fake-codex-rollout.jsonl"
         }}
-        if scenario == "PlainWithModel":
+        if scenario in ("PlainWithModel", "UserSendWithModel"):
             thread_result["model"] = "gpt-5.4"
             thread_result["reasoningEffort"] = "high"
         emit({"id": msg["id"], "result": thread_result})
@@ -6922,7 +6928,7 @@ for line in sys.stdin:
                     stream.write(str(background.pid))
             if scenario == "WakePending":
                 start_item("exec-2", "python3 -c 'print(\"second\")'")
-        elif scenario in ("Background", "UserSend") or (scenario == "WakePending" and turn_count >= 3):
+        elif scenario in ("Background", "UserSend", "UserSendWithModel") or (scenario == "WakePending" and turn_count >= 3):
             for item_id in list(pending):
                 complete_item(item_id)
         emit({"method": "item/agentMessage/delta", "params": {
@@ -9300,6 +9306,8 @@ for raw in sys.stdin:
                 effort: crate::console_rpc::AppliedSetting::Known(Some("high".to_string())),
                 initial_default_model: Some("gpt-5.4".to_string()),
                 initial_default_effort: None,
+                active_model: Some("gpt-5.4-mini".to_string()),
+                active_effort: Some("high".to_string()),
             };
             let err = resolve_codex_turn_settings(&applied, None, None).unwrap_err();
             assert!(format!("{err:#}").contains("reasoning effort"), "{err:#}");
@@ -9683,6 +9691,201 @@ for raw in sys.stdin:
         assert_eq!(
             fs::read_to_string(log_model).unwrap(),
             "first explicit\nthread/compact/start\nreview/start\nthread/goal/set\nreview/start\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn parked_codex_cold_resume_default_turn_checks_active_model_across_defaults_and_recovery(
+    ) {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let _home = IsolatedLonghouseHome::set(&temp.path().join("longhouse"));
+        let empty_codex_home = temp.path().join("codex-home-empty");
+        std::fs::create_dir_all(&empty_codex_home).unwrap();
+        let previous_codex_home = std::env::var_os("CODEX_HOME");
+        struct RestoreCodexHome(Option<std::ffi::OsString>);
+        impl Drop for RestoreCodexHome {
+            fn drop(&mut self) {
+                unsafe {
+                    match &self.0 {
+                        Some(value) => std::env::set_var("CODEX_HOME", value),
+                        None => std::env::remove_var("CODEX_HOME"),
+                    }
+                }
+            }
+        }
+        let _restore = RestoreCodexHome(previous_codex_home);
+        unsafe {
+            std::env::set_var("CODEX_HOME", &empty_codex_home);
+        }
+
+        let (url, mut received) = spawn_runtime_capture_server().await;
+        let mut events = Vec::new();
+
+        // Case 1: Cold resume on thread reporting `gpt-5.4`/`high` with NO
+        // configured default. Normal Default turn parks; mismatched `/review`
+        // (`gpt-5.4-mini`) is refused BEFORE adoption, stays `Parked`, and
+        // accepts the next normal Default turn on the same worker.
+        let dir1 = temp.path().join("case1");
+        std::fs::create_dir_all(&dir1).unwrap();
+        let (fake1, log1) = fake_app_server_for_scenario(&dir1, "UserSendWithModel");
+        let mut c1_t1 = scenario_run_config(&dir1, &url, &fake1, "resume default");
+        c1_t1.resume_thread_id = Some("provider-thread".to_string());
+        let s1 = c1_t1.session_id.clone();
+        let th1 = c1_t1.thread_id.clone();
+        claim_codex_test_run(&c1_t1);
+        let r1 = start_codex_exec_once(c1_t1).await.unwrap();
+        wait_for_captured_event(&mut received, &mut events, |e| {
+            e["run_id"] == r1.run_id && e["kind"] == "terminal_signal"
+        })
+        .await;
+        let live1 = crate::console_lifecycle::lookup("codex", "provider-thread").unwrap();
+        assert_eq!(live1.state(), InvocationState::Parked);
+
+        let mut c1_bad = scenario_run_config(&dir1, &url, &fake1, "/review check the diff");
+        c1_bad.session_id = s1.clone();
+        c1_bad.thread_id = th1.clone();
+        c1_bad.resume_thread_id = Some("provider-thread".to_string());
+        c1_bad.model = Some("gpt-5.4-mini".to_string());
+        claim_codex_test_run(&c1_bad);
+        let err = start_codex_exec_once(c1_bad).await.unwrap_err();
+        assert!(
+            format!("{err:#}").contains("Codex commands cannot change model or effort"),
+            "{err:#}"
+        );
+        // Must NOT wedge into `Responding`.
+        assert_eq!(live1.state(), InvocationState::Parked);
+
+        let mut c1_next = scenario_run_config(&dir1, &url, &fake1, "after refused review");
+        c1_next.session_id = s1;
+        c1_next.thread_id = th1;
+        c1_next.resume_thread_id = Some("provider-thread".to_string());
+        claim_codex_test_run(&c1_next);
+        let r1_next = start_codex_exec_once(c1_next).await.unwrap();
+        assert_eq!(r1_next.pid, r1.pid);
+        let term1 = wait_for_captured_event(&mut received, &mut events, |e| {
+            e["run_id"] == r1_next.run_id && e["kind"] == "terminal_signal"
+        })
+        .await;
+        assert_eq!(term1["payload"]["terminal_state"], "run_completed");
+        assert_fake_process_group_gone(r1.process_group_id.unwrap()).await;
+        assert_eq!(
+            fs::read_to_string(log1).unwrap(),
+            "resume default\nafter refused review\n"
+        );
+
+        // Case 2 + 3: Cold resume on thread reporting `gpt-5.4`/`high`, with
+        // configured default `gpt-5.5`/`low` in CODEX_HOME/config.toml.
+        // Default turn moves the thread to `gpt-5.5`/`low` and parks.
+        // - `/review` with stale `gpt-5.4`/`high` is refused and stays `Parked`.
+        // - `/review` with active `gpt-5.5`/`low` succeeds.
+        // - Persisted `applied-settings.json` carries `active_model = gpt-5.5`
+        //   and `active_effort = low` so a recovered worker enforces the exact
+        //   same rule.
+        let configured_codex_home = temp.path().join("codex-home-configured");
+        std::fs::create_dir_all(&configured_codex_home).unwrap();
+        std::fs::write(
+            configured_codex_home.join("config.toml"),
+            "model = \"gpt-5.5\"\nmodel_reasoning_effort = \"low\"\n",
+        )
+        .unwrap();
+        unsafe {
+            std::env::set_var("CODEX_HOME", &configured_codex_home);
+        }
+
+        let dir2 = temp.path().join("case2");
+        std::fs::create_dir_all(&dir2).unwrap();
+        let (fake2, log2) = fake_app_server_for_scenario(&dir2, "UserSendWithModel");
+        let mut c2_t1 = scenario_run_config(&dir2, &url, &fake2, "move to configured default");
+        c2_t1.resume_thread_id = Some("provider-thread".to_string());
+        let s2 = c2_t1.session_id.clone();
+        let th2 = c2_t1.thread_id.clone();
+        claim_codex_test_run(&c2_t1);
+        let r2 = start_codex_exec_once(c2_t1).await.unwrap();
+        wait_for_captured_event(&mut received, &mut events, |e| {
+            e["run_id"] == r2.run_id && e["kind"] == "terminal_signal"
+        })
+        .await;
+        let claim2 = crate::turn_claims::default_registry()
+            .unwrap()
+            .read(&r2.run_id)
+            .unwrap();
+        let run_dir2 = PathBuf::from(claim2.stdout_path.as_deref().unwrap())
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let live2 = crate::console_lifecycle::lookup("codex", "provider-thread").unwrap();
+        assert_eq!(live2.state(), InvocationState::Parked);
+
+        // Stale resumed model (`gpt-5.4`) must be refused and stay `Parked`.
+        let mut c2_stale = scenario_run_config(&dir2, &url, &fake2, "/review check the diff");
+        c2_stale.session_id = s2.clone();
+        c2_stale.thread_id = th2.clone();
+        c2_stale.resume_thread_id = Some("provider-thread".to_string());
+        c2_stale.model = Some("gpt-5.4".to_string());
+        c2_stale.effort = Some("high".to_string());
+        claim_codex_test_run(&c2_stale);
+        let err_stale = start_codex_exec_once(c2_stale.clone()).await.unwrap_err();
+        assert!(
+            format!("{err_stale:#}").contains("Codex commands cannot change model or effort"),
+            "{err_stale:#}"
+        );
+        assert_eq!(live2.state(), InvocationState::Parked);
+
+        // Active configured default (`gpt-5.5` / `low`) succeeds on the parked worker.
+        let mut c2_ok = scenario_run_config(&dir2, &url, &fake2, "/review check the diff");
+        c2_ok.session_id = s2.clone();
+        c2_ok.thread_id = th2.clone();
+        c2_ok.resume_thread_id = Some("provider-thread".to_string());
+        c2_ok.model = Some("gpt-5.5".to_string());
+        c2_ok.effort = Some("low".to_string());
+        claim_codex_test_run(&c2_ok);
+        let r2_ok = start_codex_exec_once(c2_ok.clone()).await.unwrap();
+        assert_eq!(r2_ok.pid, r2.pid);
+        let term2_ok = wait_for_captured_event(&mut received, &mut events, |e| {
+            e["run_id"] == r2_ok.run_id && e["kind"] == "terminal_signal"
+        })
+        .await;
+        assert_eq!(term2_ok["payload"]["terminal_state"], "run_completed");
+
+        // Verify persisted `applied-settings.json` survives recovery with the
+        // updated active model/effort (`gpt-5.5`/`low`) and still rejects
+        // stale `gpt-5.4` while allowing `gpt-5.5`.
+        let recovered_settings = crate::console_rpc::AppliedSettings::load_or_fallback(
+            &run_dir2,
+            crate::console_rpc::AppliedSettings::default,
+        );
+        assert_eq!(recovered_settings.active_model.as_deref(), Some("gpt-5.5"));
+        assert_eq!(recovered_settings.active_effort.as_deref(), Some("low"));
+        assert!(resolve_codex_turn_settings_for_config(
+            "provider-thread",
+            &recovered_settings,
+            &c2_stale
+        )
+        .is_err());
+        assert!(resolve_codex_turn_settings_for_config(
+            "provider-thread",
+            &recovered_settings,
+            &c2_ok
+        )
+        .is_ok());
+
+        // Close worker cleanly via a normal turn.
+        let mut c2_finish = scenario_run_config(&dir2, &url, &fake2, "finish case 2");
+        c2_finish.session_id = s2;
+        c2_finish.thread_id = th2;
+        c2_finish.resume_thread_id = Some("provider-thread".to_string());
+        claim_codex_test_run(&c2_finish);
+        let r2_fin = start_codex_exec_once(c2_finish).await.unwrap();
+        assert_eq!(r2_fin.pid, r2.pid);
+        wait_for_captured_event(&mut received, &mut events, |e| {
+            e["run_id"] == r2_fin.run_id && e["kind"] == "terminal_signal"
+        })
+        .await;
+        assert_fake_process_group_gone(r2.process_group_id.unwrap()).await;
+        assert_eq!(
+            fs::read_to_string(log2).unwrap(),
+            "move to configured default\nreview/start\nfinish case 2\n"
         );
     }
 }
