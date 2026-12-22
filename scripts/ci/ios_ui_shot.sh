@@ -75,6 +75,12 @@ xcodebuild -project "$PROJECT" -scheme "$SCHEME" -destination "$DESTINATION" \
   -only-testing:"LonghouseIOSUITests/$TEST" test-without-building 2>&1 | tee "$OUT/test.log" | grep -E 'Test Case|\*\* TEST|error:'
 status=${PIPESTATUS[0]}
 set -e
+# xcodebuild succeeds when -only-testing matches nothing, or matches a test the
+# smoke plan skips. A shot that ran no test is a failure, not a pass.
+if [[ "$status" -eq 0 ]] && ! grep -qE 'Executed [1-9][0-9]* tests?' "$OUT/test.log"; then
+  echo "$TEST ran no test: wrong name, or in skippedTests of LonghouseSmoke.xctestplan" >&2
+  status=1
+fi
 xcrun xcresulttool export attachments --path "$OUT/result.xcresult" --output-path "$OUT/attachments" >/dev/null 2>&1 || true
 if [[ "$TEST" == LiveSessionFidelityUITests* && ! -f "$OUT/attachments/manifest.json" ]]; then
   echo "Live-session proof produced no exported evidence: $OUT/result.xcresult" >&2
